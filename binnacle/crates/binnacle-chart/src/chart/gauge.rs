@@ -260,6 +260,7 @@ impl Chart {
                     let fill = snap_x(track.width * share(plotted));
                     marks.tracks.push(track);
                     marks.bars.push(BarMark {
+                        variant: paint.variant(),
                         rect: Rect {
                             width: fill,
                             ..track
@@ -321,6 +322,7 @@ impl Chart {
                 let paint = self.level_paint(c, col, plotted);
                 let mark = MarkId { key, series: col };
                 marks.arcs.push(ArcMark {
+                    variant: paint.variant(),
                     centre,
                     radius: (rx, ry),
                     inner: RING_INNER,

@@ -101,6 +101,17 @@ impl Chart {
         } else if spec.grouping.is_some() {
             spec.grouping = self.current_grouping();
         }
+        // A colour source groups each series' columns by its colours too,
+        // the level after the series, so a column's path carries both.
+        if let (Some((field, color)), Some(g)) = (self.color_source(), spec.grouping.as_mut())
+            && let Some(at) = g
+                .col_levels
+                .iter()
+                .position(|l| super::is_level_of(l, field))
+        {
+            g.col_levels
+                .insert(at + 1, binnacle_core::Level::field(color));
+        }
         let mut own = bound.filter;
         let range = self.range_condition();
         if !range.is_empty() {

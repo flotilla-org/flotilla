@@ -5,7 +5,7 @@
 //! Chart Spec's; these are facts about the data, the same for every chart.
 
 use crate::interval::Step;
-use crate::palette::Level;
+use crate::palette::{Color, Level};
 
 /// A field's chart facts. The default says nothing: a dimension, with no
 /// range, thresholds, levels or spacing.
@@ -30,6 +30,10 @@ pub struct FieldFacts {
     pub irregular: bool,
     /// For an `end` field, the start field it pairs with.
     pub start: Option<String>,
+    /// The `color`-role field whose value is this one's colour, where the
+    /// field names one: each series or category of it takes the colour
+    /// its rows carry.
+    pub color: Option<String>,
 }
 
 impl FieldFacts {
@@ -53,6 +57,11 @@ impl FieldFacts {
             .filter(|t| t.value <= value)
             .max_by(|a, b| a.value.total_cmp(&b.value))
             .map(|t| t.level)
+    }
+
+    /// The colour category `value` declares, if any.
+    pub fn category_color(&self, value: &str) -> Option<Color> {
+        (self.categories.iter()).find(|c| c.value == value)?.color
     }
 
     /// The level category `value` declares, if any.
@@ -87,5 +96,5 @@ pub struct Threshold {
 pub struct CategoryFacts {
     pub value: String,
     pub level: Option<Level>,
-    pub color: Option<String>,
+    pub color: Option<Color>,
 }

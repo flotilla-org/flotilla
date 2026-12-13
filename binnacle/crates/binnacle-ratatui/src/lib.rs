@@ -29,7 +29,7 @@ mod width;
 
 pub use binnacle_memory::column_filter::{EMPTY_LABEL, NULL_LABEL, value_label};
 pub use border::{BorderExtent, BorderStyle, BorderWeight};
-pub use chart::{ChartTheme, render_chart};
+pub use chart::{ChartTheme, Declared, render_chart};
 pub use chooser::Chooser;
 pub use context::{NextFrame, RenderContext};
 pub use copy::{COPY_LIMIT, ContentText, Copied, CopiedRow, CopyText, copy_text, gather};

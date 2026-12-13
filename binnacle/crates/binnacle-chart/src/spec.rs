@@ -6,6 +6,7 @@ use binnacle_core::{
 };
 use binnacle_format::Timestamp;
 use binnacle_format::interval::Step;
+use binnacle_format::palette::{Color, Level as PaintLevel, SERIES};
 
 /// What a chart shows: its type and channels, each naming a base field of
 /// the Table Source by Key. A chart stores no Grouping of its own; it
@@ -29,6 +30,8 @@ pub enum ChartSpec {
 pub struct StatSpec {
     pub value: AggregateValue,
     pub filter: FilterSpec,
+    /// Colours chosen by label, ahead of every other colour rule.
+    pub colors: Colors,
 }
 
 impl StatSpec {
@@ -36,6 +39,7 @@ impl StatSpec {
         StatSpec {
             value,
             filter: FilterSpec::default(),
+            colors: Colors::default(),
         }
     }
 
@@ -74,6 +78,8 @@ pub struct GaugeSpec {
     pub max: Option<f64>,
     pub style: GaugeStyle,
     pub filter: FilterSpec,
+    /// Colours chosen by label, ahead of every other colour rule.
+    pub colors: Colors,
 }
 
 impl GaugeSpec {
@@ -89,6 +95,7 @@ impl GaugeSpec {
             max: None,
             style: GaugeStyle::Gauge,
             filter: FilterSpec::default(),
+            colors: Colors::default(),
         }
     }
 
@@ -141,6 +148,8 @@ pub struct BarSpec {
     /// the quick filter unread. A value whose whole text is `bind.<name>`
     /// is a variable the host binds.
     pub filter: FilterSpec,
+    /// Colours chosen by label, ahead of every other colour rule.
+    pub colors: Colors,
 }
 
 impl BarSpec {
@@ -151,6 +160,7 @@ impl BarSpec {
             y: vec![AggregateValue::count()],
             series: None,
             filter: FilterSpec::default(),
+            colors: Colors::default(),
         }
     }
 
@@ -298,6 +308,8 @@ pub struct TimeSeriesSpec {
     /// Rows or pixel-wide buckets, for a raw series in a window.
     pub detail: Detail,
     pub filter: FilterSpec,
+    /// Colours chosen by label, ahead of every other colour rule.
+    pub colors: Colors,
 }
 
 /// Whether a raw time series draws its rows or pixel-wide buckets, the
@@ -328,6 +340,7 @@ impl TimeSeriesSpec {
             window: None,
             detail: Detail::Auto,
             filter: FilterSpec::default(),
+            colors: Colors::default(),
         }
     }
 
@@ -404,6 +417,8 @@ pub struct StateTimelineSpec {
     pub end: Option<Key>,
     pub window: Option<TimeWindow>,
     pub filter: FilterSpec,
+    /// Colours chosen by label, ahead of every other colour rule.
+    pub colors: Colors,
 }
 
 impl StateTimelineSpec {
@@ -416,6 +431,7 @@ impl StateTimelineSpec {
             end: None,
             window: None,
             filter: FilterSpec::default(),
+            colors: Colors::default(),
         }
     }
 
@@ -479,6 +495,8 @@ pub struct HistogramSpec {
     pub bins: Bins,
     pub series: Option<Key>,
     pub filter: FilterSpec,
+    /// Colours chosen by label, ahead of every other colour rule.
+    pub colors: Colors,
 }
 
 impl HistogramSpec {
@@ -489,6 +507,7 @@ impl HistogramSpec {
             bins: Bins::Count(10),
             series: None,
             filter: FilterSpec::default(),
+            colors: Colors::default(),
         }
     }
 
@@ -612,6 +631,31 @@ impl ChartSpec {
         Some(fields)
     }
 
+    /// The colours the spec chooses by label (its `colors` option).
+    pub fn colors(&self) -> &Colors {
+        match self {
+            ChartSpec::Bar(s) => &s.colors,
+            ChartSpec::Stat(s) => &s.colors,
+            ChartSpec::Gauge(s) => &s.colors,
+            ChartSpec::TimeSeries(s) => &s.colors,
+            ChartSpec::Histogram(s) => &s.colors,
+            ChartSpec::StateTimeline(s) => &s.colors,
+        }
+    }
+
+    /// The spec with its `colors` option set.
+    pub fn with_colors(mut self, colors: Colors) -> Self {
+        match &mut self {
+            ChartSpec::Bar(s) => s.colors = colors,
+            ChartSpec::Stat(s) => s.colors = colors,
+            ChartSpec::Gauge(s) => s.colors = colors,
+            ChartSpec::TimeSeries(s) => s.colors = colors,
+            ChartSpec::Histogram(s) => s.colors = colors,
+            ChartSpec::StateTimeline(s) => s.colors = colors,
+        }
+        self
+    }
+
     /// The window of time the spec shows by default, where it has one.
     pub fn window(&self) -> Option<TimeWindow> {
         match self {
@@ -686,5 +730,86 @@ impl ChartSpec {
             ChartSpec::Histogram(h) => Some(h.value),
             ChartSpec::StateTimeline(st) => Some(st.row),
         }
+    }
+}
+
+/// What the spec's `colors` option paints a label: a colour of its own,
+/// a level's colour, or a palette colour by index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ColorChoice {
+    Color(Color),
+    Level(PaintLevel),
+    Palette(u8),
+}
+
+/// A `colors` entry that does not read: the spec does not parse.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ColorError(pub String);
+
+impl std::fmt::Display for ColorError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "not a colour: {}", self.0)
+    }
+}
+
+impl std::error::Error for ColorError {}
+
+impl ColorChoice {
+    /// `#rrggbb` (both themes) or a level's name: `ok`, `warn`,
+    /// `critical` or `neutral`.
+    pub fn parse(text: &str) -> Result<ColorChoice, ColorError> {
+        (Color::parse(text).map(ColorChoice::Color))
+            .or_else(|| PaintLevel::from_name(text).map(ColorChoice::Level))
+            .ok_or_else(|| ColorError(text.to_owned()))
+    }
+
+    /// A light and a dark `#rrggbb`.
+    pub fn pair(light: &str, dark: &str) -> Result<ColorChoice, ColorError> {
+        Color::pair(light, dark)
+            .map(ColorChoice::Color)
+            .ok_or_else(|| ColorError(format!("{{light: {light}, dark: {dark}}}")))
+    }
+
+    /// The default palette's colour `index`, 0 to 5.
+    pub fn palette(index: u64) -> Result<ColorChoice, ColorError> {
+        (u8::try_from(index).ok())
+            .filter(|&i| usize::from(i) < SERIES.len())
+            .map(ColorChoice::Palette)
+            .ok_or_else(|| ColorError(index.to_string()))
+    }
+}
+
+/// The spec's `colors` option: colours chosen by a series', category's or
+/// state's label, its Stable Text as the legend shows it (Keys do not
+/// outlive a session). A label no mark has is kept and ignored.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Colors {
+    entries: Vec<(String, ColorChoice)>,
+}
+
+impl Colors {
+    /// With `label` painted `choice`, replacing any choice it had.
+    pub fn with(mut self, label: impl Into<String>, choice: ColorChoice) -> Self {
+        let label = label.into();
+        self.entries.retain(|(l, _)| *l != label);
+        self.entries.push((label, choice));
+        self
+    }
+
+    /// The choice for `label`, if the option makes one.
+    pub fn get(&self, label: &str) -> Option<ColorChoice> {
+        (self.entries.iter())
+            .find(|(l, _)| l == label)
+            .map(|&(_, c)| c)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Its entries, in the order they were made.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, ColorChoice)> {
+        self.entries.iter().map(|(l, c)| (l.as_str(), *c))
     }
 }

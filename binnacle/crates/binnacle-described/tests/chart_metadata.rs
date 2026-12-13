@@ -5,7 +5,7 @@
 use binnacle_described::Schema;
 use binnacle_format::facts::{CategoryFacts, DefaultAggregate, NaturalRange, Threshold};
 use binnacle_format::interval::Step;
-use binnacle_format::palette::Level;
+use binnacle_format::palette::{Color, Level, Rgb};
 use serde_json::json;
 
 fn schema() -> Schema {
@@ -101,7 +101,7 @@ fn categories_read_their_levels_and_colours_in_their_declared_order() {
     let categories = state.categories.as_ref().expect("categories");
     assert_eq!(categories[0].label.as_deref(), Some("Running"));
     assert_eq!(categories[0].level, Some(Level::Ok));
-    assert_eq!(categories[1].color.as_deref(), Some("#d93a2b"));
+    assert_eq!(categories[1].color, Color::parse("#D93A2B"));
     assert_eq!(categories[2].level, None, "an unknown level is none");
     assert_eq!(categories[3].value, "idle");
     let facts = state.facts();
@@ -194,4 +194,39 @@ fn a_column_formats_by_time_wherever_its_field_lists_it_else_its_first_known_rol
     assert_eq!(role("since"), Role::Since);
     assert_eq!(role("both"), Role::Time, "dates still draw relative");
     assert_eq!(role("state"), Role::State);
+}
+
+#[test]
+fn a_colour_is_a_hex_for_both_themes_or_a_light_and_a_dark_and_a_field_names_its_source() {
+    let s = Schema::from_json(&json!({
+        "fields": [
+            {"name": "provider", "type": "string", "color": "provider_colour",
+             "categories": [
+                 {"value": "aws", "color": "#ff9900"},
+                 {"value": "gcp", "color": {"light": "#4285F4", "dark": "#8AB4F8"}},
+                 {"value": "azure", "color": "blue"},
+                 {"value": "oci", "color": {"light": "#C74634"}}
+             ]},
+            {"name": "provider_colour", "type": "string", "roles": ["color"]}
+        ]
+    }))
+    .expect("the schema reads");
+    let facts = s.fields[0].facts();
+    let colors: Vec<Option<Color>> = facts.categories.iter().map(|c| c.color).collect();
+    assert_eq!(
+        colors,
+        [
+            Some(Color::both(Rgb(0xFF, 0x99, 0x00))),
+            Some(Color {
+                light: Rgb(0x42, 0x85, 0xF4),
+                dark: Rgb(0x8A, 0xB4, 0xF8)
+            }),
+            None,
+            None,
+        ],
+        "a name and a half pair are no colour"
+    );
+    assert_eq!(facts.category_color("aws"), colors[0]);
+    assert_eq!(facts.color.as_deref(), Some("provider_colour"));
+    assert_eq!(s.fields[1].facts().color, None);
 }

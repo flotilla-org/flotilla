@@ -8,7 +8,7 @@ use binnacle_format::facts::{
     CategoryFacts, DefaultAggregate, FieldFacts, NaturalRange, Threshold,
 };
 use binnacle_format::interval::Step;
-use binnacle_format::palette::Level;
+use binnacle_format::palette::{Color, Level};
 use serde_json::{Map, Value as Json};
 
 use crate::facet::{Facet, Relation};
@@ -173,7 +173,9 @@ pub struct Category {
     /// `ok`, `warn`, `critical` or `neutral`; a level this crate does not
     /// know is none.
     pub level: Option<Level>,
-    pub color: Option<String>,
+    /// `#rrggbb` for both themes, or `{"light": .., "dark": ..}`; anything
+    /// else is none.
+    pub color: Option<Color>,
 }
 
 impl Category {
@@ -319,7 +321,7 @@ impl Field {
             .map(|c| CategoryFacts {
                 value: c.value.clone(),
                 level: c.level,
-                color: c.color.clone(),
+                color: c.color,
             })
             .collect();
         let mut facts = FieldFacts::default();
@@ -336,6 +338,7 @@ impl Field {
         facts.start = (self.has_role("end"))
             .then(|| p.get("start").and_then(Json::as_str).map(String::from))
             .flatten();
+        facts.color = p.get("color").and_then(Json::as_str).map(String::from);
         facts
     }
 }
@@ -353,9 +356,18 @@ fn category(item: &Json) -> Category {
             value: text(value),
             label: named("label").map(String::from),
             level: named("level").and_then(Level::from_name),
-            color: named("color").map(String::from),
+            color: item.get("color").and_then(color),
         },
         None => Category::new(text(item)),
+    }
+}
+
+/// A declared colour: `#rrggbb` for both themes, or a light and a dark.
+fn color(value: &Json) -> Option<Color> {
+    match value {
+        Json::String(s) => Color::parse(s),
+        Json::Object(o) => Color::pair(o.get("light")?.as_str()?, o.get("dark")?.as_str()?),
+        _ => None,
     }
 }
 

@@ -3,14 +3,14 @@
 use binnacle_core::{Generation, Key, Rect, StripItem, Thumb};
 
 use binnacle_format::Timestamp;
-use binnacle_format::palette::Level;
+use binnacle_format::palette::{Color, Level, SERIES};
 
 use crate::infer::Missing;
 use crate::spec::SeriesStyle;
 use crate::text::TextStyle;
 
-/// A mark's semantic paint: an index the host's theme maps to a colour,
-/// never a colour itself.
+/// A mark's paint: semantic, an index or level the host's theme maps to a
+/// colour, unless a schema or the spec declares the colour itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Paint {
@@ -20,6 +20,40 @@ pub enum Paint {
     Category(u32),
     /// A semantic level's colour: a threshold's step, a category's level.
     Level(Level),
+    /// A declared colour (a category's `color`, a `color`-role field's
+    /// value, or the spec's `colors`): the `n`th of the Snapshot's
+    /// `colors`, drawn as it is.
+    Declared(u32),
+}
+
+impl Paint {
+    /// The second channel its colour comes with: past the palette's six,
+    /// series and categories cycle through its colours again, dashed or
+    /// hatched. Levels and declared colours are solid.
+    pub fn variant(self) -> Variant {
+        match self {
+            Paint::Series(n) | Paint::Category(n) => match (n as usize / SERIES.len()) % 3 {
+                0 => Variant::Solid,
+                1 => Variant::Second,
+                _ => Variant::Third,
+            },
+            _ => Variant::Solid,
+        }
+    }
+}
+
+/// A mark's second channel beside its colour, for more series than the
+/// palette has colours: a line's dash (see [`LineMark::dash`]) and a
+/// fill's hatch, which the host's theme draws.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Variant {
+    /// The first six: plain.
+    #[default]
+    Solid,
+    /// The next six: long dashes, or a hatch one way.
+    Second,
+    /// The six after: short dashes, or a hatch both ways.
+    Third,
 }
 
 /// Which mark: the Key of the Summary Item it shows (its band's row) and
@@ -53,6 +87,7 @@ pub struct BarMark {
     /// `None` while pending, or for a value that is not a number.
     pub value: Option<f64>,
     pub paint: Paint,
+    pub variant: Variant,
     pub flags: MarkFlags,
 }
 
@@ -80,6 +115,7 @@ pub struct RunMark {
     pub start: Timestamp,
     pub end: Option<Timestamp>,
     pub paint: Paint,
+    pub variant: Variant,
     pub changes: u32,
     pub flags: MarkFlags,
 }
@@ -154,9 +190,37 @@ impl PointMark {
 pub struct LineMark {
     pub series: Key,
     pub paint: Paint,
+    pub variant: Variant,
     pub start: usize,
     pub end: usize,
     pub style: SeriesStyle,
+    /// The stroke's width in host units: [`LINE_WIDTH`], or
+    /// [`BUSY_LINE_WIDTH`] past [`BUSY_LINES`] lines.
+    pub width: f32,
+    /// Its dash and gap lengths in host units, for a variant past the
+    /// first six: each dash at least twice the stroke's width. `None` is
+    /// solid.
+    pub dash: Option<[f32; 2]>,
+}
+
+/// A line's stroke width, in host units.
+pub const LINE_WIDTH: f32 = 1.5;
+
+/// The stroke width past [`BUSY_LINES`] line series, so each stays clear.
+pub const BUSY_LINE_WIDTH: f32 = 2.0;
+
+/// The most line series drawn at [`LINE_WIDTH`].
+pub const BUSY_LINES: usize = 4;
+
+/// The dash and gap of `variant` for a stroke `width` wide: `[6, 3]` and
+/// `[2, 2]`, each dash stretched to twice the stroke's width at least.
+pub fn dash_of(variant: Variant, width: f32) -> Option<[f32; 2]> {
+    let [dash, gap] = match variant {
+        Variant::Solid => return None,
+        Variant::Second => [6.0, 3.0],
+        Variant::Third => [2.0, 2.0],
+    };
+    Some([f32::max(dash, 2.0 * width), gap])
 }
 
 /// The range of time a chart shows, and whether it moves with the clock.
@@ -202,6 +266,7 @@ pub struct ArcMark {
     pub series: Key,
     pub value: Option<f64>,
     pub paint: Paint,
+    pub variant: Variant,
     pub flags: MarkFlags,
 }
 
@@ -281,6 +346,7 @@ pub struct TextPlacement {
 pub struct LegendEntry {
     pub swatch: Rect,
     pub paint: Paint,
+    pub variant: Variant,
 }
 
 /// What changed since the last Snapshot: `layout` (size, plot area, ticks
@@ -331,6 +397,9 @@ pub struct ChartSnapshot<'a> {
     pub shown: Option<Shown>,
     pub texts: &'a [TextPlacement],
     pub legend: &'a [LegendEntry],
+    /// The colours `Paint::Declared` indexes, kept while the chart is
+    /// open.
+    pub colors: &'a [Color],
     /// A gauge chart's half rings.
     pub arcs: &'a [ArcMark],
     /// A bar gauge's tracks, parallel to `bars` (its fills).

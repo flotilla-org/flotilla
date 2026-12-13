@@ -3,7 +3,7 @@
 //! the band axis's scrollbar.
 
 use binnacle_chart::{
-    ArcMark, ChartSnapshot, LineMark, Paint, PointMark, Resolution, SeriesStyle, TextStyle,
+    ArcMark, ChartSnapshot, LineMark, Paint, PointMark, Resolution, SeriesStyle, TextStyle, Variant,
 };
 use binnacle_format::palette::{self, Ansi16, Level, Swatch};
 use ratatui::buffer::Buffer;
@@ -40,6 +40,27 @@ pub struct ChartTheme {
     pub thumb: Style,
     /// A label on a mark (a run's state), over the mark's colour.
     pub mark: Style,
+    /// How a declared colour (`Paint::Declared`) is drawn.
+    pub declared: Declared,
+}
+
+/// How a theme draws a declared colour: its dark or light value, or the
+/// ANSI colour nearest its dark one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Declared {
+    Dark,
+    Light,
+    Ansi,
+}
+
+impl Declared {
+    fn color(self, c: palette::Color) -> Color {
+        match self {
+            Declared::Dark => rgb(c.dark),
+            Declared::Light => rgb(c.light),
+            Declared::Ansi => nearest_ansi(c.dark),
+        }
+    }
 }
 
 fn rgb(c: palette::Rgb) -> Color {
@@ -68,8 +89,9 @@ fn ansi(c: Ansi16) -> Color {
 }
 
 impl ChartTheme {
-    fn of(colour: impl Fn(Swatch) -> Color) -> ChartTheme {
+    fn of(colour: impl Fn(Swatch) -> Color, declared: Declared) -> ChartTheme {
         ChartTheme {
+            declared,
             series: palette::SERIES.iter().map(|&s| colour(s)).collect(),
             levels: Level::ALL.map(|l| colour(l.swatch())),
             tick: Style::new().add_modifier(Modifier::DIM),
@@ -86,17 +108,17 @@ impl ChartTheme {
 
     /// The palette's colours for a dark background.
     pub fn dark() -> ChartTheme {
-        ChartTheme::of(|s| rgb(s.dark))
+        ChartTheme::of(|s| rgb(s.dark), Declared::Dark)
     }
 
     /// The palette's colours for a light background.
     pub fn light() -> ChartTheme {
-        ChartTheme::of(|s| rgb(s.light))
+        ChartTheme::of(|s| rgb(s.light), Declared::Light)
     }
 
     /// The palette's ANSI colours, for a terminal without RGB.
     pub fn ansi() -> ChartTheme {
-        ChartTheme::of(|s| ansi(s.ansi))
+        ChartTheme::of(|s| ansi(s.ansi), Declared::Ansi)
     }
 
     /// The dark theme where the terminal shows RGB, else the ANSI one.
@@ -107,12 +129,19 @@ impl ChartTheme {
         }
     }
 
-    fn paint(&self, paint: Paint) -> Color {
+    /// The colour of `paint`, a declared one from `declared` (the
+    /// Snapshot's `colors`).
+    fn paint(&self, paint: Paint, declared: &[palette::Color]) -> Color {
         let i = match paint {
             Paint::Series(i) | Paint::Category(i) => i as usize,
             Paint::Level(level) => {
                 let at = Level::ALL.iter().position(|&l| l == level).unwrap_or(3);
                 return self.levels[at];
+            }
+            Paint::Declared(n) => {
+                return declared
+                    .get(n as usize)
+                    .map_or(Color::Reset, |&c| self.declared.color(c));
             }
             _ => 0,
         };
@@ -121,6 +150,79 @@ impl ChartTheme {
             n => self.series[i % n],
         }
     }
+}
+
+/// The nearest of the 16 ANSI colours to `c`, for a declared colour on a
+/// terminal without RGB.
+fn nearest_ansi(c: palette::Rgb) -> Color {
+    const ANSI: [(Ansi16, (u8, u8, u8)); 16] = [
+        (Ansi16::Black, (0, 0, 0)),
+        (Ansi16::Red, (205, 0, 0)),
+        (Ansi16::Green, (0, 205, 0)),
+        (Ansi16::Yellow, (205, 205, 0)),
+        (Ansi16::Blue, (0, 0, 238)),
+        (Ansi16::Magenta, (205, 0, 205)),
+        (Ansi16::Cyan, (0, 205, 205)),
+        (Ansi16::Gray, (229, 229, 229)),
+        (Ansi16::DarkGray, (127, 127, 127)),
+        (Ansi16::LightRed, (255, 0, 0)),
+        (Ansi16::LightGreen, (0, 255, 0)),
+        (Ansi16::LightYellow, (255, 255, 0)),
+        (Ansi16::LightBlue, (92, 92, 255)),
+        (Ansi16::LightMagenta, (255, 0, 255)),
+        (Ansi16::LightCyan, (0, 255, 255)),
+        (Ansi16::White, (255, 255, 255)),
+    ];
+    let d = |(r, g, b): (u8, u8, u8)| {
+        let sq = |a: u8, b: u8| (i32::from(a) - i32::from(b)).pow(2);
+        sq(r, c.0) + sq(g, c.1) + sq(b, c.2)
+    };
+    let (nearest, _) = (ANSI.iter())
+        .min_by_key(|(_, rgb)| d(*rgb))
+        .expect("sixteen");
+    ansi(*nearest)
+}
+
+/// A whole cell of a fill in `variant`: solid, or past the palette's six
+/// a hatch one way and then the other; a picked one shaded.
+fn fill(variant: Variant, picked: bool) -> &'static str {
+    match (picked, variant) {
+        (true, _) => "▓",
+        (false, Variant::Second) => "▚",
+        (false, Variant::Third) => "▞",
+        _ => "█",
+    }
+}
+
+/// The stretches of a line from `a` to `b` that `dash` draws, its dash and
+/// gap along the line's length, starting `phase` into the pattern; and
+/// the phase at `b`.
+fn dashes(a: (f64, f64), b: (f64, f64), dash: [f32; 2], phase: f64) -> (Vec<[(f64, f64); 2]>, f64) {
+    let (on, off) = (f64::from(dash[0]), f64::from(dash[1]));
+    let period = on + off;
+    let length = (b.0 - a.0).hypot(b.1 - a.1);
+    if length <= 0.0 || period <= 0.0 {
+        return (Vec::new(), phase);
+    }
+    let at = |t: f64| {
+        (
+            a.0 + (b.0 - a.0) * t / length,
+            a.1 + (b.1 - a.1) * t / length,
+        )
+    };
+    let mut out = Vec::new();
+    // `t` along the line, `p` its place in the pattern.
+    let (mut t, mut p) = (0.0, phase % period);
+    while t < length {
+        let left = if p < on { on - p } else { period - p };
+        let step = left.min(length - t);
+        if p < on {
+            out.push([at(t), at(t + step)]);
+        }
+        t += step;
+        p = (p + step) % period;
+    }
+    (out, p)
 }
 
 /// Eighths of a cell filled from the bottom, and from the top.
@@ -186,7 +288,7 @@ pub fn render_chart(
     draw(snapshot, theme, area, buf);
     draw_resolution(snapshot, theme, area, buf);
     if let Some(tooltip) = snapshot.tooltip {
-        draw_tooltip(tooltip, theme, area, buf);
+        draw_tooltip(tooltip, theme, snapshot.colors, area, buf);
     }
 }
 
@@ -260,7 +362,7 @@ fn draw_lines(snapshot: &ChartSnapshot<'_>, theme: &ChartTheme, area: Rect, buf:
     let up = |y: f32| f64::from(y1 - y);
     let across = |x: f32| f64::from(x);
     let draw = |ctx: &mut Context<'_>, line: &LineMark| {
-        let colour = theme.paint(line.paint);
+        let colour = theme.paint(line.paint, snapshot.colors);
         let points: &[PointMark] =
             &snapshot.points[line.start..line.end.min(snapshot.points.len())];
         match line.style {
@@ -295,9 +397,11 @@ fn draw_lines(snapshot: &ChartSnapshot<'_>, theme: &ChartTheme, area: Rect, buf:
                         color: colour,
                     });
                 }
+                let mut phase = 0.0;
                 for pair in points.windows(2) {
                     let (a, b) = (&pair[0], &pair[1]);
                     if b.gap {
+                        phase = 0.0;
                         continue;
                     }
                     let entry = b.extent.map_or(b.y, |e| e.first);
@@ -321,13 +425,26 @@ fn draw_lines(snapshot: &ChartSnapshot<'_>, theme: &ChartTheme, area: Rect, buf:
                             x += 0.5;
                         }
                     }
-                    ctx.draw(&Segment {
-                        x1: across(a.x),
-                        y1: up(a.y),
-                        x2: across(b.x),
-                        y2: up(entry),
-                        color: colour,
-                    });
+                    let (from, to) = ((across(a.x), up(a.y)), (across(b.x), up(entry)));
+                    let stretches = match line.dash {
+                        // A dashed line, its pattern running on across
+                        // its points.
+                        Some(dash) => {
+                            let (stretches, next) = dashes(from, to, dash, phase);
+                            phase = next;
+                            stretches
+                        }
+                        None => vec![[from, to]],
+                    };
+                    for [(x1, y1), (x2, y2)] in stretches {
+                        ctx.draw(&Segment {
+                            x1,
+                            y1,
+                            x2,
+                            y2,
+                            color: colour,
+                        });
+                    }
                 }
                 // A point alone between gaps still shows.
                 let alone: Vec<(f64, f64)> = (points.iter().enumerate())
@@ -371,7 +488,7 @@ fn draw_lines(snapshot: &ChartSnapshot<'_>, theme: &ChartTheme, area: Rect, buf:
         let (x, y) = (point.x.floor() as i64, point.y.floor() as i64);
         let (x, y) = (x + i64::from(area.x), y + i64::from(area.y));
         if cells.contains(ratatui::layout::Position::new(x as u16, y as u16)) && x >= 0 && y >= 0 {
-            let style = Style::new().fg(theme.paint(point.paint));
+            let style = Style::new().fg(theme.paint(point.paint, snapshot.colors));
             buf[(x as u16, y as u16)].set_symbol("●").set_style(style);
         }
     }
@@ -381,13 +498,14 @@ fn draw_lines(snapshot: &ChartSnapshot<'_>, theme: &ChartTheme, area: Rect, buf:
 fn draw_tooltip(
     tooltip: &binnacle_chart::Tooltip,
     theme: &ChartTheme,
+    declared: &[palette::Color],
     area: Rect,
     buf: &mut Buffer,
 ) {
     let bold = theme.tooltip.add_modifier(Modifier::BOLD);
     let mut lines = vec![Line::styled(tooltip.title.clone(), bold)];
     for row in &tooltip.rows {
-        let swatch = Span::styled("■ ", Style::new().fg(theme.paint(row.paint)));
+        let swatch = Span::styled("■ ", Style::new().fg(theme.paint(row.paint, declared)));
         let text = Span::styled(format!("{}  {}", row.title, row.value), theme.tooltip);
         lines.push(Line::from(vec![swatch, text]));
         // A bucket's figures under its row, a few to a line.
@@ -449,14 +567,16 @@ fn draw(snapshot: &ChartSnapshot<'_>, theme: &ChartTheme, area: Rect, buf: &mut 
     // bucket shaded in the neutral one; a cell holds the run that covers
     // most of it.
     for run in snapshot.runs {
+        let colour = |p| theme.paint(p, snapshot.colors);
         let (colour, symbol) = match run.mixed() {
-            true => (theme.paint(Paint::Level(Level::Neutral)), "░"),
-            false if run.flags.picked => (theme.paint(run.paint), "▓"),
-            false => (theme.paint(run.paint), "█"),
+            true => (colour(Paint::Level(Level::Neutral)), "░"),
+            false => (colour(run.paint), fill(run.variant, run.flags.picked)),
         };
-        let style = match run.mixed() {
-            true => Style::new().fg(colour),
-            false => Style::new().fg(colour).bg(colour),
+        // A solid run fills its cells; a shaded or hatched one shows its
+        // glyph.
+        let style = match symbol {
+            "█" => Style::new().fg(colour).bg(colour),
+            _ => Style::new().fg(colour),
         };
         let r = run.rect;
         let (x0, x1) = (r.x.round() as i64, (r.x + r.width).round() as i64);
@@ -474,12 +594,12 @@ fn draw(snapshot: &ChartSnapshot<'_>, theme: &ChartTheme, area: Rect, buf: &mut 
     if snapshot.vertical {
         // A bar gauge's fills run across, to an eighth of a cell.
         for bar in snapshot.bars {
-            let colour = Style::new().fg(theme.paint(bar.paint));
+            let colour = Style::new().fg(theme.paint(bar.paint, snapshot.colors));
             let r = bar.rect;
             let (x0, end) = (r.x.round() as i64, ((r.x + r.width) * 8.0).round() as i64);
             let y = r.y.round() as i64;
             for x in x0..end.div_euclid(8) {
-                put(x, y, if bar.flags.picked { "▓" } else { "█" }, colour);
+                put(x, y, fill(bar.variant, bar.flags.picked), colour);
             }
             let part = end.rem_euclid(8) as usize;
             if part > 0 {
@@ -488,7 +608,7 @@ fn draw(snapshot: &ChartSnapshot<'_>, theme: &ChartTheme, area: Rect, buf: &mut 
         }
     }
     for arc in snapshot.arcs {
-        draw_arc(arc, theme, &mut put);
+        draw_arc(arc, theme, snapshot.colors, &mut put);
     }
     if let Some(bar) = snapshot.scrollbar {
         let along = |r: binnacle_core::Rect| match snapshot.vertical {
@@ -514,7 +634,7 @@ fn draw(snapshot: &ChartSnapshot<'_>, theme: &ChartTheme, area: Rect, buf: &mut 
         }
     }
     for bar in snapshot.bars.iter().filter(|_| !snapshot.vertical) {
-        let colour = Style::new().fg(theme.paint(bar.paint));
+        let colour = Style::new().fg(theme.paint(bar.paint, snapshot.colors));
         let r = bar.rect;
         // In eighths of a cell, the bar's top and bottom.
         let top = (r.y * 8.0).round() as i64;
@@ -523,30 +643,31 @@ fn draw(snapshot: &ChartSnapshot<'_>, theme: &ChartTheme, area: Rect, buf: &mut 
         for row in top.div_euclid(8)..=(end - 1).div_euclid(8) {
             let (cell_top, cell_end) = (row * 8, row * 8 + 8);
             let filled = end.min(cell_end) - top.max(cell_top);
-            let symbol = if filled >= 8 && bar.flags.picked {
-                '▓'
-            } else if filled >= 8 {
-                '█'
+            let symbol = if filled >= 8 {
+                fill(bar.variant, bar.flags.picked).to_owned()
             } else if end >= cell_end {
-                LOWER[filled as usize]
+                LOWER[filled as usize].to_string()
             } else {
-                UPPER[filled as usize]
+                UPPER[filled as usize].to_string()
             };
-            if symbol == ' ' {
+            if symbol == " " {
                 continue;
             }
-            let symbol = symbol.to_string();
             for x in x0..x1 {
                 put(x, row, &symbol, colour);
             }
         }
     }
     for entry in snapshot.legend {
-        let style = Style::new().fg(theme.paint(entry.paint));
+        let style = Style::new().fg(theme.paint(entry.paint, snapshot.colors));
+        let swatch = match entry.variant {
+            Variant::Solid => "■",
+            variant => fill(variant, false),
+        };
         put(
             entry.swatch.x.round() as i64,
             entry.swatch.y.round() as i64,
-            "■",
+            swatch,
             style,
         );
     }
@@ -580,14 +701,19 @@ const BRAILLE: [[u32; 4]; 2] = [[0x01, 0x02, 0x04, 0x40], [0x08, 0x10, 0x20, 0x8
 /// the filled share in the mark's paint, the rest as the track. A share
 /// smaller than half a cell's dots therefore shows as an empty ring; the
 /// value beside it still says it.
-fn draw_arc(arc: &ArcMark, theme: &ChartTheme, put: &mut impl FnMut(i64, i64, &str, Style)) {
+fn draw_arc(
+    arc: &ArcMark,
+    theme: &ChartTheme,
+    declared: &[palette::Color],
+    put: &mut impl FnMut(i64, i64, &str, Style),
+) {
     let b = arc.bounds();
     let (rx, ry) = arc.radius;
     if rx <= 0.0 || ry <= 0.0 {
         return;
     }
     let tau = std::f32::consts::TAU;
-    let fill = Style::new().fg(theme.paint(arc.paint));
+    let fill = Style::new().fg(theme.paint(arc.paint, declared));
     for y in b.y.floor() as i64..(b.y + b.height).ceil() as i64 {
         for x in b.x.floor() as i64..(b.x + b.width).ceil() as i64 {
             let (mut bits, mut filled, mut dots) = (0u32, 0, 0);

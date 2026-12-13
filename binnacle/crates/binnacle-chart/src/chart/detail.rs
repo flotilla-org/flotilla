@@ -468,7 +468,7 @@ impl Chart {
             ..Default::default()
         };
         self.raw = match mode {
-            Mode::Rows => self.applied.raw_fields(),
+            Mode::Rows => self.read_fields(),
             Mode::Buckets(_) => None,
         };
         self.read = Read::default();

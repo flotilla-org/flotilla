@@ -17,7 +17,8 @@ use super::detail::Figures;
 use super::{Chart, Geometry, Marks, number};
 use crate::scale::{Scale, nice};
 use crate::snapshot::{
-    BarMark, Extent, LegendEntry, LineMark, MarkFlags, MarkId, PointMark, TextPlacement,
+    BUSY_LINE_WIDTH, BUSY_LINES, BarMark, Extent, LINE_WIDTH, LegendEntry, LineMark, MarkFlags,
+    MarkId, PointMark, TextPlacement, dash_of,
 };
 use crate::spec::{Bins, ChartSpec, Fill, SeriesStyle, TimeWindow};
 use crate::text::TextStyle;
@@ -360,7 +361,8 @@ impl Chart {
                     let Some(x) = cell(0).as_ref().and_then(|v| self.time_of(v)) else {
                         continue;
                     };
-                    let label = ts.series.map(|_| cell(w - 1).unwrap_or(Value::Null));
+                    let label =
+                        (ts.series).map(|_| cell(1 + measures.len()).unwrap_or(Value::Null));
                     for &(m, yi, value) in &measures {
                         let text = label.as_ref().map(|l| self.stable(l, ts.series));
                         let series = made_key((text.as_deref(), m));
@@ -926,8 +928,18 @@ impl Chart {
         let pixel = self.pixel_width().map(|w| w as f64);
         let closed = self.closed_domain();
         let declared = self.declared_spacing();
+        // Past a few line series, strokes widen so each stays clear.
+        let drawn = lines.len();
+        let width = match drawn > BUSY_LINES {
+            true => BUSY_LINE_WIDTH,
+            false => LINE_WIDTH,
+        };
         for (i, (line, bases)) in lines.iter().zip(&stacked).enumerate() {
-            let paint = self.paint(line.key);
+            let series = line.label.as_ref().map(super::timeline::identity);
+            let paint = self
+                .series_paint(line.key, &line.title, series.as_deref())
+                .0;
+            let variant = paint.variant();
             let (axis, factor) = axes.of(line.measure);
             let at = |v: f64| at_on(axis, v);
             let start = marks.points.len();
@@ -971,6 +983,7 @@ impl Chart {
                     }
                     let (yt, yb) = (at(top), at(base));
                     marks.bars.push(BarMark {
+                        variant,
                         rect: Rect {
                             x: px0,
                             y: yt.min(yb),
@@ -1028,6 +1041,9 @@ impl Chart {
                 marks.lines.push(LineMark {
                     series: line.key,
                     paint,
+                    variant,
+                    width,
+                    dash: dash_of(variant, width),
                     start,
                     end: marks.points.len(),
                     style,
@@ -1077,8 +1093,12 @@ impl Chart {
                 if end > s.width {
                     break;
                 }
-                let paint = self.paint(line.key);
+                let series = line.label.as_ref().map(super::timeline::identity);
+                let paint = self
+                    .series_paint(line.key, &line.title, series.as_deref())
+                    .0;
                 marks.legend.push(LegendEntry {
+                    variant: paint.variant(),
                     swatch: Rect {
                         x,
                         y: 0.0,

@@ -17,6 +17,48 @@ impl Rgb {
     pub fn hex(self) -> String {
         format!("#{:02X}{:02X}{:02X}", self.0, self.1, self.2)
     }
+
+    /// A colour written `#rrggbb` (either case); `None` for anything else.
+    pub fn parse(text: &str) -> Option<Rgb> {
+        let hex = text.strip_prefix('#')?;
+        if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+        Some(Rgb(byte(0)?, byte(2)?, byte(4)?))
+    }
+}
+
+/// A colour a schema or a Chart Spec declares, for light and dark themes:
+/// a domain's own colour (a label's, a provider's brand), which reaches
+/// hosts as it is rather than as a semantic Paint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Color {
+    pub light: Rgb,
+    pub dark: Rgb,
+}
+
+impl Color {
+    /// One colour in both themes.
+    pub fn both(rgb: Rgb) -> Color {
+        Color {
+            light: rgb,
+            dark: rgb,
+        }
+    }
+
+    /// `#rrggbb`, the same in both themes; `None` for anything else.
+    pub fn parse(text: &str) -> Option<Color> {
+        Rgb::parse(text).map(Color::both)
+    }
+
+    /// A light and a dark `#rrggbb`; `None` unless both are colours.
+    pub fn pair(light: &str, dark: &str) -> Option<Color> {
+        Some(Color {
+            light: Rgb::parse(light)?,
+            dark: Rgb::parse(dark)?,
+        })
+    }
 }
 
 /// One of the 16 ANSI colours, for a terminal without RGB. Chosen by hand

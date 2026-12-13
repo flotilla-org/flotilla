@@ -125,9 +125,6 @@ pub(super) struct Timeline {
     pub history: Option<HistoryRead>,
     /// The entities drawn as columns of last states, by their identity.
     pub bucketed: HashMap<String, bool>,
-    /// The states without a declared category, in the order first seen:
-    /// each keeps its paint.
-    pub states: Vec<String>,
     pub drawn: Vec<RunMark>,
 }
 
@@ -415,29 +412,24 @@ impl Chart {
         })
     }
 
-    /// A state's paint: its category's level where it declares one, else
-    /// its category's index, past the declared ones in the order first
-    /// seen.
+    /// A state's paint, by the colour rules: the spec's `colors` for its
+    /// label, its category's `color` or its colour source's, its
+    /// category's level, else its category's index, past the declared
+    /// ones in the order first seen.
     fn state_paint(&mut self, state: &Value) -> Paint {
         let text = identity(state);
+        let label = self.state_text(state);
         let key = self.timeline_spec().map(|st| st.state);
-        let facts = key.and_then(|k| self.fields.get(&k)).map(|f| &f.facts);
-        if let Some(level) = facts.and_then(|f| f.category_level(&text)) {
-            return Paint::Level(level);
-        }
-        let declared = facts.map_or(0, |f| f.categories.len());
-        if let Some(i) = facts.and_then(|f| f.categories.iter().position(|c| c.value == text)) {
-            return Paint::Category(i as u32);
-        }
-        let seen = &mut self.timeline.states;
-        let i = match seen.iter().position(|s| *s == text) {
-            Some(i) => i,
-            None => {
-                seen.push(text);
-                seen.len() - 1
-            }
+        let facts = key
+            .and_then(|k| self.fields.get(&k))
+            .map(|f| f.facts.clone());
+        let painting = super::colors::Painting {
+            label: &label,
+            value: Some(&text),
+            facts: facts.as_ref(),
+            category: true,
         };
-        Paint::Category((declared + i) as u32)
+        self.resolve(painting).0
     }
 
     /// The state as the state field writes it.
@@ -601,6 +593,7 @@ impl Chart {
                     start: Timestamp::from_unix_millis(s.start),
                     end: s.end.map(Timestamp::from_unix_millis),
                     paint,
+                    variant: paint.variant(),
                     changes: s.changes,
                     flags: MarkFlags::default(),
                 };

@@ -228,6 +228,17 @@ pub fn figure_value(figure: Option<Figure>) -> Value {
 
 /// An item's label: the value of the innermost level on its group path, as
 /// text; nothing for an item with none.
+/// The text of `key`'s group value at `depth` of its path.
+fn level(source: &impl ChartSource, key: Key, depth: usize) -> Value {
+    match source
+        .path(key)
+        .and_then(|p| p.get(depth).map(|(_, v)| v.clone()))
+    {
+        Some(binnacle_core::Value::Text(text)) => Value::Text(text),
+        _ => Value::Null,
+    }
+}
+
 fn label(source: &impl ChartSource, key: Key) -> Value {
     match source
         .path(key)
@@ -367,8 +378,18 @@ pub fn frame_with_history<'c, 'h>(
         let Some(range) = range else { continue };
         let keys = source.keys(axis, range.clone());
         chart.set_window(axis, range.start, &keys);
-        let labels: Vec<Value> = keys.iter().map(|&k| label(source, k)).collect();
+        // With a colour source, a column's path ends with its series and
+        // then its colour.
+        let colors = chart.color_level().filter(|_| axis == Axis::Cols);
+        let labels: Vec<Value> = match colors {
+            Some(at) => keys.iter().map(|&k| level(source, k, at - 1)).collect(),
+            None => keys.iter().map(|&k| label(source, k)).collect(),
+        };
         chart.set_labels(axis, range.start, &labels);
+        if let Some(at) = colors {
+            let values: Vec<Value> = keys.iter().map(|&k| level(source, k, at)).collect();
+            chart.set_colors(range.start, &values);
+        }
     }
     if let (Some((rows, _)), Some(fields)) = (chart.missing_values(), chart.raw_fields()) {
         let fields = fields.to_vec();
@@ -405,6 +426,8 @@ pub struct ChartFrame {
     pub shown: Option<Shown>,
     pub texts: Vec<TextPlacement>,
     pub legend: Vec<LegendEntry>,
+    /// The colours `Paint::Declared` indexes.
+    pub colors: Vec<binnacle_format::palette::Color>,
     pub tooltip: Option<Tooltip>,
     pub summary: ChartSummary,
     pub unbound: Vec<String>,
@@ -528,6 +551,10 @@ impl<R> ChartScenario<R> {
             count: self.source_count,
         };
         let mut log = Vec::new();
+        // With a colour source a column's series is the level before its
+        // colour (as last asked for: the frame that first asks for one is
+        // labelled as before).
+        let series = self.chart.color_level().map(|at| at - 1);
         let history = self
             .history
             .as_deref_mut()
@@ -539,14 +566,21 @@ impl<R> ChartScenario<R> {
             self.surface,
             &mut log,
         );
-        let name = |key: Key| match source.path(key).and_then(|p| p.last().cloned()) {
-            Some((_, binnacle_core::Value::Text(text))) => text,
-            _ => String::new(),
+        let name = |key: Key, depth: Option<usize>| {
+            let path = source.path(key);
+            let at = path.and_then(|p| match depth {
+                Some(d) => p.get(d).cloned(),
+                None => p.last().cloned(),
+            });
+            match at {
+                Some((_, binnacle_core::Value::Text(text))) => text,
+                _ => String::new(),
+            }
         };
         let labels = s
             .bars
             .iter()
-            .map(|b| (name(b.key), name(b.series)))
+            .map(|b| (name(b.key, None), name(b.series, series)))
             .collect();
         let frame = ChartFrame {
             generation: s.generation,
@@ -559,6 +593,7 @@ impl<R> ChartScenario<R> {
             shown: s.shown,
             texts: s.texts.to_vec(),
             legend: s.legend.to_vec(),
+            colors: s.colors.to_vec(),
             tooltip: s.tooltip.cloned(),
             summary: s.summary.clone(),
             unbound: s.unbound.to_vec(),
