@@ -826,7 +826,9 @@ async fn a_vessels_teardown_closes_its_feeders_session_log_first() {
     append_to(&rollout, b"{\"type\":\"turn\",\"n\":1}\n");
     // Whether the shipper's poll finds the append before the teardown does is not this test's to
     // pin. Either way, once the teardown returns the stream must hold the whole file, and be
-    // closed. The teardown is not `held`: it waits on timers, which a busy runtime never fires.
+    // closed. The teardown is not `held`: its close reads the transcript through the vessel's agent,
+    // as the shipper's polls and `turn_ended` above do unheld, and that read waits on virtual time;
+    // held, it never returns.
 
     let backing = stand_in.handle().await.expect("provisioned handle").backing_id().to_owned();
     DockerControllerRuntime { state: Arc::clone(&stand_in.state) }.destroy(stand_in.env_id.as_str(), &backing).await.expect("teardown");
