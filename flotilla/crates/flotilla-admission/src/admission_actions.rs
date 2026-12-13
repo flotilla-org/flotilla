@@ -489,7 +489,11 @@ impl AdmissionActions<'_> {
                 description: command.description().to_string(),
             });
             let result = match self.port.project_register(target).await {
-                Ok((name, members)) => CommandValue::ProjectRegistered { name, members, moved_from: None },
+                Ok(registration) => CommandValue::ProjectRegistered {
+                    name: registration.name,
+                    members: registration.members,
+                    moved_from: registration.moved_from.map(|path| path.display().to_string()),
+                },
                 Err(message) => CommandValue::Error { message },
             };
             self.events.finish(id, empty_identity, result);

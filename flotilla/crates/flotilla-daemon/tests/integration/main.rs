@@ -16,6 +16,7 @@ mod overlay_replication;
 mod owner_routing;
 mod planner_hosts;
 mod project_cli;
+mod project_clones;
 mod project_directories;
 mod reconciled_remote_turn;
 mod session_logs;
