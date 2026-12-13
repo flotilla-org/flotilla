@@ -496,7 +496,7 @@ impl Grid {
     /// - An anchor inside the Gap after its item keeps its place in the Gap:
     ///   only the item part of its offset is scaled, so the item stays
     ///   scrolled past whether it grows or shrinks.
-    /// - Content sizes ([`Grid::set_keys_sized`]) are not refreshed: re-send
+    /// - Content sizes ([`Grid::set_window_sized`]) are not refreshed: re-send
     ///   the Window with sizes measured at the new text size.
     pub fn set_default_size(&mut self, axis: Axis, size: f32) {
         if self.axis_mut(axis).set_default_size(size) {
