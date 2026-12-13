@@ -757,7 +757,7 @@ pub unsafe extern "C" fn binnacle_group_layer_poll_batch(
 
 /// # Safety
 /// `layer` is NULL or a live handle; `answer` is NULL or valid for a read,
-/// as [`BinnacleGroupAnswer::to_core`] requires.
+/// as `BinnacleGroupAnswer::to_core` requires.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn binnacle_group_layer_answer(
     layer: *mut BinnacleGroupLayer,

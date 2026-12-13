@@ -1,6 +1,6 @@
 //! The CLI surface of a binnacle table that needs no terminal library: the
-//! flags ([`Flags`], and with the `clap` feature [`FlagArgs`]), the printer
-//! ([`print`], [`Format`]) and the table a CLI host gives them
+//! flags ([`Flags`], and with the `clap` feature `FlagArgs`), the printer
+//! ([`print()`], [`Format`]) and the table a CLI host gives them
 //! ([`CliTable`]). Nothing here depends on ratatui or crossterm, so a CLI
 //! outside `binnacle-ratatui` can take the same flags and print the same
 //! output. The inline viewport (`run_inline`) stays in `binnacle-ratatui`,

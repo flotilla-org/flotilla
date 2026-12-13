@@ -14,7 +14,7 @@ use serde_json::Value as Json;
 use crate::CliTable;
 use crate::width::width;
 
-/// How [`print`] writes a table.
+/// How [`print()`] writes a table.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "clap", derive(clap::ValueEnum))]
 pub enum Format {
@@ -77,7 +77,7 @@ pub fn print<T: CliTable>(
     Ok(())
 }
 
-/// What [`print`] says of a partial table of which `read` rows came and
+/// What [`print()`] says of a partial table of which `read` rows came and
 /// `shown` show (fewer under a filter). The library doesn't know the host's
 /// flags, so the advice on reading more is the host's `hint`, if it has
 /// one, added after the note.

@@ -16,7 +16,7 @@ const PERIOD: Duration = Duration::from_secs(2);
 const HALF_WIDTH: f32 = 5.0;
 
 /// A band sweeping from left to right across `width` cells once every
-/// [`PERIOD`], starting and ending off either edge so it enters and leaves
+/// `PERIOD`, starting and ending off either edge so it enters and leaves
 /// smoothly. Its colour blends from the Theme's `shimmer_base` to its
 /// `shimmer_highlight` at the band's centre. Without full RGB colour (or
 /// when either Shimmer colour is not RGB) the band steps through dim,

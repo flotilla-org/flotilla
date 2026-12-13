@@ -939,7 +939,7 @@ impl HeaderMenu {
     /// the pin lines and the grouping lines (scrolled to the cursor when
     /// they don't fit), then where the axis hides the actions (Hide and
     /// Show only naming how many items they reach), the hidden items
-    /// numbered (scrolled to the cursor past [`LIST_ROWS`]), Show all, a
+    /// numbered (scrolled to the cursor past `LIST_ROWS`), Show all, a
     /// hint after a hide past the cap, and the keys.
     pub fn render(
         &self,

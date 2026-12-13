@@ -231,7 +231,7 @@ pub fn format(
 }
 
 /// The stable text of `value`: what stays true as time passes, for search,
-/// filters, copy and assistive tech to read. It is [`format`]'s, except that
+/// filters, copy and assistive tech to read. It is [`format()`]'s, except that
 /// a date is always absolute, whatever the column's role or options, so a
 /// cached or matched `3m ago` never goes stale.
 pub fn format_stable(

@@ -1,5 +1,5 @@
 //! A CLI host for any Table Source ([`CliTable`]), described tables first:
-//! print a table as aligned text, TSV, JSON or JSON lines ([`print`]), take
+//! print a table as aligned text, TSV, JSON or JSON lines ([`print()`]), take
 //! the usual flags ([`Flags`]), or open the full widget inline below the
 //! prompt, or full screen ([`Presentation`]), and hand back what the user
 //! picked ([`run_inline`]). Each applies a [`binnacle_layout::Layout`]

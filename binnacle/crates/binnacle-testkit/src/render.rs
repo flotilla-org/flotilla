@@ -32,7 +32,7 @@ const MAX_CANVAS: (usize, usize) = (160, 60);
 /// axis: reason`. An applied View Spec that
 /// sorts adds `sort`, as the rows' sort with `key^` or `keyv` per column
 /// (then `cols` and the columns' sort, if any); one that filters adds
-/// `filter` (see [`view_text`]), an unanswered request `requested` with
+/// `filter` (see `view_text`), an unanswered request `requested` with
 /// both, and an answered one the source left part of out `wanted, not
 /// applied`. Unfiltered counts the Table Source gave add `totals`. A Find Query
 /// adds `find` (and `by cols` for that order), the current match `match

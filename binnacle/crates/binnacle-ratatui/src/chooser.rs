@@ -25,7 +25,7 @@ const LIMIT: u64 = 1000;
 const LIST_ROWS: usize = 12;
 
 /// The chooser of an axis whose Table Source hides: every item shown (the
-/// first [`LIMIT`] of them, in the axis's order) then every hidden one, each
+/// first `LIMIT` of them, in the axis's order) then every hidden one, each
 /// ticked while shown. The host hands it the items with
 /// [`Chooser::fetch`] after opening it.
 ///

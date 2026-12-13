@@ -2220,7 +2220,7 @@ fn placement_tag(placement: Placement) -> u32 {
 }
 
 impl From<&Level> for BinnacleLevel {
-    /// The level with its bucket NULL: [`CLevels`] points it at one.
+    /// The level with its bucket NULL: `CLevels` points it at one.
     fn from(level: &Level) -> Self {
         #[allow(unreachable_patterns)] // Levels added to the Grid later are OTHER.
         let (kind, field, subtotal) = match level {
@@ -2732,7 +2732,7 @@ pub unsafe extern "C" fn binnacle_grid_set_window_sized(
 
 /// # Safety
 /// `grid` is NULL or a live handle; a non-NULL `outlines` is valid for `len`
-/// reads, each as [`BinnacleOutline::to_core`] requires.
+/// reads, each as `BinnacleOutline::to_core` requires.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn binnacle_grid_set_outlines(
     grid: *mut BinnacleGrid,
@@ -2936,7 +2936,7 @@ unsafe fn id_table(names: *const BinnacleNames) -> Option<IdTable<JsonId, JsonId
 }
 
 /// # Safety
-/// `grid` is NULL or a live handle; `names` as for [`id_table`]; `json` is
+/// `grid` is NULL or a live handle; `names` as for `id_table`; `json` is
 /// valid for `len` reads (or NULL with `len` 0).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn binnacle_grid_load_layout(
@@ -2964,7 +2964,7 @@ pub unsafe extern "C" fn binnacle_grid_load_layout(
 }
 
 /// # Safety
-/// `grid` is NULL or a live handle; `names` as for [`id_table`]; `out` is
+/// `grid` is NULL or a live handle; `names` as for `id_table`; `out` is
 /// NULL or valid for a write.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn binnacle_grid_save_layout(
@@ -4170,7 +4170,7 @@ unsafe fn aggregate_value(value: *const BinnacleAggregateValue) -> Option<Aggreg
 }
 
 /// # Safety
-/// `grid` is NULL or a live handle; `value` as for [`aggregate_value`].
+/// `grid` is NULL or a live handle; `value` as for `aggregate_value`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn binnacle_grid_add_value(
     grid: *mut BinnacleGrid,
@@ -4188,7 +4188,7 @@ pub unsafe extern "C" fn binnacle_grid_add_value(
 }
 
 /// # Safety
-/// `grid` is NULL or a live handle; `value` as for [`aggregate_value`].
+/// `grid` is NULL or a live handle; `value` as for `aggregate_value`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn binnacle_grid_remove_value(
     grid: *mut BinnacleGrid,
@@ -4523,7 +4523,7 @@ unsafe fn condition(condition: *const BinnacleCondition) -> Option<Condition> {
 }
 
 /// # Safety
-/// `grid` is NULL or a live handle; `condition` as for [`condition`].
+/// `grid` is NULL or a live handle; `condition` as for `condition`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn binnacle_grid_add_condition(
     grid: *mut BinnacleGrid,
@@ -4542,7 +4542,7 @@ pub unsafe extern "C" fn binnacle_grid_add_condition(
 }
 
 /// # Safety
-/// `grid` is NULL or a live handle; `condition` as for [`condition`].
+/// `grid` is NULL or a live handle; `condition` as for `condition`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn binnacle_grid_remove_condition(
     grid: *mut BinnacleGrid,
@@ -4561,7 +4561,7 @@ pub unsafe extern "C" fn binnacle_grid_remove_condition(
 }
 
 /// # Safety
-/// `grid` is NULL or a live handle; `from` and `to` as for [`condition`].
+/// `grid` is NULL or a live handle; `from` and `to` as for `condition`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn binnacle_grid_replace_condition(
     grid: *mut BinnacleGrid,
@@ -4581,7 +4581,7 @@ pub unsafe extern "C" fn binnacle_grid_replace_condition(
 }
 
 /// # Safety
-/// `grid` is NULL or a live handle; `condition` as for [`condition`].
+/// `grid` is NULL or a live handle; `condition` as for `condition`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn binnacle_grid_add_slicer(
     grid: *mut BinnacleGrid,
@@ -4599,7 +4599,7 @@ pub unsafe extern "C" fn binnacle_grid_add_slicer(
 }
 
 /// # Safety
-/// `grid` is NULL or a live handle; `condition` as for [`condition`].
+/// `grid` is NULL or a live handle; `condition` as for `condition`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn binnacle_grid_remove_slicer(
     grid: *mut BinnacleGrid,
@@ -4617,7 +4617,7 @@ pub unsafe extern "C" fn binnacle_grid_remove_slicer(
 }
 
 /// # Safety
-/// `grid` is NULL or a live handle; `from` and `to` as for [`condition`].
+/// `grid` is NULL or a live handle; `from` and `to` as for `condition`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn binnacle_grid_replace_slicer(
     grid: *mut BinnacleGrid,
