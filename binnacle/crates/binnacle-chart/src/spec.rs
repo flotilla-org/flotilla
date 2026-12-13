@@ -391,8 +391,10 @@ impl From<TimeSeriesSpec> for ChartSpec {
 /// A `state-timeline`: each entity's runs of states over time, an entity
 /// row each. `time` names the current run's start field, which inference
 /// fills from the `since` role where the spec leaves it out (#489), and
-/// `end`, when given, the field that ends the current run. It draws once
-/// state timelines are built (#488); until then it shows nothing.
+/// `end`, when given, the field that ends the current run. Its source is
+/// a current-state table, a row per entity: the band axis is its rows, read
+/// through a Window, and its past runs come from recording each row's
+/// changes and from a history source ([`History`](crate::History)).
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct StateTimelineSpec {
@@ -588,8 +590,16 @@ impl ChartSpec {
     }
 
     /// The base fields a raw time series reads from each row, in order: its
-    /// time, its measures' fields, then its series.
+    /// time, its measures' fields, then its series. A state timeline reads
+    /// its row, state, start and end fields, the last two where it has
+    /// them.
     pub fn raw_fields(&self) -> Option<Vec<Key>> {
+        if let ChartSpec::StateTimeline(st) = self {
+            let mut fields = vec![st.row, st.state];
+            fields.extend(st.time);
+            fields.extend(st.end);
+            return Some(fields);
+        }
         let ChartSpec::TimeSeries(ts) = self else {
             return None;
         };
@@ -600,6 +610,15 @@ impl ChartSpec {
         fields.extend(ts.y.iter().filter_map(|y| y.value.field));
         fields.extend(ts.series);
         Some(fields)
+    }
+
+    /// The window of time the spec shows by default, where it has one.
+    pub fn window(&self) -> Option<TimeWindow> {
+        match self {
+            ChartSpec::TimeSeries(ts) => ts.window,
+            ChartSpec::StateTimeline(st) => st.window,
+            _ => None,
+        }
     }
 
     /// The chart's own filter, variables unbound.

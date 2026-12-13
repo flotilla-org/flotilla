@@ -25,8 +25,11 @@ pub enum TextStyle {
     Legend,
     /// A stat's or a gauge's value, drawn large where the host can.
     Value,
-    /// What a stat or a gauge shows: its title or its label.
+    /// What a stat or a gauge shows: its title or its label; a band's
+    /// label down a state timeline's left.
     Label,
+    /// A label on a mark: a run's state, or a critical one's `!`.
+    Mark,
 }
 
 /// Texts measured are kept up to this many; past it the cache starts over.

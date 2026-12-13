@@ -8,7 +8,7 @@ use std::ops::Range;
 
 use binnacle_chart::{
     ArcMark, BarMark, Chart, ChartDamage, ChartEffect, ChartSnapshot, ChartSummary, LegendEntry,
-    LineMark, MarkId, PointMark, Shown, Surface, TextPlacement, TextStyle, Tooltip,
+    LineMark, MarkId, PointMark, RunMark, Shown, Surface, TextPlacement, TextStyle, Tooltip,
 };
 use binnacle_core::Scalar;
 use binnacle_core::{Axis, ChangeNotice, Key, Located, Position, Rect, StripItem, Thumb, ViewSpec};
@@ -170,6 +170,52 @@ impl<R> ChartSource for Grouped<'_, R> {
     }
 }
 
+/// A [`GroupedMemory`] that owns its rows: a history source a scenario
+/// holds beside its own.
+pub struct OwnedGrouped<R> {
+    pub rows: Vec<R>,
+    pub source: GroupedMemory<R>,
+}
+
+impl<R> OwnedGrouped<R> {
+    fn grouped(&mut self) -> Grouped<'_, R> {
+        Grouped {
+            source: &mut self.source,
+            rows: &self.rows,
+        }
+    }
+}
+
+impl<R> ChartSource for OwnedGrouped<R> {
+    fn view(&mut self, spec: &ViewSpec) -> Viewed {
+        self.grouped().view(spec)
+    }
+
+    fn keys(&mut self, axis: Axis, range: Range<Position>) -> Vec<Key> {
+        self.grouped().keys(axis, range)
+    }
+
+    fn path(&self, key: Key) -> Option<Path> {
+        self.source.path(key).cloned()
+    }
+
+    fn figure(&self, row: Key, col: Key) -> Option<Figure> {
+        self.source.cell(row, col)
+    }
+
+    fn locate(&mut self, axis: Axis, key: Key) -> Located {
+        self.grouped().locate(axis, key)
+    }
+
+    fn cell(&mut self, row: Key, field: Key) -> Value {
+        self.grouped().cell(row, field)
+    }
+
+    fn count(&self, axis: Axis) -> u64 {
+        self.source.count(axis)
+    }
+}
+
 /// A figure as the Typed Value a chart plots: a count as a whole number,
 /// a blank as nothing.
 pub fn figure_value(figure: Option<Figure>) -> Value {
@@ -200,6 +246,17 @@ pub fn settle(
     source: &mut impl ChartSource,
     char_width: f32,
 ) -> Vec<ChartEffect> {
+    settle_with_history(chart, source, None, char_width)
+}
+
+/// As [`settle`], a state timeline's history source answering
+/// `HistoryRequested` where there is one.
+pub fn settle_with_history<'h>(
+    chart: &mut Chart,
+    source: &mut impl ChartSource,
+    mut history: Option<&mut (dyn ChartSource + 'h)>,
+    char_width: f32,
+) -> Vec<ChartEffect> {
     let mut polled = Vec::new();
     while let Some(effect) = chart.poll_effect() {
         polled.push(effect.clone());
@@ -222,6 +279,24 @@ pub fn settle(
             ChartEffect::Locate(key) => {
                 let at = source.locate(Axis::Rows, key);
                 chart.located(key, at);
+            }
+            ChartEffect::HistoryRequested(spec) => {
+                let Some(history) = history.as_deref_mut() else {
+                    continue;
+                };
+                let notices = history.view(&spec).notices;
+                let counted = notices.iter().any(|(axis, n)| {
+                    *axis == Axis::Rows
+                        && matches!(n, ChangeNotice::Reset(_) | ChangeNotice::Refiltered(_))
+                });
+                for (axis, notice) in notices {
+                    if axis == Axis::Rows {
+                        chart.history_notice(notice);
+                    }
+                }
+                if !counted {
+                    chart.history_notice(ChangeNotice::Reset(history.count(Axis::Rows)));
+                }
             }
             ChartEffect::MeasureText(texts) => {
                 let widths: Vec<(String, TextStyle, f32)> = (texts.into_iter())
@@ -255,10 +330,39 @@ pub fn frame_logged<'c>(
     surface: Surface,
     log: &mut Vec<ChartEffect>,
 ) -> ChartSnapshot<'c> {
-    log.extend(settle(chart, source, 1.0));
+    frame_with_history(chart, source, None, surface, log)
+}
+
+/// As [`frame_logged`], with a state timeline's history source, whose rows
+/// the frame fills where the chart asks for them.
+pub fn frame_with_history<'c, 'h>(
+    chart: &'c mut Chart,
+    source: &mut impl ChartSource,
+    mut history: Option<&mut (dyn ChartSource + 'h)>,
+    surface: Surface,
+    log: &mut Vec<ChartEffect>,
+) -> ChartSnapshot<'c> {
+    log.extend(settle_with_history(
+        chart,
+        source,
+        history.as_deref_mut(),
+        1.0,
+    ));
     // The source's own count, or none since it went: the chart follows.
     chart.set_source_count(source.row_count());
     let requests = chart.begin_frame(surface);
+    if let (Some(range), Some(history), Some(fields)) = (
+        requests.history.clone(),
+        history.as_deref_mut(),
+        chart.history_fields().map(<[Key]>::to_vec),
+    ) {
+        let keys = history.keys(Axis::Rows, range.clone());
+        let values: Vec<Value> = (keys.iter())
+            .flat_map(|&r| fields.iter().map(move |&f| (r, f)))
+            .map(|(r, f)| history.cell(r, f))
+            .collect();
+        chart.set_history_values(range.start, &values);
+    }
     for (axis, range) in [(Axis::Cols, requests.cols), (Axis::Rows, requests.rows)] {
         let Some(range) = range else { continue };
         let keys = source.keys(axis, range.clone());
@@ -284,7 +388,7 @@ pub fn frame_logged<'c>(
         chart.set_values(rows.start, cols.start, col_keys.len(), &values);
     }
     // The Windows may have asked where the focused band went.
-    log.extend(settle(chart, source, 1.0));
+    log.extend(settle_with_history(chart, source, history, 1.0));
     chart.snapshot()
 }
 
@@ -295,6 +399,7 @@ pub struct ChartFrame {
     pub damage: ChartDamage,
     pub plot: Rect,
     pub bars: Vec<BarMark>,
+    pub runs: Vec<RunMark>,
     pub points: Vec<PointMark>,
     pub lines: Vec<LineMark>,
     pub shown: Option<Shown>,
@@ -372,6 +477,8 @@ pub struct ChartScenario<R> {
     /// A row count the source keeps apart from its rows, as a Described
     /// Table's `Count`; `None` for none, or one that went.
     pub source_count: Option<u64>,
+    /// A state timeline's history source, answering `HistoryRequested`.
+    pub history: Option<Box<dyn ChartSource>>,
 }
 
 impl<R> ChartScenario<R> {
@@ -385,6 +492,7 @@ impl<R> ChartScenario<R> {
             effects: Vec::new(),
             reads: Vec::new(),
             source_count: None,
+            history: None,
         }
     }
 
@@ -394,7 +502,11 @@ impl<R> ChartScenario<R> {
             source: &mut self.source,
             rows: &self.rows,
         };
-        let polled = settle(&mut self.chart, &mut source, self.char_width);
+        let history = self
+            .history
+            .as_deref_mut()
+            .map(|h| h as &mut dyn ChartSource);
+        let polled = settle_with_history(&mut self.chart, &mut source, history, self.char_width);
         self.effects.extend(polled);
     }
 
@@ -404,7 +516,11 @@ impl<R> ChartScenario<R> {
             source: &mut self.source,
             rows: &self.rows,
         };
-        let polled = settle(&mut self.chart, &mut grouped, self.char_width);
+        let history = self
+            .history
+            .as_deref_mut()
+            .map(|h| h as &mut dyn ChartSource);
+        let polled = settle_with_history(&mut self.chart, &mut grouped, history, self.char_width);
         self.effects.extend(polled);
         let mut source = Logged {
             source: &mut grouped,
@@ -412,7 +528,17 @@ impl<R> ChartScenario<R> {
             count: self.source_count,
         };
         let mut log = Vec::new();
-        let s = frame_logged(&mut self.chart, &mut source, self.surface, &mut log);
+        let history = self
+            .history
+            .as_deref_mut()
+            .map(|h| h as &mut dyn ChartSource);
+        let s = frame_with_history(
+            &mut self.chart,
+            &mut source,
+            history,
+            self.surface,
+            &mut log,
+        );
         let name = |key: Key| match source.path(key).and_then(|p| p.last().cloned()) {
             Some((_, binnacle_core::Value::Text(text))) => text,
             _ => String::new(),
@@ -427,6 +553,7 @@ impl<R> ChartScenario<R> {
             damage: s.damage,
             plot: s.plot,
             bars: s.bars.to_vec(),
+            runs: s.runs.to_vec(),
             points: s.points.to_vec(),
             lines: s.lines.to_vec(),
             shown: s.shown,
@@ -477,9 +604,21 @@ impl<R> ChartScenario<R> {
                     ChartEffect::ViewRequested(_)
                         | ChartEffect::MeasureText(_)
                         | ChartEffect::Locate(_)
+                        | ChartEffect::HistoryRequested(_)
                 )
             })
             .collect()
+    }
+
+    /// Deletes row `row`, as a delete on a live feed does: the source's
+    /// `Removed` goes to the chart.
+    pub fn remove(&mut self, row: usize) {
+        self.rows.remove(row);
+        let notices = self.source.source_mut().removed(&self.rows, &[row]);
+        self.source.refresh(&self.rows);
+        for (axis, notice) in notices {
+            self.chart.notice(axis, notice);
+        }
     }
 
     /// The rows are now `rows`, as after upserts and deletes on a live

@@ -65,6 +65,48 @@ impl BarMark {
     }
 }
 
+/// One run of a state timeline, or a bucket of several: its rect in host
+/// units, snapped to the host's resolution, on its entity's band. `key` is
+/// the entity's row Key, `start` and `end` the run's times (`end` `None`
+/// for a run still going, drawn to now). Where an entity's runs are more
+/// than one a logical column, each device column shows its last state and
+/// a column the state changed in is mixed: `changes` counts the changes in
+/// the mark, which the host draws `neutral` and hatched (`░` in a
+/// terminal). A run has none.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RunMark {
+    pub rect: Rect,
+    pub key: Key,
+    pub start: Timestamp,
+    pub end: Option<Timestamp>,
+    pub paint: Paint,
+    pub changes: u32,
+    pub flags: MarkFlags,
+}
+
+impl RunMark {
+    /// Whether the mark is a bucket the state changed in.
+    pub fn mixed(&self) -> bool {
+        self.changes > 0
+    }
+
+    /// The mark's identity: its entity's row Key, and a Key of the
+    /// chart's own making for its start (bit 62 set).
+    pub fn id(&self) -> MarkId {
+        MarkId {
+            key: self.key,
+            series: run_key(self.start),
+        }
+    }
+}
+
+/// The series Key a run's [`MarkId`] holds: its start, made a Key of the
+/// chart's own (bit 62 set).
+pub(crate) fn run_key(start: Timestamp) -> Key {
+    let ms = start.unix_millis() as u64;
+    Key((1 << 62) | (ms & ((1 << 62) - 1)))
+}
+
 /// One point of a time series: where it is in host units, snapped to the
 /// host's resolution, and `base`, the y its area or stack starts from. Its
 /// Key is its row's in a raw series, its bucket's in a bucketed one; a
@@ -278,6 +320,9 @@ pub struct ChartSnapshot<'a> {
     /// Where the marks draw; ticks and the legend sit outside it.
     pub plot: Rect,
     pub bars: &'a [BarMark],
+    /// A state timeline's runs, band by band down the plot, each band's in
+    /// order along x.
+    pub runs: &'a [RunMark],
     /// A time series's points, grouped by series in drawn order, and its
     /// series' lines over them.
     pub points: &'a [PointMark],

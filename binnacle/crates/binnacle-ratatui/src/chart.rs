@@ -38,6 +38,8 @@ pub struct ChartTheme {
     pub track: Style,
     /// The scrollbar's thumb.
     pub thumb: Style,
+    /// A label on a mark (a run's state), over the mark's colour.
+    pub mark: Style,
 }
 
 fn rgb(c: palette::Rgb) -> Color {
@@ -78,6 +80,7 @@ impl ChartTheme {
             label: Style::new(),
             track: Style::new().fg(Color::DarkGray),
             thumb: Style::new(),
+            mark: Style::new().fg(Color::Black),
         }
     }
 
@@ -168,6 +171,9 @@ pub fn render_chart(
     }
     for arc in snapshot.arcs.iter().filter(|a| lit(a.flags)) {
         highlight(arc.bounds());
+    }
+    for run in snapshot.runs.iter().filter(|r| lit(r.flags)) {
+        highlight(run.rect);
     }
     for point in snapshot.points.iter().filter(|p| lit(p.flags)) {
         highlight(binnacle_core::Rect {
@@ -439,6 +445,26 @@ fn draw(snapshot: &ChartSnapshot<'_>, theme: &ChartTheme, area: Rect, buf: &mut 
                 .set_style(style);
         }
     };
+    // A state timeline's runs fill their cells in their colour, a mixed
+    // bucket shaded in the neutral one; a cell holds the run that covers
+    // most of it.
+    for run in snapshot.runs {
+        let (colour, symbol) = match run.mixed() {
+            true => (theme.paint(Paint::Level(Level::Neutral)), "░"),
+            false if run.flags.picked => (theme.paint(run.paint), "▓"),
+            false => (theme.paint(run.paint), "█"),
+        };
+        let style = match run.mixed() {
+            true => Style::new().fg(colour),
+            false => Style::new().fg(colour).bg(colour),
+        };
+        let r = run.rect;
+        let (x0, x1) = (r.x.round() as i64, (r.x + r.width).round() as i64);
+        let y = r.y.round() as i64;
+        for x in x0..x1.max(x0 + 1) {
+            put(x, y, symbol, style);
+        }
+    }
     for track in snapshot.tracks {
         let y = track.y.round() as i64;
         for x in track.x.round() as i64..(track.x + track.width).round() as i64 {
@@ -530,6 +556,7 @@ fn draw(snapshot: &ChartSnapshot<'_>, theme: &ChartTheme, area: Rect, buf: &mut 
             TextStyle::Legend => theme.legend,
             TextStyle::Value => theme.value,
             TextStyle::Label => theme.label,
+            TextStyle::Mark => theme.mark,
         };
         let (x, y) = (text.x.round() as i64, text.y.round() as i64);
         if y < 0 || y >= i64::from(area.height) || x < 0 || x >= i64::from(area.width) {

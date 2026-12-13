@@ -146,6 +146,7 @@ dependencies = [
  "binnacle-memory",
  "binnacle-testkit",
  "hegeltest",
+ "serde_json",
  "unicode-width",
 ]
 

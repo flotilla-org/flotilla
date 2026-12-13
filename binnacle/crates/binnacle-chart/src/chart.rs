@@ -4,8 +4,10 @@
 mod detail;
 mod gauge;
 mod interact;
+mod runs;
 mod series;
 mod time;
+mod timeline;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ops::Range;
@@ -24,13 +26,14 @@ use crate::infer::{ChartSchema, GroupingSupport, Missing, assign_axes, check, fi
 use crate::scale::Scale;
 use crate::snapshot::{
     ArcMark, BarMark, ChartDamage, ChartSnapshot, ChartSummary, LegendEntry, LineMark, MarkFlags,
-    MarkId, Paint, PointMark, Shown, TextPlacement, Tooltip,
+    MarkId, Paint, PointMark, RunMark, Shown, TextPlacement, Tooltip,
 };
 use crate::spec::{ChartSpec, TimeWindow};
 use crate::text::{Measurer, TextMeasure, TextStyle};
 use interact::Focus;
 use series::{Time, at_ms};
 use time::MarkFocus;
+pub use timeline::{HISTORY_ROWS, History};
 
 /// The most columns (bars per band) a chart reads.
 pub const MAX_SERIES: u64 = 64;
@@ -69,19 +72,27 @@ pub enum ChartEffect {
     /// `x` on a raw mark: the host opens its row menu (the Row Actions) on
     /// that row, as the Grid's does.
     RowMenuRequested { row: Key },
+    /// A state timeline's history source ([`Chart::set_history`]), once
+    /// on open: present it as this View Spec says (its rows of changes in
+    /// the window, in order of time) and send its Change Notices to
+    /// [`Chart::history_notice`].
+    HistoryRequested(Box<ViewSpec>),
 }
 
 /// The Windows [`Chart::begin_frame`] asks the host to fill: `rows` the
-/// bands' Positions, `cols` the bars' (series and values) Positions.
+/// bands' Positions, `cols` the bars' (series and values) Positions, and
+/// `history` the history source's rows, whose values go to
+/// [`Chart::set_history_values`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ChartRequests {
     pub rows: Option<Range<Position>>,
     pub cols: Option<Range<Position>>,
+    pub history: Option<Range<Position>>,
 }
 
 impl ChartRequests {
     pub fn is_empty(&self) -> bool {
-        self.rows.is_none() && self.cols.is_none()
+        self.rows.is_none() && self.cols.is_none() && self.history.is_none()
     }
 }
 
@@ -234,6 +245,7 @@ impl ValueAxes {
 #[derive(Default)]
 struct Marks {
     bars: Vec<BarMark>,
+    runs: Vec<RunMark>,
     points: Vec<PointMark>,
     lines: Vec<LineMark>,
     arcs: Vec<ArcMark>,
@@ -319,6 +331,7 @@ pub struct Chart {
     points: Vec<PointMark>,
     lines: Vec<LineMark>,
     mark_focus: Option<MarkFocus>,
+    timeline: timeline::Timeline,
 }
 
 /// The row of the Window holding `position`, or `None` before the Window
@@ -378,11 +391,11 @@ impl Chart {
             points: Vec::new(),
             lines: Vec::new(),
             mark_focus: None,
+            timeline: timeline::Timeline::default(),
         };
         chart.raw = chart.applied.raw_fields();
-        if let ChartSpec::TimeSeries(ts) = &chart.applied {
-            (chart.time.default, chart.time.window) = (ts.window, ts.window);
-        }
+        chart.time.default = chart.applied.window();
+        chart.time.window = chart.time.default;
         chart.want_range();
         chart.request_view();
         chart
@@ -420,9 +433,12 @@ impl Chart {
         }
         self.applied = spec;
         self.raw = self.applied.raw_fields();
-        if let ChartSpec::TimeSeries(ts) = &self.applied {
-            (self.time.default, self.time.window) = (ts.window, ts.window);
-        }
+        (self.time.default, self.time.window) = (self.applied.window(), self.applied.window());
+        let history = self.timeline.history.take().map(|h| h.restarted());
+        self.timeline = timeline::Timeline {
+            history,
+            ..timeline::Timeline::default()
+        };
         self.time.requested = None;
         self.read = Read::default();
         self.values.clear();
@@ -520,6 +536,11 @@ impl Chart {
             _ => None,
         };
         let Some(count) = count else { return };
+        if let (Axis::Rows, ChangeNotice::Removed { at, n }, ChartSpec::StateTimeline(_)) =
+            (axis, notice, &self.applied)
+        {
+            self.record_removed(at, n);
+        }
         self.values.clear();
         match axis {
             Axis::Rows if continuous => {
@@ -557,7 +578,15 @@ impl Chart {
             true => (self.read.keys.len() as u64 != self.read.count).then_some(0..self.read.count),
             false => self.bands.window_request(),
         };
-        ChartRequests { rows, cols }
+        if matches!(self.applied, ChartSpec::StateTimeline(_)) {
+            self.ask_history();
+        }
+        let history = self.history_request();
+        ChartRequests {
+            rows,
+            cols,
+            history,
+        }
     }
 
     /// In a raw time series, the base fields each row's values are read
@@ -664,6 +693,7 @@ impl Chart {
         if self.probing() {
             self.probed();
         }
+        self.record();
     }
 
     /// Lays out the frame and returns the Snapshot, whose damage covers
@@ -702,29 +732,40 @@ impl Chart {
                 })
                 .collect()
         };
+        let bare_runs = |runs: &[RunMark]| -> Vec<RunMark> {
+            (runs.iter())
+                .map(|r| RunMark {
+                    flags: bare(r.flags),
+                    ..*r
+                })
+                .collect()
+        };
         let marks = unflagged(&new.bars, &new.arcs) != unflagged(&self.bars, &self.arcs)
+            || bare_runs(&new.runs) != bare_runs(&self.timeline.drawn)
             || new.tracks != self.tracks
             || bare_points(&new.points) != bare_points(&self.points)
             || new.lines != self.lines;
-        let flags = |bars: &[BarMark], arcs: &[ArcMark], points: &[PointMark]| -> Vec<MarkFlags> {
+        let flags = |bars: &[BarMark], arcs: &[ArcMark], points: &[PointMark], runs: &[RunMark]| {
             (bars.iter().map(|b| b.flags))
                 .chain(arcs.iter().map(|a| a.flags))
                 .chain(points.iter().map(|p| p.flags))
-                .collect()
+                .chain(runs.iter().map(|r| r.flags))
+                .collect::<Vec<MarkFlags>>()
         };
         let overlay_was = (
-            flags(&self.bars, &self.arcs, &self.points),
+            flags(&self.bars, &self.arcs, &self.points, &self.timeline.drawn),
             self.tooltip.clone(),
         );
         let layout = new.texts != self.texts || new.legend != self.legend;
         self.drawn = true;
         (self.bars, self.arcs, self.tracks) = (new.bars, new.arcs, new.tracks);
         (self.points, self.lines) = (new.points, new.lines);
+        self.timeline.drawn = new.runs;
         (self.texts, self.legend) = (new.texts, new.legend);
         self.tooltip = self.tooltip_model();
         self.summary = self.summary_model();
         let overlay_now = (
-            flags(&self.bars, &self.arcs, &self.points),
+            flags(&self.bars, &self.arcs, &self.points, &self.timeline.drawn),
             self.tooltip.clone(),
         );
         let damage = ChartDamage {
@@ -744,6 +785,7 @@ impl Chart {
             height: self.surface.height,
             plot,
             bars: &self.bars,
+            runs: &self.timeline.drawn,
             points: &self.points,
             lines: &self.lines,
             shown: self.shown(),
@@ -869,8 +911,7 @@ impl Chart {
             return self.lay_out_continuous();
         }
         if matches!(self.applied, ChartSpec::StateTimeline(_)) {
-            // Drawn once state timelines are built (#488).
-            self.geometry = None;
+            self.geometry = self.lay_out_timeline();
             return;
         }
         if !matches!(self.applied, ChartSpec::Bar(_)) {
@@ -1054,6 +1095,11 @@ impl Chart {
         let Some(category) = self.applied.category() else {
             return String::new();
         };
+        // A state timeline's bands are rows: each labelled by its `row`.
+        if matches!(self.applied, ChartSpec::StateTimeline(_)) {
+            let held = self.values.get(row * self.width()).cloned().flatten();
+            return held.map_or_else(String::new, |l| self.stable(&l, Some(category)));
+        }
         (self.labels.get(row).cloned().flatten())
             .map_or_else(String::new, |l| self.stable(&l, Some(category)))
     }
@@ -1074,7 +1120,7 @@ impl Chart {
             }
             ChartSpec::Stat(_) => self.stat_marks(&g, &mut marks),
             ChartSpec::Gauge(_) => self.gauge_marks(&g, &mut marks),
-            ChartSpec::StateTimeline(_) => {}
+            ChartSpec::StateTimeline(_) => self.timeline_marks(&g, &mut marks),
             _ => self.continuous_marks(&g, &mut marks),
         }
         if self.measurer.cells() {

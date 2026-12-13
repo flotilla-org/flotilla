@@ -739,7 +739,7 @@ impl Chart {
 
     /// The ticks along x that fit `width`, each a value and its label with
     /// its width: round times, or round numbers.
-    fn x_ticks(&mut self, (lo, hi): (f64, f64), width: f32) -> Vec<(f64, String, f32)> {
+    pub(super) fn x_ticks(&mut self, (lo, hi): (f64, f64), width: f32) -> Vec<(f64, String, f32)> {
         let cw = self.measurer.char_width();
         let span = hi - lo;
         if span <= 0.0 || width <= 0.0 {
@@ -1119,7 +1119,7 @@ pub(super) fn shows(d: &Datum, lo: f64, hi: f64, closed: bool) -> bool {
 }
 
 /// Where a tick label centred at `share` of `width` starts, kept inside it.
-fn tick_left(share: f32, label: f32, width: f32) -> f32 {
+pub(super) fn tick_left(share: f32, label: f32, width: f32) -> f32 {
     (share * width - label / 2.0).clamp(0.0, (width - label).max(0.0))
 }
 

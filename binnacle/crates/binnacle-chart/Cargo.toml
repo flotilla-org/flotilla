@@ -18,3 +18,4 @@ binnacle-group.workspace = true
 binnacle-memory.workspace = true
 binnacle-testkit = { workspace = true, features = ["fake-tables"] }
 hegeltest.workspace = true
+serde_json.workspace = true

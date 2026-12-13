@@ -145,6 +145,9 @@ impl Chart {
         if self.applied.continuous() {
             return self.continuous_drawn();
         }
+        if matches!(self.applied, ChartSpec::StateTimeline(_)) {
+            return self.timeline_drawn();
+        }
         let vertical = self.geometry.as_ref().is_some_and(|g| g.vertical);
         let tracks = vertical && self.tracks.len() == self.bars.len();
         let bars = self.bars.iter().enumerate().map(|(i, b)| {
@@ -206,6 +209,9 @@ impl Chart {
     pub fn action(&mut self, action: &Action) {
         let continuous = self.applied.continuous();
         let busy = !self.unbound.is_empty();
+        if matches!(self.applied, ChartSpec::StateTimeline(_)) {
+            return self.timeline_scroll(action);
+        }
         match action {
             Action::MoveFocus {
                 axis,
@@ -493,6 +499,9 @@ impl Chart {
         if self.applied.continuous() {
             return self.continuous_tooltip();
         }
+        if matches!(self.applied, ChartSpec::StateTimeline(_)) {
+            return self.timeline_tooltip();
+        }
         let drawn = self.drawn();
         let find = |m: Option<MarkId>| drawn.iter().find(|d| Some(d.0) == m);
         let &(mark, rect, paint) = find(self.hovered).or_else(|| find(self.focus()))?;
@@ -519,6 +528,9 @@ impl Chart {
     pub(super) fn summary_model(&self) -> ChartSummary {
         if self.applied.continuous() {
             return self.continuous_summary();
+        }
+        if matches!(self.applied, ChartSpec::StateTimeline(_)) {
+            return self.timeline_summary();
         }
         let series = (0..self.cols.keys.len())
             .map(|c| SummarySeries {

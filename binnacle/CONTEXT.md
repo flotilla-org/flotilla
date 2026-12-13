@@ -53,11 +53,11 @@ _Avoid_: Plain text, display text
 ### Charts
 
 **Chart**:
-The core's view controller for one chart, beside the Grid in `binnacle-chart`: geometry, scales and marks, holding values only for the Window of bands it shows. Like the Grid it is sans-IO: it compiles its Chart Spec to a Grouping and asks for it as a requested View Spec Effect, and the Table Source fills the Chart's Windows with Keys and each mark's values (as Typed Values). It never aggregates.
+The core's view controller for one chart, beside the Grid in `binnacle-chart`: geometry, scales and marks, holding values only for the Window of bands it shows. Like the Grid it is sans-IO: it compiles its Chart Spec to a Grouping and asks for it as a requested View Spec Effect, and the Table Source fills the Chart's Windows with Keys and each mark's values (as Typed Values). It never aggregates. A state timeline also takes an optional history source, which it reads through a second View Spec Effect on open.
 _Avoid_: Plot, graph, chart widget
 
 **Chart Spec**:
-What a chart shows: its type and channels, each naming a base field by Key (for `bar`, a category `x`, the aggregates `y` and an optional `series`; for `stat`, one aggregate; for `gauge`, aggregates, an optional `label`, `min`, `max` and a `style` of gauge or bar gauge; for `time-series`, a time `x` with an optional `interval` bucket, measures `y`, an optional `series`, a `style` of line, area, points or bars, `stack` and a `window`; for `histogram`, a number `value` binned by a width or about a count of bins, and an optional `series`; for `state-timeline`, the entity `row`, its `state`, `time` naming the current run's start field and an optional `end`, drawn once state timelines are built). It compiles to a pivot Grouping, the category (or `label`, bucket or bin) channel on the rows and the series and values on the columns; with no row channel the one row is the Grand Total. A time series with no bucket compiles to none: it reads its rows raw, sorted by time, each a point.
+What a chart shows: its type and channels, each naming a base field by Key (for `bar`, a category `x`, the aggregates `y` and an optional `series`; for `stat`, one aggregate; for `gauge`, aggregates, an optional `label`, `min`, `max` and a `style` of gauge or bar gauge; for `time-series`, a time `x` with an optional `interval` bucket, measures `y`, an optional `series`, a `style` of line, area, points or bars, `stack` and a `window`; for `histogram`, a number `value` binned by a width or about a count of bins, and an optional `series`; for `state-timeline`, the entity `row`, its `state`, `time` naming the current run's start field, an optional `end` and a `window`). It compiles to a pivot Grouping, the category (or `label`, bucket or bin) channel on the rows and the series and values on the columns; with no row channel the one row is the Grand Total. A time series with no bucket compiles to none: it reads its rows raw, sorted by time, each a point.
 _Avoid_: Chart config, chart options
 
 **Chart Spec filter**:
@@ -109,8 +109,20 @@ The pure rules that turn a schema and its Grouping Support into Chart Specs: `su
 _Avoid_: Auto-charting, recommendations
 
 **State timeline**:
-A chart of each entity's runs of states over time, an entity row each. Its source is a current-state table: a row per entity, which scrolls as a band axis through a Window; `row` labels the band, `time` names the current run's start (inference fills it from the `since` role) and `end`, when given, ends it. A run is an entity, a start, an optional end and a state. Past runs come from the table's per-kind log, an optional second history source the host hands in, which the chart asks for its window on open (a range Condition on `at`); after that the chart records live changes from the main source itself: `ContentChanged` starts a run, and `Removed` ends the last one at the delete. Recorded history is live state, bounded by the window and never saved. Runs are coloured by their category's level where it declares one.
+A chart of each entity's runs of states over time, an entity row each. Its source is a current-state table: a row per entity, which scrolls as a band axis through a Window; `row` labels the band, `time` names the current run's start (inference fills it from the `since` role) and `end`, when given, ends it. A run is an entity, a start, an optional end and a state. Past runs come from the table's per-kind log (flotilla's `<kind>.log`, a row per change with `from`, `to` and `at`), an optional second history source the host hands in, which the chart asks for once on open: its rows in the window (a range Condition on `at`), at most 10,000. After that the chart records live changes from the main source itself, for the rows it reads: a row read in a new state starts a run (from its `since`, else from when the chart saw it) and ends the last one there, and `Removed` ends the last one at the delete. Runs are the chart's one model of history, fed by the log and by recording, so a later source of history (metrics, in long form) is only another feeder. Recorded history is live state, bounded by the window and never saved. Level of detail is per entity row: its runs while they are at most one a logical column, else each device column's last state, a column the state changed in shown mixed (`neutral`, hatched, `░` in a terminal) with its count of changes. Runs are coloured by their category's level where it declares one, else by the category's index; a run shows its state where it fits, and a `critical` one too narrow for it a `!`.
 _Avoid_: Gantt, swimlanes, state chart
+
+**Run**:
+One entity's stretch in one state on a State timeline: the entity, a start, an optional end (none while it is the current state) and the state. Runs are the chart's one model of history, live state it holds and never saves, at most 4,096 an entity, the oldest dropped first, and kept for at most 4,096 deleted entities, the longest gone dropped first. A Run Mark is one drawn.
+_Avoid_: Span, segment, interval
+
+**Mixed run**:
+A device column of a bucketed entity row that the state changed in: drawn `neutral` (hatched, `░` in a terminal) and carrying its count of changes, where a column with one state is drawn as that state's run.
+_Avoid_: Mixed bucket, busy cell
+
+**History source**:
+A State timeline's optional second Table Source, handed in by the host (`Chart::set_history`): a log with a row per change, naming the entity, the state it went to, when, and optionally the state it came from (`History`, found by the `transition-to`, `time` and `transition-from` roles). The chart reads it once on open, through a View Spec Effect (`HistoryRequested`) with a range Condition on `at` over its window, and treats it as a snapshot: later notices from it are ignored.
+_Avoid_: Audit table, event source
 
 ### Described tables
 

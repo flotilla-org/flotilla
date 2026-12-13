@@ -109,7 +109,7 @@ impl Chart {
     }
 
     /// The plot's logical columns, which the threshold counts in.
-    fn logical_columns(&self) -> f64 {
+    pub(super) fn logical_columns(&self) -> f64 {
         let s = self.surface;
         self.device_columns() * f64::from(s.logical_per_unit()) / f64::from(s.dots_x)
     }

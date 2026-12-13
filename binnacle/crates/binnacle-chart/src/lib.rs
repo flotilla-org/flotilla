@@ -17,7 +17,8 @@ mod spec;
 mod text;
 
 pub use chart::{
-    Chart, ChartEffect, ChartField, ChartRequests, EMPTY_LABEL, MAX_SERIES, NULL_LABEL, Surface,
+    Chart, ChartEffect, ChartField, ChartRequests, EMPTY_LABEL, HISTORY_ROWS, History, MAX_SERIES,
+    NULL_LABEL, Surface,
 };
 pub use filter::BIND_PREFIX;
 pub use infer::{
@@ -26,8 +27,8 @@ pub use infer::{
 };
 pub use snapshot::{
     ArcMark, BarMark, ChartDamage, ChartSnapshot, ChartSummary, Extent, LegendEntry, LineMark,
-    MarkFlags, MarkId, Paint, PointMark, Resolution, Shown, SummarySeries, TextPlacement, Tooltip,
-    TooltipRow,
+    MarkFlags, MarkId, Paint, PointMark, Resolution, RunMark, Shown, SummarySeries, TextPlacement,
+    Tooltip, TooltipRow,
 };
 pub use spec::{
     BarSpec, Bins, ChartSpec, Detail, Fill, GaugeSpec, GaugeStyle, HistogramSpec, SeriesStyle,
