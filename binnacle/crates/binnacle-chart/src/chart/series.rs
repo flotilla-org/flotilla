@@ -13,10 +13,11 @@ use binnacle_format::interval::{
 };
 use binnacle_format::{FixedOffset, FormatOptions, Role, Timestamp, Value, Zone, format_stable};
 
+use super::detail::Figures;
 use super::{Chart, Geometry, Marks, number};
 use crate::scale::{Scale, nice};
 use crate::snapshot::{
-    BarMark, LegendEntry, LineMark, MarkFlags, MarkId, PointMark, TextPlacement,
+    BarMark, Extent, LegendEntry, LineMark, MarkFlags, MarkId, PointMark, TextPlacement,
 };
 use crate::spec::{Bins, ChartSpec, Fill, SeriesStyle, TimeWindow};
 use crate::text::TextStyle;
@@ -47,6 +48,8 @@ pub(super) struct Datum {
     /// Where its bucket or bin ends; `x` for a row.
     pub end: f64,
     pub value: Option<Value>,
+    /// A pixel-wide bucket's figures; its `value` is its last.
+    pub figures: Option<Figures>,
 }
 
 impl Datum {
@@ -91,11 +94,17 @@ impl Zone for BucketZone<'_> {
 
 /// A time in milliseconds since the epoch as a Timestamp.
 pub(super) fn at_ms(ms: f64) -> Timestamp {
-    Timestamp::from_unix_nanos((ms * 1e6) as i128)
+    // Whole milliseconds apart from the fraction: a nanosecond count past
+    // 2^53 is not exact in an f64.
+    let whole = ms.floor();
+    let nanos = ((ms - whole) * 1e6).round() as i128;
+    Timestamp::from_unix_nanos(whole as i128 * 1_000_000 + nanos)
 }
 
-fn ms_of(t: Timestamp) -> f64 {
-    t.unix_nanos() as f64 / 1e6
+pub(super) fn ms_of(t: Timestamp) -> f64 {
+    // Whole milliseconds apart from the fraction, as `at_ms` takes them.
+    let nanos = t.unix_nanos();
+    nanos.div_euclid(1_000_000) as f64 + nanos.rem_euclid(1_000_000) as f64 / 1e6
 }
 
 /// The median gap between neighbours along x, if there are two.
@@ -147,12 +156,12 @@ impl Chart {
 
     /// A time value, read as milliseconds since the epoch: a date, or a
     /// bucket's name in its zone.
-    fn time_of(&self, value: &Value) -> Option<f64> {
+    pub(super) fn time_of(&self, value: &Value) -> Option<f64> {
         match value {
             Value::DateTime(t) => Some(ms_of(*t)),
             Value::Text(t) => {
                 let local = parse_bucket_label(t)?;
-                Some(local_start(&self.bucket_zone(), local) as f64 * 1000.0)
+                Some(local_start(&self.bucket_zone(), local) as f64)
             }
             Value::Int(n) => Some(*n as f64),
             _ => None,
@@ -232,33 +241,49 @@ impl Chart {
 
     /// The range Condition on a time series's time: the rows of the
     /// window and its overscan.
-    pub(super) fn range_condition(&self) -> Option<Condition> {
+    /// Pixel-wide buckets read only the columns the chart lacks.
+    pub(super) fn range_condition(&self) -> Vec<Condition> {
         let ChartSpec::TimeSeries(ts) = &self.spec else {
-            return None;
+            return Vec::new();
         };
-        let (from, to) = self.time.requested?;
+        if self.pixel_width().is_some() {
+            return self.pixel_conditions();
+        }
+        let Some((from, to)) = self.time.requested else {
+            return Vec::new();
+        };
         let (from, to) = (from.floor() as i64, to.ceil() as i64);
         let comparison = Comparison::Between(Scalar::Date(from), Scalar::Date(to));
-        Some(Condition::compare(ts.x, comparison))
+        vec![Condition::compare(ts.x, comparison)]
     }
 
     /// The time a window shows now, in milliseconds: a live one's end is
     /// now snapped up to its bucket's end, or to a dot column, and its
-    /// start a bucket or column edge.
+    /// start a bucket or column edge; pixel-wide buckets snap it to a
+    /// whole number of them across the plot.
     pub(super) fn window_range(&self, window: &TimeWindow) -> (f64, f64) {
+        let range = self.plain_window_range(window);
+        match self.pixel_width() {
+            Some(w) => self.pixel_window(w, range, window.live()),
+            None => range,
+        }
+    }
+
+    /// The time a window shows, as rows would show it.
+    pub(super) fn plain_window_range(&self, window: &TimeWindow) -> (f64, f64) {
         match *window {
             TimeWindow::Range { from, to } => (ms_of(from), ms_of(to)),
             TimeWindow::Last(length) => {
                 let zone = self.bucket_zone();
-                let now = self.now.unix_secs();
+                let now = self.now.unix_millis();
                 match self.bucket_step() {
                     Some(step) => {
                         let to = step.next(&zone, interval_start(step, &zone, now));
                         let from = interval_start(step, &zone, length.back(&zone, to));
-                        (from as f64 * 1000.0, to as f64 * 1000.0)
+                        (from as f64, to as f64)
                     }
                     None => {
-                        let span = (now - length.back(&zone, now)).max(1) as f64 * 1000.0;
+                        let span = (now - length.back(&zone, now)).max(1) as f64;
                         // Before the host's surface is known, to the
                         // millisecond.
                         let columns = f64::from(self.surface.width * self.surface.dots_x);
@@ -266,7 +291,8 @@ impl Chart {
                             true => span / columns,
                             false => 1.0,
                         };
-                        let to = (ms_of(self.now) / column).ceil() * column;
+                        // Past now, which a window ends short of.
+                        let to = ((ms_of(self.now) / column).floor() + 1.0) * column;
                         (to - span, to)
                     }
                 }
@@ -284,6 +310,10 @@ impl Chart {
             return;
         }
         let wanted = self.time.window.map(|w| self.window_range(&w));
+        if let (Some(w), Some(range)) = (self.pixel_width(), wanted) {
+            self.want_pixel_range(w, range);
+            return;
+        }
         let requested = wanted.map(|(from, to)| {
             let span = (to - from).max(1.0);
             match self.time.requested {
@@ -345,6 +375,7 @@ impl Chart {
                             x,
                             end: x,
                             value: cell(1 + m),
+                            figures: None,
                         });
                     }
                 }
@@ -355,7 +386,10 @@ impl Chart {
                 }
                 lines
             }
-            _ => self.pivot_lines(),
+            _ => match self.pixel_width() {
+                Some(w) => self.pixel_lines(w),
+                None => self.pivot_lines(),
+            },
         }
     }
 
@@ -407,6 +441,7 @@ impl Chart {
                                     x,
                                     end,
                                     value: Some(v.clone()),
+                                    figures: None,
                                 };
                             }
                             Some((key, None)) => {
@@ -415,6 +450,7 @@ impl Chart {
                                     x,
                                     end,
                                     value: None,
+                                    figures: None,
                                 };
                             }
                             Some((key, Some(_))) => *key,
@@ -429,6 +465,7 @@ impl Chart {
                                 Fill::Gap => Some(Value::Null),
                                 Fill::Previous => previous.clone().or(Some(Value::Null)),
                             },
+                            figures: None,
                         }
                     })
                     .collect();
@@ -474,14 +511,14 @@ impl Chart {
             let (from, end) = self.window_range(window);
             (lo, to) = (lo.min(from), end);
         }
-        let mut at = interval_start(step, &zone, (lo / 1000.0).floor() as i64);
+        let mut at = interval_start(step, &zone, lo.floor() as i64);
         let mut starts = Vec::new();
         let more = |ms: f64| ms <= last || ms < to;
-        while more(at as f64 * 1000.0) && starts.len() < MAX_FILLED {
-            starts.push(at as f64 * 1000.0);
+        while more(at as f64) && starts.len() < MAX_FILLED {
+            starts.push(at as f64);
             at = step.next(&zone, at);
         }
-        starts.push(at as f64 * 1000.0);
+        starts.push(at as f64);
         // Held buckets the stepping missed (a zone the host named
         // differently) still show.
         for x in held {
@@ -495,13 +532,19 @@ impl Chart {
     }
 
     /// The title of a field, or its Key where the host gave none.
-    fn field_title(&self, field: Option<Key>) -> String {
+    pub(super) fn field_title(&self, field: Option<Key>) -> String {
         match field {
             Some(k) => {
                 (self.fields.get(&k)).map_or_else(|| format!("#{}", k.0), |f| f.title.clone())
             }
             None => "Count".to_owned(),
         }
+    }
+
+    /// Whether the range shown holds its end: the data's range does, a
+    /// window does not.
+    pub(super) fn closed_domain(&self) -> bool {
+        !(matches!(self.spec, ChartSpec::TimeSeries(_)) && self.time.window.is_some())
     }
 
     /// The range along x the chart shows: its window's, else the data's.
@@ -526,7 +569,8 @@ impl Chart {
     /// Each line's stacked bases and tops by datum, where the spec stacks:
     /// a datum sits on the ones before it at the same x.
     fn stacked(&self, lines: &[Line]) -> Vec<Vec<(f64, Option<f64>)>> {
-        let stack = matches!(&self.spec, ChartSpec::TimeSeries(ts) if ts.stack);
+        let stack = matches!(&self.spec, ChartSpec::TimeSeries(ts) if ts.stack)
+            && self.pixel_width().is_none();
         let mut totals: HashMap<u64, f64> = HashMap::new();
         (lines.iter())
             .map(|line| {
@@ -559,11 +603,16 @@ impl Chart {
             return;
         }
         let stacked = self.stacked(&lines);
-        let within = |d: &Datum| domain.is_some_and(|(lo, hi)| d.end >= lo && d.x <= hi);
+        let closed = self.closed_domain();
+        let within = |d: &Datum| domain.is_some_and(|(lo, hi)| shows(d, lo, hi, closed));
         let tops: Vec<f64> = (lines.iter().zip(&stacked))
             .flat_map(|(l, s)| l.data.iter().zip(s))
             .filter(|(d, _)| within(d))
-            .filter_map(|(_, &(_, top))| top)
+            .flat_map(|(d, &(_, top))| match d.figures {
+                Some(f) => vec![f.low, f.high],
+                None => vec![top],
+            })
+            .flatten()
             .collect();
         let intervals = (height / (2.0 * lh)).floor().max(1.0) as usize;
         let scale = Scale::new(tops.into_iter(), intervals);
@@ -573,7 +622,11 @@ impl Chart {
             true => (1.0, 1.0),
             false => (s.dots_x, s.dots_y),
         };
-        let left = ((widest + cw).min(s.width * 0.4) * gx).ceil() / gx;
+        let mut left = ((widest + cw).min(s.width * 0.4) * gx).ceil() / gx;
+        if self.pixel_width().is_some() {
+            left = left.max(self.lod.left);
+            self.lod.left = left;
+        }
         let right = (s.width * s.dots_x).floor() / s.dots_x;
         let (top, bottom) = ((top * gy).ceil() / gy, ((top + height) * gy).floor() / gy);
         if right <= left || bottom <= top {
@@ -639,17 +692,17 @@ impl Chart {
             let step = match step {
                 s if s >= 2_678_400 => Step::Months(1),
                 s if s >= 86_400 => Step::Days(s / 86_400),
-                s => Step::Seconds(s),
+                s => Step::Millis(s * 1000),
             };
-            let per = step.span().unwrap_or(1) as f64 * 1000.0;
+            let per = step.span().unwrap_or(1) as f64;
             if span / per > f64::from(width) {
                 continue;
             }
             let zone: &dyn Zone = &*self.zone;
-            let mut at = interval_start(step, zone, (lo / 1000.0).floor() as i64);
+            let mut at = interval_start(step, zone, lo.floor() as i64);
             let mut times = Vec::new();
-            while (at as f64) * 1000.0 <= hi && times.len() <= 64 {
-                if (at as f64) * 1000.0 >= lo {
+            while (at as f64) <= hi && times.len() <= 64 {
+                if (at as f64) >= lo {
                     times.push(at);
                 }
                 at = step.next(zone, at);
@@ -658,7 +711,7 @@ impl Chart {
                 .map(|t| {
                     let text = self.time_tick(t, step);
                     let w = self.measurer.width(&text, TextStyle::Tick);
-                    (t as f64 * 1000.0, text, w)
+                    (t as f64, text, w)
                 })
                 .collect();
             if fits(&ticks, lo, span, width, cw) {
@@ -670,9 +723,9 @@ impl Chart {
 
     /// A time tick's label: the part of its Stable Text the step needs, the
     /// time of day under a day, the date from a day on.
-    fn time_tick(&self, secs: i64, step: Step) -> String {
+    fn time_tick(&self, ms: i64, step: Step) -> String {
         let text = format_stable(
-            &Value::DateTime(Timestamp::from_unix_secs(secs)),
+            &Value::DateTime(Timestamp::from_unix_millis(ms)),
             None,
             Role::None,
             &FormatOptions::default(),
@@ -681,11 +734,11 @@ impl Chart {
         .text;
         let (date, time) = text.split_once(' ').unwrap_or((&text, ""));
         match step {
-            Step::Seconds(n) if n < 60 && !time.is_empty() => {
-                let local = interval::local(&*self.zone, secs).rem_euclid(60);
+            Step::Millis(n) if n < 60_000 && !time.is_empty() => {
+                let local = interval::local(&*self.zone, ms).rem_euclid(60_000) / 1000;
                 format!("{time}:{local:02}")
             }
-            Step::Seconds(_) if !time.is_empty() => time.to_owned(),
+            Step::Millis(_) if !time.is_empty() => time.to_owned(),
             _ => date.to_owned(),
         }
     }
@@ -699,6 +752,20 @@ impl Chart {
                     format_stable(&Value::Number(v), None, Role::None, &options, &self.ctx()).text
                 };
                 format!("{} to {}", n(d.x), n(d.end))
+            }
+            // A pixel-wide bucket's span, to the millisecond, the end's
+            // date only where it differs.
+            _ if d.figures.is_some() => {
+                let label = |ms: f64| {
+                    let at = Timestamp::from_unix_millis(ms as i64);
+                    interval::bucket_label(ms as i64, self.zone.offset_at(at))
+                };
+                let (start, end) = (label(d.x), label(d.end));
+                let end = match (start.split_once(' '), end.split_once(' ')) {
+                    (Some((a, _)), Some((b, time))) if a == b => time.to_owned(),
+                    _ => end,
+                };
+                format!("{start} to {end}")
             }
             _ => {
                 let options = FormatOptions::default();
@@ -763,14 +830,25 @@ impl Chart {
         } else {
             1
         };
+        // Points sit at the middle of the device column they fall in, so
+        // a pixel-wide bucket and the rows it holds share their column.
+        let columns = (f64::from(plot.width) * f64::from(s.dots_x))
+            .round()
+            .max(1.0);
+        let column = |x: f64| ((x - lo) * columns / (hi - lo).max(f64::MIN_POSITIVE)).floor();
+        let pixel = self.pixel_width().map(|w| w as f64);
+        let closed = self.closed_domain();
         for (i, (line, bases)) in lines.iter().zip(&stacked).enumerate() {
             let paint = self.paint(line.key);
             let start = marks.points.len();
-            let spacing = median_spacing(&line.data);
+            let spacing = match pixel {
+                Some(w) => mean_spacing(&line.data, w),
+                None => median_spacing(&line.data),
+            };
             let mut gap = false;
             let mut last: Option<f64> = None;
             for (d, &(base, top)) in line.data.iter().zip(bases) {
-                if d.end < lo || d.x > hi {
+                if !shows(d, lo, hi, closed) {
                     continue;
                 }
                 let id = MarkId {
@@ -816,12 +894,32 @@ impl Chart {
                     });
                     continue;
                 }
-                let spaced = match (self.raw.is_some(), last, spacing) {
-                    (true, Some(prev), Some(sp)) => d.x - prev > 2.0 * sp,
+                let col = match column(d.x) {
+                    // The data's last row, at the end of a closed range.
+                    c if closed && c == columns => columns - 1.0,
+                    c => c,
+                };
+                if col < 0.0 || col >= columns {
+                    continue;
+                }
+                // Rows break past twice their usual spacing; pixel-wide
+                // buckets where the empty columns between them span more
+                // than twice their rows' mean spacing.
+                let spaced = match (self.raw.is_some(), pixel, last, spacing) {
+                    (true, _, Some(prev), Some(sp)) => d.x - prev > 2.0 * sp,
+                    (false, Some(w), Some(prev), Some(sp)) => d.x - prev - w > 2.0 * sp,
                     _ => false,
                 };
+                let extent = d.figures.map(|f| {
+                    let y = |v: Option<f64>| v.map_or(at(top), at);
+                    Extent {
+                        first: y(f.first),
+                        low: y(f.low),
+                        high: y(f.high),
+                    }
+                });
                 marks.points.push(PointMark {
-                    x: snap_x(Self::x_at(g, d.x)),
+                    x: plot.x + ((col + 0.5) / f64::from(s.dots_x)) as f32,
                     y: at(top),
                     base: at(base),
                     key: d.key,
@@ -830,6 +928,7 @@ impl Chart {
                     paint,
                     flags: self.point_flags(id, pending),
                     gap: marks.points.len() > start && (gap || spaced),
+                    extent,
                 });
                 gap = false;
                 last = Some(d.x);
@@ -895,6 +994,24 @@ impl Chart {
             }
         }
     }
+}
+
+/// The mean spacing of the rows pixel-wide buckets `w` wide hold: at most
+/// the span from the first bucket's start to the last one's end over one
+/// less than their rows, so it is never below the rows' own.
+fn mean_spacing(data: &[Datum], w: f64) -> Option<f64> {
+    let rows: u64 = data.iter().filter_map(|d| d.figures).map(|f| f.count).sum();
+    let (first, last) = (data.first()?, data.last()?);
+    (rows > 1).then(|| (last.x + w - first.x) / (rows - 1) as f64)
+}
+
+/// Whether a datum shows in the range from `lo` to `hi`: a row inside it,
+/// a bucket or bin that overlaps it. A window's end is the next one's
+/// start, so it holds none of it (`closed` false); the range of the data
+/// shown whole holds its last row.
+pub(super) fn shows(d: &Datum, lo: f64, hi: f64, closed: bool) -> bool {
+    let before_end = d.x < hi || (closed && d.x == hi);
+    before_end && (d.x >= lo || d.end > lo)
 }
 
 /// Where a tick label centred at `share` of `width` starts, kept inside it.

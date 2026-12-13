@@ -1,6 +1,7 @@
 //! The Chart: geometry, scales and marks for one chart, holding values only
 //! for the Window of bands it shows.
 
+mod detail;
 mod gauge;
 mod interact;
 mod series;
@@ -103,12 +104,18 @@ impl ChartField {
 /// draws per unit on each axis (a terminal's eighth blocks are 1 by 8).
 /// A size that is not finite and positive counts as zero, and dots below
 /// one a unit count as one: marks never land finer than the unit.
+///
+/// The dots across are the device's columns. Level of detail counts in
+/// logical columns, which are the dots unless `logical_x` says how many
+/// a unit holds: a terminal's dot columns are both, while a web host's
+/// CSS pixels are logical and its device pixels the dots.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Surface {
     pub width: f32,
     pub height: f32,
     pub dots_x: f32,
     pub dots_y: f32,
+    pub logical_x: Option<f32>,
 }
 
 impl Surface {
@@ -118,6 +125,24 @@ impl Surface {
             height,
             dots_x: 1.0,
             dots_y: 1.0,
+            logical_x: None,
+        }
+    }
+
+    /// How many logical columns a unit holds, where they are not its dots.
+    pub fn logical(self, x: f32) -> Self {
+        Surface {
+            logical_x: Some(x),
+            ..self
+        }
+    }
+
+    /// Logical columns a unit: `logical_x`, else the dots, at most them.
+    pub fn logical_per_unit(&self) -> f32 {
+        let dots = self.dots_x.max(1.0);
+        match self.logical_x {
+            Some(x) if x.is_finite() && x > 0.0 => x.min(dots),
+            _ => dots,
         }
     }
 
@@ -137,6 +162,7 @@ impl Surface {
             height: pos(self.height),
             dots_x: dots(self.dots_x),
             dots_y: dots(self.dots_y),
+            logical_x: self.logical_x,
         }
     }
 }
@@ -243,6 +269,7 @@ pub struct Chart {
     raw: Option<Vec<Key>>,
     read: Read,
     time: Time,
+    lod: detail::Lod,
     /// A histogram's bin width, once its range has come.
     bins: Option<f64>,
     points: Vec<PointMark>,
@@ -299,6 +326,7 @@ impl Chart {
             raw: None,
             read: Read::default(),
             time: Time::default(),
+            lod: detail::Lod::default(),
             bins: None,
             points: Vec::new(),
             lines: Vec::new(),
@@ -422,6 +450,7 @@ impl Chart {
         self.surface = surface.valid();
         self.want_range();
         self.lay_out_axes();
+        self.choose_detail();
         let cols = (self.raw.is_none() && self.cols.keys.is_empty() && self.cols.count > 0)
             .then(|| 0..self.cols.count.min(MAX_SERIES));
         let rows = match self.spec.continuous() {
@@ -643,6 +672,7 @@ impl Chart {
             to: at_ms(to),
             live: self.time.window.is_some_and(|w| w.live()),
             paused: self.paused(),
+            resolution: self.resolution(),
         })
     }
 

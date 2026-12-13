@@ -78,6 +78,19 @@ pub struct PointMark {
     /// The line breaks before this point: a null, an empty bucket, or a
     /// spacing well past the usual.
     pub gap: bool,
+    /// A pixel-wide bucket's extent, which a line draws through: from the
+    /// point before to `first`, then down its column from `high` to `low`,
+    /// ending at `y`, its last. `None` for a row or a coarser bucket.
+    pub extent: Option<Extent>,
+}
+
+/// Where a pixel-wide bucket's first, least and greatest values lie down
+/// the plot; its last is its point's `y`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Extent {
+    pub first: f32,
+    pub low: f32,
+    pub high: f32,
 }
 
 impl PointMark {
@@ -109,6 +122,19 @@ pub struct Shown {
     /// Zoomed, panned or paused away from the chart's window: `0` (or a
     /// Live control) returns.
     pub paused: bool,
+    /// Rows or buckets, which hosts show quietly.
+    pub resolution: Resolution,
+}
+
+/// The level of detail a time series draws at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Resolution {
+    /// A mark per row; `dense` where a spec pinned to rows holds more than
+    /// one a logical column.
+    Rows { dense: bool },
+    /// A mark per bucket this many milliseconds wide (a month counted as 31
+    /// days); `pixel` where it is one device column wide (M4).
+    Buckets { width_ms: i64, pixel: bool },
 }
 
 /// One gauge drawn as a ring sector: from angle `start` (radians from the
@@ -160,6 +186,9 @@ pub struct TooltipRow {
     pub paint: Paint,
     pub title: String,
     pub value: String,
+    /// A pixel-wide bucket's figures, each named and as Stable Text: its
+    /// rows, first, last, minimum and maximum. Empty for any other mark.
+    pub figures: Vec<(String, String)>,
 }
 
 /// The tooltip for the hovered mark, else the focused one: the same model

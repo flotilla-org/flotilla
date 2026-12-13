@@ -292,7 +292,24 @@ pub struct TimeSeriesSpec {
     pub stack: bool,
     /// The default window; `None` shows every row.
     pub window: Option<TimeWindow>,
+    /// Rows or pixel-wide buckets, for a raw series in a window.
+    pub detail: Detail,
     pub filter: FilterSpec,
+}
+
+/// Whether a raw time series draws its rows or pixel-wide buckets, the
+/// level of detail. A series with a `bucket` of its own is bucketed by it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Detail {
+    /// Rows while the window holds at most one a logical column, else
+    /// buckets one device column wide, with hysteresis.
+    #[default]
+    Auto,
+    /// Always rows, however dense: past the threshold the Snapshot says
+    /// they are dense, and none are dropped.
+    Rows,
+    /// Always buckets, a smoothed overview.
+    Buckets,
 }
 
 impl TimeSeriesSpec {
@@ -306,6 +323,7 @@ impl TimeSeriesSpec {
             style: SeriesStyle::Line,
             stack: false,
             window: None,
+            detail: Detail::Auto,
             filter: FilterSpec::default(),
         }
     }
@@ -342,6 +360,11 @@ impl TimeSeriesSpec {
 
     pub fn window(mut self, window: TimeWindow) -> Self {
         self.window = Some(window);
+        self
+    }
+
+    pub fn detail(mut self, detail: Detail) -> Self {
+        self.detail = detail;
         self
     }
 
@@ -432,7 +455,7 @@ impl From<HistogramSpec> for ChartSpec {
 
 /// The columns of a pivot: by `series` if any, then by value where there
 /// are several (or no series).
-fn pivot_cols(series: Option<Key>, values: usize) -> Vec<Level> {
+pub(crate) fn pivot_cols(series: Option<Key>, values: usize) -> Vec<Level> {
     let mut cols: Vec<Level> = series.map(Level::field).into_iter().collect();
     if values > 1 || cols.is_empty() {
         cols.push(Level::Values);

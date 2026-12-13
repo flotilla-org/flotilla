@@ -100,10 +100,10 @@ impl Bucketing {
                 Value::Text(format!("{}", start + 0.0))
             }
             (Bucketing::Interval { step, zone }, Some(Scalar::Date(ms))) => {
-                let start = interval_start(*step, &**zone, ms.div_euclid(1000));
+                let start = interval_start(*step, &**zone, ms);
                 Value::Text(bucket_label(
                     start,
-                    zone.offset_at(Timestamp::from_unix_secs(start)),
+                    zone.offset_at(Timestamp::from_unix_millis(start)),
                 ))
             }
             _ => Value::Blank,

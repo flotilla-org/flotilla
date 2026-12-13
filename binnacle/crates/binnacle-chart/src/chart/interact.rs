@@ -92,13 +92,20 @@ impl Chart {
             return;
         }
         let mut spec = self.spec.view_spec();
-        if spec.grouping.is_some() {
+        if let Some(w) = self.pixel_width() {
+            // Pixel-wide buckets: a Grouping where the raw series sorts.
+            spec = binnacle_core::ViewSpec {
+                grouping: self.pixel_grouping(w),
+                ..Default::default()
+            };
+        } else if spec.grouping.is_some() {
             spec.grouping = self.current_grouping();
         }
         let mut own = bound.filter;
-        if let Some(range) = self.range_condition() {
+        let range = self.range_condition();
+        if !range.is_empty() {
             let mut conditions = own.conditions.conditions().to_vec();
-            conditions.push(range);
+            conditions.extend(range);
             own = FilterSpec::default().with_conditions(ConditionTree::from(conditions));
         }
         spec.rows.filter = rows_filter(&self.linked, own);
@@ -488,6 +495,7 @@ impl Chart {
         let col = self.cols.keys.iter().position(|&k| k == mark.series)?;
         let title = self.band_label(row);
         let row_text = TooltipRow {
+            figures: Vec::new(),
             paint,
             title: self.legend_text(col),
             value: self.value_text(self.held(row, col)),

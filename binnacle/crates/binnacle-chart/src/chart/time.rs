@@ -4,7 +4,7 @@
 
 use binnacle_core::{Comparison, Condition, DrillDown, FocusStep, Key, Rect, Scalar};
 
-use super::series::{Datum, Line, at_ms};
+use super::series::{Datum, Line, at_ms, shows};
 use super::{Chart, ChartEffect, Geometry};
 use crate::snapshot::{ChartSummary, MarkId, Paint, SummarySeries, Tooltip, TooltipRow};
 use crate::spec::{ChartSpec, TimeWindow};
@@ -175,10 +175,11 @@ impl Chart {
         let Some((lo, hi)) = g.domain else {
             return vec![Vec::new(); lines.len()];
         };
+        let closed = self.closed_domain();
         (lines.iter())
             .map(|l| {
                 (l.data.iter().enumerate())
-                    .filter(|(_, d)| d.end >= lo && d.x <= hi && d.y().is_some())
+                    .filter(|(_, d)| shows(d, lo, hi, closed) && d.y().is_some())
                     .map(|(i, _)| i)
                     .collect()
             })
@@ -358,6 +359,9 @@ impl Chart {
                     paint: self.paints_of(l.key)?,
                     title: l.title.clone(),
                     value: self.value_text(near.value.as_ref()),
+                    figures: near
+                        .figures
+                        .map_or_else(Vec::new, |f| self.figure_texts(&f)),
                 })
             })
             .collect();
@@ -373,12 +377,13 @@ impl Chart {
     pub(super) fn continuous_summary(&self) -> ChartSummary {
         let lines = self.lines();
         let domain = self.geometry.as_ref().and_then(|g| g.domain);
+        let closed = self.closed_domain();
         let series = (lines.iter())
             .map(|l| SummarySeries {
                 title: l.title.clone(),
                 paint: self.paints_of(l.key),
                 values: (l.data.iter())
-                    .filter(|d| domain.is_some_and(|(lo, hi)| d.end >= lo && d.x <= hi))
+                    .filter(|d| domain.is_some_and(|(lo, hi)| shows(d, lo, hi, closed)))
                     .map(|d| (self.x_text(d), self.value_text(d.value.as_ref())))
                     .collect(),
             })
@@ -439,7 +444,7 @@ impl Chart {
         // A time series's range Condition is the chart's own read, not a
         // filter the user set.
         let range = self.range_condition();
-        conditions.retain(|c| Some(c) != range.as_ref());
+        conditions.retain(|c| !range.contains(c));
         if let Some(field) = self.spec.category() {
             let scalar = |v: f64| match self.spec {
                 ChartSpec::Histogram(_) => Scalar::Number(v),

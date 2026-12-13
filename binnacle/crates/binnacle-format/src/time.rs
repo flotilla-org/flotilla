@@ -79,6 +79,12 @@ impl Timestamp {
         self.secs
     }
 
+    /// Whole milliseconds since the Unix epoch, rounded down, saturating.
+    pub fn unix_millis(self) -> i64 {
+        let ms = self.unix_nanos().div_euclid(1_000_000);
+        i64::try_from(ms).unwrap_or(if ms < 0 { i64::MIN } else { i64::MAX })
+    }
+
     /// This instant `d` later, saturating.
     pub fn saturating_add(self, d: Duration) -> Timestamp {
         let d = i128::try_from(d.as_nanos()).unwrap_or(i128::MAX);

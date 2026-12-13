@@ -2,9 +2,11 @@
 //! canvas, time ticks under the plot, and histograms in block bars.
 
 use binnacle_chart::{
-    Bins, Chart, ChartSpec, HistogramSpec, SeriesStyle, Surface, TimeSeriesSpec, YChannel,
+    Bins, Chart, ChartSpec, HistogramSpec, SeriesStyle, Surface, TimeSeriesSpec, TimeWindow,
+    YChannel,
 };
 use binnacle_core::{Action, Axis, Bucket, FocusStep, Key};
+use binnacle_format::Timestamp;
 use binnacle_group::GroupedMemory;
 use binnacle_memory::MemorySource;
 use binnacle_ratatui::{ChartTheme, render_chart};
@@ -55,8 +57,11 @@ fn drawn<R>(
     };
     let mut chart = Chart::new(spec);
     let surface = Surface::new(width.into(), height.into()).dots(2.0, 4.0);
-    frame(&mut chart, &mut source, surface);
-    frame(&mut chart, &mut source, surface);
+    // Enough frames for a chart to learn its rows and settle its level
+    // of detail.
+    for _ in 0..4 {
+        frame(&mut chart, &mut source, surface);
+    }
     drive(&mut chart);
     frame(&mut chart, &mut source, surface);
     let snapshot = frame(&mut chart, &mut source, surface);
@@ -154,4 +159,40 @@ fn a_focused_point_shows_its_column_and_every_hosts_value() {
         c.action(&Action::TypeText(" ".into()));
     };
     insta::assert_snapshot!(drawn(rows, source, spec, (48, 12), drive));
+}
+
+#[test]
+fn a_dense_series_draws_pixel_wide_buckets_and_says_so_with_a_buckets_figures() {
+    // A reading every two seconds: 600 over twenty minutes, about seven a
+    // dot column, so the chart draws a bucket a column, each down from its
+    // greatest to its least.
+    type Sample = (i64, f64);
+    let rows: Vec<Sample> = (0..900)
+        .map(|i| {
+            let wave = [2.0, 3.0, 5.0, 6.0, 5.0, 3.0][(i / 40) as usize % 6];
+            let jitter = [0.0, 0.8, -0.6, 0.3, -0.9, 0.5, -0.2][i as usize % 7];
+            (ms(0) + i * 2000, wave + jitter)
+        })
+        .collect();
+    let source = MemorySource::<Sample>::new(rows.len(), 2)
+        .date_column(TIME, |r: &Sample| Some(r.0))
+        .f64_column(LOAD, |r: &Sample| Some(r.1));
+    let spec = TimeSeriesSpec::new(TIME)
+        .y(vec![YChannel::field(LOAD)])
+        .window(TimeWindow::Range {
+            from: Timestamp::from_unix_millis(ms(0)),
+            to: Timestamp::from_unix_millis(ms(20)),
+        });
+    let right = Action::MoveFocus {
+        axis: Axis::Cols,
+        by: FocusStep::Item,
+        forward: true,
+        extend: false,
+    };
+    let drive = |c: &mut Chart| {
+        for _ in 0..12 {
+            c.action(&right);
+        }
+    };
+    insta::assert_snapshot!(drawn(rows, source, spec, (48, 14), drive));
 }

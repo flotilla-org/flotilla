@@ -1,8 +1,8 @@
-//! Whatever the rows, the window and the surface, a raw time series draws
-//! every row its window holds, inside the plot and in time order, and reads
-//! no row far outside it.
+//! Whatever the rows, the window and the surface, a raw time series pinned
+//! to rows draws every row its window holds, inside the plot and in time
+//! order, and reads no row far outside it.
 
-use binnacle_chart::{Chart, Surface, TimeSeriesSpec, TimeWindow, YChannel};
+use binnacle_chart::{Chart, Detail, Surface, TimeSeriesSpec, TimeWindow, YChannel};
 use binnacle_core::{Axis, Key};
 use binnacle_format::Timestamp;
 use binnacle_group::GroupedMemory;
@@ -42,7 +42,8 @@ fn a_raw_series_draws_each_row_its_window_holds_inside_the_plot(tc: TestCase) {
     let window = TimeWindow::last(&format!("PT{minutes}M")).unwrap();
     let mut spec = TimeSeriesSpec::new(Key(0))
         .y(vec![YChannel::field(Key(1))])
-        .window(window);
+        .window(window)
+        .detail(Detail::Rows);
     if split {
         spec = spec.series(Key(2));
     }
@@ -73,7 +74,8 @@ fn a_raw_series_draws_each_row_its_window_holds_inside_the_plot(tc: TestCase) {
     };
     let (from, to) = (shown.from.unix_nanos(), shown.to.unix_nanos());
     let span = to - from;
-    let inside = |at: i64| (from..=to).contains(&(i128::from(at) * 1_000_000_000));
+    // A window holds its start and none of its end, the next one's start.
+    let inside = |at: i64| (from..to).contains(&(i128::from(at) * 1_000_000_000));
     let held = rows.iter().filter(|r| inside(r.0) && r.1.is_some()).count();
     assert_eq!(f.points.len(), held, "every row the window holds, once");
     // The rows read are the window's and its overscan's.

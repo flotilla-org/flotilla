@@ -165,7 +165,9 @@ fn rows_age_out_of_a_live_window_through_its_range_condition() {
         .window(TimeWindow::last("PT10M").unwrap());
     let rows: Vec<Reading> = (0..120).map(|m| (at(10, m), Some(m as f64), "a")).collect();
     let mut s = scenario(spec, rows);
-    s.chart.set_now(now(10, 30));
+    // A second before 10:30: the window ends at the column edge past now.
+    let before = |t: Timestamp| Timestamp::from_unix_millis(t.unix_millis() - 1000);
+    s.chart.set_now(before(now(10, 30)));
     let f = settled(&mut s);
     let first = f.points.first().and_then(|p| p.value);
     assert_eq!(first, Some(20.0));
@@ -193,14 +195,25 @@ fn rows_age_out_of_a_live_window_through_its_range_condition() {
             _ => None,
         })
     };
-    assert_eq!(range(&s), Some((at(10, 15), at(10, 35))));
+    // To the second: the window ends at a column edge just past now.
+    let near =
+        |(lo, hi): (i64, i64), (a, b): (i64, i64)| (lo - a).abs() < 1000 && (hi - b).abs() < 1000;
+    assert!(
+        near(range(&s).unwrap(), (at(10, 15), at(10, 35))),
+        "{:?}",
+        range(&s)
+    );
     // Time moves on by a window and more: the chart asks again, and the
     // source's notices drop the old rows.
-    s.chart.set_now(now(11, 0));
+    s.chart.set_now(before(now(11, 0)));
     let f = settled(&mut s);
-    assert_eq!(range(&s), Some((at(10, 45), at(11, 5))));
+    assert!(
+        near(range(&s).unwrap(), (at(10, 45), at(11, 5))),
+        "{:?}",
+        range(&s)
+    );
     assert_eq!(f.points.first().and_then(|p| p.value), Some(50.0));
-    assert_eq!(f.points.last().and_then(|p| p.value), Some(60.0));
+    assert_eq!(f.points.last().and_then(|p| p.value), Some(59.0));
 }
 
 #[test]

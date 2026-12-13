@@ -20,11 +20,12 @@ pub use chart::{
 };
 pub use filter::BIND_PREFIX;
 pub use snapshot::{
-    ArcMark, BarMark, ChartDamage, ChartSnapshot, ChartSummary, LegendEntry, LineMark, MarkFlags,
-    MarkId, Paint, PointMark, Shown, SummarySeries, TextPlacement, Tooltip, TooltipRow,
+    ArcMark, BarMark, ChartDamage, ChartSnapshot, ChartSummary, Extent, LegendEntry, LineMark,
+    MarkFlags, MarkId, Paint, PointMark, Resolution, Shown, SummarySeries, TextPlacement, Tooltip,
+    TooltipRow,
 };
 pub use spec::{
-    BarSpec, Bins, ChartSpec, Fill, GaugeSpec, GaugeStyle, HistogramSpec, SeriesStyle, StatSpec,
-    TimeSeriesSpec, TimeWindow, YChannel,
+    BarSpec, Bins, ChartSpec, Detail, Fill, GaugeSpec, GaugeStyle, HistogramSpec, SeriesStyle,
+    StatSpec, TimeSeriesSpec, TimeWindow, YChannel,
 };
 pub use text::{TextMeasure, TextStyle};
