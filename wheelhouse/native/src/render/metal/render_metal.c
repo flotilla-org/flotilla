@@ -973,6 +973,7 @@ r_window_unequip(WM_Window window, R_Handle window_equip)
       mtl_window->display_link = 0;
       mtl_window->display_delegate = 0;
       mtl_window->ready_drawable = 0;
+      r_mtl_window_set_pending_since(mtl_window, 0);
       MAC_WM_Window *mac_window = mac_wm_window_from_handle(window);
       NSView *content_view = mac_wm_render_view(mac_window);
       if([content_view layer] == mtl_window->layer)
@@ -1306,7 +1307,9 @@ r_buffer_release(R_Handle handle)
 }
 
 // One wake is outstanding at a time. It wakes the shell's event pump once the
-// latest pending wait has run out, and follows that deadline as it moves.
+// latest pending wait has run out, and follows that deadline as it moves. A wake
+// builds a frame, whose own wait arms the next wake, so one sent after every
+// drawable had come would keep an idle window drawing.
 internal void
 r_mtl_display_wait_wake_after(U64 delay_us)
 {
@@ -1314,8 +1317,16 @@ r_mtl_display_wait_wake_after(U64 delay_us)
     U64 now = now_time_us();
     if(now < r_mtl_state->display_wait_deadline_us) { r_mtl_display_wait_wake_after(r_mtl_state->display_wait_deadline_us-now); return; }
     r_mtl_state->display_wait_wake_armed = 0;
-    wm_send_wakeup_event();
+    if(r_mtl_state->display_wait_count != 0) { wm_send_wakeup_event(); }
   });
+}
+
+internal void
+r_mtl_window_set_pending_since(R_MTL_Window *mtl_window, U64 since_us)
+{
+  if(mtl_window->pending_since_us == 0 && since_us != 0) { r_mtl_state->display_wait_count += 1; }
+  if(mtl_window->pending_since_us != 0 && since_us == 0) { r_mtl_state->display_wait_count -= 1; }
+  mtl_window->pending_since_us = since_us;
 }
 
 // Once a display link is attached, every drawable must come from it, including
@@ -1379,11 +1390,11 @@ r_window_request_frame(WM_Window window, R_Handle window_equip, B32 requested)
     }
     if(!requested || mtl_window->display_link.paused || mtl_window->ready_drawable != 0)
     {
-      mtl_window->pending_since_us = 0;
+      r_mtl_window_set_pending_since(mtl_window, 0);
     }
     else if(mtl_window->pending_since_us == 0)
     {
-      mtl_window->pending_since_us = now_time_us();
+      r_mtl_window_set_pending_since(mtl_window, now_time_us());
       // The shell waits only for frames r_window_frame_pending reports, and a
       // display link that stops firing for a visible window would otherwise
       // stall it until input arrives. Wake the pump when the wait runs out.
@@ -1424,7 +1435,7 @@ r_window_frame_pending(WM_Window window, R_Handle window_equip)
   // are paced by the limit rather than spinning.
   if(pending && now_time_us() - mtl_window->pending_since_us >= R_MTL_DISPLAY_WAIT_LIMIT_US)
   {
-    mtl_window->pending_since_us = 0;
+    r_mtl_window_set_pending_since(mtl_window, 0);
     pending = 0;
   }
   return pending;

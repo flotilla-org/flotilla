@@ -134,6 +134,7 @@ struct R_MTL_State
   B32 legacy_pacing;
   U64 display_wait_deadline_us; // the latest a pending window waits for its drawable; main thread only
   B32 display_wait_wake_armed;
+  U64 display_wait_count; // windows waiting for a drawable; main thread only
   int presentation_log_fd; // opt-in, process lifetime; bounded to 600 submissions
   U64 presentation_log_serial;
   RWMutex device_rw_mutex;
@@ -192,6 +193,7 @@ internal id<MTLRenderPipelineState> r_mtl_render_pipeline_from_library(id<MTLLib
 internal id<MTLRenderPipelineState> r_mtl_render_pipeline_from_library_ex(id<MTLLibrary> library, NSString *vertex_name, NSString *fragment_name, MTLPixelFormat color_pixel_format, MTLPixelFormat depth_pixel_format, B32 blend, B32 coverage_alpha);
 internal void r_mtl_retire_object(id object);
 internal void r_mtl_drain_retired_slot(U64 slot_idx);
+internal void r_mtl_window_set_pending_since(R_MTL_Window *window, U64 since_us);
 internal void r_mtl_window_resize_targets(R_MTL_Window *window);
 internal id<MTLBuffer> r_mtl_upload_buffer(void *data, U64 size, U64 align, U64 *out_offset);
 internal F32 r_mtl_contents_scale_from_window(WM_Window window);
