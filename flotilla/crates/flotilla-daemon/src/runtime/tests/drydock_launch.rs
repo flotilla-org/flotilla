@@ -824,14 +824,17 @@ async fn a_vessels_teardown_closes_its_feeders_session_log_first() {
     held(logs.follow(vec![CrewLaunch::feeder(&feeder).expect("a crew's feeder")], Vec::new())).await;
     logs.turn_ended(&session).await;
     append_to(&rollout, b"{\"type\":\"turn\",\"n\":1}\n");
-    // Whether the shipper's poll finds the append before the teardown does is not this test's to
-    // pin. Either way, once the teardown returns the stream must hold the whole file, and be
-    // closed. The teardown is not `held`: its close reads the transcript through the vessel's agent,
-    // as the shipper's polls and `turn_ended` above do unheld, and that read waits on virtual time;
-    // held, it never returns.
+    // The vessel's agent notices an append by polling the file every 100 ms of virtual time
+    // (drydock's `FOLLOW_POLL`), a wait the held teardown below would never see end. Let two of
+    // those pass before it, so the agent has found the append whatever its phase. Whether the
+    // shipper's own poll ships the line in the meantime is not this test's to pin: either way, once
+    // the teardown returns the stream must hold the whole file, and be closed.
+    tokio::time::sleep(Duration::from_millis(200)).await;
 
     let backing = stand_in.handle().await.expect("provisioned handle").backing_id().to_owned();
-    DockerControllerRuntime { state: Arc::clone(&stand_in.state) }.destroy(stand_in.env_id.as_str(), &backing).await.expect("teardown");
+    held(DockerControllerRuntime { state: Arc::clone(&stand_in.state) }.destroy(stand_in.env_id.as_str(), &backing))
+        .await
+        .expect("teardown");
     assert!(stand_in.handle().await.is_none(), "the vessel is gone");
     let shipped = read(store.as_ref(), &key).await.expect("a stream");
     assert_eq!(shipped.len(), 1);
