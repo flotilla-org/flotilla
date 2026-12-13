@@ -3,6 +3,8 @@
 
 mod gauge;
 mod interact;
+mod series;
+mod time;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ops::Range;
@@ -17,12 +19,14 @@ use binnacle_format::{
 
 use crate::scale::Scale;
 use crate::snapshot::{
-    ArcMark, BarMark, ChartDamage, ChartSnapshot, ChartSummary, LegendEntry, MarkFlags, MarkId,
-    Paint, TextPlacement, Tooltip,
+    ArcMark, BarMark, ChartDamage, ChartSnapshot, ChartSummary, LegendEntry, LineMark, MarkFlags,
+    MarkId, Paint, PointMark, Shown, TextPlacement, Tooltip,
 };
-use crate::spec::ChartSpec;
+use crate::spec::{ChartSpec, TimeWindow};
 use crate::text::{Measurer, TextMeasure, TextStyle};
 use interact::Focus;
+use series::{Time, at_ms};
+use time::MarkFocus;
 
 /// The most columns (bars per band) a chart reads.
 pub const MAX_SERIES: u64 = 64;
@@ -55,6 +59,12 @@ pub enum ChartEffect {
     /// An aggregated mark was activated: the rows it aggregates, as a
     /// Summary Item's cell drills down.
     Activated { mark: MarkId, drill_down: DrillDown },
+    /// The user zoomed, panned, paused or returned live: the window the
+    /// chart now shows (`None`, every row).
+    WindowChanged(Option<TimeWindow>),
+    /// `x` on a raw mark: the host opens its row menu (the Row Actions) on
+    /// that row, as the Grid's does.
+    RowMenuRequested { row: Key },
 }
 
 /// The Windows [`Chart::begin_frame`] asks the host to fill: `rows` the
@@ -151,16 +161,30 @@ struct Geometry {
     vertical: bool,
     /// Where a host draws the band axis's scrollbar, when it scrolls.
     scrollbar: Option<Rect>,
+    /// A continuous axis's range along x, and its ticks: each a value, its
+    /// label and the label's width.
+    domain: Option<(f64, f64)>,
+    x_ticks: Vec<(f64, String, f32)>,
 }
 
 /// One frame's marks and texts, as the chart's type lays them out.
 #[derive(Default)]
 struct Marks {
     bars: Vec<BarMark>,
+    points: Vec<PointMark>,
+    lines: Vec<LineMark>,
     arcs: Vec<ArcMark>,
     tracks: Vec<Rect>,
     texts: Vec<TextPlacement>,
     legend: Vec<LegendEntry>,
+}
+
+/// The rows a continuous chart reads: every one its filter keeps, from
+/// Position 0.
+#[derive(Default)]
+struct Read {
+    count: u64,
+    keys: Vec<Key>,
 }
 
 /// The view controller for one chart. It reads nothing itself: it asks for
@@ -215,6 +239,15 @@ pub struct Chart {
     locating: Option<Key>,
     tooltip: Option<Tooltip>,
     summary: ChartSummary,
+    /// A raw time series's fields, the columns of its values.
+    raw: Option<Vec<Key>>,
+    read: Read,
+    time: Time,
+    /// A histogram's bin width, once its range has come.
+    bins: Option<f64>,
+    points: Vec<PointMark>,
+    lines: Vec<LineMark>,
+    mark_focus: Option<MarkFocus>,
 }
 
 /// The row of the Window holding `position`, or `None` before the Window
@@ -263,7 +296,19 @@ impl Chart {
             locating: None,
             tooltip: None,
             summary: ChartSummary::default(),
+            raw: None,
+            read: Read::default(),
+            time: Time::default(),
+            bins: None,
+            points: Vec::new(),
+            lines: Vec::new(),
+            mark_focus: None,
         };
+        chart.raw = chart.spec.raw_fields();
+        if let ChartSpec::TimeSeries(ts) = &chart.spec {
+            (chart.time.default, chart.time.window) = (ts.window, ts.window);
+        }
+        chart.want_range();
         chart.request_view();
         chart
     }
@@ -284,9 +329,12 @@ impl Chart {
         self.measurer.set_mode(measure);
     }
 
-    /// The time relative dates count from; the chart reads no clock.
+    /// The time relative dates count from, and a live window ends at; the
+    /// chart reads no clock. A live window that has moved past the rows
+    /// last asked for asks again.
     pub fn set_now(&mut self, now: Timestamp) {
         self.now = now;
+        self.want_range();
     }
 
     /// The zone dates are written in. Default UTC.
@@ -323,7 +371,12 @@ impl Chart {
     /// drops only the values. A group opening or closing means nothing to
     /// a chart, whose Grouping has none.
     pub fn notice(&mut self, axis: Axis, notice: ChangeNotice) {
+        let continuous = self.spec.continuous();
+        if axis == Axis::Cols && self.raw.is_some() {
+            return;
+        }
         let count = match axis {
+            Axis::Rows if continuous => self.read.count,
             Axis::Rows => self.bands.measure().count(),
             Axis::Cols => self.cols.count,
         };
@@ -341,6 +394,13 @@ impl Chart {
         let Some(count) = count else { return };
         self.values.clear();
         match axis {
+            Axis::Rows if continuous => {
+                self.read = Read {
+                    count,
+                    keys: Vec::new(),
+                };
+                self.labels.clear();
+            }
             Axis::Rows => {
                 self.bands.set_count(count);
                 self.bands.clamp_anchor();
@@ -360,12 +420,34 @@ impl Chart {
     pub fn begin_frame(&mut self, surface: Surface) -> ChartRequests {
         self.generation += 1;
         self.surface = surface.valid();
+        self.want_range();
         self.lay_out_axes();
-        let cols = (self.cols.keys.is_empty() && self.cols.count > 0)
+        let cols = (self.raw.is_none() && self.cols.keys.is_empty() && self.cols.count > 0)
             .then(|| 0..self.cols.count.min(MAX_SERIES));
-        ChartRequests {
-            rows: self.bands.window_request(),
-            cols,
+        let rows = match self.spec.continuous() {
+            true => (self.read.keys.len() as u64 != self.read.count).then_some(0..self.read.count),
+            false => self.bands.window_request(),
+        };
+        ChartRequests { rows, cols }
+    }
+
+    /// In a raw time series, the base fields each row's values are read
+    /// from, in order: the columns of [`Chart::set_values`] and
+    /// [`Chart::missing_values`] are these, not the source's columns, which
+    /// it does not read.
+    pub fn raw_fields(&self) -> Option<&[Key]> {
+        self.raw.as_deref()
+    }
+
+    /// Where the rows held start, and how many there are: the band axis's
+    /// Window, or a continuous chart's every row from Position 0.
+    fn row_window(&self) -> (Position, usize) {
+        match self.spec.continuous() {
+            true => (0, self.read.keys.len()),
+            false => {
+                let m = self.bands.measure();
+                (m.window_start(), m.window_len())
+            }
         }
     }
 
@@ -374,15 +456,24 @@ impl Chart {
     /// sends them again ([`Chart::missing_values`]). The columns are few and
     /// read whole: their Window takes Keys only from Position 0, as
     /// [`Chart::begin_frame`] asks, and any other answer is dropped, so the
-    /// next frame asks again.
+    /// next frame asks again. A time series's window of time is
+    /// [`Chart::set_time_window`].
     pub fn set_window(&mut self, axis: Axis, start: Position, keys: &[Key]) {
         self.values.clear();
         match axis {
+            Axis::Rows if self.spec.continuous() => {
+                if start == 0 {
+                    let n = self.read.count as usize;
+                    self.read.keys = keys[..keys.len().min(n)].to_vec();
+                    self.labels = vec![None; self.read.keys.len()];
+                }
+            }
             Axis::Rows => {
                 self.bands.set_window(start, keys);
                 self.labels = vec![None; self.bands.measure().window_len()];
                 self.refocus_bands();
             }
+            Axis::Cols if self.raw.is_some() => {}
             Axis::Cols => {
                 let n = self.cols.count.min(MAX_SERIES).saturating_sub(start) as usize;
                 if start == 0 {
@@ -399,7 +490,7 @@ impl Chart {
     /// has none). Positions outside the Window are ignored.
     pub fn set_labels(&mut self, axis: Axis, start: Position, labels: &[Value]) {
         let (first, held) = match axis {
-            Axis::Rows => (self.bands.measure().window_start(), &mut self.labels),
+            Axis::Rows => (self.row_window().0, &mut self.labels),
             Axis::Cols => (0, &mut self.cols.labels),
         };
         for (i, label) in labels.iter().enumerate() {
@@ -415,13 +506,9 @@ impl Chart {
     /// The block of cells whose values the chart lacks, as the bands'
     /// Positions and the columns', if any: where the Windows meet.
     pub fn missing_values(&self) -> Option<(Range<Position>, Range<Position>)> {
-        let m = self.bands.measure();
-        let (rows, cols) = (m.window_len(), self.cols.keys.len());
+        let ((start, rows), cols) = (self.row_window(), self.width());
         let complete = self.values.len() == rows * cols && self.values.iter().all(Option::is_some);
-        (rows > 0 && cols > 0 && !complete).then(|| {
-            let start = m.window_start();
-            (start..start + rows as u64, 0..cols as u64)
-        })
+        (rows > 0 && cols > 0 && !complete).then(|| (start..start + rows as u64, 0..cols as u64))
     }
 
     /// The values of the cells from band Position `row` and column
@@ -429,8 +516,7 @@ impl Chart {
     /// Source's grouped cells hold (`Null` where no rows meet). Cells
     /// outside the Windows are ignored.
     pub fn set_values(&mut self, row: Position, col: Position, width: usize, values: &[Value]) {
-        let m = self.bands.measure();
-        let (start, rows, cols) = (m.window_start(), m.window_len(), self.cols.keys.len());
+        let ((start, rows), cols) = (self.row_window(), self.width());
         if self.values.len() != rows * cols {
             self.values = vec![None; rows * cols];
         }
@@ -445,6 +531,9 @@ impl Chart {
             if c < cols as u64 {
                 self.values[r as usize * cols + c as usize] = Some(value.clone());
             }
+        }
+        if self.probing() {
+            self.probed();
         }
     }
 
@@ -476,21 +565,39 @@ impl Chart {
                 .collect();
             (bars, arcs)
         };
-        let marks = unflagged(&new.bars, &new.arcs) != unflagged(&self.bars, &self.arcs)
-            || new.tracks != self.tracks;
-        let flags = |bars: &[BarMark], arcs: &[ArcMark]| -> Vec<MarkFlags> {
-            (bars.iter().map(|b| b.flags))
-                .chain(arcs.iter().map(|a| a.flags))
+        let bare_points = |points: &[PointMark]| -> Vec<PointMark> {
+            (points.iter())
+                .map(|p| PointMark {
+                    flags: bare(p.flags),
+                    ..*p
+                })
                 .collect()
         };
-        let overlay_was = (flags(&self.bars, &self.arcs), self.tooltip.clone());
+        let marks = unflagged(&new.bars, &new.arcs) != unflagged(&self.bars, &self.arcs)
+            || new.tracks != self.tracks
+            || bare_points(&new.points) != bare_points(&self.points)
+            || new.lines != self.lines;
+        let flags = |bars: &[BarMark], arcs: &[ArcMark], points: &[PointMark]| -> Vec<MarkFlags> {
+            (bars.iter().map(|b| b.flags))
+                .chain(arcs.iter().map(|a| a.flags))
+                .chain(points.iter().map(|p| p.flags))
+                .collect()
+        };
+        let overlay_was = (
+            flags(&self.bars, &self.arcs, &self.points),
+            self.tooltip.clone(),
+        );
         let layout = new.texts != self.texts || new.legend != self.legend;
         self.drawn = true;
         (self.bars, self.arcs, self.tracks) = (new.bars, new.arcs, new.tracks);
+        (self.points, self.lines) = (new.points, new.lines);
         (self.texts, self.legend) = (new.texts, new.legend);
         self.tooltip = self.tooltip_model();
         self.summary = self.summary_model();
-        let overlay_now = (flags(&self.bars, &self.arcs), self.tooltip.clone());
+        let overlay_now = (
+            flags(&self.bars, &self.arcs, &self.points),
+            self.tooltip.clone(),
+        );
         let damage = ChartDamage {
             layout: first || layout,
             marks: first || marks,
@@ -508,6 +615,9 @@ impl Chart {
             height: self.surface.height,
             plot,
             bars: &self.bars,
+            points: &self.points,
+            lines: &self.lines,
+            shown: self.shown(),
             texts: &self.texts,
             legend: &self.legend,
             arcs: &self.arcs,
@@ -520,6 +630,20 @@ impl Chart {
             summary: &self.summary,
             unbound: &self.unbound,
         }
+    }
+
+    /// The time a time series shows now.
+    fn shown(&self) -> Option<Shown> {
+        if !matches!(self.spec, ChartSpec::TimeSeries(_)) {
+            return None;
+        }
+        let (from, to) = self.geometry.as_ref()?.domain?;
+        Some(Shown {
+            from: at_ms(from),
+            to: at_ms(to),
+            live: self.time.window.is_some_and(|w| w.live()),
+            paused: self.paused(),
+        })
     }
 
     fn ctx(&self) -> FormatContext<'_> {
@@ -545,7 +669,8 @@ impl Chart {
     /// The unit the value axis is in: the one value's field's, for an
     /// aggregate that keeps it.
     fn value_unit(&self) -> Option<String> {
-        let [value] = self.spec.values() else {
+        let values = self.spec.values();
+        let [value] = &*values else {
             return None;
         };
         let keeps = matches!(
@@ -575,6 +700,9 @@ impl Chart {
     /// Works out the plot area and value scale from the values held, and
     /// sizes the band axis to the plot.
     fn lay_out_axes(&mut self) {
+        if self.spec.continuous() {
+            return self.lay_out_continuous();
+        }
         if !matches!(self.spec, ChartSpec::Bar(_)) {
             self.geometry = self.lay_out_whole();
             return;
@@ -648,6 +776,8 @@ impl Chart {
                 width: plot.width,
                 height: lh,
             }),
+            domain: None,
+            x_ticks: Vec::new(),
         });
     }
 
@@ -735,6 +865,7 @@ impl Chart {
             }
             ChartSpec::Stat(_) => self.stat_marks(&g, &mut marks),
             ChartSpec::Gauge(_) => self.gauge_marks(&g, &mut marks),
+            _ => self.continuous_marks(&g, &mut marks),
         }
         if self.measurer.cells() {
             for text in &mut marks.texts {

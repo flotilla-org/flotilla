@@ -2,6 +2,9 @@
 
 use binnacle_core::{Generation, Key, Rect, StripItem, Thumb};
 
+use binnacle_format::Timestamp;
+
+use crate::spec::SeriesStyle;
 use crate::text::TextStyle;
 
 /// A mark's semantic paint: an index the host's theme maps to a colour,
@@ -56,6 +59,56 @@ impl BarMark {
             series: self.series,
         }
     }
+}
+
+/// One point of a time series: where it is in host units, snapped to the
+/// host's resolution, and `base`, the y its area or stack starts from. Its
+/// Key is its row's in a raw series, its bucket's in a bucketed one; a
+/// bucket the chart filled has a Key of its own making, with bit 62 set.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PointMark {
+    pub x: f32,
+    pub y: f32,
+    pub base: f32,
+    pub key: Key,
+    pub series: Key,
+    pub value: Option<f64>,
+    pub paint: Paint,
+    pub flags: MarkFlags,
+    /// The line breaks before this point: a null, an empty bucket, or a
+    /// spacing well past the usual.
+    pub gap: bool,
+}
+
+impl PointMark {
+    pub fn id(&self) -> MarkId {
+        MarkId {
+            key: self.key,
+            series: self.series,
+        }
+    }
+}
+
+/// One series of a time series drawn as `style`: its points are
+/// `points[start..end]` of the Snapshot, in order along x.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LineMark {
+    pub series: Key,
+    pub paint: Paint,
+    pub start: usize,
+    pub end: usize,
+    pub style: SeriesStyle,
+}
+
+/// The range of time a chart shows, and whether it moves with the clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shown {
+    pub from: Timestamp,
+    pub to: Timestamp,
+    pub live: bool,
+    /// Zoomed, panned or paused away from the chart's window: `0` (or a
+    /// Live control) returns.
+    pub paused: bool,
 }
 
 /// One gauge drawn as a ring sector: from angle `start` (radians from the
@@ -192,6 +245,12 @@ pub struct ChartSnapshot<'a> {
     /// Where the marks draw; ticks and the legend sit outside it.
     pub plot: Rect,
     pub bars: &'a [BarMark],
+    /// A time series's points, grouped by series in drawn order, and its
+    /// series' lines over them.
+    pub points: &'a [PointMark],
+    pub lines: &'a [LineMark],
+    /// The time a time series shows.
+    pub shown: Option<Shown>,
     pub texts: &'a [TextPlacement],
     pub legend: &'a [LegendEntry],
     /// A gauge chart's half rings.

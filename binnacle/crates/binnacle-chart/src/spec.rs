@@ -1,7 +1,11 @@
 //! The Chart Spec: what a chart shows, by channel, and the Grouping it
 //! compiles to.
 
-use binnacle_core::{AggregateValue, FilterSpec, Grouping, Key, Level, ViewSpec};
+use binnacle_core::{
+    AggregateValue, Bucket, FilterSpec, Grouping, Key, Level, SortColumn, SortSpec, ViewSpec,
+};
+use binnacle_format::Timestamp;
+use binnacle_format::interval::Step;
 
 /// What a chart shows: its type and channels, each naming a base field of
 /// the Table Source by Key. A chart stores no Grouping of its own; it
@@ -13,6 +17,8 @@ pub enum ChartSpec {
     Bar(BarSpec),
     Stat(StatSpec),
     Gauge(GaugeSpec),
+    TimeSeries(TimeSeriesSpec),
+    Histogram(HistogramSpec),
 }
 
 /// A `stat`: one aggregate over every row the filters keep, shown as its
@@ -176,6 +182,264 @@ impl From<BarSpec> for ChartSpec {
     }
 }
 
+/// What a measure shows where a bucket has no rows: the Grouping answers
+/// only buckets with rows, and the chart fills the rest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Fill {
+    /// Zero, as a `count` or `sum` of no rows is.
+    Zero,
+    /// Nothing: the line breaks there.
+    Gap,
+    /// The bucket before's value.
+    Previous,
+}
+
+/// One measure of a time series: a field plotted as it is, or an
+/// aggregate of each bucket.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct YChannel {
+    /// In a bucketed series, the aggregate each bucket shows. In a raw one
+    /// (no bucket), `value.field` is plotted as each row has it and the
+    /// aggregate is not read, so a count, which has no field, plots
+    /// nothing raw.
+    pub value: AggregateValue,
+    /// What an empty bucket shows; `None` is zero for a `count` or `sum`,
+    /// a gap otherwise.
+    pub fill: Option<Fill>,
+}
+
+impl YChannel {
+    pub fn new(value: AggregateValue) -> Self {
+        YChannel { value, fill: None }
+    }
+
+    /// The field `field` as each row has it, its `average` in buckets.
+    pub fn field(field: Key) -> Self {
+        YChannel::new(AggregateValue::of(field, "average"))
+    }
+
+    pub fn fill(mut self, fill: Fill) -> Self {
+        self.fill = Some(fill);
+        self
+    }
+
+    /// What an empty bucket shows, `fill` or the aggregate's default.
+    pub fn fills(&self) -> Fill {
+        self.fill.unwrap_or(match self.value.aggregate.as_str() {
+            "count" | "sum" => Fill::Zero,
+            _ => Fill::Gap,
+        })
+    }
+}
+
+impl From<AggregateValue> for YChannel {
+    fn from(value: AggregateValue) -> Self {
+        YChannel::new(value)
+    }
+}
+
+/// How a time series draws its measures.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SeriesStyle {
+    #[default]
+    Line,
+    /// A line filled down to its base.
+    Area,
+    Points,
+    /// A bar per bucket or row, series side by side unless stacked.
+    Bars,
+}
+
+/// The range of time a chart shows. The host supplies "now" each frame;
+/// the chart reads no clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TimeWindow {
+    /// The last `duration` up to now, moving with the clock: live.
+    Last(Step),
+    /// From `from` to `to`, fixed.
+    Range { from: Timestamp, to: Timestamp },
+}
+
+impl TimeWindow {
+    /// The last `duration`, an ISO 8601 duration (`PT6H`, `P1D`), if it
+    /// is one an `interval` bucket takes.
+    pub fn last(duration: &str) -> Option<Self> {
+        Step::parse(duration).map(TimeWindow::Last)
+    }
+
+    /// Whether the window moves with the clock.
+    pub fn live(&self) -> bool {
+        matches!(self, TimeWindow::Last(_))
+    }
+}
+
+/// A `time-series`: measures over a time field `x`, raw (a point per row)
+/// or bucketed by an `interval`, a line or bar per measure and per value
+/// of `series`.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct TimeSeriesSpec {
+    pub x: Key,
+    /// An `interval` bucket over `x` ([`Bucket::interval`]); `None` reads
+    /// the rows raw.
+    pub bucket: Option<Bucket>,
+    /// Never empty: a spec built with none counts.
+    pub y: Vec<YChannel>,
+    pub series: Option<Key>,
+    pub style: SeriesStyle,
+    /// Each measure stacked on the ones before it, series by series.
+    pub stack: bool,
+    /// The default window; `None` shows every row.
+    pub window: Option<TimeWindow>,
+    pub filter: FilterSpec,
+}
+
+impl TimeSeriesSpec {
+    /// The rows over time, counted per bucket of `bucket` if one is given.
+    pub fn new(x: Key) -> Self {
+        TimeSeriesSpec {
+            x,
+            bucket: None,
+            y: vec![YChannel::new(AggregateValue::count())],
+            series: None,
+            style: SeriesStyle::Line,
+            stack: false,
+            window: None,
+            filter: FilterSpec::default(),
+        }
+    }
+
+    pub fn bucket(mut self, bucket: Bucket) -> Self {
+        self.bucket = Some(bucket);
+        self
+    }
+
+    /// The measures; none counts.
+    pub fn y(mut self, y: Vec<YChannel>) -> Self {
+        self.y = if y.is_empty() {
+            vec![YChannel::new(AggregateValue::count())]
+        } else {
+            y
+        };
+        self
+    }
+
+    pub fn series(mut self, series: Key) -> Self {
+        self.series = Some(series);
+        self
+    }
+
+    pub fn style(mut self, style: SeriesStyle) -> Self {
+        self.style = style;
+        self
+    }
+
+    pub fn stack(mut self, stack: bool) -> Self {
+        self.stack = stack;
+        self
+    }
+
+    pub fn window(mut self, window: TimeWindow) -> Self {
+        self.window = Some(window);
+        self
+    }
+
+    pub fn filter(mut self, filter: FilterSpec) -> Self {
+        self.filter = filter;
+        self
+    }
+
+    /// Whether the series reads rows raw, a point per row.
+    pub fn raw(&self) -> bool {
+        self.bucket.is_none()
+    }
+}
+
+impl From<TimeSeriesSpec> for ChartSpec {
+    fn from(spec: TimeSeriesSpec) -> Self {
+        ChartSpec::TimeSeries(spec)
+    }
+}
+
+/// How a histogram bins its numbers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Bins {
+    /// Bins `width` wide, from zero. A width that is not a positive,
+    /// finite number bins as [`Bins::DEFAULT`] does.
+    Width(f64),
+    /// About `n` bins over the values' range, of a round width (`0` reads
+    /// as one bin).
+    Count(u32),
+}
+
+impl Bins {
+    /// The bins a histogram takes when it names none, or none it can use.
+    pub const DEFAULT: Bins = Bins::Count(10);
+
+    /// These bins, or [`Bins::DEFAULT`] for a width no bin can have.
+    pub fn usable(self) -> Bins {
+        match self {
+            Bins::Width(w) if !(w > 0.0 && w.is_finite()) => Bins::DEFAULT,
+            bins => bins,
+        }
+    }
+}
+
+/// A `histogram`: how many rows' `value` fall in each bin, a bar per bin
+/// and per value of `series`, with zeros across its range.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct HistogramSpec {
+    pub value: Key,
+    pub bins: Bins,
+    pub series: Option<Key>,
+    pub filter: FilterSpec,
+}
+
+impl HistogramSpec {
+    /// About ten bins of `value`.
+    pub fn new(value: Key) -> Self {
+        HistogramSpec {
+            value,
+            bins: Bins::Count(10),
+            series: None,
+            filter: FilterSpec::default(),
+        }
+    }
+
+    pub fn bins(mut self, bins: Bins) -> Self {
+        self.bins = bins;
+        self
+    }
+
+    pub fn series(mut self, series: Key) -> Self {
+        self.series = Some(series);
+        self
+    }
+
+    pub fn filter(mut self, filter: FilterSpec) -> Self {
+        self.filter = filter;
+        self
+    }
+}
+
+impl From<HistogramSpec> for ChartSpec {
+    fn from(spec: HistogramSpec) -> Self {
+        ChartSpec::Histogram(spec)
+    }
+}
+
+/// The columns of a pivot: by `series` if any, then by value where there
+/// are several (or no series).
+fn pivot_cols(series: Option<Key>, values: usize) -> Vec<Level> {
+    let mut cols: Vec<Level> = series.map(Level::field).into_iter().collect();
+    if values > 1 || cols.is_empty() {
+        cols.push(Level::Values);
+    }
+    cols
+}
+
 impl ChartSpec {
     /// The Grouping the chart reads its marks from: a pivot with the
     /// category channel as the row level, so each band is one row, and the
@@ -194,16 +458,63 @@ impl ChartSpec {
             ChartSpec::Stat(stat) => pivot(None, std::slice::from_ref(&stat.value)),
             ChartSpec::Gauge(gauge) => pivot(gauge.label, &gauge.value),
             ChartSpec::Bar(bar) => {
-                let mut cols: Vec<Level> = bar.series.map(Level::field).into_iter().collect();
-                if bar.y.len() > 1 || cols.is_empty() {
-                    cols.push(Level::Values);
-                }
                 let mut grouping = Grouping::rows_by(bar.x);
-                grouping.col_levels = cols;
+                grouping.col_levels = pivot_cols(bar.series, bar.y.len());
                 grouping.values = bar.y.clone();
                 grouping
             }
+            ChartSpec::TimeSeries(ts) => {
+                let values: Vec<AggregateValue> = ts.y.iter().map(|y| y.value.clone()).collect();
+                let mut grouping = Grouping::default();
+                grouping.row_levels = vec![match &ts.bucket {
+                    Some(bucket) => Level::bucketed(ts.x, bucket.clone()),
+                    None => Level::field(ts.x),
+                }];
+                grouping.col_levels = pivot_cols(ts.series, values.len());
+                grouping.values = values;
+                grouping
+            }
+            ChartSpec::Histogram(h) => {
+                let mut grouping = Grouping::default();
+                grouping.col_levels = pivot_cols(h.series, 1);
+                grouping.values = vec![AggregateValue::count()];
+                if let Bins::Width(width) = h.bins.usable() {
+                    grouping.row_levels =
+                        vec![Level::bucketed(h.value, Bucket::width(width, None))];
+                }
+                grouping
+            }
         }
+    }
+
+    /// The Grouping a histogram of `width`-wide bins reads.
+    pub(crate) fn binned(&self, width: f64) -> Grouping {
+        let mut grouping = self.grouping();
+        if let ChartSpec::Histogram(h) = self {
+            grouping.row_levels = vec![Level::bucketed(h.value, Bucket::width(width, None))];
+        }
+        grouping
+    }
+
+    /// Whether the chart's marks lie on a continuous axis: a time series's
+    /// time, a histogram's numbers.
+    pub fn continuous(&self) -> bool {
+        matches!(self, ChartSpec::TimeSeries(_) | ChartSpec::Histogram(_))
+    }
+
+    /// The base fields a raw time series reads from each row, in order: its
+    /// time, its measures' fields, then its series.
+    pub fn raw_fields(&self) -> Option<Vec<Key>> {
+        let ChartSpec::TimeSeries(ts) = self else {
+            return None;
+        };
+        if !ts.raw() {
+            return None;
+        }
+        let mut fields = vec![ts.x];
+        fields.extend(ts.y.iter().filter_map(|y| y.value.field));
+        fields.extend(ts.series);
+        Some(fields)
     }
 
     /// The chart's own filter, variables unbound.
@@ -212,6 +523,8 @@ impl ChartSpec {
             ChartSpec::Bar(bar) => &bar.filter,
             ChartSpec::Stat(stat) => &stat.filter,
             ChartSpec::Gauge(gauge) => &gauge.filter,
+            ChartSpec::TimeSeries(ts) => &ts.filter,
+            ChartSpec::Histogram(h) => &h.filter,
         }
     }
 
@@ -219,13 +532,20 @@ impl ChartSpec {
     pub fn series(&self) -> Option<Key> {
         match self {
             ChartSpec::Bar(bar) => bar.series,
+            ChartSpec::TimeSeries(ts) => ts.series,
+            ChartSpec::Histogram(h) => h.series,
             _ => None,
         }
     }
 
     /// The View Spec the chart asks its Table Source for with no filter:
     /// its Grouping, nothing filtered or sorted.
+    /// A raw time series asks for its rows ungrouped, sorted by time.
     pub fn view_spec(&self) -> ViewSpec {
+        if let (ChartSpec::TimeSeries(ts), true) = (self, self.raw_fields().is_some()) {
+            let sort = SortSpec::new(vec![SortColumn::ascending(ts.x)]);
+            return ViewSpec::default().with_sort(binnacle_core::Axis::Rows, sort);
+        }
         ViewSpec {
             grouping: Some(self.grouping()),
             ..ViewSpec::default()
@@ -233,11 +553,14 @@ impl ChartSpec {
     }
 
     /// The aggregates each band shows, in column order.
-    pub fn values(&self) -> &[AggregateValue] {
+    pub fn values(&self) -> std::borrow::Cow<'_, [AggregateValue]> {
+        use std::borrow::Cow;
         match self {
-            ChartSpec::Bar(bar) => &bar.y,
-            ChartSpec::Stat(stat) => std::slice::from_ref(&stat.value),
-            ChartSpec::Gauge(gauge) => &gauge.value,
+            ChartSpec::TimeSeries(ts) => Cow::Owned(ts.y.iter().map(|y| y.value.clone()).collect()),
+            ChartSpec::Histogram(_) => Cow::Owned(vec![AggregateValue::count()]),
+            ChartSpec::Bar(bar) => Cow::Borrowed(&bar.y),
+            ChartSpec::Stat(stat) => Cow::Borrowed(std::slice::from_ref(&stat.value)),
+            ChartSpec::Gauge(gauge) => Cow::Borrowed(&gauge.value),
         }
     }
 
@@ -248,6 +571,8 @@ impl ChartSpec {
             ChartSpec::Bar(bar) => Some(bar.x),
             ChartSpec::Stat(_) => None,
             ChartSpec::Gauge(gauge) => gauge.label,
+            ChartSpec::TimeSeries(ts) => Some(ts.x),
+            ChartSpec::Histogram(h) => Some(h.value),
         }
     }
 }

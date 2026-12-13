@@ -2,8 +2,8 @@
 //! picks and slices, activation, and the filter wiring.
 
 use binnacle_core::{
-    Action, Axis, Condition, DrillDown, FilterSpec, FocusStep, Key, Located, Position,
-    Value as Listed,
+    Action, Axis, Condition, ConditionTree, DrillDown, FilterSpec, FocusStep, Key, Located,
+    Position, Value as Listed,
 };
 use binnacle_format::{FormatOptions, Role, Value, format_stable};
 
@@ -71,7 +71,10 @@ impl Chart {
 
     /// The focused mark, once its Keys are known.
     pub fn focus(&self) -> Option<MarkId> {
-        self.focus.and_then(|f| f.mark())
+        match self.spec.continuous() {
+            true => self.mark_focus.map(|f| f.mark),
+            false => self.focus.and_then(|f| f.mark()),
+        }
     }
 
     /// The unbound variables of the chart's filter, by name.
@@ -89,7 +92,16 @@ impl Chart {
             return;
         }
         let mut spec = self.spec.view_spec();
-        spec.rows.filter = rows_filter(&self.linked, bound.filter);
+        if spec.grouping.is_some() {
+            spec.grouping = self.current_grouping();
+        }
+        let mut own = bound.filter;
+        if let Some(range) = self.range_condition() {
+            let mut conditions = own.conditions.conditions().to_vec();
+            conditions.push(range);
+            own = FilterSpec::default().with_conditions(ConditionTree::from(conditions));
+        }
+        spec.rows.filter = rows_filter(&self.linked, own);
         // While unavailable the chart asks for nothing, so the host's view
         // is still the last one asked for: a binding that comes back to
         // the same value needs no new request.
@@ -123,6 +135,9 @@ impl Chart {
     /// Every mark drawn, with the rect it answers the pointer in and its
     /// paint: a bar, a bar gauge's track, a ring's bounds.
     fn drawn(&self) -> Vec<(MarkId, binnacle_core::Rect, Paint)> {
+        if self.spec.continuous() {
+            return self.continuous_drawn();
+        }
         let vertical = self.geometry.as_ref().is_some_and(|g| g.vertical);
         let tracks = vertical && self.tracks.len() == self.bars.len();
         let bars = self.bars.iter().enumerate().map(|(i, b)| {
@@ -142,6 +157,9 @@ impl Chart {
         let p = self.geometry.as_ref()?.plot;
         if x < p.x || x >= p.x + p.width || y < p.y || y >= p.y + p.height {
             return None;
+        }
+        if self.spec.continuous() {
+            return self.continuous_hit(x, y);
         }
         let distance = |r: &binnacle_core::Rect| {
             let dx = (r.x - x).max(x - (r.x + r.width)).max(0.0);
@@ -171,13 +189,34 @@ impl Chart {
     /// Activate are dropped.
     /// Activate also does nothing until the focused band's label is in the
     /// Window, since a Drill-Down Spec lists it.
+    ///
+    /// On a continuous axis, a move along x steps between a series' marks
+    /// and one across between series, to the mark nearest on x; with
+    /// shift (`extend`) a move along x pans. Space picks a raw mark's row
+    /// and toggles any other's slice, `x` (`OpenRowMenu`) asks for a raw
+    /// mark's row menu, and a time series takes `+` and `-` to zoom about
+    /// the focused mark (or the middle) and `0` to return live.
     pub fn action(&mut self, action: &Action) {
+        let continuous = self.spec.continuous();
+        let busy = !self.unbound.is_empty();
         match action {
+            Action::MoveFocus {
+                axis,
+                by,
+                forward,
+                extend,
+            } if continuous => self.move_mark_focus(*axis == Axis::Rows, *by, *forward, *extend),
             Action::MoveFocus {
                 axis, by, forward, ..
             } => self.move_focus(*axis, *by, *forward),
+            Action::TypeText(t) if t == " " && continuous && !busy => self.pick_mark(),
             Action::TypeText(t) if t == " " => self.pick(),
+            Action::TypeText(t) if continuous => {
+                self.time_key(t);
+            }
+            Action::Activate if continuous && !busy => self.activate_mark(),
             Action::Activate => self.activate(),
+            Action::OpenRowMenu if continuous && !busy => self.mark_row_menu(),
             Action::Cancel => self.clear_picks(),
             _ => {}
         }
@@ -397,7 +436,7 @@ impl Chart {
     /// values a pump reads off its paths. A value that is not text is
     /// listed as its Stable Text, the form filters read (CONTEXT.md), so a
     /// OneOf on a number or date group matches the source's own cells.
-    fn listed(&self, value: &Value) -> Listed {
+    pub(super) fn listed(&self, value: &Value) -> Listed {
         match value {
             Value::Null => Listed::Blank,
             Value::Text(t) => Listed::Text(t.clone()),
@@ -432,12 +471,15 @@ impl Chart {
             return Some(count);
         }
         self.values
-            .get(row * self.cols.keys.len() + col)
+            .get(row * self.width() + col)
             .and_then(Option::as_ref)
     }
 
     /// The tooltip for the hovered mark, else the focused one, if drawn.
     pub(super) fn tooltip_model(&self) -> Option<Tooltip> {
+        if self.spec.continuous() {
+            return self.continuous_tooltip();
+        }
         let drawn = self.drawn();
         let find = |m: Option<MarkId>| drawn.iter().find(|d| Some(d.0) == m);
         let &(mark, rect, paint) = find(self.hovered).or_else(|| find(self.focus()))?;
@@ -461,6 +503,9 @@ impl Chart {
     /// Every column with the values of the bands in the Window that have
     /// come with their labels.
     pub(super) fn summary_model(&self) -> ChartSummary {
+        if self.spec.continuous() {
+            return self.continuous_summary();
+        }
         let series = (0..self.cols.keys.len())
             .map(|c| SummarySeries {
                 title: self.legend_text(c),

@@ -57,7 +57,7 @@ The core's view controller for one chart, beside the Grid in `binnacle-chart`: g
 _Avoid_: Plot, graph, chart widget
 
 **Chart Spec**:
-What a chart shows: its type and channels, each naming a base field by Key (for `bar`, a category `x`, the aggregates `y` and an optional `series`; for `stat`, one aggregate; for `gauge`, aggregates, an optional `label`, `min`, `max` and a `style` of gauge or bar gauge). It compiles to a pivot Grouping, the category (or `label`) channel on the rows and the series and values on the columns; with no row channel the one row is the Grand Total.
+What a chart shows: its type and channels, each naming a base field by Key (for `bar`, a category `x`, the aggregates `y` and an optional `series`; for `stat`, one aggregate; for `gauge`, aggregates, an optional `label`, `min`, `max` and a `style` of gauge or bar gauge; for `time-series`, a time `x` with an optional `interval` bucket, measures `y`, an optional `series`, a `style` of line, area, points or bars, `stack` and a `window`; for `histogram`, a number `value` binned by a width or about a count of bins, and an optional `series`). It compiles to a pivot Grouping, the category (or `label`, bucket or bin) channel on the rows and the series and values on the columns; with no row channel the one row is the Grand Total. A time series with no bucket compiles to none: it reads its rows raw, sorted by time, each a point.
 _Avoid_: Chart config, chart options
 
 **Chart Spec filter**:
@@ -72,12 +72,20 @@ _Avoid_: Selection (for slices), chart pick
 A chart axis of one band per Summary Item (a bar chart's categories, a gauge chart's labels), built on the Grid's Axis API: Positions, Keys, a fixed band size, a Window and a Strip. Bands keep their least width (a character for a bar) and scroll past the plot rather than squeeze; focus moving past the bands in view scrolls them, and the Chart reads only the Window's.
 _Avoid_: Category scale, x scale (for a scrolling one)
 
+**Continuous axis**:
+A chart axis placed by value rather than in bands: a time series's time, a histogram's numbers. It keeps a fixed scale from its range (a Time Window's, else the data's), and scrolling pans it; a time series reads only the rows of its window and half a window either side, as a range Condition on its time field, and asks again once the window moves past them, so rows age out through ordinary Change Notices and nothing is held in a ring buffer. Where the Grouping answers no bucket or bin the chart fills one: zero for a `count` or `sum`, a gap otherwise, unless the measure's `fill` says (`zero`, `gap` or `previous`); a histogram fills zeros across its range.
+_Avoid_: Value axis (for x), timeline (for a time series)
+
+**Time Window**:
+The range of time a time series shows: the last duration up to now (live, moving with the clock the host supplies each frame; the chart reads none) or a fixed range. A live window's end snaps up to the end of the bucket holding now (a dot column's edge for raw rows) and its start to a bucket or column edge, so it moves a whole bucket or column at a time. The Chart Spec's window is the default; zooming, panning, a drag or `pause` show another, which pauses the chart, and `0` (or a Live control) returns to the default. The host sets the default with `set_time_window` and hears the user's changes as `WindowChanged`.
+_Avoid_: Time range (for the window), viewport
+
 **Chart Snapshot**:
 The Chart's per-frame, read-only description of what to draw: the plot area, the Marks, the tick and legend texts with their measured widths, the band axis's Strip, scroll state (`Thumb`) and scrollbar rect, stamped with a generation and `layout`, `marks` and `overlay` damage.
 _Avoid_: Chart frame, render list
 
 **Mark**:
-One drawn datum in a Chart Snapshot, such as a bar (a bar gauge's fill is one, over its track) or a gauge's ring sector (an arc with its fill share): a rect in host units at the host's resolution, with the Key of the Summary Item it shows, the value it plots, its Paint and flags (hovered, picked, focused, pending).
+One drawn datum in a Chart Snapshot, such as a bar (a bar gauge's fill is one, over its track), a gauge's ring sector (an arc with its fill share) or a time series's point (with its base, and whether its line breaks before it): placed in host units at the host's resolution, with the Key of the Summary Item it shows (or, raw, of its row), the value it plots, its Paint and flags (hovered, picked, focused, pending). A raw Mark is a row: picking it picks the row, its pick shows as `picked`, and `x` asks the host for its row menu (`RowMenuRequested`). A bucket the chart filled has a Key of its own making.
 _Avoid_: Shape, glyph, element
 
 **Paint**:

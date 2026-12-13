@@ -8,11 +8,12 @@ use std::ops::Range;
 
 use binnacle_chart::{
     ArcMark, BarMark, Chart, ChartDamage, ChartEffect, ChartSnapshot, ChartSummary, LegendEntry,
-    MarkId, Surface, TextPlacement, TextStyle, Tooltip,
+    LineMark, MarkId, PointMark, Shown, Surface, TextPlacement, TextStyle, Tooltip,
 };
+use binnacle_core::Scalar;
 use binnacle_core::{Axis, ChangeNotice, Key, Located, Position, Rect, StripItem, Thumb, ViewSpec};
 use binnacle_described::DescribedSource;
-use binnacle_format::Value;
+use binnacle_format::{Timestamp, Value};
 use binnacle_group::{Figure, GroupedMemory, Path};
 use binnacle_memory::{PumpSource, Viewed};
 
@@ -33,6 +34,10 @@ pub trait ChartSource {
     fn row_count(&self) -> Option<u64> {
         None
     }
+    /// The value of base field `field` in the row `row`, for a raw chart.
+    fn cell(&mut self, row: Key, field: Key) -> Value;
+    /// How many items `axis` has.
+    fn count(&self, axis: Axis) -> u64;
 }
 
 impl ChartSource for DescribedSource {
@@ -59,6 +64,16 @@ impl ChartSource for DescribedSource {
     /// The `Count` the server last sent.
     fn row_count(&self) -> Option<u64> {
         self.status().count.map(|(n, _)| n)
+    }
+
+    fn cell(&mut self, row: Key, field: Key) -> Value {
+        DescribedSource::cell(self, row, field)
+            .cloned()
+            .unwrap_or(Value::Null)
+    }
+
+    fn count(&self, axis: Axis) -> u64 {
+        DescribedSource::count(self, axis)
     }
 }
 
@@ -95,6 +110,14 @@ impl<S: ChartSource> ChartSource for Logged<'_, S> {
     fn row_count(&self) -> Option<u64> {
         self.count.or_else(|| self.source.row_count())
     }
+
+    fn cell(&mut self, row: Key, field: Key) -> Value {
+        self.source.cell(row, field)
+    }
+
+    fn count(&self, axis: Axis) -> u64 {
+        self.source.count(axis)
+    }
 }
 
 /// A [`GroupedMemory`] with the host's rows.
@@ -122,6 +145,28 @@ impl<R> ChartSource for Grouped<'_, R> {
 
     fn locate(&mut self, axis: Axis, key: Key) -> Located {
         self.source.locate(self.rows, axis, key)
+    }
+
+    /// A date column's as a date, a number's as a number, any other's text.
+    fn cell(&mut self, row: Key, field: Key) -> Value {
+        let source = self.source.source_mut();
+        let Some(row) = source
+            .logical_index(Axis::Rows, row)
+            .and_then(|i| self.rows.get(i))
+        else {
+            return Value::Null;
+        };
+        match source.scalar(field, row) {
+            Some(Scalar::Date(ms)) => Value::DateTime(Timestamp::from_unix_millis(ms)),
+            Some(Scalar::Number(n)) => Value::Number(n),
+            None => source
+                .text(field, row)
+                .map_or(Value::Null, |t| Value::Text(t.into_owned())),
+        }
+    }
+
+    fn count(&self, axis: Axis) -> u64 {
+        self.source.count(axis)
     }
 }
 
@@ -160,8 +205,18 @@ pub fn settle(
         polled.push(effect.clone());
         match effect {
             ChartEffect::ViewRequested(spec) => {
-                for (axis, notice) in source.view(&spec).notices {
+                let notices = source.view(&spec).notices;
+                // A view that only sorts answers `Reordered`: the chart
+                // learns the count as a host opening it tells it.
+                let counted = notices.iter().any(|(axis, n)| {
+                    *axis == Axis::Rows
+                        && matches!(n, ChangeNotice::Reset(_) | ChangeNotice::Refiltered(_))
+                });
+                for (axis, notice) in notices {
                     chart.notice(axis, notice);
+                }
+                if !counted {
+                    chart.notice(Axis::Rows, ChangeNotice::Reset(source.count(Axis::Rows)));
                 }
             }
             ChartEffect::Locate(key) => {
@@ -190,7 +245,17 @@ pub fn frame<'c>(
     source: &mut impl ChartSource,
     surface: Surface,
 ) -> ChartSnapshot<'c> {
-    let _ = settle(chart, source, 1.0);
+    frame_logged(chart, source, surface, &mut Vec::new())
+}
+
+/// As [`frame`], adding every Effect polled to `log`.
+pub fn frame_logged<'c>(
+    chart: &'c mut Chart,
+    source: &mut impl ChartSource,
+    surface: Surface,
+    log: &mut Vec<ChartEffect>,
+) -> ChartSnapshot<'c> {
+    log.extend(settle(chart, source, 1.0));
     // The source's own count, or none since it went: the chart follows.
     chart.set_source_count(source.row_count());
     let requests = chart.begin_frame(surface);
@@ -201,7 +266,15 @@ pub fn frame<'c>(
         let labels: Vec<Value> = keys.iter().map(|&k| label(source, k)).collect();
         chart.set_labels(axis, range.start, &labels);
     }
-    if let Some((rows, cols)) = chart.missing_values() {
+    if let (Some((rows, _)), Some(fields)) = (chart.missing_values(), chart.raw_fields()) {
+        let fields = fields.to_vec();
+        let row_keys = source.keys(Axis::Rows, rows.clone());
+        let values: Vec<Value> = (row_keys.iter())
+            .flat_map(|&r| fields.iter().map(move |&f| (r, f)))
+            .map(|(r, f)| source.cell(r, f))
+            .collect();
+        chart.set_values(rows.start, 0, fields.len(), &values);
+    } else if let Some((rows, cols)) = chart.missing_values() {
         let row_keys = source.keys(Axis::Rows, rows.clone());
         let col_keys = source.keys(Axis::Cols, cols.clone());
         let values: Vec<Value> = (row_keys.iter())
@@ -211,7 +284,7 @@ pub fn frame<'c>(
         chart.set_values(rows.start, cols.start, col_keys.len(), &values);
     }
     // The Windows may have asked where the focused band went.
-    let _ = settle(chart, source, 1.0);
+    log.extend(settle(chart, source, 1.0));
     chart.snapshot()
 }
 
@@ -222,6 +295,9 @@ pub struct ChartFrame {
     pub damage: ChartDamage,
     pub plot: Rect,
     pub bars: Vec<BarMark>,
+    pub points: Vec<PointMark>,
+    pub lines: Vec<LineMark>,
+    pub shown: Option<Shown>,
     pub texts: Vec<TextPlacement>,
     pub legend: Vec<LegendEntry>,
     pub tooltip: Option<Tooltip>,
@@ -260,6 +336,13 @@ impl ChartFrame {
             .filter(|(b, _)| flag(b))
             .map(|(_, l)| l.clone())
             .collect()
+    }
+
+    /// The points of the line for series `series`, in order.
+    pub fn line(&self, series: Key) -> &[PointMark] {
+        (self.lines.iter())
+            .find(|l| l.series == series)
+            .map_or(&[], |l| &self.points[l.start..l.end])
     }
 
     /// The texts in `style`, in order.
@@ -326,7 +409,8 @@ impl<R> ChartScenario<R> {
             reads: Vec::new(),
             count: self.source_count,
         };
-        let s = frame(&mut self.chart, &mut source, self.surface);
+        let mut log = Vec::new();
+        let s = frame_logged(&mut self.chart, &mut source, self.surface, &mut log);
         let name = |key: Key| match source.path(key).and_then(|p| p.last().cloned()) {
             Some((_, binnacle_core::Value::Text(text))) => text,
             _ => String::new(),
@@ -341,6 +425,9 @@ impl<R> ChartScenario<R> {
             damage: s.damage,
             plot: s.plot,
             bars: s.bars.to_vec(),
+            points: s.points.to_vec(),
+            lines: s.lines.to_vec(),
+            shown: s.shown,
             texts: s.texts.to_vec(),
             legend: s.legend.to_vec(),
             tooltip: s.tooltip.cloned(),
@@ -356,6 +443,7 @@ impl<R> ChartScenario<R> {
             reads: source.reads.clone(),
         };
         self.reads.extend(frame.reads.iter().cloned());
+        self.effects.extend(log);
         frame
     }
 

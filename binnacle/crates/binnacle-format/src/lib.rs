@@ -8,6 +8,7 @@
 
 pub mod fixture;
 mod format;
+pub mod interval;
 mod json;
 pub mod palette;
 mod time;

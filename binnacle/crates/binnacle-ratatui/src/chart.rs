@@ -1,13 +1,15 @@
 //! Drawing a Chart Snapshot: bars in block characters to an eighth of a
-//! cell, rings in braille, ticks, the legend and the band axis's
-//! scrollbar.
+//! cell, rings, lines, areas and points in braille, ticks, the legend and
+//! the band axis's scrollbar.
 
-use binnacle_chart::{ArcMark, ChartSnapshot, Paint, TextStyle};
+use binnacle_chart::{ArcMark, ChartSnapshot, LineMark, Paint, PointMark, SeriesStyle, TextStyle};
 use binnacle_format::palette::{self, Ansi16, Swatch};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
+use ratatui::symbols::Marker;
 use ratatui::text::{Line, Span};
+use ratatui::widgets::canvas::{Canvas, Context, Line as Segment, Points};
 use ratatui::widgets::{Block, Clear, Widget};
 
 use crate::theme::ColorSupport;
@@ -158,9 +160,133 @@ pub fn render_chart(
     for arc in snapshot.arcs.iter().filter(|a| lit(a.flags)) {
         highlight(arc.bounds());
     }
+    for point in snapshot.points.iter().filter(|p| lit(p.flags)) {
+        highlight(binnacle_core::Rect {
+            x: point.x.floor(),
+            y: plot.y,
+            width: 1.0,
+            height: plot.height,
+        });
+    }
     draw(snapshot, theme, area, buf);
     if let Some(tooltip) = snapshot.tooltip {
         draw_tooltip(tooltip, theme, area, buf);
+    }
+}
+
+/// A time series's lines, areas and points in braille over the plot: a
+/// line joins each point to the next unless the next follows a gap, an
+/// area fills each dot column between them down to their base, and a
+/// picked point is drawn `●` over its cell.
+fn draw_lines(snapshot: &ChartSnapshot<'_>, theme: &ChartTheme, area: Rect, buf: &mut Buffer) {
+    let plot = snapshot.plot;
+    let (x0, y0) = (plot.x.floor().max(0.0), plot.y.floor().max(0.0));
+    let (x1, y1) = ((plot.x + plot.width).ceil(), (plot.y + plot.height).ceil());
+    let cells = Rect::new(
+        area.x + x0 as u16,
+        area.y + y0 as u16,
+        (x1 - x0) as u16,
+        (y1 - y0) as u16,
+    )
+    .intersection(area);
+    if cells.is_empty() || snapshot.lines.is_empty() {
+        return;
+    }
+    // The canvas's y runs up; a cell's dots sit at its quarters.
+    let up = |y: f32| f64::from(y1 - y);
+    let across = |x: f32| f64::from(x);
+    let draw = |ctx: &mut Context<'_>, line: &LineMark| {
+        let colour = theme.paint(line.paint);
+        let points: &[PointMark] =
+            &snapshot.points[line.start..line.end.min(snapshot.points.len())];
+        match line.style {
+            SeriesStyle::Points => {
+                let coords: Vec<(f64, f64)> =
+                    points.iter().map(|p| (across(p.x), up(p.y))).collect();
+                ctx.draw(&Points {
+                    coords: &coords,
+                    color: colour,
+                });
+            }
+            _ => {
+                for pair in points.windows(2) {
+                    let (a, b) = (&pair[0], &pair[1]);
+                    if b.gap {
+                        continue;
+                    }
+                    if line.style == SeriesStyle::Area {
+                        let mut x = a.x;
+                        while x <= b.x {
+                            let t = if b.x > a.x {
+                                (x - a.x) / (b.x - a.x)
+                            } else {
+                                0.0
+                            };
+                            let top = a.y + (b.y - a.y) * t;
+                            let base = a.base + (b.base - a.base) * t;
+                            ctx.draw(&Segment {
+                                x1: across(x),
+                                y1: up(base),
+                                x2: across(x),
+                                y2: up(top),
+                                color: colour,
+                            });
+                            x += 0.5;
+                        }
+                    }
+                    ctx.draw(&Segment {
+                        x1: across(a.x),
+                        y1: up(a.y),
+                        x2: across(b.x),
+                        y2: up(b.y),
+                        color: colour,
+                    });
+                }
+                // A point alone between gaps still shows.
+                let alone: Vec<(f64, f64)> = (points.iter().enumerate())
+                    .filter(|(i, p)| {
+                        let next_gap = points.get(i + 1).is_none_or(|n| n.gap);
+                        (*i == 0 || p.gap) && next_gap
+                    })
+                    .map(|(_, p)| (across(p.x), up(p.y)))
+                    .collect();
+                ctx.draw(&Points {
+                    coords: &alone,
+                    color: colour,
+                });
+            }
+        }
+    };
+    let mut scratch = Buffer::empty(cells);
+    Canvas::default()
+        .marker(Marker::Braille)
+        .x_bounds([f64::from(x0), f64::from(x1)])
+        .y_bounds([0.0, f64::from(y1 - y0)])
+        .paint(|ctx| {
+            for line in snapshot.lines {
+                draw(ctx, line);
+                ctx.layer();
+            }
+        })
+        .render(cells, &mut scratch);
+    // The canvas paints its whole area's background: only its dots go
+    // over what is drawn already, the focus style behind them.
+    for y in cells.top()..cells.bottom() {
+        for x in cells.left()..cells.right() {
+            let dot = &scratch[(x, y)];
+            if dot.symbol() != " " {
+                let (symbol, fg) = (dot.symbol().to_owned(), dot.fg);
+                buf[(x, y)].set_symbol(&symbol).set_fg(fg);
+            }
+        }
+    }
+    for point in snapshot.points.iter().filter(|p| p.flags.picked) {
+        let (x, y) = (point.x.floor() as i64, point.y.floor() as i64);
+        let (x, y) = (x + i64::from(area.x), y + i64::from(area.y));
+        if cells.contains(ratatui::layout::Position::new(x as u16, y as u16)) && x >= 0 && y >= 0 {
+            let style = Style::new().fg(theme.paint(point.paint));
+            buf[(x as u16, y as u16)].set_symbol("●").set_style(style);
+        }
     }
 }
 
@@ -206,6 +332,7 @@ fn draw_tooltip(
 
 fn draw(snapshot: &ChartSnapshot<'_>, theme: &ChartTheme, area: Rect, buf: &mut Buffer) {
     let area = area.intersection(buf.area);
+    draw_lines(snapshot, theme, area, buf);
     let (right, bottom) = (area.right() as i64, area.bottom() as i64);
     let mut put = |x: i64, y: i64, symbol: &str, style: Style| {
         let (x, y) = (x + i64::from(area.x), y + i64::from(area.y));

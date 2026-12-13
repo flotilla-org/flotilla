@@ -15,7 +15,10 @@ pub(crate) struct Scale {
 const LIMIT: f64 = 1e300;
 
 /// The round step at least `raw`.
-fn nice(raw: f64) -> f64 {
+pub(crate) fn nice(raw: f64) -> f64 {
+    if !(raw > 0.0 && raw.is_finite()) {
+        return 1.0;
+    }
     let magnitude = 10f64.powf(raw.log10().floor());
     let n = raw / magnitude;
     let m = if n <= 1.0 {
@@ -59,6 +62,33 @@ impl Scale {
         }
     }
 
+    /// A scale from `lo` to `hi`, zero only if between, in about
+    /// `intervals` round steps; its ticks may start before `lo`.
+    pub fn span(lo: f64, hi: f64, intervals: usize) -> Scale {
+        let finite = |v: f64| match v.is_nan() {
+            true => 0.0,
+            false => v.clamp(-LIMIT, LIMIT),
+        };
+        let (lo, hi) = (finite(lo), finite(hi));
+        // One wide, or past where one is lost to rounding, a millionth of
+        // its size.
+        let hi = match (hi > lo, lo + 1.0 > lo) {
+            (true, _) => hi,
+            (false, true) => lo + 1.0,
+            (false, false) => lo + lo.abs() * 1e-6,
+        };
+        let step = nice((hi - lo) / intervals.max(1) as f64);
+        let first = (lo / step).floor() * step;
+        let n = ((hi - first) / step).ceil() as usize;
+        let ticks = (0..=n).map(|i| first + i as f64 * step).collect();
+        Scale {
+            lo,
+            hi,
+            step,
+            ticks,
+        }
+    }
+
     /// The decimals a tick label needs to show the step.
     pub fn decimals(&self) -> u8 {
         if self.step >= 1.0 {
@@ -78,7 +108,7 @@ impl Scale {
 
 #[cfg(test)]
 mod tests {
-    use super::Scale;
+    use super::{Scale, nice};
 
     #[test]
     fn extreme_values_give_a_few_finite_ticks() {
@@ -106,6 +136,26 @@ mod tests {
                 );
                 assert!(s.ticks.iter().all(|t| t.is_finite()), "{values:?} {s:?}");
             }
+        }
+    }
+
+    #[test]
+    fn a_span_of_no_number_still_gives_finite_ticks() {
+        let nan = f64::NAN;
+        for (lo, hi) in [
+            (nan, 5.0),
+            (0.0, nan),
+            (nan, nan),
+            (3.0, 3.0),
+            (f64::INFINITY, 0.0),
+        ] {
+            let s = Scale::span(lo, hi, 4);
+            assert!(s.lo.is_finite() && s.hi > s.lo, "{lo} {hi} {s:?}");
+            assert!(s.step.is_finite() && s.step > 0.0, "{lo} {hi} {s:?}");
+            assert!(s.ticks.len() <= 7 && s.ticks.iter().all(|t| t.is_finite()));
+        }
+        for raw in [0.0, -1.0, nan, f64::INFINITY] {
+            assert_eq!(nice(raw), 1.0, "{raw}");
         }
     }
 }

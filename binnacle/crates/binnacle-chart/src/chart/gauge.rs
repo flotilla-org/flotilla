@@ -122,6 +122,8 @@ impl Chart {
             legend: false,
             vertical,
             scrollbar,
+            domain: None,
+            x_ticks: Vec::new(),
         })
     }
 
