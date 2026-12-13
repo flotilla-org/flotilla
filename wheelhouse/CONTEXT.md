@@ -255,6 +255,10 @@ _Avoid_: Config, layout, tags (the theme-matching mechanism)
 Plain data describing how to show a set of items: an **Item Source**, a **Structure**, a **Layout** and the **Item Views** to use. A Presentation can be nested inside another one's **Item View**. Flotilla can serve one, Wheelhouse can store one, and an agent can share one. The sidebar, each overview surface and each table are Presentations (#954, #957).
 _Avoid_: View Spec (a **View**'s definition), Presentation State (per-device state around it)
 
+**Named Presentation**:
+A stored **Presentation** with a name, such as "Overview" or "Convoys by host": its **Item Source**, its **Structure** (including the kind filter) and a **Profile** for each level. The UI's top-level switcher picks one and labels it "Presentation" ("Perspective" if space is short). The name fades when inherited and gains `*` when edited (#954, #967).
+_Avoid_: View (a **View** is a content surface), profile (a Profile never changes which items are shown)
+
 **Item Source**:
 Where a **Presentation**'s items come from, such as workspace subjects, a Flotilla described table, or an agent's endpoint. Items have stable IDs and arrive as a snapshot followed by deltas. A source also supplies the **Relations** between items.
 _Avoid_: Provider (that is a **Content Provider**), feed
@@ -278,6 +282,10 @@ _Avoid_: Scene layout, view mode; layout for a **Workspace**'s panel tree (see F
 **Item View**:
 How one item is drawn at a given size. Item Views are registered per item kind, for example `chip`, `row`, `card`, `tile` and `live-preview`, and each declares a minimum and a preferred size. A **Layout** gives each item a size, and the richest view that fits is drawn, falling back to smaller ones. A **Presentation** may pin or rank the views for a kind. A nested **Presentation** is itself an Item View: its source is the item's children, and it is built only once the item is big enough on screen.
 _Avoid_: Tier, profile (for the choice of view), render template
+
+**Profile**:
+A named, partial bundle of settings for how things look, never for what is shown. An item-kind Profile holds an **Item View**'s features (a card profile). A level Profile holds a level's **Layout**, channel bindings, pinned or ranked Item Views, and the item-kind Profiles its members use. Profiles layer field by field, from built-in to source, shared, area and instance. Choosing a Profile is itself a setting, and local edits are marked `*`. A custom Profile is based on a shared role (Compact, Standard, Detailed, Preview), which it falls back to where a kind lacks it (#965, #967).
+_Avoid_: Preset, mode, View; profile for a whole **Named Presentation**
 
 **Item Action**:
 An action on an item. It comes from the item's kind (open, close, detach) or from its **Item Source**'s verbs, and has a role: primary (click or Enter), secondary (`⋯` or right-click) or inline (pills and buttons). An **Item View** chooses where to show them; it never defines its own.
