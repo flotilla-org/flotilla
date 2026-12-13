@@ -477,6 +477,9 @@ impl ProjectService<'_> {
             }
             return Ok(followed.checkout);
         }
+        // Shim `unrecorded-followed-bootstrap`: a Project registered before its host recorded the
+        // clone it follows resolves to the one clone among the observation roots, and is recorded
+        // once read; retires when every Project on each host has a record.
         let inspector = self.operations.repository_inspector().await?;
         let mut candidates = BTreeMap::new();
         for root in self.operations.observation_roots()? {
