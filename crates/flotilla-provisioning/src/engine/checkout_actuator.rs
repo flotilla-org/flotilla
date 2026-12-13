@@ -535,7 +535,7 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
             // drop by an observer that stopped, does.
             Err(BranchLookupError::Waiting { host, message, message_home, reason, .. }) => Err(ProviderFailure::awaiting(
                 transient_cause(format!(
-                    "validate checkout branch {}: waiting for the forge observer at {host} ({reason}); asking again when request {message} changes",
+                    "validate checkout branch {}: waiting for the forge observer at {host}: {reason}; asked again when that request changes",
                     request.branch
                 )),
                 Identity { kind: MESSAGE, name: message, home: message_home },

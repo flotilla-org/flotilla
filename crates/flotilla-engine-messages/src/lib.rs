@@ -1112,10 +1112,7 @@ impl MessagePrimitives {
             }
         };
         looked_up.await.map_err(|unanswered| match unanswered {
-            Unanswered::Waiting(waiting) => {
-                let reason = format!("branch {branch} of {repository} is not looked up yet: {}", waiting.reason);
-                Unanswered::Waiting(Waiting { reason, ..waiting })
-            }
+            waiting @ Unanswered::Waiting(_) => waiting,
             unanswered => unanswered.reworded(|reason| format!("branch {branch} of {repository} could not be looked up: {reason}")),
         })
     }
