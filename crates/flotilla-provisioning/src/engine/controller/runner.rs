@@ -12,6 +12,8 @@
 //!   interval;
 //! - the resources waiting on a home they could not reach, touched when that home's front door
 //!   changes, as this host's Tender tells it ([`DoorChanges`]);
+//! - the resources waiting on a record, such as a request to another role, touched at its next
+//!   commit (#4800);
 //! - the wakes its policy is given from outside the log, such as a provider's pushed facts.
 //!
 //! The policy decides what to do for the resources a wake touches, and records what its flights
@@ -114,6 +116,7 @@ pub struct Runner<D, N = String> {
     /// When each resource is tried again.
     retries: BTreeMap<N, Timestamp>,
     doors: Awaiting<N>,
+    records: AwaitingRecords<N>,
     /// What its decisions and flights wrote: each decision reads at least that far, and as far as
     /// what woke it.
     written: flotilla_schema::reads::Written,
@@ -224,6 +227,101 @@ impl<N: Ord> Awaiting<N> {
     }
 }
 
+/// The records resources wait on (#4800), and the commits of followed records the runner took
+/// while flights were out. A commit taken while a flight is out counts for the wait that flight's
+/// failure starts: the flight may have read the record before it changed, and the commit is told
+/// only once.
+struct AwaitingRecords<N> {
+    waiting: BTreeMap<Identity, BTreeSet<N>>,
+    /// How many commits the runner has taken while a flight was out, and the count at each
+    /// record's latest; kept only while a flight that may wait on them is out.
+    taken: u64,
+    recent: BTreeMap<Identity, u64>,
+    /// The count when each resource's flight still out started.
+    flown_at: BTreeMap<N, u64>,
+    /// The count when each resource's flight now landing started: set aside as it lands, since
+    /// its landing may start the resource's next flight.
+    landing: BTreeMap<N, u64>,
+}
+
+impl<N> Default for AwaitingRecords<N> {
+    fn default() -> Self {
+        Self { waiting: BTreeMap::new(), taken: 0, recent: BTreeMap::new(), flown_at: BTreeMap::new(), landing: BTreeMap::new() }
+    }
+}
+
+impl<N: Ord + Clone> AwaitingRecords<N> {
+    fn flying(&mut self, name: N) {
+        self.flown_at.insert(name, self.taken);
+    }
+
+    /// Takes a commit of `record`: the resources waiting on it, which no longer wait.
+    fn changed(&mut self, record: &Identity) -> BTreeSet<N> {
+        if !self.flown_at.is_empty() || !self.landing.is_empty() {
+            self.taken += 1;
+            self.recent.insert(record.clone(), self.taken);
+        }
+        self.waiting.remove(record).unwrap_or_default()
+    }
+
+    /// Takes a rescan of `home`'s log, which cannot say what changed: every resource waiting on a
+    /// record there.
+    fn rescanned(&mut self, home: &str) -> BTreeSet<N> {
+        let records: Vec<Identity> = self.waiting.keys().filter(|record| record.home == home).cloned().collect();
+        records.iter().flat_map(|record| self.changed(record)).collect()
+    }
+
+    /// `name` waits on `record`; false, and it does not wait, when `record` changed since `name`'s
+    /// latest flight started.
+    fn wait<Q: ToOwned<Owned = N> + Ord + ?Sized>(&mut self, name: &Q, record: Identity) -> bool
+    where
+        N: std::borrow::Borrow<Q>,
+    {
+        let changed_since = match (self.recent.get(&record), self.landing.get(name).or_else(|| self.flown_at.get(name))) {
+            (Some(changed), Some(flown)) => changed > flown,
+            _ => false,
+        };
+        if !changed_since {
+            self.waiting.entry(record).or_default().insert(name.to_owned());
+        }
+        !changed_since
+    }
+
+    /// `name`'s flight lands: what it started at is set aside for the wait its landing may start.
+    fn landing(&mut self, name: &N) {
+        if let Some(flown) = self.flown_at.remove(name) {
+            self.landing.insert(name.clone(), flown);
+        }
+    }
+
+    /// `name`'s flight has landed and its wait, if any, is recorded: the commits no flight still
+    /// out could have missed are forgotten.
+    fn landed(&mut self, name: &N) {
+        self.landing.remove(name);
+        match self.flown_at.values().chain(self.landing.values()).min() {
+            Some(&oldest) => self.recent.retain(|_, taken| *taken > oldest),
+            None => self.recent.clear(),
+        }
+    }
+
+    fn waits<Q: Ord + ?Sized>(&self, name: &Q) -> bool
+    where
+        N: std::borrow::Borrow<Q>,
+    {
+        self.waiting.values().any(|names| names.contains(name))
+    }
+
+    fn forget<Q: Ord + ?Sized>(&mut self, name: &Q)
+    where
+        N: std::borrow::Borrow<Q>,
+    {
+        self.waiting.retain(|_, names| {
+            names.remove(name);
+            !names.is_empty()
+        });
+    }
+}
+
 impl<D: Send + 'static, N: Clone + Ord + Debug + Send + Sync + 'static> Runner<D, N> {
     /// Follows kind `code` homed at `home`, and the `followed` kinds at every home, from now.
     pub fn start(
@@ -246,6 +344,7 @@ impl<D: Send + 'static, N: Clone + Ord + Debug + Send + Sync + 'static> Runner<D
             in_flight: BTreeSet::new(),
             retries: BTreeMap::new(),
             doors: Awaiting::new(),
+            records: AwaitingRecords::default(),
             written: flotilla_schema::reads::Written::new(),
             reached,
         })
@@ -265,6 +364,7 @@ impl<D: Send + 'static, N: Clone + Ord + Debug + Send + Sync + 'static> Runner<D
         let owned = name.to_owned();
         self.in_flight.insert(owned.clone());
         self.doors.flying(owned.clone());
+        self.records.flying(owned.clone());
         self.flights.spawn(inherit(async move { (owned, flight.await) }));
     }
 
@@ -311,6 +411,26 @@ impl<D: Send + 'static, N: Clone + Ord + Debug + Send + Sync + 'static> Runner<D
         self.doors.waiting.values().any(|names| names.contains(name))
     }
 
+    /// Tries `name` again once `record` changes, and not on time (#4800): at once, when it changed
+    /// while `name`'s latest flight was out. Its kind's runner must follow `record`'s kind.
+    pub fn when_record_changes<Q: ToOwned<Owned = N> + Ord + ?Sized>(&mut self, name: &Q, record: Identity)
+    where
+        N: std::borrow::Borrow<Q>,
+    {
+        if !self.records.wait(name, record) {
+            let now = self.now();
+            self.retries.insert(name.to_owned(), now);
+        }
+    }
+
+    /// Whether `name` waits on a home's front door or on a record.
+    pub fn waits<Q: Ord + ?Sized>(&self, name: &Q) -> bool
+    where
+        N: std::borrow::Borrow<Q>,
+    {
+        self.waits_on_a_door(name) || self.records.waits(name)
+    }
+
     /// Records the records `name` depends on now, whose commits touch it.
     pub fn link<Q: Ord + ToOwned<Owned = N> + ?Sized>(&mut self, name: &Q, depends: Vec<Identity>)
     where
@@ -333,6 +453,7 @@ impl<D: Send + 'static, N: Clone + Ord + Debug + Send + Sync + 'static> Runner<D
     {
         self.retries.remove(name);
         self.doors.forget(name);
+        self.records.forget(name);
         self.unlink(name);
     }
 
@@ -395,8 +516,10 @@ impl<D: Send + 'static, N: Clone + Ord + Debug + Send + Sync + 'static> Runner<D
                 Some(joined) = self.flights.join_next(), if !self.flights.is_empty() => match joined {
                     Ok((name, done)) => {
                         self.in_flight.remove(&name);
+                        self.records.landing(&name);
                         let written = self.written.clone();
-                        written.collecting(policy.landed(&mut self, name, done)).await;
+                        written.collecting(policy.landed(&mut self, name.clone(), done)).await;
+                        self.records.landed(&name);
                     }
                     Err(error) => warn!(kind, %error, "controller flight did not finish"),
                 },
@@ -434,7 +557,7 @@ impl<D: Send + 'static, N: Clone + Ord + Debug + Send + Sync + 'static> Runner<D
     }
 
     /// The resources a pass's changes touch, and why.
-    fn touched<P: Policy<Name = N>>(&self, followed: Vec<Followed>, policy: &P) -> BTreeMap<N, Trigger> {
+    fn touched<P: Policy<Name = N>>(&mut self, followed: Vec<Followed>, policy: &P) -> BTreeMap<N, Trigger> {
         let mut touched = BTreeMap::new();
         let mut touch = |name: &N, trigger: Trigger| {
             let held = touched.entry(name.clone()).or_insert(trigger);
@@ -446,19 +569,28 @@ impl<D: Send + 'static, N: Clone + Ord + Debug + Send + Sync + 'static> Runner<D
             }
             match followed {
                 Followed::Changed(identity) => {
+                    // A launch (`<of>#<n>`) also touches what depends on, or waits on, `<of>`: its
+                    // newest launch.
+                    let of = Identity { name: super::super::launched(&identity.name).to_owned(), ..identity.clone() };
+                    let launch_of = (of != identity).then_some(&of);
+                    for record in [Some(&identity), launch_of].into_iter().flatten() {
+                        for name in self.records.changed(record) {
+                            touch(&name, Trigger::Dependency);
+                        }
+                    }
                     if let Some(name) = (identity.kind == self.code).then(|| policy.own(&identity, &self.home)).flatten() {
                         touch(&name, Trigger::Own);
                         continue;
                     }
-                    // A launch (`<of>#<n>`) also touches what depends on `<of>`: its newest launch.
-                    let of = Identity { name: super::super::launched(&identity.name).to_owned(), ..identity.clone() };
-                    let launch_of = (of != identity).then_some(&of);
                     for name in [Some(&identity), launch_of].into_iter().flatten().filter_map(|key| self.dependents.get(key)).flatten() {
                         touch(name, Trigger::Dependency);
                     }
                 }
                 Followed::Rescan(rescanned) if rescanned == self.home => match policy.live() {
                     Ok(live) => {
+                        for name in self.records.rescanned(&rescanned) {
+                            touch(&name, Trigger::Dependency);
+                        }
                         for name in live {
                             touch(&name, Trigger::Own);
                         }
@@ -466,6 +598,9 @@ impl<D: Send + 'static, N: Clone + Ord + Debug + Send + Sync + 'static> Runner<D
                     Err(error) => warn!(kind = policy.kind(), %error, "the live resources could not be read at a rescan"),
                 },
                 Followed::Rescan(rescanned) => {
+                    for name in self.records.rescanned(&rescanned) {
+                        touch(&name, Trigger::Dependency);
+                    }
                     for (_, names) in self.dependents.iter().filter(|(identity, _)| identity.home == rescanned) {
                         for name in names {
                             touch(name, Trigger::Dependency);
