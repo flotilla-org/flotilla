@@ -3,7 +3,9 @@
 use binnacle_core::{Generation, Key, Rect, StripItem, Thumb};
 
 use binnacle_format::Timestamp;
+use binnacle_format::palette::Level;
 
+use crate::infer::Missing;
 use crate::spec::SeriesStyle;
 use crate::text::TextStyle;
 
@@ -16,6 +18,8 @@ pub enum Paint {
     Series(u32),
     /// The `n`th category's colour.
     Category(u32),
+    /// A semantic level's colour: a threshold's step, a category's level.
+    Level(Level),
 }
 
 /// Which mark: the Key of the Summary Item it shows (its band's row) and
@@ -302,4 +306,10 @@ pub struct ChartSnapshot<'a> {
     /// The unbound variables of the chart's filter, by name: while any is
     /// unbound the chart is unavailable and draws no marks.
     pub unbound: &'a [String],
+    /// The channels the chart cannot draw, each with its field and why:
+    /// while any is listed the chart is unavailable and draws no marks.
+    pub unavailable: &'a [Missing],
+    /// The channels the chart draws without: optional ones the source
+    /// cannot give, and measures in a third unit.
+    pub not_applied: &'a [Missing],
 }

@@ -71,7 +71,7 @@ impl Chart {
 
     /// The focused mark, once its Keys are known.
     pub fn focus(&self) -> Option<MarkId> {
-        match self.spec.continuous() {
+        match self.applied.continuous() {
             true => self.mark_focus.map(|f| f.mark),
             false => self.focus.and_then(|f| f.mark()),
         }
@@ -86,12 +86,12 @@ impl Chart {
     /// last asked for: its Grouping, with the linked view's conditions and
     /// its own bound filter as the rows filter.
     pub(super) fn request_view(&mut self) {
-        let bound = bind(self.spec.own_filter(), &self.bindings);
+        let bound = bind(self.applied.own_filter(), &self.bindings);
         self.unbound = bound.unbound;
-        if !self.unbound.is_empty() {
+        if !self.unbound.is_empty() || !self.unavailable.is_empty() {
             return;
         }
-        let mut spec = self.spec.view_spec();
+        let mut spec = self.applied.view_spec();
         if let Some(w) = self.pixel_width() {
             // Pixel-wide buckets: a Grouping where the raw series sorts.
             spec = binnacle_core::ViewSpec {
@@ -129,7 +129,7 @@ impl Chart {
 
     /// The source count, if the stat may show it.
     fn counted(&self) -> Option<&Value> {
-        let ChartSpec::Stat(stat) = &self.spec else {
+        let ChartSpec::Stat(stat) = &self.applied else {
             return None;
         };
         let whole = stat.value.aggregate == "count"
@@ -142,7 +142,7 @@ impl Chart {
     /// Every mark drawn, with the rect it answers the pointer in and its
     /// paint: a bar, a bar gauge's track, a ring's bounds.
     fn drawn(&self) -> Vec<(MarkId, binnacle_core::Rect, Paint)> {
-        if self.spec.continuous() {
+        if self.applied.continuous() {
             return self.continuous_drawn();
         }
         let vertical = self.geometry.as_ref().is_some_and(|g| g.vertical);
@@ -165,7 +165,7 @@ impl Chart {
         if x < p.x || x >= p.x + p.width || y < p.y || y >= p.y + p.height {
             return None;
         }
-        if self.spec.continuous() {
+        if self.applied.continuous() {
             return self.continuous_hit(x, y);
         }
         let distance = |r: &binnacle_core::Rect| {
@@ -204,7 +204,7 @@ impl Chart {
     /// mark's row menu, and a time series takes `+` and `-` to zoom about
     /// the focused mark (or the middle) and `0` to return live.
     pub fn action(&mut self, action: &Action) {
-        let continuous = self.spec.continuous();
+        let continuous = self.applied.continuous();
         let busy = !self.unbound.is_empty();
         match action {
             Action::MoveFocus {
@@ -428,10 +428,10 @@ impl Chart {
         let mut conditions = (self.requested.as_ref())
             .map(|s| s.rows.filter.conditions.conditions().to_vec())
             .unwrap_or_default();
-        if let Some(category) = self.spec.category() {
+        if let Some(category) = self.applied.category() {
             conditions.push(Condition::one_of(category, vec![self.listed(band)]));
         }
-        if let Some(series) = self.spec.series() {
+        if let Some(series) = self.applied.series() {
             let label = self.cols.labels.get(focus.column)?.as_ref()?;
             conditions.push(Condition::one_of(series, vec![self.listed(label)]));
         }
@@ -460,16 +460,22 @@ impl Chart {
         }
     }
 
-    /// A plotted value as Stable Text in the value axis's unit.
-    pub(super) fn value_text(&self, value: Option<&Value>) -> String {
+    /// The spec's `m`th value as Stable Text in its own unit.
+    pub(super) fn value_text(&self, value: Option<&Value>, m: usize) -> String {
         match value {
             Some(v) => {
-                let unit = self.value_unit();
+                let unit = self.measure_unit(m);
                 let options = FormatOptions::default();
                 format_stable(v, unit.as_deref(), Role::None, &options, &self.ctx()).text
             }
             None => PENDING.to_owned(),
         }
+    }
+
+    /// Which of the spec's values column `col` shows: the values level is
+    /// innermost.
+    pub(super) fn measure_of(&self, col: usize) -> usize {
+        col % self.applied.values().len().max(1)
     }
 
     /// The value held where band row `row` of the Window meets column `col`.
@@ -484,7 +490,7 @@ impl Chart {
 
     /// The tooltip for the hovered mark, else the focused one, if drawn.
     pub(super) fn tooltip_model(&self) -> Option<Tooltip> {
-        if self.spec.continuous() {
+        if self.applied.continuous() {
             return self.continuous_tooltip();
         }
         let drawn = self.drawn();
@@ -498,7 +504,7 @@ impl Chart {
             figures: Vec::new(),
             paint,
             title: self.legend_text(col),
-            value: self.value_text(self.held(row, col)),
+            value: self.value_text(self.held(row, col), self.measure_of(col)),
         };
         Some(Tooltip {
             mark,
@@ -511,7 +517,7 @@ impl Chart {
     /// Every column with the values of the bands in the Window that have
     /// come with their labels.
     pub(super) fn summary_model(&self) -> ChartSummary {
-        if self.spec.continuous() {
+        if self.applied.continuous() {
             return self.continuous_summary();
         }
         let series = (0..self.cols.keys.len())
@@ -521,7 +527,8 @@ impl Chart {
                 values: (self.labels.iter().enumerate())
                     .filter_map(|(r, label)| {
                         label.as_ref()?;
-                        Some((self.band_label(r), self.value_text(self.held(r, c))))
+                        let text = self.value_text(self.held(r, c), self.measure_of(c));
+                        Some((self.band_label(r), text))
                     })
                     .collect(),
             })

@@ -4,6 +4,11 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use binnacle_format::facts::{
+    CategoryFacts, DefaultAggregate, FieldFacts, NaturalRange, Threshold,
+};
+use binnacle_format::interval::Step;
+use binnacle_format::palette::Level;
 use serde_json::{Map, Value as Json};
 
 use crate::facet::{Facet, Relation};
@@ -159,12 +164,28 @@ impl FieldType {
     }
 }
 
-/// One of a field's categories: the value that compares, and the label
-/// that shows, if any.
+/// One of a field's categories: the value that compares, the label that
+/// shows, and the level and colour it declares for charts, if any.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Category {
     pub value: String,
     pub label: Option<String>,
+    /// `ok`, `warn`, `critical` or `neutral`; a level this crate does not
+    /// know is none.
+    pub level: Option<Level>,
+    pub color: Option<String>,
+}
+
+impl Category {
+    /// A category with only a value.
+    pub fn new(value: impl Into<String>) -> Category {
+        Category {
+            value: value.into(),
+            label: None,
+            level: None,
+            color: None,
+        }
+    }
 }
 
 /// One field of a schema: a column. The properties this crate reads have
@@ -255,6 +276,68 @@ impl Field {
     pub fn header(&self) -> &str {
         self.title.as_deref().unwrap_or(&self.name)
     }
+
+    /// What the field says about its data for charts. A property of the
+    /// wrong shape, a threshold or level not known, or an interval that
+    /// does not parse, is left out; the property itself is kept.
+    pub fn facts(&self) -> FieldFacts {
+        let p = &self.properties;
+        let number = |j: &Json| j.as_f64().filter(|n| n.is_finite());
+        let aggregate = match p.get("aggregate") {
+            Some(Json::String(name)) => Some(DefaultAggregate {
+                name: name.clone(),
+                params: Vec::new(),
+            }),
+            Some(Json::Object(o)) => {
+                (o.get("name").and_then(Json::as_str)).map(|name| DefaultAggregate {
+                    name: name.to_owned(),
+                    params: (o.get("params").and_then(Json::as_array).into_iter())
+                        .flatten()
+                        .map(|v| match v {
+                            Json::String(s) => s.clone(),
+                            other => other.to_string(),
+                        })
+                        .collect(),
+                })
+            }
+            _ => None,
+        };
+        let range = (p.get("range").and_then(Json::as_object)).map(|r| NaturalRange {
+            min: r.get("min").and_then(number),
+            max: r.get("max").and_then(number),
+        });
+        let thresholds = (p.get("thresholds").and_then(Json::as_array).into_iter())
+            .flatten()
+            .filter_map(|t| {
+                Some(Threshold {
+                    value: t.get("value").and_then(number)?,
+                    level: Level::from_name(t.get("level")?.as_str()?)?,
+                })
+            })
+            .collect();
+        let categories = (self.categories.iter().flatten())
+            .map(|c| CategoryFacts {
+                value: c.value.clone(),
+                level: c.level,
+                color: c.color.clone(),
+            })
+            .collect();
+        let mut facts = FieldFacts::default();
+        facts.aggregate = aggregate;
+        facts.counter = p.get("counter").and_then(Json::as_bool) == Some(true);
+        facts.range = range;
+        facts.thresholds = thresholds;
+        facts.categories = categories;
+        // A spacing of nothing would break a line at every row.
+        facts.interval = (p.get("interval").and_then(Json::as_str))
+            .and_then(Step::parse)
+            .filter(|s| !matches!(s, Step::Millis(ms) if *ms <= 0));
+        facts.irregular = p.get("irregular").and_then(Json::as_bool) == Some(true);
+        facts.start = (self.has_role("end"))
+            .then(|| p.get("start").and_then(Json::as_str).map(String::from))
+            .flatten();
+        facts
+    }
 }
 
 /// A category as Frictionless lists one: a bare value, or an object with a
@@ -264,15 +347,15 @@ fn category(item: &Json) -> Category {
         Json::String(s) => s.clone(),
         other => other.to_string(),
     };
+    let named = |name: &str| item.get(name).and_then(Json::as_str);
     match item.get("value") {
         Some(value) => Category {
             value: text(value),
-            label: item.get("label").and_then(Json::as_str).map(String::from),
+            label: named("label").map(String::from),
+            level: named("level").and_then(Level::from_name),
+            color: named("color").map(String::from),
         },
-        None => Category {
-            value: text(item),
-            label: None,
-        },
+        None => Category::new(text(item)),
     }
 }
 

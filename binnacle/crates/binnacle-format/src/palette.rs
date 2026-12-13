@@ -102,6 +102,20 @@ pub enum Level {
 impl Level {
     pub const ALL: [Level; 4] = [Level::Ok, Level::Warn, Level::Critical, Level::Neutral];
 
+    /// The level a schema names: `ok`, `warn`, `critical` or `neutral`.
+    pub fn from_name(name: &str) -> Option<Level> {
+        Level::ALL.into_iter().find(|l| l.name() == name)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Level::Ok => "ok",
+            Level::Warn => "warn",
+            Level::Critical => "critical",
+            Level::Neutral => "neutral",
+        }
+    }
+
     /// The level's default colour.
     pub fn swatch(self) -> Swatch {
         match self {

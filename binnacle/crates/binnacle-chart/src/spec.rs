@@ -19,6 +19,7 @@ pub enum ChartSpec {
     Gauge(GaugeSpec),
     TimeSeries(TimeSeriesSpec),
     Histogram(HistogramSpec),
+    StateTimeline(StateTimelineSpec),
 }
 
 /// A `stat`: one aggregate over every row the filters keep, shown as its
@@ -284,7 +285,9 @@ pub struct TimeSeriesSpec {
     /// An `interval` bucket over `x` ([`Bucket::interval`]); `None` reads
     /// the rows raw.
     pub bucket: Option<Bucket>,
-    /// Never empty: a spec built with none counts.
+    /// Never empty: a spec built with none counts. The first value's unit
+    /// takes the left value axis and the first other unit the right; a
+    /// value in a third unit is not applied, whichever is the more common.
     pub y: Vec<YChannel>,
     pub series: Option<Key>,
     pub style: SeriesStyle,
@@ -385,6 +388,62 @@ impl From<TimeSeriesSpec> for ChartSpec {
     }
 }
 
+/// A `state-timeline`: each entity's runs of states over time, an entity
+/// row each. `time` names the current run's start field, which inference
+/// fills from the `since` role where the spec leaves it out (#489), and
+/// `end`, when given, the field that ends the current run. It draws once
+/// state timelines are built (#488); until then it shows nothing.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct StateTimelineSpec {
+    pub time: Option<Key>,
+    pub row: Key,
+    pub state: Key,
+    pub end: Option<Key>,
+    pub window: Option<TimeWindow>,
+    pub filter: FilterSpec,
+}
+
+impl StateTimelineSpec {
+    /// A timeline of `state` for each `row`, its start left to inference.
+    pub fn new(row: Key, state: Key) -> Self {
+        StateTimelineSpec {
+            time: None,
+            row,
+            state,
+            end: None,
+            window: None,
+            filter: FilterSpec::default(),
+        }
+    }
+
+    pub fn time(mut self, time: Key) -> Self {
+        self.time = Some(time);
+        self
+    }
+
+    pub fn end(mut self, end: Key) -> Self {
+        self.end = Some(end);
+        self
+    }
+
+    pub fn window(mut self, window: TimeWindow) -> Self {
+        self.window = Some(window);
+        self
+    }
+
+    pub fn filter(mut self, filter: FilterSpec) -> Self {
+        self.filter = filter;
+        self
+    }
+}
+
+impl From<StateTimelineSpec> for ChartSpec {
+    fn from(spec: StateTimelineSpec) -> Self {
+        ChartSpec::StateTimeline(spec)
+    }
+}
+
 /// How a histogram bins its numbers.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Bins {
@@ -454,7 +513,8 @@ impl From<HistogramSpec> for ChartSpec {
 }
 
 /// The columns of a pivot: by `series` if any, then by value where there
-/// are several (or no series).
+/// are several (or no series). The values level is innermost, so column
+/// `c` shows value `c % values`, as the chart reads it.
 pub(crate) fn pivot_cols(series: Option<Key>, values: usize) -> Vec<Level> {
     let mut cols: Vec<Level> = series.map(Level::field).into_iter().collect();
     if values > 1 || cols.is_empty() {
@@ -507,6 +567,8 @@ impl ChartSpec {
                 }
                 grouping
             }
+            // Its rows are its entities, read raw (#488).
+            ChartSpec::StateTimeline(_) => Grouping::default(),
         }
     }
 
@@ -548,6 +610,7 @@ impl ChartSpec {
             ChartSpec::Gauge(gauge) => &gauge.filter,
             ChartSpec::TimeSeries(ts) => &ts.filter,
             ChartSpec::Histogram(h) => &h.filter,
+            ChartSpec::StateTimeline(st) => &st.filter,
         }
     }
 
@@ -565,6 +628,11 @@ impl ChartSpec {
     /// its Grouping, nothing filtered or sorted.
     /// A raw time series asks for its rows ungrouped, sorted by time.
     pub fn view_spec(&self) -> ViewSpec {
+        // A state timeline's rows are its entities, in order.
+        if let ChartSpec::StateTimeline(st) = self {
+            let sort = SortSpec::new(vec![SortColumn::ascending(st.row)]);
+            return ViewSpec::default().with_sort(binnacle_core::Axis::Rows, sort);
+        }
         if let (ChartSpec::TimeSeries(ts), true) = (self, self.raw_fields().is_some()) {
             let sort = SortSpec::new(vec![SortColumn::ascending(ts.x)]);
             return ViewSpec::default().with_sort(binnacle_core::Axis::Rows, sort);
@@ -584,6 +652,7 @@ impl ChartSpec {
             ChartSpec::Bar(bar) => Cow::Borrowed(&bar.y),
             ChartSpec::Stat(stat) => Cow::Borrowed(std::slice::from_ref(&stat.value)),
             ChartSpec::Gauge(gauge) => Cow::Borrowed(&gauge.value),
+            ChartSpec::StateTimeline(_) => Cow::Borrowed(&[]),
         }
     }
 
@@ -596,6 +665,7 @@ impl ChartSpec {
             ChartSpec::Gauge(gauge) => gauge.label,
             ChartSpec::TimeSeries(ts) => Some(ts.x),
             ChartSpec::Histogram(h) => Some(h.value),
+            ChartSpec::StateTimeline(st) => Some(st.row),
         }
     }
 }

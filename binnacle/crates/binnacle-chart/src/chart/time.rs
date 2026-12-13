@@ -74,7 +74,7 @@ impl Chart {
     /// The range along x a time series shows, if it lies on one.
     fn shown_range(&self) -> Option<(f64, f64)> {
         let g = self.geometry.as_ref()?;
-        matches!(self.spec, ChartSpec::TimeSeries(_))
+        matches!(self.applied, ChartSpec::TimeSeries(_))
             .then_some(g.domain)
             .flatten()
     }
@@ -139,7 +139,7 @@ impl Chart {
         let Some(g) = self.geometry.clone() else {
             return;
         };
-        if !self.spec.continuous() || !self.unbound.is_empty() {
+        if !self.applied.continuous() || !self.unbound.is_empty() {
             return;
         }
         let (Some(a), Some(b)) = (Self::x_of(&g, x0), Self::x_of(&g, x1)) else {
@@ -358,10 +358,9 @@ impl Chart {
                 Some(TooltipRow {
                     paint: self.paints_of(l.key)?,
                     title: l.title.clone(),
-                    value: self.value_text(near.value.as_ref()),
-                    figures: near
-                        .figures
-                        .map_or_else(Vec::new, |f| self.figure_texts(&f)),
+                    value: self.value_text(near.value.as_ref(), l.measure),
+                    figures: (near.figures)
+                        .map_or_else(Vec::new, |f| self.figure_texts(&f, l.measure)),
                 })
             })
             .collect();
@@ -384,7 +383,7 @@ impl Chart {
                 paint: self.paints_of(l.key),
                 values: (l.data.iter())
                     .filter(|d| domain.is_some_and(|(lo, hi)| shows(d, lo, hi, closed)))
-                    .map(|d| (self.x_text(d), self.value_text(d.value.as_ref())))
+                    .map(|d| (self.x_text(d), self.value_text(d.value.as_ref(), l.measure)))
                     .collect(),
             })
             .collect();
@@ -445,8 +444,8 @@ impl Chart {
         // filter the user set.
         let range = self.range_condition();
         conditions.retain(|c| !range.contains(c));
-        if let Some(field) = self.spec.category() {
-            let scalar = |v: f64| match self.spec {
+        if let Some(field) = self.applied.category() {
+            let scalar = |v: f64| match self.applied {
                 ChartSpec::Histogram(_) => Scalar::Number(v),
                 _ => Scalar::Date(v.round() as i64),
             };
@@ -459,7 +458,7 @@ impl Chart {
                 Comparison::Less(scalar(datum.end)),
             ));
         }
-        if let (Some(series), Some(label)) = (self.spec.series(), &line.label) {
+        if let (Some(series), Some(label)) = (self.applied.series(), &line.label) {
             conditions.push(Condition::one_of(series, vec![self.listed(label)]));
         }
         self.effects.push_back(ChartEffect::Activated {
@@ -472,7 +471,7 @@ impl Chart {
     /// series: zoom in or out about the middle (or the focused mark), or
     /// return live.
     pub(super) fn time_key(&mut self, text: &str) -> bool {
-        if !matches!(self.spec, ChartSpec::TimeSeries(_)) {
+        if !matches!(self.applied, ChartSpec::TimeSeries(_)) {
             return false;
         }
         let Some(g) = self.geometry.clone() else {

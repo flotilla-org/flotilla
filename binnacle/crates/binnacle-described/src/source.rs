@@ -1395,10 +1395,7 @@ impl DescribedSource {
                 key: self.column_ids.intern(field.name.as_bytes()),
                 field: field.clone(),
                 expected: expected(field),
-                role: (field.roles.iter())
-                    .map(|r| Role::from_name(r))
-                    .find(|r| *r != Role::None)
-                    .unwrap_or_default(),
+                role: column_role(field),
                 reference: reference(&field.name),
                 mismatches: 0,
             })
@@ -2212,4 +2209,14 @@ fn std_random() -> [u8; 16] {
         bytes.copy_from_slice(&hasher.finish().to_le_bytes());
     }
     random
+}
+
+/// The role a column formats by: `time` wherever the field lists it, as
+/// before this crate knew any other role, else the first it knows.
+fn column_role(field: &Field) -> Role {
+    let roles = || field.roles.iter().map(|r| Role::from_name(r));
+    match roles().any(|r| r == Role::Time) {
+        true => Role::Time,
+        false => roles().find(|r| *r != Role::None).unwrap_or_default(),
+    }
 }

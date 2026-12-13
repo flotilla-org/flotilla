@@ -57,7 +57,7 @@ The core's view controller for one chart, beside the Grid in `binnacle-chart`: g
 _Avoid_: Plot, graph, chart widget
 
 **Chart Spec**:
-What a chart shows: its type and channels, each naming a base field by Key (for `bar`, a category `x`, the aggregates `y` and an optional `series`; for `stat`, one aggregate; for `gauge`, aggregates, an optional `label`, `min`, `max` and a `style` of gauge or bar gauge; for `time-series`, a time `x` with an optional `interval` bucket, measures `y`, an optional `series`, a `style` of line, area, points or bars, `stack` and a `window`; for `histogram`, a number `value` binned by a width or about a count of bins, and an optional `series`). It compiles to a pivot Grouping, the category (or `label`, bucket or bin) channel on the rows and the series and values on the columns; with no row channel the one row is the Grand Total. A time series with no bucket compiles to none: it reads its rows raw, sorted by time, each a point.
+What a chart shows: its type and channels, each naming a base field by Key (for `bar`, a category `x`, the aggregates `y` and an optional `series`; for `stat`, one aggregate; for `gauge`, aggregates, an optional `label`, `min`, `max` and a `style` of gauge or bar gauge; for `time-series`, a time `x` with an optional `interval` bucket, measures `y`, an optional `series`, a `style` of line, area, points or bars, `stack` and a `window`; for `histogram`, a number `value` binned by a width or about a count of bins, and an optional `series`; for `state-timeline`, the entity `row`, its `state`, `time` naming the current run's start field and an optional `end`, drawn once state timelines are built). It compiles to a pivot Grouping, the category (or `label`, bucket or bin) channel on the rows and the series and values on the columns; with no row channel the one row is the Grand Total. A time series with no bucket compiles to none: it reads its rows raw, sorted by time, each a point.
 _Avoid_: Chart config, chart options
 
 **Chart Spec filter**:
@@ -93,8 +93,24 @@ One drawn datum in a Chart Snapshot, such as a bar (a bar gauge's fill is one, o
 _Avoid_: Shape, glyph, element
 
 **Paint**:
-A Mark's semantic colour: a series or category index the host's theme maps to a colour, never a colour itself. Each series keeps its Paint by Key while the chart is open. The default colours are `binnacle_format::palette`.
+A Mark's semantic colour: a series or category index, or a level (`ok`, `warn`, `critical`, `neutral`), that the host's theme maps to a colour, never a colour itself. Each series keeps its Paint by Key while the chart is open. A bar or gauge whose value's field declares thresholds paints its step's level: the highest threshold at or below the value, its series colour below them all. The default colours are `binnacle_format::palette`.
 _Avoid_: Colour (for what a Mark carries), fill, style
+
+**Field Facts**:
+What a schema says about a field's data, for every chart: its default `aggregate` (which makes it a measure; none, a dimension), `counter` (it only goes up, so charts show its rate), its natural `range`, `thresholds` (each a value and a semantic level), each category's `level` and `color`, a time field's expected `interval` or that it is `irregular`, and for an `end` field the `start` field it pairs with. A described field declares them as properties (`binnacle_format::facts`), and keeps any it does not know. Choices for one chart are the Chart Spec's, never the schema's.
+_Avoid_: Chart hints, field metadata (for these)
+
+**Value axis**:
+A chart's axis of values, at most two: the first left of the plot, a second right of it. Each value's unit is its aggregate's by a fixed table (`sum`, `average`, `minimum`, `maximum`, `first`, `last`, `percentile` and `median` keep the field's, `count` has none, a counter's `rate` is its unit per second); compatible units (`ms` and `s`) share an axis in the first one's unit, converted, and another unit takes the second axis; the spec's first value's unit goes on the left. A third unit's measure is not applied. Bars, areas and stacks start at zero; lines and points start at zero unless every value on the axis is of a declared measure that neither sums nor counts, which spans its values. Tooltips write each value in its own unit.
+_Avoid_: y scale, second axis (for one in a compatible unit)
+
+**Inference**:
+The pure rules that turn a schema and its Grouping Support into Chart Specs: `suggest` ranks the charts a schema suggests (`best`, `good`, `ok`, each with a reason), and only where the source can answer them; `fill` gives a spec the channels it leaves out by the same rules (a series from the primary key less the time, a gauge's range from its field's, a timeline's start from its `since` field, else its `time` field); `check` finds what a spec names that the source cannot give. A required channel it cannot give makes the chart unavailable, naming it, and the chart draws nothing; an optional one is not applied, and the chart draws the rest. A chart runs `fill` and `check` when the host gives it the schema (`set_schema`) and saves the filled spec. Inference runs only when someone asks for a chart, and servers never override it.
+_Avoid_: Auto-charting, recommendations
+
+**State timeline**:
+A chart of each entity's runs of states over time, an entity row each. Its source is a current-state table: a row per entity, which scrolls as a band axis through a Window; `row` labels the band, `time` names the current run's start (inference fills it from the `since` role) and `end`, when given, ends it. A run is an entity, a start, an optional end and a state. Past runs come from the table's per-kind log, an optional second history source the host hands in, which the chart asks for its window on open (a range Condition on `at`); after that the chart records live changes from the main source itself: `ContentChanged` starts a run, and `Removed` ends the last one at the delete. Recorded history is live state, bounded by the window and never saved. Runs are coloured by their category's level where it declares one.
+_Avoid_: Gantt, swimlanes, state chart
 
 ### Described tables
 

@@ -94,13 +94,48 @@ pub enum Role {
     None,
     /// When something happened: dates draw relative to now.
     Time,
+    /// What state the row is in, as its categories or levels name it.
+    State,
+    /// When the row's state began: its current run's start.
+    Since,
+    /// When something ended: paired with a start field, which the field's
+    /// [`facts`](crate::facts::FieldFacts::start) name.
+    End,
+    /// A number that orders the row's changes.
+    Sequence,
+    /// A log row's state before the change.
+    TransitionFrom,
+    /// A log row's state after the change.
+    TransitionTo,
+    /// Values that are colours, for a series or category to take.
+    Color,
 }
 
 impl Role {
+    /// Every role, `None` first.
+    pub const ALL: [Role; 9] = [
+        Role::None,
+        Role::Time,
+        Role::State,
+        Role::Since,
+        Role::End,
+        Role::Sequence,
+        Role::TransitionFrom,
+        Role::TransitionTo,
+        Role::Color,
+    ];
+
     /// The role a server names; a name this crate does not know is `None`.
     pub fn from_name(name: &str) -> Role {
         match name {
             "time" => Role::Time,
+            "state" => Role::State,
+            "since" => Role::Since,
+            "end" => Role::End,
+            "sequence" => Role::Sequence,
+            "transition-from" => Role::TransitionFrom,
+            "transition-to" => Role::TransitionTo,
+            "color" => Role::Color,
             _ => Role::None,
         }
     }
@@ -110,6 +145,13 @@ impl Role {
         match self {
             Role::None => "none",
             Role::Time => "time",
+            Role::State => "state",
+            Role::Since => "since",
+            Role::End => "end",
+            Role::Sequence => "sequence",
+            Role::TransitionFrom => "transition-from",
+            Role::TransitionTo => "transition-to",
+            Role::Color => "color",
         }
     }
 }

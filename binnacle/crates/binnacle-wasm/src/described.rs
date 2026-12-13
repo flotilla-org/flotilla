@@ -388,7 +388,7 @@ fn column(table: &str, c: &Column) -> WireColumn {
         role: c.role().name(),
         categories: c.categories().map(|cs| {
             (cs.iter())
-                .map(|Category { value, label }| WireCategory {
+                .map(|Category { value, label, .. }| WireCategory {
                     value: value.clone(),
                     label: label.clone(),
                 })

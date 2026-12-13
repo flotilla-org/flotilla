@@ -5,7 +5,7 @@
 use binnacle_chart::{
     ArcMark, ChartSnapshot, LineMark, Paint, PointMark, Resolution, SeriesStyle, TextStyle,
 };
-use binnacle_format::palette::{self, Ansi16, Swatch};
+use binnacle_format::palette::{self, Ansi16, Level, Swatch};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -23,6 +23,8 @@ use crate::theme::ColorSupport;
 pub struct ChartTheme {
     /// Series and category colours, by index modulo their count.
     pub series: Vec<Color>,
+    /// The level colours: `ok`, `warn`, `critical`, `neutral`.
+    pub levels: [Color; 4],
     pub tick: Style,
     pub legend: Style,
     /// Behind the focused (or hovered) bar, the plot's height.
@@ -67,6 +69,7 @@ impl ChartTheme {
     fn of(colour: impl Fn(Swatch) -> Color) -> ChartTheme {
         ChartTheme {
             series: palette::SERIES.iter().map(|&s| colour(s)).collect(),
+            levels: Level::ALL.map(|l| colour(l.swatch())),
             tick: Style::new().add_modifier(Modifier::DIM),
             legend: Style::new(),
             focus: Style::new().bg(Color::DarkGray),
@@ -104,6 +107,10 @@ impl ChartTheme {
     fn paint(&self, paint: Paint) -> Color {
         let i = match paint {
             Paint::Series(i) | Paint::Category(i) => i as usize,
+            Paint::Level(level) => {
+                let at = Level::ALL.iter().position(|&l| l == level).unwrap_or(3);
+                return self.levels[at];
+            }
             _ => 0,
         };
         match self.series.len() {

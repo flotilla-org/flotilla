@@ -6,13 +6,14 @@
 //! [`FormatContext`], and the crate knows nothing of the Grid. What search,
 //! filters, copy and assistive tech read is [`format_stable`]'s text.
 
+pub mod facts;
 pub mod fixture;
 mod format;
 pub mod interval;
 mod json;
 pub mod palette;
 mod time;
-mod units;
+pub mod units;
 
 pub use format::{
     Align, FormatContext, FormatOptions, Formatted, NULL_GLYPH, PLAIN_NULL_GLYPH, Role, Style,

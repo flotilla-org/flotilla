@@ -10,6 +10,7 @@
 
 mod chart;
 mod filter;
+mod infer;
 mod scale;
 mod snapshot;
 mod spec;
@@ -19,6 +20,10 @@ pub use chart::{
     Chart, ChartEffect, ChartField, ChartRequests, EMPTY_LABEL, MAX_SERIES, NULL_LABEL, Surface,
 };
 pub use filter::BIND_PREFIX;
+pub use infer::{
+    Availability, ChartSchema, FieldKind, FieldSupport, GroupingSupport, Missing, SchemaField,
+    Score, Suggestion, check, fill, suggest,
+};
 pub use snapshot::{
     ArcMark, BarMark, ChartDamage, ChartSnapshot, ChartSummary, Extent, LegendEntry, LineMark,
     MarkFlags, MarkId, Paint, PointMark, Resolution, Shown, SummarySeries, TextPlacement, Tooltip,
@@ -26,6 +31,6 @@ pub use snapshot::{
 };
 pub use spec::{
     BarSpec, Bins, ChartSpec, Detail, Fill, GaugeSpec, GaugeStyle, HistogramSpec, SeriesStyle,
-    StatSpec, TimeSeriesSpec, TimeWindow, YChannel,
+    StatSpec, StateTimelineSpec, TimeSeriesSpec, TimeWindow, YChannel,
 };
 pub use text::{TextMeasure, TextStyle};
