@@ -857,12 +857,16 @@ impl ConfigStore {
     fn save_observation_roots(&self, mut paths: Vec<PathBuf>) -> Result<(), String> {
         paths.sort();
         paths.dedup();
+        self.write_toml_atomically(&self.observation_roots_file(), &ObservationRootsFile { paths })
+    }
+
+    /// Writes `contents` to `file` in the config directory as TOML, replacing it whole through a
+    /// temporary file so a reader never sees it half-written.
+    fn write_toml_atomically(&self, file: &DaemonHostPath, contents: &impl Serialize) -> Result<(), String> {
         std::fs::create_dir_all(self.base.as_path()).map_err(|error| format!("failed to create {}: {error}", self.base))?;
-        let file = self.observation_roots_file();
-        let content =
-            toml::to_string_pretty(&ObservationRootsFile { paths }).map_err(|error| format!("failed to encode {file}: {error}"))?;
+        let content = toml::to_string_pretty(contents).map_err(|error| format!("failed to encode {file}: {error}"))?;
         let temporary = file.as_path().with_extension(format!("toml.tmp-{}", uuid::Uuid::new_v4()));
-        std::fs::write(&temporary, content).map_err(|error| format!("failed to write temporary observation roots file: {error}"))?;
+        std::fs::write(&temporary, content).map_err(|error| format!("failed to write temporary file for {file}: {error}"))?;
         if let Err(error) = std::fs::rename(&temporary, file.as_path()) {
             let _ = std::fs::remove_file(&temporary);
             return Err(format!("failed to replace {file}: {error}"));
@@ -886,11 +890,6 @@ impl ConfigStore {
         Ok(parsed.projects)
     }
 
-    /// The clone Project `name` of `namespace` follows on this host, if it has been recorded.
-    pub fn followed_bootstrap(&self, namespace: &str, name: &str) -> Result<Option<FollowedBootstrap>, String> {
-        Ok(self.load_followed_bootstraps()?.into_iter().find(|followed| followed.namespace == namespace && followed.name == name))
-    }
-
     /// Record that a Project follows `followed.checkout`, replacing what it followed before.
     pub fn follow_bootstrap(&self, followed: FollowedBootstrap) -> Result<(), String> {
         let _guard = self.project_bootstraps.lock().expect("project bootstraps mutex poisoned");
@@ -901,17 +900,7 @@ impl ConfigStore {
         projects.retain(|existing| existing.namespace != followed.namespace || existing.name != followed.name);
         projects.push(followed);
         projects.sort_by(|left, right| (&left.namespace, &left.name).cmp(&(&right.namespace, &right.name)));
-        std::fs::create_dir_all(self.base.as_path()).map_err(|error| format!("failed to create {}: {error}", self.base))?;
-        let file = self.project_bootstraps_file();
-        let content =
-            toml::to_string_pretty(&ProjectBootstrapsFile { projects }).map_err(|error| format!("failed to encode {file}: {error}"))?;
-        let temporary = file.as_path().with_extension(format!("toml.tmp-{}", uuid::Uuid::new_v4()));
-        std::fs::write(&temporary, content).map_err(|error| format!("failed to write temporary project bootstraps file: {error}"))?;
-        if let Err(error) = std::fs::rename(&temporary, file.as_path()) {
-            let _ = std::fs::remove_file(&temporary);
-            return Err(format!("failed to replace {file}: {error}"));
-        }
-        Ok(())
+        self.write_toml_atomically(&self.project_bootstraps_file(), &ProjectBootstrapsFile { projects })
     }
 
     fn open_views_file(&self) -> DaemonHostPath {
