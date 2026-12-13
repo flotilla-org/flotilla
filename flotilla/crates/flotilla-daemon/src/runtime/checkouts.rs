@@ -525,10 +525,10 @@ mod tests {
         }
     }
 
-    // Behaviour (#4800): a request whose handling panics fails alone, with the panic's message; the
-    // role goes on answering the next.
+    // Behaviour (#4800): a role whose handling panics ends loudly: it is marked stopped with the
+    // panic's message, and the request it held fails with that reason rather than waiting on it.
     #[tokio::test(start_paused = true)]
-    async fn a_request_whose_handling_panics_fails_alone() {
+    async fn a_role_whose_handling_panics_ends_failing_what_it_holds() {
         let (_engine, messages) = home().await;
         let primitives = Arc::clone(messages.primitives());
         let inspector = Arc::new(CheckoutInspector { inspection: Arc::new(Panicking) as _ });
@@ -538,12 +538,13 @@ mod tests {
             match primitives.request_answer(&panicked).await.expect("answer") {
                 RequestAnswer::Failed { reason } => break reason,
                 RequestAnswer::Waiting => settle().await,
-                other => panic!("the panicking request fails: {other:?}"),
+                other => panic!("the request the role held fails: {other:?}"),
             }
         };
-        assert!(failed.contains("panicked") && failed.contains("an inspection that panics"), "{failed}");
-        let next = request(&primitives, "feature").await;
-        answered(&primitives, &next).await;
+        assert!(failed.contains("stopped") && failed.contains("an inspection that panics"), "{failed}");
+        let inbox = roles::checkout_inspector(HOME).expect("inbox");
+        let ended = matches!(primitives.role_state(&inbox), Some(flotilla_engine_messages::RoleState::Ended(reason)) if reason.contains("panicked"));
+        assert!(ended, "{:?}", primitives.role_state(&inbox));
     }
 
     // Behaviour: the inspector answers each request in its inbox as it arrives, after inspecting

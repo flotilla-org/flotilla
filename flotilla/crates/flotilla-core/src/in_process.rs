@@ -3222,7 +3222,6 @@ impl InProcessDaemon {
                 BranchLookupError::Unreached { home, host: owner_named.clone(), repository: format!("{service} {scope}"), reason }
             }
             flotilla_engine_messages::Unanswered::Waiting(waiting) => BranchLookupError::Waiting {
-                home: owner.clone(),
                 host: owner_named.clone(),
                 message: waiting.message,
                 message_home: waiting.home,

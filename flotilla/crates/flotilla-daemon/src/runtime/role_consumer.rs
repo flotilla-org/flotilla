@@ -6,7 +6,7 @@
 //!
 //! A role does not stop quietly (#4800). A watch whose cursor the log can no longer bridge, as an
 //! archive's expunge makes it, is opened again at the log's head and the inbox read afresh, which
-//! is what an expired cursor asks for; a request whose handling panics fails alone. A role that
+//! is what an expired cursor asks for. A role that
 //! cannot go on ends loudly: requests to it are refused here from then, and those it holds are
 //! dropped with its reason, so whoever waits on one is told.
 
@@ -156,13 +156,7 @@ async fn answer_pending(primitives: &MessagePrimitives, requests: &dyn RoleReque
     match pending {
         Ok(pending) => {
             for item in pending {
-                // A request whose handling panics fails alone: the role goes on with the next.
-                let handled = match AssertUnwindSafe(requests.handle(&item, home)).catch_unwind().await {
-                    Ok(handled) => handled,
-                    Err(panic) => {
-                        Handled::Failed(format!("the {} panicked handling it: {}", requests.role(), panic_message(panic.as_ref())))
-                    }
-                };
+                let handled = requests.handle(&item, home).await;
                 answer(primitives, &item, consumer, handled).await;
             }
         }
