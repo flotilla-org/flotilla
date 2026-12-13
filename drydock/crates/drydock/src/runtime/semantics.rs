@@ -156,6 +156,7 @@ pub(super) fn apply(config: &ProviderConfiguration, observed: Arc<Observed>, pro
         settle: o.settle && !declared.settles,
         idempotent: o.idempotent && !declared.idempotent,
         token_is_id: declared.token_is_id,
+        stops_first: provider.capabilities().destroys_stopped_only,
         wait: Duration::from_secs(o.wait_seconds),
         observed,
         inner: provider,
@@ -175,6 +176,9 @@ struct Added {
     settle: bool,
     idempotent: bool,
     token_is_id: bool,
+    /// The vendor deletes only a stopped environment: the module's destroy
+    /// stops a live one and answers unavailable until it can delete it.
+    stops_first: bool,
     wait: Duration,
     observed: Arc<Observed>,
 }
@@ -266,6 +270,21 @@ impl Added {
     /// Whether the observer last saw `id` in a state `skip` accepts.
     fn already(&self, id: &str, skip: fn(&Observation) -> bool) -> bool {
         self.idempotent && self.observed.held(id).is_some_and(|e| skip(&e.state))
+    }
+    /// Destroys `id` again, each time after the pause the module's
+    /// unavailable answer asks for, until the vendor has stopped it and
+    /// deletes it, or the instance's wait runs out: then the last answer.
+    async fn destroy_once_stopped(&self, id: &str, c: &Credentials, mut result: Result<()>) -> Result<()> {
+        let deadline = Instant::now() + self.wait;
+        while let Err(ProtocolError::Unavailable { retry_after, .. }) = &result {
+            let pause = Duration::from_secs(retry_after.unwrap_or(1).max(1));
+            if Instant::now() + pause > deadline {
+                break;
+            }
+            tokio::time::sleep(pause).await;
+            result = self.inner.destroy(id, c).await;
+        }
+        result
     }
     async fn running(&self, id: &str) -> Result<Environment> {
         self.until(id, "running", |s| matches!(s, Observation::Running)).await
@@ -391,7 +410,11 @@ impl Provider for Added {
     /// shared account.
     async fn destroy(&self, id: &str, c: &Credentials) -> Result<()> {
         self.guard(id)?;
-        match self.inner.destroy(id, c).await {
+        let mut result = self.inner.destroy(id, c).await;
+        if self.settle && self.stops_first {
+            result = self.destroy_once_stopped(id, c, result).await;
+        }
+        match result {
             Err(ProtocolError::NotFound { .. }) if self.idempotent => Ok(()),
             Err(busy @ ProtocolError::Unavailable { .. }) if self.idempotent => match self.inner.inspect(id, c).await {
                 Err(ProtocolError::NotFound { .. }) => Ok(()),

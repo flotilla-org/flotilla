@@ -9,6 +9,7 @@ pub mod kit;
 pub use drydock_provider as module;
 pub mod local;
 pub use drydock_oci as oci;
+pub mod archil;
 pub mod reference;
 pub mod runtime;
 pub mod sail;

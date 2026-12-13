@@ -999,7 +999,12 @@ The values shown are the defaults.
   still made its environment: the failure's `left` names it (see
   [Labels](#labels)). Prepare is not
   waited on: a module may answer unavailable while a form is built, and the
-  client asks again.
+  client asks again. Destroy is waited on only where the module declares
+  `destroys_stopped_only` (the vendor deletes only a stopped environment, and
+  the module answers unavailable, with a `retry_after`, while it asks the
+  vendor to stop one): drydockd destroys again after each `retry_after` until
+  the module succeeds or the wait runs out, and then answers as the last
+  destroy did.
 - `idempotent`: resume of an environment the observer holds running or
   starting makes no vendor call, nor does suspend of one it holds stopped or
   stopping when the module's resume token is the environment id

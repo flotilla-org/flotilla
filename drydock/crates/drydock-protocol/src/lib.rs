@@ -490,6 +490,12 @@ pub struct Capabilities {
     /// as the engine states it; absent where it does not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remaps_users: Option<bool>,
+    /// The vendor deletes only a stopped environment. Destroy of a live one
+    /// asks the vendor to stop it and answers unavailable, with a
+    /// `retry_after`, until the vendor can delete it; with `settle`, drydockd
+    /// destroys again until it does or its wait runs out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub destroys_stopped_only: bool,
 }
 impl Capabilities {
     pub fn storage(&self, kind: StorageKind) -> Option<&StorageDeclaration> {
@@ -528,6 +534,7 @@ impl Default for Capabilities {
             carries: vec![],
             storage: vec![],
             remaps_users: None,
+            destroys_stopped_only: false,
         }
     }
 }

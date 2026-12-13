@@ -199,6 +199,11 @@ egress, so its routes lack `None`.
   enough: a trial saw it not apply. `egress_policy` is the vendor's identity
   for the installed policy (Docker's `revision`), or a digest of the rules the
   vendor states.
+- **`destroys_stopped_only`**: declare it when the vendor deletes only a
+  stopped environment. Destroy of a live one then asks the vendor to stop it
+  and answers unavailable with a `retry_after`, and drydockd's `settle`
+  destroys again until it succeeds; the module adds no wait of its own (see
+  the Archil module).
 - **`Semantics`** says what the vendor's operations already guarantee. Each
   flag defaults to false, and drydockd adds what the instance's
   `semantics` option asks for (see [Semantics drydockd adds](../README.md#semantics-drydockd-adds)).

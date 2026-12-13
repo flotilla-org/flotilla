@@ -1305,6 +1305,7 @@ fn conservative_capabilities() -> Capabilities {
         carries: vec![],
         storage: vec![],
         remaps_users: None,
+        destroys_stopped_only: false,
     }
 }
 

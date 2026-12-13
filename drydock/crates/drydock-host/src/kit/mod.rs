@@ -2,7 +2,8 @@
 //! vendor's HTTP API with typed bodies and answers ([`api`]), reached over
 //! HTTPS or an endpoint drydock dials itself ([`endpoint`]), commands run
 //! in a guest ([`guest`]), destinations and addresses ([`egress`]),
-//! prepared-form names and prepare's checks ([`image`]), a relay over a
+//! prepared-form names and prepare's checks ([`image`]), tag values in
+//! vendors' narrow label form ([`labels`]), a relay over a
 //! JSON-framed process stream ([`relay`]), credentials exchanged for
 //! short-lived tokens ([`exchange`]), and sizes, waits,
 //! lifecycle state tables and ownership tags (here). A module keeps only
@@ -13,6 +14,7 @@ pub mod endpoint;
 pub mod exchange;
 pub mod guest;
 pub mod image;
+pub mod labels;
 pub mod relay;
 pub mod vessels;
 

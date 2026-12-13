@@ -674,6 +674,9 @@ mod semantics_layer {
         refuse_suspend: std::sync::atomic::AtomicBool,
         /// Declares the resume token to be the id, as E2B does.
         token_is_id: bool,
+        /// How many destroys answer unavailable, as a vendor that deletes
+        /// only a stopped environment does while it stops one.
+        stopping: std::sync::atomic::AtomicU32,
         calls: Mutex<Vec<&'static str>>,
     }
     impl Vendor {
@@ -712,6 +715,8 @@ mod semantics_layer {
             c.export = true;
             c.usage = false;
             c.quota = false;
+            c.destroys_stopped_only = self.1.stopping.load(std::sync::atomic::Ordering::SeqCst) > 0;
+            c.destroys_stopped_only = self.1.stopping.load(std::sync::atomic::Ordering::SeqCst) > 0;
             c
         }
         async fn prepare(&self, r: PrepareRequest, c: &Credentials) -> Result<Prepared> {
@@ -734,6 +739,11 @@ mod semantics_layer {
         }
         async fn destroy(&self, id: &str, _: &Credentials) -> Result<()> {
             self.1.calls.recover().push("destroy");
+            let stopping = self.1.stopping.load(std::sync::atomic::Ordering::SeqCst);
+            if stopping > 0 {
+                self.1.stopping.store(stopping - 1, std::sync::atomic::Ordering::SeqCst);
+                return Err(ProtocolError::unavailable("the vendor is stopping it", Some(2)));
+            }
             self.1.rows.recover().retain(|e| e.id != id);
             Ok(())
         }
@@ -1097,6 +1107,25 @@ mod semantics_layer {
             }
         }
         assert!(started.elapsed() < std::time::Duration::from_secs(1), "gone after {:?}", started.elapsed());
+    }
+
+    // For a vendor that deletes only a stopped environment, settle destroys
+    // again after each pause the vendor's unavailable answer asks for, until
+    // it deletes; without settle, the client gets that answer.
+    #[tokio::test(start_paused = true)]
+    async fn settle_destroys_again_until_the_vendor_has_stopped_it() {
+        let vendor = Arc::new(Vendor { rows: Mutex::new(vec![tagged("a")]), stopping: 2.into(), ..Default::default() });
+        let host = serve(&vendor, serde_json::json!({"semantics": {"settle": true}})).await;
+        let started = tokio::time::Instant::now();
+        ProviderApi::destroy(&host, "a", "e").await.unwrap();
+        assert_eq!(started.elapsed(), std::time::Duration::from_secs(4));
+        assert_eq!(calls(&vendor), ["destroy", "destroy", "destroy"]);
+
+        let vendor = Arc::new(Vendor { rows: Mutex::new(vec![tagged("a")]), stopping: 1.into(), ..Default::default() });
+        let host = serve(&vendor, serde_json::json!({"semantics": {"settle": false, "idempotent": false}})).await;
+        let answer = ProviderApi::destroy(&host, "a", "e").await;
+        assert!(matches!(answer, Err(crate::client::Error::Protocol(ProtocolError::Unavailable { .. }))), "{answer:?}");
+        assert_eq!(calls(&vendor), ["destroy"]);
     }
 
     // An owned account is refused for a module that checks ownership itself.

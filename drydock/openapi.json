@@ -3450,6 +3450,10 @@
             },
             "description": "The endpoints on its machine the provider opens streams to, for the\ninstances it is the parent of; nonempty exactly when it has the\n`streams` port."
           },
+          "destroys_stopped_only": {
+            "type": "boolean",
+            "description": "The vendor deletes only a stopped environment. Destroy of a live one\nasks the vendor to stop it and answers unavailable, with a\n`retry_after`, until the vendor can delete it; with `settle`, drydockd\ndestroys again until it does or its wait runs out."
+          },
           "egress": {
             "$ref": "#/components/schemas/EgressCapability"
           },

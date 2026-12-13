@@ -360,6 +360,7 @@ impl Provider for PullingProvider {
             carries: vec![],
             remaps_users: None,
             storage: vec![],
+            destroys_stopped_only: false,
         }
     }
     fn ways_in(&self) -> Vec<WayIn> {

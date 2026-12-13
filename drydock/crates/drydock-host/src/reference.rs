@@ -301,6 +301,7 @@ impl Provider for Reference {
             carries: vec![],
             storage: self.settings.storage.clone(),
             remaps_users: self.settings.remaps_users,
+            destroys_stopped_only: false,
         }
     }
     async fn prepare(&self, r: PrepareRequest, _: &Credentials) -> Result<Prepared> {
