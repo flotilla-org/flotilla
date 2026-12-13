@@ -20,6 +20,7 @@ use flotilla_charter::{
         BOOTSTRAP_REPOSITORY_ANNOTATION, DECLARATION_FILE, DECLARATION_FILE_ANNOTATION,
     },
 };
+use flotilla_config::FollowedBootstrap;
 use flotilla_protocol::{
     qualified_path::{HostId, QualifiedPath},
     ProviderData,
@@ -294,10 +295,26 @@ impl RepositoryIndex<'_> {
     }
 }
 
+/// What `project register` did: the Project's name and member count, and the clone it followed
+/// before this registration moved it to another (#4798).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectRegistration {
+    pub name: String,
+    pub members: usize,
+    pub moved_from: Option<PathBuf>,
+}
+
 /// Host repository/project integration, inspection, image checks and worker submission.
 #[async_trait]
 pub trait ProjectOperations: Send + Sync {
     fn remember_bootstrap_checkout(&self, inspection: &RepositoryInspection) -> Result<(), String>;
+    /// The clones of their bootstrap repositories that Projects follow on this host (#4798).
+    fn followed_bootstraps(&self) -> Result<Vec<FollowedBootstrap>, String>;
+    /// Records the clone a Project follows on this host, replacing the one it followed.
+    fn follow_bootstrap(&self, followed: FollowedBootstrap) -> Result<(), String>;
+    /// This host's observation roots: where a Project registered before it recorded a followed
+    /// clone finds one.
+    fn observation_roots(&self) -> Result<Vec<PathBuf>, String>;
     async fn repository_inspector(&self) -> Result<Arc<dyn RepositoryInspector>, String>;
     async fn inspect_repository_path(&self, path: &Path, remote: Option<&str>) -> Result<RepositoryInspection, String>;
     async fn resolve_repository_remote(&self, remote: &str) -> Result<RepositorySpec, String>;
@@ -317,7 +334,7 @@ pub trait ProjectOperations: Send + Sync {
     ) -> Result<flotilla_protocol::image_check::ImageCheckReport, String>;
     /// Launches given-up image build `name` again here, its builder, returning the launch.
     async fn image_build_retry(&self, name: &str) -> Result<String, String>;
-    async fn project_register(&self, target: &str) -> Result<(String, usize), String>;
+    async fn project_register(&self, target: &str) -> Result<ProjectRegistration, String>;
     async fn roll_convoy_ensure(&self, namespace: &str, name: &str) -> Result<String, String>;
     fn spawn_convoy_start(&self, task: ConvoyStartTask) -> bool;
 }
@@ -356,7 +373,12 @@ impl ProjectService<'_> {
         .await
     }
 
-    pub async fn project_register(&self, target: &str) -> Result<(String, usize), String> {
+    /// The clone Project `name` follows on this host, if recorded (#4798).
+    fn followed_bootstrap(&self, namespace: &str, name: &str) -> Result<Option<FollowedBootstrap>, String> {
+        Ok(self.operations.followed_bootstraps()?.into_iter().find(|followed| followed.namespace == namespace && followed.name == name))
+    }
+
+    pub async fn project_register(&self, target: &str) -> Result<ProjectRegistration, String> {
         let namespace = self.provisioning_namespace();
         let path = if Path::new(target).exists() {
             PathBuf::from(target)
@@ -378,25 +400,38 @@ impl ProjectService<'_> {
                 });
             };
             let key = RepositoryKey(repository.metadata.name.clone());
-            let mut paths = self.repository_index.paths_for(&key).await?;
-            paths.sort();
-            match paths.as_slice() {
-                [] => return Err(format!("bootstrap repository `{target}` has no local checkout on this host")),
-                [path] => path.clone(),
-                _ => {
-                    let inspector = self.operations.repository_inspector().await?;
-                    let mut main_paths = Vec::new();
-                    for path in paths {
-                        if inspector.inspect_path(&path, None).await?.checkout.is_main {
-                            main_paths.push(path);
+            // The clone Projects of this repository already follow here, when they agree on one
+            // that is still present (#4798): a slug never moves them to another clone.
+            let followed = self
+                .operations
+                .followed_bootstraps()?
+                .into_iter()
+                .filter(|followed| followed.namespace == namespace && followed.repository == key.0 && followed.checkout.exists())
+                .map(|followed| followed.checkout)
+                .collect::<BTreeSet<_>>();
+            if let [path] = Vec::from_iter(followed).as_slice() {
+                path.clone()
+            } else {
+                let mut paths = self.repository_index.paths_for(&key).await?;
+                paths.sort();
+                match paths.as_slice() {
+                    [] => return Err(format!("bootstrap repository `{target}` has no local checkout on this host")),
+                    [path] => path.clone(),
+                    _ => {
+                        let inspector = self.operations.repository_inspector().await?;
+                        let mut main_paths = Vec::new();
+                        for path in paths {
+                            if inspector.inspect_path(&path, None).await?.checkout.is_main {
+                                main_paths.push(path);
+                            }
                         }
-                    }
-                    match main_paths.as_slice() {
-                        [path] => path.clone(),
-                        _ => {
-                            return Err(format!(
-                                "bootstrap repository `{target}` has multiple local checkouts; pass the intended checkout path explicitly"
-                            ));
+                        match main_paths.as_slice() {
+                            [path] => path.clone(),
+                            _ => {
+                                return Err(format!(
+                                    "bootstrap repository `{target}` has multiple local checkouts; pass the intended checkout path explicitly"
+                                ));
+                            }
                         }
                     }
                 }
@@ -411,12 +446,72 @@ impl ProjectService<'_> {
             return Err(format!("invalid {DECLARATION_FILE}: {}", fields.join(", ")));
         }
         let name = declaration.name.clone();
+        let followed_before = self.followed_bootstrap(&namespace, &name)?;
         self.materialize_project_declaration(declaration, inspection).await?;
         let project = own_definition(&*self.kinds.projects, &namespace, &name)
             .await
             .map_err(|error| error.to_string())?
             .ok_or_else(|| format!("project {name} is homed by another root; register it at its home"))?;
-        Ok((name, project.spec.repositories.len()))
+        // Registering from another clone is the operator's act of moving the Project to it, and
+        // the reply says so (#4798).
+        let followed_after = self.followed_bootstrap(&namespace, &name)?;
+        let moved_from = followed_before
+            .filter(|before| followed_after.as_ref().is_some_and(|after| after.checkout != before.checkout))
+            .map(|before| before.checkout);
+        Ok(ProjectRegistration { name, members: project.spec.repositories.len(), moved_from })
+    }
+
+    /// The clone of `bootstrap` that Project `name` follows on this host (#4798): the one recorded
+    /// when it was registered, and no other, however many clones of the repository the host holds
+    /// or how their paths sort. A Project registered before the host recorded one follows the one
+    /// clone of its repository among the host's observation roots, preferring a unique main
+    /// checkout; it is recorded once the refresh reads it.
+    async fn followed_checkout(&self, namespace: &str, name: &str, bootstrap: &RepositoryKey) -> Result<PathBuf, String> {
+        if let Some(followed) = self.followed_bootstrap(namespace, name)? {
+            if !followed.checkout.exists() {
+                return Err(format!(
+                    "project {name} follows clone {} of bootstrap repository {bootstrap} on this host, which is missing; \
+                     register the project again from the clone it should follow",
+                    followed.checkout.display()
+                ));
+            }
+            return Ok(followed.checkout);
+        }
+        let inspector = self.operations.repository_inspector().await?;
+        let mut candidates = BTreeMap::new();
+        for root in self.operations.observation_roots()? {
+            if !root.exists() {
+                continue;
+            }
+            let inspection = match inspector.inspect_path(&root, None).await {
+                Ok(inspection) => inspection,
+                Err(error) => {
+                    debug!(root = %root.display(), %error, "skipping an observation root that cannot be inspected");
+                    continue;
+                }
+            };
+            if self.operations.resolve_forge_identity_in(namespace, inspection.spec.clone()).await?.key() == *bootstrap {
+                candidates.insert(inspection.checkout.path, inspection.checkout.is_main);
+            }
+        }
+        if candidates.len() > 1 && candidates.values().filter(|is_main| **is_main).count() == 1 {
+            candidates.retain(|_, is_main| *is_main);
+        }
+        let mut candidates = candidates.into_keys();
+        match (candidates.next(), candidates.next()) {
+            (Some(path), None) => Ok(path),
+            (None, _) => Err(format!(
+                "project {name} has no local bootstrap checkout on this host; re-register it with `flotilla project register /path/to/bootstrap`"
+            )),
+            (Some(first), Some(second)) => {
+                let clones = [first, second].into_iter().chain(candidates).map(|path| path.display().to_string()).collect::<Vec<_>>();
+                Err(format!(
+                    "project {name} has no recorded clone of bootstrap repository {bootstrap} on this host, which holds several: {}; \
+                     register the project again from the clone it should follow",
+                    clones.join(", ")
+                ))
+            }
+        }
     }
 
     pub async fn project_refresh(&self, name: &str) -> Result<(usize, bool, Vec<String>, Vec<String>), String> {
@@ -433,25 +528,20 @@ impl ProjectService<'_> {
             };
             return Ok((project.spec.repositories.len(), false, Vec::new(), vec![managed]));
         }
-        let bootstrap_key = project
-            .metadata
-            .annotations
-            .get(BOOTSTRAP_REPOSITORY_ANNOTATION)
-            .ok_or_else(|| format!("project {name} was registered without a declaration"))?;
+        let bootstrap_key = RepositoryKey(
+            project
+                .metadata
+                .annotations
+                .get(BOOTSTRAP_REPOSITORY_ANNOTATION)
+                .ok_or_else(|| format!("project {name} was registered without a declaration"))?
+                .clone(),
+        );
         // Definitions includes merged replicas; using reads only this root's
         // primary record, so a merged Project alone does not establish homing.
         if own_definition(&*self.kinds.projects, &namespace, name).await.map_err(|error| error.to_string())?.is_none() {
             return Err(format!("project {name} is not homed here; it is refreshed at its home"));
         }
-        let bootstrap_path = match self.repository_index.select_checkout(&RepositoryKey(bootstrap_key.clone())).await? {
-            CheckoutSelection::Selected(checkout) => checkout.path,
-            CheckoutSelection::Unavailable => return Err(format!(
-                "project {name} has no local bootstrap checkout on this host; re-register it with `flotilla project register /path/to/bootstrap`"
-            )),
-            CheckoutSelection::Ambiguous => return Err(format!(
-                "project {name} bootstrap repository {bootstrap_key} has multiple local checkouts with no unique main checkout"
-            )),
-        };
+        let bootstrap_path = self.followed_checkout(&namespace, name, &bootstrap_key).await?;
         // The declaration in the directory it was registered from (#4792); a Project stamped
         // before then names none and reads the root's.
         let directory = declared_directory(&project.metadata.annotations)?;
@@ -461,6 +551,15 @@ impl ProjectService<'_> {
             .await?
             .inspect_project_declaration(&bootstrap_path.join(directory.as_deref().unwrap_or_default()))
             .await?;
+        // The clone's repository, as materialization will key it, is still the bootstrap's.
+        let followed_key = self.operations.resolve_forge_identity_in(&namespace, inspection.repository.spec.clone()).await?.key();
+        if followed_key != bootstrap_key {
+            return Err(format!(
+                "clone {} that project {name} follows no longer holds its bootstrap repository {bootstrap_key}; \
+                 register the project again from the clone it should follow",
+                bootstrap_path.display()
+            ));
+        }
         let declaration = parse_project_declaration(&inspection.yaml)?;
         if declaration.name != name {
             return Err(format!(
@@ -529,6 +628,13 @@ impl ProjectService<'_> {
         // explicitly registered bootstrap remains discoverable after a later
         // member/ops refusal so the operator can repair it and retry.
         self.operations.remember_bootstrap_checkout(&inspection.repository)?;
+        // The Project follows this clone on this host from now on (#4798).
+        self.operations.follow_bootstrap(FollowedBootstrap {
+            namespace: namespace.clone(),
+            name: declaration.name.clone(),
+            repository: bootstrap_key.to_string(),
+            checkout: inspection.repository.checkout.path.clone(),
+        })?;
         ensure_repository(&**repositories, &namespace, &bootstrap_key, &inspection.repository.spec)
             .await
             .map_err(|error| error.to_string())?;
@@ -2045,7 +2151,7 @@ mod tests {
         })
         .await
         .expect("bootstrap and fleet authoring must not deadlock");
-        assert_eq!(registration.expect("register"), ("app".into(), 1));
+        assert_eq!(registration.expect("register"), ProjectRegistration { name: "app".into(), members: 1, moved_from: None });
         assert!(!armed.load(Ordering::SeqCst), "startup reconciler must have raced registration");
         let repository = engine.keyed::<Repository>().get(test_namespace, &repository_spec.key().to_string()).await.expect("repository");
         assert_eq!(repository.status.expect("controller status must survive registration").default_branch.as_deref(), Some("main"));
