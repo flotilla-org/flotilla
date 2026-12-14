@@ -1,0 +1,48 @@
+# Trims this Dockerfile's context, which is the Cargo workspace root in either
+# source layout, so this file (not the context's .dockerignore) applies.
+#
+# Flotilla's own repository: its root is the context.
+target/
+!target/release/flotilla
+!target/release/flotillad
+!target/release/tender
+!target/debug/flotilla
+!target/debug/flotillad
+!target/debug/tender
+.git/
+docs/
+tests/
+!tests/integration/docker/
+*.md
+.github/
+.vscode/
+# Canonical guidance embedded by flotilla-agent at compile time.
+!docs/
+docs/*
+!docs/agents/
+docs/agents/*
+!docs/agents/decision-ledger.md
+#
+# The tree (#4791): the tree root is the context, flotilla's code is under
+# flotilla/, and every workspace member's sources are needed. The root target/
+# above is the tree's. These patterns match nothing in a checkout of flotilla's
+# own repository.
+*/target/
+!flotilla/target/release/flotilla
+!flotilla/target/release/flotillad
+!flotilla/target/release/tender
+!flotilla/target/debug/flotilla
+!flotilla/target/debug/flotillad
+!flotilla/target/debug/tender
+**/node_modules/
+flotilla/docs/
+flotilla/tests/
+!flotilla/tests/integration/docker/
+flotilla/*.md
+flotilla/.github/
+flotilla/.vscode/
+!flotilla/docs/
+flotilla/docs/*
+!flotilla/docs/agents/
+flotilla/docs/agents/*
+!flotilla/docs/agents/decision-ledger.md

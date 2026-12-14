@@ -2,7 +2,14 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-workflow="$repo_root/.forgejo/workflows/fleet-candidates.yml"
+# In a tree checkout (#4791, source_layout.py) the workflow lives at the tree
+# root, beside this project, and selects one tree commit for every program.
+if tree_root="$(python3 "$repo_root/ci/fleet-candidates/source_layout.py" tree-of "$repo_root")"; then
+  workflow="$tree_root/.forgejo/workflows/fleet-candidates.yml"
+else
+  tree_root=
+  workflow="$repo_root/.forgejo/workflows/fleet-candidates.yml"
+fi
 builder="$repo_root/ci/fleet-candidates/build-candidate.sh"
 setup="$repo_root/ci/fleet-candidates/setup-linux-toolchain.sh"
 toolchain="$repo_root/ci/fleet-candidates/cleat-toolchain.sh"
@@ -54,7 +61,16 @@ grep -Fq 'FLEET_ORCHESTRATION_SHA: ${{ forgejo.sha }}' "$workflow"
 grep -Fq 'FLEET_MATTPOCOCK_SKILLS_SHA: ${{ inputs.mattpocock_skills_sha }}' "$workflow"
 # shellcheck disable=SC2016
 grep -Fq 'FLEET_RJW_SKILLS_SHA: ${{ inputs.rjw_skills_sha }}' "$workflow"
-test "$(grep -Fc 'type: string' "$workflow")" -eq 4
+if [[ -n "$tree_root" ]]; then
+  test "$(grep -Fc 'type: string' "$workflow")" -eq 3
+  # One tree commit selects every program: no separate Cleat pin.
+  if grep -Eq 'cleat_sha|FLEET_CLEAT_SHA|cleat_pairing|flotilla-org/cleat' "$workflow"; then
+    echo 'fleet candidate workflow must build Cleat from the selected tree commit' >&2
+    exit 1
+  fi
+else
+  test "$(grep -Fc 'type: string' "$workflow")" -eq 4
+fi
 # shellcheck disable=SC2016
 test "$(grep -Fc 'git -C orchestration fetch --depth=1 origin "$FLEET_ORCHESTRATION_SHA"' "$workflow")" -eq 2
 if grep -F 'git -C orchestration fetch' "$workflow" | grep -Fq 'FLEET_FLOTILLA_SHA'; then
@@ -66,7 +82,10 @@ grep -Fq '"schema_version": 5' "$builder"
 grep -Fq '"paths": ["plugins/rjw-sdlc/skills"]' "$builder"
 grep -Fq '"name": "cleat"' "$builder"
 grep -Fq '"revision": os.environ["FLEET_CLEAT_SHA"]' "$builder"
+# A tree commit's Cleat and Flotilla skills come from their project directories.
+grep -Fq '"paths": ["cleat/skills"],' "$builder"
 grep -Fq '"name": "flotilla"' "$builder"
+grep -Fq '"paths": ["flotilla/skills" if tree else "skills"],' "$builder"
 grep -Fq '"revision": os.environ["FLEET_FLOTILLA_SHA"]' "$builder"
 if grep -Fq '"required_skills"' "$builder"; then
   echo 'skill manifest production must carry no universal required-skill list' >&2

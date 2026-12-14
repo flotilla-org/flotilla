@@ -11,6 +11,37 @@ run-scoped bundles for seven days. It does not fetch the private skill fork:
 Forgejo run tokens are repository-scoped, while each contained crew receives a
 scoped GitHub credential during provisioning.
 
+### Source layouts
+
+flotilla-org/flotilla is becoming one monorepo tree (#4791): flotilla's code
+under `flotilla/` beside `cleat/`, `drydock/`, `rigging/` and the other
+projects, in one Cargo workspace with `Cargo.toml`, `Cargo.lock` and
+`rust-toolchain.toml` at the root. The candidate scripts work from, and build,
+either layout. `source_layout.py` holds the one rule: a checkout is a tree when
+its root has a `Cargo.toml`, `flotilla/Cargo.toml` and a `cleat/` directory,
+and flotilla's directory has no `.git` of its own.
+
+- The orchestration checkout's layout picks where the selected commit is
+  fetched (`sources/flotilla`, or `sources/tree` from a tree checkout, as each
+  layout's workflow fetches it for the dependency cache) and the compiler pin
+  `setup-linux-toolchain.sh` installs (the repository root's, or the tree
+  root's).
+- The fetched commit's layout picks how it is built. From flotilla's own
+  repository, as above: Cleat is paired by `cleat_pairing.py` and fetched from
+  flotilla-org/cleat, drydock-host and tender are `cargo install`ed from the
+  revisions `Cargo.lock` holds, and the TypeScript host comes from a drydock
+  fetch. From a tree commit, every program is built from that one commit:
+  `cargo build --locked --release -p …` for Flotilla and its siblings,
+  `drydock-host`, `drydock-agent`, `tender` and `cleat` in the tree's one
+  workspace (binaries in its target directory, `CARGO_TARGET_DIR` when set),
+  and the TypeScript host from `<tree>/drydock`. The manifests keep their
+  `cleat` source, holding the tree commit, so a generation id's `c` part equals
+  its `f` part; the skill manifest takes Cleat's and Flotilla's skills from
+  flotilla-org/flotilla at the tree commit, under `cleat/skills` and
+  `flotilla/skills`. A tree build refuses a `FLEET_CLEAT_SHA` other than the
+  tree commit, and `lab-fleet-promote` records the tree commit as the Cleat
+  source of a run whose workflow declares no `cleat_sha` input.
+
 Linux bootstrap reads the orchestration checkout's `rust-toolchain.toml`.
 After fetching the selected Flotilla revision, both Linux and Darwin install
 that revision's stable pin, select it for both program builds, and assert the
@@ -619,7 +650,7 @@ real-host acceptance is performed after merge.
 
 ### Linux dependency cache
 
-The `fleet-linux-v3-` key hashes both selected source trees' `Cargo.lock` and
+For flotilla's own repository the `fleet-linux-v3-` key hashes both selected source trees' `Cargo.lock` and
 `rust-toolchain.toml` files plus Cleat's `tools/ghostty-toolchain.toml` (Zig and
 Ghostty pins). Cleat's Rust pin is a conservative extra input: the coordinated
 build and cache pruning both override it with the selected Flotilla Rust pin.
@@ -633,6 +664,13 @@ The cache also holds Zig's global package cache (`ZIG_GLOBAL_CACHE_DIR`,
 set to `.fleet-cache/zig` by `setup-linux-toolchain.sh`), so Ghostty's package
 archives are fetched once per Ghostty pin rather than on every run. v3 added
 this path; the prefix bump makes the first v3 run save it.
+
+For a tree, `dependency_cache.py key` takes the fetched tree itself and the
+`fleet-linux-v4-` key hashes its root `Cargo.lock` and `rust-toolchain.toml`
+plus `cleat/tools/ghostty-toolchain.toml`; `prune` cleans the tree's one
+workspace. The tree's cache holds its one target directory
+(`sources/tree/target`), so it has its own prefix and does not restore the
+per-repository v3 and v2 caches.
 
 After a successful candidate build, validation and upload, a cache miss cleans
 all workspace packages in both Cargo profiles and removes incremental output
@@ -685,6 +723,13 @@ with network to the upstream hosts:
 
 ```sh
 ci/fleet-candidates/mirror-zig-packages.sh <cleat-sha> ~/.config/lab-forgejo-robert-package-token
+```
+
+Run from a tree checkout, the script takes a tree commit that has the pin and
+fetches only its `cleat/`:
+
+```sh
+flotilla/ci/fleet-candidates/mirror-zig-packages.sh <tree-sha> ~/.config/lab-forgejo-robert-package-token
 ```
 
 The token needs `write:package` on `lab`. The script runs Cleat's prepare
@@ -765,11 +810,11 @@ Operator sequence after merge:
 
 ## drydock-host
 
-Every generation, on every platform, ships `bin/drydock-host` beside `bin/flotillad`, built from the drydock commit in `Cargo.lock`. flotillad's embedded drydock daemon runs provider modules (such as Daytona) through it, so `build-candidate.sh` fails when it cannot build and install it. Validation only tolerates a missing binary so a failed health check can roll back to an older generation that predates it; once no such generation remains, move `bin/drydock-host` from `PRODUCED_PAYLOAD` to `REQUIRED_PAYLOAD`.
+Every generation, on every platform, ships `bin/drydock-host` beside `bin/flotillad`, built from the drydock commit in `Cargo.lock` (from a tree commit: `cargo build -p drydock-host` at that commit). flotillad's embedded drydock daemon runs provider modules (such as Daytona) through it, so `build-candidate.sh` fails when it cannot build and install it. Validation only tolerates a missing binary so a failed health check can roll back to an older generation that predates it; once no such generation remains, move `bin/drydock-host` from `PRODUCED_PAYLOAD` to `REQUIRED_PAYLOAD`.
 
 ## drydock-host-typescript
 
-Every generation also ships drydock's TypeScript host, built from the same locked drydock commit as `bin/drydock-host`. drydock's embedded daemon looks for `drydock-host-typescript` beside `flotillad` and enables it when `node` is on `PATH`, so the generation carries a small executable wrapper at `bin/drydock-host-typescript` and the host's tree at `share/flotilla/drydock-host-typescript/` (`dist/`, `package.json`, and production `node_modules` installed with `--frozen-lockfile` and the hoisted linker, so the tree holds no symlinks). The wrapper runs `node` on `dist/main.js` relative to itself, which keeps working in the Darwin stable root, where `refresh_darwin_payload` copies both. The wrapper is a script and is not signed, and the tree must be pure JavaScript (production validation refuses `.node` add-ons), since Darwin signing covers nothing inside it.
+Every generation also ships drydock's TypeScript host, built from the same locked drydock commit as `bin/drydock-host` (from a tree commit: `<tree>/drydock` at that commit). drydock's embedded daemon looks for `drydock-host-typescript` beside `flotillad` and enables it when `node` is on `PATH`, so the generation carries a small executable wrapper at `bin/drydock-host-typescript` and the host's tree at `share/flotilla/drydock-host-typescript/` (`dist/`, `package.json`, and production `node_modules` installed with `--frozen-lockfile` and the hoisted linker, so the tree holds no symlinks). The wrapper runs `node` on `dist/main.js` relative to itself, which keeps working in the Darwin stable root, where `refresh_darwin_payload` copies both. The wrapper is a script and is not signed, and the tree must be pure JavaScript (production validation refuses `.node` add-ons), since Darwin signing covers nothing inside it.
 
 The builder needs node >= 24.18 and corepack (corepack downloads the pnpm version drydock's `packageManager` field names, into a scratch `COREPACK_HOME`, so the build needs network access); `build-candidate.sh` fails up front with a message if either is missing. The Linux workflow installs a pinned node in `setup-linux-toolchain.sh`; the Darwin worker must provide one. Validation tolerates absence (health rollback to older generations) but refuses a partial host; once no older generation remains, require it in `REQUIRED_PAYLOAD`.
 
