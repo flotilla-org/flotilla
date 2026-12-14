@@ -123,6 +123,27 @@ pub struct InwardForward {
     pub endpoint: Endpoint,
 }
 
+/// The agent's latest sample of process activity in the vessel: facts, judged by the caller.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Activity {
+    /// Whether the agent observed the vessel's processes; when not, `trees` says nothing.
+    pub observed: bool,
+    /// When the sample was taken, in Unix milliseconds; absent before the first.
+    pub sampled_at_ms: Option<u64>,
+    pub trees: Vec<ProcessTree>,
+}
+/// One process tree in a sample, named by its root's PID and start.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProcessTree {
+    pub pid: u32,
+    pub started_at_ms: u64,
+    pub argv: Vec<String>,
+    /// CPU time the tree has used, in milliseconds; it drops when a process leaves the tree.
+    pub cpu_ms: u64,
+    /// The latest sample at which the tree had used CPU; absent is unknown, not idle.
+    pub last_active_at_ms: Option<u64>,
+}
+
 /// One live connection to a vessel's agent. Errors keep the agent's kind:
 /// `NotFound` and `AlreadyExists` mean what they say about the path.
 #[async_trait]
@@ -167,6 +188,10 @@ pub trait AgentClient: Send + Sync {
     async fn remove_outward_forward(&self, id: &str) -> io::Result<()>;
     async fn put_inward_forward(&self, forward: InwardForward) -> io::Result<()>;
     async fn open_inward(&self, id: &str) -> io::Result<ByteStream>;
+    /// The agent's latest sample of process activity.
+    async fn activity(&self) -> io::Result<Activity> {
+        Err(io::Error::new(io::ErrorKind::Unsupported, "this agent reports no process activity"))
+    }
 }
 
 /// Opens one transport to the agent. Each connect attempt opens its own.

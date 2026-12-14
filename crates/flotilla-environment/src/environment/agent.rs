@@ -406,6 +406,11 @@ impl AgentRunner {
         Ok(())
     }
 
+    /// The agent's latest sample of process activity.
+    pub async fn activity(&self) -> Result<client::Activity, String> {
+        self.client().await?.activity().await.map_err(|error| format!("read the vessel's process activity: {error}"))
+    }
+
     /// Drop this handle's connection. The next use connects again and pushes
     /// the configuration and forwards to the new client.
     pub async fn disconnect(&self) {

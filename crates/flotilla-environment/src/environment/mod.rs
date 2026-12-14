@@ -14,6 +14,7 @@ pub mod host_direct;
 mod host_files;
 pub mod image;
 pub mod image_dockerfile;
+pub mod power;
 pub mod registry_auth;
 pub mod registry_client;
 pub mod runner;
@@ -626,6 +627,10 @@ pub trait ProvisionedEnvironment: Send + Sync {
     /// host-direct. A handle whose agent is not live returns one that is not
     /// ready, so callers ask its readiness, never its presence.
     fn agent(&self) -> Arc<dyn VesselAgent>;
+    /// Suspend and resume with the backing's memory kept, where its provider can.
+    fn power(&self) -> Option<Arc<dyn power::VesselPower>> {
+        None
+    }
     /// Explicit permission to reach an existing terminal independently of the
     /// resident vessel agent. A diagnostic runner alone grants no such access.
     fn terminal_route(&self) -> Option<&dyn ProviderTerminalRoute> {

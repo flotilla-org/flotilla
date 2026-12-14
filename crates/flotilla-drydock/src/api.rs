@@ -131,6 +131,14 @@ impl flotilla::ProviderApi for DrydockApi {
     async fn relay(&self, provider: &str, id: &str) -> ApiResult<flotilla::ByteStream> {
         self.0.relay(provider, id).await.map_err(api_error)
     }
+    async fn suspend(&self, provider: &str, id: &str) -> ApiResult<flotilla::ResumeToken> {
+        let token = self.0.suspend(provider, id).await.map_err(api_error)?;
+        Ok(flotilla::ResumeToken { token: token.token.expose().to_owned() })
+    }
+    async fn resume(&self, provider: &str, id: &str, token: &flotilla::ResumeToken) -> ApiResult<()> {
+        let token = drydock_protocol::ResumeToken { token: drydock_protocol::Secret::new(token.token.clone()) };
+        self.0.resume(provider, id, &token).await.map_err(api_error)
+    }
     async fn put_egress(&self, provider: &str, id: &str, request: &flotilla::EgressCaptureRequest) -> ApiResult<flotilla::EgressCapture> {
         convert(&self.0.put_egress(provider, id, &to_drydock(request)?).await.map_err(api_error)?)
     }

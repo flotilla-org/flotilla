@@ -1058,6 +1058,14 @@ impl TerminalControllerRuntime {
     }
 }
 
+impl TerminalControllerRuntime {
+    /// Whether environment `env_ref` is recorded suspended.
+    async fn suspended(&self, env_ref: &str) -> bool {
+        let power = self.state.environment(env_ref).await.ok().flatten().and_then(|environment| environment.power);
+        power.is_some_and(|power| power.state == flotilla_resources::VesselPowerState::Suspended)
+    }
+}
+
 #[async_trait]
 impl TerminalProvider for TerminalControllerRuntime {
     async fn launch_waits_for(&self, launch: &TerminalRecord) -> Result<Option<String>, String> {
@@ -1096,6 +1104,10 @@ impl TerminalProvider for TerminalControllerRuntime {
     async fn liveness(&self, launch: &TerminalRecord, session_id: &str) -> Result<TerminalLiveness, String> {
         let view = self.session_view(launch).await?;
         let spec: TerminalSessionTarget<'_> = (&view).into();
+        // A suspended vessel's sessions cannot be asked, and are kept for its resume.
+        if self.suspended(&spec.env_ref).await {
+            return Ok(TerminalLiveness::Unavailable(format!("environment {} is suspended", spec.env_ref)));
+        }
         let liveness = self.session_liveness(session_id, spec).await?;
         if matches!(liveness, TerminalLiveness::Stopped | TerminalLiveness::Lost(_)) {
             if let Some(gone) = backing_gone_now(&self.state, &spec.env_ref).await {
