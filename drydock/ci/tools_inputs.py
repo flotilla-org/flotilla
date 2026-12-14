@@ -10,27 +10,28 @@ import os
 import subprocess
 from pathlib import Path
 
+from tools_image import git_layout
+
 ROOT = Path(__file__).resolve().parents[1]
 # The crates the image carries a build of.
 BUILT = ["drydock-agent", "drydock-init"]
-# The workspace manifest carries shared dependency versions and profiles.
-FIXED_INPUTS = [
-    "Cargo.toml",
-    "Cargo.lock",
-    "rust-toolchain.toml",
-    ".dockerignore",
-    ".cargo/",
+# Drydock's own inputs, relative to the drydock directory.
+OWN_INPUTS = [
     "ci/tools-image/",
     "ci/tools_image.py",
     "ci/tools_inputs.py",
-    ".github/workflows/tools-image.yml",
 ]
 NO_COMMIT = "0" * 40
 
 
-def agent_inputs(metadata):
-    """Directories of the built crates and every workspace crate they reach by path."""
-    root = Path(metadata["workspace_root"])
+def agent_inputs(metadata, top, prefix=""):
+    """Input paths relative to the Git work tree root, as git diff names them.
+
+    The directories of the built crates and every workspace crate they reach by
+    path, the workspace's shared files (wherever the workspace root is: drydock's
+    own repository, or the root of the merged tree) and drydock's image files.
+    """
+    workspace = Path(metadata["workspace_root"])
     by_dir = {str(Path(p["manifest_path"]).parent): p for p in metadata["packages"]}
     pending = [str(Path(p["manifest_path"]).parent) for p in metadata["packages"] if p["name"] in BUILT]
     seen = set()
@@ -40,7 +41,19 @@ def agent_inputs(metadata):
             continue
         seen.add(directory)
         pending.extend(d["path"] for d in by_dir[directory]["dependencies"] if d.get("path") in by_dir)
-    return sorted(Path(d).relative_to(root).as_posix() + "/" for d in seen) + FIXED_INPUTS
+
+    def rel(path):
+        return Path(path).resolve().relative_to(Path(top).resolve()).as_posix()
+
+    crates = sorted(rel(d) + "/" for d in seen)
+    # The workspace manifest carries shared dependency versions and profiles.
+    # The image's context is the workspace root, trimmed by the Dockerfile's
+    # own Dockerfile.dockerignore under ci/tools-image/.
+    shared = [rel(workspace / f) for f in ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml"]]
+    shared.append(rel(workspace / ".cargo") + "/")
+    # The workflow keeps its name standalone and gains the project prefix in the tree.
+    workflow = ".github/workflows/" + (prefix.rstrip("/") + "-" if prefix else "") + "tools-image.yml"
+    return crates + shared + [prefix + i for i in OWN_INPUTS] + [workflow]
 
 
 def touches(changed, inputs):
@@ -69,7 +82,7 @@ def main():
     args = parser.parse_args()
     metadata = json.loads(subprocess.check_output(["cargo", "metadata", "--format-version", "1", "--no-deps", "--locked"], cwd=ROOT))
     paths = changed_paths(args.base, args.head)
-    build = paths is None or touches(paths, agent_inputs(metadata))
+    build = paths is None or touches(paths, agent_inputs(metadata, *git_layout()))
     line = f"build={'true' if build else 'false'}"
     print(line if paths is not None else line + " (no comparable base)")
     if output := os.environ.get("GITHUB_OUTPUT"):

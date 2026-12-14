@@ -150,6 +150,9 @@ impl Fetcher {
     pub(crate) fn new(network: Network) -> Self {
         Self { network, tls: None, public: None }
     }
+    // rustls 0.23.48 deprecates ring's provider for lacking post-quantum key exchange; the
+    // workspace selects ring and keeps aws-lc-rs out of the graph, so this use is deliberate.
+    #[allow(deprecated)]
     fn tls(&mut self) -> Result<Arc<rustls::ClientConfig>, Failure> {
         if let Some(config) = &self.tls {
             return Ok(config.clone());
@@ -589,6 +592,9 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     /// An HTTPS origin serving `/harness` with `certificate`.
+    // rustls 0.23.48 deprecates ring's provider for lacking post-quantum key exchange; the
+    // workspace selects ring and keeps aws-lc-rs out of the graph, so this use is deliberate.
+    #[allow(deprecated)]
     async fn origin(certificate: &'static [u8], key: &'static [u8]) -> std::net::SocketAddr {
         let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = origin.local_addr().unwrap();

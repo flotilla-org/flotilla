@@ -171,6 +171,9 @@ impl HttpClient for Endpoint {
 }
 
 /// The server is checked against `ca` alone, and the client presents `cert`.
+// rustls 0.23.48 deprecates ring's provider for lacking post-quantum key exchange; the
+// workspace selects ring and keeps aws-lc-rs out of the graph, so this use is deliberate.
+#[allow(deprecated)]
 fn tls_config(vendor: Vendor, files: &TlsFiles) -> Result<rustls::ClientConfig> {
     let unreadable = |what: &str, path: &PathBuf, error: &dyn std::fmt::Display| {
         refused(format!("{vendor} cannot read the TLS {what} file {}: {error}", path.display()))

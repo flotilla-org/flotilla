@@ -111,6 +111,9 @@ pub struct TlsDialer {
     tls: Arc<rustls::ClientConfig>,
 }
 impl TlsDialer {
+    // rustls 0.23.48 deprecates ring's provider for lacking post-quantum key exchange; the
+    // workspace selects ring and keeps aws-lc-rs out of the graph, so this use is deliberate.
+    #[allow(deprecated)]
     pub fn new() -> io::Result<Self> {
         use rustls_platform_verifier::BuilderVerifierExt;
         let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))

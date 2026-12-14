@@ -10,6 +10,7 @@ never user launch config.
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -48,6 +49,31 @@ def platform_file(platform):
     return "platform-" + platform.removeprefix("linux/") + ".txt"
 
 
+def git_layout():
+    """The Git work tree root, and drydock's directory relative to it.
+
+    The prefix is "" in drydock's own repository and "drydock/" in the merged
+    tree. git archive exports the whole work tree, which is the Cargo workspace
+    root in both layouts, so that is the build context.
+    """
+    top = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], cwd=ROOT, text=True).strip()
+    prefix = subprocess.check_output(["git", "rev-parse", "--show-prefix"], cwd=ROOT, text=True).strip()
+    return Path(top), prefix
+
+
+def target_dir():
+    """Cargo's target directory: this script's outputs sit beside cargo's.
+
+    CARGO_TARGET_DIR is relative to the working directory, as cargo reads it
+    (CI sets target under drydock/); otherwise cargo metadata says where the
+    workspace builds (the tree's root target/, or drydock's own).
+    """
+    if configured := os.environ.get("CARGO_TARGET_DIR"):
+        return Path(configured).resolve()
+    metadata = subprocess.check_output(["cargo", "metadata", "--format-version", "1", "--no-deps"], cwd=ROOT)
+    return Path(json.loads(metadata)["target_directory"])
+
+
 def toolchain_version(context):
     version = tomllib.loads((context / "rust-toolchain.toml").read_text())["toolchain"]["channel"]
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
@@ -55,11 +81,11 @@ def toolchain_version(context):
     return version
 
 
-def build_command(context, name, metadata, archive, publish, version, platforms=PLATFORMS):
+def build_command(context, name, metadata, archive, publish, version, platforms=PLATFORMS, prefix=""):
     output = (f"type=image,name={name},push=true,push-by-digest=true,name-canonical=true"
               if publish else f"type=oci,dest={archive}")
     return ["docker", "buildx", "build", "--platform", ",".join(platforms),
-            "--provenance=false", "--build-arg", f"RUST_VERSION={version}", "--file", str(context / "ci/tools-image/Dockerfile"),
+            "--provenance=false", "--build-arg", f"RUST_VERSION={version}", "--file", str(context / prefix / "ci/tools-image/Dockerfile"),
             "--metadata-file", str(metadata), "--output", output, str(context)]
 
 
@@ -92,7 +118,7 @@ def main():
     parser.add_argument("--revision", required=True, help="exact Git revision to archive, never the working tree")
     parser.add_argument("--registry", default=DEFAULT_REGISTRY)
     parser.add_argument("--publish", action="store_true", help="only revisions reachable from origin/main may publish")
-    parser.add_argument("--output", type=Path, default=Path("target/tools-image"))
+    parser.add_argument("--output", type=Path, help="default: tools-image/ in cargo's target directory")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--platform", choices=PLATFORMS, help="build one platform image; CI runs one per native runner")
     mode.add_argument("--assemble", nargs="+", metavar="IMAGE", help="combine published platform images (name@sha256) into the tools index")
@@ -106,7 +132,7 @@ def main():
             subprocess.run(["git", "merge-base", "--is-ancestor", revision, "origin/main"], cwd=ROOT, check=True)
         except subprocess.CalledProcessError:
             parser.error("publishing requires a merged revision and a fetched origin/main; run git fetch origin main and verify the revision is an ancestor")
-    output = args.output.resolve()
+    output = (args.output or target_dir() / "tools-image").resolve()
     output.mkdir(parents=True, exist_ok=True)
     for stale in ["metadata.json", "tools-image.txt", "revision.txt", *map(platform_file, PLATFORMS)]:
         (output / stale).unlink(missing_ok=True)
@@ -119,6 +145,7 @@ def main():
     platforms = [args.platform] if args.platform else PLATFORMS
     with tempfile.TemporaryDirectory(prefix="drydock-tools-") as tmp:
         context = Path(tmp)
+        _, prefix = git_layout()
         archive = subprocess.Popen(["git", "archive", revision], cwd=ROOT, stdout=subprocess.PIPE)
         try:
             subprocess.run(["tar", "-x", "-C", str(context)], stdin=archive.stdout, check=True)
@@ -130,7 +157,7 @@ def main():
         metadata = output / "metadata.json"
         # Never consume stale metadata after an unsuccessful builder invocation.
         metadata.unlink(missing_ok=True)
-        subprocess.run(build_command(context, name, metadata, output / "tools.oci.tar", args.publish, toolchain_version(context), platforms), check=True)
+        subprocess.run(build_command(context, name, metadata, output / "tools.oci.tar", args.publish, toolchain_version(context), platforms, prefix), check=True)
         reference = digest_reference(name, json.loads(metadata.read_text()))
         if args.platform:
             # One platform image is an input to --assemble, never a tools pin.

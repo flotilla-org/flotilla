@@ -15,7 +15,7 @@ import subprocess
 import tarfile
 import tempfile
 import uuid
-from tools_image import toolchain_version
+from tools_image import git_layout, toolchain_version
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -111,11 +111,13 @@ def main():
                 for key in ["Entrypoint", "Cmd"]:
                     assert prepared.get(key) == base.get(key), f"base {key} changed"
                 # Build a native probe for this architecture. It is a test helper,
-                # never part of the tools image or the prepared form.
+                # never part of the tools image or the prepared form. The context
+                # is the workspace root (the tree's root in the merged tree).
+                context, _ = git_layout()
                 subprocess.run(["docker", "buildx", "build", "--platform", platform, "--target", "probe",
                                 "--file", str(ROOT / "ci/tools-image/Dockerfile"),
-                                "--build-arg", f"RUST_VERSION={toolchain_version(ROOT)}",
-                                "--output", f"type=local,dest={tmp / 'probe'}", str(ROOT)], check=True)
+                                "--build-arg", f"RUST_VERSION={toolchain_version(context)}",
+                                "--output", f"type=local,dest={tmp / 'probe'}", str(context)], check=True)
                 # Stock Ubuntu's bash remains PID 1 and its command is unchanged.
                 container = run("docker", "run", "--platform", platform, "-dit", tag)
                 subprocess.run(["docker", "cp", str(tmp / "probe/tools_probe"), f"{container}:/tmp/tools_probe"], check=True)
