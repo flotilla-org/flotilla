@@ -22,3 +22,18 @@ assert_rust_pin() {
         return 1
     fi
 }
+
+# The rust-toolchain.toml rustup uses for a directory: the nearest at or above it.
+# The repository root's in flotilla's own repository, the tree root's in the
+# monorepo tree (#4791).
+find_rust_pin() {
+    dir=$(CDPATH= cd -- "$1" && pwd) || return 1
+    while [ ! -f "$dir/rust-toolchain.toml" ]; do
+        if [ "$dir" = / ]; then
+            echo "no rust-toolchain.toml at or above $1" >&2
+            return 1
+        fi
+        dir=$(dirname -- "$dir")
+    done
+    printf '%s\n' "$dir/rust-toolchain.toml"
+}
