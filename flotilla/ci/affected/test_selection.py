@@ -222,17 +222,24 @@ class SelectionContract(unittest.TestCase):
             ["cargo", "metadata", "--locked", "--all-features", "--format-version", "1"],
             cwd=root, text=True))
         reads = module.scan_reads(metadata)
+        # flotilla's own paths: beneath flotilla/ in the monorepo tree (#4791), where the
+        # workflows stay at the tree root.
+        prefix = root.relative_to(Path(metadata["workspace_root"]).resolve()).as_posix()
+
+        def at(file):
+            return file if prefix == "." or file.startswith(".github/") else f"{prefix}/{file}"
+
         names = {p["id"]: p["name"] for p in metadata["packages"]}
         edges = {(names[a], names[b]) for a, b in reads.edges}
         self.assertNotIn(("flotilla", "flotilla-tracing"), edges)
         self.assertIn(("flotilla-store-testkit", "flotilla-provisioning"), edges)
-        self.assertIn("-p flotilla-provisioning", select(metadata, ["crates/flotilla-store-testkit/tests/fixtures/stored-records/r355/Host.json"], reads))
-        self.assertEqual(select(metadata, ["crates/flotilla-protocol/Cargo.toml"], reads), "all")
+        self.assertIn("-p flotilla-provisioning", select(metadata, [at("crates/flotilla-store-testkit/tests/fixtures/stored-records/r355/Host.json")], reads))
+        self.assertEqual(select(metadata, [at("crates/flotilla-protocol/Cargo.toml")], reads), "all")
         # The build-graph guard runs in flotilla-build-features' tests, which
         # every native package depends on.
         for file in ("tests/support/integration_modules.rs", "ci/build-graph/check.py"):
-            self.assertIn("-p flotilla-build-features ", select(metadata, [file], reads))
-            self.assertIn("-p flotilla-daemon ", select(metadata, [file], reads))
+            self.assertIn("-p flotilla-build-features ", select(metadata, [at(file)], reads))
+            self.assertIn("-p flotilla-daemon ", select(metadata, [at(file)], reads))
         # Repository files that tests read select their readers.
         for file, reader in (("docs/agents/decision-ledger.md", "flotilla-agent"),
                              ("ci/cleat-environment/revisions.sh", "flotilla-terminal"),
@@ -246,14 +253,14 @@ class SelectionContract(unittest.TestCase):
                              ("crates/build_identity.rs", "flotilla-protocol"),
                              ("tests/support/span_exporter.rs", "flotilla-tracing")):
             with self.subTest(file=file):
-                self.assertIn(f"-p {reader} ", select(metadata, [file], reads) + " ")
+                self.assertIn(f"-p {reader} ", select(metadata, [at(file)], reads) + " ")
         # Nothing reads these from Rust: Quint specs are read only through
         # QUINT_GRAPH_DIR/QUINT_TRACE_DIR exports in ignored tests.
         for file in ("CLAUDE.md", "CODING_STANDARDS.md", "docs/adr/0047-stored-data-compatibility.md",
                      "specs/primitives/machines/message.qnt", "ci/git-boundary/check.py",
                      ".github/workflows/coverage.yml"):
             with self.subTest(file=file):
-                self.assertEqual(select(metadata, [file], reads), "none")
+                self.assertEqual(select(metadata, [at(file)], reads), "none")
 
     def test_every_library_read_names_a_real_reader(self):
         # Completeness of the explicit entries: while a workspace package uses a
@@ -264,7 +271,10 @@ class SelectionContract(unittest.TestCase):
             ["cargo", "metadata", "--locked", "--all-features", "--format-version", "1"],
             cwd=root, text=True))
         names = {p["id"]: p["name"] for p in metadata["packages"]}
-        members = set(metadata["workspace_members"])
+        # flotilla's members: all of them in its own repository, those beneath flotilla/ in the tree.
+        members = {p["id"] for p in metadata["packages"] if p["id"] in metadata["workspace_members"]
+                   and Path(p["manifest_path"]).resolve().is_relative_to(root)}
+        prefix = root.relative_to(Path(metadata["workspace_root"]).resolve()).as_posix()
         for file, library in (("hegel.toml", "hegeltest"),):
             with self.subTest(file=file):
                 self.assertEqual(module.LIBRARY_READS.get(file), library)
@@ -272,7 +282,8 @@ class SelectionContract(unittest.TestCase):
                 users = {names[node["id"]] for node in metadata["resolve"]["nodes"] if node["id"] in members
                          and any(names[dependency["pkg"]] == library for dependency in node["deps"])}
                 self.assertTrue(users, f"no package uses {library}; retire the {file} entry")
-                selection = select(metadata, [file], module.scan_reads(metadata)) + " "
+                path = file if prefix == "." else f"{prefix}/{file}"
+                selection = select(metadata, [path], module.scan_reads(metadata)) + " "
                 for user in users:
                     self.assertIn(f"-p {user} ", selection)
 
@@ -397,6 +408,105 @@ class DoctestContract(unittest.TestCase):
                     self.assertIn("1 passed", result.stdout)
                 else:
                     self.assertIn("No selected packages", result.stdout)
+
+
+
+# The monorepo tree (#4791): each project in its own top-level directory, one workspace.
+TREE_PACKAGES = {
+    # name: (directory, [(dependency, kind)])
+    "flotilla": ("flotilla", [("flotilla-core", None)]),
+    "flotilla-core": ("flotilla/crates/flotilla-core", [("rigging-tls", None), ("hegeltest", "dev")]),
+    "rigging-tls": ("rigging/crates/rigging-tls", []),
+    "cleat": ("cleat/crates/cleat", [("hegeltest", "dev")]),
+    "jackstay": ("jackstay/crates/jackstay", []),
+    "binnacle": ("binnacle/crates/binnacle", []),
+    "wheelhouse-core": ("wheelhouse/crates/wheelhouse-core", [("binnacle", None)]),
+    "hegeltest": (None, []),
+}
+TREE_PROJECTS = {"flotilla", "rigging", "cleat", "jackstay", "binnacle", "wheelhouse", "katzensteg", "spyglass", "porthole"}
+
+
+def tree():
+    members = [name for name, (directory, _) in TREE_PACKAGES.items() if directory]
+    return {
+        "workspace_root": "/tree", "workspace_members": members,
+        "packages": [{"id": name, "name": name, "source": None if directory else "registry+https://github.com/rust-lang/crates.io-index",
+                      "manifest_path": f"/tree/{directory}/Cargo.toml" if directory else f"/registry/{name}/Cargo.toml",
+                      "targets": [{"src_path": f"/tree/{directory}/src/lib.rs", "kind": ["lib"], "doctest": True}]}
+                     for name, (directory, _) in TREE_PACKAGES.items()],
+        "resolve": {"nodes": [{"id": name, "deps": [{"pkg": d, "name": d.replace("-", "_"), "dep_kinds": [{"kind": k}]} for d, k in deps]}
+                              for name, (_, deps) in TREE_PACKAGES.items()]},
+    }
+
+
+class TreeGate(unittest.TestCase):
+    def selected(self, changed):
+        metadata = tree()
+        return {project for project in TREE_PROJECTS if module.gate(metadata, changed, project, projects=TREE_PROJECTS)[0]}
+
+    def test_non_pull_request_events_run_every_project(self):
+        self.assertEqual(self.selected(None), TREE_PROJECTS)
+
+    def test_workspace_wide_inputs_run_every_project(self):
+        for file in ("Cargo.lock", "Cargo.toml", "rust-toolchain.toml", ".cargo/config.toml", ".config/nextest.toml",
+                     "flotilla/ci/affected/selection.py", "flotilla/ci/toolchain/action/action.yml"):
+            with self.subTest(file=file):
+                self.assertEqual(self.selected([file, "cleat/README.md"]), TREE_PROJECTS)
+
+    def test_a_change_runs_its_project_and_its_dependents_through_cargo_and_non_rust_reads(self):
+        # Finite table: each source project against the projects it must select, Cargo edges
+        # (rigging -> flotilla, binnacle -> wheelhouse) and NON_RUST_READS (cleat, jackstay ->
+        # wheelhouse, katzensteg) alike; nothing else.
+        for file, expected in (
+                ("rigging/crates/rigging-tls/src/lib.rs", {"rigging", "flotilla"}),
+                ("flotilla/crates/flotilla-core/src/lib.rs", {"flotilla"}),
+                ("flotilla/docs/notes.md", {"flotilla"}),
+                ("cleat/crates/cleat/src/main.rs", {"cleat", "wheelhouse", "katzensteg"}),
+                ("cleat/tools/prepare-ghostty-vt.sh", {"cleat", "wheelhouse", "katzensteg"}),
+                ("jackstay/crates/jackstay/include/jackstay.h", {"jackstay", "wheelhouse", "katzensteg"}),
+                ("binnacle/crates/binnacle/src/lib.rs", {"binnacle", "wheelhouse"}),
+                ("katzensteg/src/main.zig", {"katzensteg"}),
+                ("spyglass/README.md", {"spyglass"}),
+                ("README.md", set())):
+            with self.subTest(file=file):
+                self.assertEqual(self.selected([file]), expected)
+
+    def test_a_workflow_runs_only_its_owner(self):
+        # The root workflows are named <project>-<name>; flotilla's keep their names.
+        for file, expected in ((".github/workflows/cleat-ci.yml", {"cleat"}),
+                               (".github/workflows/coverage.yml", {"flotilla"}),
+                               (".forgejo/workflows/porthole-fleet-candidate.yml", {"porthole"}),
+                               (".github/workflows/wheelhouse-build.yml", {"wheelhouse"})):
+            with self.subTest(file=file):
+                self.assertEqual(self.selected([file]), expected)
+
+    def test_a_projects_hegel_profile_selects_only_its_own_hegel_tests(self):
+        # hegeltest reads the nearest hegel.toml: a project's file selects that project's
+        # hegeltest dependents (and their dependents), never another project's.
+        metadata = tree()
+        self.assertEqual(select(metadata, ["cleat/hegel.toml"]), "-p cleat")
+        self.assertEqual(select(metadata, ["flotilla/hegel.toml"]), "-p flotilla -p flotilla-core")
+
+    def test_gate_names_the_projects_packages(self):
+        metadata = tree()
+        self.assertEqual(module.gate(metadata, ["README.md"], "flotilla", projects=TREE_PROJECTS),
+                         (False, "-p flotilla -p flotilla-core"))
+        self.assertEqual(module.gate(metadata, None, "katzensteg", projects=TREE_PROJECTS), (True, ""))
+
+    def test_restrict_narrows_a_selection_to_one_project(self):
+        metadata = tree()
+        for selection, project, expected in (("all", "flotilla", "-p flotilla -p flotilla-core"),
+                                             ("all", "katzensteg", "none"),
+                                             ("-p cleat -p flotilla-core -p rigging-tls", "flotilla", "-p flotilla-core"),
+                                             ("-p cleat", "flotilla", "none"),
+                                             ("none", "flotilla", "none")):
+            with self.subTest(selection=selection, project=project):
+                self.assertEqual(module.restrict(selection, metadata, project), expected)
+
+    def test_the_repositorys_own_layout_is_one_project(self):
+        metadata = graph({})
+        roots = module.project_roots(metadata)
+        self.assertEqual(set(roots.values()), {Path("/repo").resolve()})
 
 
 if __name__ == "__main__":
