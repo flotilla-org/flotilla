@@ -166,7 +166,9 @@ bon = "3"
 reqwest = { version = "0.13.2", default-features = false, features = ["rustls-no-provider"] }
 url = "2"
 urlencoding = "2"
-strum = { version = "0.28", features = ["derive"] }
+# ratatui takes strum without its defaults; `std` is the only default, so naming it keeps
+# one feature set for every consumer (ci/build-graph/check.py).
+strum = { version = "0.28", default-features = false, features = ["derive", "std"] }
 rustls = { version = "0.23.37", default-features = false, features = ["ring"] }
 
 [package]
