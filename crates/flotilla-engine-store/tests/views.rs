@@ -226,7 +226,7 @@ async fn a_count_after_a_write_here_has_counted_it() {
     let mut last = counted.current();
     for n in 0..2000 {
         sessions
-            .create(&format!("session-{n}"), agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(n + 1))
+            .create(format!("session-{n}"), agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(n + 1))
             .expect("session");
         let now = counted.current();
         assert!(now > last, "write {n} is counted: the count stayed at {last}");
