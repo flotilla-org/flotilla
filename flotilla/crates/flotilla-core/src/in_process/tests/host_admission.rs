@@ -2,16 +2,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use flotilla_config::ConfigStore;
-use flotilla_protocol::{HostName, PlacementDecision, PlacementTargetHost};
+use flotilla_protocol::{HostName, PlacementDecision};
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
-    CapabilityNeed, Convoy as ResourceConvoy, ConvoyPhase, ConvoySpec, ConvoyStatus, FulfilmentFacts, FulfilmentGrant, FulfilmentKind,
+    CapabilityNeed, Convoy as ResourceConvoy, ConvoySpec, ConvoyStatus, FulfilmentFacts, FulfilmentGrant, FulfilmentKind,
     FulfilmentKindSpec, FulfilmentRealisation, HarnessFacts, Host as ResourceHost, HostSpec, HostStatus, InputMeta, WorkflowTemplateSpec,
 };
 
 use super::support::{create_docker_placement, host_direct_kind, put_host, read_host, test_meta};
-use crate::in_process::{placement_target_host, InProcessDaemon};
+use crate::in_process::InProcessDaemon;
 use crate::testkits::discovery::fake_discovery;
+use flotilla_admission::support::placement_target_host;
 
 #[tokio::test(start_paused = true)]
 async fn capability_admission_resolves_display_name_kind_and_policy_host_refs() {
@@ -182,71 +183,6 @@ async fn fulfilment_list_joins_host_facts_and_fleet_health_shows_local_kinds() {
     assert_eq!(local.fulfilments[0].gui_session_logged_in, Some(true));
 }
 
-// The local Host is written only here, its home, so no other copy of it can be stale.
-#[tokio::test(start_paused = true)]
-async fn self_targeted_admission_uses_live_local_host() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"local-host\"\n").expect("daemon config");
-    let daemon =
-        InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), fake_discovery(false), HostName::new("local-host"))
-            .await;
-    let resources = daemon.resource_reads();
-    let host_id = daemon.local_host_id().expect("local host identity").to_string();
-
-    let hosts = resources.listed::<ResourceHost>();
-    let local = hosts
-        .create(
-            "flotilla",
-            &test_meta(&host_id),
-            HostSpec { display_name: "local-host".to_string(), connection: Default::default(), ..HostSpec::default() },
-        )
-        .await
-        .expect("authoritative local host");
-    hosts
-        .set_status(
-            "flotilla",
-            &host_id,
-            &local.metadata.resource_version,
-            &HostStatus {
-                capabilities: [(
-                    flotilla_resources::ENVIRONMENT_PROVIDERS_CAPABILITY.into(),
-                    serde_json::json!(flotilla_discovery_testkit::environment::ready_placement_advertisements()),
-                )]
-                .into_iter()
-                .collect(),
-                disk_free_bytes: Some(100 * 1024 * 1024 * 1024),
-                admission_free_space_floor_bytes: Some(20 * 1024 * 1024 * 1024),
-                ..HostStatus::default()
-            },
-        )
-        .await
-        .expect("publish live local capacity");
-    host_direct_kind(&resources, "self-targeted", &host_id).await;
-
-    daemon
-        .check_remote_placement_free_space_floor(
-            "flotilla",
-            Some(&PlacementDecision {
-                provider_instance: None,
-                provider_workspace_root: None,
-                provider_storage_host: None,
-                provider_capture: None,
-                minimal_alternatives: Vec::new(),
-                escalation_reason: None,
-                kind: "self-targeted".to_string(),
-                target_host: PlacementTargetHost {
-                    reference: flotilla_protocol::CanonicalHostId::resolved(host_id),
-                    display_name: "local-host".to_string(),
-                },
-                refused_candidates: Vec::new(),
-                viable_not_selected: Vec::new(),
-                allocation: None,
-            }),
-        )
-        .await
-        .expect("healthy authoritative local capacity should admit self-targeted placement");
-}
-
 #[tokio::test(start_paused = true)]
 async fn resource_host_routing_refuses_unresolved_host_ref() {
     let temp = tempfile::tempdir().expect("tempdir");
@@ -306,26 +242,6 @@ async fn self_targeted_admission_resolves_display_name_policy_to_live_local_host
         .await
         .expect("resolve display-name host reference");
     assert_eq!(target.reference.as_str(), host_id);
-    assert_eq!(daemon.remote_placement_host("flotilla", Some("self-targeted")).await.expect("resolve host-direct routing"), None);
-    daemon
-        .check_remote_placement_free_space_floor(
-            "flotilla",
-            Some(&PlacementDecision {
-                provider_instance: None,
-                provider_workspace_root: None,
-                provider_storage_host: None,
-                provider_capture: None,
-                minimal_alternatives: Vec::new(),
-                escalation_reason: None,
-                kind: "self-targeted".to_string(),
-                target_host: target,
-                refused_candidates: Vec::new(),
-                viable_not_selected: Vec::new(),
-                allocation: None,
-            }),
-        )
-        .await
-        .expect("healthy authoritative local capacity should admit self-targeted placement");
 }
 
 #[tokio::test(start_paused = true)]
@@ -413,44 +329,6 @@ async fn capability_admission_places_on_ssh_hosts_only_when_pinned() {
     assert!(refused.contains("agent adapter `codex`"), "{refused}");
 }
 
-struct NearlyFullDisk;
-
-impl flotilla_provider_runtime::available_space::AvailableSpaceProbe for NearlyFullDisk {
-    fn measure(&self, _path: &std::path::Path) -> Option<u64> {
-        Some(1024 * 1024 * 1024)
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn admitting_host_floor_gates_only_work_that_lands_on_it() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"nearly-full-admitter\"\n").expect("daemon config");
-    let mut discovery = fake_discovery(false);
-    discovery.available_space_probe = Arc::new(NearlyFullDisk);
-    let daemon = InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), discovery, HostName::new("udder")).await;
-    let local = daemon.local_host_id().expect("host id").to_string();
-    let decision = |host: &str| PlacementDecision {
-        provider_instance: None,
-        provider_workspace_root: None,
-        provider_storage_host: None,
-        provider_capture: None,
-        kind: format!("host-direct-{host}"),
-        target_host: PlacementTargetHost { reference: flotilla_protocol::CanonicalHostId::resolved(host), display_name: host.into() },
-        minimal_alternatives: Vec::new(),
-        escalation_reason: None,
-        refused_candidates: Vec::new(),
-        viable_not_selected: Vec::new(),
-        allocation: None,
-    };
-    let remote = decision("b1");
-    let here = decision(&local);
-
-    daemon.admission.check_admitting_host_floor([&remote]).await.expect("remote work is judged by its target's floor");
-    let refused = daemon.admission.check_admitting_host_floor([&remote, &here]).await.expect_err("a vessel lands on the admitter");
-    assert!(refused.contains("below the 20.0 GiB floor"), "{refused}");
-    daemon.admission.check_admitting_host_floor([]).await.expect_err("work without a placement decision defaults to the admitter");
-}
-
 // Health uses the event-maintained Aggregator projection, never Convoy bodies.
 // Background watchers are excluded: this counts this request's reads only.
 #[tokio::test(start_paused = true)]
@@ -531,20 +409,15 @@ async fn parallel_daemons_have_independent_free_space_probe_capacity() {
         ));
         dirs.push(temp);
     }
-    // Cover both admission routes and both shared harness constructors.
-    for report_only in [false, true] {
-        *gate.0.lock().unwrap() = false;
+    // Cover both shared harness constructors.
+    {
         let mut checks = tokio::task::JoinSet::new();
         for daemon in &daemons {
             let daemon = Arc::clone(daemon);
             checks.spawn(async move {
-                if report_only {
-                    daemon.admission.free_space_bytes().await.map(|bytes| {
-                        assert_eq!(bytes, Some(100 * 1024 * 1024 * 1024));
-                    })
-                } else {
-                    daemon.admission.check_local_free_space_floor().await
-                }
+                daemon.admission.free_space_bytes().await.map(|bytes| {
+                    assert_eq!(bytes, Some(100 * 1024 * 1024 * 1024));
+                })
             });
         }
         let all_started = tokio::time::timeout(Duration::from_secs(4), async {
@@ -560,7 +433,7 @@ async fn parallel_daemons_have_independent_free_space_probe_capacity() {
         while let Some(result) = checks.join_next().await {
             results.push(result.unwrap());
         }
-        assert!(all_started.is_ok(), "all nine independent probes must start (report_only={report_only}): {results:?}");
+        assert!(all_started.is_ok(), "all nine independent probes must start: {results:?}");
         assert!(results.iter().all(Result::is_ok), "{results:?}");
     }
 }
@@ -635,11 +508,10 @@ async fn admit_placed(daemon: &InProcessDaemon, name: &str, decision: PlacementD
 }
 
 // #3793 acceptance: three SSH hosts that each declare `max_vessels = 1`
-// take unpinned convoys, one per host. A fourth waits with "no free vessel
-// slots", and only a finished teardown of a vessel on its host lets it start:
-// a vessel still tearing down keeps its slot.
+// take unpinned convoys, one per host. A fourth is still admitted, onto a
+// host its allocation records as full: the host's home holds its lease.
 #[tokio::test(start_paused = true)]
-async fn capped_ssh_hosts_spread_unpinned_convoys_and_queue_beyond_their_cap() {
+async fn capped_ssh_hosts_spread_unpinned_convoys_and_admit_beyond_their_cap() {
     let temp = tempfile::tempdir().expect("tempdir");
     let daemon = ssh_host_owner(&temp).await;
     let resources = daemon.resource_reads();
@@ -648,10 +520,8 @@ async fn capped_ssh_hosts_spread_unpinned_convoys_and_queue_beyond_their_cap() {
     }
     let workflow = WorkflowTemplateSpec::builder().vessels(Vec::new()).build();
     let unpinned = flotilla_protocol::ConvoyStartIntent::builder().project_ref("project".to_string()).build();
-    let convoys = resources.listed::<ResourceConvoy>();
     let engine = super::test_engine(&daemon);
     let mut placed: Vec<(String, PlacementDecision)> = Vec::new();
-    let mut provisioned = BTreeMap::new();
     for index in 0..4 {
         if index == 3 {
             // The first three provision: their vessels, not their admissions,
@@ -659,7 +529,6 @@ async fn capped_ssh_hosts_spread_unpinned_convoys_and_queue_beyond_their_cap() {
             for (name, decision) in &placed {
                 let vessel = engine.vessels.request(name, "work", decision.target_host.reference.as_str());
                 engine.vessels.ready(&vessel, &format!("{name}-environment"));
-                provisioned.insert(name.clone(), vessel);
             }
         }
         let (placement, _) = daemon
@@ -689,43 +558,6 @@ async fn capped_ssh_hosts_spread_unpinned_convoys_and_queue_beyond_their_cap() {
     let allocation = placed[3].1.allocation.as_ref().expect("fourth allocation");
     let chosen = allocation.candidates.iter().find(|candidate| candidate.kind == allocation.chosen_kind).expect("chosen candidate");
     assert_eq!((chosen.free_vessel_slots, chosen.max_vessels, chosen.available), (Some(0), Some(1), false), "{allocation:?}");
-
-    let reconciler = flotilla_crew::convoy::ConvoyReconciler::new(
-        Arc::new(flotilla_resources::lifecycle_reads::NoLifecycleReads),
-        daemon.host_records(),
-        daemon.convoy_engine_path(),
-        daemon.crew_message_path(),
-    )
-    .with_occupancy(occupancy(&resources), "flotilla");
-    let gate = |name: String| {
-        let reconciler = &reconciler;
-        let convoys = convoys.clone();
-        async move {
-            let convoy = convoys.get("flotilla", &name).await.expect("convoy");
-            reconciler.capacity_wait(&convoy).await.expect("capacity")
-        }
-    };
-    for (name, _) in &placed[..3] {
-        assert_eq!(gate(name.clone()).await, None, "{name} holds its host's slot");
-    }
-    let waiting = gate(placed[3].0.clone()).await.expect("the fourth convoy waits");
-    assert!(waiting.contains("no free vessel slots"), "{waiting}");
-
-    // Land the convoy on the fourth's host: its vessel holds the slot until
-    // its teardown finishes and it is released.
-    let (holder, _) = placed[..3].iter().find(|(_, decision)| decision.target_host == placed[3].1.target_host).expect("holder");
-    let holder_convoy = convoys.get("flotilla", holder).await.expect("holder");
-    flotilla_engine_convoys_testkit::land(&daemon.convoy_engine_path(), &holder_convoy).await;
-    assert_eq!(convoys.get("flotilla", holder).await.expect("holder").status.expect("holder status").phase, ConvoyPhase::Landed);
-    let vessels = resources.listed::<flotilla_resources::Vessel>();
-    let vessel = &provisioned[holder];
-    vessels.get("flotilla", vessel).await.expect("the landed convoy's vessel is still tearing down");
-    assert!(gate(placed[3].0.clone()).await.is_some(), "a vessel mid-teardown still holds its slot");
-
-    engine.vessels.step(vessel, flotilla_resources::vessel_records::VesselStep::Released);
-    let gone = vessels.local("flotilla").await.expect("vessels");
-    assert!(gone.iter().all(|listed| &listed.metadata.name != vessel), "the released vessel is gone: {gone:?}");
-    assert_eq!(gate(placed[3].0.clone()).await, None, "a finished teardown admits the waiting convoy");
 }
 
 // #3793: a host without `max_vessels` keeps the pin-only rule, even beside a
@@ -801,62 +633,6 @@ async fn capped_ssh_host_refuses_a_convoy_with_more_vessels_than_its_cap() {
         .await
         .expect_err("two vessels cannot fit a cap of one");
     assert!(refused.contains("convoy needs 2 vessels here, more than the host's cap of 1"), "{refused}");
-}
-
-// #3793: admission prepares outside its guard, so two concurrent admissions
-// can both pick the one free slot on a host. Both are admitted; the gate lets
-// the older provision and holds the newer until that slot frees, so the cap
-// holds.
-#[tokio::test(start_paused = true)]
-async fn concurrent_admissions_onto_one_free_slot_provision_in_admission_order() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let daemon = ssh_host_owner(&temp).await;
-    let resources = daemon.resource_reads();
-    ssh_host(&daemon, "b1", Some(1)).await;
-    let workflow = WorkflowTemplateSpec::builder().vessels(Vec::new()).build();
-    let unpinned = flotilla_protocol::ConvoyStartIntent::builder().project_ref("project".to_string()).build();
-    // Both placements are decided before either convoy exists.
-    let mut decisions = Vec::new();
-    for _ in 0..2 {
-        let (placement, _) = daemon
-            .resolve_capability_placement("flotilla", "project", &[], &workflow, &BTreeSet::new(), &unpinned)
-            .await
-            .expect("placement");
-        let selected = placement.selected.expect("unpinned placement");
-        decisions.push(PlacementDecision {
-            provider_instance: None,
-            provider_storage_host: None,
-            provider_capture: None,
-            minimal_alternatives: Vec::new(),
-            escalation_reason: None,
-            kind: selected.metadata.name.clone(),
-            target_host: placement_target_host(&*resources.listed::<ResourceHost>(), "flotilla", &selected).await.expect("target host"),
-            refused_candidates: Vec::new(),
-            viable_not_selected: Vec::new(),
-            allocation: placement.allocation,
-            provider_workspace_root: None,
-        });
-    }
-    assert!(decisions.iter().all(|decision| decision.target_host.reference.as_str() == "b1"), "both raced onto b1");
-    let convoys = resources.listed::<ResourceConvoy>();
-    let mut launches = Vec::new();
-    for (index, decision) in decisions.into_iter().enumerate() {
-        launches.push(admit_placed(&daemon, &format!("convoy-{index}"), decision).await);
-    }
-    let reconciler = flotilla_crew::convoy::ConvoyReconciler::new(
-        Arc::new(flotilla_resources::lifecycle_reads::NoLifecycleReads),
-        daemon.host_records(),
-        daemon.convoy_engine_path(),
-        daemon.crew_message_path(),
-    )
-    .with_occupancy(occupancy(&resources), "flotilla");
-    let mut waits = Vec::new();
-    for name in &launches {
-        let convoy = convoys.get("flotilla", name).await.expect("convoy");
-        let wait = reconciler.capacity_wait(&convoy).await.expect("capacity");
-        waits.push(wait.is_some_and(|wait| wait.contains("no free vessel slots")));
-    }
-    assert_eq!(waits, [false, true], "the older admission provisions; the newer waits for the slot");
 }
 
 /// A daemon host holding its Docker crew image, with the Docker kind derived
@@ -970,9 +746,9 @@ async fn capped_docker_host_at_its_cap_overflows_to_a_box() {
 }
 
 // #4002: when every contained candidate is at its cap, the convoy is still
-// admitted and waits at the capacity gate, as for a full SSH host.
+// admitted, as for a full SSH host: the host's home holds its lease.
 #[tokio::test(start_paused = true)]
-async fn all_candidates_full_means_the_convoy_waits() {
+async fn all_candidates_full_still_admits_the_convoy() {
     let temp = tempfile::tempdir().expect("tempdir");
     let daemon = ssh_host_owner(&temp).await;
     let resources = daemon.resource_reads();
@@ -984,21 +760,6 @@ async fn all_candidates_full_means_the_convoy_waits() {
     let (launch, third) = admit(&daemon, &resources, "third", None).await;
     let allocation = third.allocation.as_ref().expect("allocation");
     assert!(allocation.candidates.iter().all(|candidate| !candidate.available), "{allocation:?}");
-    // Equal candidates break ties by name, so the Docker host's gate is the one under test.
-    assert_eq!(third.kind, "docker-feta");
-    let reconciler = flotilla_crew::convoy::ConvoyReconciler::new(
-        Arc::new(flotilla_resources::lifecycle_reads::NoLifecycleReads),
-        daemon.host_records(),
-        daemon.convoy_engine_path(),
-        daemon.crew_message_path(),
-    )
-    .with_occupancy(occupancy(&resources), "flotilla");
-    let convoy = resources.keyed::<ResourceConvoy>().get("flotilla", &launch).await.expect("third convoy");
-    let wait = reconciler.capacity_wait(&convoy).await.expect("capacity");
-    assert!(wait.as_ref().is_some_and(|wait| wait.contains("no free vessel slots")), "{wait:?}");
-}
-
-/// The convoys, vessels and workflows the capacity gate counts, as `reads` serves them.
-fn occupancy(reads: &ResourceReads) -> flotilla_store::occupancy::OccupancyReads {
-    flotilla_store::occupancy::OccupancyReads { convoys: reads.listed(), vessels: reads.listed(), templates: reads.listed() }
+    assert_eq!(third.kind, "docker-feta", "equal candidates break ties by name");
+    assert!(resources.keyed::<ResourceConvoy>().get("flotilla", &launch).await.is_ok(), "the third convoy is admitted");
 }

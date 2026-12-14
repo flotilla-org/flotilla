@@ -18,12 +18,7 @@ use flotilla_resources::convoy::engine::{deciding, note, Actor, Delivery, Engine
 use flotilla_resources::convoy::reconcile::*;
 use flotilla_resources::host_records::HostRecords;
 use flotilla_resources::*;
-use flotilla_store::{
-    kind_ports::KindKeyed,
-    load_metrics::carry,
-    occupancy::{host_occupancy, OccupancyReads},
-    PreparedSnapshotGarbageCollector,
-};
+use flotilla_store::{kind_ports::KindKeyed, load_metrics::carry, PreparedSnapshotGarbageCollector};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -38,9 +33,6 @@ pub struct ConvoyReconciler {
     forges: Option<Arc<dyn flotilla_resources::forge_records::ForgeRecords>>,
     /// The planners' Host port: a host by name, and its changes.
     hosts: Arc<dyn HostRecords>,
-    /// The live convoys and vessels, and their namespace, that count a host's vessels against its
-    /// cap.
-    occupancy: Option<(OccupancyReads, String)>,
     change_request_stale_after: std::time::Duration,
     landing_evidence_stale_after: std::time::Duration,
     clock: Arc<dyn Clock>,
@@ -80,7 +72,6 @@ impl ConvoyReconciler {
             change_requests: None,
             forges: None,
             hosts,
-            occupancy: None,
             change_request_stale_after: std::time::Duration::from_secs(180),
             landing_evidence_stale_after: std::time::Duration::from_secs(30),
             clock: Arc::new(SystemClock),
@@ -94,12 +85,6 @@ impl ConvoyReconciler {
     /// Every home's artifacts, read by name in a convoy's namespace.
     pub fn with_artifacts(mut self, artifacts: Arc<dyn KindKeyed<Artifact>>) -> Self {
         self.artifacts = Some(artifacts);
-        self
-    }
-
-    /// Counts a capped host's vessels from `namespace` of `reads`.
-    pub fn with_occupancy(mut self, reads: OccupancyReads, namespace: &str) -> Self {
-        self.occupancy = Some((reads, namespace.to_owned()));
         self
     }
 
@@ -185,15 +170,8 @@ impl ConvoyReconciler {
         Ok(until)
     }
 
-    /// What `host` holds against its vessel cap, as admission counts it, or None without the
-    /// store to count it from.
-    async fn vessel_occupancy(&self, host: &str) -> Result<Option<HostOccupancy>, ResourceError> {
-        let Some((reads, namespace)) = &self.occupancy else { return Ok(None) };
-        host_occupancy(reads, namespace, host).await.map(Some).map_err(ResourceError::other)
-    }
-
     /// Why `obj` waits for capacity on a host its placement chose, if it does: the host is not
-    /// ready, is asleep, or has no free vessel slot.
+    /// ready, or is asleep. A host's cap holds its vessel's lease at the host's home instead.
     pub async fn capacity_wait(&self, obj: &ResourceObject<Convoy>) -> Result<Option<String>, ResourceError> {
         Ok(self.capacity(obj).await?.map(|wait| wait.reason))
     }
@@ -205,49 +183,19 @@ impl ConvoyReconciler {
             // Admission names the candidate's host by its canonical name, the name its changes carry.
             let waits_on = BTreeSet::from([selected.host.clone()]);
             let host = self.hosts.get(&selected.host).map_err(ResourceError::other)?;
-            let canonical = host.as_ref().map(|host| host.name.clone());
-            // A daemon host's cap bounds only the Docker placements admission recorded as capped
-            // (#4002). The live cap's value wins: lowering it holds admitted convoys, removing it
-            // releases them.
-            let vessel_cap = host.as_ref().and_then(|host| match host.connection {
-                HostConnection::SshHost { .. } => host.max_vessels,
-                HostConnection::Daemon => selected.max_vessels.and(host.max_vessels),
-            });
             let status = host.and_then(|host| host.status).map(|mut status| {
                 status.apply_heartbeat_readiness(self.clock.now());
                 status
             });
             let sleeping_until = status.as_ref().and_then(|status| status.sleeping_until).filter(|until| *until > self.clock.now());
             let sleeping = sleeping_until.is_some();
-            let slots =
-                status.as_ref().and_then(|status| status.fulfilment_facts.get(&selected.kind)).and_then(|facts| facts.free_vessel_slots);
-            // A capped host admits convoys in admission order while its live vessels leave room
-            // (#3793, #4002).
-            let full = match (vessel_cap, canonical.as_ref()) {
-                (Some(cap), Some(host)) => match self.vessel_occupancy(host).await {
-                    Ok(Some(occupancy)) => !occupancy.admits(&obj.metadata.name, cap),
-                    Ok(None) => slots == Some(0),
-                    // An unreadable count waits rather than failing the pass.
-                    Err(error) => {
-                        return Ok(Some(CapacityWait::reason(
-                            format!(
-                                "capacity for fulfilment `{}` on host `{}` is unavailable: cannot count its vessels: {error}",
-                                selected.kind, selected.host
-                            ),
-                            waits_on,
-                        )));
-                    }
-                },
-                _ => slots == Some(0),
-            };
-            if status.as_ref().is_none_or(|status| !status.ready) || sleeping || full {
+            if status.as_ref().is_none_or(|status| !status.ready) || sleeping {
                 return Ok(Some(CapacityWait {
                     reason: format!(
-                        "capacity for fulfilment `{}` on host `{}` is unavailable{}{}",
+                        "capacity for fulfilment `{}` on host `{}` is unavailable{}",
                         selected.kind,
                         selected.host,
-                        if sleeping { " (sleeping)" } else { "" },
-                        if full { " (no free vessel slots)" } else { "" }
+                        if sleeping { " (sleeping)" } else { "" }
                     ),
                     until: sleeping_until,
                     hosts: waits_on,
@@ -469,12 +417,6 @@ struct CapacityWait {
     reason: String,
     until: Option<DateTime<Utc>>,
     hosts: BTreeSet<String>,
-}
-
-impl CapacityWait {
-    fn reason(reason: String, hosts: BTreeSet<String>) -> Self {
-        Self { reason, until: None, hosts }
-    }
 }
 
 /// Why a convoy whose view derived Failed failed: the first failed work's reason, as its vessel

@@ -39,8 +39,8 @@ use flotilla_schema::{Frozen, Timestamp};
 use flotilla_state_machines::{
     kinds::{stock, Catalog},
     machines::convoy::{
-        AdmissionBytes, AdmittedPromise, Convoy, ConvoyRequest, Duty, DutyId, DutyScope, Priority, Progress, Promise, PromiseId,
-        PromiseSource, Seat, SeatName, Terms,
+        AdmissionBytes, AdmittedPromise, Convoy, ConvoyRequest, Duty, DutyId, DutyScope, HeldBranch, Priority, Progress, Promise,
+        PromiseId, PromiseSource, Seat, SeatName, Terms,
     },
     Resource,
 };
@@ -353,6 +353,7 @@ pub fn request(convoy: &ResourceObject<OldConvoy>) -> Result<ConvoyRequest, Stri
     let kinds = Catalog::resolve(&stock(), &[]).and_then(|catalog| catalog.freeze(used)).map_err(|error| error.to_string())?;
     let (workflow_ref, admission) = admission(convoy)?;
     Ok(ConvoyRequest {
+        branches: held_branches(&convoy.spec),
         launch_of: engine_name(convoy)?,
         role: convoy.spec.role.clone(),
         workflow_ref,
@@ -364,6 +365,15 @@ pub fn request(convoy: &ResourceObject<OldConvoy>) -> Result<ConvoyRequest, Stri
         priority: Priority(0),
         kinds,
     })
+}
+
+/// The branch `spec` works on, in each of its repositories.
+pub fn held_branches(spec: &flotilla_resources::ConvoySpec) -> Vec<HeldBranch> {
+    let Some(branch) = &spec.r#ref else { return Vec::new() };
+    spec.repositories
+        .iter()
+        .map(|repository| HeldBranch { repository: repository.repo_ref.to_string().into(), branch: branch.as_str().into() })
+        .collect()
 }
 
 /// The annotations admission records in typed fields of the document, or as creation inputs of

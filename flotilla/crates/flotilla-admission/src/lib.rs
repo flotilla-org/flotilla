@@ -5,6 +5,7 @@ pub mod admission_actions;
 pub mod convoy_admission;
 pub mod convoy_ensure;
 pub mod dispatch_missions;
+pub mod homes;
 pub mod image_build;
 pub mod kinds;
 pub mod ports;

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use flotilla_protocol::SleepInhibitionHealth;
-use flotilla_resources::{ConditionValue, FulfilmentFacts, HostCondition, HostStatus, HostStatusPatch, StatusPatch};
+use flotilla_resources::{ConditionValue, FreeSpace, FulfilmentFacts, HostCondition, HostStatus, HostStatusPatch, StatusPatch};
 use hegel::generators as gs;
 
 fn start() -> DateTime<Utc> {
@@ -19,7 +19,7 @@ fn heartbeat(at: DateTime<Utc>, below_floor: bool) -> HostStatusPatch {
         ready: true,
         daemon_generation: Some("generation".to_string()),
         interface_versions: None,
-        below_free_space_floor: Some(below_floor),
+        free_space: FreeSpace { free_bytes: Some(if below_floor { 10 } else { 30 }), floor_bytes: Some(20) },
         agent_adapter_baseline: None,
         // Restamped on every heartbeat, as the daemon's gathered conditions are.
         conditions: vec![HostCondition::builder()
@@ -132,7 +132,8 @@ fn run_steps(steps: &[Step]) {
         }
         let status = &stored;
         // Elision never loses an observation change.
-        assert_eq!(status.below_free_space_floor, model.below_floor, "step {index}");
+        let free_space = FreeSpace { free_bytes: status.disk_free_bytes, floor_bytes: status.admission_free_space_floor_bytes };
+        assert_eq!(free_space.below_floor(), model.below_floor, "step {index}");
         assert_eq!(
             status.fulfilment_facts.get("kind-a").and_then(|facts| facts.toolchains.get("rust").cloned()),
             model.toolchain.map(|toolchain| format!("1.{toolchain}.0")),

@@ -7,15 +7,12 @@ use flotilla_admission::admission_actions::AdmissionActions;
 use flotilla_admission::project_ops::{ProjectOperations, ProjectService, RepositoryIndex};
 use flotilla_admission::repository_inspection::inspect_project_ops_entries as inspect_operational_entries;
 use flotilla_admission::support::{
-    authoritative_placement_host, canonical_placement_host_ref, ensure_repository_and_default_project_workflow,
-    placement_actuator_host_ref, placement_target_host, unready_placement_refusal,
+    canonical_placement_host_ref, ensure_repository_and_default_project_workflow, placement_actuator_host_ref,
 };
 use flotilla_agent::brief_artifact::BriefArtifactWriter;
 use flotilla_observation::sources::{
     ChangeRequestQueryPort, IssueQueryPort, ProviderChangeRequestObservationSource, ProviderIssueObservationSource,
 };
-#[cfg(test)]
-use flotilla_protocol::PlacementDecision;
 use flotilla_provisioning::engine::checkout_actuator::BranchLookupError;
 use flotilla_resources::address::{remote_change_request_subject, same_subject};
 #[cfg(test)]
@@ -92,10 +89,10 @@ use flotilla_protocol::{
 use flotilla_resources::{
     host_direct_environment_name, observed_change_request_subjects, ChangeRequest as ResourceChangeRequest,
     CheckoutSpec as ResourceCheckoutSpec, Clock, Convoy as ResourceConvoy, ConvoyEnsure, ConvoyRepositorySpec, ConvoySpec,
-    ConvoyStatusPatch, CredentialConsumer, CredentialGrant, CredentialSource, CredentialSpec, Forge, ForgeKind, FulfilmentKind,
-    Host as ResourceHost, InputMeta, IssueSourceResolution, IssueSourceUnavailable, LandingCredentialScope, ObservedChangeRequestState,
-    Project, ReadWatchEvent, Repository, RepositoryIdentity, RepositoryKey, RepositorySpec, ResourceError, ResourceObject,
-    ResourceProvenance, SystemClock, TerminalSessionTarget, TurnDeliveryRung, WorkflowTemplate, WorkflowTemplateSpec,
+    ConvoyStatusPatch, CredentialConsumer, CredentialGrant, CredentialSource, CredentialSpec, Forge, ForgeKind, Host as ResourceHost,
+    InputMeta, IssueSourceResolution, IssueSourceUnavailable, LandingCredentialScope, ObservedChangeRequestState, Project, ReadWatchEvent,
+    Repository, RepositoryIdentity, RepositoryKey, RepositorySpec, ResourceError, ResourceObject, ResourceProvenance, SystemClock,
+    TerminalSessionTarget, TurnDeliveryRung, WorkflowTemplate, WorkflowTemplateSpec,
 };
 #[cfg(test)]
 use flotilla_resources::{ConditionValue, TerminalSessionIdentity};
@@ -674,6 +671,17 @@ const COMMANDS: &str = "commands";
 /// The caller the daemon's composition and its runtime's start read as.
 pub const DAEMON_STARTUP: &str = "daemon startup";
 
+/// The blobs this host holds in its own tiers.
+#[async_trait]
+pub trait HeldBlobs: Send + Sync {
+    /// `digest`'s bytes, if this host's tiers hold them; never asked of another host in turn.
+    async fn held(&self, digest: &str) -> Result<Option<Vec<u8>>, String>;
+}
+
+/// How long a convoy start waits for its project's home: to be reached, and once reached, to hear
+/// from the homes it links. A start whose home is not reached within it is refused, saying so.
+pub const START_HOME_WAIT: Duration = Duration::from_secs(300);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExistingConvoyTarget {
     pub home: HostName,
@@ -736,6 +744,8 @@ pub struct InProcessDaemon {
     owners: Arc<dyn flotilla_resources::ownership::Owners>,
     /// The way to another home, once the runtime installs it.
     owner_calls: std::sync::OnceLock<Arc<dyn crate::owner_calls::OwnerCalls>>,
+    /// The blobs this host holds, read for another host, once the runtime installs its store.
+    held_blobs: std::sync::OnceLock<Arc<dyn HeldBlobs>>,
     /// What admits a message at its receiver's home; the crew refers to it weakly.
     message_publisher: std::sync::OnceLock<Arc<dyn flotilla_crew::leaf_engine::ResourceIntentPublisher>>,
     /// The engine's provisioning readings (#3629 layer 4), installed with the decided store's
@@ -769,6 +779,8 @@ pub struct InProcessDaemon {
     #[cfg(test)]
     change_request_observation_source: Arc<ProviderChangeRequestObservationSource>,
     host_registry: flotilla_projections::host_registry::HostRegistry,
+    /// The other homes linked now, for whatever waits on a home's route.
+    linked_homes: tokio::sync::watch::Sender<std::collections::BTreeSet<NodeId>>,
     local_environment_id: EnvironmentId,
     environment_manager: Arc<EnvironmentManager>,
     turnover_report: Mutex<Option<flotilla_terminal::generation::RollReport>>,
@@ -791,6 +803,9 @@ pub struct InProcessDaemon {
     active_commands: Arc<Mutex<HashMap<u64, CancellationToken>>>,
     /// Keyed requests, so a retried request follows its first execution.
     request_keys: std::sync::Mutex<request_keys::RequestKeys>,
+    /// The convoy starts each client session asked for, cancelled when it ends: nothing waiting
+    /// to be admitted is admitted for a caller that has gone.
+    session_starts: std::sync::Mutex<HashMap<uuid::Uuid, Vec<u64>>>,
     self_weak: Weak<InProcessDaemon>,
     admission: ConvoyAdmission,
     convoy_ensure_reconciler: RwLock<Option<Arc<dyn ConvoyEnsureReconciler>>>,
@@ -1530,6 +1545,7 @@ impl InProcessDaemon {
                 NodeInfo::new(local_node_id.clone(), host_name.to_string()),
                 local_host_summary,
             ),
+            linked_homes: tokio::sync::watch::Sender::new(Default::default()),
             local_environment_id: local_environment_id.clone(),
             environment_manager: Arc::clone(&environment_manager),
             turnover_report: Mutex::new(None),
@@ -1545,6 +1561,7 @@ impl InProcessDaemon {
             repository_providers: Mutex::new(HashMap::new()),
             active_commands: Arc::new(Mutex::new(HashMap::new())),
             request_keys: Default::default(),
+            session_starts: Default::default(),
             self_weak: self_weak.clone(),
             admission: ConvoyAdmission::builder()
                 .lifecycle_reads(lifecycle_reads.clone() as Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>)
@@ -1563,7 +1580,6 @@ impl InProcessDaemon {
                 .change_request_observation_source(Arc::clone(&observation_source))
                 .brief_artifact_writer(Arc::clone(&brief_artifact_writer))
                 .admission_free_space_path(Arc::clone(&admission_free_space_path))
-                .host_name(host_name.clone())
                 .clock(Arc::clone(&clock))
                 .fulfilment_decider(Arc::new(StaticFulfilmentDecider))
                 .convoys(Arc::clone(&convoy_engine_path))
@@ -1594,6 +1610,7 @@ impl InProcessDaemon {
             owners: Arc::clone(&engine.owners) as Arc<dyn flotilla_resources::ownership::Owners>,
             message_publisher: std::sync::OnceLock::new(),
             owner_calls: std::sync::OnceLock::new(),
+            held_blobs: std::sync::OnceLock::new(),
             change_stream_rounds: Default::default(),
             lifecycle_reads: Arc::clone(&lifecycle_reads),
             accounts,
@@ -2784,7 +2801,13 @@ impl InProcessDaemon {
     /// Tells this host's subscribers that `home` is linked, or no longer is: replication follows it
     /// through an available Binding of its front door, or has stopped.
     pub async fn set_home_linked(&self, home: &NodeId, linked: bool) {
+        self.linked_homes.send_if_modified(|homes| if linked { homes.insert(home.clone()) } else { homes.remove(home) });
         self.host_registry.set_linked(home, linked, &|event| self.event_sink.emit(event)).await;
+    }
+
+    /// The linked homes, from now: each link or unlink of a home is a change.
+    pub fn linked_homes(&self) -> tokio::sync::watch::Receiver<std::collections::BTreeSet<NodeId>> {
+        self.linked_homes.subscribe()
     }
 
     /// Removes every record this host holds of `home`, as the change stream's follower does before
@@ -2847,40 +2870,17 @@ impl InProcessDaemon {
         self.fleet.report_change_stream(home, update);
     }
 
-    pub async fn remote_placement_host(
-        &self,
-        namespace: &str,
-        policy_name: Option<&str>,
-    ) -> Result<Option<flotilla_protocol::qualified_path::HostId>, String> {
-        let Some(policy_name) = policy_name else {
-            return Ok(None);
-        };
-        let policy = self
-            .keyed::<FulfilmentKind>()
-            .get_read(namespace, policy_name)
-            .await
-            .map(|source| source.object)
-            .map_err(|error| format!("fulfilment kind {policy_name}: {error}"))?;
-        let target_host = placement_target_host(&*self.listed::<ResourceHost>(), namespace, &policy).await?;
-        let actuator = placement_actuator_host_ref(&*self.keyed::<ResourceHost>(), namespace, &target_host).await?;
-        if self.canonical_local_host_id().as_ref() == Some(&actuator) {
-            return Ok(None);
-        }
-        let host = authoritative_placement_host(&*self.keyed::<ResourceHost>(), namespace, &target_host, &policy.metadata.name).await?;
-        if let Some(reason) =
-            unready_placement_refusal(&policy.metadata.name, &target_host.display_name, host.status.as_ref(), self.clock.now())
-        {
-            return Err(reason);
-        }
-        Ok(Some(flotilla_protocol::qualified_path::HostId::new(actuator.as_str())))
-    }
-
-    pub async fn convoy_start_placement_host(
-        &self,
-        namespace: &str,
-        intent: &flotilla_protocol::ConvoyStartIntent,
-    ) -> Result<Option<flotilla_protocol::qualified_path::HostId>, String> {
-        self.admission.start_placement_host(namespace, intent).await
+    /// Where a convoy of `project` is admitted: at the project's home. A project held at no home
+    /// this daemon follows is admitted here, which refuses it as unknown; one whose home is not
+    /// known here yet is refused, since no other home decides in its place.
+    pub async fn project_home_target(&self, namespace: &str, project: &str) -> Result<crate::command_target::TargetHost, String> {
+        use flotilla_admission::homes::{project_home, DefinitionHome};
+        let projects = self.listed::<flotilla_resources::Project>();
+        Ok(match project_home(&*projects, &*self.manifest_roots, namespace, project, &self.node_id).await? {
+            DefinitionHome::At(home) if home != self.node_id => crate::command_target::TargetHost::Node(home),
+            DefinitionHome::At(_) | DefinitionHome::Unheld => crate::command_target::TargetHost::Local,
+            DefinitionHome::Undecided(why) => return Err(format!("project {project}'s home is not known here: {why}")),
+        })
     }
 
     pub async fn resolve_existing_convoy_target(
@@ -3775,11 +3775,6 @@ impl InProcessDaemon {
         self.admission.rebind_account(namespace, convoy, role, pin).await
     }
 
-    #[cfg(test)]
-    async fn check_remote_placement_free_space_floor(&self, namespace: &str, placement: Option<&PlacementDecision>) -> Result<(), String> {
-        self.admission.check_remote_placement_free_space_floor(namespace, placement).await
-    }
-
     async fn run_convoy_start(
         &self,
         intent: flotilla_protocol::ConvoyStartIntent,
@@ -3801,20 +3796,103 @@ impl InProcessDaemon {
     }
 
     async fn supervise_convoy_start(&self, task: ConvoyStartTask) {
-        let ConvoyStartTask { command_id, intent, key, dispatching_principal_ref } = task;
-        let result = match AssertUnwindSafe(self.run_convoy_start(intent, dispatching_principal_ref)).catch_unwind().await {
+        let ConvoyStartTask { command_id, intent, dispatching_principal_ref } = task;
+        let cancelled = CancellationToken::new();
+        self.active_commands.lock().await.insert(command_id, cancelled.clone());
+        let started = async {
+            tokio::select! {
+                () = cancelled.cancelled() => return flotilla_protocol::CommandValue::Cancelled,
+                () = self.heard_from_linked_homes() => {}
+            }
+            self.run_convoy_start(intent, dispatching_principal_ref).await
+        };
+        let result = match AssertUnwindSafe(started).catch_unwind().await {
             Ok(result) => result,
             Err(_) => {
                 warn!(command_id, "convoy start worker panicked");
                 flotilla_protocol::CommandValue::Error { message: "convoy start worker panicked".to_string() }
             }
         };
+        self.active_commands.lock().await.remove(&command_id);
         // The caller gets the refusal; the daemon's log keeps it too.
         if let flotilla_protocol::CommandValue::Error { message } = &result {
             warn!(command_id, %message, "convoy admission refused");
         }
-        self.admission.clear_pending(&key).await;
         self.finish_context_free_command(command_id, empty_repo_identity(), result);
+    }
+
+    /// Waits, up to [`START_HOME_WAIT`], until every home this daemon links has been heard from
+    /// within a heartbeat's freshness: a start is decided on the evidence of its hosts' homes once
+    /// this home holds it, never refused for evidence it has not received yet, as just after it is
+    /// back. A home not linked is not waited for, and a wait that runs out decides on what is held.
+    async fn heard_from_linked_homes(&self) {
+        let Ok(mut heard) = flotilla_engine_store::watch::EngineWatch::start_hearing(self.decided_store(), []) else { return };
+        let mut linked = self.linked_homes();
+        let deadline = tokio::time::Instant::now() + START_HOME_WAIT;
+        loop {
+            let unheard = self.unheard(&linked.borrow_and_update());
+            if unheard.is_empty() {
+                return;
+            }
+            debug!(?unheard, "the start waits to hear from the homes this home links");
+            tokio::select! {
+                () = heard.woken() => drop(heard.take()),
+                changed = linked.changed() => if changed.is_err() { return },
+                () = tokio::time::sleep_until(deadline) => return,
+            }
+        }
+    }
+
+    /// Resolves once `home` is heard from after this call, a keepalive included; pending for ever
+    /// when this home cannot hear. What it waits for is taken now, not when it is first polled.
+    pub fn heard_from(&self, home: &NodeId) -> impl std::future::Future<Output = ()> + Send + 'static {
+        let store = self.decided_store();
+        let home = home.as_str().to_owned();
+        let through =
+            move |store: &flotilla_schema_sqlite::stream::Service| store.watermark(&home).ok().map(|watermark| watermark.applied_through);
+        let before = through(&store);
+        let watch = flotilla_engine_store::watch::EngineWatch::start_hearing(Arc::clone(&store), []).ok();
+        async move {
+            let Some(mut watch) = watch else { return std::future::pending().await };
+            while through(&store) == before {
+                watch.woken().await;
+                drop(watch.take());
+            }
+        }
+    }
+
+    /// The homes among `linked` not heard from within a heartbeat's freshness.
+    fn unheard(&self, linked: &std::collections::BTreeSet<NodeId>) -> Vec<NodeId> {
+        let now = flotilla_resources::clock::now();
+        let fresh = chrono::Duration::seconds(flotilla_resources::host::HEARTBEAT_READY_TTL_SECS);
+        linked
+            .iter()
+            .filter(|home| **home != self.node_id)
+            .filter(|home| {
+                let heard = self.decided_store.watermark(home.as_str()).ok().map(|watermark| watermark.applied_through);
+                let heard =
+                    heard.filter(|heard| *heard != flotilla_schema::Timestamp::ZERO).and_then(flotilla_schema::Timestamp::to_datetime);
+                !heard.is_some_and(|heard| now.signed_duration_since(heard) <= fresh)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Holds convoy start `command_id` for client session `session`, which cancels it on ending.
+    pub fn start_for_session(&self, session: uuid::Uuid, command_id: u64) {
+        self.session_starts.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(session).or_default().push(command_id);
+    }
+
+    /// Cancels the convoy starts client session `session` asked for that are still running: one
+    /// waiting for its project's home, or for that home to hear from the homes it links, admits
+    /// nothing. One already deciding finishes as it would.
+    pub async fn cancel_session_starts(&self, session: uuid::Uuid) {
+        let starts = self.session_starts.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&session).unwrap_or_default();
+        for command_id in starts {
+            if self.cancel_typed(command_id).await.is_ok() {
+                info!(command_id, "a convoy start is cancelled: its caller has gone");
+            }
+        }
     }
 
     fn project_service(&self) -> ProjectService<'_> {
@@ -4988,6 +5066,16 @@ impl InProcessDaemon {
             }
         }
         home.to_owned()
+    }
+
+    /// Installs the blobs this host holds; the first install stands.
+    pub fn install_held_blobs(&self, blobs: Arc<dyn HeldBlobs>) {
+        let _ = self.held_blobs.set(blobs);
+    }
+
+    /// The bytes of blob `digest` this host holds, for another host's read.
+    pub async fn held_blob(&self, digest: &str) -> Result<Option<Vec<u8>>, String> {
+        self.held_blobs.get().ok_or("the blob store is not running")?.held(digest).await
     }
 
     /// Installs the way to other homes: operator commands about their records run there, and

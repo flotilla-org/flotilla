@@ -121,6 +121,7 @@ impl ClientConnection {
     /// Common teardown: abort event relay, decrement client count.
     async fn finish_session(&self, event_task: tokio::task::JoinHandle<()>, session_id: uuid::Uuid) {
         event_task.abort();
+        self.daemon.cancel_session_starts(session_id).await;
         self.daemon.unsubscribe_queries(session_id).await;
         self.daemon.unsubscribe_waits(session_id).await;
         if let Err(error) = self.daemon.disconnect_surface(session_id).await {

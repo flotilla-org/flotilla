@@ -5,7 +5,10 @@
 //! reads one host by that name. There is no list: the later placement auction replaces what serves
 //! this port without touching the planners.
 
-use crate::{HostConnection, HostStatus};
+use crate::{
+    vessel_records::{HostCap, LeaseRealisation},
+    HostConnection, HostStatus,
+};
 
 /// A Host as the planners read it: its cap and what it last observed.
 #[derive(Clone, Debug, PartialEq)]
@@ -18,6 +21,19 @@ pub struct HostFacts {
     /// What its home last observed there, judged as of the read: readiness, sleep and fulfilment
     /// facts.
     pub status: Option<HostStatus>,
+}
+
+impl HostFacts {
+    /// The cap a lease of `realisation` here counts against: every live lease on an SSH host, and
+    /// a daemon's host's Docker per-vessel leases. None is unbounded.
+    pub fn lease_cap(&self, realisation: Option<LeaseRealisation>) -> Option<HostCap> {
+        let of = match (&self.connection, realisation) {
+            (HostConnection::SshHost { .. }, _) => None,
+            (_, Some(LeaseRealisation::DockerPerVessel)) => Some(LeaseRealisation::DockerPerVessel),
+            _ => return None,
+        };
+        self.max_vessels.map(|limit| HostCap { limit, of })
+    }
 }
 
 /// What a Host change tells the planners' wakes.

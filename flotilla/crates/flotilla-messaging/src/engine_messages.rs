@@ -53,13 +53,29 @@ pub struct SeatMessage {
     pub name: String,
     pub phase: flotilla_resources::MessagePhase,
     pub reason: Option<String>,
-    /// Its place in its inbox's admission order.
+    /// The home that admitted it.
+    pub home: String,
+    /// Its place in its home's admission order to its inbox: no order with another home's.
     pub accepted_sequence: u64,
     pub created: chrono::DateTime<chrono::Utc>,
     /// When it entered its phase.
     pub since: chrono::DateTime<chrono::Utc>,
     /// When it was delivered, once it was.
     pub delivered_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// The latest of `rows`, read by `admitted` as the home that admitted each, its place in that
+/// home's admission order, and when it was created: of one home's, the last it admitted; of several
+/// homes' last, whose admission orders say nothing of each other, the one created last, then by home.
+pub fn latest_admitted<T, C: Ord>(rows: impl IntoIterator<Item = T>, admitted: impl Fn(&T) -> (String, u64, C)) -> Option<T> {
+    let mut last: std::collections::BTreeMap<String, (u64, C, T)> = std::collections::BTreeMap::new();
+    for row in rows {
+        let (home, sequence, created) = admitted(&row);
+        if last.get(&home).is_none_or(|(held, _, _)| sequence > *held) {
+            last.insert(home, (sequence, created, row));
+        }
+    }
+    last.into_iter().max_by(|(left, (_, at, _)), (right, (_, other, _))| (at, left).cmp(&(other, right))).map(|(_, (_, _, row))| row)
 }
 
 /// A message read by its exact identity, where it stands with what it says: what a crew member

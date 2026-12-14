@@ -25,8 +25,8 @@ use flotilla_provider_runtime::CommandRunner;
 use flotilla_provider_runtime::EnvVars;
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
-    host_direct_environment_name, is_prepared_snapshot, ConditionValue, FulfilmentFacts, FulfilmentKind, FulfilmentRealisation, Host,
-    HostCondition, HostConnection, HostSpec, HostStatusPatch, InputMeta, ModelProbeState, Platform, ResourceError, ResourceObject,
+    host_direct_environment_name, is_prepared_snapshot, ConditionValue, FreeSpace, FulfilmentFacts, FulfilmentKind, FulfilmentRealisation,
+    Host, HostCondition, HostConnection, HostSpec, HostStatusPatch, InputMeta, ModelProbeState, Platform, ResourceError, ResourceObject,
     SshVesselSlots, AGENT_ADAPTERS_CAPABILITY, CODEX_CENTRAL_LOGIN_CAPABILITY, CREDENTIAL_EXPIRY_CAPABILITY, DOCKER_POLICY_NAME_PREFIX,
     HELD_CREDENTIALS_CAPABILITY, OWNING_DAEMON_CAPABILITY, PLACEMENT_CAPABILITY, PLACEMENT_SNAPSHOT_KIND, SSH_HOST_CAPABILITY,
     TRANSPORT_CAPABILITY,
@@ -402,8 +402,7 @@ pub(super) async fn apply_ssh_host_observation(
         // never a heartbeat emitted by a daemon on the target host.
         heartbeat_at: probe_succeeded.then(flotilla_resources::clock::now),
         ready,
-        // The figures themselves change with every reading; only the judgement is the Host's.
-        below_free_space_floor: super::health::below_floor(free_bytes, daemon.admission_free_space_floor_bytes()?),
+        free_space: FreeSpace { free_bytes, floor_bytes: Some(daemon.admission_free_space_floor_bytes()?) },
         conditions,
     };
     // Patched against the Host as its port holds it, so the probe's facts written meanwhile stand.

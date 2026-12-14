@@ -15,7 +15,7 @@ use flotilla_credentials::CredentialStore;
 use flotilla_protocol::HostSummary;
 use flotilla_resources::ResourceError;
 use flotilla_resources::{
-    ConditionValue, CredentialExpiry, Forge, FulfilmentFacts, Host, HostCondition, HostStatus, HostStatusPatch, ResourceObject,
+    ConditionValue, CredentialExpiry, Forge, FreeSpace, FulfilmentFacts, Host, HostCondition, HostStatus, HostStatusPatch, ResourceObject,
     AGENT_ADAPTERS_CAPABILITY, CREDENTIAL_EXPIRY_CAPABILITY, HELD_CREDENTIALS_CAPABILITY,
 };
 use flotilla_store::{kind_ports::KindKeyed, Listed};
@@ -373,7 +373,7 @@ pub(super) async fn apply_host_heartbeat_with_credentials(
         Ok(bytes) => (bytes, None),
         Err(error) => (None, Some(error)),
     };
-    let below_free_space_floor = below_floor(disk_free_bytes, daemon.admission_free_space_floor_bytes()?);
+    let free_space = FreeSpace { free_bytes: disk_free_bytes, floor_bytes: Some(daemon.admission_free_space_floor_bytes()?) };
     let mut conditions = runtime_health.conditions().await;
     conditions.extend(daemon.project_image_layer_conditions().await);
     conditions.extend(daemon.observation_credential_conditions().await);
@@ -403,7 +403,7 @@ pub(super) async fn apply_host_heartbeat_with_credentials(
         agent_adapter_baseline: adapter_assessment.baseline,
         ready: !conditions.iter().any(HostCondition::blocks_readiness),
         daemon_generation: health.generation.clone(),
-        below_free_space_floor,
+        free_space,
         conditions,
     };
     // Unchanged since the last publish: no patch is made, and nothing is read or written.
@@ -472,15 +472,6 @@ impl std::fmt::Debug for HeartbeatMemory {
     }
 }
 
-/// Whether `free` bytes are below the admission `floor`: a floor of zero admits whatever is free,
-/// and an unread free figure is unknown.
-pub(super) fn below_floor(free: Option<u64>, floor: u64) -> Option<bool> {
-    if floor == 0 {
-        return Some(false);
-    }
-    free.map(|free| free < floor)
-}
-
 /// What one heartbeat observes of this daemon's own host, compared with the last one published
 /// before any patch is made of it.
 #[derive(Debug, Clone)]
@@ -493,7 +484,7 @@ pub(super) struct HeartbeatReport {
     agent_adapter_baseline: BTreeSet<String>,
     ready: bool,
     daemon_generation: Option<String>,
-    below_free_space_floor: Option<bool>,
+    free_space: FreeSpace,
     conditions: Vec<HostCondition>,
 }
 
@@ -508,7 +499,7 @@ impl HeartbeatReport {
             agent_adapter_baseline,
             ready,
             daemon_generation,
-            below_free_space_floor,
+            free_space,
             conditions,
         } = self;
         *description == other.description
@@ -518,7 +509,8 @@ impl HeartbeatReport {
             && *agent_adapter_baseline == other.agent_adapter_baseline
             && *ready == other.ready
             && *daemon_generation == other.daemon_generation
-            && *below_free_space_floor == other.below_free_space_floor
+            // The figures change with every reading; only what the observation judges of them does.
+            && free_space.below_floor() == other.free_space.below_floor()
             && conditions.len() == other.conditions.len()
             && conditions.iter().zip(&other.conditions).all(|(left, right)| left.same_observation(right))
     }
@@ -540,7 +532,7 @@ impl HeartbeatReport {
             ready: self.ready,
             daemon_generation: self.daemon_generation.clone(),
             interface_versions: Some(flotilla_protocol::versions::ranges()),
-            below_free_space_floor: self.below_free_space_floor,
+            free_space: self.free_space,
             conditions: self.conditions.clone(),
         }
     }

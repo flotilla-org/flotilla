@@ -11,9 +11,10 @@ use flotilla_address::Address;
 use flotilla_core::in_process::memory_tables::MemoryTable;
 use flotilla_protocol::table::{Message, Row, ValueCount};
 use flotilla_read_surface::{DynamicWatchRequest, ResourceReads};
+use flotilla_resources::ResourceProvenance;
 use flotilla_resources::{ResourceError, WatchStart};
 use flotilla_schema::{ColumnType, Described, Filterable, Layout, Table, TableSet};
-use flotilla_store::{replica::ORIGIN_ROOT_ANNOTATION, ConvoyIdentity, ConvoyName, StoreQuery, REGISTERED_RESOURCE_KINDS};
+use flotilla_store::{replica::ORIGIN_ROOT_ANNOTATION, ConvoyName, StoreQuery, REGISTERED_RESOURCE_KINDS};
 use flotilla_verbs::SubjectTable;
 use futures::{stream::BoxStream, StreamExt};
 pub(crate) use position::Positions;
@@ -657,7 +658,16 @@ impl Catalog {
         };
         match TableSource::open(subject.table.to_owned(), self).map_err(|failure| failure.to_string())? {
             TableSource::Resource { reads, name, subject, .. } => {
-                let Some(record) = subject_record_name(&reads, namespace, address).await? else { return Ok(Held::Nowhere) };
+                let record = match subject_record(&reads, namespace, address).await? {
+                    Subject::Nowhere => return Ok(Held::Nowhere),
+                    // The copy a convoy address chose is another home's: the subject is held there,
+                    // whatever copy of the same name this home holds.
+                    Subject::Copy(copy) => match copy.provenance {
+                        ResourceProvenance::Replica { origin_root, .. } => return Ok(Held::At(origin_root.as_str().to_owned())),
+                        ResourceProvenance::Local => copy.object.metadata.name,
+                    },
+                    Subject::Named(record) => record,
+                };
                 let query = StoreQuery::names([record.clone()], true);
                 let mut document = reads.query(namespace, &name, &query).await.map_err(|error| error.to_string())?;
                 one_per_name(&mut document);
@@ -714,25 +724,26 @@ fn now_including_replicas() -> DynamicWatchRequest {
     DynamicWatchRequest { start: Some(WatchStart::Now), include_replicas: true, bookmarks: false }
 }
 
-/// The record a subject address names: a convoy address through the convoys that may answer
-/// for it, the live ones first; any other address by its record name.
-async fn subject_record_name(reads: &ResourceReads, namespace: &str, address: &Address) -> Result<Option<String>, String> {
+/// What a subject address names.
+enum Subject {
+    /// The copy of the convoy a convoy address answers with, at its home or a replica of it.
+    Copy(Box<flotilla_resources::ReadResourceObject<flotilla_resources::Convoy>>),
+    /// The record any other address names by its record name.
+    Named(String),
+    Nowhere,
+}
+
+/// What a subject address names: a convoy address the copy of the convoy it answers with, as the
+/// command route resolves it (the live holder of its role first, then the ended ones, then a
+/// launch of its name, the newest launch when all have retired); any other address its record
+/// name.
+async fn subject_record(reads: &ResourceReads, namespace: &str, address: &Address) -> Result<Subject, String> {
     if address.kind() != flotilla_address::Kind::Convoy {
-        return Ok(flotilla_address::record_name(address));
+        return Ok(flotilla_address::record_name(address).map_or(Subject::Nowhere, Subject::Named));
     }
     let convoys = reads.of::<flotilla_resources::Convoy>().map_err(|error| error.to_string())?;
     let name = ConvoyName::of(address);
-    let live = convoys.query(namespace, &name.live_query()).await.map_err(|error| error.to_string())?;
-    let rows = if !name.may_name_role() || live.iter().any(|row| name.holds_live(&ConvoyIdentity::of(&row.object))) {
-        live
-    } else {
-        convoys.query(namespace, &name.query()).await.map_err(|error| error.to_string())?
-    };
-    if let Some(selected) = name.select(&rows)? {
-        return Ok(Some(selected.object.metadata.name.clone()));
-    }
-    let copies = convoys.get_all(namespace, name.name).await.map_err(|error| error.to_string())?;
-    Ok(name.select(&copies)?.map(|copy| copy.object.metadata.name.clone()))
+    Ok(name.lookup(&convoys, namespace).await?.map_or(Subject::Nowhere, |found| Subject::Copy(Box::new(found))))
 }
 
 /// A watch's resume point: the `incarnation` and `sequence` of the last message a client applied.

@@ -1318,6 +1318,8 @@ pub(crate) fn format_command_result(result: &flotilla_protocol::commands::Comman
             format!("brief delivered now; displaced pending brief:\n{displaced}")
         }
         CommandValue::ConvoyBriefInformational { message } => message.clone(),
+        CommandValue::Blob { content: Some(content) } => format!("blob, {} base64 characters", content.len()),
+        CommandValue::Blob { content: None } => "no such blob is held here".to_string(),
         CommandValue::ConvoyBriefDelivered { displaced: None } => "brief delivered now".to_string(),
         CommandValue::ConvoyBriefQueued { displaced: Some(displaced) } => {
             format!("brief queued for turn end; displaced brief:\n{displaced}")

@@ -36,7 +36,7 @@ use flotilla_resources::{
     attentions::Reclaiming,
     checkout_records::CheckoutHolder,
     convoy::admission::AdmissionDocument,
-    vessel_records::{VesselChange, VesselLaunchRequest, VesselRecord, VesselRecords, VesselStep},
+    vessel_records::{LeaseRealisation, VesselChange, VesselLaunchRequest, VesselRecord, VesselRecords, VesselStep},
 };
 use flotilla_schema::{Identity, Kind, Text, Timestamp};
 use flotilla_schema_sqlite::{stream::Service, StoreHandle};
@@ -47,12 +47,13 @@ use flotilla_state_machines::{
         vessel::{live_leases, Vessel, VesselKind, VesselSpec},
     },
     placement::{Host, LedgerError, PlacementError, Placements, Units, VesselId},
-    Cause, CauseCategory, Home, Log, Outcome, Ref, Resource,
+    Cause, CauseCategory, Home, Log, Outcome, Ref, Resource, WriteError,
 };
 
 use super::{
     checkouts::holder_of,
     evidence,
+    leasing::{self, realisation, Caps, Leasing},
     reads::{indexed, keyed, view, ReadError, Reading, StoreReads, View},
     viewed_read, EngineError, Gather, Lifecycles, ReleaseEvidence, Step,
 };
@@ -99,6 +100,7 @@ impl<L: Log<Vessel>> PlacementLifecycles<L> {
 impl From<PlacementError> for EngineError {
     fn from(error: PlacementError) -> Self {
         match error {
+            PlacementError::Write(WriteError::Log(error)) if leasing::refused(&error).is_some() => EngineError::Held(error.to_string()),
             PlacementError::Write(error) => error.into(),
             PlacementError::Ledger(LedgerError::UnknownVessel(_)) => EngineError::Unknown,
             PlacementError::Ledger(error) => EngineError::Failed(format!("placement: {error:?}")),
@@ -138,7 +140,7 @@ where
                 Ok(()) | Err(PlacementError::Ledger(LedgerError::DuplicateRequest(_))) => {}
                 Err(error) => return Err(error.into()),
             }
-            Ok(placements.place(&id, lease.host, at)?)
+            Ok(placements.place_as(&id, lease.host, spec.realisation, at)?)
         })
     }
 
@@ -186,6 +188,10 @@ where
 /// reads.
 pub struct EngineVessels {
     lifecycles: Arc<dyn Lifecycles<VesselKind>>,
+    /// Where a lease's cap is armed for its create; without it no lease is capped.
+    caps: Option<Caps>,
+    /// The store a lease's realisation is stored through, where the lease stores none.
+    store: Arc<StoreHandle>,
     reads: StoreReads,
     homes: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
     changes: tokio::sync::broadcast::Sender<VesselChange>,
@@ -207,12 +213,20 @@ impl EngineVessels {
     ) -> Self {
         Self {
             lifecycles,
+            caps: None,
+            store: Arc::clone(&store),
             reads: StoreReads::new(store),
             homes: Arc::new(homes),
             changes: tokio::sync::broadcast::channel(CHANGES).0,
             launches_read: AtomicU64::new(0),
             convoys_read: AtomicU64::new(0),
         }
+    }
+
+    /// Each request's cap decided in its lease's create, armed through `caps`.
+    pub fn capped(mut self, caps: Caps) -> Self {
+        self.caps = Some(caps);
+        self
     }
 
     /// How many launches listing, index and scan reads have read, for read-cost tests.
@@ -407,11 +421,11 @@ impl VesselRecords for EngineVessels {
         })
     }
 
-    fn request(&self, request: &VesselLaunchRequest) -> Result<String, String> {
+    fn request(&self, request: &VesselLaunchRequest) -> Result<Option<String>, String> {
         let launch_of = request.launch_of();
         let held = self.newest(&request.convoy, &request.convoy_home, &launch_of, None)?;
         if let Some(held) = held.filter(|held| !held.ended()) {
-            return Ok(held.name);
+            return Ok(Some(held.name));
         }
         let spec = VesselSpec {
             launch_of: launch_of.as_str().into(),
@@ -421,11 +435,23 @@ impl VesselRecords for EngineVessels {
             shape: BTreeMap::new(),
             priority: Priority(0),
             host: Host::new(request.host.clone()),
+            realisation: request.realisation.map(realisation),
         };
-        self.lifecycles
-            .request(&launch_of, spec, Self::now())
-            .map(|launch| launch.name().to_owned())
-            .map_err(|error| format!("request vessel {launch_of}: {error}"))
+        let _armed = self.caps.as_ref().map(|caps| caps.arm(launch_of.clone(), Leasing { cap: request.cap }));
+        match self.lifecycles.request(&launch_of, spec, Self::now()) {
+            Ok(launch) => Ok(Some(launch.name().to_owned())),
+            Err(EngineError::Held(reason)) => {
+                tracing::info!(%launch_of, %reason, "the host holds the lease");
+                Ok(None)
+            }
+            Err(error) => Err(format!("request vessel {launch_of}: {error}")),
+        }
+    }
+
+    fn realise(&self, name: &str, realisation: LeaseRealisation) -> Result<(), String> {
+        let at = Timestamp::from_datetime(&flotilla_resources::clock::now());
+        super::leasing::realise(&self.store, self.home(), name, super::leasing::realisation(realisation), at)
+            .map_err(|error| format!("vessel {name}'s realisation: {error}"))
     }
 
     fn step(&self, name: &str, step: &VesselStep) -> Result<VesselRecord, String> {
@@ -513,6 +539,7 @@ fn record(view: View<VesselKind>) -> VesselRecord {
         requested_at,
         since: time(view.since),
         reading: view.judgement.reading(),
+        realisation: request.realisation.map(super::leasing::leased),
         name: view.name,
         home: view.home,
     }

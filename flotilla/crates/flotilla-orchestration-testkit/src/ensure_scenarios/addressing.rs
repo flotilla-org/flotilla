@@ -142,13 +142,15 @@ pub async fn convoy_explain_surfaces_queued_turn_age_and_blocker(factory: &dyn E
 
 pub async fn convoy_explain_refuses_multiple_terminal_generations(factory: &dyn EnsureScenarioController) {
     let (daemon, _reads, _clock, _temp) = standing_ensure_fixture(factory).await;
-    let one = create_identity_convoy(&daemon, "convoy-one", "reviewer", "flotilla").await;
-    let two = create_identity_convoy(&daemon, "convoy-two", "reviewer", "flotilla").await;
     // Each generation ends held, as an unread message to its seat holds it: neither retires.
-    for name in [&one, &two] {
-        hold_with_message(&daemon, name, "reviewer").await;
-        land_convoy(&daemon, name).await;
+    let mut ended = Vec::new();
+    for name in ["convoy-one", "convoy-two"] {
+        let name = create_identity_convoy(&daemon, name, "reviewer", "flotilla").await;
+        hold_with_message(&daemon, &name, "reviewer").await;
+        land_convoy(&daemon, &name).await;
+        ended.push(name);
     }
+    let [one, two] = &ended[..] else { unreachable!() };
 
     assert_eq!(
         daemon.explain_convoy_internal(None, "reviewer@flotilla").await,
@@ -164,10 +166,9 @@ pub async fn convoy_explain_names_retired_generations_by_record_only(factory: &d
     let convoys = reads.listed::<ResourceConvoy>();
     let mut watch = convoys.watch("flotilla").await.expect("watch");
     let one = create_identity_convoy(&daemon, "convoy-one", "reviewer", "flotilla").await;
+    land_convoy(&daemon, &one).await;
     let two = create_identity_convoy(&daemon, "convoy-two", "reviewer", "flotilla").await;
-    for name in [&one, &two] {
-        land_convoy(&daemon, name).await;
-    }
+    land_convoy(&daemon, &two).await;
     // Each leaves the listing as it retires. A watch reads what the views hold when it is read,
     // so a launch that came and went before its first read shows no event in it: the listing is
     // read again at each event, and at least every 50 ms, until it holds neither.
