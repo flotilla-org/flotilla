@@ -288,4 +288,18 @@ async fn a_pinned_model_reaches_the_drawn_harness_in_its_spelling() {
         let chosen = selector(&admit(&fixture, seed, &intent(&[], None)).await.expect("admitted"));
         assert_eq!((chosen.adapter.as_deref(), chosen.model.as_deref()), (Some("codex"), Some("gpt-strong")), "seed {seed}");
     }
+
+    // Pinning harness and shape as well changes nothing about the spelling, and nothing is
+    // recorded as drawn.
+    let whole = Selector { adapter: Some("dummy".into()), shape: Some("tui".into()), ..pinned("strong") };
+    let fixture = fixture_with(Some(weights()), whole).await;
+    let prepared = admit(&fixture, 5, &intent(&[], None)).await.expect("admitted");
+    let chosen = selector(&prepared);
+    assert_eq!(
+        (chosen.adapter.as_deref(), chosen.model.as_deref(), chosen.shape.as_deref()),
+        (Some("dummy"), Some("dummy-strong"), Some("tui"))
+    );
+    for field in ["agent", "model", "shape"] {
+        assert_eq!(setting(&prepared, field).map(|setting| setting.layer), Some("convoy:workflow".to_owned()), "{field}");
+    }
 }

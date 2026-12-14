@@ -4302,10 +4302,11 @@ pub fn choose_agents(
                 model: selector.model.clone().filter(known),
                 shape: selector.shape.clone(),
             };
-            let settled = pins.harness.is_some() && pins.model.is_some() && pins.shape.is_some();
-            // A harness the weights don't name keeps its configured choice whole.
+            // A harness the weights don't name keeps its configured choice whole. Every other role
+            // draws, even one pinning harness, model and shape: the draw is then certain, and it
+            // spells the pinned model for the harness.
             let unweighted = pins.harness.as_ref().is_some_and(|harness| !draw.weights.harnesses.contains_key(harness));
-            if settled || unweighted {
+            if unweighted {
                 continue;
             }
             let choice = match drawn.get(&crew.role) {
@@ -4332,7 +4333,16 @@ pub fn choose_agents(
                     choice
                 }
             };
-            let Some(choice) = choice else { continue };
+            let Some(choice) = choice else {
+                // Nothing drawn for a pinned harness: a pinned model it runs still reaches it in
+                // its spelling.
+                if let (Some(harness), Some(model)) = (&pins.harness, &pins.model) {
+                    if let Some(spelling) = draw.weights.harnesses.get(harness).and_then(|harness| harness.models.get(model)) {
+                        selector.model = (!spelling.is_empty()).then(|| spelling.clone());
+                    }
+                }
+                continue;
+            };
             let sampled = |value: &str, probability: f64| flotilla_resources::ResolvedSetting {
                 value: value.to_owned(),
                 layer: SAMPLED_LAYER.to_owned(),
