@@ -1,0 +1,66 @@
+# The twelve repositories of monorepo stage 1 (#4791), in merge order.
+# flotilla comes first: its history is the merged tree's first-parent line.
+# `directory` is the repository's top-level directory in the tree.
+# `ref` is what is cloned; override it per run with `--ref name=<rev>`.
+
+[[repository]]
+name = "flotilla"
+url = "https://github.com/flotilla-org/flotilla"
+ref = "main"
+
+[[repository]]
+name = "cleat"
+url = "https://github.com/flotilla-org/cleat"
+ref = "main"
+
+[[repository]]
+name = "drydock"
+url = "https://github.com/flotilla-org/drydock"
+ref = "main"
+
+[[repository]]
+name = "rigging"
+url = "https://github.com/flotilla-org/rigging"
+ref = "main"
+
+[[repository]]
+name = "binnacle"
+url = "https://github.com/flotilla-org/binnacle"
+ref = "main"
+
+[[repository]]
+name = "wheelhouse"
+url = "https://github.com/flotilla-org/wheelhouse"
+ref = "main"
+
+[[repository]]
+name = "porthole"
+url = "https://github.com/flotilla-org/porthole"
+ref = "main"
+
+[[repository]]
+name = "jackstay"
+url = "https://github.com/flotilla-org/jackstay"
+ref = "main"
+
+[[repository]]
+name = "fearnought"
+url = "https://github.com/flotilla-org/fearnought"
+ref = "main"
+
+[[repository]]
+name = "luchs"
+url = "https://github.com/flotilla-org/luchs"
+ref = "main"
+
+[[repository]]
+name = "spyglass"
+url = "https://github.com/flotilla-org/spyglass"
+ref = "main"
+
+# katzensteg transfers to flotilla-org before the window; both URLs map into the tree.
+[[repository]]
+name = "katzensteg"
+url = "https://github.com/rjwittams/katzensteg"
+ref = "main"
+aliases = ["flotilla-org/katzensteg"]

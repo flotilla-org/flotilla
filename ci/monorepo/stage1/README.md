@@ -1,0 +1,77 @@
+# Monorepo stage 1
+
+`stage1.py` turns the twelve repositories' current heads into one tree: flotilla-org/flotilla with each repository's history beneath its own directory. It builds as one Cargo workspace, and CI runs each project's jobs only when that project is affected (#4791). It reads whatever the heads are when it runs. Nothing in it names a commit, so the same command makes the real tree on the day of the combine.
+
+```sh
+python3 -m venv /tmp/stage1-venv && /tmp/stage1-venv/bin/pip install -r ci/monorepo/stage1/requirements.txt
+PATH=/tmp/stage1-venv/bin:$PATH python3 ci/monorepo/stage1/stage1.py --work "$(mktemp -d)"
+#   --ref NAME=REV     clone that revision instead of repos.toml's ref (main)
+#   --source NAME=URL  clone from there instead (a URL or a local path)
+#   --no-lock          skip `cargo update`
+```
+
+The tree is `<work>/tree` on branch `monorepo-stage1`. `<work>/heads.json` records each repository's commit. The tool needs git, git-filter-repo, cargo and the Python packages in `requirements.txt`.
+
+## Steps
+
+Each step is a commit or a merge, so the history shows what the tool did and what was written by hand.
+
+| Step | Module | What it does |
+|---|---|---|
+| Clone | `stage1.py`, `repos.toml` | Clones each repository at its ref. flotilla comes first and keeps first-parent history. |
+| Rewrite | `stage1.py` | `git filter-repo --to-subdirectory-filter <name>` moves each history beneath `<name>/`, flotilla's under `flotilla/`. |
+| Merge | `stage1.py` | Merges each in turn with `--no-ff --allow-unrelated-histories`. |
+| Fold | `workspace.py` | Builds one root workspace (decision 1). See the list below. |
+| Root files | `root_files.py` | Writes one `rust-toolchain.toml` (one channel; components and targets unioned), one `.cargo/config.toml` (unioned, refusing conflicts), flotilla's nextest configuration, and `/target/` in a root `.gitignore`. |
+| Workflows | `workflows.py` | Moves every workflow to the root. See the list below. |
+| Patches | `patches/*.patch` | The hand fixes, applied in name order with `git am --3way`, one commit each. |
+| Lock | `stage1.py` | Runs `cargo update` (decision 5). The lock is generated, never patched. |
+
+The fold step:
+
+- Puts a version-only `[workspace.dependencies]` table at the root. Features stay with each crate.
+- Turns git dependencies on tree repositories into in-tree paths.
+- Unions the members, excludes and profiles, refusing conflicts.
+- Inlines inherited package fields and lints, so nothing changes per crate.
+- Checks itself: every crate's dependency declarations from `cargo metadata` (kind, target, features, defaults, optional, compatible version) must be the same before and after the fold.
+- Leaves inline, and lists in the commit, any requirement whose majors split, such as `toml` 0.8 and 1.
+
+The workflows step:
+
+- Gives non-flotilla files a `<project>-` prefix and prefixes their names with `<project>:`.
+- Runs steps in the project's directory, with `CARGO_TARGET_DIR: target`, so each project's `target/...` paths still hold.
+- Maps paths and `hashFiles` to tree paths.
+- Drops checkouts of other tree repositories, because the tree already has them.
+- Gates pull request jobs on a `select` job (`flotilla/ci/affected/select-project.sh`).
+
+## Selection
+
+`flotilla/ci/affected/selection.py --gate <project>` decides whether a project's jobs run:
+
+- Every project runs on an event that is not a pull request, or when an input every project reads changes: the lock, the root manifest, the toolchain, `.cargo/`, `.config/nextest.toml`, or flotilla's `ci/affected/` and `ci/toolchain/`.
+- Otherwise a project runs when a file beneath it changes, when a changed package or read file reaches one of its packages through Cargo's graph, or when a project it builds against outside Cargo changes (`NON_RUST_READS`: wheelhouse reads cleat, jackstay and binnacle; katzensteg reads cleat and jackstay).
+- A change to a project's own workflow runs only that project.
+
+flotilla's own Test and Clippy job selection (`select-job.sh`) is narrowed to flotilla's packages in the tree.
+
+## Patches
+
+The fixes that need judgement are patches, so a fresh head that moved under one stops the run. Nothing is silently skipped. Name each patch `NN-<project>-<what>.patch`. Each comes from a commit on a tree made by this tool, and its message says why. To add or refresh one:
+
+```sh
+python3 ci/monorepo/stage1/stage1.py --work "$work" --no-lock   # stops at a patch that no longer applies
+cd "$work/tree"                  # resolve it: edit, git add <paths>, git am --continue
+git format-patch -1 <commit> --stdout > ci/monorepo/stage1/patches/NN-<project>-<what>.patch
+```
+
+A patch that its project has since merged upstream applies as empty. The run reports it, and it can be deleted. Fixes that work in both layouts belong in the project's own repository instead (see the tool's pull request for the list).
+
+## Tests
+
+```sh
+PATH=/tmp/stage1-venv/bin:$PATH python3 -m unittest discover -s ci/monorepo/stage1 -p 'test_*.py'
+python3 -m unittest discover -s ci/affected -p test_selection.py
+python3 -m unittest discover -s ci/build-graph -p test_check.py
+```
+
+Stage 2 deletes this directory along with the per-project CI it rewrites.
