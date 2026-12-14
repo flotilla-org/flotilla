@@ -105,6 +105,29 @@ class PromoteTests(unittest.TestCase):
             self.assertEqual(promote.validate_run(run, 991)["flotilla"], "a" * 40)
             promote.validate_jobs(self.jobs_on(promote, ref), run)
 
+    def test_a_tree_run_records_the_tree_commit_as_its_cleat_source(self):
+        # #4791: the tree's workflow has no cleat_sha input; Cleat is built from the tree commit.
+        promote = load("lab-fleet-promote")
+        run = self.run_on("main")
+        payload = json.loads(run["event_payload"])
+        payload["inputs"] = {"flotilla_sha": "C" * 40, "mattpocock_skills_sha": "d" * 40, "rjw_skills_sha": "e" * 40}
+        run["event_payload"] = json.dumps(payload)
+        sources = promote.validate_run(run, 991)
+        self.assertEqual((sources["flotilla"], sources["cleat"]), ("c" * 40, "c" * 40))
+        # A repository run's declared cleat_sha stays its own, and an empty one is refused.
+        payload["inputs"]["cleat_sha"] = "b" * 40
+        run["event_payload"] = json.dumps(payload)
+        self.assertEqual(promote.validate_run(run, 991)["cleat"], "b" * 40)
+        payload["inputs"]["cleat_sha"] = ""
+        run["event_payload"] = json.dumps(payload)
+        with self.assertRaisesRegex(promote.PromotionError, "invalid cleat source commit"):
+            promote.validate_run(run, 991)
+        del payload["inputs"]["cleat_sha"]
+        payload["inputs"]["flotilla_sha"] = ""
+        run["event_payload"] = json.dumps(payload)
+        with self.assertRaisesRegex(promote.PromotionError, "invalid flotilla source commit"):
+            promote.validate_run(run, 991)
+
     def test_a_payload_ref_that_disagrees_with_the_run_is_refused(self):
         promote = load("lab-fleet-promote")
         with self.assertRaisesRegex(promote.PromotionError, "does not match its run ref"):

@@ -34,31 +34,75 @@ class Refusals(unittest.TestCase):
                     self.assertIn('installed sha256=' + '0' * 64, errors[0])
                     self.assertIn('generation sha256=', errors[0])
 
-    # Contract: a generation whose manifest pairs a Cleat older than the
-    # declared CLEAT_NEW_REVISION is refused, naming both revisions (#4051).
+    @staticmethod
+    def source_checkout(directory, tree):
+        """A generation source checkout: flotilla's own repository, or flotilla/ in a tree (#4791)."""
+        root = Path(directory)
+        if tree:
+            for name in ('Cargo.toml', 'Cargo.lock', 'flotilla/Cargo.toml', 'cleat/crates/cleat/Cargo.toml'):
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text('')
+            root = root / 'flotilla'
+        else:
+            (root / '.git').mkdir()
+        revisions = root / preroll.cleat_pairing.REVISIONS
+        revisions.parent.mkdir(parents=True, exist_ok=True)
+        revisions.write_bytes((ROOT / preroll.cleat_pairing.REVISIONS).read_bytes())
+        return root
+
+    # Contract: from flotilla's own repository, a generation whose manifest pairs
+    # a Cleat older than the declared CLEAT_NEW_REVISION is refused, naming both
+    # revisions (#4051).
     def test_older_cleat_pairing_refused(self):
         declared = preroll.cleat_pairing.declared_revision(ROOT)
         older = '1' * 40
         def git(args, **kwargs):
             # Fake the git boundary: the older pin is not a descendant.
             return subprocess.CompletedProcess(args, 1 if args[0] == 'merge-base' else 0, '', '')
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as checkout:
+            root = self.source_checkout(checkout, tree=False)
             manifest = Path(directory) / 'generation.json'
-            manifest.write_text(json.dumps({'generation': 'gen-1', 'sources': {'cleat': older}}))
-            errors = preroll.check(ROOT, 'gen-1', lambda host, request: [], manifest, git)
+            manifest.write_text(json.dumps({'generation': 'gen-1', 'sources': {'flotilla': '2' * 40, 'cleat': declared}}))
+            self.assertEqual(preroll.check_cleat_pairing(root, 'gen-1', manifest, git), [])
+            manifest.write_text(json.dumps({'generation': 'gen-1', 'sources': {'flotilla': '2' * 40, 'cleat': older}}))
+            errors = preroll.check_cleat_pairing(root, 'gen-1', manifest, git)
         self.assertEqual(len(errors), 1)
         self.assertIn(older, errors[0])
         self.assertIn(declared, errors[0])
 
-    # Contract: a manifest for another generation, or without a cleat pin, refuses.
+    # Contract: from a tree checkout, one tree commit builds both (#4791). A
+    # generation whose manifest pins a Cleat other than its Flotilla's tree
+    # commit is refused, naming both; no Cleat history is consulted.
+    def test_tree_cleat_from_another_commit_refused(self):
+        tree, other = '1' * 40, '2' * 40
+        def git(args, **kwargs):
+            raise AssertionError(f'a tree generation needs no cleat history: {args}')
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as checkout:
+            root = self.source_checkout(checkout, tree=True)
+            manifest = Path(directory) / 'generation.json'
+            manifest.write_text(json.dumps({'generation': 'gen-1', 'sources': {'flotilla': tree, 'cleat': tree}}))
+            self.assertEqual(preroll.check_cleat_pairing(root, 'gen-1', manifest, git), [])
+            manifest.write_text(json.dumps({'generation': 'gen-1', 'sources': {'flotilla': tree, 'cleat': other}}))
+            errors = preroll.check_cleat_pairing(root, 'gen-1', manifest, git)
+        self.assertEqual(len(errors), 1)
+        self.assertIn(tree, errors[0])
+        self.assertIn(other, errors[0])
+
+    # Contract: a manifest for another generation, or without usable pins, refuses.
     def test_unusable_manifest_refused(self):
-        for name, document in [('other generation', {'generation': 'gen-2', 'sources': {'cleat': '1' * 40}}),
-                               ('no cleat pin', {'generation': 'gen-1', 'sources': {}}),
-                               ('abbreviated pin', {'generation': 'gen-1', 'sources': {'cleat': '11246d09'}})]:
-            with self.subTest(name), tempfile.TemporaryDirectory() as directory:
+        cases = [(False, 'other generation', {'generation': 'gen-2', 'sources': {'cleat': '1' * 40}}),
+                 (False, 'no cleat pin', {'generation': 'gen-1', 'sources': {}}),
+                 (False, 'abbreviated pin', {'generation': 'gen-1', 'sources': {'cleat': '11246d09'}}),
+                 (True, 'other generation', {'generation': 'gen-2', 'sources': {'flotilla': '1' * 40, 'cleat': '1' * 40}}),
+                 (True, 'no cleat pin', {'generation': 'gen-1', 'sources': {'flotilla': '1' * 40}}),
+                 (True, 'no flotilla pin', {'generation': 'gen-1', 'sources': {'cleat': '1' * 40}}),
+                 (True, 'abbreviated pins', {'generation': 'gen-1', 'sources': {'flotilla': '11246d09', 'cleat': '11246d09'}})]
+        for tree, name, document in cases:
+            with self.subTest(name, tree=tree), tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as checkout:
+                root = self.source_checkout(checkout, tree)
                 manifest = Path(directory) / 'generation.json'
                 manifest.write_text(json.dumps(document))
-                errors = preroll.check_cleat_pairing(ROOT, 'gen-1', manifest, None)
+                errors = preroll.check_cleat_pairing(root, 'gen-1', manifest, None)
                 self.assertEqual(len(errors), 1)
 
     # Transport glue: raclette uses guest-exec's envelope; comte uses direct
@@ -112,7 +156,9 @@ class Refusals(unittest.TestCase):
                                'exec(program.replace("os.path.expanduser(p)", mapped))\n')
             wrapper.chmod(0o755)
             manifest = fixture / 'generation.json'
-            manifest.write_text(json.dumps({'generation': 'gen-1', 'sources': {'cleat': preroll.cleat_pairing.declared_revision(ROOT)}}))
+            # Passes from either layout: the declared Cleat, and the same commit as Flotilla.
+            declared = preroll.cleat_pairing.declared_revision(ROOT)
+            manifest.write_text(json.dumps({'generation': 'gen-1', 'sources': {'flotilla': declared, 'cleat': declared}}))
             command = [str(ROOT / 'scripts/fleet-preroll-checks.sh'), 'gen-1',
                        '--manifest', str(manifest),
                        '--host-command', str(wrapper)]
