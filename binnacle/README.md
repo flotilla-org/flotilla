@@ -15,3 +15,7 @@ Status: planning. The design is being worked out as a wayfinder map: the issue l
 - `crates/binnacle-layout/`: the portable Layout document (a table's View Spec, order, pins, sizes and band thicknesses) as JSON or CBOR, with its JSON Schema in `layout.schema.json`.
 - `crates/binnacle-testkit/`: the scenario harness and Snapshot text renderer that tests share (not published).
 - `docs/research/`: cited research notes that feed the map's decisions.
+
+## License
+
+Dual-licensed under the Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE)) or the MIT license ([LICENSE-MIT](LICENSE-MIT)), at your option.
