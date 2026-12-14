@@ -19,18 +19,22 @@ BASE_CRATES = (
 )
 
 
+# This repository's root, where main() finds the members it checks.
+REPOSITORY = Path(__file__).resolve().parents[2]
+
+
 def package(name, normal=(), dev=(), build=(), features=None, source=None):
     return {
         "id": name, "name": name, "features": features or {}, "source": source,
         # As cargo metadata reports it: a workspace crate's manifest beneath the root, an external one's elsewhere.
-        "manifest_path": f"/repo/crates/{name}/Cargo.toml" if source is None else f"/registry/{name}/Cargo.toml",
+        "manifest_path": str(REPOSITORY / "crates" / name / "Cargo.toml") if source is None else f"/registry/{name}/Cargo.toml",
         "dependencies": [{"name": target, "kind": kind, "rename": None, "features": []}
                          for kind, targets in ((None, normal), ("dev", dev), ("build", build)) for target in targets],
     }
 
 
 def graph(*packages):
-    return {"packages": packages, "workspace_members": [package["id"] for package in packages], "workspace_root": "/repo"}
+    return {"packages": packages, "workspace_members": [package["id"] for package in packages], "workspace_root": str(REPOSITORY)}
 
 
 class BuildGraphContract(unittest.TestCase):
