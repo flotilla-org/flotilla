@@ -5,6 +5,9 @@
 //! and the agent's other capture ports on this host, so tests that capture
 //! take turns. The captured path (a redirected connection becoming a CONNECT)
 //! is the agent's own test; the kernel's redirect is `tools/test-agent-egress.sh`.
+//! Egress capture runs through the SSH stand-in gateway, a TCP-served host and
+//! Unix-socket upstreams, which Windows refuses: these tests run on Unix only.
+#![cfg(unix)]
 use drydock::{
     HostConnection,
     agent::stand_in::Gateway,

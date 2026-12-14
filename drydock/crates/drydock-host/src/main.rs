@@ -14,24 +14,45 @@ async fn main() -> std::io::Result<()> {
     registry.insert("e2b".into(), std::sync::Arc::new(drydock_host::e2b::E2bModule::new()));
     #[cfg(target_os = "linux")]
     registry.insert("firecracker".into(), std::sync::Arc::new(drydock_host::firecracker::FirecrackerModule));
+    #[cfg(windows)]
+    registry.insert("hyperv".into(), std::sync::Arc::new(drydock_host::hyperv::HyperVModule));
+    #[cfg(unix)]
     registry.insert("local".into(), std::sync::Arc::new(drydock_host::local::LocalModule));
     registry.insert("runtime".into(), std::sync::Arc::new(drydock_host::runtime::RuntimeModule));
     registry.insert("archil".into(), std::sync::Arc::new(drydock_host::archil::ArchilModule::new()?));
     registry.insert("sail".into(), std::sync::Arc::new(drydock_host::sail::SailModule::new()?));
     registry.insert("sprites".into(), std::sync::Arc::new(drydock_host::sprites::SpritesModule::new()?));
+    #[cfg(unix)]
     registry.insert("ssh_host".into(), std::sync::Arc::new(drydock_host::ssh_host::SshHostModule));
     registry.insert("tensorlake".into(), std::sync::Arc::new(drydock_host::tensorlake::TensorlakeModule::new()?));
     let host = Host::new(registry);
+    serve(host, &args).await
+}
+
+#[cfg(unix)]
+async fn serve(host: Host, args: &[String]) -> std::io::Result<()> {
     // Register SIGTERM before binding so managed shutdown always drains streams.
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let shutdown = async move {
         tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = terminate.recv() => {} }
     };
-    match args.as_slice() {
+    match args {
         [flag, path] if flag == "--unix" => host.serve_unix(path, shutdown).await,
         [flag, address, token_flag, path] if flag == "--tcp" && token_flag == "--token-file" => {
             host.serve_tcp(address.parse().map_err(std::io::Error::other)?, path, shutdown).await
         }
         _ => Err(std::io::Error::other("usage: drydock-host --unix PATH | --tcp LOOPBACK:PORT --token-file PATH")),
+    }
+}
+
+/// On Windows the host serves one named pipe, which only this account can open.
+#[cfg(windows)]
+async fn serve(host: Host, args: &[String]) -> std::io::Result<()> {
+    let shutdown = async move {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    match args {
+        [flag, name] if flag == "--pipe" => host.serve_pipe(name, shutdown).await,
+        _ => Err(std::io::Error::other("usage: drydock-host --pipe \\\\.\\pipe\\NAME")),
     }
 }

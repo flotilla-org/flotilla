@@ -12,6 +12,8 @@ use tokio::{
 };
 
 pub mod http;
+/// OpenSSH forwards the agent's Unix socket, so this is Unix only.
+#[cfg(unix)]
 pub mod ssh;
 pub mod tcp;
 #[cfg(feature = "websocket")]
@@ -34,6 +36,7 @@ impl Listener for Box<dyn Listener> {
         (**self).accept().await
     }
 }
+#[cfg(unix)]
 #[async_trait]
 impl Listener for tokio::net::UnixListener {
     async fn accept(&mut self) -> io::Result<ByteStream> {

@@ -5,8 +5,12 @@ pub mod docker_sandboxes;
 pub mod e2b;
 #[cfg(target_os = "linux")]
 pub mod firecracker;
+/// Linux guests as Hyper-V VMs; the module itself is Windows only.
+pub mod hyperv;
 pub mod kit;
 pub use drydock_provider as module;
+/// Host-direct vessels on this machine: a Unix process tree and its scope.
+#[cfg(unix)]
 pub mod local;
 pub use drydock_oci as oci;
 pub mod archil;
@@ -14,15 +18,12 @@ pub mod reference;
 pub mod runtime;
 pub mod sail;
 pub mod sprites;
+/// Host-direct vessels over OpenSSH, which forwards the agent's Unix socket.
+#[cfg(unix)]
 pub mod ssh_host;
 pub mod tensorlake;
-use axum::{
-    Router,
-    extract::Request,
-    http::{StatusCode, header},
-    middleware::{self, Next},
-    response::IntoResponse,
-};
+pub mod vm;
+use axum::Router;
 use drydock_client::{
     Error,
     api::{ConfigUpdate, ProviderApi, router},
@@ -97,6 +98,7 @@ impl Host {
         router(Arc::new(self.clone()), self.stopping.subscribe())
     }
     /// The supervisor owns the private 0700 directory; the socket is 0600.
+    #[cfg(unix)]
     pub async fn serve_unix<F: std::future::Future<Output = ()> + Send + 'static>(
         &self,
         path: impl AsRef<std::path::Path>,
@@ -112,6 +114,23 @@ impl Host {
             })
             .await
     }
+    /// A named pipe only this account can open (rigging's Local Endpoint):
+    /// the pipe's access control is the caller check.
+    #[cfg(windows)]
+    pub async fn serve_pipe<F: std::future::Future<Output = ()> + Send + 'static>(
+        &self,
+        name: impl AsRef<std::path::Path>,
+        shutdown: F,
+    ) -> std::io::Result<()> {
+        let stopping = self.stopping.clone();
+        rigging_http_serve::PipeServer::bind(name)?
+            .serve(self.router(), rigging_http_serve::Caller::<()>::Custom(()), async move {
+                shutdown.await;
+                stopping.send_replace(true);
+            })
+            .await
+    }
+    #[cfg(unix)]
     pub async fn serve_tcp<F: std::future::Future<Output = ()> + Send + 'static>(
         &self,
         address: std::net::SocketAddr,
@@ -121,6 +140,7 @@ impl Host {
         let server = rigging_http_serve::TcpServer::bind(address, token_file).await?;
         self.serve_bound_tcp(server, shutdown).await
     }
+    #[cfg(unix)]
     /// Serve an already-bound Rigging listener, e.g. to discover a port-0 address
     /// without dropping and racing to rebind the port. Authentication stays shared.
     pub async fn serve_bound_tcp<F: std::future::Future<Output = ()> + Send + 'static>(
@@ -129,6 +149,12 @@ impl Host {
         shutdown: F,
     ) -> std::io::Result<()> {
         // The host protocol specifies bearer auth, so disallow rigging's optional cookie mode.
+        use axum::{
+            extract::Request,
+            http::{StatusCode, header},
+            middleware::{self, Next},
+            response::IntoResponse,
+        };
         let router = self.router().layer(middleware::from_fn(|req: Request, next: Next| async move {
             if req.headers().contains_key(header::AUTHORIZATION) { next.run(req).await } else { StatusCode::UNAUTHORIZED.into_response() }
         }));

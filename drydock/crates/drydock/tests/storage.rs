@@ -1,6 +1,8 @@
 //! Named storage through drydockd's API, against the reference module: each
 //! mount is checked against the declared storage, and what the modelled
 //! vendor refuses or reports passes through.
+#[path = "../../drydock-host/tests/support/local.rs"]
+mod local;
 #[path = "../../drydock-host/tests/support/public_server.rs"]
 mod public_server;
 use drydock::{api::ProviderApi, client::Client, runtime::Runtime};
@@ -17,9 +19,8 @@ struct Harness {
 impl Harness {
     /// One reference instance, `a`, with these settings and configuration keys.
     async fn start(settings: Value, keys: Value) -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::set_permissions(dir.path(), std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
-        let client = public_server::client(Runtime::new(reference::registry()), dir.path().join("drydock.sock")).await;
+        let dir = local::private_dir();
+        let client = public_server::client(Runtime::new(reference::registry()), local::endpoint(dir.path(), "drydock")).await;
         let mut provider = json!({"module": "reference", "settings": settings});
         provider.as_object_mut().unwrap().extend(keys.as_object().unwrap().clone());
         let (status, _) = client.wire(Method::PUT, &["v1", "config"], &[], Some(&json!({"providers": {"a": provider}}))).await.unwrap();

@@ -111,7 +111,7 @@ impl Harness {
         let socket = reference.clone();
         let host = tokio::spawn(async move { drydock_host::Host::new(registry).serve_unix(socket, std::future::pending()).await.unwrap() });
         for _ in 0..200 {
-            if Client::unix(&reference).unwrap().hello().await.is_ok() {
+            if Client::local(&reference).unwrap().hello().await.is_ok() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -128,7 +128,7 @@ impl Harness {
         let socket = run.join("api.sock");
         let (serving, path) = (daemon.clone(), socket.clone());
         let server = tokio::spawn(async move { serving.serve(&path, std::future::pending()).await.unwrap() });
-        let api = Client::unix(&socket).unwrap();
+        let api = Client::local(&socket).unwrap();
         for _ in 0..200 {
             if api.hello().await.is_ok() {
                 break;

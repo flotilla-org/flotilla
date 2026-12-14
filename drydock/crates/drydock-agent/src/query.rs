@@ -1,5 +1,5 @@
 //! Query strings, one type per route family, written by the client and read
-//! by the server. Unknown parameters are refused, so a misspelt option is an
+//! by the server, and the client's encoding of route segments. Unknown parameters are refused, so a misspelt option is an
 //! error rather than silently ignored. Absent options are left out.
 use crate::FileOptions;
 use serde::{Deserialize, Serialize};
@@ -113,4 +113,16 @@ pub(crate) fn encode(value: &impl Serialize) -> std::io::Result<String> {
 pub(crate) struct ReadQuery {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub follow: bool,
+}
+/// Percent-encode an ID as one route segment. Only unreserved bytes stay,
+/// so an ID containing `/` still names one segment.
+pub(crate) fn encode_segment(id: &str) -> String {
+    const SET: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC.remove(b'-').remove(b'_').remove(b'.').remove(b'~');
+    percent_encoding::utf8_percent_encode(id, SET).to_string()
+}
+/// Percent-encode a path for a route tail. Unreserved bytes and `/` stay.
+pub(crate) fn encode_path(path: &std::path::Path) -> String {
+    const SET: &percent_encoding::AsciiSet =
+        &percent_encoding::NON_ALPHANUMERIC.remove(b'/').remove(b'-').remove(b'_').remove(b'.').remove(b'~');
+    percent_encoding::percent_encode(path.as_os_str().as_encoded_bytes(), SET).to_string()
 }

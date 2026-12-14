@@ -66,7 +66,7 @@ pub async fn pull(
 async fn pull_layer(registry: &Registry, repository: &str, layer: &Descriptor, tar: &Path, budget: u64) -> Result<u64> {
     let gzip = GZIP_LAYERS.contains(&layer.media_type.as_str());
     if !gzip && layer.media_type != PLAIN_LAYER {
-        return Err(refused(format!("the Firecracker module reads gzip and plain tar layers, not {}", layer.media_type)));
+        return Err(refused(format!("drydock reads gzip and plain tar layers, not {}", layer.media_type)));
     }
     let pulled = tar.with_extension("pulled");
     let mut file = BufWriter::new(File::create(&pulled).map_err(|e| internal("cannot store a layer", e))?);
@@ -369,10 +369,14 @@ where
     probe().await.map_err(|error| format!("mke2fs cannot make a filesystem from a tar (it needs e2fsprogs built with libarchive): {error}"))
 }
 
+/// The prefix of a probe's directory in `work`.
+const PROBE_PREFIX: &str = "mke2fs-probe-";
+
 /// The trial [`mke2fs_ready`] runs: a one-file tar into a small image in
-/// `work`, the same call prepare makes. mke2fs's own words on failure.
+/// `work`, the same call prepare makes. mke2fs's own words on failure. Its
+/// directory goes with it; one a killed process left is [`clear_probes`]'.
 pub async fn mke2fs_probe(program: &Path, work: &Path) -> std::result::Result<(), String> {
-    let dir = tempfile::Builder::new().prefix("mke2fs-probe-").tempdir_in(work).map_err(|e| e.to_string())?;
+    let dir = tempfile::Builder::new().prefix(PROBE_PREFIX).tempdir_in(work).map_err(|e| e.to_string())?;
     let tar = dir.path().join("probe.tar");
     let mut builder = tar::Builder::new(File::create(&tar).map_err(|e| e.to_string())?);
     let mut header = tar::Header::new_gnu();
@@ -387,19 +391,32 @@ pub async fn mke2fs_probe(program: &Path, work: &Path) -> std::result::Result<()
     }
 }
 
+/// Removes the probe directories a process that ended mid-probe left in
+/// `work`. A module calls it when it configures, before its first probe.
+pub fn clear_probes(work: &Path) {
+    let Ok(entries) = std::fs::read_dir(work) else { return };
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(PROBE_PREFIX)
+            && let Err(error) = std::fs::remove_dir_all(entry.path())
+        {
+            tracing::warn!(path = %entry.path().display(), %error, "cannot remove a left-behind mke2fs probe");
+        }
+    }
+}
+
 /// An ext4 filesystem in the file `image`, `bytes` long and sparse, holding
-/// `tar` when given. Its root is root's: mke2fs would otherwise give it to
-/// the user running it.
+/// `tar` when given, made with the arguments the Hyper-V builder uses too.
 pub async fn mke2fs(program: &Path, image: &Path, bytes: u64, tar: Option<(&Path, u64)>) -> Result<()> {
     let file = File::create(image).map_err(|e| internal(format!("cannot create {}", image.display()), e))?;
     file.set_len(bytes).map_err(|e| internal(format!("cannot size {}", image.display()), e))?;
     drop(file);
     let mut command = tokio::process::Command::new(program);
-    command.args(["-q", "-F", "-t", "ext4", "-b", "4096", "-E", "root_owner=0:0"]);
-    if let Some((tar, inodes)) = tar {
-        command.arg("-N").arg(inodes.to_string()).arg("-d").arg(tar);
-    }
-    command.arg(image);
+    // A caller that gives up ends mke2fs too, so its files close and its
+    // directory can go.
+    command.kill_on_drop(true);
+    let text = |path: &Path| path.to_string_lossy().into_owned();
+    let tar = tar.map(|(tar, inodes)| (text(tar), inodes));
+    command.args(drydock_init::builder::mke2fs_arguments(&text(image), tar.as_ref().map(|(tar, inodes)| (tar.as_str(), *inodes))));
     let output = command.output().await.map_err(|e| internal(format!("cannot run {}", program.display()), e))?;
     if !output.status.success() {
         let _ = std::fs::remove_file(image);
@@ -693,5 +710,23 @@ mod tests {
         assert_eq!(found, expected);
         let files: BTreeSet<String> = found.iter().filter(|(_, n)| !matches!(n, Node::Dir(_))).map(|(p, _)| format!("/{p}")).collect();
         assert_eq!(flattened.files, files);
+    }
+
+    // A probe leaves nothing in `work`, whether mke2fs works or not; and the
+    // probe directories a killed process left are cleared, while the rest of
+    // `work` (a prepare's scratch, say) stays.
+    #[tokio::test]
+    async fn probes_leave_no_directory_behind() {
+        let work = tempfile::tempdir().unwrap();
+        let missing = work.path().join("no-such-mke2fs");
+        assert!(mke2fs_probe(&missing, work.path()).await.is_err());
+        assert_eq!(std::fs::read_dir(work.path()).unwrap().count(), 0, "a failed probe leaves its directory");
+        let left = work.path().join(format!("{PROBE_PREFIX}killed"));
+        std::fs::create_dir_all(left.join("inside")).unwrap();
+        std::fs::write(left.join("probe.tar"), b"tar").unwrap();
+        std::fs::create_dir(work.path().join("prepare-running")).unwrap();
+        clear_probes(work.path());
+        let kept: Vec<_> = std::fs::read_dir(work.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(kept, ["prepare-running"]);
     }
 }

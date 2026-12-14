@@ -40,6 +40,10 @@ impl fmt::Display for Vendor {
     }
 }
 impl Vendor {
+    /// An I/O failure of this vendor's module while `doing`.
+    pub fn io_failure(self, doing: impl fmt::Display) -> impl FnOnce(std::io::Error) -> ProtocolError {
+        move |e| ProtocolError::Internal { reason: format!("{self} module: {doing}"), provider_error: e.to_string() }
+    }
     /// A successful answer missing what drydock needs. Its contents are
     /// never diagnostic text: they can hold reach recipes or guest output.
     pub fn bad_response(self) -> ProtocolError {

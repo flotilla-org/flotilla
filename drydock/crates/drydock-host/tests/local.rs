@@ -3,6 +3,8 @@
 #![cfg(target_os = "linux")]
 #[path = "support/agent.rs"]
 mod agent;
+#[path = "support/local.rs"]
+mod local;
 #[path = "support/public_server.rs"]
 mod public_server;
 use drydock::{

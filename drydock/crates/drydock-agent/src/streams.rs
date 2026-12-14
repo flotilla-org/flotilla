@@ -23,11 +23,6 @@ use std::{
 };
 use tokio::sync::oneshot;
 
-/// How long an outward connection waits to be claimed before it is closed.
-pub const CLAIM_DEADLINE: Duration = Duration::from_secs(30);
-/// How long an inward stream may take to reach its target.
-pub const CONNECT_DEADLINE: Duration = Duration::from_secs(10);
-
 /// The request's upgrade, and the reply that completes it. Anything other
 /// than a byte-stream request is refused.
 fn upgrade(operation: &str, subject: &str, request: &mut Request) -> Result<(hyper::upgrade::OnUpgrade, Response), AgentError> {

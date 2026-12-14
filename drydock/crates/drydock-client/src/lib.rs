@@ -118,8 +118,17 @@ pub struct Client {
     request_timeout: Duration,
 }
 impl Client {
-    pub fn unix(path: impl AsRef<Path>) -> Result<Self> {
-        let transport = Self::builder().unix_socket(path.as_ref().to_path_buf()).build().map_err(|e| Error::transport(&e))?;
+    /// The host at a Local Endpoint: a Unix socket, or on Windows the named
+    /// pipe of a rigging `LocalListener`, which only the owning account can
+    /// open. The pipe is opened as rigging's own Local Endpoint client opens
+    /// it (`ReqwestHttpClient::local`).
+    pub fn local(path: impl AsRef<Path>) -> Result<Self> {
+        let builder = Self::builder();
+        #[cfg(unix)]
+        let builder = builder.unix_socket(path.as_ref().to_path_buf());
+        #[cfg(windows)]
+        let builder = builder.windows_named_pipe(path.as_ref().as_os_str().to_owned());
+        let transport = builder.build().map_err(|e| Error::transport(&e))?;
         Ok(Self {
             base: Url::parse("http://localhost/").expect("constant URL"),
             bearer: None,
@@ -562,15 +571,35 @@ mod tests {
     async fn errors_keep_their_causes() {
         use api::ProviderApi;
         let dir = tempfile::tempdir().unwrap();
-        let missing = Client::unix(dir.path().join("missing.sock")).unwrap().hello().await.unwrap_err();
-        assert!(matches!(&missing, Error::Transport(cause) if cause.contains("No such file or directory")), "{missing}");
-        let path = dir.path().join("silent.sock");
-        let listener = tokio::net::UnixListener::bind(&path).unwrap();
-        let _held = tokio::spawn(async move {
-            let _connection = listener.accept().await;
-            std::future::pending::<()>().await
-        });
-        let silent = Client::unix(&path).unwrap().with_request_timeout(Duration::from_millis(50)).hello().await.unwrap_err();
+        // ENOENT on Unix, ERROR_FILE_NOT_FOUND for a pipe on Windows: both 2.
+        let missing = if cfg!(unix) {
+            dir.path().join("missing.sock")
+        } else {
+            format!(r"\\.\pipe\drydock-client-missing-{}", std::process::id()).into()
+        };
+        let missing = Client::local(missing).unwrap().hello().await.unwrap_err();
+        assert!(matches!(&missing, Error::Transport(cause) if cause.contains("os error 2")), "{missing}");
+        #[cfg(unix)]
+        let (path, _held) = {
+            let path = dir.path().join("silent.sock");
+            let listener = tokio::net::UnixListener::bind(&path).unwrap();
+            let held = tokio::spawn(async move {
+                let _connection = listener.accept().await;
+                std::future::pending::<()>().await
+            });
+            (path, held)
+        };
+        #[cfg(windows)]
+        let (path, _held) = {
+            let path = std::path::PathBuf::from(format!(r"\\.\pipe\drydock-client-silent-{}", std::process::id()));
+            let server = tokio::net::windows::named_pipe::ServerOptions::new().first_pipe_instance(true).create(&path).unwrap();
+            let held = tokio::spawn(async move {
+                let _connection = server.connect().await;
+                std::future::pending::<()>().await
+            });
+            (path, held)
+        };
+        let silent = Client::local(&path).unwrap().with_request_timeout(Duration::from_millis(50)).hello().await.unwrap_err();
         assert!(matches!(silent, Error::Timeout(_)), "{silent}");
     }
     // Malformed streams cannot retain more than the framing bound, and a

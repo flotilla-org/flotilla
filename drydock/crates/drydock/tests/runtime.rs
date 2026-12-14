@@ -1,3 +1,5 @@
+#[path = "../../drydock-host/tests/support/local.rs"]
+mod local;
 #[path = "../../drydock-host/tests/support/provider.rs"]
 mod provider;
 #[path = "../../drydock-host/tests/support/public_server.rs"]
@@ -9,7 +11,7 @@ use futures::{StreamExt, stream::BoxStream};
 use provider::{Control, ControlledModule};
 use reqwest::{Client, Method, Response};
 use serde_json::{Value, json};
-use std::{os::unix::fs::PermissionsExt, time::Duration};
+use std::time::Duration;
 use tokio::io::AsyncReadExt;
 
 struct Harness {
@@ -24,19 +26,23 @@ impl Harness {
         Self::with_host(Host::new(reference::registry())).await
     }
     async fn with_host(host: Host) -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let path = dir.path().join("host.sock");
+        let dir = local::private_dir();
+        let path = local::endpoint(dir.path(), "host");
         let (stop, rx) = tokio::sync::oneshot::channel();
         let socket = path.clone();
         let task = tokio::spawn(async move {
-            public_server::serve_unix(host, socket, async {
+            public_server::serve_local(host, socket, async {
                 let _ = rx.await;
             })
             .await
             .unwrap();
         });
-        let client = rigging_tls::client_builder().unix_socket(path.clone()).timeout(Duration::from_secs(30)).build().unwrap();
+        let builder = rigging_tls::client_builder();
+        #[cfg(unix)]
+        let builder = builder.unix_socket(path.clone());
+        #[cfg(windows)]
+        let builder = builder.windows_named_pipe(path.as_os_str().to_owned());
+        let client = builder.timeout(Duration::from_secs(30)).build().unwrap();
         wait_hello(&client).await;
         Self { _dir: dir, path, client, task, stop: Some(stop) }
     }
@@ -162,7 +168,7 @@ async fn hello_configuration_credentials_and_atomic_rejection() {
     h.credential("a", "TOP_SECRET").await;
     let prepared = h.prepared("a").await;
     let s = h.provision("a", "label", &prepared, 201).await;
-    let client = drydock::client::Client::unix(&h.path).unwrap();
+    let client = drydock::client::Client::local(&h.path).unwrap();
     let configuration: Configuration = serde_json::from_value(document(vec![provider("a", json!({})), provider("b", json!({}))])).unwrap();
     drydock::conformance::configuration_contract(&client, &configuration, "a", &s).await.unwrap();
 }
@@ -180,7 +186,7 @@ fn generated_label_lifecycle(tc: hegel::TestCase) {
     tokio::runtime::Runtime::new().unwrap().block_on(async {
         let h = Harness::start().await;
         h.normal().await;
-        let client = drydock::client::Client::unix(&h.path).unwrap();
+        let client = drydock::client::Client::local(&h.path).unwrap();
         drydock::conformance::lifecycle_sequence(&client, ["a", "b"], "generated", &steps).await.unwrap();
     });
 }
@@ -192,7 +198,7 @@ async fn concurrent_provision_and_event_resume() {
     let h = Harness::start().await;
     h.normal().await;
     let prepared = h.prepared("a").await;
-    let client = drydock::client::Client::unix(&h.path).unwrap();
+    let client = drydock::client::Client::local(&h.path).unwrap();
     let options: drydock::conformance::Options = serde_json::from_value(
         json!({"request":request("concurrent", &prepared),"scenarios":["prepare","lifecycle","observation","destroy"]}),
     )
@@ -208,7 +214,7 @@ async fn advisory_deny_all_fails_conformance() {
     let h = Harness::start().await;
     h.normal().await;
     let prepared = h.prepared("a").await;
-    let client = drydock::client::Client::unix(&h.path).unwrap();
+    let client = drydock::client::Client::local(&h.path).unwrap();
     let options: drydock::conformance::Options =
         serde_json::from_value(json!({"request":request("deny-all", &prepared),"scenarios":["prepare","egress"]})).unwrap();
     let report = drydock::conformance::run(&client, "a", &options).await;
@@ -220,7 +226,7 @@ async fn advisory_deny_all_fails_conformance() {
 #[tokio::test]
 async fn all_typed_error_classes() {
     let h = Harness::start().await;
-    let client = drydock::client::Client::unix(&h.path).unwrap();
+    let client = drydock::client::Client::local(&h.path).unwrap();
     let configuration: Configuration = serde_json::from_value(document(vec![provider("a", json!({}))])).unwrap();
     let mut report = drydock::conformance::Report::default();
     drydock::conformance::error_contract(&client, &configuration, &mut report).await;
@@ -233,7 +239,7 @@ async fn all_typed_error_classes() {
 async fn optional_operations_and_validation() {
     let h = Harness::start().await;
     h.normal().await;
-    let client = drydock::client::Client::unix(&h.path).unwrap();
+    let client = drydock::client::Client::local(&h.path).unwrap();
     let prepared = h.prepared("a").await;
     let request: ProvisionRequest = serde_json::from_value(request("optional", &prepared)).unwrap();
     drydock::conformance::optional_contract(&client, "a", "b", &request, &Default::default()).await.unwrap();
@@ -251,15 +257,17 @@ async fn relay_and_exec_round_trip() {
     h.normal().await;
     let prepared = h.prepared("a").await;
     let environment = h.provision("a", "streams", &prepared, 201).await;
-    let client = drydock::client::Client::unix(&h.path).unwrap();
+    let client = drydock::client::Client::local(&h.path).unwrap();
     drydock::conformance::stream_contract(&client, "a", &environment.id, &Default::default()).await.unwrap();
 }
 
 // Loopback hosts create a private token file, require bearer auth, and reject wrong tokens.
+// drydock-host serves TCP on Unix only; on Windows it serves its named pipe.
+#[cfg(unix)]
 #[tokio::test]
 async fn tcp_bearer_auth() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let dir = local::private_dir();
     let token = dir.path().join("token");
     let server = rigging_http_serve::TcpServer::bind("127.0.0.1:0".parse().unwrap(), &token).await.unwrap();
     let addr = server.local_addr().unwrap();
@@ -353,7 +361,7 @@ async fn shutdown_closes_event_stream() {
     h.normal().await;
     let prepared = h.prepared("a").await;
     let environment = h.provision("a", "shutdown", &prepared, 201).await;
-    let mut relay = drydock::client::Client::unix(&h.path).unwrap().relay("a", &environment.id).await.unwrap();
+    let mut relay = drydock::client::Client::local(&h.path).unwrap().relay("a", &environment.id).await.unwrap();
     let mut records = h.stream(None).await;
     records.next().await;
     h.stop.take().unwrap().send(()).unwrap();
@@ -517,7 +525,7 @@ async fn a_stopped_environment_is_not_taken_up() {
     h.credential("a", "one").await;
     let prepared = h.prepared("a").await;
     let made = h.provision("a", "vessel", &prepared, 201).await;
-    let client = drydock::client::Client::unix(&h.path).unwrap();
+    let client = drydock::client::Client::local(&h.path).unwrap();
     client.suspend("a", &made.id).await.unwrap();
     let request: ProvisionRequest = serde_json::from_value(request("vessel", &prepared)).unwrap();
     let failure = client.provision("a", &request).await.unwrap_err();
@@ -526,6 +534,8 @@ async fn a_stopped_environment_is_not_taken_up() {
 
 // Loopback enforcement belongs to Rigging, so the host must propagate its refusal
 // without creating a token file or introducing its own parallel bind/auth policy.
+// drydock-host serves TCP on Unix only.
+#[cfg(unix)]
 #[tokio::test]
 async fn tcp_refuses_nonloopback_bind() {
     let dir = tempfile::tempdir().unwrap();
@@ -600,7 +610,7 @@ async fn reference_polling_billing_transitions() {
     let h = Harness::start().await;
     h.normal().await;
     let prepared = h.prepared("a").await;
-    let client = drydock::client::Client::unix(&h.path).unwrap();
+    let client = drydock::client::Client::local(&h.path).unwrap();
     let options: drydock::conformance::Options = serde_json::from_value(
         json!({"request":request("polled", &prepared),"scenarios":["prepare","lifecycle","observation","destroy","metering"]}),
     )
@@ -618,7 +628,7 @@ async fn polled_provider_time_pause_and_authoritative_loss() {
     h.credential("a", "ready").await;
     let prepared = h.prepared("a").await;
     let environment = h.provision("a", "poll-contract", &prepared, 201).await;
-    let client = drydock::client::Client::unix(&h.path).unwrap();
+    let client = drydock::client::Client::local(&h.path).unwrap();
     let options: drydock::conformance::Options = serde_json::from_value(json!({"request":request("poll-probes", &prepared)})).unwrap();
     let mut report = drydock::conformance::Report::default();
     drydock::conformance::poll_contract(&client, "a", &options, &environment, &mut report).await;
@@ -1253,7 +1263,7 @@ async fn resume_succeeds_when_the_refresh_after_it_fails() {
     h.credential("a", "ready").await;
     let prepared = h.prepared("a").await;
     let environment = h.provision("a", "resume", &prepared, 201).await;
-    let client = drydock::client::Client::unix(&h.path).unwrap();
+    let client = drydock::client::Client::local(&h.path).unwrap();
     let token = client.suspend("a", &environment.id).await.unwrap();
     control.fail_inspect.store(true, std::sync::atomic::Ordering::SeqCst);
     client.resume("a", &environment.id, &token).await.unwrap();

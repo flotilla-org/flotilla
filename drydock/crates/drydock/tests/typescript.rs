@@ -1,5 +1,7 @@
 //! Optional-language integration enabled explicitly by the TypeScript CI command.
 //! Public conformance runs at Daemon; the child implements only the provider trait.
+//! The TypeScript host serves only `--unix`, so this runs on Unix hosts only.
+#![cfg(unix)]
 use drydock::{
     HostConnection,
     api::ProviderApi,
@@ -32,7 +34,7 @@ async fn typescript_reference_conforms_through_main_server() {
     let stdout = tokio::spawn(async move { tokio::io::copy(&mut stdout, &mut tokio::io::sink()).await.unwrap() });
     let mut stderr = child.stderr.take().unwrap();
     let stderr = tokio::spawn(async move { tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await.unwrap() });
-    let private = Client::unix(&private_socket).unwrap();
+    let private = Client::local(&private_socket).unwrap();
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             if private.hello().await.is_ok() {
@@ -80,7 +82,7 @@ settings = {{ seed_unlabelled = true }}
         .await
         .unwrap();
     });
-    let client = Client::unix(&public_socket).unwrap();
+    let client = Client::local(&public_socket).unwrap();
     tokio::time::timeout(Duration::from_secs(10), async {
         while client.hello().await.is_err() {
             tokio::time::sleep(Duration::from_millis(10)).await;

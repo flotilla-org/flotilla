@@ -2,37 +2,55 @@
 //! trust boundary: only drydock may reach it; outward forwards carry opaque IDs.
 mod activity;
 pub use activity::{ACTIVITY_PERIOD, Activity, ProcessTree};
+#[cfg(unix)]
 mod artifacts;
+#[cfg(unix)]
 mod caller;
 mod client;
+#[cfg(unix)]
 mod durable;
+#[cfg(unix)]
 mod egress;
 mod error;
-pub use egress::{AUTHORIZATION_PATH, CA_PATH, Egress, PROXY_PORT};
 pub mod events;
+#[cfg(unix)]
 mod fetch;
+#[cfg(unix)]
 mod files;
 mod frames;
+#[cfg(unix)]
 mod process;
 mod query;
 mod reach;
-pub use reach::{Attempt, Attempted, Attempts, DEFAULT_TIMEOUT_MS, Identity, MAX_TIMEOUT_MS, Outcome, Target, attempt};
+#[cfg(unix)]
+pub use reach::attempt;
+pub use reach::{Attempt, Attempted, Attempts, DEFAULT_TIMEOUT_MS, Identity, MAX_TIMEOUT_MS, Outcome, Target};
+#[cfg(unix)]
 mod rest;
 pub use error::{AgentError, ErrorKind};
+#[cfg(unix)]
 mod server;
+#[cfg(unix)]
 mod service;
+#[cfg(unix)]
 pub mod socket;
+#[cfg(unix)]
 pub mod stand_in;
+#[cfg(unix)]
 mod store;
+#[cfg(unix)]
 mod streams;
+#[cfg(unix)]
 pub mod tcp;
-pub use streams::{CLAIM_DEADLINE, CONNECT_DEADLINE};
+#[cfg(unix)]
 pub mod upgrade;
+#[cfg(unix)]
 pub use artifacts::{Collected, collect};
 pub use client::{Client, Download, ExecOutput, Process};
 pub use drydock_protocol::service::{ExitStatus, Service, ServiceInfo, ServiceOutput, ServiceState};
 use drydock_transport::ByteStream;
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
 pub use server::Agent;
 use std::{collections::BTreeMap, io, net::SocketAddr, path::PathBuf};
 
@@ -50,6 +68,15 @@ pub const FEATURES: &[&str] = &[
     "services",
     "activity",
 ];
+/// How long an outward connection waits to be claimed before it is closed.
+pub const CLAIM_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+/// How long an inward stream may take to reach its target.
+pub const CONNECT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+pub const CA_PATH: &str = "/opt/drydock/ca.pem";
+/// Where the controller puts the upstream's client credential: in the agent's
+/// own socket directory, which only the agent's user can enter.
+pub const AUTHORIZATION_PATH: &str = "/run/drydock/proxy-authorization";
+pub const PROXY_PORT: u16 = 15002;
 /// Fingerprint of the actual executable, including its linked implementation.
 pub fn fingerprint() -> io::Result<String> {
     use sha2::{Digest, Sha256};
@@ -134,6 +161,21 @@ pub struct EgressConfiguration {
     pub egress: Option<Egress>,
     pub ca: String,
 }
+/// One vessel-scoped host forward. No destination policy lives in this table.
+/// Explicit clients use http://127.0.0.1:15002 as HTTPS_PROXY.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Egress {
+    pub upstream: String,
+    /// A file holding the upstream's client credential as `user:secret`. The
+    /// agent reads it for every upstream CONNECT and sends it as Basic
+    /// `Proxy-Authorization`, replacing an explicit-proxy client's own; a
+    /// file it cannot read fails the connection. Keep it readable by the
+    /// agent's user alone, such as at [`AUTHORIZATION_PATH`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorization: Option<std::path::PathBuf>,
+}
+
 /// A configuration together with the entity tag the agent gave it. The tag
 /// changes whenever the configuration does and whenever the agent restarts.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -173,7 +215,10 @@ pub enum Endpoint {
 impl Endpoint {
     pub(crate) async fn connect_marked(&self, marked: bool) -> io::Result<ByteStream> {
         match self {
+            #[cfg(unix)]
             Self::Unix(path) => Ok(Box::new(tokio::net::UnixStream::connect(path).await?)),
+            #[cfg(not(unix))]
+            Self::Unix(path) => Err(no_unix_sockets(path)),
             Self::Tcp(addr) => {
                 if marked {
                     let socket = if addr.is_ipv4() { tokio::net::TcpSocket::new_v4()? } else { tokio::net::TcpSocket::new_v6()? };
@@ -462,6 +507,17 @@ pub struct Fetched {
 pub struct ArtifactLink {
     #[serde(default)]
     pub member: PathBuf,
+}
+/// The body of `POST /processes/{id}/signals`.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Signal {
+    pub signal: i32,
+}
+/// The refusal of a Unix-socket endpoint on a host without Unix sockets.
+#[cfg(not(unix))]
+pub(crate) fn no_unix_sockets(path: &std::path::Path) -> io::Error {
+    io::Error::new(io::ErrorKind::Unsupported, format!("{} is a Unix socket, which this Windows host does not offer", path.display()))
 }
 pub(crate) fn invalid(error: impl std::fmt::Display) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, error.to_string())

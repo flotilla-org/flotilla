@@ -70,3 +70,15 @@ jobs:
         run: rustup show
       - run: cargo clippy -p drydock-agent --all-targets --locked -- -D warnings
       - run: cargo test -p drydock-agent --locked
+  # The Hyper-V module and the named-pipe transport build only on Windows.
+  # GitHub's Windows runners have no nested Hyper-V, so live checks stay manual.
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust
+        run: rustup show
+      - run: cargo clippy -p drydock-host -p drydock -p drydock-client --bins --lib --tests --locked -- -D warnings
+      - run: cargo test -p drydock-host --locked --lib hyperv
+      - run: cargo test -p drydock-host --locked --test transport

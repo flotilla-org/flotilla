@@ -434,6 +434,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "crc32c"
+version = "0.6.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f132a176423ee852e8f0a35d43088d1850966b50745be818a88b76f64b1c6cb"
+dependencies = [
+ "rustc_version",
+]
+
+[[package]]
 name = "crc32fast"
 version = "1.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -549,6 +558,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -638,6 +648,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "chrono",
+ "crc32c",
  "data-encoding",
  "drydock",
  "drydock-agent",
@@ -679,6 +690,9 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+ "uuid",
+ "vhdx-core",
+ "windows-sys 0.61.2",
  "zbus",
 ]
 
@@ -2206,7 +2220,7 @@ dependencies = [
 [[package]]
 name = "rigging-http-client"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#f315f58accb70efc579117afcbdb4613f0f8c26a"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#c68e22025148658f376ffb7f362b0e1c52ec97e3"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2220,13 +2234,14 @@ dependencies = [
 [[package]]
 name = "rigging-http-serve"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#f315f58accb70efc579117afcbdb4613f0f8c26a"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#c68e22025148658f376ffb7f362b0e1c52ec97e3"
 dependencies = [
  "axum",
  "getrandom 0.3.4",
  "hyper",
  "hyper-util",
  "libc",
+ "rigging-stream",
  "sha2",
  "subtle",
  "tempfile",
@@ -2236,15 +2251,16 @@ dependencies = [
 [[package]]
 name = "rigging-paths"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#f315f58accb70efc579117afcbdb4613f0f8c26a"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#c68e22025148658f376ffb7f362b0e1c52ec97e3"
 dependencies = [
  "rigging-process",
+ "sha2",
 ]
 
 [[package]]
 name = "rigging-process"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#f315f58accb70efc579117afcbdb4613f0f8c26a"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#c68e22025148658f376ffb7f362b0e1c52ec97e3"
 dependencies = [
  "async-trait",
  "libc",
@@ -2252,12 +2268,13 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "rigging-relay-protocol"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#f315f58accb70efc579117afcbdb4613f0f8c26a"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#c68e22025148658f376ffb7f362b0e1c52ec97e3"
 dependencies = [
  "serde",
  "serde_json",
@@ -2266,7 +2283,7 @@ dependencies = [
 [[package]]
 name = "rigging-replay-testkit"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#f315f58accb70efc579117afcbdb4613f0f8c26a"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#c68e22025148658f376ffb7f362b0e1c52ec97e3"
 dependencies = [
  "async-trait",
  "axum",
@@ -2287,7 +2304,7 @@ dependencies = [
 [[package]]
 name = "rigging-ssh"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#f315f58accb70efc579117afcbdb4613f0f8c26a"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#c68e22025148658f376ffb7f362b0e1c52ec97e3"
 dependencies = [
  "async-trait",
  "rigging-process",
@@ -2299,15 +2316,17 @@ dependencies = [
 [[package]]
 name = "rigging-stream"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#f315f58accb70efc579117afcbdb4613f0f8c26a"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#c68e22025148658f376ffb7f362b0e1c52ec97e3"
 dependencies = [
+ "rigging-process",
  "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "rigging-tls"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/rigging?branch=main#f315f58accb70efc579117afcbdb4613f0f8c26a"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#c68e22025148658f376ffb7f362b0e1c52ec97e3"
 dependencies = [
  "reqwest",
  "rustls",
@@ -3325,6 +3344,15 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "vhdx-core"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4c7136e2f91e025a113cebc69a67a22852f77091f630f5b8c8d9595bb985122"
+dependencies = [
+ "thiserror",
+]
 
 [[package]]
 name = "vsimd"

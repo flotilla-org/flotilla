@@ -413,10 +413,9 @@ impl Provider for Reference {
         self.check()?;
         self.find(id)?;
         if let Some(socket) = &self.settings.relay_socket {
-            let stream = tokio::net::UnixStream::connect(socket)
+            return rigging_stream::local::connect(socket)
                 .await
-                .map_err(|e| ProtocolError::unavailable(format!("relay socket: {e}"), None))?;
-            return Ok(Box::new(stream));
+                .map_err(|e| ProtocolError::unavailable(format!("relay socket: {e}"), None));
         }
         let (client, mut server) = tokio::io::duplex(65536);
         let corrupt = self.settings.fixture && self.settings.fixture_bad_relay;

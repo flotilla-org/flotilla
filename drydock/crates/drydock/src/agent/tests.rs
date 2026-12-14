@@ -1,20 +1,34 @@
-use super::{stand_in::Gateway, *};
+// Most of these tests reach a real agent, served in process, or go through
+// the SSH stand-in gateway: both are Unix only, as the agent and SSH reach
+// are. The tests of readiness alone run everywhere.
+#[cfg(unix)]
+use super::stand_in::Gateway;
+use super::*;
+#[cfg(unix)]
 use crate::runtime::Runtime;
+#[cfg(unix)]
 use drydock_agent::{Endpoint, OutwardForward};
+#[cfg(unix)]
 use drydock_protocol::{EgressRequest, PrepareRequest, ProvisionRequest, Secret, Size};
+#[cfg(unix)]
 use sha2::{Digest, Sha256};
+#[cfg(unix)]
 use std::net::SocketAddr;
+#[cfg(unix)]
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+#[cfg(unix)]
 const BUILD: &[u8] = b"current agent";
 
 /// An in-process drydock with one reference provider whose vessels declare an
 /// agent (or not) and whose reach names an SSH server with the given forwarding.
+#[cfg(unix)]
 async fn provider(agent: bool, reach: Reach) -> (Runtime, String) {
     provider_with(serde_json::json!({"agent": agent, "reach": reach})).await
 }
 
 /// [`provider`] with the reference module's `settings`.
+#[cfg(unix)]
 async fn provider_with(settings: serde_json::Value) -> (Runtime, String) {
     let runtime = Runtime::new(drydock_host::reference::registry());
     let configuration = serde_json::from_value(serde_json::json!({
@@ -39,12 +53,14 @@ async fn provider_with(settings: serde_json::Value) -> (Runtime, String) {
     (runtime, environment.id)
 }
 
+#[cfg(unix)]
 fn ssh_reach(reverse_forwards: bool) -> Reach {
     Reach::Ssh { endpoint: "gateway.test:22".into(), user: Secret::new("minted"), host_key: "ssh-ed25519 AAAA".into(), reverse_forwards }
 }
 
 /// Serve `target` to the guest through an outward forward, and prove a guest
 /// connection reaches it and hears back.
+#[cfg(unix)]
 async fn guest_reaches_host(client: &drydock_agent::Client, directory: &Path) {
     let target = directory.join("target");
     let target_listener = tokio::net::UnixListener::bind(&target).unwrap();
@@ -67,6 +83,7 @@ async fn guest_reaches_host(client: &drydock_agent::Client, directory: &Path) {
 // forwards, and reports what it chose: provider, module, vessel and endpoint.
 // Userinfo in the endpoint is neither dialled nor reported. The guest reaches
 // the host through an outward forward on the same connection.
+#[cfg(unix)]
 #[tokio::test]
 async fn connects_through_the_local_forward_and_reports_it() {
     for (reverse_forwards, endpoint) in [(false, "gateway.test:22"), (true, "secret@gateway.test:22")] {
@@ -95,6 +112,7 @@ async fn connects_through_the_local_forward_and_reports_it() {
 // Behaviour: a relay reach is followed through the provider's relay route,
 // which carries the one connection to the agent; nothing is dialled over SSH,
 // and drydock reports the relay. The guest reaches the host on it as well.
+#[cfg(unix)]
 #[tokio::test]
 async fn connects_through_the_providers_relay_and_reports_it() {
     // Under /tmp, so the vessel's socket paths stay within SUN_LEN.
@@ -120,6 +138,7 @@ async fn connects_through_the_providers_relay_and_reports_it() {
 // reach's URL, with its token as the agent's; nothing is dialled over SSH,
 // and drydock reports the URL without its query, where a provider's edge
 // credential rides. A wrong token is the agent's refusal, reported masked.
+#[cfg(unix)]
 #[tokio::test]
 async fn connects_through_a_dial_reach_and_reports_it() {
     let token = drydock_transport::tcp::Token::generate().unwrap();
@@ -163,6 +182,7 @@ async fn connects_through_a_dial_reach_and_reports_it() {
 // An edge may echo its credential when refusing it, here percent-decoded,
 // and the request's `Authorization`: drydock's error masks each query value,
 // raw and decoded, and the agent's token.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_dial_reach_masks_an_echoed_edge_credential() {
     let edge = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -205,6 +225,7 @@ async fn a_dial_reach_masks_an_echoed_edge_credential() {
 }
 
 /// Where a stand-in edge wants its own credential.
+#[cfg(unix)]
 #[derive(Clone, Copy)]
 enum EdgeCredential {
     /// In the query's `_edge` value, as Modal's connect tokens are.
@@ -213,9 +234,11 @@ enum EdgeCredential {
     Header,
 }
 
+#[cfg(unix)]
 const EDGE_TOKEN: &str = "edge-credential";
 
 /// The head of one HTTP message, read a byte at a time so nothing after it is taken.
+#[cfg(unix)]
 async fn head(stream: &mut tokio::net::TcpStream) -> Option<String> {
     let mut head = Vec::new();
     while !head.ends_with(b"\r\n\r\n") {
@@ -233,6 +256,7 @@ async fn head(stream: &mut tokio::net::TcpStream) -> Option<String> {
 /// `credential` says (401 when absent, 403 when wrong, echoing what it was
 /// sent), forwards only WebSocket upgrades, and will not splice a 101 that
 /// says `close` (E2B's refuses one). The edge's own header is not forwarded.
+#[cfg(unix)]
 async fn edge(agent: SocketAddr, credential: EdgeCredential) -> SocketAddr {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -286,6 +310,7 @@ async fn edge(agent: SocketAddr, credential: EdgeCredential) -> SocketAddr {
 }
 
 /// Whether the lowercase `head` has a `name` header listing `token`.
+#[cfg(unix)]
 fn header_lists(head: &str, name: &str, token: &str) -> bool {
     head.lines().filter_map(|l| l.split_once(':').filter(|(n, _)| n.trim() == name)).any(|(_, v)| v.split(',').any(|t| t.trim() == token))
 }
@@ -296,6 +321,7 @@ fn header_lists(head: &str, name: &str, token: &str) -> bool {
 // close. A missing header is the edge's 401 and a wrong one its 403, each
 // reported with the status and the URL without its query, never showing the
 // header's value, the query or the agent's token.
+#[cfg(unix)]
 #[tokio::test]
 async fn reaches_the_agent_through_an_edge_that_wants_its_own_credential() {
     let token = drydock_transport::tcp::Token::generate().unwrap();
@@ -351,6 +377,7 @@ async fn reaches_the_agent_through_an_edge_that_wants_its_own_credential() {
 // A dial reach no fresh reach could make followable is refused at once, without
 // showing what it carries: userinfo in its URL, a header that would replace the
 // handshake's own, and a header name that is not one.
+#[cfg(unix)]
 #[tokio::test]
 async fn an_unfollowable_dial_reach_is_refused_at_once() {
     let token = drydock_transport::tcp::Token::generate().unwrap();
@@ -394,6 +421,7 @@ async fn an_unfollowable_dial_reach_is_refused_at_once() {
 
 // A gateway started for a platform stands in for a guest of that platform on
 // any test host: a vessel prepared for it connects, and the agent reports it.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_gateway_stands_in_for_the_platform_it_was_started_as() {
     let current = Platform::current();
@@ -411,6 +439,7 @@ async fn a_gateway_stands_in_for_the_platform_it_was_started_as() {
 // What the client cannot follow is refused at once, without dialling: a
 // provider whose declaration has no agent, and a dial reach whose token
 // cannot be an agent's.
+#[cfg(unix)]
 #[tokio::test]
 async fn an_agent_the_client_cannot_reach_is_refused_without_dialling() {
     let dial = Reach::Dial {
@@ -435,6 +464,7 @@ async fn an_agent_the_client_cannot_reach_is_refused_without_dialling() {
 
 /// A connection to a real agent served in memory. The agent task keeps a
 /// dialer, so its listener stays open and the agent outlives this dial.
+#[cfg(unix)]
 async fn served(fingerprint: String) -> io::Result<drydock_transport::ByteStream> {
     let (dialer, listener) = drydock_transport::memory();
     let agent = drydock_agent::Agent::new(listener, fingerprint, "/unused".into());
@@ -448,6 +478,7 @@ async fn served(fingerprint: String) -> io::Result<drydock_transport::ByteStream
 
 // A connection alone is not readiness. Fail initial opens, then serve the
 // real agent API and require its compatible hello.
+#[cfg(unix)]
 #[tokio::test]
 async fn retries_startup_until_current_hello() {
     let mut attempts = 0;
@@ -474,6 +505,7 @@ async fn retries_startup_until_current_hello() {
 
 // An agent reporting another platform than the prepared one is final:
 // refuse at once, before the readiness deadline, naming both platforms.
+#[cfg(unix)]
 #[tokio::test]
 async fn platform_mismatch_is_refused_without_waiting() {
     let current = Platform::current();
@@ -539,6 +571,7 @@ async fn timeout_reports_the_last_masked_error() {
 // The entry point against a real OpenSSH server that, like Daytona's gateway,
 // grants only local Unix-socket forwards. Hello and an outward connection
 // both travel on the one connection through the local forward.
+#[cfg(unix)]
 #[tokio::test]
 async fn agent_reach_works_through_a_gateway_with_only_local_forwards() {
     // Under /tmp, so the vessel's socket paths stay within SUN_LEN.
@@ -564,5 +597,6 @@ async fn agent_reach_works_through_a_gateway_with_only_local_forwards() {
     server.kill().await.unwrap();
 }
 
+#[cfg(unix)]
 #[path = "../../../drydock-transport/tests/support/sshd.rs"]
 mod sshd;

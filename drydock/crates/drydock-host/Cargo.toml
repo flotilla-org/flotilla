@@ -45,12 +45,22 @@ tonic = { version = "0.14", default-features = false, features = ["channel", "co
 tonic-prost = "0.14"
 drydock-client = { version = "0.1.0", path = "../drydock-client" }
 
-# The Firecracker module: systemd over D-Bus, gzip layers, and the guest's
-# init configuration.
-[target.'cfg(target_os = "linux")'.dependencies]
+# The VM modules' bases: gzip layers, the guest's init configuration and
+# the kernel fragment.
 drydock-init = { path = "../drydock-init" }
 flate2 = "1"
 tempfile = "3"
+
+# The Hyper-V module's VHDX files: their GUIDs and checksums.
+uuid = { version = "1", features = ["v4"] }
+crc32c = "0.6"
+
+# The Hyper-V module: HCS, Hyper-V sockets and the account's SID.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_Security", "Win32_System_HostComputeSystem", "Win32_System_Hypervisor", "Win32_System_LibraryLoader"] }
+
+# The Firecracker module: systemd over D-Bus.
+[target.'cfg(target_os = "linux")'.dependencies]
 zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] }
 
 [dev-dependencies]
@@ -65,3 +75,5 @@ hegeltest = "0.49.2"
 http.workspace = true
 bytes = "1"
 drydock-agent = { path = "../drydock-agent" }
+# An independent reader of the VHDX files the Hyper-V module writes.
+vhdx-reader = { package = "vhdx-core", version = "=0.4.1" }

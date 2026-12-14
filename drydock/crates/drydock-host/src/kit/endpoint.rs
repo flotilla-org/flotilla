@@ -35,8 +35,14 @@ pub struct TlsFiles {
 }
 
 enum Address {
+    /// Made only on a Unix host.
+    #[cfg(unix)]
     Unix(PathBuf),
-    Tls { host: String, port: u16, config: Arc<rustls::ClientConfig> },
+    Tls {
+        host: String,
+        port: u16,
+        config: Arc<rustls::ClientConfig>,
+    },
 }
 
 /// One endpoint. Its requests' URLs must have [`Endpoint::base`]'s origin,
@@ -66,8 +72,10 @@ impl Endpoint {
             if tls.is_some() {
                 return Err(refused(format!("{vendor} takes tls files only with a tcp:// endpoint")));
             }
-            let base = Url::parse("http://localhost/").map_err(|_| invalid())?;
-            return Ok(Self { address: Address::Unix(path.into()), base });
+            #[cfg(not(unix))]
+            return Err(refused(format!("{vendor} reaches a unix:// endpoint only on a Unix host")));
+            #[cfg(unix)]
+            return Ok(Self { address: Address::Unix(path.into()), base: Url::parse("http://localhost/").map_err(|_| invalid())? });
         }
         let url = Url::parse(endpoint).ok().filter(|u| {
             u.scheme() == "tcp" && matches!(u.path(), "" | "/") && u.query().is_none() && u.username().is_empty() && u.password().is_none()
@@ -88,6 +96,7 @@ impl Endpoint {
     }
     async fn connect(&self) -> io::Result<ByteStream> {
         match &self.address {
+            #[cfg(unix)]
             Address::Unix(path) => Ok(Box::new(tokio::net::UnixStream::connect(path).await?)),
             Address::Tls { host, port, config } => {
                 let tcp = tokio::net::TcpStream::connect((host.as_str(), *port)).await?;

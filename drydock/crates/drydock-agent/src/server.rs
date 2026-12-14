@@ -163,7 +163,7 @@ impl Agent {
                 probation: false,
             },
             egress_system: crate::egress::System::default(),
-            outward: Arc::new(crate::streams::Outward::new(events.clone(), crate::streams::CLAIM_DEADLINE)),
+            outward: Arc::new(crate::streams::Outward::new(events.clone(), crate::CLAIM_DEADLINE)),
             processes: crate::process::Processes::new(buffer, events.clone()),
             services: Arc::new(crate::service::Services::new(crate::upgrade::sidecar(&executable, "services"), events.clone())),
             events,
@@ -790,12 +790,7 @@ async fn write_stdin(State(s): State<Arc<Shared>>, Path(id): Path<String>, heade
     s.processes.get(&id)?.write_stdin(body).await?;
     Ok(StatusCode::NO_CONTENT)
 }
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Signal {
-    pub signal: i32,
-}
-async fn signal(State(s): State<Arc<Shared>>, Path(id): Path<String>, Json(request): Json<Signal>) -> Refusal<StatusCode> {
+async fn signal(State(s): State<Arc<Shared>>, Path(id): Path<String>, Json(request): Json<crate::Signal>) -> Refusal<StatusCode> {
     s.processes.get(&id)?.signal(request.signal)?;
     Ok(StatusCode::NO_CONTENT)
 }

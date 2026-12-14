@@ -42,7 +42,7 @@ pub async fn validate(config: &Config, run: &Path, options: Vec<HostOption>) -> 
     let mut unchecked: BTreeMap<&String, &crate::config::Provider> = config.providers.iter().collect();
     let scratch = uuid::Uuid::new_v4().simple().to_string();
     for (i, option) in options.iter().enumerate() {
-        let socket = run.join(format!("validate-{i}.sock"));
+        let socket = crate::local::endpoint(run, &format!("validate-{i}"));
         let mut child = None;
         let opened = crate::daemon::open_host(option, &socket, &mut child).await;
         let (host, hello) = match opened {

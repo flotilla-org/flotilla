@@ -1,6 +1,6 @@
 //! Guest capture only: destination policy belongs to the upstream and the kind.
 use crate::streams::Outward;
-use crate::{ByteStream, invalid};
+use crate::{ByteStream, CA_PATH, Egress, PROXY_PORT, invalid};
 use hickory_proto::{
     op::{Message, MessageType, ResponseCode},
     rr::{RData, Record, RecordType, rdata::A},
@@ -18,11 +18,6 @@ use tokio::{
     task::JoinSet,
 };
 
-pub const CA_PATH: &str = "/opt/drydock/ca.pem";
-/// Where the controller puts the upstream's client credential: in the agent's
-/// own socket directory, which only the agent's user can enter.
-pub const AUTHORIZATION_PATH: &str = "/run/drydock/proxy-authorization";
-pub const PROXY_PORT: u16 = 15002;
 const CAPTURE_PORT: u16 = 15001;
 const DNS_PORT: u16 = 1053;
 pub(crate) const SOCKET_MARK: u32 = 0x647279;
@@ -37,21 +32,6 @@ const CONNECT_RESPONSE_DEADLINE: Duration = Duration::from_secs(30);
 const MAX_DNS_QUERY: usize = 4096;
 /// The tools layer's nft first, then the image's own.
 const NFT: [&str; 4] = ["/opt/drydock/bin/nft", "/usr/sbin/nft", "/sbin/nft", "/usr/bin/nft"];
-
-/// One vessel-scoped host forward. No destination policy lives in this table.
-/// Explicit clients use http://127.0.0.1:15002 as HTTPS_PROXY.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct Egress {
-    pub upstream: String,
-    /// A file holding the upstream's client credential as `user:secret`. The
-    /// agent reads it for every upstream CONNECT and sends it as Basic
-    /// `Proxy-Authorization`, replacing an explicit-proxy client's own; a
-    /// file it cannot read fails the connection. Keep it readable by the
-    /// agent's user alone, such as at [`AUTHORIZATION_PATH`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub authorization: Option<std::path::PathBuf>,
-}
 
 /// Bounded fake IPv4 pool. A live lease is stable; expired slots are reusable.
 /// Expiry is checked on reverse lookup too, so stale addresses never name a new
@@ -1161,7 +1141,7 @@ mod tests {
     #[tokio::test]
     async fn capture_connection_budget_is_shared_and_released() {
         let events = Arc::new(crate::events::Events::new("test".into()));
-        let outward = Arc::new(Outward::new(events, crate::streams::CLAIM_DEADLINE));
+        let outward = Arc::new(Outward::new(events, crate::CLAIM_DEADLINE));
         let capture = Capture::prepare_at(outward, Egress { upstream: "proxy".into(), authorization: None }, 0, 0, 0).await.unwrap();
         let mut held = Vec::new();
         for _ in 0..MAX_CONNECTIONS {

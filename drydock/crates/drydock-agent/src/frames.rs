@@ -3,9 +3,12 @@
 //! big-endian u64 offset into their stream, so a reader that reattaches can
 //! see exactly which bytes it has. The exit frame carries JSON `ExitStatus`.
 use crate::ExitStatus;
-use bytes::{Buf, BufMut, Bytes, BytesMut};
+use bytes::{Buf, Bytes};
+#[cfg(unix)]
+use bytes::{BufMut, BytesMut};
 use std::io;
 
+#[cfg(unix)]
 pub(crate) const CONTENT_TYPE: &str = "application/vnd.drydock.process-frames";
 pub(crate) const MAX_PAYLOAD: usize = 1024 * 1024;
 const STDOUT: u8 = 1;
@@ -18,6 +21,7 @@ pub(crate) enum Frame {
     Exit(ExitStatus),
 }
 impl Frame {
+    #[cfg(unix)]
     pub(crate) fn encode(&self) -> Bytes {
         match self {
             Frame::Output { stderr, offset, bytes } => {

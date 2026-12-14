@@ -77,18 +77,20 @@ pub struct ProcessTree {
 }
 
 /// Whether this build observes processes: what [`Activity::observed`] says.
+#[cfg(unix)]
 pub(crate) const OBSERVED: bool = cfg!(target_os = "linux");
 /// What `GET /activity` says before the first sample.
+#[cfg(unix)]
 pub(crate) fn unsampled() -> Activity {
     Activity { observed: OBSERVED, ..Activity::default() }
 }
 
 #[cfg(target_os = "linux")]
 pub(crate) use linux::Sampler;
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(unix, not(target_os = "linux")))]
 pub(crate) use other::Sampler;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(unix, not(target_os = "linux")))]
 mod other {
     use super::Activity;
     /// Processes are not observed here: the report says so.

@@ -165,6 +165,7 @@ impl AgentError {
         agent.causes = causes;
         agent
     }
+    #[cfg(unix)]
     pub(crate) fn with_cause(mut self, cause: impl fmt::Display) -> Self {
         self.causes.push(cause.to_string());
         self

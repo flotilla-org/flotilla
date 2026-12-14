@@ -1,4 +1,6 @@
 use drydock::api::{ConfigUpdate, ProviderApi};
+#[path = "support/local.rs"]
+mod local;
 #[path = "support/public_server.rs"]
 mod public_server;
 use drydock::{
@@ -15,7 +17,7 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 async fn reference_binary_passes_conformance() {
     let configuration = fixture_configuration();
     let (dir, mut binary, host) = start_binary(configuration.clone()).await;
-    let client = public_server::client(host.client.clone(), dir.path().join("public.sock")).await;
+    let client = public_server::client(host.client.clone(), local::endpoint(dir.path(), "public")).await;
     let prepared = host
         .client
         .prepare(
@@ -95,33 +97,45 @@ async fn reference_binary_passes_conformance() {
     binary.kill().await.unwrap();
 }
 
+/// The drydock-host binary on its own, as an external host: on Unix over
+/// loopback TCP with its bearer, whose authentication is checked first; on
+/// Windows over its named pipe, which only this account may open.
 async fn start_binary(configuration: Configuration) -> (tempfile::TempDir, tokio::process::Child, drydock::HostHandle) {
-    let dir = tempfile::tempdir().unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    drop(listener);
-    let token_file = dir.path().join("token");
-    let binary = tokio::process::Command::new(env!("CARGO_BIN_EXE_drydock-host"))
-        .args(["--tcp", &address.to_string(), "--token-file"])
-        .arg(&token_file)
-        .kill_on_drop(true)
-        .spawn()
+    let dir = local::private_dir();
+    #[cfg(unix)]
+    let (binary, connection) = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        let token_file = dir.path().join("token");
+        let binary = tokio::process::Command::new(env!("CARGO_BIN_EXE_drydock-host"))
+            .args(["--tcp", &address.to_string(), "--token-file"])
+            .arg(&token_file)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !token_file.exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while !token_file.exists() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap();
-    let bearer = Secret::new(tokio::fs::read_to_string(&token_file).await.unwrap().trim());
-    let raw = drydock::client::Client::external(&format!("http://{address}"), bearer).unwrap();
-    conformance::authentication(&raw, Duration::from_secs(5)).await.unwrap();
+        let bearer = Secret::new(tokio::fs::read_to_string(&token_file).await.unwrap().trim());
+        let raw = drydock::client::Client::external(&format!("http://{address}"), bearer).unwrap();
+        conformance::authentication(&raw, Duration::from_secs(5)).await.unwrap();
+        (binary, HostConnection::External { url: format!("http://{address}"), token_file })
+    };
+    #[cfg(windows)]
+    let (binary, connection) = {
+        let pipe = local::endpoint(dir.path(), "host");
+        let binary =
+            tokio::process::Command::new(env!("CARGO_BIN_EXE_drydock-host")).arg("--pipe").arg(&pipe).kill_on_drop(true).spawn().unwrap();
+        (binary, HostConnection::ExternalUnix { path: pipe })
+    };
     let spec = HostSpec {
         name: "rust".into(),
-        connection: HostConnection::External { url: format!("http://{address}"), token_file },
+        connection,
         credentials: configuration.providers.keys().map(|name| (name.clone(), CredentialReference::Env { name: "PATH".into() })).collect(),
         configuration,
     };
@@ -130,6 +144,7 @@ async fn start_binary(configuration: Configuration) -> (tempfile::TempDir, tokio
     host.ready(Duration::from_secs(5)).await.unwrap();
     (dir, binary, host)
 }
+
 fn fixture_configuration() -> Configuration {
     serde_json::from_value(serde_json::json!({"providers":{"a":{"module":"reference","settings":{"fixture":true}},"b":{"module":"reference","settings":{"fixture":true}}}})).unwrap()
 }
@@ -357,7 +372,7 @@ async fn declared_reach_recipes_and_faults() {
         }
     }
     let (runtime, mut binary, host) = start_binary(configuration).await;
-    let client = public_server::client(host.client.clone(), runtime.path().join("public.sock")).await;
+    let client = public_server::client(host.client.clone(), local::endpoint(runtime.path(), "public")).await;
     for kind in ["relay", "tcp", "ws", "ssh"] {
         for broken in [false, true] {
             let provider = format!("{kind}-{broken}");

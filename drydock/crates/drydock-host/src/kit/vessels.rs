@@ -126,7 +126,7 @@ pub fn valid_id(prefix: &str, id: &str) -> bool {
         .and_then(|rest| rest.strip_prefix('-'))
         .is_some_and(|hex| hex.len() == 12 && hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
 }
-fn environment_id(prefix: &str, label: &str) -> String {
+pub fn environment_id(prefix: &str, label: &str) -> String {
     format!("{prefix}-{}", &format!("{:x}", Sha256::digest(label.as_bytes()))[..12])
 }
 fn prepared_id(image_digest: &str, platform: &Platform) -> String {

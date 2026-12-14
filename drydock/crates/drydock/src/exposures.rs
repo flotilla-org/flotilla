@@ -85,6 +85,13 @@ const HOSTS_MARKER: &str = " # drydock-exposure";
 const STORE_FILE: &str = "exposures.json";
 /// Guest names get addresses from this block, which nothing else in a vessel uses.
 const LOOPBACK_BLOCK: [u8; 2] = [127, 77];
+/// Refuses `what`, a Unix socket on this machine, on Windows, which offers none.
+fn local_unix_socket(what: &str) -> Result<(), Error> {
+    if cfg!(unix) {
+        return Ok(());
+    }
+    Err(Error::Protocol(ProtocolError::Refused { reason: format!("{what} is a Unix socket, which this Windows host does not offer") }))
+}
 /// A Unix socket path must fit in `sun_path` with its terminator.
 const SUN_PATH_MAX: usize = 107;
 
@@ -252,6 +259,7 @@ impl Exposures {
             }
             InwardTarget::Tcp(_) => {}
         }
+        local_unix_socket("an inward exposure's local end")?;
         let vessel = self.vessel(daemon, p, id).await?;
         let local = vessel.local_path(name);
         if local.as_os_str().len() > SUN_PATH_MAX {
@@ -302,6 +310,7 @@ impl Exposures {
         let destination = match &request.destination {
             OutwardDestination::Unix(path) => {
                 check_absolute("destination", path)?;
+                local_unix_socket("the destination")?;
                 None
             }
             OutwardDestination::Tcp(text) => Some(host_port(text)?),
@@ -411,6 +420,7 @@ impl Exposures {
         let destination = match &request.upstream {
             EgressUpstream::Unix(path) => {
                 check_absolute("upstream", path)?;
+                local_unix_socket("the upstream")?;
                 None
             }
             EgressUpstream::Tcp(text) => Some(host_port(text)?),
@@ -552,16 +562,22 @@ struct EgressState {
 }
 /// A local inward listener; dropping it stops it and removes its socket,
 /// unless another listener (a later drydock's) has bound the path since.
+#[cfg(unix)]
 struct Listener {
     path: PathBuf,
     inode: (u64, u64),
     task: tokio::task::AbortHandle,
 }
+/// None on Windows, which offers no Unix listener.
+#[cfg(not(unix))]
+enum Listener {}
+#[cfg(unix)]
 fn inode(path: &Path) -> io::Result<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
     let metadata = std::fs::symlink_metadata(path)?;
     Ok((metadata.dev(), metadata.ino()))
 }
+#[cfg(unix)]
 impl Drop for Listener {
     fn drop(&mut self) {
         self.task.abort();
@@ -626,6 +642,7 @@ impl Vessel {
 
     /// Bind the local end of an inward exposure, once. Connections reach the
     /// target while the vessel's connection is up and close at once otherwise.
+    #[cfg(unix)]
     fn listen(&self, state: &mut State, name: &str) -> io::Result<()> {
         if state.listeners.contains_key(name) {
             return Ok(());
@@ -666,14 +683,23 @@ impl Vessel {
         Ok(())
     }
 
+    /// Refused on Windows: the local end is a Unix socket.
+    #[cfg(not(unix))]
+    fn listen(&self, _: &mut State, _: &str) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "an inward exposure's local end is a Unix socket, which this Windows host does not offer",
+        ))
+    }
+
     async fn save(&self, record: &Record) -> Result<(), Error> {
         let failed = |e: io::Error| Error::Transport(format!("record exposures {}: {e}", self.file.display()));
         let bytes = serde_json::to_vec_pretty(record).expect("exposure record serializes");
         let temporary = self.file.with_extension("json.new");
         {
             use tokio::io::AsyncWriteExt;
-            let mut file =
-                tokio::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&temporary).await.map_err(failed)?;
+            let options = crate::local::private_file().write(true).create(true).truncate(true).clone();
+            let mut file = tokio::fs::OpenOptions::from(options).open(&temporary).await.map_err(failed)?;
             file.write_all(&bytes).await.map_err(failed)?;
             file.sync_all().await.map_err(failed)?;
         }

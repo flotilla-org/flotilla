@@ -3,20 +3,24 @@
 //! for new ones. Cursors are `<boot_id>:<serial>`, so one from an earlier agent
 //! process is never mistaken for a position in this one.
 use crate::ExitStatus;
+#[cfg(unix)]
 use axum::{
     body::Body,
     http::header,
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex},
 };
+#[cfg(unix)]
 use tokio::sync::watch;
 
 /// Events kept for a reader that resumes from a cursor.
 pub const RETAINED: usize = 1024;
+#[cfg(unix)]
 pub(crate) const CONTENT_TYPE: &str = "application/x-ndjson";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -42,16 +46,19 @@ pub struct Record {
     pub event: Event,
 }
 
+#[cfg(unix)]
 pub(crate) struct Events {
     boot_id: String,
     log: Mutex<Log>,
     changed: watch::Sender<u64>,
 }
+#[cfg(unix)]
 #[derive(Default)]
 struct Log {
     serial: u64,
     records: VecDeque<Record>,
 }
+#[cfg(unix)]
 impl Events {
     pub(crate) fn new(boot_id: String) -> Self {
         Self { boot_id, log: Mutex::default(), changed: watch::channel(0).0 }
@@ -92,6 +99,7 @@ pub(crate) struct Since {
 }
 
 /// The log from `since` on, then each new event as it happens.
+#[cfg(unix)]
 pub(crate) fn follow(events: Arc<Events>, since: Option<&str>) -> Response {
     let position = since.and_then(|cursor| events.serial(cursor));
     let changed = events.changed.subscribe();

@@ -8,26 +8,12 @@ use drydock::{
     daemon::{Daemon, HostOption, ProviderApi},
 };
 use drydock_protocol::*;
-use std::{os::unix::fs::PermissionsExt, path::Path, sync::Arc, time::Duration};
+use std::{path::Path, sync::Arc};
+#[path = "../../drydock-host/tests/support/local.rs"]
+mod local;
 
-/// A reference host serving at `dir/reference.sock`.
-async fn reference(dir: &Path) -> (std::path::PathBuf, tokio::task::JoinHandle<()>) {
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let path = dir.join("reference.sock");
-    let socket = path.clone();
-    let task = tokio::spawn(async move {
-        drydock_host::Host::new(drydock_host::reference::registry()).serve_unix(socket, std::future::pending()).await.unwrap();
-    });
-    for _ in 0..200 {
-        if Client::unix(&path).unwrap().hello().await.is_ok() {
-            return (path, task);
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!("reference did not start");
-}
 async fn daemon(dir: &Path, text: &str) -> (Arc<Daemon>, tokio::task::JoinHandle<()>) {
-    let (socket, host) = reference(dir).await;
+    let (socket, host) = local::reference(dir).await;
     let run = dir.join("run");
     let option = HostOption { optional: false, name: "rust".into(), connection: HostConnection::ExternalUnix { path: socket } };
     (Daemon::start(Config::parse(text).unwrap(), &run, run.join("keys"), vec![option]).await.unwrap(), host)
@@ -97,9 +83,9 @@ async fn pulling_from_a_private_registry_anonymously_is_refused() {
 #[tokio::test]
 async fn validate_reports_each_provider_without_a_daemon() {
     let dir = tempfile::tempdir().unwrap();
-    let (host, task) = reference(dir.path()).await;
+    let (host, task) = local::reference(dir.path()).await;
     // A provider the host already serves, which validating must leave alone.
-    let live = Client::unix(&host).unwrap();
+    let live = Client::local(&host).unwrap();
     let patch = serde_json::json!({ "providers": { "live": { "module": "reference", "settings": { "owned": true } } } });
     live.configure(drydock::api::ConfigUpdate::MergePatch(patch)).await.unwrap();
     let validate = |text: String| {

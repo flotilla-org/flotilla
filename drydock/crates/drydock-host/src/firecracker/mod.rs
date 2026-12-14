@@ -8,28 +8,30 @@
 //! References: Firecracker's API (`src/firecracker/swagger/firecracker.yaml`),
 //! its vsock (`docs/vsock.md`) and snapshot (`docs/snapshotting/`) guides,
 //! and systemd's D-Bus API (`org.freedesktop.systemd1(5)`).
-mod image;
 mod systemd;
 
 use crate::{
     kit::{
-        self, GIB, MIB, Vendor,
+        self, GIB, MIB, SizeLimits, Vendor,
         api::{Api, Auth, Body},
         endpoint::Endpoint,
         image::{check_prepare, content_name},
+        vessels::{not_found, unavailable},
     },
     module::*,
+    vm::{
+        self, KernelSetting, check_kernel, image,
+        vms::{Vms, guest_config, kernel_unchanged, platform},
+    },
 };
 use async_trait::async_trait;
-use drydock_init::{Bind, Config, kernel};
+use drydock_init::Boot;
 use drydock_protocol::*;
 use reqwest::Method;
 use serde::{Deserialize, Serialize, de::IgnoredAny};
 use serde_json::json;
-use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashMap},
-    io::Read,
+    collections::BTreeMap,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
@@ -39,11 +41,14 @@ use systemd::{Ended, Systemd, Unit};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const FIRECRACKER: Vendor = Vendor("Firecracker");
+/// Whole vCPUs up to 32, and at least 128 MiB of memory and 64 MiB of disk
+/// (the data drive), in whole MiB.
+const SIZES: SizeLimits =
+    SizeLimits { cpus: (1, 32), memory: (128 * MIB, u64::MAX), memory_step: MIB, disk: (64 * MIB, u64::MAX), disk_step: MIB };
 /// Bumped when the base's layout changes, so bases are made again; and when
 /// the init's kernel parameters change, since each base carries the init it
 /// was made with and the host's command line must be one it reads.
 const BASE_FORMAT: &str = "1";
-const RECORD: &str = "record.json";
 const API_SOCKET: &str = "api.sock";
 const VSOCK_SOCKET: &str = "vsock.sock";
 const CONFIG: &str = "firecracker.json";
@@ -58,25 +63,10 @@ const GUEST_CID: u32 = 3;
 const DEVICES: usize = 5;
 /// The longest Unix socket path, with its NUL.
 const SOCKET_PATH_LIMIT: usize = 108;
-/// Capabilities the agent's bounding set leaves out: rebooting is the init's,
-/// and the guest kernel loads no modules.
-const CAP_SYS_MODULE: u32 = 16;
-const CAP_SYS_BOOT: u32 = 22;
-const AGENT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 /// How long a new unit's API socket may take to appear.
 const API_READY: Duration = Duration::from_secs(10);
 
 pub struct FirecrackerModule;
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct KernelSetting {
-    /// The guest kernel, uncompressed (`vmlinux`), with its `.config` at the
-    /// same path plus `.config`.
-    path: PathBuf,
-    /// Its SHA-256, hex.
-    sha256: String,
-}
 
 /// `cache`, `firecracker` and `kernel` have no default: they name this host's
 /// files.
@@ -129,49 +119,6 @@ fn settings_error(reason: impl std::fmt::Display) -> ProtocolError {
     ))
 }
 
-/// The kernel the settings name: its digest checked, its `.config` holding
-/// every option drydock requires built in. Its identity is its release and
-/// digest.
-async fn check_kernel(setting: &KernelSetting) -> Result<String> {
-    let config_path = PathBuf::from(format!("{}.config", setting.path.display()));
-    let config = tokio::fs::read_to_string(&config_path)
-        .await
-        .map_err(|e| refused(format!("cannot read the kernel's configuration {}: {e}", config_path.display())))?;
-    let missing = kernel::missing(&config);
-    if !missing.is_empty() {
-        return Err(refused(format!(
-            "the kernel configuration {} does not build in {}, which drydock's guest needs (crates/drydock-init/kernel/drydock.config)",
-            config_path.display(),
-            missing.join(", ")
-        )));
-    }
-    let path = setting.path.clone();
-    let digest = tokio::task::spawn_blocking(move || -> std::io::Result<String> {
-        let mut file = std::fs::File::open(&path)?;
-        let mut hasher = Sha256::new();
-        let mut buffer = vec![0; 1 << 20];
-        loop {
-            let read = file.read(&mut buffer)?;
-            if read == 0 {
-                return Ok(format!("{:x}", hasher.finalize()));
-            }
-            hasher.update(&buffer[..read]);
-        }
-    })
-    .await
-    .map_err(|e| refused(format!("hashing the kernel stopped: {e}")))?
-    .map_err(|e| refused(format!("cannot read the kernel {}: {e}", setting.path.display())))?;
-    let expected = setting.sha256.trim_start_matches("sha256:").to_ascii_lowercase();
-    if digest != expected {
-        return Err(refused(format!(
-            "the kernel {} has digest sha256:{digest}, not the sha256:{expected} its settings name",
-            setting.path.display()
-        )));
-    }
-    let release = kernel::release(&config).unwrap_or("unknown release");
-    Ok(format!("{release} sha256:{digest}"))
-}
-
 #[async_trait]
 impl Module for FirecrackerModule {
     fn version(&self) -> &str {
@@ -209,17 +156,17 @@ impl Module for FirecrackerModule {
                 .create(cache.join(directory))
                 .map_err(|e| refused(format!("cannot make {}: {e}", cache.join(directory).display())))?;
         }
+        image::clear_probes(&cache.join("work"));
         let provider = Firecracker {
             name: name.to_owned(),
             units: format!("drydock-fc-{}", &kit::digest(&cache.to_string_lossy())[..8]),
-            cache: cache.clone(),
+            vms: Vms::new(FIRECRACKER, "fc", cache.clone()),
             firecracker: firecracker.clone(),
             kernel: kernel_setting.path.clone(),
             kernel_identity,
             settings,
             http,
             systemd: tokio::sync::OnceCell::new(),
-            holds: Mutex::new(HashMap::new()),
             readiness: Mutex::new(Readiness::Unknown { reason: "the host has not been checked yet".into() }),
         };
         provider.readopt().await;
@@ -241,36 +188,16 @@ pub struct Firecracker {
     name: String,
     /// The start of every unit name of this cache's VMs.
     units: String,
-    cache: PathBuf,
+    vms: Vms,
     firecracker: PathBuf,
     kernel: PathBuf,
     kernel_identity: String,
     settings: Settings,
     http: Arc<dyn HttpClient>,
     systemd: tokio::sync::OnceCell<Systemd>,
-    /// One lock per VM id and per base: a label is made once, a VM's
-    /// suspend, resume, pause and destroy never interleave, and a base is
-    /// built once; one VM's slow stop holds up no other. Reads take none.
-    holds: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     readiness: Mutex<Readiness>,
 }
 
-fn platform() -> Platform {
-    Platform::new("linux", "amd64")
-}
-fn unavailable(reason: impl Into<String>) -> ProtocolError {
-    ProtocolError::Unavailable { reason: reason.into(), retry_after: None, provider_error: None }
-}
-fn io_failure(doing: impl std::fmt::Display) -> impl FnOnce(std::io::Error) -> ProtocolError {
-    move |e| ProtocolError::Internal { reason: format!("Firecracker module: {doing}"), provider_error: e.to_string() }
-}
-/// An id is `fc-` and 12 lowercase hex digits, never a path.
-fn valid_id(id: &str) -> bool {
-    id.strip_prefix("fc-").is_some_and(|hex| hex.len() == 12 && hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
-}
-fn environment_id(label: &str) -> String {
-    format!("fc-{}", &kit::digest(label)[..12])
-}
 /// Whether a Unix socket has a listener: false while its file is missing or
 /// nothing accepts on it (refused), as before Firecracker binds its API.
 /// Any other failure counts as bound, for the call through it to report.
@@ -302,9 +229,6 @@ fn unknown(provider: &str, id: &str, record: Record, error: ProtocolError) -> En
         mounts: None,
     }
 }
-fn not_found() -> ProtocolError {
-    ProtocolError::not_found("unknown Firecracker VM")
-}
 
 /// How a VM's unit ended, as drydock's cause: the manager's OOM kill, or
 /// Firecracker's exit code 12, is the host out of memory; a clean exit is
@@ -332,15 +256,6 @@ struct VmConfig {
 }
 
 impl Firecracker {
-    /// The lock for one VM or base, held until the guard drops. Entries stay:
-    /// one per VM or base this process has changed.
-    async fn hold(&self, key: &str) -> tokio::sync::OwnedMutexGuard<()> {
-        let lock = self.holds.lock().unwrap_or_else(PoisonError::into_inner).entry(key.to_owned()).or_default().clone();
-        lock.lock_owned().await
-    }
-    fn dir(&self, id: &str) -> PathBuf {
-        self.cache.join("vms").join(id)
-    }
     fn unit(&self, id: &str) -> String {
         format!("{}-{id}.service", self.units)
     }
@@ -349,7 +264,7 @@ impl Firecracker {
     }
     /// The VM's own API, at its socket.
     fn api(&self, id: &str) -> Result<Api> {
-        let endpoint = Arc::new(Endpoint::new(FIRECRACKER, &format!("unix://{}", self.dir(id).join(API_SOCKET).display()), None)?);
+        let endpoint = Arc::new(Endpoint::new(FIRECRACKER, &format!("unix://{}", self.vms.dir(id).join(API_SOCKET).display()), None)?);
         Ok(Api::over(FIRECRACKER, endpoint.base().clone(), Auth::None, endpoint))
     }
     async fn vm_call(&self, id: &str, method: Method, path: &[&str], body: Body, deadline: Option<Duration>) -> Result<()> {
@@ -361,18 +276,8 @@ impl Firecracker {
             None => api.call::<IgnoredAny>(method, url, body, &c).await.map(drop),
         }
     }
-    async fn record(&self, id: &str) -> Result<Record> {
-        match tokio::fs::read(self.dir(id).join(RECORD)).await {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| ProtocolError::Internal {
-                reason: format!("the record of {id} cannot be read"),
-                provider_error: e.to_string(),
-            }),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(not_found()),
-            Err(e) => Err(io_failure(format!("reading the record of {id}"))(e)),
-        }
-    }
     fn suspended(&self, id: &str) -> bool {
-        self.dir(id).join(SNAPSHOT_COMPLETE).exists()
+        self.vms.dir(id).join(SNAPSHOT_COMPLETE).exists()
     }
     fn snapshot_seconds(&self) -> Duration {
         Duration::from_secs(self.settings.snapshot_seconds)
@@ -383,23 +288,7 @@ impl Firecracker {
     /// `quarantine`; a unit of this cache with no directory is named in the
     /// log and left alone.
     async fn readopt(&self) {
-        let Ok(mut entries) = tokio::fs::read_dir(self.cache.join("vms")).await else { return };
-        let mut placed = Vec::new();
-        while let Ok(Some(entry)) = entries.next_entry().await {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if valid_id(&name) && self.record(&name).await.is_ok() {
-                placed.push(name);
-                continue;
-            }
-            let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S");
-            let to = self.cache.join("quarantine").join(format!("{name}-{stamp}"));
-            match tokio::fs::rename(entry.path(), &to).await {
-                Ok(()) => {
-                    tracing::warn!(from = %entry.path().display(), to = %to.display(), "quarantined a Firecracker VM directory drydock cannot place")
-                }
-                Err(error) => tracing::warn!(path = %entry.path().display(), %error, "cannot quarantine a Firecracker VM directory"),
-            }
-        }
+        let placed = self.vms.placed::<Record>().await;
         let Ok(systemd) = self.systemd().await else { return };
         if let Ok(units) = systemd.units(&format!("{}-*.service", self.units)).await {
             for unit in units.keys().filter(|unit| !placed.iter().any(|id| self.unit(id) == **unit)) {
@@ -422,7 +311,7 @@ impl Firecracker {
                 let state = match (unit.active.as_str(), unit.sub.as_str()) {
                     // Firecracker binds its API socket a moment after the unit
                     // starts: until then the VM is starting, not failing.
-                    ("active", "running") if !api_bound(&self.dir(id).join(API_SOCKET)).await => kit::starting(),
+                    ("active", "running") if !api_bound(&self.vms.dir(id).join(API_SOCKET)).await => kit::starting(),
                     ("active", "running") => {
                         let api = self.api(id)?;
                         let c = Credentials::default();
@@ -497,31 +386,21 @@ impl Firecracker {
         self.systemd().await?.units(&format!("{}-*.service", self.units)).await
     }
     async fn find(&self, id: &str) -> Result<Environment> {
-        if !valid_id(id) {
+        if !self.vms.valid_id(id) {
             return Err(not_found());
         }
-        let record = self.record(id).await?;
+        let record = self.vms.record::<Record>(id).await?;
         let units = self.units().await?;
         self.environment(id, record, units.get(&self.unit(id))).await
     }
 
     /// The guest's init configuration and Firecracker's for one VM.
     fn vm_config(&self, id: &str, base: &Path, size: &Size) -> Result<serde_json::Value> {
-        let dir = self.dir(id);
-        let guest = Config {
-            hostname: id.to_owned(),
-            vsock_port: self.settings.vsock_port,
-            upper: "/dev/vdb".into(),
-            data: "/dev/vdc".into(),
-            binds: vec![
-                Bind { source: "home".into(), target: "/home".into() },
-                Bind { source: "workspace".into(), target: "/workspace".into() },
-            ],
-            path: AGENT_PATH.into(),
-            nofile: self.settings.nofile,
-            capabilities: !((1 << CAP_SYS_MODULE) | (1 << CAP_SYS_BOOT)),
-        };
-        let boot_args = guest.command_line(DEVICES).map_err(|e| refused(format!("the guest's kernel command line: {e}")))?;
+        let dir = self.vms.dir(id);
+        let guest = guest_config(id, self.settings.vsock_port, self.settings.nofile, "/dev/vdb", "/dev/vdc");
+        let boot_args = guest
+            .command_line(Boot::Firecracker { devices: DEVICES })
+            .map_err(|e| refused(format!("the guest's kernel command line: {e}")))?;
         // Drives after the root take vdb, vdc, … in this order.
         Ok(json!({
             "boot-source": {"kernel_image_path": self.kernel, "boot_args": boot_args},
@@ -542,14 +421,8 @@ impl Firecracker {
     async fn start_unit(&self, id: &str, size: &Size, config: Option<&Path>) -> Result<()> {
         // Firecracker reads the kernel at each boot and restore: it must still
         // be the one configure checked, which every row reports.
-        let kernel = self.settings.kernel.as_ref().expect("configure requires a kernel");
-        if check_kernel(kernel).await? != self.kernel_identity {
-            return Err(refused(format!(
-                "the kernel configuration beside {} changed since this instance was configured",
-                kernel.path.display()
-            )));
-        }
-        let dir = self.dir(id);
+        kernel_unchanged(self.settings.kernel.as_ref().expect("configure requires a kernel"), &self.kernel_identity).await?;
+        let dir = self.vms.dir(id);
         for socket in [API_SOCKET, VSOCK_SOCKET] {
             let _ = tokio::fs::remove_file(dir.join(socket)).await;
         }
@@ -570,7 +443,7 @@ impl Firecracker {
         self.systemd().await?.start(&self.unit(id), &description, &argv, memory, quota).await
     }
     async fn api_ready(&self, id: &str) -> Result<()> {
-        let socket = self.dir(id).join(API_SOCKET);
+        let socket = self.vms.dir(id).join(API_SOCKET);
         let ready = kit::poll(200, API_READY / 200, || {
             let socket = socket.clone();
             async move { Ok(tokio::net::UnixStream::connect(&socket).await.ok().map(drop)) }
@@ -603,7 +476,7 @@ impl Firecracker {
             .await
             .map_err(|e| format!("cannot run {}: {e}", self.settings.mke2fs.display()))?;
         let banner = String::from_utf8_lossy(&banner.stderr).into_owned() + &String::from_utf8_lossy(&banner.stdout);
-        let work = self.cache.join("work");
+        let work = self.vms.cache.join("work");
         image::mke2fs_ready(&banner, || image::mke2fs_probe(&self.settings.mke2fs, &work)).await?;
         let systemd = self.systemd().await.map_err(|e| e.to_string())?;
         let (_, cgroup) = systemd.identity().await.map_err(|e| e.to_string())?;
@@ -689,7 +562,7 @@ impl Provider for Firecracker {
     async fn prepare(&self, r: PrepareRequest, _: &Credentials) -> Result<Prepared> {
         let (_, platform) = check_prepare(FIRECRACKER, &r, &[ImageRouteKind::RegistryPull], &platform())?;
         let id = content_name("fc-base-", 24, &[&r.image_digest, &platform.to_string(), BASE_FORMAT]);
-        let base = self.cache.join("bases").join(format!("{id}.ext4"));
+        let base = self.vms.cache.join("bases").join(format!("{id}.ext4"));
         let prepared = Prepared {
             provider: self.name.clone(),
             id,
@@ -697,39 +570,23 @@ impl Provider for Firecracker {
             image_digest: r.image_digest.clone(),
             tools_digest: r.tools_digest.clone(),
         };
-        let _building = self.hold(&prepared.id).await;
+        let _building = self.vms.hold(&prepared.id).await;
         if base.exists() {
             return Ok(prepared);
         }
         let work = tempfile::Builder::new()
             .prefix("prepare-")
-            .tempdir_in(self.cache.join("work"))
-            .map_err(io_failure("making a work directory"))?;
-        let mut budget = self.settings.unpacked_bytes;
-        let mut layers =
-            image::pull(self.http.clone(), &r.image_digest, r.image_pull.clone(), &platform, work.path(), "base", &mut budget).await?;
-        layers.extend(image::pull(self.http.clone(), &r.tools_digest, None, &platform, work.path(), "tools", &mut budget).await?);
-        let tar = work.path().join("flat.tar");
-        let flat = tar.clone();
-        let flattened = tokio::task::spawn_blocking(move || -> std::result::Result<image::Flattened, String> {
-            let out = std::fs::File::create(&flat).map_err(|e| e.to_string())?;
-            image::flatten(&layers, &image::base_directories(), out)
-        })
-        .await
-        .map_err(|e| ProtocolError::Internal { reason: "flattening stopped".into(), provider_error: e.to_string() })?
-        .map_err(|reason| refused(format!("{} cannot be made a Firecracker base: {reason}", r.image_digest)))?;
-        for tool in [drydock_init::INIT_PATH, drydock_init::AGENT_PATH] {
-            if !flattened.files.contains(tool) {
-                return Err(refused(format!(
-                    "the tools image {} carries no {tool}; use a tools image built from this drydock revision",
-                    r.tools_digest
-                )));
-            }
-        }
-        let (bytes, inodes) = image::base_size(&flattened);
+            .tempdir_in(self.vms.cache.join("work"))
+            .map_err(FIRECRACKER.io_failure("making a work directory"))?;
         let built = work.path().join("base.ext4");
-        image::mke2fs(&self.settings.mke2fs, &built, bytes, Some((&tar, inodes))).await?;
-        tokio::fs::rename(&built, &base).await.map_err(io_failure("storing the base"))?;
+        let build = vm::BaseBuild {
+            http: self.http.clone(),
+            vendor: "Firecracker",
+            unpacked_bytes: self.settings.unpacked_bytes,
+            work: work.path(),
+        };
+        vm::build_base(build, &self.settings.mke2fs, &r, &platform, &built).await?;
+        tokio::fs::rename(&built, &base).await.map_err(FIRECRACKER.io_failure("storing the base"))?;
         Ok(prepared)
     }
     /// A directory for the VM with its record, a sparse writable drive and a
@@ -737,37 +594,18 @@ impl Provider for Firecracker {
     /// its unit, booting it. Answers once the unit has started.
     async fn provision(&self, r: ProvisionRequest, _: &Credentials) -> ProvisionResult {
         let prepared = &r.prepared;
-        let base = self.cache.join("bases").join(format!("{}.ext4", prepared.id));
-        if prepared.provider != self.name || prepared.platform != platform() || !base.is_file() {
-            return Err(refused("unknown prepared form: prepare it on this Firecracker instance first").into());
-        }
-        match &r.egress {
-            EgressRequest::DenyAll { direct } if direct.is_empty() => {}
-            EgressRequest::DenyAll { .. } => {
-                return Err(refused("a Firecracker vessel has no network device, so it reaches no destination directly; ask for none and capture egress through the agent").into());
-            }
-            EgressRequest::Open => {
-                return Err(refused("a Firecracker vessel has no network device, so its egress cannot be open; ask for deny-all and capture egress through the agent").into());
-            }
-        }
-        if !r.mounts.is_empty() {
-            return Err(refused("the Firecracker module mounts no storage").into());
-        }
+        let base = self.vms.cache.join("bases").join(format!("{}.ext4", prepared.id));
+        let disk = self.vms.preflight(&self.name, &r, &base, &SIZES, "network device")?;
         let size = &r.size;
-        let whole_cpus = size.cpus.is_finite() && size.cpus.fract() == 0.0 && (1.0..=32.0).contains(&size.cpus);
-        let disk = size.disk_bytes.filter(|d| *d >= 64 * MIB && d.is_multiple_of(MIB));
-        let (true, true, Some(disk)) = (whole_cpus, size.memory_bytes >= 128 * MIB && size.memory_bytes.is_multiple_of(MIB), disk) else {
-            return Err(refused("Firecracker vessel size: 1 to 32 whole vCPUs, at least 128 MiB of memory and 64 MiB of disk (the data drive), each in whole MiB").into());
-        };
-        let id = environment_id(&r.label);
-        let _changing = self.hold(&id).await;
-        match self.record(&id).await {
+        let id = self.vms.environment_id(&r.label);
+        let _changing = self.vms.hold(&id).await;
+        match self.vms.record::<Record>(&id).await {
             Ok(record) if record.label == r.label => return Ok(Provisioned::Existing(self.find(&id).await?)),
             Ok(_) => return Err(refused(format!("label {:?} collides with the id of another VM; use a different label", r.label)).into()),
             Err(ProtocolError::NotFound { .. }) => {}
             Err(error) => return Err(error.into()),
         }
-        let dir = self.dir(&id);
+        let dir = self.vms.dir(&id);
         let record = Record {
             label: r.label.clone(),
             size: size.clone(),
@@ -776,19 +614,15 @@ impl Provider for Firecracker {
             kernel: self.kernel_identity.clone(),
         };
         let made = async {
-            std::fs::DirBuilder::new().mode(0o700).create(&dir).map_err(io_failure(format!("making {}", dir.display())))?;
+            std::fs::DirBuilder::new().mode(0o700).create(&dir).map_err(FIRECRACKER.io_failure(format!("making {}", dir.display())))?;
             let config = self.vm_config(&id, &base, size)?;
             image::mke2fs(&self.settings.mke2fs, &dir.join(WRITABLE), self.settings.writable_bytes, None).await?;
             image::mke2fs(&self.settings.mke2fs, &dir.join(DATA), disk, None).await?;
             tokio::fs::write(dir.join(CONFIG), serde_json::to_vec_pretty(&config).expect("config serializes"))
                 .await
-                .map_err(io_failure("writing Firecracker's configuration"))?;
-            // Written last and whole: a directory with a record is a VM.
-            let staged = dir.join("record.json.new");
-            tokio::fs::write(&staged, serde_json::to_vec(&record).expect("record serializes"))
-                .await
-                .map_err(io_failure("writing the record"))?;
-            tokio::fs::rename(&staged, dir.join(RECORD)).await.map_err(io_failure("writing the record"))
+                .map_err(FIRECRACKER.io_failure("writing Firecracker's configuration"))?;
+            // Written last: a directory with a record is a VM.
+            self.vms.write_record(&dir, &record).await
         };
         if let Err(error) = made.await {
             let _ = tokio::fs::remove_dir_all(&dir).await;
@@ -800,24 +634,14 @@ impl Provider for Firecracker {
     }
     async fn list(&self, _: &Credentials) -> Result<Vec<Environment>> {
         let units = self.units().await?;
-        let mut entries = tokio::fs::read_dir(self.cache.join("vms")).await.map_err(io_failure("listing VMs"))?;
         let mut found = Vec::new();
-        while let Some(entry) = entries.next_entry().await.map_err(io_failure("listing VMs"))? {
-            let id = entry.file_name().to_string_lossy().into_owned();
-            if !valid_id(&id) {
-                continue;
-            }
-            match self.record(&id).await {
-                // One VM the module cannot read is that VM's row, not the listing's failure.
-                Ok(record) => match self.environment(&id, record.clone(), units.get(&self.unit(&id))).await {
-                    Ok(environment) => found.push(environment),
-                    Err(error) => found.push(unknown(&self.name, &id, record, error)),
-                },
-                // Being made or removed; or unreadable, until the next restart quarantines it.
-                Err(_) => continue,
+        for (id, record) in self.vms.listed::<Record>().await? {
+            // One VM the module cannot read is that VM's row, not the listing's failure.
+            match self.environment(&id, record.clone(), units.get(&self.unit(&id))).await {
+                Ok(environment) => found.push(environment),
+                Err(error) => found.push(unknown(&self.name, &id, record, error)),
             }
         }
-        found.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(found)
     }
     async fn inspect(&self, id: &str, _: &Credentials) -> Result<Environment> {
@@ -826,29 +650,26 @@ impl Provider for Firecracker {
     /// The unit stopped and forgotten, then the VM's directory removed: its
     /// drives, data drive included, and any snapshot.
     async fn destroy(&self, id: &str, _: &Credentials) -> Result<()> {
-        if !valid_id(id) {
+        if !self.vms.valid_id(id) {
             return Ok(());
         }
-        let _changing = self.hold(id).await;
+        let _changing = self.vms.hold(id).await;
         self.systemd().await?.remove(&self.unit(id)).await?;
-        match tokio::fs::remove_dir_all(self.dir(id)).await {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(io_failure(format!("removing {id}"))(e)),
+        match tokio::fs::remove_dir_all(self.vms.dir(id)).await {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(FIRECRACKER.io_failure(format!("removing {id}"))(e)),
             _ => Ok(()),
         }
     }
     async fn reach(&self, id: &str, _: &Credentials) -> Result<Reach> {
-        if !valid_id(id) || !self.dir(id).join(RECORD).exists() {
-            return Err(not_found());
-        }
-        Ok(Reach::relay(&self.name, id))
+        self.vms.reach(&self.name, id)
     }
     /// A connection to the agent's vsock port through Firecracker's vsock
     /// socket: `CONNECT <port>`, answered `OK <host port>`.
     async fn relay(&self, id: &str, _: &Credentials) -> Result<ByteStream> {
-        if !valid_id(id) {
+        if !self.vms.valid_id(id) {
             return Err(not_found());
         }
-        let path = self.dir(id).join(VSOCK_SOCKET);
+        let path = self.vms.dir(id).join(VSOCK_SOCKET);
         let mut stream = tokio::net::UnixStream::connect(&path).await.map_err(|e| unavailable(format!("{}: {e}", path.display())))?;
         let handshake = async {
             stream.write_all(format!("CONNECT {}\n", self.settings.vsock_port).as_bytes()).await?;
@@ -879,7 +700,7 @@ impl Provider for Firecracker {
 #[async_trait]
 impl Pause for Firecracker {
     async fn pause(&self, id: &str, _: &Credentials) -> Result<ResumeToken> {
-        let _changing = self.hold(id).await;
+        let _changing = self.vms.hold(id).await;
         self.find(id).await?;
         self.vm_call(id, Method::PATCH, &["vm"], Body::json(&json!({"state": "Paused"}))?, None).await?;
         Ok(self.token(id))
@@ -891,7 +712,7 @@ impl SuspendResume for Firecracker {
     /// Paused, a full snapshot of memory and state written to the VM's
     /// directory, then the unit stopped: nothing of the VM runs.
     async fn suspend(&self, id: &str, _: &Credentials) -> Result<ResumeToken> {
-        let _changing = self.hold(id).await;
+        let _changing = self.vms.hold(id).await;
         let environment = self.find(id).await?;
         if self.suspended(id) {
             // A snapshot is whole; an earlier suspend may have failed to stop
@@ -903,8 +724,8 @@ impl SuspendResume for Firecracker {
         if !was_running && !matches!(environment.state, Observation::Stopped { cause: Some(StopCause::PausedByRequest), .. }) {
             return Err(refused(format!("{id} is not running, so there is nothing to snapshot")));
         }
-        let dir = self.dir(id);
-        tokio::fs::create_dir_all(dir.join(SNAPSHOT)).await.map_err(io_failure("making the snapshot directory"))?;
+        let dir = self.vms.dir(id);
+        tokio::fs::create_dir_all(dir.join(SNAPSHOT)).await.map_err(FIRECRACKER.io_failure("making the snapshot directory"))?;
         self.vm_call(id, Method::PATCH, &["vm"], Body::json(&json!({"state": "Paused"}))?, None).await?;
         let body = json!({
             "snapshot_type": "Full",
@@ -923,7 +744,7 @@ impl SuspendResume for Firecracker {
             let _ = tokio::fs::remove_dir_all(dir.join(SNAPSHOT)).await;
             return Err(error);
         }
-        tokio::fs::write(dir.join(SNAPSHOT_COMPLETE), b"").await.map_err(io_failure("marking the snapshot whole"))?;
+        tokio::fs::write(dir.join(SNAPSHOT_COMPLETE), b"").await.map_err(FIRECRACKER.io_failure("marking the snapshot whole"))?;
         self.systemd().await?.remove(&self.unit(id)).await?;
         Ok(self.token(id))
     }
@@ -934,21 +755,21 @@ impl SuspendResume for Firecracker {
         if token != self.token(id) {
             return Err(refused("invalid resume token for this provider/environment"));
         }
-        let _changing = self.hold(id).await;
+        let _changing = self.vms.hold(id).await;
         let environment = self.find(id).await?;
         match environment.state {
             Observation::Stopped { cause: Some(StopCause::PausedByRequest), .. } => {
                 // A snapshot left by a suspend that could not stop the unit
                 // goes stale as soon as the VM runs again.
-                tokio::fs::remove_dir_all(self.dir(id).join(SNAPSHOT))
+                tokio::fs::remove_dir_all(self.vms.dir(id).join(SNAPSHOT))
                     .await
                     .or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
-                    .map_err(io_failure("removing a stale snapshot"))?;
+                    .map_err(FIRECRACKER.io_failure("removing a stale snapshot"))?;
                 self.vm_call(id, Method::PATCH, &["vm"], Body::json(&json!({"state": "Resumed"}))?, None).await
             }
             Observation::Stopped { cause: Some(StopCause::SuspendedByRequest), .. } => {
-                let record = self.record(id).await?;
-                let dir = self.dir(id);
+                let record = self.vms.record::<Record>(id).await?;
+                let dir = self.vms.dir(id);
                 // A unit left from a failed resume holds the name.
                 self.systemd().await?.remove(&self.unit(id)).await?;
                 self.start_unit(id, &record.size, None).await?;
@@ -967,7 +788,7 @@ impl SuspendResume for Firecracker {
                     return Err(error);
                 }
                 // The VMM has the memory file mapped; its directory entry can go.
-                tokio::fs::remove_dir_all(dir.join(SNAPSHOT)).await.map_err(io_failure("removing the loaded snapshot"))
+                tokio::fs::remove_dir_all(dir.join(SNAPSHOT)).await.map_err(FIRECRACKER.io_failure("removing the loaded snapshot"))
             }
             _ => Err(refused(format!("{id} is neither paused nor suspended"))),
         }

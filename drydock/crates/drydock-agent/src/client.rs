@@ -1,7 +1,8 @@
 use crate::{
     frames::Frame,
-    query::{AttachQuery, DigestQuery, DirQuery, LinkQuery, ReadQuery, RemoveQuery, WithBlob, encode as query},
-    rest::{encode_path, encode_segment},
+    query::{
+        AttachQuery, DigestQuery, DirQuery, LinkQuery, ReadQuery, RemoveQuery, WithBlob, encode as query, encode_path, encode_segment,
+    },
     *,
 };
 use bytes::Bytes;
@@ -17,13 +18,17 @@ use tokio::{io::AsyncRead, task::JoinSet};
 
 mod frozen;
 
+/// SIGKILL in the guest, whose signal numbers Linux and macOS share.
+const SIGKILL: i32 = 9;
 /// How long [`Client::connect_current`] lets an agent drain its running
 /// processes before it re-execs as the new build.
 pub const UPGRADE_DRAIN: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum EndpointKey {
+    #[cfg(unix)]
     Unix(u64, u64),
+    #[cfg(unix)]
     UnixPath(PathBuf),
     Tcp(u16),
 }
@@ -48,13 +53,17 @@ impl Drop for Claim {
 }
 fn canonical(endpoint: Endpoint) -> io::Result<Endpoint> {
     Ok(match endpoint {
+        #[cfg(unix)]
         Endpoint::Unix(path) => Endpoint::Unix(resolved(path)?),
+        #[cfg(not(unix))]
+        Endpoint::Unix(path) => return Err(no_unix_sockets(&path)),
         other => other,
     })
 }
 /// `path` with its directory resolved and symlinks followed, ending in the
 /// name the socket has there. A canonicalized hard link to a socket can end
 /// in the original file's name instead, as it does on macOS.
+#[cfg(unix)]
 fn resolved(mut path: PathBuf) -> io::Result<PathBuf> {
     // The same bound as Linux's on symlinks followed in one lookup.
     for _ in 0..40 {
@@ -80,6 +89,7 @@ fn claim(endpoint: Endpoint) -> io::Result<Claim> {
         None
     };
     let keys = match &endpoint {
+        #[cfg(unix)]
         Endpoint::Unix(path) => {
             use std::os::unix::fs::{FileTypeExt, MetadataExt};
             #[cfg(target_os = "linux")]
@@ -91,6 +101,8 @@ fn claim(endpoint: Endpoint) -> io::Result<Claim> {
             }
             vec![EndpointKey::Unix(metadata.dev(), metadata.ino()), EndpointKey::UnixPath(path.clone())]
         }
+        #[cfg(not(unix))]
+        Endpoint::Unix(_) => unreachable!("canonical refuses a Unix socket on this host"),
         Endpoint::Tcp(address) => {
             if !address.ip().is_loopback() || address.port() == 0 {
                 return Err(invalid("host TCP endpoint must be a dedicated loopback port"));
@@ -1162,10 +1174,10 @@ impl Process {
     }
     /// Send a signal to the process group.
     pub async fn signal(&self, signal: i32) -> io::Result<()> {
-        self.link.empty("POST", &self.uri("/signals"), json_body(&crate::server::Signal { signal })?).await.map(drop)
+        self.link.empty("POST", &self.uri("/signals"), json_body(&crate::Signal { signal })?).await.map(drop)
     }
     pub async fn kill(&self) -> io::Result<()> {
-        self.signal(libc::SIGKILL).await
+        self.signal(SIGKILL).await
     }
     /// Kill the process group if it is running and forget the handle.
     pub async fn remove(self) -> io::Result<()> {

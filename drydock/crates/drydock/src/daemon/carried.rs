@@ -63,6 +63,7 @@ impl Link {
     async fn forget(&self) {
         *self.agent.lock().await = None;
     }
+    #[cfg(unix)]
     async fn open(&self, daemon: &Daemon) -> Result<rigging_stream::ByteStream, Error> {
         let mut agent = self.agent(daemon).await?;
         let error = match agent.open_inward(&self.forward.id).await {
@@ -86,9 +87,16 @@ impl Link {
 fn digest(name: &str) -> String {
     format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(name.as_bytes()))[..32].to_owned()
 }
+/// What a child's socket is accepted on.
+#[cfg(unix)]
+pub(super) type ChildListener = tokio::net::UnixListener;
+/// None on Windows, which offers no child socket.
+#[cfg(not(unix))]
+pub(super) enum ChildListener {}
 /// A child's socket, named by the child. One left here is stale: a name's
 /// relay is dropped before the name can be carried again.
-pub(super) fn child_socket(run: &FsPath, name: &str) -> Result<(PathBuf, tokio::net::UnixListener), String> {
+#[cfg(unix)]
+pub(super) fn child_socket(run: &FsPath, name: &str) -> Result<(PathBuf, ChildListener), String> {
     let directory = run.join("parents");
     crate::local::private_dir(&directory)?;
     let socket = directory.join(format!("{}.sock", digest(name)));
@@ -105,6 +113,11 @@ pub(super) fn child_socket(run: &FsPath, name: &str) -> Result<(PathBuf, tokio::
     std::fs::set_permissions(&socket, std::os::unix::fs::PermissionsExt::from_mode(0o600))
         .map_err(|e| format!("provider {name}: socket: {e}"))?;
     Ok((socket, listener))
+}
+/// Refused: a child's endpoint is a Unix socket.
+#[cfg(not(unix))]
+pub(super) fn child_socket(_: &FsPath, name: &str) -> Result<(PathBuf, ChildListener), String> {
+    Err(format!("provider {name}: a child reaches its parent through a Unix socket, which this Windows host does not offer"))
 }
 fn left_service(error: Error, link: &Link) -> ProvisionError {
     let left = LeftService { provider: link.provider.clone(), id: link.environment.clone(), name: link.forward.id.clone() };
@@ -135,6 +148,7 @@ impl Daemon {
         self.carrier(name)?.carriage.as_ref()?;
         Some(self.turns(name).read_owned().await)
     }
+    #[cfg(unix)]
     pub(super) async fn hop(&self, child: &str) -> Result<rigging_stream::ByteStream, Error> {
         let carrier = self.carrier(child).ok_or_else(|| Error::Protocol(ProtocolError::unknown_provider()))?;
         match carrier.link() {

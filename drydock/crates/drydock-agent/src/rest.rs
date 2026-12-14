@@ -19,12 +19,6 @@ fn rejected(operation: &str, subject: impl std::fmt::Display, status: StatusCode
     AgentError::new(operation, subject, ErrorKind::from_status(status.as_u16()), text).with_status(status.as_u16())
 }
 
-/// Percent-encode an ID as one route segment. Only unreserved bytes stay,
-/// so an ID containing `/` still names one segment.
-pub(crate) fn encode_segment(id: &str) -> String {
-    const SET: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC.remove(b'-').remove(b'_').remove(b'.').remove(b'~');
-    percent_encoding::utf8_percent_encode(id, SET).to_string()
-}
 /// Whether an `If-Match` precondition holds for a resource whose current
 /// tag is `current` (None when it does not exist). Any tag in the list may
 /// match; `*` matches any existing resource. A header that is not `*` or a
@@ -98,12 +92,6 @@ pub(crate) fn check_path(operation: &str, path: &Path) -> Result<(), AgentError>
         return refuse("path must not contain .. components");
     }
     Ok(())
-}
-/// Percent-encode a path for a route tail. Unreserved bytes and `/` stay.
-pub(crate) fn encode_path(path: &Path) -> String {
-    const SET: &percent_encoding::AsciiSet =
-        &percent_encoding::NON_ALPHANUMERIC.remove(b'/').remove(b'-').remove(b'_').remove(b'.').remove(b'~');
-    percent_encoding::percent_encode(path.as_os_str().as_encoded_bytes(), SET).to_string()
 }
 
 /// Any refusal that is not already an AgentError, from the framework or

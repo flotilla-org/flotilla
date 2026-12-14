@@ -1,3 +1,5 @@
+#[path = "support/local.rs"]
+mod local;
 #[path = "support/provider.rs"]
 mod provider;
 use drydock::{
@@ -7,14 +9,13 @@ use drydock::{
 use drydock_host::module::*;
 use drydock_protocol::*;
 use provider::{Control, ControlledModule};
-use std::{os::unix::fs::PermissionsExt, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 async fn serve(host: drydock_host::Host) -> (tempfile::TempDir, Client) {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-    let socket = dir.path().join("host.sock");
-    let client = Client::unix(&socket).unwrap();
-    tokio::spawn(async move { host.serve_unix(socket, std::future::pending()).await.unwrap() });
+    let dir = local::private_dir();
+    let socket = local::endpoint(dir.path(), "host");
+    let client = Client::local(&socket).unwrap();
+    tokio::spawn(async move { local::serve_host(host, socket, std::future::pending()).await.unwrap() });
     wait_for_host(&client).await;
     (dir, client)
 }
@@ -100,15 +101,16 @@ settings = {
 }
 
 // The thin binary closes open streams and unlinks its owned socket on SIGTERM.
+// Signals and socket files are Unix's; on Windows the binary serves a pipe.
+#[cfg(unix)]
 #[tokio::test]
 async fn binary_sigterm_drains_and_removes_socket() {
     use tokio::io::AsyncReadExt;
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let dir = local::private_dir();
     let socket = dir.path().join("host.sock");
     let mut child =
         tokio::process::Command::new(env!("CARGO_BIN_EXE_drydock-host")).arg("--unix").arg(&socket).kill_on_drop(true).spawn().unwrap();
-    let client = Client::unix(&socket).unwrap();
+    let client = Client::local(&socket).unwrap();
     wait_for_host(&client).await;
     client.configure(ConfigUpdate::Replace(configuration(serde_json::json!({"providers":{"a":{"module":"reference"}}})))).await.unwrap();
     let prepared = client.prepare("a", &preparation()).await.unwrap();
@@ -240,11 +242,9 @@ async fn transport_drop_mid_provision_is_unknown_and_not_retried() {
                 axum::body::Body::from_stream(futures::stream::iter([Err::<bytes::Bytes, _>(std::io::Error::other("host died"))]))
             }),
         );
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-    let socket = dir.path().join("fake.sock");
-    let listener = rigging_http_serve::UnixServer::bind(&socket, 0o600).await.unwrap();
-    tokio::spawn(listener.serve(router, rigging_http_serve::Caller::<()>::Unix, std::future::pending()));
+    let dir = local::private_dir();
+    let socket = local::endpoint(dir.path(), "fake");
+    tokio::spawn(local::bind(router, &socket, std::future::pending()).await.unwrap());
     let mut host = drydock::Supervisor::new(dir.path().join("hosts"), Arc::new(drydock::credentials::BuiltinCredentials::default()))
         .start(drydock::HostSpec {
             name: "fake".into(),
@@ -295,14 +295,13 @@ impl drydock::credentials::CredentialSource for NotifiedCredentials {
 // and supervision recovers admission without replaying a mutation.
 #[tokio::test]
 async fn external_host_restart_reconfigures_it() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-    let socket = dir.path().join("external.sock");
+    let dir = local::private_dir();
+    let socket = local::endpoint(dir.path(), "external");
     let host = drydock_host::Host::new(drydock_host::reference::registry());
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let path = socket.clone();
     let server = tokio::spawn(async move {
-        host.serve_unix(path, async {
+        local::serve_host(host, path, async {
             let _ = stopped.await;
         })
         .await
@@ -324,10 +323,10 @@ async fn external_host_restart_reconfigures_it() {
     assert_eq!(managed.client.prepare("a", &preparation()).await.unwrap().provider, "a");
     stop.send(()).unwrap();
     server.await.unwrap();
-    let raw = Client::unix(&socket).unwrap();
+    let raw = Client::local(&socket).unwrap();
     let host = drydock_host::Host::new(drydock_host::reference::registry());
     let server = tokio::spawn(async move {
-        host.serve_unix(socket, std::future::pending()).await.unwrap();
+        local::serve_host(host, socket, std::future::pending()).await.unwrap();
     });
     wait_for_host(&raw).await;
     changes.send_replace(1);

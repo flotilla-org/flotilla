@@ -1,3 +1,5 @@
+#[path = "support/local.rs"]
+mod local;
 use drydock::api::ProviderApi;
 use drydock::{
     HostConnection, HostSpec, Supervisor, ToolDetector,
@@ -119,6 +121,8 @@ async fn missing_runtime_is_not_ready() {
 
 // Killing the real Rust host forces the supervisor to restart it. Observation
 // retains its old cursor and receives the marked gap snapshot after restart.
+// The harness is Unix's: a `sh` wrapper records the PID, and SIGKILL kills it.
+#[cfg(unix)]
 #[tokio::test]
 async fn restart_resumes_observe_as_gap() {
     let dir = tempfile::tempdir().unwrap();
@@ -207,7 +211,7 @@ impl rigging_http_client::HttpClient for Http {
 #[tokio::test]
 async fn version_mismatch_refused() {
     let http = Arc::new(Http { calls: Mutex::new(vec![]), version: "future" });
-    let client = Client::unix("/unused").unwrap().with_http(http.clone());
+    let client = Client::local("/unused").unwrap().with_http(http.clone());
     assert!(matches!(client.hello().await, Err(Error::VersionMismatch)));
     assert_eq!(http.calls.lock().unwrap().len(), 1);
 }
@@ -253,7 +257,7 @@ fn cache_budget_sequences(tc: hegel::TestCase) {
     let advances: Vec<_> = (0..count).map(|_| tc.draw(gs::integers::<u64>().min_value(0).max_value(4))).collect();
     tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap().block_on(async {
         let http = Arc::new(Http { calls: Mutex::new(vec![]), version: "1" });
-        let client = Client::unix("/unused").unwrap().with_http(http.clone());
+        let client = Client::local("/unused").unwrap().with_http(http.clone());
         let mut declaration: ProviderDeclaration = serde_json::from_value(serde_json::json!({"provider":"a","module":"memory","capabilities":{"workspace_root":"/","suspend_resume":false,"export":false,"egress":{"routes":[],"model":{"shapes":[],"enforced":"none","mutable_while_running":false}},"fallback_runner":false,"bootstrap":"bake","usage":false,"quota":false},"readiness":{"status":"ready"},"rate_limits":[],"ports":{"exec":false,"suspend_resume":false,"export":false,"usage":false,"quota":false},"ways_in":[{"way":"poll","interval_ms":10}]})).unwrap();
         declaration.rate_limits = vec![RateLimit { operation:"list".into(), requests, period_seconds:seconds }];
         let cache = StatusCache::new(client, &[declaration]);
@@ -330,13 +334,13 @@ async fn credential_rotation_preserves_live_state() {
 // handle must not terminate or replace its server, which still serves its providers.
 #[tokio::test]
 async fn external_host_is_not_supervised() {
-    let dir = tempfile::tempdir().unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-    let socket = dir.path().join("external.sock");
+    let dir = local::private_dir();
+    let socket = local::endpoint(dir.path(), "external");
     let server_socket = socket.clone();
     let server = tokio::spawn(async move {
-        drydock_host::Host::new(drydock_host::reference::registry()).serve_unix(server_socket, std::future::pending()).await.unwrap()
+        local::serve_host(drydock_host::Host::new(drydock_host::reference::registry()), server_socket, std::future::pending())
+            .await
+            .unwrap()
     });
     let mut spec = spec();
     spec.connection = HostConnection::ExternalUnix { path: socket.clone() };
@@ -344,7 +348,7 @@ async fn external_host_is_not_supervised() {
     host.ready(Duration::from_secs(5)).await.unwrap();
     let environment = host.client.provision("a", &request(prepare(&host.client).await)).await.unwrap().into_inner();
     drop(host);
-    let raw_client = Client::unix(socket).unwrap().credentialed(Some(Secret::new("snapshot")));
+    let raw_client = Client::local(socket).unwrap().credentialed(Some(Secret::new("snapshot")));
     assert_eq!(raw_client.inspect("a", &environment.id).await.unwrap(), environment);
     assert!(!server.is_finished());
     server.abort();
@@ -358,7 +362,6 @@ async fn supervisor_version_mismatch_does_not_send_configuration() {
         Json, Router,
         routing::{get, put},
     };
-    use std::os::unix::fs::PermissionsExt;
     use std::sync::atomic::{AtomicUsize, Ordering};
     let calls = Arc::new(AtomicUsize::new(0));
     let called = calls.clone();
@@ -383,7 +386,12 @@ async fn supervisor_version_mismatch_does_not_send_configuration() {
     let dir = tempfile::tempdir().unwrap();
     let token_file = dir.path().join("token");
     std::fs::write(&token_file, "bearer").unwrap();
-    std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    // Unix refuses a token file others may read; Windows keeps it in a private profile.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
     let mut spec = spec();
     spec.connection = HostConnection::External { url: format!("http://{address}"), token_file };
     let mut host = supervisor(dir.path()).start(spec).await.unwrap();
@@ -444,7 +452,7 @@ async fn builtin_credential_resolution_and_redaction() {
 #[tokio::test(start_paused = true)]
 async fn observer_failed_connect_is_paced() {
     let dir = tempfile::tempdir().unwrap();
-    let mut observer = Observer::new(Client::unix(dir.path().join("absent.sock")).unwrap(), None);
+    let mut observer = Observer::new(Client::local(dir.path().join("absent.sock")).unwrap(), None);
     assert!(observer.next().await.is_err());
     for millis in [100, 200, 400, 800, 1600, 3200, 5000, 5000] {
         let start = tokio::time::Instant::now();
@@ -455,6 +463,8 @@ async fn observer_failed_connect_is_paced() {
 
 // External bearer inputs are validated on the opened descriptor: owner-readable
 // modes work; symlinks, public modes, special files and malformed values fail.
+// Modes, symlinks and FIFOs are Unix's: Windows applies none of these checks.
+#[cfg(unix)]
 #[tokio::test]
 async fn external_token_file_validation() {
     use std::os::unix::fs::{PermissionsExt, symlink};
@@ -552,7 +562,7 @@ async fn cache_does_not_block_other_providers() {
     b.provider = "b".into();
     declarations.push(b);
     let http = Arc::new(Slow { entered: tokio::sync::Notify::new(), release: tokio::sync::Notify::new() });
-    let cache = Arc::new(StatusCache::new(Client::unix("/unused").unwrap().with_http(http.clone()), &declarations));
+    let cache = Arc::new(StatusCache::new(Client::local("/unused").unwrap().with_http(http.clone()), &declarations));
     let reader = cache.clone();
     let a = tokio::spawn(async move { reader.list("a").await });
     http.entered.notified().await;

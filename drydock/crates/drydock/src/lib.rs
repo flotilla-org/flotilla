@@ -20,9 +20,10 @@ pub use drydock_client as client;
 use drydock_protocol::*;
 use rigging_process::{ChannelLabel, CommandRunner};
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::{
     collections::BTreeMap,
-    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime},
@@ -60,12 +61,21 @@ pub struct HostSpec {
 pub trait ToolDetector: Send + Sync {
     async fn available(&self, tool: &str) -> bool;
 }
+/// Finds tools on `PATH`. On Windows a tool is any file, named as given or
+/// with `.exe`, since there is no executable bit.
 pub struct PathDetector;
 #[async_trait::async_trait]
 impl ToolDetector for PathDetector {
     async fn available(&self, tool: &str) -> bool {
+        #[cfg(unix)]
         let executable = |p: &Path| p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
-        if tool.contains('/') {
+        #[cfg(not(unix))]
+        let executable = |p: &Path| {
+            let mut exe = p.as_os_str().to_owned();
+            exe.push(std::env::consts::EXE_SUFFIX);
+            p.is_file() || Path::new(&exe).is_file()
+        };
+        if tool.contains(std::path::is_separator) {
             return executable(Path::new(tool));
         }
         std::env::var_os("PATH")
@@ -262,6 +272,9 @@ impl HostHandle {
         .map_err(|_| client::Error::ReadinessTimeout(self.status.borrow().readiness.clone()))?
     }
 }
+/// The flag a managed host is given its Local Endpoint with: a Unix
+/// socket, or on Windows a named pipe.
+pub(crate) const HOST_ENDPOINT_FLAG: &str = if cfg!(unix) { "--unix" } else { "--pipe" };
 #[derive(Clone)]
 pub struct Supervisor {
     pub runtime_directory: PathBuf,
@@ -294,7 +307,7 @@ impl Supervisor {
         let runtime_directory = std::path::absolute(&self.runtime_directory)
             .map_err(|e| client::Error::InvalidRequest(format!("host runtime directory: {e}")))?;
         // Own a private directory; never chmod an existing directory or follow a symlink.
-        let socket = runtime_directory.join(format!("{}.sock", spec.name));
+        let socket = local::endpoint(&runtime_directory, &spec.name);
         let mut lease = None;
         let client = match &spec.connection {
             HostConnection::Managed { command, .. } => {
@@ -302,40 +315,40 @@ impl Supervisor {
                     return Err(client::Error::InvalidRequest("managed host command is empty".into()));
                 }
                 match tokio::fs::create_dir(&self.runtime_directory).await {
+                    #[cfg(unix)]
                     Ok(()) => tokio::fs::set_permissions(&self.runtime_directory, std::fs::Permissions::from_mode(0o700))
                         .await
                         .map_err(|e| client::Error::Transport(format!("host runtime directory: {e}")))?,
+                    // No mode bits to set: the host's pipe is this account's alone.
+                    #[cfg(not(unix))]
+                    Ok(()) => {}
                     Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
                     Err(e) => return Err(client::Error::Transport(format!("host runtime directory: {e}"))),
                 }
                 let metadata = tokio::fs::symlink_metadata(&self.runtime_directory)
                     .await
                     .map_err(|e| client::Error::Transport(format!("host runtime directory: {e}")))?;
-                if !metadata.is_dir() || metadata.permissions().mode() & 0o077 != 0 || metadata.uid() != rustix::process::geteuid().as_raw()
-                {
+                if !metadata.is_dir() || !local::private(&metadata) {
                     return Err(client::Error::InvalidRequest(
                         "host runtime directory must be a private directory owned by this user".into(),
                     ));
                 }
-                use std::os::unix::fs::OpenOptionsExt;
-                let lock = std::fs::OpenOptions::new()
+                let lock = local::private_file()
                     .read(true)
                     .write(true)
                     .create(true)
                     .truncate(false)
-                    .mode(0o600)
-                    .custom_flags(libc::O_NOFOLLOW)
                     .open(self.runtime_directory.join(format!("{}.lock", spec.name)))
                     .map_err(|e| client::Error::InvalidRequest(format!("host lease: {e}")))?;
                 lock.try_lock().map_err(|_| client::Error::InvalidRequest(format!("host {} is supervised elsewhere", spec.name)))?;
                 lease = Some(lock);
-                // A live socket belongs to another supervisor. Never steal its pathname.
-                if tokio::net::UnixStream::connect(&socket).await.is_ok() {
+                // A live endpoint belongs to another supervisor. Never steal its pathname.
+                if rigging_stream::local::connect(&socket).await.is_ok() {
                     return Err(client::Error::InvalidRequest(format!("host socket {} is already served", socket.display())));
                 }
-                Client::unix(&socket)?
+                Client::local(&socket)?
             }
-            HostConnection::ExternalUnix { path } => Client::unix(path)?,
+            HostConnection::ExternalUnix { path } => Client::local(path)?,
             HostConnection::External { url, token_file } => Client::external(url, read_bearer_token(token_file).await?)?,
         };
         let client = client.with_request_timeout(self.request_timeout);
@@ -441,10 +454,11 @@ impl Supervisor {
                     tokio::time::sleep(self.restart_delay).await;
                     continue;
                 }
+                #[cfg(unix)]
                 let _ = tokio::fs::remove_file(&socket).await;
                 let executable = command[0].as_str();
                 let mut args = command[1..].to_vec();
-                args.extend(["--unix".to_owned(), socket.to_string_lossy().into_owned()]);
+                args.extend([HOST_ENDPOINT_FLAG.to_owned(), socket.to_string_lossy().into_owned()]);
                 let refs: Vec<_> = args.iter().map(String::as_str).collect();
                 match self
                     .runner
@@ -585,21 +599,22 @@ fn missing_credential() -> client::Error {
     client::Error::Protocol(ProtocolError::CredentialRejected { reason: "missing credential".into() })
 }
 
+/// The bearer token in `path`, a 0400 or 0600 file of this user's. Windows
+/// has no mode bits or owner uid to check, so there it need only be a file.
 async fn read_bearer_token(path: &Path) -> Result<Secret, client::Error> {
     use tokio::io::AsyncReadExt;
-    let file = tokio::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+    let file = tokio::fs::OpenOptions::from(local::private_file().read(true).clone())
         .open(path)
         .await
         .map_err(|e| client::Error::InvalidRequest(format!("bearer token file: {e}")))?;
     let metadata = file.metadata().await.map_err(|e| client::Error::InvalidRequest(format!("bearer token file: {e}")))?;
+    #[cfg(unix)]
+    let private = matches!(metadata.permissions().mode() & 0o7777, 0o400 | 0o600) && metadata.uid() == rustix::process::geteuid().as_raw();
+    #[cfg(not(unix))]
+    let private = true;
     // Validate the descriptor we will read, rather than a pathname that could
     // be replaced between metadata and open.
-    if !metadata.is_file()
-        || !matches!(metadata.permissions().mode() & 0o7777, 0o400 | 0o600)
-        || metadata.uid() != rustix::process::geteuid().as_raw()
-    {
+    if !metadata.is_file() || !private {
         return Err(client::Error::InvalidRequest("bearer token file must be a 0400 or 0600 file owned by this user".into()));
     }
     let mut token = String::new();
@@ -629,7 +644,7 @@ mod tests {
             let (_sender, status) = watch::channel(HostStatus::new(readiness.clone(), 0));
             let mut handle = HostHandle {
                 client: runtime::Runtime::new(Default::default()),
-                host: Client::unix(Path::new("/nonexistent")).unwrap(),
+                host: Client::local(Path::new("/nonexistent")).unwrap(),
                 status,
                 instances: vec![],
                 carried: Default::default(),

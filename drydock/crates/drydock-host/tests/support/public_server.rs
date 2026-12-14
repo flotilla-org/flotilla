@@ -3,20 +3,22 @@
 #![allow(dead_code)]
 use drydock::runtime::Runtime;
 
-/// Shutdown stops the runtime first, ending its streams, then drains HTTP.
-pub async fn serve_unix(
+/// Serves on the platform's Local Endpoint: a Unix socket, or on Windows a
+/// named pipe. Shutdown stops the runtime first, ending its streams, then
+/// drains HTTP.
+pub async fn serve_local(
     runtime: Runtime,
     path: impl AsRef<std::path::Path>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
     let stop = runtime.shutdown(shutdown);
     let router = drydock::api::server_router(std::sync::Arc::new(runtime.clone()), runtime.stopping());
-    rigging_http_serve::UnixServer::bind(path, 0o600).await?.serve(router, rigging_http_serve::Caller::<()>::Unix, stop).await
+    crate::local::bind(router, path.as_ref(), stop).await?.await
 }
 pub async fn client(runtime: Runtime, path: std::path::PathBuf) -> drydock::client::Client {
     use drydock::api::ProviderApi;
-    let client = drydock::client::Client::unix(&path).unwrap();
-    tokio::spawn(serve_unix(runtime, path, std::future::pending()));
+    let client = drydock::client::Client::local(&path).unwrap();
+    tokio::spawn(serve_local(runtime, path, std::future::pending()));
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while client.hello().await.is_err() {
             tokio::task::yield_now().await;

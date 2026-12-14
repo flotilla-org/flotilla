@@ -28,7 +28,7 @@ use tokio::sync::Mutex;
 
 mod carried;
 pub use crate::api::ProviderApi;
-use carried::{Carrier, agent_error, child_socket};
+use carried::{Carrier, ChildListener, agent_error, child_socket};
 use drydock_protocol::service::{Service, ServiceInfo};
 pub struct HostOption {
     pub name: String,
@@ -99,6 +99,7 @@ pub struct Inner {
     unavailable: BTreeMap<String, Readiness>,
     keys: PathBuf,
     resolver: Arc<dyn ImageResolver>,
+    #[cfg(unix)]
     dialer: Arc<dyn crate::agent::SshDialer>,
     builds: Arc<dyn AgentBuilds>,
     exposures: crate::exposures::Exposures,
@@ -132,6 +133,7 @@ pub struct Seams {
     /// Image tags to digests.
     pub resolver: Arc<dyn ImageResolver>,
     /// The SSH link to a vessel's agent.
+    #[cfg(unix)]
     pub dialer: Arc<dyn crate::agent::SshDialer>,
     /// The agent build a vessel's older agent is upgraded to.
     pub builds: Arc<dyn AgentBuilds>,
@@ -145,6 +147,7 @@ impl Seams {
     pub fn new(resolver: Arc<dyn ImageResolver>) -> Self {
         Self {
             resolver,
+            #[cfg(unix)]
             dialer: Arc::new(crate::agent::OpenSsh),
             builds: Arc::new(InstalledBuilds),
             guest: Default::default(),
@@ -175,12 +178,13 @@ impl AgentBuilds for InstalledBuilds {
 /// daemon starts, the parent's host opens it once that host is configured, so
 /// a child's first connection, made while it is configured, reaches its
 /// endpoint.
+#[cfg(unix)]
 async fn relay(
     daemon: Arc<std::sync::OnceLock<std::sync::Weak<Inner>>>,
     starting: tokio::sync::watch::Receiver<BTreeMap<String, Client>>,
     child: String,
     carrier: (String, Carried),
-    listener: tokio::net::UnixListener,
+    listener: ChildListener,
     mut stopping: tokio::sync::watch::Receiver<bool>,
 ) {
     loop {
@@ -233,6 +237,18 @@ async fn relay(
         });
     }
 }
+/// No child socket exists on Windows to relay.
+#[cfg(not(unix))]
+async fn relay(
+    _: Arc<std::sync::OnceLock<std::sync::Weak<Inner>>>,
+    _: tokio::sync::watch::Receiver<BTreeMap<String, Client>>,
+    _: String,
+    _: (String, Carried),
+    listener: ChildListener,
+    _: tokio::sync::watch::Receiver<bool>,
+) {
+    match listener {}
+}
 impl Daemon {
     pub async fn start(config: Config, run: &FsPath, keys: PathBuf, options: Vec<HostOption>) -> Result<Arc<Self>, String> {
         let resolver = Arc::new(RegistryResolver::new().map_err(|e| e.to_string())?);
@@ -257,7 +273,10 @@ impl Daemon {
         options: Vec<HostOption>,
         seams: Seams,
     ) -> Result<Arc<Self>, String> {
+        #[cfg(unix)]
         let Seams { resolver, dialer, builds, guest, timing, registries } = seams;
+        #[cfg(not(unix))]
+        let Seams { resolver, builds, guest, timing, registries } = seams;
         crate::local::private_dir(run)?;
         let mut supervisor = Supervisor::new(run.join("hosts"), Arc::new(BuiltinCredentials::default()));
         supervisor.state_directory = Some(run.join("events"));
@@ -402,6 +421,7 @@ impl Daemon {
             exposures: crate::exposures::Exposures::new(weak.clone(), run, keys.clone(), guest, timing),
             keys,
             resolver,
+            #[cfg(unix)]
             dialer,
             builds,
             keying: Default::default(),
@@ -583,29 +603,38 @@ impl Daemon {
             .with_state(self.clone())
             .fallback_service(crate::api::server_router(self.clone(), self.stopping.subscribe()))
     }
+    /// Serve the API on `socket`, to this user alone: the peer's uid is
+    /// checked. On Windows `socket` names the pipe, which only this account
+    /// can open, so the pipe's access control is the check.
     pub async fn serve(
         self: &Arc<Self>,
         socket: &FsPath,
         shutdown: impl std::future::Future<Output = ()> + Send + 'static,
     ) -> std::io::Result<()> {
-        use rigging_http_serve::{Caller, UnixServer};
+        use rigging_http_serve::Caller;
+        #[cfg(unix)]
         let uid = rustix::process::geteuid().as_raw();
         let router = self.router().layer(middleware::from_fn(
             move |axum::Extension(caller): axum::Extension<Caller>, req: Request, next: Next| async move {
                 match caller {
+                    #[cfg(unix)]
                     Caller::Unix(peer) if peer.uid == uid => next.run(req).await,
+                    #[cfg(windows)]
+                    Caller::Custom(()) => next.run(req).await,
                     _ => StatusCode::FORBIDDEN.into_response(),
                 }
             },
         ));
         let stopping = self.stopping.clone();
-        UnixServer::bind(socket, 0o600)
-            .await?
-            .serve(router, Caller::<()>::Unix, async move {
-                shutdown.await;
-                stopping.send_replace(true);
-            })
-            .await
+        let shutdown = async move {
+            shutdown.await;
+            stopping.send_replace(true);
+        };
+        #[cfg(unix)]
+        let served = rigging_http_serve::UnixServer::bind(socket, 0o600).await?.serve(router, Caller::<()>::Unix, shutdown).await;
+        #[cfg(windows)]
+        let served = rigging_http_serve::PipeServer::bind(socket)?.serve(router, Caller::Custom(()), shutdown).await;
+        served
     }
     pub async fn prepare(&self, provider: &str, options: &LaunchOptions) -> Result<(Prepared, Size), Error> {
         let host = self.ready_host(provider)?;
@@ -766,7 +795,9 @@ impl Daemon {
         let identity = self.key_for(environment)?;
         let client = &self.runtime(provider)?;
         let vessel = crate::agent::Vessel { provider, environment: &environment.id, identity: &identity, platform, build };
-        let reach = crate::agent::AgentReach::new().with_dialer(self.dialer.clone()).with_timeout(timeout);
+        let reach = crate::agent::AgentReach::new().with_timeout(timeout);
+        #[cfg(unix)]
+        let reach = reach.with_dialer(self.dialer.clone());
         Ok(reach.connect(client, &vessel).await?.client)
     }
     /// Connect to the agent of a vessel drydock launched, for the platform
@@ -1080,12 +1111,13 @@ fn environment<T>(result: Result<T, Error>) -> Result<T, Error> {
     })
 }
 async fn discover(option: &HostOption, run: &FsPath) -> Result<Hello, String> {
-    let socket = run.join(format!("discover-{}.sock", option.name));
+    let socket = crate::local::endpoint(run, &format!("discover-{}", option.name));
     let mut child = None;
     let result = open_host(option, &socket, &mut child).await.map(|(_, hello)| hello);
     if let Some(mut child) = child {
         let _ = child.kill().await;
         let _ = child.wait().await;
+        #[cfg(unix)]
         let _ = tokio::fs::remove_file(socket).await;
     }
     result
@@ -1103,7 +1135,7 @@ pub(crate) async fn open_host(
             *child = Some(
                 tokio::process::Command::new(program)
                     .args(args)
-                    .arg("--unix")
+                    .arg(crate::HOST_ENDPOINT_FLAG)
                     .arg(socket)
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
@@ -1112,9 +1144,9 @@ pub(crate) async fn open_host(
                     .spawn()
                     .map_err(|e| format!("discover {}: {e}", option.name))?,
             );
-            Client::unix(socket)
+            Client::local(socket)
         }
-        HostConnection::ExternalUnix { path } => Client::unix(path),
+        HostConnection::ExternalUnix { path } => Client::local(path),
         HostConnection::External { url, token_file } => {
             Client::external(url, crate::read_bearer_token(token_file).await.map_err(|e| e.to_string())?)
         }

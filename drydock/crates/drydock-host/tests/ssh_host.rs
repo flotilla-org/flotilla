@@ -1,5 +1,7 @@
 //! What the `ssh_host` module decides without its machine. Everything it
 //! does over SSH is checked live, against a lab machine, by conformance.
+//! The module is Unix only: it is not built on Windows.
+#![cfg(unix)]
 use drydock_host::{
     module::{Credentials, HttpClient, Module, Provider},
     ssh_host::SshHostModule,

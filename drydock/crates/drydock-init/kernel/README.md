@@ -1,8 +1,9 @@
 # drydock's guest kernel
 
-The Firecracker module boots a kernel the operator builds, named in the
-provider's settings by path and SHA-256 digest, with its `.config` beside it
-(`vmlinux` and `vmlinux.config`). The module refuses a kernel whose digest
+The Firecracker and Hyper-V modules boot a kernel the operator builds, named
+in the provider's settings by path and SHA-256 digest, with its `.config`
+beside it (`vmlinux` and `vmlinux.config` for Firecracker, `bzImage` and
+`bzImage.config` for Hyper-V). The module refuses a kernel whose digest
 differs from the setting, or whose `.config` does not build in every option of
 [`drydock.config`](drydock.config), and reports the kernel's release and digest
 with each environment.
@@ -27,6 +28,28 @@ install -m 0644 vmlinux "$KERNELS/vmlinux"
 install -m 0644 .config "$KERNELS/vmlinux.config"
 sha256sum "$KERNELS/vmlinux"
 ```
+
+Hyper-V boots the compressed image of the same tree (its `LinuxKernelDirect`
+loader takes a bzImage), so for the Hyper-V module also run, in `linux`, and
+copy both files to the Windows host:
+
+```sh
+make -j"$(nproc)" bzImage
+install -m 0644 arch/x86/boot/bzImage "$KERNELS/bzImage"
+install -m 0644 .config "$KERNELS/bzImage.config"
+sha256sum "$KERNELS/bzImage"
+```
+
+The fragment's Hyper-V section (VMBus, its SCSI disks, Hyper-V sockets, the
+integration services and the 8250 serial console) is part of what a
+Firecracker kernel is checked against too, so a Firecracker kernel built
+before that section was added must be built again. With both vsock
+transports built in, Linux takes only the first to register, which is
+virtio's; the Hyper-V module's kernel command line therefore carries
+`initcall_blacklist=virtio_vsock_init`, so hv_sock registers instead.
+The same kernel boots the Hyper-V module's builder VM from an initramfs
+([`../builder/Dockerfile`](../builder/Dockerfile)), so the fragment requires
+`BLK_DEV_INITRD`: a kernel whose `.config` lacks it is refused, naming it.
 
 `merge_config.sh -m` does not report an option that `make olddefconfig` then
 drops, as it does a child whose parent the base turns off. Check the result

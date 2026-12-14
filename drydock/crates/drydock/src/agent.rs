@@ -5,15 +5,20 @@
 use crate::{api::ProviderApi, client::Error};
 use async_trait::async_trait;
 use drydock_protocol::{DiagnosticMasker, Platform, ProtocolError, Reach};
-use drydock_transport::{ByteStream, ssh::SshConfig, websocket::StreamDialer};
+#[cfg(unix)]
+use drydock_transport::ssh::SshConfig;
+use drydock_transport::{ByteStream, websocket::StreamDialer};
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
+use std::path::PathBuf;
 use std::{
     io,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
+#[cfg(unix)]
 pub mod stand_in;
 
 /// The agent's control socket inside every vessel.
@@ -23,6 +28,7 @@ pub const AGENT_SOCKET: &str = "/run/drydock/agent.sock";
 /// socket through a local forward, which every SSH server allows (Daytona's
 /// gateway included). OpenSSH in production; tests stand in a gateway. A relay
 /// reach needs no dialer: the provider's host relays the connection.
+#[cfg(unix)]
 #[async_trait]
 pub trait SshDialer: Send + Sync {
     async fn dial(&self, config: SshConfig) -> io::Result<ByteStream>;
@@ -49,8 +55,10 @@ impl StreamDialer for Tls {
 }
 
 /// Drydock's OpenSSH transport.
+#[cfg(unix)]
 pub struct OpenSsh;
 
+#[cfg(unix)]
 #[async_trait]
 impl SshDialer for OpenSsh {
     async fn dial(&self, config: SshConfig) -> io::Result<ByteStream> {
@@ -110,6 +118,7 @@ pub struct ConnectedAgent {
 /// Connects to vessel agents.
 #[derive(Clone)]
 pub struct AgentReach {
+    #[cfg(unix)]
     dialer: Arc<dyn SshDialer>,
     streams: Arc<dyn StreamDialer>,
     timeout: Duration,
@@ -123,9 +132,15 @@ impl Default for AgentReach {
 
 impl AgentReach {
     pub fn new() -> Self {
-        Self { dialer: Arc::new(OpenSsh), streams: Arc::new(Tls(Default::default())), timeout: Duration::from_secs(60) }
+        Self {
+            #[cfg(unix)]
+            dialer: Arc::new(OpenSsh),
+            streams: Arc::new(Tls(Default::default())),
+            timeout: Duration::from_secs(60),
+        }
     }
 
+    #[cfg(unix)]
     pub fn with_dialer(mut self, dialer: Arc<dyn SshDialer>) -> Self {
         self.dialer = dialer;
         self
@@ -167,33 +182,30 @@ impl AgentReach {
             let reach = api.reach(vessel.provider, vessel.environment).await.map_err(|e| io::Error::other(format!("agent reach: {e}")))?;
             // Whether the server accepts remote forwards does not matter: the
             // agent never opens a connection towards drydock.
-            let (endpoint, user, host_key) = match reach {
-                Reach::Ssh { endpoint, user, host_key, .. } => (endpoint, user, host_key),
+            match reach {
+                Reach::Ssh { endpoint, user, host_key, .. } => {
+                    masker.lock().unwrap().remember(user.expose());
+                    let (stream, reached) = self.ssh(&endpoint, user.expose(), host_key, vessel.identity, socket).await?;
+                    // The endpoint of the last dial that succeeded, which carries the agent returned.
+                    *choice.lock().unwrap() = Some(reached);
+                    Ok(stream)
+                }
                 // The provider's host carries the connection to the agent's
                 // socket itself, as Namespace's does over an SSH exec channel.
                 Reach::Relay { .. } => {
                     let stream =
                         api.relay(vessel.provider, vessel.environment).await.map_err(|e| io::Error::other(format!("agent relay: {e}")))?;
                     *choice.lock().unwrap() = Some(RELAY.to_owned());
-                    return Ok(Box::new(stream) as ByteStream);
+                    Ok(Box::new(stream) as ByteStream)
                 }
                 // The agent's TCP listener behind the provider's edge, which
                 // takes its own credential from the URL's query or a header.
                 Reach::Dial { url, token, headers, .. } => {
                     let stream = self.dial(&url, &token, &headers, &masker).await?;
                     *choice.lock().unwrap() = Some(url.split(['?', '#']).next().unwrap_or_default().to_owned());
-                    return Ok(stream);
+                    Ok(stream)
                 }
-            };
-            masker.lock().unwrap().remember(user.expose());
-            let mut config = ssh_config(&endpoint, user.expose(), host_key, vessel.identity.into())?;
-            // The endpoint dialled, which is the one reported: host and port only.
-            let reached = format!("{}:{}", config.host, config.port);
-            config.agent_socket = socket.into();
-            let stream = self.dialer.dial(config).await?;
-            // The endpoint of the last dial that succeeded, which carries the agent returned.
-            *choice.lock().unwrap() = Some(reached);
-            Ok(stream)
+            }
         };
         let client = wait_for_agent(open, vessel.platform, vessel.build, self.timeout, |text| masker.lock().unwrap().text(text))
             .await
@@ -212,6 +224,26 @@ impl AgentReach {
             endpoint,
         };
         Ok(ConnectedAgent { client, report })
+    }
+}
+
+impl AgentReach {
+    /// One connection to the agent's `socket` through an SSH reach's local
+    /// forward, and the endpoint dialled, host and port only, to report.
+    #[cfg(unix)]
+    async fn ssh(&self, endpoint: &str, user: &str, host_key: String, identity: &Path, socket: &Path) -> io::Result<(ByteStream, String)> {
+        let mut config = ssh_config(endpoint, user, host_key, identity.into())?;
+        let reached = format!("{}:{}", config.host, config.port);
+        config.agent_socket = socket.into();
+        Ok((self.dialer.dial(config).await?, reached))
+    }
+    /// Refused: drydock's SSH transport forwards to a Unix socket through OpenSSH.
+    #[cfg(not(unix))]
+    async fn ssh(&self, _: &str, _: &str, _: String, _: &Path, _: &Path) -> io::Result<(ByteStream, String)> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "an SSH reach forwards the agent's socket through OpenSSH and Unix sockets, which this Windows host does not offer",
+        ))
     }
 }
 
@@ -303,6 +335,7 @@ impl AgentReach {
 
 /// The SSH link for one reach recipe. Any userinfo a provider puts in the
 /// endpoint is dropped: the user is the reach's own.
+#[cfg(unix)]
 pub(crate) fn ssh_config(endpoint: &str, user: &str, host_key: String, identity: PathBuf) -> io::Result<SshConfig> {
     let endpoint = endpoint.rsplit_once('@').map_or(endpoint, |(_, host)| host);
     let (host, port) = endpoint.rsplit_once(':').ok_or_else(|| io::Error::other("invalid SSH endpoint"))?;
