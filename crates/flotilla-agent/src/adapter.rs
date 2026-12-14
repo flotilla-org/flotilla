@@ -545,54 +545,23 @@ fn bound_claude_home(environment: &TerminalEnvVars) -> Result<(&str, &str), Stri
     }
 }
 
-pub struct CapabilityTable {
-    requirements: BTreeMap<String, AgentRequirement>,
-}
-
-impl CapabilityTable {
-    pub fn seeded() -> Self {
-        Self {
-            requirements: BTreeMap::from([
-                ("coding".into(), AgentRequirement::new("codex", None)),
-                ("code".into(), AgentRequirement::new("codex", None)),
-                ("review".into(), AgentRequirement::new("claude-code", Some("opus".into()))),
-                ("code-review".into(), AgentRequirement::new("claude-code", Some("opus".into()))),
-                // The most judgment-concentrated, lowest-volume role in the
-                // fleet gets the strongest planner available (ADR 0030).
-                ("governor".into(), AgentRequirement::new(CLAUDE_CODE_ADAPTER_ID, Some("fable".into()))),
-            ]),
-        }
-    }
-
-    pub fn resolve(&self, capability: &str) -> Result<&AgentRequirement, String> {
-        self.requirements.get(capability).ok_or_else(|| format!("unknown agent capability `{capability}`"))
-    }
-
-    /// Add or replace the requirement a capability resolves to.
-    pub fn with_requirement(mut self, capability: &str, requirement: AgentRequirement) -> Self {
-        self.requirements.insert(capability.to_string(), requirement);
-        self
-    }
-
-    /// Resolve a workflow selector to its effective requirement.
+impl AgentRequirement {
+    /// The harness and model a crew's selector runs. Admission fills every agent role's harness
+    /// (#4783), so a selector carries one and its model rides with it.
     ///
-    /// A selector carrying a dispatch-time `adapter` override wins outright —
-    /// its `model` (or none) rides with it, never the table's, since a model
-    /// name only makes sense against the harness it was chosen for. An
-    /// adapter-less `model` override reskins the table's adapter. A selector
-    /// with an explicit adapter does not need its capability in the table:
-    /// the capability is then template vocabulary, and the admitted-vocabulary
-    /// check that matters (adapter availability) happens at placement.
-    pub fn resolve_selector(&self, selector: &flotilla_resources::Selector) -> Result<AgentRequirement, String> {
+    /// Shim `selector-without-harness` (`docs/compatibility-shims.md`): a
+    /// workflow frozen before #4783 may hold a selector with no harness. It takes the built-in
+    /// dispatch weights' likeliest choice for its capability, which is what the seeded capability
+    /// table chose, an adapter-less model reskinning that harness. Retires once no stored convoy
+    /// holds a frozen workflow admitted before #4783.
+    pub fn of_selector(selector: &flotilla_resources::Selector) -> Result<Self, String> {
         if let Some(adapter) = &selector.adapter {
-            return Ok(AgentRequirement::new(adapter, selector.model.clone()));
+            return Ok(Self::new(adapter, selector.model.clone()));
         }
-        let seeded = self.resolve(&selector.capability)?;
-        Ok(AgentRequirement {
-            adapter: seeded.adapter.clone(),
-            model: selector.model.clone().or_else(|| seeded.model.clone()),
-            account_access: seeded.account_access.clone(),
-        })
+        let weights = flotilla_resources::DispatchWeightsSpec::builtin();
+        let (harness, spelling) =
+            weights.likeliest(&selector.capability).ok_or_else(|| format!("unknown agent capability `{}`", selector.capability))?;
+        Ok(Self::new(harness, selector.model.clone().or_else(|| (!spelling.is_empty()).then(|| spelling.to_owned()))))
     }
 }
 
@@ -601,11 +570,10 @@ impl CapabilityTable {
 /// Admission and vessel materialization share this primitive so selector
 /// overrides and capability errors cannot drift between the two paths.
 pub fn required_agent_adapters<'a>(crew: impl IntoIterator<Item = &'a flotilla_resources::CrewSpec>) -> Result<BTreeSet<String>, String> {
-    let capabilities = CapabilityTable::seeded();
     let mut required = BTreeSet::new();
     for process in crew {
         if let flotilla_resources::CrewSource::Agent { selector, .. } = &process.source {
-            required.insert(capabilities.resolve_selector(selector)?.adapter);
+            required.insert(AgentRequirement::of_selector(selector)?.adapter);
         }
     }
     Ok(required)
@@ -623,12 +591,6 @@ impl AgentRequirement {
     /// ambient or interactive login.
     pub fn account_access(&self) -> Option<&AccessName> {
         self.account_access.as_ref()
-    }
-}
-
-impl Default for CapabilityTable {
-    fn default() -> Self {
-        Self::seeded()
     }
 }
 
@@ -1546,7 +1508,7 @@ mod tests {
     use crate::adapter::build_crew_brief_with_options;
     use crate::adapter::AgentAdapterRegistry;
     use crate::adapter::AgentLaunchRequest;
-    use crate::adapter::CapabilityTable;
+    use crate::adapter::AgentRequirement;
     use crate::adapter::CrewAssignment;
     use crate::adapter::CrewBriefMember;
     use crate::adapter::CrewBriefRenderOptions;
@@ -2365,57 +2327,29 @@ mod tests {
         assert!(content.contains("## Assignment\n\nFix the flux capacitor.\n"));
     }
 
+    // An admitted selector names its harness and its model rides with it; a selector frozen
+    // before #4783 without one resolves as the seeded table did, through the shim.
     #[test]
-    fn capability_resolution_selects_harness_and_model_without_exposing_harnesses_to_templates() {
-        let table = CapabilityTable::seeded();
-
-        let coding = table.resolve("coding").expect("coding requirement");
-        assert_eq!(coding.adapter, "codex");
-        assert_eq!(coding.model.as_deref(), None);
-
-        let review = table.resolve("review").expect("review requirement");
-        assert_eq!(review.adapter, "claude-code");
-        assert_eq!(review.model.as_deref(), Some("opus"));
-        assert_eq!(table.resolve("code").expect("ADR code alias").adapter, "codex");
-        assert_eq!(table.resolve("code-review").expect("example review alias").adapter, "claude-code");
-
-        assert_eq!(table.resolve("architect").expect_err("unknown capability must fail"), "unknown agent capability `architect`");
-    }
-
-    #[test]
-    fn selector_resolution_lets_dispatch_overrides_win_over_the_seeded_table() {
-        let table = CapabilityTable::seeded();
-
-        let plain = table.resolve_selector(&flotilla_resources::Selector::for_capability("code")).expect("seeded fallback");
-        assert_eq!((plain.adapter.as_str(), plain.model.as_deref()), ("codex", None));
-
-        let mut overridden = flotilla_resources::Selector::for_capability("code");
-        overridden.adapter = Some("claude-code".to_string());
-        overridden.model = Some("opus".to_string());
-        let requirement = table.resolve_selector(&overridden).expect("adapter override");
-        assert_eq!((requirement.adapter.as_str(), requirement.model.as_deref()), ("claude-code", Some("opus")));
-
-        // An adapter override never inherits the table's model — a model name
-        // only means something against the harness it was chosen for.
-        let mut review = flotilla_resources::Selector::for_capability("review");
-        review.adapter = Some("codex".to_string());
-        let requirement = table.resolve_selector(&review).expect("adapter override without model");
-        assert_eq!((requirement.adapter.as_str(), requirement.model.as_deref()), ("codex", None));
-
-        let mut reskinned = flotilla_resources::Selector::for_capability("review");
-        reskinned.model = Some("sonnet".to_string());
-        let requirement = table.resolve_selector(&reskinned).expect("model-only override");
-        assert_eq!((requirement.adapter.as_str(), requirement.model.as_deref()), ("claude-code", Some("sonnet")));
-
-        // With an explicit adapter the capability is template vocabulary only;
-        // without one, unknown capabilities stay loud.
-        let mut novel = flotilla_resources::Selector::for_capability("architect");
-        novel.adapter = Some("claude-code".to_string());
-        assert!(table.resolve_selector(&novel).is_ok());
-        assert_eq!(
-            table.resolve_selector(&flotilla_resources::Selector::for_capability("architect")).expect_err("unknown must fail"),
-            "unknown agent capability `architect`"
-        );
+    fn a_selector_runs_its_harness_and_an_old_one_without_takes_the_builtin_likeliest() {
+        let resolve = |capability: &str, adapter: Option<&str>, model: Option<&str>| {
+            let mut selector = flotilla_resources::Selector::for_capability(capability);
+            selector.adapter = adapter.map(String::from);
+            selector.model = model.map(String::from);
+            AgentRequirement::of_selector(&selector).map(|requirement| (requirement.adapter, requirement.model))
+        };
+        let pair = |adapter: &str, model: Option<&str>| Ok((adapter.to_owned(), model.map(String::from)));
+        assert_eq!(resolve("code", Some("claude-code"), Some("opus")), pair("claude-code", Some("opus")));
+        // A harness's model never comes from elsewhere: it only means something against that harness.
+        assert_eq!(resolve("review", Some("codex"), None), pair("codex", None));
+        assert_eq!(resolve("architect", Some("claude-code"), None), pair("claude-code", None));
+        // The shim: the seeded table's choices, its aliases, a model-only reskin, and a loud unknown.
+        assert_eq!(resolve("coding", None, None), pair("codex", None));
+        assert_eq!(resolve("code", None, None), pair("codex", None));
+        assert_eq!(resolve("review", None, None), pair("claude-code", Some("opus")));
+        assert_eq!(resolve("code-review", None, None), pair("claude-code", Some("opus")));
+        assert_eq!(resolve("governor", None, None), pair("claude-code", Some("fable")));
+        assert_eq!(resolve("review", None, Some("sonnet")), pair("claude-code", Some("sonnet")));
+        assert_eq!(resolve("architect", None, None), Err("unknown agent capability `architect`".to_owned()));
     }
 
     // Both harnesses preserve every byte of a bounded brief and keep oversized

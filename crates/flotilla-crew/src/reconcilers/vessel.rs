@@ -142,8 +142,7 @@ impl VesselPlanning {
     /// Why an agent crew must not start yet: its account binding is no longer open.
     async fn account_wait(&self, convoy: &str, process: &flotilla_resources::CrewSpec) -> Result<Option<String>, ResourceError> {
         let CrewSource::Agent { selector, .. } = &process.source else { return Ok(None) };
-        let Some(access) = flotilla_agent::adapter::CapabilityTable::seeded()
-            .resolve_selector(selector)
+        let Some(access) = flotilla_agent::adapter::AgentRequirement::of_selector(selector)
             .ok()
             .and_then(|requirement| requirement.account_access().cloned())
         else {

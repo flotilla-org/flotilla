@@ -49,6 +49,7 @@ flotilla-vcs = { path = "../flotilla-vcs" }
 indexmap = { workspace = true }
 flotilla-discovery-testkit = { path = "../flotilla-discovery-testkit" }
 flotilla-store-testkit = { path = "../flotilla-store-testkit" }
+flotilla-log-testkit = { path = "../flotilla-log-testkit" }
 flotilla-replay-testkit = { path = "../flotilla-replay-testkit" }
 flotilla-protocol-testkit = { path = "../flotilla-protocol-testkit" }
 tempfile = { workspace = true }

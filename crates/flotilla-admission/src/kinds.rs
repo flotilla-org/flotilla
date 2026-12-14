@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use flotilla_messaging::ReceiverCatalog;
 use flotilla_resources::{
-    ChangeRequest, Convoy, ConvoyEnsure, CredentialGrant, CredentialSpec, CrewDefaults, FleetDesignation, Forge, FulfilmentKind, Host,
-    ImageLayer, Project, ReadResourceObject, Repository, Resource, ResourceError, ResourceObject, ResourceProvenance, TerminalSession,
-    Vessel, WorkflowTemplate,
+    ChangeRequest, Convoy, ConvoyEnsure, CredentialGrant, CredentialSpec, CrewDefaults, DispatchWeights, FleetDesignation, Forge,
+    FulfilmentKind, Host, ImageLayer, Project, ReadResourceObject, Repository, Resource, ResourceError, ResourceObject, ResourceProvenance,
+    TerminalSession, Vessel, WorkflowTemplate,
 };
 use flotilla_store::{
     kind_ports::{KindKeyed, KindListed, KindQueried},
@@ -35,6 +35,8 @@ pub struct AdmissionKinds {
     pub terminals: Arc<dyn KindListed<TerminalSession>>,
     pub change_requests: Arc<dyn KindQueried<ChangeRequest>>,
     pub vessels: Arc<dyn KindListed<Vessel>>,
+    /// The fleet's dispatch weights (#4783).
+    pub dispatch_weights: Arc<dyn KindListed<DispatchWeights>>,
 }
 
 impl AdmissionKinds {
@@ -57,6 +59,7 @@ impl AdmissionKinds {
             terminals: snapshot.listed(),
             change_requests: snapshot.queried(),
             vessels: snapshot.listed(),
+            dispatch_weights: snapshot.listed(),
         }
     }
 
