@@ -41,6 +41,11 @@ fn weights() -> DispatchWeightsSpec {
 }
 
 async fn fixture(weights: Option<DispatchWeightsSpec>, capability: &str) -> HandlerContractFixture {
+    fixture_with(weights, Selector::for_capability(capability)).await
+}
+
+/// A fixture whose workflow's one agent role selects with `selector`.
+async fn fixture_with(weights: Option<DispatchWeightsSpec>, selector: Selector) -> HandlerContractFixture {
     let fixture = handler_contract_fixture().await;
     flotilla_engine_messages_testkit::designate_fleet(fixture.engine.reads(), "flotilla").await;
     // A host whose crews can run every harness the weights name, at any version admission asks.
@@ -72,7 +77,7 @@ async fn fixture(weights: Option<DispatchWeightsSpec>, capability: &str) -> Hand
         .create("flotilla", &InputMeta::builder().name(key.to_string()).build(), repository)
         .await
         .expect("repository");
-    let agent = CrewSource::Agent { selector: Selector::for_capability(capability), prompt: Some("work".into()), brief_template: None };
+    let agent = CrewSource::Agent { selector, prompt: Some("work".into()), brief_template: None };
     let workflow = WorkflowTemplateSpec::builder()
         .vessels(vec![VesselRequirement::builder()
             .name("work".into())
@@ -254,4 +259,33 @@ async fn a_role_with_nothing_left_to_draw_is_refused_unless_agent_pins_it() {
     pinned.agent_overrides = vec![AgentOverride { capability: "code".into(), adapter: "codex".into(), model: None, shape: None }];
     let prepared = admit(&fixture, 3, &pinned).await.expect("a pin draws nothing");
     assert_eq!(selector(&prepared).adapter.as_deref(), Some("codex"));
+}
+
+// A workflow pinning a model the weights name by its neutral id reaches each drawn harness as
+// that harness spells it; one pinning a harness's spelling is drawn only onto the harnesses that
+// spell it so. The pin is the workflow's, not drawn.
+#[tokio::test(start_paused = true)]
+async fn a_pinned_model_reaches_the_drawn_harness_in_its_spelling() {
+    let pinned = |model: &str| Selector { model: Some(model.into()), ..Selector::for_capability("code") };
+    let fixture = fixture_with(Some(weights()), pinned("strong")).await;
+    let mut harnesses = std::collections::BTreeSet::new();
+    for seed in 0..16 {
+        let prepared = admit(&fixture, seed, &intent(&[], None)).await.expect("admitted");
+        let chosen = selector(&prepared);
+        let spelled = match chosen.adapter.as_deref() {
+            Some("codex") => "gpt-strong",
+            Some("dummy") => "dummy-strong",
+            other => panic!("not a harness running `strong`: {other:?}"),
+        };
+        assert_eq!(chosen.model.as_deref(), Some(spelled), "{chosen:?}");
+        assert_eq!(setting(&prepared, "model").map(|model| model.layer), Some("convoy:workflow".to_owned()));
+        harnesses.extend(chosen.adapter);
+    }
+    assert_eq!(harnesses.len(), 2, "both harnesses running `strong` are drawn: {harnesses:?}");
+
+    let fixture = fixture_with(Some(weights()), pinned("gpt-strong")).await;
+    for seed in 0..16 {
+        let chosen = selector(&admit(&fixture, seed, &intent(&[], None)).await.expect("admitted"));
+        assert_eq!((chosen.adapter.as_deref(), chosen.model.as_deref()), (Some("codex"), Some("gpt-strong")), "seed {seed}");
+    }
 }

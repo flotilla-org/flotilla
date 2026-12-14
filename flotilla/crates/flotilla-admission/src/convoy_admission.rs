@@ -4346,6 +4346,10 @@ pub fn choose_agents(
             if selector.model.is_none() {
                 selector.model = choice.spelling.clone();
                 cascade.settings.insert(format!("roles.{}.model", crew.role), sampled(&choice.model, choice.model_p));
+            } else if pins.model.is_some() {
+                // A model the weights name, pinned by its neutral id or a spelling, reaches the
+                // drawn harness as that harness spells it.
+                selector.model = choice.spelling.clone();
             }
             if selector.shape.is_none() {
                 if let Some(shape) = &choice.shape {
@@ -4391,7 +4395,7 @@ pub const SAMPLED_LAYER: &str = "sampled";
 
 /// The draw's working, on the `dispatch.draw` span the OpenTelemetry path exports: the base row,
 /// the multipliers, what was dropped and why, the distributions, and the seed.
-fn log_draw(role: &str, version: &str, seed: Option<u64>, working: &crate::agent_draw::Working, refusal: Option<&String>) {
+fn log_draw(role: &str, version: &str, seed: u64, working: &crate::agent_draw::Working, refusal: Option<&String>) {
     let working = serde_json::to_string(working).unwrap_or_else(|error| format!("unencodable working: {error}"));
     let span = tracing::info_span!("dispatch.draw", role, weights_version = version, seed, working = %working);
     let _entered = span.enter();
