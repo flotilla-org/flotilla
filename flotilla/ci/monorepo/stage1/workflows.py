@@ -35,6 +35,9 @@ from ruamel.yaml.scalarstring import LiteralScalarString
 OWN = "flotilla"
 SHARED_ROOT = {"Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml", ".config/nextest.toml"}
 PACKAGES = "${{ needs.select.outputs.packages }}"
+# An ungated workflow has no select job: its step asks Cargo for the project's packages when it runs.
+PROJECT_PACKAGES = '$(python3 "$GITHUB_WORKSPACE/flotilla/ci/affected/selection.py" --all --project {project})'
+POSIX_SHELLS = {"bash", "sh"}
 
 
 def yaml() -> YAML:
@@ -57,6 +60,10 @@ class Rewriter:
         # In a job that checked its own repository out into a directory named
         # like the project (beside sibling checkouts), paths are already the tree's.
         self.tree_shaped = False
+        self.gated = True
+        self.workflow = project
+        self.document_shell = None
+        self.job_shell = None
 
     # -- paths ---------------------------------------------------------------
 
@@ -119,19 +126,28 @@ class Rewriter:
             else:
                 self.strings(value, rewrite)
 
-    def run(self, script: str) -> str:
+    def packages(self, shell: str) -> str:
+        """The project's packages: the select job's in a gated workflow, else asked of Cargo as the step runs."""
+        if self.gated:
+            return PACKAGES
+        if shell in POSIX_SHELLS:
+            return PROJECT_PACKAGES.format(project=self.project)
+        raise SystemExit(f"{self.workflow}: an ungated {shell} step runs cargo over the whole workspace; "
+                         "name the project's packages in a patch")
+
+    def run(self, script: str, shell: str = "bash") -> str:
         """Cargo invocations name the project's packages instead of the whole workspace."""
         def line(text: str) -> str:
             if not re.search(r"\bcargo\b", text):
                 return text
-            text = re.sub(r"(\bcargo(?:\s+\+\S+)?\s+(?:build|check|clippy|test|doc|nextest\s+run|bench)\b[^\n]*?)\s--workspace\b",
-                          r"\1 " + PACKAGES, text)
+            text = re.sub(r"(\bcargo(?:\s+\+\S+)?\s+(?:build|check|clippy|test|doc|nextest\s+run|llvm-cov|bench)\b[^\n]*?)\s--workspace\b",
+                          lambda match: match.group(1) + " " + self.packages(shell), text)
             fmt = re.search(r"\bcargo(?:\s+\+\S+)?\s+fmt\b", text)
             if fmt:
                 rest = text[fmt.end():]
                 if " -p " not in rest and "--package" not in rest:
                     rest = re.sub(r"\s--all\b", "", rest, count=1)
-                    text = text[: fmt.end()] + " " + PACKAGES + rest
+                    text = text[: fmt.end()] + " " + self.packages(shell) + rest
             return text
 
         result = "\n".join(line(part) for part in script.split("\n"))
@@ -155,6 +171,8 @@ class Rewriter:
         if "CARGO_TARGET_DIR" in (document.get("env") or {}):
             raise SystemExit(f"{self.project}: workflow already sets CARGO_TARGET_DIR")
         self.workflow_directory = ((document.get("defaults") or {}).get("run") or {}).get("working-directory")
+        self.document_shell = ((document.get("defaults") or {}).get("run") or {}).get("shell")
+        self.gated = gated
         jobs = document["jobs"]
         mapped = False
         for job_id, job in list(jobs.items()):
@@ -193,6 +211,9 @@ class Rewriter:
         # Only a job that checks out its own sources runs in them; a job that
         # fetches its inputs itself (a candidate build) keeps its own layout.
         self.mapping = any(self.own_checkout(step) for step in job.get("steps", []))
+        # GitHub's default shell: bash, or pwsh on a Windows runner.
+        self.job_shell = (((job.get("defaults") or {}).get("run") or {}).get("shell") or self.document_shell
+                          or ("pwsh" if "windows" in str(job.get("runs-on", "")).lower() else "bash"))
         self.tree_shaped = any(
             re.search(r"(^|/)actions/checkout@", str(step.get("uses", ""))) and not (step.get("with") or {}).get("repository")
             and str((step.get("with") or {}).get("path", "")).strip("/") == self.project
@@ -299,7 +320,8 @@ class Rewriter:
                 if "file" in with_:
                     with_["file"] = self.path_lines(with_["file"])
         if "run" in step:
-            step["run"] = self.run(step["run"])
+            shell = str(step.get("shell") or self.job_shell).split()[0]
+            step["run"] = self.run(step["run"], shell)
         return True
 
     def add_select(self, document: CommentedMap) -> None:
@@ -323,9 +345,8 @@ class Rewriter:
             jobs[key] = value
 
 
-def move(tree: Path, projects: list[str]) -> list[str]:
-    """Move every workflow to the root; return the moved (source, destination) report."""
-    report = []
+def move(tree: Path, projects: list[str]) -> None:
+    """Move every workflow to the root."""
     loader = yaml()
     for project in projects:
         for forge, directory in (("github", ".github"), ("forgejo", ".forgejo")):
@@ -337,13 +358,13 @@ def move(tree: Path, projects: list[str]) -> list[str]:
                     continue
                 if source.name == "claude-code-review.yml" and project != OWN:
                     source.unlink()
-                    report.append(f"{source.relative_to(tree)}: dropped, flotilla's shared reviewer covers the tree")
                     continue
                 name = source.name if project == OWN else f"{project}-{source.name}"
                 destination = tree / directory / "workflows" / name
                 if destination.exists():
                     raise SystemExit(f"{destination} exists")
                 rewriter = Rewriter(tree, project, projects, forge)
+                rewriter.workflow = str(source.relative_to(tree))
                 document = loader.load(rewriter.text(source.read_text()))
                 gated = forge == "github" and is_ci(document, source.name)
                 rewriter.rewrite(document, gated)
@@ -356,7 +377,6 @@ def move(tree: Path, projects: list[str]) -> list[str]:
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 destination.write_text(text)
                 source.unlink()
-                report.append(f"{source.relative_to(tree)} -> {destination.relative_to(tree)}{' (gated)' if gated else ''}")
             remove_empty(source_dir)
         # GitHub reads a pull request template only from the root's .github/.
         template = tree / project / ".github" / "PULL_REQUEST_TEMPLATE.md"
@@ -365,7 +385,6 @@ def move(tree: Path, projects: list[str]) -> list[str]:
             template.rename(tree / ".github" / "PULL_REQUEST_TEMPLATE.md")
         remove_empty(tree / project / ".github")
         remove_empty(tree / project / ".forgejo")
-    return report
 
 
 def is_ci(document, name: str) -> bool:

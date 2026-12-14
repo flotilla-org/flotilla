@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 
 import workflows
-from workflows import PACKAGES, Rewriter, is_ci, move
+from workflows import PACKAGES, PROJECT_PACKAGES, Rewriter, is_ci, move
 
 PROJECTS = ["flotilla", "cleat", "rigging", "wheelhouse", "jackstay"]
 GATE = "needs.select.outputs.selected == 'true'"
@@ -107,6 +107,7 @@ class RunTest(TreeCase):
         (True, "cargo +nightly doc --no-deps --workspace", f"cargo +nightly doc --no-deps {PACKAGES}"),
         (True, "cargo nextest run --workspace", f"cargo nextest run {PACKAGES}"),
         (True, "cargo bench --workspace", f"cargo bench {PACKAGES}"),
+        (True, "cargo llvm-cov --workspace --html", f"cargo llvm-cov {PACKAGES} --html"),
         (True, "cargo run --workspace", "cargo run --workspace"),
         (True, "echo --workspace", "echo --workspace"),
         (True, "cargo fmt --all -- --check", f"cargo fmt {PACKAGES} -- --check"),
@@ -239,6 +240,45 @@ class StepTest(TreeCase):
         self.assertEqual(steps[5]["working-directory"], "cleat/tools")
         self.assertEqual((steps[6]["with"]["context"], steps[6]["with"]["file"]), ("cleat", "cleat/docker/Dockerfile"))
         self.assertEqual(steps[7]["with"]["context"], "https://github.com/x/y.git")
+
+    def test_ungated_workflow_asks_cargo_for_the_projects_packages(self):
+        # Behaviour: a workflow with no select job (dispatch, schedule, Forgejo) never names the
+        # select job's output; a POSIX step asks Cargo for the project's packages as it runs, and a
+        # gated workflow's step names the select job's output. (#4822 review, finding 1)
+        ungated = self.job("cleat", """
+            - uses: actions/checkout@v4
+            - run: cargo test --workspace --locked
+            - run: cargo fmt --all --check
+              shell: sh
+            """)
+        packages = PROJECT_PACKAGES.format(project="cleat")
+        self.assertEqual([step.get("run") for step in ungated["steps"][1:]],
+                         [f"cargo test {packages} --locked", f"cargo fmt {packages} --check"])
+        self.assertNotIn("needs.select", str(ungated))
+        gated = self.moved("rigging", """
+            on: pull_request
+            jobs:
+              j:
+                runs-on: ubuntu-latest
+                steps:
+                  - uses: actions/checkout@v4
+                  - run: cargo test --workspace
+            """)["jobs"]["j"]
+        self.assertEqual(gated["steps"][1]["run"], f"cargo test {PACKAGES}")
+
+    def test_ungated_windows_step_over_the_whole_workspace_stops_the_run(self):
+        # Behaviour: an ungated step in pwsh (named, or a Windows runner's default) cannot ask
+        # Cargo through a POSIX substitution, so the run stops naming the workflow for a patch.
+        for shell in ("  shell: pwsh\n", ""):
+            runner = "windows-latest" if not shell else "ubuntu-latest"
+            with self.subTest(shell=shell, runner=runner), tempfile.TemporaryDirectory() as directory:
+                self.tree = Path(directory)
+                for project in PROJECTS:
+                    (self.tree / project).mkdir()
+                text = (f"on: workflow_dispatch\njobs:\n  j:\n    runs-on: {runner}\n    steps:\n"
+                        f"      - uses: actions/checkout@v4\n      - run: cargo clippy --workspace\n" + ("      " + shell if shell else ""))
+                with self.assertRaisesRegex(SystemExit, r"cleat/\.github/workflows/ci\.yml: an ungated pwsh step"):
+                    self.moved("cleat", text)
 
     def test_job_fetching_its_own_inputs_keeps_its_layout(self):
         # Behaviour: a job that does not check out its own sources (it downloads its
