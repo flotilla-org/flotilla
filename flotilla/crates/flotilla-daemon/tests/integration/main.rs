@@ -21,6 +21,7 @@ mod project_cli;
 mod project_clones;
 mod project_directories;
 mod project_home;
+mod project_rekey;
 mod reconciled_remote_turn;
 mod session_logs;
 mod test_daemon;

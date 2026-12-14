@@ -76,7 +76,7 @@ fn provisioning_kind_codes_are_pinned() {
     assert_eq!(held("AccessDelivery"), Some(KindCode::new("ad")));
     assert_eq!(held("StandingRole"), Some(KindCode::new("sr")));
     assert_eq!(held("EnvironmentPower"), Some(KindCode::new("ep")));
-    assert_eq!(registry.iter().count(), flotilla_state_machines::kinds().expect("engine kinds").iter().count() + 36);
+    assert_eq!(registry.iter().count(), flotilla_state_machines::kinds().expect("engine kinds").iter().count() + 37);
     // The definition kinds (#3824 layer 2b), in the decided store with their writers (2b-ii).
     for (kind, code) in [
         ("Forge", "fo"),
@@ -87,6 +87,7 @@ fn provisioning_kind_codes_are_pinned() {
         ("ImageLayer", "il"),
         ("WorkflowTemplate", "wt"),
         ("ConvoyEnsure", "ce"),
+        ("DispatchWeights", "dw"),
     ] {
         assert_eq!(held(kind), Some(KindCode::new(code)), "{kind}");
     }

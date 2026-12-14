@@ -114,6 +114,7 @@ fn request() -> ConvoyRequest {
         }],
         priority: Priority(1),
         kinds: Catalog::resolve(&stock(), &[]).expect("stock").freeze(["decision-ledger"]).expect("freeze"),
+        features: Default::default(),
     }
 }
 

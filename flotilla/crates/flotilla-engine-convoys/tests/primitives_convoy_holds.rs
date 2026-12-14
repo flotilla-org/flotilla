@@ -149,6 +149,7 @@ fn request(document: AdmissionDocument) -> ConvoyRequest {
         }],
         priority: Priority(1),
         kinds: Catalog::resolve(&stock(), &[]).expect("stock").freeze(["decision-ledger", "pr"]).expect("freeze"),
+        features: Default::default(),
     }
 }
 

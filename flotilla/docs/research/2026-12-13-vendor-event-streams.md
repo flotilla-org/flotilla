@@ -386,7 +386,7 @@ Sources, all accessed 2026-12-13:
 | Hyper-V | WMI `__InstanceModificationEvent` on `Msvm_ComputerSystem`; HCS callbacks | n/a | WMI host-wide; HCS per compute system | No | None (HCS `ServiceDisconnect`) |
 | Firecracker | None | n/a | n/a | n/a | n/a |
 
-Only two feeds carry a whole record per change and cover a whole account: Daytona's v0 Socket.IO gateway (undocumented in detail and being narrowed by its own SDK) and the Fly Sprites changefeed. Neither can resume. Every documented account-wide push path is a webhook (Daytona, E2B, Runtime, Tensorlake), and only Tensorlake gives a per-source ordering key.
+Only two feeds carry a whole record per change and cover a whole account: Daytona's v0 Socket.IO gateway (undocumented in detail and being narrowed by its own SDK) and the Fly Sprites changefeed. Neither can resume. Every other documented account-wide push path is a webhook (Daytona, E2B, Runtime, Tensorlake), apart from Runtime's OTel log export into a collector the client runs. Only Tensorlake gives a per-source ordering key.
 
 ## What the docs leave unclear
 
@@ -398,7 +398,7 @@ Only two feeds carry a whole record per change and cover a whole account: Dayton
 - **Namespace:** retries, ordering, event id for deduplication, which states fire a callback, whether instance callbacks are signed, the cap on `ListInstanceNotifications`, and `WaitInstance` keepalive.
 - **Docker Sandboxes:** what "follow its events" refers to in the cloud API; whether `/v1` exposes the operation SSE; what `eventTypes` lists; the whole `sbx events` schema and whether a cloud equivalent exists.
 - **Archil:** whether sandbox events are planned; polling rate limits; no change-since filter on List Sandboxes.
-- **Fly Sprites:** whether create emits a `sprite` event and what `changed` holds for it; whether `label` filtering applies to deletes; concurrent-feed limits; when the beta becomes default. The lifecycle page says the warm-to-cold transition cannot be seen, while the feed carries both statuses.
+- **Fly Sprites:** whether create emits a `sprite` event and what `changed` holds for it; whether `label` filtering applies to deletes; concurrent-feed limits; when the beta becomes default.
 - **Docker Engine:** buffer depth, drop behaviour, ordering, duplicates at the `since` boundary and the attribute keys per action are all absent from the Engine API reference.
 - **Hyper-V:** which `Msvm_ComputerSystem` property changes raise events; whether creation and deletion need `WITHIN`; loss across WMI or VMMS restarts; whether VMs created in Hyper-V Manager are visible to HCS at all.
 - **Firecracker:** exit codes per kind of guest shutdown or crash; whether the metrics or log FIFO blocks or drops when unread.

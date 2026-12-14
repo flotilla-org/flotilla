@@ -317,8 +317,12 @@ pub trait ProjectOperations: Send + Sync {
     fn observation_roots(&self) -> Result<Vec<PathBuf>, String>;
     async fn repository_inspector(&self) -> Result<Arc<dyn RepositoryInspector>, String>;
     async fn inspect_repository_path(&self, path: &Path, remote: Option<&str>) -> Result<RepositoryInspection, String>;
+    /// The Repository a project member's `remote` names, on its Forge; nothing is written.
     async fn resolve_repository_remote(&self, remote: &str) -> Result<RepositorySpec, String>;
+    /// `spec` on its Forge, with the Repositories split from it moved onto it at this home.
     async fn resolve_forge_identity_in(&self, namespace: &str, spec: RepositorySpec) -> Result<RepositorySpec, String>;
+    /// `spec` on its Forge, as [`Self::resolve_forge_identity_in`] resolves it, writing nothing.
+    async fn forge_identity_in(&self, namespace: &str, spec: RepositorySpec) -> Result<RepositorySpec, String>;
     async fn reap_ensured_convoy(&self, namespace: &str, ensure_name: &str, convoy_name: &str) -> Result<(), String>;
     async fn project_add(
         &self,
@@ -337,6 +341,14 @@ pub trait ProjectOperations: Send + Sync {
     async fn project_register(&self, target: &str) -> Result<ProjectRegistration, String>;
     async fn roll_convoy_ensure(&self, namespace: &str, name: &str) -> Result<String, String>;
     fn spawn_convoy_start(&self, task: ConvoyStartTask) -> bool;
+}
+
+/// A declared member as registration plans it: the Repository the Project names, and the remote
+/// that Repository must declare.
+struct PlannedMember {
+    key: RepositoryKey,
+    declared_spec: RepositorySpec,
+    live_remote: String,
 }
 
 pub struct ProjectService<'a> {
@@ -493,7 +505,7 @@ impl ProjectService<'_> {
                     continue;
                 }
             };
-            if self.operations.resolve_forge_identity_in(namespace, inspection.spec.clone()).await?.key() == *bootstrap {
+            if self.operations.forge_identity_in(namespace, inspection.spec.clone()).await?.key() == *bootstrap {
                 candidates.insert(inspection.checkout.path, inspection.checkout.is_main);
             }
         }
@@ -555,7 +567,7 @@ impl ProjectService<'_> {
             .inspect_project_declaration(&bootstrap_path.join(directory.as_deref().unwrap_or_default()))
             .await?;
         // The clone's repository, as materialization will key it, is still the bootstrap's.
-        let followed_key = self.operations.resolve_forge_identity_in(&namespace, inspection.repository.spec.clone()).await?.key();
+        let followed_key = self.operations.forge_identity_in(&namespace, inspection.repository.spec.clone()).await?.key();
         if followed_key != bootstrap_key {
             return Err(format!(
                 "clone {} that project {name} follows no longer holds its bootstrap repository {bootstrap_key}; \
@@ -586,11 +598,12 @@ impl ProjectService<'_> {
             tracing::warn!(project = %declaration.name, field, "ignoring a {DECLARATION_FILE} field this build does not declare");
         }
         let namespace = self.provisioning_namespace();
-        inspection.repository.spec = self.operations.resolve_forge_identity_in(&namespace, inspection.repository.spec).await?;
         let authoring_lock = flotilla_charter::charter_store::authoring_lock(&namespace);
         let authoring_guard = authoring_lock.lock().await;
         let projects = &self.kinds.projects;
         let repositories = &self.kinds.repositories;
+        // Registration is planned whole before its first write (#4809): every refusal below is
+        // met while nothing has been written, and every write after the plan is this home's own.
         let existing_project = match projects.get(&namespace, &declaration.name).await {
             Ok(project) => Some(project),
             Err(ResourceError::NotFound { .. }) => None,
@@ -605,6 +618,7 @@ impl ProjectService<'_> {
             debug!(project = %declaration.name, "skipping project materialization away from its home");
             return Ok((Vec::new(), Vec::new()));
         }
+        inspection.repository.spec = self.operations.forge_identity_in(&namespace, inspection.repository.spec).await?;
         let bootstrap_key = inspection.repository.key();
         // One declaration backs one Project (#4792): several Projects may share a repository, each
         // from its own directory, but never one file.
@@ -621,95 +635,64 @@ impl ProjectService<'_> {
                 ));
             }
         }
+        if let Ok(existing) = repositories.get(&namespace, &bootstrap_key.to_string()).await {
+            if existing.spec.identity() != inspection.repository.spec.identity() {
+                return Err(format!("repository key {bootstrap_key} already refers to a different canonical identity"));
+            }
+        }
         let aliases = existing_project
             .as_ref()
             .into_iter()
             .flat_map(|project| &project.spec.repositories)
             .filter_map(|member| member.alias.as_ref().map(|alias| (alias.clone(), member.repo.clone())))
             .collect::<BTreeMap<_, _>>();
-        // Adoption is intentional before materialization, like repo add: an
-        // explicitly registered bootstrap remains discoverable after a later
-        // member/ops refusal so the operator can repair it and retry.
-        self.operations.remember_bootstrap_checkout(&inspection.repository)?;
-        // The Project follows this clone on this host from now on (#4798).
-        self.operations.follow_bootstrap(FollowedBootstrap {
-            namespace: namespace.clone(),
-            name: declaration.name.clone(),
-            repository: bootstrap_key.to_string(),
-            checkout: inspection.repository.checkout.path.clone(),
-        })?;
-        ensure_repository(&**repositories, &namespace, &bootstrap_key, &inspection.repository.spec)
-            .await
-            .map_err(|error| error.to_string())?;
-        self.reconcile_project_checkouts(&namespace, &bootstrap_key, &inspection.repository.spec, inspection.repository.checkout.clone())
-            .await?;
         let bootstrap_inspection = inspection.clone();
         let provenance = BTreeMap::from([
             (BOOTSTRAP_REPOSITORY_ANNOTATION.to_string(), bootstrap_key.to_string()),
             (BOOTSTRAP_COMMIT_ANNOTATION.to_string(), inspection.commit.clone()),
             (DECLARATION_FILE_ANNOTATION.to_string(), file),
         ]);
-        let mut converged = false;
+        let mut planned_members = Vec::with_capacity(declaration.members.len());
         let mut members = Vec::with_capacity(declaration.members.len());
         for member in declaration.members {
             let declared_spec = self.operations.resolve_repository_remote(&member.url).await?;
+            let live_remote = declared_spec.live_remote().expect("remote RepositorySpec has a live remote").to_owned();
+            let declared_key = declared_spec.key();
+            // An alias keeps the Repository it names while that still declares the member's remote,
+            // unless that Repository is a record split from the member's forge identity: the
+            // Project then moves onto the forge identity here, at its home (#4809).
             let key = match aliases.get(&member.alias) {
-                Some(existing_key) => match repositories.get(&namespace, &existing_key.to_string()).await {
-                    Ok(existing)
-                        if existing.spec.declares_remote(declared_spec.live_remote().expect("remote RepositorySpec has a live remote")) =>
-                    {
-                        existing_key.clone()
-                    }
-                    Ok(_) | Err(ResourceError::NotFound { .. }) => declared_spec.key(),
-                    Err(error) => return Err(error.to_string()),
-                },
-                None => declared_spec.key(),
-            };
-            let mut repository = if key == declared_spec.key() {
-                ensure_repository(&**repositories, &namespace, &key, &declared_spec).await.map_err(|error| error.to_string())?
-            } else {
-                repositories
-                    .get(&namespace, &key.to_string())
-                    .await
-                    .map_err(|error| format!("project member alias `{}` refers to unavailable repository {key}: {error}", member.alias))?
-            };
-            let live_remote = declared_spec.live_remote().expect("remote RepositorySpec has a live remote");
-            let mut backoff = std::time::Duration::from_millis(10);
-            let mut attempts = 0;
-            // A member Repository carries no bootstrap stamp: the declaration's provenance is the
-            // Project's, read there.
-            loop {
-                attempts += 1;
-                let updated_spec = repository.spec.clone().update_remotes(live_remote)?;
-                let repository_meta = InputMeta::from(&repository.metadata);
-                if updated_spec == repository.spec {
-                    break;
-                }
-                // Status and spec share a version. Rebase this narrow declaration
-                // change onto the latest object without replaying registration.
-                match repositories.update(&namespace, &repository_meta, &repository.metadata.resource_version, updated_spec).await {
-                    Ok(updated) => {
-                        converged = true;
-                        repository = updated;
-                        break;
-                    }
-                    Err(error @ ResourceError::Conflict { .. }) => {
-                        // Other charter writers share the namespace lock held here.
-                        // Bound this episode even when the client has disconnected.
-                        if attempts >= 5 {
-                            return Err(format!(
-                                "repository {key} remains busy after {attempts} update attempts; retry project register: {error}"
-                            ));
+                Some(existing_key) if *existing_key != declared_key => {
+                    match repositories.get(&namespace, &existing_key.to_string()).await {
+                        Ok(existing) if existing.spec.declares_remote(&live_remote) => {
+                            if self.operations.forge_identity_in(&namespace, existing.spec.clone()).await?.key() == declared_key {
+                                declared_key.clone()
+                            } else {
+                                existing_key.clone()
+                            }
                         }
-                        tokio::time::sleep(backoff).await;
-                        backoff *= 2;
-                        repository = repositories.get(&namespace, &key.to_string()).await.map_err(|error| error.to_string())?;
+                        Ok(_) | Err(ResourceError::NotFound { .. }) => declared_key.clone(),
+                        Err(error) => return Err(error.to_string()),
                     }
-                    Err(error) => return Err(error.to_string()),
+                }
+                _ => declared_key.clone(),
+            };
+            let stored = match repositories.get(&namespace, &key.to_string()).await {
+                Ok(stored) => Some(stored.spec),
+                Err(ResourceError::NotFound { .. }) if key == declared_key => None,
+                Err(error) => {
+                    return Err(format!("project member alias `{}` refers to unavailable repository {key}: {error}", member.alias))
+                }
+            };
+            if let Some(stored) = &stored {
+                if key == declared_key && stored.identity() != declared_spec.identity() {
+                    return Err(format!("repository key {key} already refers to a different canonical identity"));
                 }
             }
-            repository
-                .spec
+            stored
+                .clone()
+                .unwrap_or_else(|| declared_spec.clone())
+                .update_remotes(&live_remote)?
                 .verify_key(&key)
                 .map_err(|error| format!("project member alias `{}` resolved to invalid repository {key}: {error}", member.alias))?;
             // The declaration's own repository, as an ops member, holds its charter beside the
@@ -727,6 +710,7 @@ impl ProjectService<'_> {
                     }
                 }
             }
+            planned_members.push(PlannedMember { key: key.clone(), declared_spec, live_remote });
             members.push(ProjectRepositorySpec {
                 charter_store,
                 repo: key,
@@ -762,9 +746,36 @@ impl ProjectService<'_> {
         }
         // Shim `bootstrap-path-annotation`: accept old annotations, but never rewrite the retired path.
         meta.annotations.remove(BOOTSTRAP_PATH_ANNOTATION);
-        converged |=
+        let mut converged =
             existing_project.as_ref().is_none_or(|project| project.spec != spec || project.metadata.annotations != meta.annotations);
+        // The Project's own admission is the one refusal a write can still meet, so it is written
+        // first: refused, nothing else is.
         projects.apply(&namespace, ApplyMeta::of(&meta), spec).await.map_err(|error| error.to_string())?;
+        // Adoption is intentional before materialization, like repo add: an
+        // explicitly registered bootstrap remains discoverable after a later
+        // ops refusal so the operator can repair it and retry.
+        self.operations.remember_bootstrap_checkout(&inspection.repository)?;
+        // The Project follows this clone on this host from now on (#4798).
+        self.operations.follow_bootstrap(FollowedBootstrap {
+            namespace: namespace.clone(),
+            name: declaration.name.clone(),
+            repository: bootstrap_key.to_string(),
+            checkout: inspection.repository.checkout.path.clone(),
+        })?;
+        // Each Repository split from a forge identity this Project names moves onto it at this
+        // home; another home's definitions move at theirs.
+        self.operations.resolve_forge_identity_in(&namespace, inspection.repository.spec.clone()).await?;
+        for planned in &planned_members {
+            self.operations.resolve_forge_identity_in(&namespace, planned.declared_spec.clone()).await?;
+        }
+        ensure_repository(&**repositories, &namespace, &bootstrap_key, &inspection.repository.spec)
+            .await
+            .map_err(|error| error.to_string())?;
+        self.reconcile_project_checkouts(&namespace, &bootstrap_key, &inspection.repository.spec, inspection.repository.checkout.clone())
+            .await?;
+        for PlannedMember { key, declared_spec, live_remote } in planned_members {
+            converged |= self.write_member_repository(&namespace, &key, &declared_spec, &live_remote).await?;
+        }
         let mut changes = if converged { vec![format!("Project/{}", declaration.name)] } else { Vec::new() };
         drop(authoring_guard);
         let (operational_changes, operational_entries) = match self
@@ -780,6 +791,64 @@ impl ProjectService<'_> {
         };
         changes.extend(operational_changes);
         Ok((changes, operational_entries))
+    }
+
+    /// Writes this home's record of member Repository `key` so it declares `live_remote`: its own
+    /// record updated, or, when only another home holds one, a record of its own made from that.
+    /// Whether an existing record of this home's changed.
+    async fn write_member_repository(
+        &self,
+        namespace: &str,
+        key: &RepositoryKey,
+        declared_spec: &RepositorySpec,
+        live_remote: &str,
+    ) -> Result<bool, String> {
+        let repositories = &self.kinds.repositories;
+        let mut backoff = std::time::Duration::from_millis(10);
+        let mut attempts = 0;
+        // A member Repository carries no bootstrap stamp: the declaration's provenance is the
+        // Project's, read there.
+        loop {
+            attempts += 1;
+            let written = match own_definition(&**repositories, namespace, &key.to_string()).await.map_err(|error| error.to_string())? {
+                Some(own) => {
+                    let updated_spec = own.spec.clone().update_remotes(live_remote)?;
+                    if updated_spec == own.spec {
+                        return Ok(false);
+                    }
+                    // Status and spec share a version. Rebase this narrow declaration change onto
+                    // the latest object without replaying registration.
+                    repositories
+                        .update(namespace, &InputMeta::from(&own.metadata), &own.metadata.resource_version, updated_spec)
+                        .await
+                        .map(|_| true)
+                }
+                None => {
+                    let held = match repositories.get(namespace, &key.to_string()).await {
+                        Ok(held) => held.spec,
+                        Err(ResourceError::NotFound { .. }) => declared_spec.clone(),
+                        Err(error) => return Err(error.to_string()),
+                    };
+                    let spec = held.update_remotes(live_remote)?;
+                    repositories.create(namespace, &InputMeta::builder().name(key.to_string()).build(), spec).await.map(|_| false)
+                }
+            };
+            match written {
+                Ok(changed) => return Ok(changed),
+                Err(error @ ResourceError::Conflict { .. }) => {
+                    // Other charter writers share the namespace lock held here.
+                    // Bound this episode even when the client has disconnected.
+                    if attempts >= 5 {
+                        return Err(format!(
+                            "repository {key} remains busy after {attempts} update attempts; retry project register: {error}"
+                        ));
+                    }
+                    tokio::time::sleep(backoff).await;
+                    backoff *= 2;
+                }
+                Err(error) => return Err(error.to_string()),
+            }
+        }
     }
 
     pub async fn reconcile_bound_charters(&self) -> Result<(), String> {
@@ -2162,7 +2231,9 @@ mod tests {
             !repository.metadata.annotations.contains_key(BOOTSTRAP_COMMIT_ANNOTATION),
             "the declaration's provenance is the Project's, not its member Repository's"
         );
-        assert_eq!(operations.identity_resolutions.load(Ordering::SeqCst), 1);
+        // Resolved once while registration is planned, then moved once for the bootstrap and once
+        // for its one member, the same repository (#4809).
+        assert_eq!(operations.identity_resolutions.load(Ordering::SeqCst), 3);
         let project = engine.keyed::<Project>().get(test_namespace, "app").await.expect("registered project");
         assert_eq!(project.spec.repositories[0].repo, repository_spec.key());
         assert_eq!(project.metadata.annotations[BOOTSTRAP_COMMIT_ANNOTATION], "abc123");

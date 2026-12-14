@@ -449,6 +449,14 @@ pub enum ConvoyNaming {
     },
 }
 
+/// One of a convoy's features, as `convoy explain` shows it (#4783).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExplainedFeature {
+    pub name: String,
+    /// `label` or `dispatcher`.
+    pub source: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConvoyExplanation {
     /// Invalid tracker capability labels skipped during admission.
@@ -474,6 +482,10 @@ pub struct ConvoyExplanation {
     pub holds: Vec<ExplainedTurnDeliveryHold>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cascade: Option<serde_json::Value>,
+    /// The features admission fixed, each with its source (`label` or `dispatcher`), which shaped
+    /// each role's model and harness draw (#4783).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<ExplainedFeature>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub environment_observations: std::collections::BTreeMap<String, crate::environment::EnvironmentRuntimeObservation>,
     pub namespace: String,
@@ -792,6 +804,15 @@ pub struct ConvoyStartIntent {
     #[builder(default)]
     #[serde(default)]
     pub auto_attach: ConvoyAutoAttach,
+    /// Feature names the dispatcher adds (`--feature`, #4783): each multiplies the draw's model
+    /// weights by its row in the dispatch weights, beside the issue's labels.
+    #[builder(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
+    /// The surface pin (`--surface cli|agent-view|any`, #4783): which session shapes the draw
+    /// keeps; none takes the dispatch weights' default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<String>,
 }
 
 /// One dispatch-time agent choice: which harness, and optionally which of the segments its

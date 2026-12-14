@@ -964,6 +964,102 @@ impl StandingConvoyBackingInspector for InProcessDaemon {
     }
 }
 
+/// The move of the Repositories split from one forge identity onto it, as this home writes it
+/// (#4809): planned whole before any write, and holding only this home's own records.
+struct ForgeMove {
+    target: RepositoryKey,
+    merged: RepositorySpec,
+    target_meta: InputMeta,
+    /// This home's record of the target, when it holds one.
+    own_target: Option<ResourceObject<Repository>>,
+    replacements: BTreeSet<RepositoryKey>,
+    projects: Vec<(InputMeta, flotilla_resources::ProjectSpec)>,
+    ensures: Vec<(InputMeta, <ConvoyEnsure as flotilla_resources::Resource>::Spec)>,
+    templates: Vec<(InputMeta, WorkflowTemplateSpec)>,
+    grants: Vec<(InputMeta, <CredentialGrant as flotilla_resources::Resource>::Spec)>,
+    /// This home's records of replaced keys that no other home's definition names.
+    retired: Vec<ResourceObject<Repository>>,
+}
+
+/// This home's definitions among `reads` that `rewrite` moves off `replacements`, rewritten; each
+/// replaced key a definition homed elsewhere names is added to `retained`, and that definition is
+/// left to its home.
+fn definition_rewrites<T: flotilla_resources::Resource>(
+    reads: Vec<flotilla_resources::ReadResourceObject<T>>,
+    replacements: &BTreeSet<RepositoryKey>,
+    retained: &mut BTreeSet<RepositoryKey>,
+    rewrite: impl Fn(&ResourceObject<T>, &BTreeSet<RepositoryKey>) -> Result<Option<(InputMeta, T::Spec)>, String>,
+) -> Result<Vec<(InputMeta, T::Spec)>, String> {
+    let mut updates = Vec::new();
+    for read in reads {
+        if matches!(read.provenance, ResourceProvenance::Local) {
+            updates.extend(rewrite(&read.object, replacements)?);
+            continue;
+        }
+        for key in replacements {
+            // A definition that names the key, or that could not be moved off it, still names it.
+            if !matches!(rewrite(&read.object, &BTreeSet::from([key.clone()])), Ok(None)) {
+                retained.insert(key.clone());
+            }
+        }
+    }
+    Ok(updates)
+}
+
+/// `project` with each member and annotation naming one of `replacements` moved onto `target`,
+/// members that then name one Repository merged; `None` when it names none of them.
+fn rewrite_project_repositories(
+    project: &ResourceObject<Project>,
+    replacements: &BTreeSet<RepositoryKey>,
+    target: &RepositoryKey,
+) -> Result<Option<(InputMeta, flotilla_resources::ProjectSpec)>, String> {
+    let mut spec = project.spec.clone();
+    let mut meta = InputMeta::from(&project.metadata);
+    let mut changed = false;
+    for member in &mut spec.repositories {
+        if replacements.contains(&member.repo) {
+            member.repo = target.clone();
+            changed = true;
+        }
+    }
+    changed |= rewrite_repository_annotations(&mut meta, replacements, &target.to_string());
+    if !changed {
+        return Ok(None);
+    }
+    let mut by_repository = BTreeMap::new();
+    for member in spec.repositories.drain(..) {
+        let key = (member.repo.clone(), member.subpath.clone());
+        match by_repository.entry(key) {
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(member);
+            }
+            std::collections::btree_map::Entry::Occupied(mut entry) => {
+                let prior: &mut flotilla_resources::ProjectRepositorySpec = entry.get_mut();
+                if prior.alias.is_some() && member.alias.is_some() && prior.alias != member.alias {
+                    return Err(format!(
+                        "Project {} has aliases `{}` and `{}` for the same forge Repository {}; resolve the aliases before migration",
+                        project.metadata.name,
+                        prior.alias.as_deref().expect("alias checked"),
+                        member.alias.as_deref().expect("alias checked"),
+                        target
+                    ));
+                }
+                if prior.default_branch.is_some() && member.default_branch.is_some() && prior.default_branch != member.default_branch {
+                    return Err(format!(
+                        "Project {} has conflicting default branches for forge Repository {}; resolve them before migration",
+                        project.metadata.name, target
+                    ));
+                }
+                prior.alias = prior.alias.take().or(member.alias);
+                prior.default_branch = prior.default_branch.take().or(member.default_branch);
+                prior.roles.extend(member.roles);
+            }
+        }
+    }
+    spec.repositories = by_repository.into_values().collect();
+    Ok(Some((meta, spec)))
+}
+
 fn rewrite_repository_annotations(meta: &mut InputMeta, replacements: &BTreeSet<RepositoryKey>, target_name: &str) -> bool {
     let mut changed = false;
     for value in meta.annotations.values_mut() {
@@ -1952,7 +2048,9 @@ impl InProcessDaemon {
 
     async fn resolve_repository_remote(&self, remote: &str) -> Result<RepositorySpec, String> {
         let spec = self.repository_inspector().await?.resolve_remote(remote).await?;
-        self.resolve_declared_repository(self.resolve_forge_identity(spec).await?).await
+        let namespace = self.provisioning_namespace().await;
+        let (spec, _) = self.plan_forge_move(&namespace, spec).await?;
+        self.resolve_declared_repository(spec).await
     }
 
     async fn resolve_forge_identity(&self, spec: RepositorySpec) -> Result<RepositorySpec, String> {
@@ -1960,53 +2058,68 @@ impl InProcessDaemon {
         self.resolve_forge_identity_in(&namespace, spec).await
     }
 
+    /// `spec` on its Forge, with the Repositories split from it moved onto it at this home.
     async fn resolve_forge_identity_in(&self, namespace: &str, spec: RepositorySpec) -> Result<RepositorySpec, String> {
-        let Some(remote) = spec.live_remote() else {
-            return Ok(spec);
-        };
-        let Some(forge) = forge_for_remote(&*self.listed::<Forge>(), namespace, remote).await? else { return Ok(spec) };
-        let resolved = spec.on_forge(&forge)?;
-        self.sweep_split_forge_repositories(namespace, &resolved, &forge).await
+        let (resolved, planned) = self.plan_forge_move(namespace, spec).await?;
+        if let Some(planned) = planned {
+            self.move_to_forge_identity(namespace, planned).await?;
+        }
+        Ok(resolved)
     }
 
-    async fn sweep_split_forge_repositories(
+    /// `spec` on its Forge, merged with the Repositories split from it, and what moving those onto
+    /// it writes at this home; nothing is written (#4809).
+    async fn plan_forge_move(&self, namespace: &str, spec: RepositorySpec) -> Result<(RepositorySpec, Option<ForgeMove>), String> {
+        let Some(remote) = spec.live_remote() else {
+            return Ok((spec, None));
+        };
+        let Some(forge) = forge_for_remote(&*self.listed::<Forge>(), namespace, remote).await? else { return Ok((spec, None)) };
+        let resolved = spec.on_forge(&forge)?;
+        self.plan_split_forge_repositories(namespace, &resolved, &forge).await
+    }
+
+    /// The move of every Repository whose remotes put it on `forge` as `observed`, under another
+    /// key, onto `observed`'s key (#4809). It writes only what this home holds: its own record of
+    /// the target, its own definitions naming a replaced key, and its own records of the replaced
+    /// keys. A definition homed elsewhere moves when its home registers or refreshes it; until no
+    /// home's definition names a replaced key, this home keeps its record of that key as it is.
+    async fn plan_split_forge_repositories(
         &self,
         namespace: &str,
         observed: &RepositorySpec,
         forge: &flotilla_resources::ForgeSpec,
-    ) -> Result<RepositorySpec, String> {
+    ) -> Result<(RepositorySpec, Option<ForgeMove>), String> {
         let repositories = self.listed::<Repository>();
         let target_key = observed.key();
+        let target_name = target_key.to_string();
         let mut merged = observed.clone();
         let mut old_sources = Vec::new();
         let mut old_local = Vec::new();
+        let mut own_target = None;
         let mut replacements = BTreeSet::new();
         let sources = repositories.listed(namespace).await.map_err(|error| error.to_string())?;
         for source in sources {
+            let local = matches!(source.provenance, ResourceProvenance::Local);
             let repository = source.object;
             let Ok(normalized) = repository.spec.clone().on_forge(forge) else { continue };
             if normalized.key() != target_key {
                 continue;
             }
             merged = merged.merge_forge_migration(&normalized)?;
-            if repository.metadata.name != target_key.to_string() {
+            if repository.metadata.name != target_name {
                 replacements.insert(RepositoryKey(repository.metadata.name.clone()));
-                if matches!(source.provenance, ResourceProvenance::Local) {
+                if local {
                     old_local.push(repository.clone());
                 }
                 old_sources.push(repository);
+            } else if local {
+                own_target = Some(repository);
             }
         }
         if replacements.is_empty() {
-            return Ok(merged);
+            return Ok((merged, None));
         }
-        let target_name = target_key.to_string();
-        let existing = match repositories.get(namespace, &target_name).await {
-            Ok(existing) => Some(existing),
-            Err(ResourceError::NotFound { .. }) => None,
-            Err(error) => return Err(error.to_string()),
-        };
-        let mut target_meta = existing
+        let mut target_meta = own_target
             .as_ref()
             .map_or_else(|| InputMeta::builder().name(target_name.clone()).build(), |existing| InputMeta::from(&existing.metadata));
         for source in &old_sources {
@@ -2025,135 +2138,120 @@ impl InProcessDaemon {
                 target_meta.annotations.entry(annotation.clone()).or_insert_with(|| value.clone());
             }
         }
-        let projects = self.listed::<Project>();
-        let mut project_updates = Vec::new();
-        for project in projects.definitions(namespace).await.map_err(|error| error.to_string())? {
-            let mut spec = project.spec.clone();
-            let mut meta = InputMeta::from(&project.metadata);
-            let mut changed = false;
-            for member in &mut spec.repositories {
-                if replacements.contains(&member.repo) {
-                    member.repo = target_key.clone();
-                    changed = true;
+        // The replaced keys a definition homed elsewhere still names.
+        let mut retained = BTreeSet::new();
+        let projects = definition_rewrites(
+            self.listed::<Project>().resolved(namespace).await.map_err(|error| error.to_string())?,
+            &replacements,
+            &mut retained,
+            |project, replacements| rewrite_project_repositories(project, replacements, &target_key),
+        )?;
+        let ensures = definition_rewrites(
+            self.listed::<ConvoyEnsure>().resolved(namespace).await.map_err(|error| error.to_string())?,
+            &replacements,
+            &mut retained,
+            |ensure, replacements| {
+                let mut spec = ensure.spec.clone();
+                let mut meta = InputMeta::from(&ensure.metadata);
+                let mut changed = rewrite_repository_keys(&mut spec.repositories, replacements, &target_key);
+                changed |= rewrite_repository_annotations(&mut meta, replacements, &target_name);
+                Ok(changed.then_some((meta, spec)))
+            },
+        )?;
+        let templates = definition_rewrites(
+            self.listed::<WorkflowTemplate>().resolved(namespace).await.map_err(|error| error.to_string())?,
+            &replacements,
+            &mut retained,
+            |template, replacements| {
+                let mut spec = template.spec.clone();
+                let mut meta = InputMeta::from(&template.metadata);
+                let mut changed = rewrite_repository_annotations(&mut meta, replacements, &target_name);
+                for vessel in &mut spec.vessels {
+                    if let Some(refs) = &mut vessel.repository_refs {
+                        changed |= rewrite_repository_keys(refs, replacements, &target_key);
+                    }
+                    for refs in vessel.credential_scopes.values_mut() {
+                        changed |= rewrite_repository_set(refs, replacements, &target_key);
+                    }
                 }
-            }
-            changed |= rewrite_repository_annotations(&mut meta, &replacements, &target_name);
-            if changed {
-                let mut by_repository = BTreeMap::new();
-                for member in spec.repositories.drain(..) {
-                    let key = (member.repo.clone(), member.subpath.clone());
-                    match by_repository.entry(key) {
-                        std::collections::btree_map::Entry::Vacant(entry) => {
-                            entry.insert(member);
-                        }
-                        std::collections::btree_map::Entry::Occupied(mut entry) => {
-                            let prior: &mut flotilla_resources::ProjectRepositorySpec = entry.get_mut();
-                            if prior.alias.is_some() && member.alias.is_some() && prior.alias != member.alias {
-                                return Err(format!(
-                                    "Project {} has aliases `{}` and `{}` for the same forge Repository {}; resolve the aliases before migration",
-                                    project.metadata.name,
-                                    prior.alias.as_deref().expect("alias checked"),
-                                    member.alias.as_deref().expect("alias checked"),
-                                    target_key
-                                ));
-                            }
-                            if prior.default_branch.is_some()
-                                && member.default_branch.is_some()
-                                && prior.default_branch != member.default_branch
-                            {
-                                return Err(format!(
-                                    "Project {} has conflicting default branches for forge Repository {}; resolve them before migration",
-                                    project.metadata.name, target_key
-                                ));
-                            }
-                            prior.alias = prior.alias.take().or(member.alias);
-                            prior.default_branch = prior.default_branch.take().or(member.default_branch);
-                            prior.roles.extend(member.roles);
+                Ok(changed.then_some((meta, spec)))
+            },
+        )?;
+        let grants = definition_rewrites(
+            self.listed::<CredentialGrant>().resolved(namespace).await.map_err(|error| error.to_string())?,
+            &replacements,
+            &mut retained,
+            |grant, replacements| {
+                let mut spec = grant.spec.clone();
+                let mut meta = InputMeta::from(&grant.metadata);
+                let mut changed = rewrite_repository_annotations(&mut meta, replacements, &target_name);
+                changed |= rewrite_repository_set(&mut spec.selector.repositories, replacements, &target_key);
+                for scope in spec.landing_credentials.values_mut() {
+                    if let LandingCredentialScope::Branch { repository, .. } = scope {
+                        if replacements.contains(repository) {
+                            *repository = target_key.clone();
+                            changed = true;
                         }
                     }
                 }
-                spec.repositories = by_repository.into_values().collect();
-                project_updates.push((meta, spec));
-            }
-        }
-        let ensures = self.listed::<ConvoyEnsure>();
-        let mut ensure_updates = Vec::new();
-        for ensure in ensures.definitions(namespace).await.map_err(|error| error.to_string())? {
-            let mut spec = ensure.spec.clone();
-            let mut meta = InputMeta::from(&ensure.metadata);
-            let mut changed = rewrite_repository_keys(&mut spec.repositories, &replacements, &target_key);
-            changed |= rewrite_repository_annotations(&mut meta, &replacements, &target_name);
-            if changed {
-                ensure_updates.push((meta, spec));
-            }
-        }
-        let templates = self.listed::<WorkflowTemplate>();
-        let mut template_updates = Vec::new();
-        for template in templates.definitions(namespace).await.map_err(|error| error.to_string())? {
-            let mut spec = template.spec.clone();
-            let mut meta = InputMeta::from(&template.metadata);
-            let mut changed = rewrite_repository_annotations(&mut meta, &replacements, &target_name);
-            for vessel in &mut spec.vessels {
-                if let Some(refs) = &mut vessel.repository_refs {
-                    changed |= rewrite_repository_keys(refs, &replacements, &target_key);
-                }
-                for refs in vessel.credential_scopes.values_mut() {
-                    changed |= rewrite_repository_set(refs, &replacements, &target_key);
-                }
-            }
-            if changed {
-                template_updates.push((meta, spec));
-            }
-        }
-        let grants = self.listed::<CredentialGrant>();
-        let mut grant_updates = Vec::new();
-        for grant in grants.definitions(namespace).await.map_err(|error| error.to_string())? {
-            let mut spec = grant.spec.clone();
-            let mut meta = InputMeta::from(&grant.metadata);
-            let mut changed = rewrite_repository_annotations(&mut meta, &replacements, &target_name);
-            changed |= rewrite_repository_set(&mut spec.selector.repositories, &replacements, &target_key);
-            for scope in spec.landing_credentials.values_mut() {
-                if let LandingCredentialScope::Branch { repository, .. } = scope {
-                    if replacements.contains(repository) {
-                        *repository = target_key.clone();
-                        changed = true;
-                    }
-                }
-            }
-            if changed {
-                grant_updates.push((meta, spec));
-            }
-        }
-        match existing {
+                Ok(changed.then_some((meta, spec)))
+            },
+        )?;
+        old_local.retain(|source| !retained.contains(&RepositoryKey(source.metadata.name.clone())));
+        let planned = ForgeMove {
+            target: target_key,
+            merged: merged.clone(),
+            target_meta,
+            own_target,
+            replacements,
+            projects,
+            ensures,
+            templates,
+            grants,
+            retired: old_local,
+        };
+        Ok((merged, Some(planned)))
+    }
+
+    /// Writes `planned` at this home: every record it writes is this home's own.
+    async fn move_to_forge_identity(&self, namespace: &str, planned: ForgeMove) -> Result<(), String> {
+        let ForgeMove { target, merged, target_meta, own_target, replacements, projects, ensures, templates, grants, retired } = planned;
+        let repositories = self.listed::<Repository>();
+        match own_target {
             Some(existing) if existing.spec != merged || InputMeta::from(&existing.metadata) != target_meta => {
                 repositories
-                    .update(namespace, &target_meta, &existing.metadata.resource_version, merged.clone())
+                    .update(namespace, &target_meta, &existing.metadata.resource_version, merged)
                     .await
                     .map_err(|error| error.to_string())?;
             }
             None => {
-                repositories.create(namespace, &target_meta, merged.clone()).await.map_err(|error| error.to_string())?;
+                repositories.create(namespace, &target_meta, merged).await.map_err(|error| error.to_string())?;
             }
             Some(_) => {}
         }
         for state in self.repos.write().await.values_mut() {
             if state.repository_key.as_ref().is_some_and(|key| replacements.contains(key)) {
-                state.repository_key = Some(target_key.clone());
+                state.repository_key = Some(target.clone());
             }
         }
-        for (meta, spec) in project_updates {
-            projects.apply(namespace, ApplyMeta::of(&meta), spec).await.map_err(|error| error.to_string())?;
+        let project_records = self.listed::<Project>();
+        for (meta, spec) in projects {
+            project_records.apply(namespace, ApplyMeta::of(&meta), spec).await.map_err(|error| error.to_string())?;
         }
-        for (meta, spec) in ensure_updates {
-            ensures.apply(namespace, ApplyMeta::of(&meta), spec).await.map_err(|error| error.to_string())?;
+        let ensure_records = self.listed::<ConvoyEnsure>();
+        for (meta, spec) in ensures {
+            ensure_records.apply(namespace, ApplyMeta::of(&meta), spec).await.map_err(|error| error.to_string())?;
         }
-        for (meta, spec) in template_updates {
-            templates.apply(namespace, ApplyMeta::of(&meta), spec).await.map_err(|error| error.to_string())?;
+        let template_records = self.listed::<WorkflowTemplate>();
+        for (meta, spec) in templates {
+            template_records.apply(namespace, ApplyMeta::of(&meta), spec).await.map_err(|error| error.to_string())?;
         }
-        for (meta, spec) in grant_updates {
-            grants.apply(namespace, ApplyMeta::of(&meta), spec).await.map_err(|error| error.to_string())?;
+        let grant_records = self.listed::<CredentialGrant>();
+        for (meta, spec) in grants {
+            grant_records.apply(namespace, ApplyMeta::of(&meta), spec).await.map_err(|error| error.to_string())?;
         }
-        for source in old_local {
+        let target_name = target.to_string();
+        for source in retired {
             let key = RepositoryKey(source.metadata.name.clone());
             if self.repository_has_live_checkouts(&key).await? {
                 let mut meta = InputMeta::from(&source.metadata);
@@ -2167,7 +2265,7 @@ impl InProcessDaemon {
                 repositories.delete(namespace, &source.metadata.name).await.map_err(|error| error.to_string())?;
             }
         }
-        Ok(merged)
+        Ok(())
     }
 
     /// Whether the engine holds a checkout of `repository` that has not ended, at any home (#3108).
@@ -3748,6 +3846,11 @@ impl InProcessDaemon {
 
     pub async fn reap_convoy_internal(&self, namespace: &str, name: &str) -> Result<(), String> {
         self.crew.reap(namespace, name).await
+    }
+
+    /// The fleet's dispatch weights, which the `fleet.*` verbs edit (#4783).
+    pub fn dispatch_weights(&self) -> Arc<dyn flotilla_store::kind_ports::KindKeyed<flotilla_resources::DispatchWeights>> {
+        self.admission.kinds().dispatch_weights.clone()
     }
 
     pub fn admission_free_space_floor_bytes(&self) -> Result<u64, String> {
@@ -6315,6 +6418,10 @@ impl ProjectOperations for InProcessDaemon {
         InProcessDaemon::resolve_forge_identity_in(self, namespace, spec).await
     }
 
+    async fn forge_identity_in(&self, namespace: &str, spec: RepositorySpec) -> Result<RepositorySpec, String> {
+        Ok(InProcessDaemon::plan_forge_move(self, namespace, spec).await?.0)
+    }
+
     async fn reap_ensured_convoy(&self, namespace: &str, ensure_name: &str, convoy_name: &str) -> Result<(), String> {
         InProcessDaemon::reap_ensured_convoy(self, namespace, ensure_name, convoy_name).await
     }
@@ -6526,5 +6633,6 @@ fn admission_kinds(reads: &flotilla_read_surface::ResourceReads) -> flotilla_adm
         terminals: reads.listed(),
         change_requests: reads.listed(),
         vessels: reads.listed(),
+        dispatch_weights: reads.listed(),
     }
 }

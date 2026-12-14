@@ -90,6 +90,7 @@ fn record(coder: PromiseState) -> ConvoyRecord {
         promises: BTreeMap::from([("work".into(), BTreeMap::from([("coder".into(), vec![promise("coder", coder)])]))]),
         subjects: Vec::new(),
         unlinked: Vec::new(),
+        features: Vec::new(),
     }
 }
 

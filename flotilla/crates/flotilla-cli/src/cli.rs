@@ -760,6 +760,23 @@ fn format_subject_fact(fact: Option<&ExplainedSubjectFact>) -> String {
     }
 }
 
+/// Each role setting the weighted draw chose (#4783): its value, the probability it was drawn
+/// with and the weights' version.
+fn drawn_settings(cascade: Option<&serde_json::Value>) -> Vec<String> {
+    let Some(settings) = cascade.and_then(|cascade| cascade.get("settings")).and_then(serde_json::Value::as_object) else {
+        return Vec::new();
+    };
+    settings
+        .iter()
+        .filter(|(_, setting)| setting.get("layer").and_then(serde_json::Value::as_str) == Some("sampled"))
+        .map(|(field, setting)| {
+            let text = |key: &str| setting.get(key).and_then(serde_json::Value::as_str).unwrap_or("?");
+            let probability = setting.get("probability").and_then(serde_json::Value::as_f64).map_or("?".to_owned(), |p| format!("{p:.3}"));
+            format!("Drawn {field}: {} (p={probability}, weights {})", text("value"), text("weights_version"))
+        })
+        .collect()
+}
+
 pub(crate) fn format_convoy_explanation_human(explanation: &flotilla_protocol::ConvoyExplanation) -> String {
     let cascade_text = explanation
         .cascade
@@ -771,6 +788,13 @@ pub(crate) fn format_convoy_explanation_human(explanation: &flotilla_protocol::C
         let _ = writeln!(output, "Role: {}", explanation.role);
     }
     let _ = writeln!(output, "Phase: {}", explanation.phase);
+    if !explanation.features.is_empty() {
+        let features: Vec<String> = explanation.features.iter().map(|feature| format!("{} ({})", feature.name, feature.source)).collect();
+        let _ = writeln!(output, "Features: {}", features.join(", "));
+    }
+    for line in drawn_settings(explanation.cascade.as_ref()) {
+        let _ = writeln!(output, "{line}");
+    }
     for warning in &explanation.warnings {
         let _ = writeln!(output, "Warning: {warning}");
     }

@@ -184,7 +184,8 @@ fn show_live(socket: &Path, table: &str, namespace: &str, flags: &Flags, interac
     let reconnecting = RefCell::new(reconnecting);
     // A refusal mid-session ends it (the feed returning `None` leaves as Esc does), so no stale
     // table stays open; the refusal is reported once the terminal is restored.
-    let live: Live<'_, DescribedSource> = Box::new(|source: &mut DescribedSource| {
+    // The Grid and the drained Effects are for hosts that run row actions; this one offers none yet.
+    let live: Live<'_, DescribedSource> = Box::new(|source: &mut DescribedSource, _grid, _effects| {
         drain(source, || transport.try_recv(), |request| transport.open(request), &mut reconnecting.borrow_mut())
             .map_err(|error| *failed.borrow_mut() = Some(error))
             .ok()

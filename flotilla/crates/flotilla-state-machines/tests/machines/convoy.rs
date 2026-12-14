@@ -62,6 +62,7 @@ fn request(promises: &[(u32, PromiseSource)]) -> ConvoyRequest {
         seats: vec![seat_row("lead", None), seat_row("coder", Some("lead"))],
         priority: Priority(1),
         kinds: Frozen::new(PromiseKinds::default()).expect("freeze"),
+        features: Default::default(),
     }
 }
 

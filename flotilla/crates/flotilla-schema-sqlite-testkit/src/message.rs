@@ -62,6 +62,7 @@ pub fn body(tc: &TestCase, pick: Pick) -> Frozen<MessageBody> {
             seats: Vec::new(),
             priority: Priority(3),
             kinds: Frozen::new(PromiseKinds::default()).expect("freeze"),
+            features: Default::default(),
         }))),
     };
     Frozen::new(body).expect("a fixture body freezes")

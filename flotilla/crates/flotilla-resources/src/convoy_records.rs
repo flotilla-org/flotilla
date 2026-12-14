@@ -115,6 +115,8 @@ pub struct ConvoyRecord {
     /// The subjects linked to it (an unlinked one is in `unlinked`).
     pub subjects: Vec<DiscoveredSubject>,
     pub unlinked: Vec<flotilla_protocol::Subject>,
+    /// The features admission fixed (#4783).
+    pub features: Vec<crate::ConvoyFeature>,
 }
 
 /// A launch whose record could not be read (its admission document does not decode, say): what
@@ -609,6 +611,7 @@ impl ConvoyRecord {
             change_request: document.subjects.iter().find_map(|subject| subject.change_request.clone()),
             instruction: document.instruction.clone(),
             promises: Vec::new(),
+            features: self.features.clone(),
         };
         ResourceObject {
             metadata: ObjectMeta {

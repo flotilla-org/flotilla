@@ -200,6 +200,7 @@ fn convoy_explanation_renders_linked_and_missing_decision_ledgers() {
         landing_settlement: None,
         holds: Vec::new(),
         cascade: None,
+        features: Vec::new(),
         environment_observations: Default::default(),
         stalls: Vec::new(),
         namespace: "flotilla".into(),
@@ -502,7 +503,14 @@ fn convoy_explanation_shows_reserved_platform_fallback_without_escalation() {
         landing_entry: None,
         landing_settlement: None,
         holds: Vec::new(),
-        cascade: None,
+        cascade: Some(serde_json::json!({"settings": {
+            "roles.coder.model": {"value": "claude-opus", "layer": "sampled", "probability": 0.625, "weights_version": "fleet@4"},
+            "roles.coder.agent": {"value": "claude-code", "layer": "dispatch"},
+        }})),
+        features: vec![
+            flotilla_protocol::ExplainedFeature { name: "ui".into(), source: "label".into() },
+            flotilla_protocol::ExplainedFeature { name: "frontier".into(), source: "dispatcher".into() },
+        ],
         environment_observations: Default::default(),
         namespace: "flotilla".into(),
         convoy: "reserved-only".into(),
@@ -594,6 +602,11 @@ fn convoy_explanation_shows_reserved_platform_fallback_without_escalation() {
     assert!(output.contains("      triage-label-work#1 Released (released) at 2026-11-12T00:00:00+00:00"), "{output}");
     // A delivered convoy's settlement names the exit it was delivered by (run 3 F7).
     assert!(output.contains("Settlement: SATISFIED (world_terminal, closed-unmerged)\n"), "{output}");
+    // #4783: the features that shaped the draw, and each drawn setting with its p and the
+    // weights' version; a pinned setting is not called drawn.
+    assert!(output.contains("Features: ui (label), frontier (dispatcher)\n"), "{output}");
+    assert!(output.contains("Drawn roles.coder.model: claude-opus (p=0.625, weights fleet@4)\n"), "{output}");
+    assert!(!output.contains("Drawn roles.coder.agent"), "{output}");
     // Glue: both human surfaces print the admission diagnostic verbatim.
     assert!(output.contains(&format!("Warning: {}", explanation.warnings[0])));
     let started = super::format_command_result(&flotilla_protocol::CommandValue::ConvoyStarted {
