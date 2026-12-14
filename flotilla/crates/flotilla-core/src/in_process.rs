@@ -6522,5 +6522,6 @@ fn admission_kinds(reads: &flotilla_read_surface::ResourceReads) -> flotilla_adm
         terminals: reads.listed(),
         change_requests: reads.listed(),
         vessels: reads.listed(),
+        dispatch_weights: reads.listed(),
     }
 }

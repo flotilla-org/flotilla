@@ -1888,6 +1888,15 @@ impl ReadProjections<'_> {
                 .and_then(|workflow| workflow.cascade.as_deref())
                 .or_else(|| pinned_workflow.as_ref().and_then(|workflow| workflow.object.spec.cascade.as_deref()))
                 .map(|cascade| serde_json::to_value(cascade).expect("serialize cascade")),
+            features: convoy
+                .spec
+                .features
+                .iter()
+                .map(|feature| flotilla_protocol::ExplainedFeature {
+                    name: feature.name.clone(),
+                    source: feature.source.as_str().to_owned(),
+                })
+                .collect(),
 
             messages,
             environment_observations: self.environment_observations(&convoy),

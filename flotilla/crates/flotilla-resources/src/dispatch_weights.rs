@@ -106,6 +106,25 @@ impl DispatchWeightsSpec {
         self.models.get_key_value(capability).or_else(|| self.models.get_key_value(canonical)).map(|(name, row)| (name.as_str(), row))
     }
 
+    /// The likeliest choice for `capability`: its heaviest model and the heaviest harness that
+    /// runs it, ties to the first by name, as `(harness, spelling)`, an empty spelling being the
+    /// harness's default. None for a capability with no row or no runnable model.
+    pub fn likeliest(&self, capability: &str) -> Option<(&str, &str)> {
+        let (_, row) = self.base_row(capability)?;
+        let model = heaviest(
+            row.iter()
+                .filter(|(model, _)| self.harnesses.values().any(|harness| harness.models.contains_key(*model)))
+                .map(|(model, weight)| (model.as_str(), weight.0)),
+        )?;
+        let harness = heaviest(
+            self.harnesses
+                .iter()
+                .filter(|(_, harness)| harness.models.contains_key(model))
+                .map(|(name, harness)| (name.as_str(), harness.weight.0)),
+        )?;
+        Some((harness, self.harnesses[harness].models[model].as_str()))
+    }
+
     /// Refuses a weight that is negative or not finite.
     pub fn validate(&self) -> Result<(), String> {
         let check = |at: String, weight: &Weight| {
@@ -148,6 +167,17 @@ pub const CODEX_DEFAULT_MODEL: &str = "codex-default";
 pub const FLEET_WEIGHTS: &str = "fleet";
 
 /// The capability `capability` is an alias of, or itself.
+/// The first of the heaviest positive-weighted candidates.
+fn heaviest<'a>(candidates: impl Iterator<Item = (&'a str, f64)>) -> Option<&'a str> {
+    let mut best: Option<(&'a str, f64)> = None;
+    for (name, weight) in candidates.filter(|(_, weight)| *weight > 0.0) {
+        if best.is_none_or(|(_, heaviest)| weight > heaviest) {
+            best = Some((name, weight));
+        }
+    }
+    best.map(|(name, _)| name)
+}
+
 pub fn canonical_capability(capability: &str) -> &str {
     match capability {
         "coding" => "code",

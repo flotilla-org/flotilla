@@ -1,8 +1,16 @@
-use flotilla_admission::convoy_admission::choose_agents;
+use flotilla_admission::convoy_admission::{choose_agents, AgentDraw};
+use flotilla_admission::random::SeededRandom;
 use flotilla_protocol::AgentOverride;
+use flotilla_resources::DispatchWeightsSpec;
 use flotilla_resources::{CrewSource, CrewSpec, ResolvedCascade, RoleDefinition, Selector, WorkflowTemplateSpec};
 use flotilla_schema::Text;
 use hegel::generators as gs;
+
+fn builtin<T>(then: impl FnOnce(&AgentDraw<'_>) -> T) -> T {
+    let weights = DispatchWeightsSpec::builtin();
+    let random = SeededRandom::new(7);
+    then(&AgentDraw { weights: &weights, version: "builtin".into(), features: &[], surface: None, random: &random })
+}
 
 fn workflow(selector: Selector) -> WorkflowTemplateSpec {
     let source = CrewSource::Agent { selector, prompt: None, brief_template: None };
@@ -50,7 +58,7 @@ fn an_override_wins_then_the_workflow_then_the_role_and_omissions_stay_empty(tc:
     cascade.roles.insert("coder".into(), role.clone());
     let mut admitted = workflow(template.clone());
 
-    choose_agents(&mut admitted, &mut cascade, &overrides, "dispatch").expect("claude-code declares these");
+    builtin(|draw| choose_agents(&mut admitted, &mut cascade, &overrides, "dispatch", draw)).expect("claude-code declares these");
 
     let selector = chosen(&admitted);
     let (model, shape) = match overridden {
@@ -70,6 +78,7 @@ fn an_override_wins_then_the_workflow_then_the_role_and_omissions_stay_empty(tc:
 #[test]
 fn a_shape_its_harness_does_not_declare_is_refused() {
     let selector = Selector { capability: "code".into(), adapter: Some("codex".into()), model: None, shape: Some("sdk".into()) };
-    let refused = choose_agents(&mut workflow(selector), &mut ResolvedCascade::default(), &[], "dispatch").expect_err("codex has no sdk");
+    let refused = builtin(|draw| choose_agents(&mut workflow(selector), &mut ResolvedCascade::default(), &[], "dispatch", draw))
+        .expect_err("codex has no sdk");
     assert!(refused.contains("role `coder`") && refused.contains("`sdk` is not a shape"), "{refused}");
 }

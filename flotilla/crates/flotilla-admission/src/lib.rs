@@ -22,4 +22,6 @@ pub mod support;
 pub mod surfaces;
 
 #[cfg(test)]
+mod draw_tests;
+#[cfg(test)]
 mod test_support;

@@ -1770,6 +1770,7 @@ dependencies = [
  "flotilla-engine-messages-testkit",
  "flotilla-environment",
  "flotilla-issue-tracker",
+ "flotilla-log-testkit",
  "flotilla-messaging",
  "flotilla-observation",
  "flotilla-orchestration-testkit",
