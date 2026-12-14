@@ -31,8 +31,9 @@ install target/release/luchs target/release/luchs-webview-capture \
     target/release/libjackstay.dylib "$HOME/.local/bin/"
 ```
 
-The helper build resolves Jackstay from Cargo's locked git dependency and builds
-that revision's `libjackstay.dylib` and Swift module headers. It links the helper
+The helper build resolves Jackstay from Cargo's path dependency on the
+monorepo's sibling `jackstay/` directory and builds that `libjackstay.dylib`
+and its Swift module headers. It links the helper
 with an `@executable_path` rpath, checks the dylib's `@rpath/libjackstay.dylib`
 install name, and stages both files in the destination directory. The helper
 checks the header/library ABI version at startup and fails on a mismatch.
@@ -52,8 +53,8 @@ Windows have no real renderer yet. On Windows the helper connects to a private
 named pipe instead of inheriting a socket (see the
 [helper protocol](docs/helper-protocol.md#windows-transport)).
 
-Jackstay is pinned to a full git revision in the workspace `Cargo.toml`, with
-resolved dependencies committed in `Cargo.lock`.
+Jackstay is the monorepo's sibling `jackstay/` directory, a path dependency at
+the tree's own commit; resolved dependencies are in the tree's root `Cargo.lock`.
 
 ## Run a page
 
@@ -187,7 +188,7 @@ The CLI still exits on helper EOF rather than automatically restarting it.
 cargo build --workspace --locked
 cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo +1.98.0 fmt --all --check
+cargo fmt --check
 ```
 
 On a logged-in macOS desktop, `scripts/test-hover-window.sh` checks desktop focus

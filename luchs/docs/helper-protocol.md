@@ -12,7 +12,7 @@ payload handle in-band; records and commands are otherwise identical (see
 One helper process owns each engine and uses `takeSnapshot`, without Screen
 Recording permission. Rust reserves and commits Jackstay CPU slots; the helper
 imports their payload object through Jackstay's C writer API and draws snapshots directly into the
-reserved slot. Both processes build against the same pinned Jackstay revision.
+reserved slot. Both processes build against the same in-tree Jackstay.
 The helper loads the packaged `libjackstay.dylib` through its `@executable_path`
 rpath and checks `ft_abi_version()` against the header's `FT_ABI_VERSION` before
 starting WebKit.

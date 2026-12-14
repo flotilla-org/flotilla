@@ -1,8 +1,9 @@
 #!/bin/sh
-# Resolve the Jackstay revision Cargo has locked for luchs and build its dylib.
-# The helper's headers and dylib must come from the same revision as the Rust core.
+# Resolve the Jackstay that Cargo uses for luchs (the monorepo's sibling
+# jackstay/ directory, a path dependency) and build its dylib. The helper's
+# headers and dylib must come from the same sources as the Rust core.
 #
-# Usage: pinned-jackstay.sh manifest         print the locked Jackstay Cargo.toml
+# Usage: pinned-jackstay.sh manifest         print the resolved Jackstay Cargo.toml
 #        pinned-jackstay.sh target           print Cargo's target directory
 #        pinned-jackstay.sh dylib DIRECTORY  build it and copy libjackstay.dylib there
 set -eu
@@ -19,15 +20,17 @@ if [ "${1:-}" = target ]; then
     exit
 fi
 (cd "$repo" && cargo metadata --locked --format-version 1) > "$temporary/metadata.json"
-manifest=$(python3 - "$temporary/metadata.json" <<'PYTHON'
-import json, sys
+manifest=$(python3 - "$temporary/metadata.json" "$repo/../jackstay" <<'PYTHON'
+import json, os, sys
 with open(sys.argv[1]) as file:
     packages = json.load(file)["packages"]
+jackstay = os.path.realpath(sys.argv[2])
 core, = [p for p in packages if p["name"] == "jackstay"]
 producer, = [p for p in packages if p["name"] == "jackstay-producer"]
-source = core["source"]
-if source != producer["source"] or (source is not None and not source.startswith("git+")):
-    sys.exit("Jackstay and its producer toolkit must both be path dependencies or share a pinned git revision")
+for package in (core, producer):
+    expected = os.path.join(jackstay, "crates", package["name"], "Cargo.toml")
+    if package["source"] is not None or os.path.realpath(package["manifest_path"]) != expected:
+        sys.exit(f"{package['name']} must be the in-tree path dependency at {expected}")
 print(core["manifest_path"])
 PYTHON
 )
@@ -42,7 +45,7 @@ dylib)
     # by the helper build and the native tests, so CI compiles Jackstay once.
     if ! (cd "$repo" && cargo build --manifest-path "$manifest" --locked --release --lib -p jackstay \
         --target-dir "$helper_target"); then
-        echo "Could not build pinned Jackstay with its committed lockfile: $manifest" >&2
+        echo "Could not build in-tree Jackstay with the committed lockfile: $manifest" >&2
         exit 1
     fi
     cp "$helper_target/release/libjackstay.dylib" "$destination/"

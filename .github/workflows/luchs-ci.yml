@@ -41,18 +41,13 @@ jobs:
       CARGO_TARGET_DIR: ${{ github.workspace }}/luchs/target  # <project>/target, from any directory (#4791)
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: '1.98.0'
-          components: rustfmt
-      - run: cargo +1.98.0 fmt ${{ needs.select.outputs.packages }} --check
+      # The tree's one pin (rust-toolchain.toml) for build, Clippy and rustfmt alike (#4791).
+      - uses: ./flotilla/ci/toolchain/action
+      - run: cargo fmt ${{ needs.select.outputs.packages }} --check
       - run: python3 scripts/test-cef-builder.py
-      - run: cargo +stable build ${{ needs.select.outputs.packages }} --locked
-      - run: cargo +stable test ${{ needs.select.outputs.packages }} --locked
-      - run: cargo +stable clippy ${{ needs.select.outputs.packages }} --all-targets --locked -- -D warnings
+      - run: cargo build ${{ needs.select.outputs.packages }} --locked
+      - run: cargo test ${{ needs.select.outputs.packages }} --locked
+      - run: cargo clippy ${{ needs.select.outputs.packages }} --all-targets --locked -- -D warnings
       - if: runner.os == 'macOS'
         run: scripts/build-helper.sh
       - if: runner.os == 'macOS'
@@ -70,18 +65,13 @@ jobs:
       CARGO_TARGET_DIR: ${{ github.workspace }}/luchs/target  # <project>/target, from any directory (#4791)
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: '1.98.0'
-          components: rustfmt
+      # The tree's one pin (rust-toolchain.toml) for build, Clippy and rustfmt alike (#4791).
+      - uses: ./flotilla/ci/toolchain/action
       # Fake helpers run under `python`; Windows has no `python3` executable.
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: cargo +1.98.0 fmt ${{ needs.select.outputs.packages }} --check
-      - run: cargo +stable build ${{ needs.select.outputs.packages }} --locked
-      - run: cargo +stable test ${{ needs.select.outputs.packages }} --locked
-      - run: cargo +stable clippy ${{ needs.select.outputs.packages }} --all-targets --locked -- -D warnings
+      - run: cargo fmt ${{ needs.select.outputs.packages }} --check
+      - run: cargo build ${{ needs.select.outputs.packages }} --locked
+      - run: cargo test ${{ needs.select.outputs.packages }} --locked
+      - run: cargo clippy ${{ needs.select.outputs.packages }} --all-targets --locked -- -D warnings
