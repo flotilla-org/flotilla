@@ -48,9 +48,6 @@ pub struct ConvoyEnsureSpec {
     pub agent_overrides: Vec<AgentOverride>,
 }
 
-/// How `declared` differs from the configuration that admitted a role's current generation, one
-/// line per change; `admitted` is `None` when that generation recorded none. Empty when they agree.
-/// A role's drift is derived from its generation, never held (#3108).
 /// The branch a standing convoy of `role` in `project` works on, in every member repository:
 /// `<project>/<role>`. A role is unique only within its project, while a repository may be a
 /// member of several projects; naming the project keeps two projects' roles off one branch
@@ -71,6 +68,9 @@ pub fn generation_changes(declared: &ConvoyEnsureSpec, convoy: &crate::ResourceO
     changes
 }
 
+/// How `declared` differs from the configuration that admitted a role's current generation, one
+/// line per change; `admitted` is `None` when that generation recorded none. Empty when they agree.
+/// A role's drift is derived from its generation, never held (#3108).
 fn config_changes(declared: &ConvoyEnsureSpec, admitted: Option<&ConvoyEnsureSpec>) -> Vec<String> {
     let Some(old) = admitted else {
         // Never infer a previous generation's admission baseline from the
