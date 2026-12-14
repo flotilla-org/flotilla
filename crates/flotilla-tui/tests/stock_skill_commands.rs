@@ -1,8 +1,4 @@
-use std::{
-    collections::BTreeMap,
-    fs,
-    path::Path,
-};
+use std::{collections::BTreeMap, fs, path::Path};
 
 use clap::{error::ErrorKind, CommandFactory, FromArgMatches};
 use flotilla_cli::cli::args::{Cli, SubCommand};
