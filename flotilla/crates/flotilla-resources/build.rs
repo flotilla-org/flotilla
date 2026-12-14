@@ -2,21 +2,45 @@
 //! subdirectory of `stdlib/image-layers/` becomes one entry holding each of its
 //! files by relative path, with the executable bit where the platform reports
 //! one. Files directly under `stdlib/image-layers/` (such as README.md) are not
-//! layers and are skipped. A file naming `{cargo-lock:<package>}` is embedded with
-//! the commit the workspace's `Cargo.lock` holds for that Git package in its place,
-//! so a layer builds the same source the workspace links.
+//! layers and are skipped.
+//!
+//! A file naming `{source-repository:<package>}`, `{source-commit:<package>}` or
+//! `{source-directory:<package>}` is embedded with where that package's source is fetched
+//! from in their place, so a layer builds the same source the workspace links:
+//! - a Git dependency (flotilla on its own): its repository and the commit `Cargo.lock`
+//!   holds; the directory is empty, the repository's root;
+//! - a package of this workspace (the monorepo tree, #4791): flotilla-org/flotilla at the
+//!   last commit that touched the package, anything it compiles, or the lock, and the
+//!   package's project directory (`fearnought/`).
+//!
+//! The tree's commit is read when those sources or the lock change, not on every commit:
+//! watching HEAD would rebuild this crate and its dependents after each commit. A fresh
+//! build (every release and candidate build) reads it exactly; an incremental build after
+//! a commit keeps the commit it read until those sources change again.
 use std::{
+    collections::BTreeMap,
+    ffi::OsString,
     fmt::Write as _,
     path::{Path, PathBuf},
+    process::Command,
 };
+
+/// Where the monorepo tree lives (#4791).
+const TREE_REPOSITORY: &str = "https://github.com/flotilla-org/flotilla";
 
 fn main() {
     let manifest_dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("Cargo sets CARGO_MANIFEST_DIR"));
     let root = manifest_dir.join("../../stdlib/image-layers");
     println!("cargo::rerun-if-changed={}", root.display());
-    let lock_path = manifest_dir.join("../../Cargo.lock");
+    // The workspace's lock: flotilla's own, or the tree's root lock.
+    let lock_path = manifest_dir
+        .ancestors()
+        .map(|directory| directory.join("Cargo.lock"))
+        .find(|lock| lock.is_file())
+        .unwrap_or_else(|| panic!("no Cargo.lock above {}", manifest_dir.display()));
     println!("cargo::rerun-if-changed={}", lock_path.display());
     let lock = std::fs::read_to_string(&lock_path).unwrap_or_else(|error| panic!("read {}: {error}", lock_path.display()));
+    let mut sources = Sources { lock, root: lock_path.parent().expect("a lock has a directory").to_owned(), resolved: BTreeMap::new() };
     let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR"));
     // A missing root is a packaging error, not an empty stdlib: building on
     // regardless would ship a release whose startup sees no stdlib at all.
@@ -38,7 +62,7 @@ fn main() {
         writeln!(generated, "    EmbeddedLayerDirectory {{ directory: {name:?}, files: &[").expect("write to string");
         for (relative, path, executable) in files {
             let path = path.canonicalize().unwrap_or_else(|error| panic!("canonicalize {}: {error}", path.display()));
-            let path = with_locked_commits(&path, &lock, &out_dir.join("stdlib-image-layers").join(name).join(&relative));
+            let path = with_sources(&path, &mut sources, &out_dir.join("stdlib-image-layers").join(name).join(&relative));
             writeln!(generated, "        ({relative:?}, include_bytes!({:?}), {executable}),", path.display().to_string())
                 .expect("write to string");
         }
@@ -49,10 +73,10 @@ fn main() {
     std::fs::write(&out, generated).unwrap_or_else(|error| panic!("write {}: {error}", out.display()));
 }
 
-/// `path` itself, or, when it names `{cargo-lock:<package>}`, a copy at `copy` with each such
-/// token replaced by the commit `lock` holds for that Git package.
-fn with_locked_commits(path: &Path, lock: &str, copy: &Path) -> PathBuf {
-    const OPEN: &str = "{cargo-lock:";
+/// `path` itself, or, when it names a `{source-…:<package>}` token, a copy at `copy` with each
+/// token replaced by where that package's source is fetched from.
+fn with_sources(path: &Path, sources: &mut Sources, copy: &Path) -> PathBuf {
+    const OPEN: &str = "{source-";
     let Ok(text) = std::fs::read_to_string(path) else { return path.to_path_buf() };
     if !text.contains(OPEN) {
         return path.to_path_buf();
@@ -62,11 +86,16 @@ fn with_locked_commits(path: &Path, lock: &str, copy: &Path) -> PathBuf {
     while let Some(start) = rest.find(OPEN) {
         let (before, token) = rest.split_at(start);
         let end = token.find('}').unwrap_or_else(|| panic!("{}: unterminated {OPEN}", path.display()));
+        let (part, package) =
+            token[OPEN.len()..end].split_once(':').unwrap_or_else(|| panic!("{}: {OPEN}…}} names no package", path.display()));
+        let source = sources.source(package).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
         filled.push_str(before);
-        filled.push_str(
-            &locked_commit(lock, &token[OPEN.len()..end])
-                .unwrap_or_else(|| panic!("{}: Cargo.lock holds no Git commit for package `{}`", path.display(), &token[OPEN.len()..end])),
-        );
+        filled.push_str(match part {
+            "repository" => &source.repository,
+            "commit" => &source.commit,
+            "directory" => &source.directory,
+            other => panic!("{}: unknown token {OPEN}{other}:{package}}}", path.display()),
+        });
         rest = &token[end + 1..];
     }
     filled.push_str(rest);
@@ -76,19 +105,108 @@ fn with_locked_commits(path: &Path, lock: &str, copy: &Path) -> PathBuf {
     copy.to_path_buf()
 }
 
-/// The commit of `package`'s Git source in `lock`: what follows `#` in its `source`.
-fn locked_commit(lock: &str, package: &str) -> Option<String> {
-    let mut commits = lock.split("[[package]]").filter_map(|entry| {
+#[derive(Clone)]
+struct Source {
+    repository: String,
+    commit: String,
+    /// The package's project directory within `repository`, with a trailing `/`; empty for its root.
+    directory: String,
+}
+
+struct Sources {
+    lock: String,
+    /// The workspace root: the lock's directory.
+    root: PathBuf,
+    resolved: BTreeMap<String, Source>,
+}
+
+impl Sources {
+    fn source(&mut self, package: &str) -> Result<Source, String> {
+        if let Some(source) = self.resolved.get(package) {
+            return Ok(source.clone());
+        }
+        let source = match locked_git_source(&self.lock, package) {
+            Some((repository, commit)) => Source { repository, commit, directory: String::new() },
+            None => self.tree_source(package)?,
+        };
+        self.resolved.insert(package.to_owned(), source.clone());
+        Ok(source)
+    }
+
+    /// A package of this workspace: the tree's repository at the last commit touching the package,
+    /// the in-tree packages it compiles for this target, or the lock.
+    fn tree_source(&self, package: &str) -> Result<Source, String> {
+        let target = std::env::var("TARGET").map_err(|error| format!("Cargo sets TARGET: {error}"))?;
+        let args = [
+            "tree",
+            "--locked",
+            "--edges",
+            "normal,build",
+            "--prefix",
+            "none",
+            "--format",
+            "{p}",
+            "--target",
+            &target,
+            "--package",
+            package,
+        ];
+        let tree = run(&self.root, cargo(), &args)
+            .map_err(|error| format!("package `{package}` is neither a Git dependency in Cargo.lock nor in this workspace: {error}"))?;
+        let mut paths = vec!["Cargo.lock".to_owned()];
+        let mut directory = None;
+        for line in tree.lines() {
+            let line = line.trim().trim_end_matches(" (*)");
+            let Some(path) = line.rsplit_once(" (").and_then(|(_, source)| source.strip_suffix(')')).map(Path::new) else { continue };
+            let Ok(relative) = path.strip_prefix(&self.root) else { continue };
+            println!("cargo::rerun-if-changed={}", path.display());
+            let relative = relative.to_str().ok_or("non-UTF-8 package path")?.replace('\\', "/");
+            // The first line is the package itself: its project is its top-level directory.
+            directory.get_or_insert_with(|| relative.split('/').next().filter(|first| !first.is_empty()).map(|first| format!("{first}/")));
+            paths.push(if relative.is_empty() { ".".to_owned() } else { relative });
+        }
+        let directory = directory.ok_or_else(|| format!("package `{package}` is not in this workspace"))?.unwrap_or_default();
+        paths.sort();
+        paths.dedup();
+        let mut log = vec!["log", "-1", "--format=%H", "--"];
+        log.extend(paths.iter().map(String::as_str));
+        let commit = run(&self.root, "git".into(), &log)?.trim().to_owned();
+        if commit.len() != 40 {
+            return Err(format!("no commit touches package `{package}` in {}", self.root.display()));
+        }
+        Ok(Source { repository: TREE_REPOSITORY.to_owned(), commit, directory })
+    }
+}
+
+/// The repository and commit of `package`'s Git source in `lock`: `git+<repository>[?query]#<commit>`.
+fn locked_git_source(lock: &str, package: &str) -> Option<(String, String)> {
+    let mut sources = lock.split("[[package]]").filter_map(|entry| {
         let field = |key: &str| {
             entry.lines().find_map(|line| line.strip_prefix(key)?.trim().strip_prefix('=')?.trim().strip_prefix('"')?.strip_suffix('"'))
         };
-        (field("name ")? == package)
-            .then(|| field("source "))?
-            .and_then(|source| source.strip_prefix("git+")?.rsplit_once('#'))
-            .map(|(_, commit)| commit.to_owned())
+        (field("name ")? == package).then(|| field("source "))?.and_then(|source| {
+            let (repository, commit) = source.strip_prefix("git+")?.rsplit_once('#')?;
+            Some((repository.split_once('?').map_or(repository, |(repository, _)| repository).to_owned(), commit.to_owned()))
+        })
     });
-    let commit = commits.next()?;
-    commits.all(|other| other == commit).then_some(commit)
+    let source = sources.next()?;
+    sources.all(|other| other == source).then_some(source)
+}
+
+fn cargo() -> OsString {
+    std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into())
+}
+
+fn run(directory: &Path, program: OsString, args: &[&str]) -> Result<String, String> {
+    let output = Command::new(&program)
+        .current_dir(directory)
+        .args(args)
+        .output()
+        .map_err(|error| format!("cannot run {} {}: {error}", program.to_string_lossy(), args.join(" ")))?;
+    if !output.status.success() {
+        return Err(format!("{} {} failed: {}", program.to_string_lossy(), args.join(" "), String::from_utf8_lossy(&output.stderr)));
+    }
+    String::from_utf8(output.stdout).map_err(|error| format!("{} printed non-UTF-8: {error}", program.to_string_lossy()))
 }
 
 fn collect(root: &Path, directory: &Path, files: &mut Vec<(String, PathBuf, bool)>) {
