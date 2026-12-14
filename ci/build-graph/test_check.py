@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from check import (AGENT_CONNECTOR, AGENT_CONNECTOR_FORBIDDEN, CAPABILITY_CRATES, C_FREE_BASE, DISCOVERY_FORBIDDEN, DRYDOCK_COMPOSITION, DRYDOCK_IMPLEMENTATION, READ_SURFACE, READ_SURFACE_DEPENDENTS, RESOURCE_EXEMPTIONS, SCHEMA_CRATES, STATE_MACHINES, c_free_violations,
-                   vessel_graph_violations, operator_graph_violations, feature_differences, is_testkit, layer, main, tree_features, violations)
+                   vessel_graph_violations, operator_graph_violations, feature_differences, is_testkit, layer, main, own_members, tree_features, violations)
 
 
 # Explicit finite generator: the seven names are fixed by the amended contract,
@@ -69,6 +69,33 @@ class BuildGraphContract(unittest.TestCase):
                         expected = [f"{consumer}: production dependency on drydock crate {name}; only the composition root "
                                     "(flotilla-daemon, flotilla-drydock) depends on drydock"] if refused else []
                         self.assertEqual(violations(metadata), expected)
+
+    def test_monorepo_tree_scopes_the_check_to_flotilla_and_knows_in_tree_sources(self):
+        # #4791 decision 4: in the tree, rigging and drydock are path packages beside flotilla;
+        # they keep their boundary by directory, and other projects' crates are not governed.
+        def at(entry, directory):
+            return {**entry, "manifest_path": f"/tree/{directory}/{entry['name']}/Cargo.toml"}
+
+        for project, kind in (("flotilla", None), ("flotilla", "dev"), ("rigging", None), ("drydock", None), ("wheelhouse", None)):
+            with self.subTest(project=project, kind=kind):
+                consumer = at(package("flotilla-environment", **{"normal" if kind is None else kind: ("renamed",)}), "flotilla/crates")
+                dependency = at(package("renamed"), project)
+                rigging_testkit = at(package("rigging-replay-testkit"), "rigging/crates")
+                other = at(package("wheelhouse-core", normal=("rigging-replay-testkit",)), "wheelhouse/crates")
+                metadata = {**graph(consumer, dependency, rigging_testkit, other), "workspace_root": "/tree"}
+                own = own_members(metadata, "/tree/flotilla")
+                self.assertEqual(own, {"flotilla-environment"} | ({"renamed"} if project == "flotilla" else set()))
+                expected = []
+                if project == "drydock" and kind is None:
+                    expected = ["flotilla-environment: production dependency on drydock crate renamed; only the composition root "
+                                "(flotilla-daemon, flotilla-drydock) depends on drydock"]
+                # wheelhouse's own testkit edge is not flotilla's to refuse.
+                self.assertEqual(violations(metadata, own), expected)
+        # In-tree rigging crates stay subject to the testkit rule.
+        consumer = at(package("flotilla-provider-runtime", normal=("rigging-replay-testkit",)), "flotilla/crates")
+        metadata = {**graph(consumer, at(package("rigging-replay-testkit"), "rigging/crates")), "workspace_root": "/tree"}
+        self.assertEqual(violations(metadata, own_members(metadata, "/tree/flotilla")),
+                         ["flotilla-provider-runtime: production dependency on testkit rigging-replay-testkit"])
 
     def test_only_the_daemon_composes_the_drydock_implementation(self):
         for consumer in ("flotilla-daemon", "flotilla-environment", "flotilla-core", "flotilla-daemon-testkit"):
