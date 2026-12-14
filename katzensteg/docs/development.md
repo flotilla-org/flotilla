@@ -318,16 +318,15 @@ zig build -Dcleat=true -Dcleat-prefix=/tmp/ks-cleat
 zig build test -Dcleat=true -Dcleat-prefix=/tmp/ks-cleat
 ```
 
-`--in-tree` uses the clean sibling `cleat/` in the same Git work tree.
-
-Preparation builds the pinned Ghostty VT engine, cleat library, and cleat binary
-from `profiles/cleat-dependency.json`. It requires Git, Cargo/rustup (the pinned
-cleat toolchain), Bash, curl, and tar; the upstream preparation tool downloads
-its pinned Zig toolchain if needed. `--source <checkout>` uses a clean checkout
-at the exact pinned revision. The prepared prefix contains `include/`, `lib/`,
-and `bin/cleat`. The library must come from the same cleat revision as the
-installed binary. Provider open checks the library's reported ABI and the
-selected binary's `cleat --version` protocol against the pin, returning a
+Preparation builds the Ghostty VT engine, cleat library, and cleat binary from
+the monorepo's sibling `cleat/` directory, which must be clean (no tracked
+modifications) and in the same Git work tree. It requires Git, Cargo/rustup,
+Bash, curl, and tar; cleat's preparation tool downloads its pinned Zig
+toolchain if needed. The prepared prefix contains `include/`, `lib/`, and
+`bin/cleat`, and `cleat.json` records the tree commit. The library must come
+from the same cleat build as the installed binary. Provider open checks the
+library's reported ABI and the selected binary's `cleat --version` protocol
+against the ABI/protocol in `profiles/cleat-dependency.json`, returning a
 mismatch with both expected and actual pairs before connecting.
 
 `zig build test-cleat` with the same options runs the provider and desktop session tests.

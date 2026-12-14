@@ -35,10 +35,10 @@ class PrepareDependenciesTest(unittest.TestCase):
         self.scripts.mkdir(parents=True)
         self.prefix = self.tree / "prepared"
         (self.root / "profiles").mkdir()
+        profile = "profiles/cleat-dependency.json"
+        shutil.copy2(SCRIPTS.parents[1] / profile, self.root / profile)
         for name, headers in HEADERS.items():
             shutil.copy2(SCRIPTS / f"prepare_{name}.py", self.scripts)
-            profile = f"profiles/{name}-dependency.json"
-            shutil.copy2(SCRIPTS.parents[1] / profile, self.root / profile)
             for header in headers:
                 self.write(self.tree / name / f"crates/{name}/include" / header)
         git(self.tree, "init", "--quiet")
@@ -80,17 +80,20 @@ class PrepareDependenciesTest(unittest.TestCase):
                 module.main()
         return commands
 
-    def test_clean_in_tree_source_records_actual_revision(self):
-        # A shared Git root supplies the revision even when the standalone pin differs.
+    def test_clean_in_tree_source_records_tree_revision(self):
+        # The sibling at the tree's own commit is the source; no pin is involved.
         head = git(self.tree, "rev-parse", "HEAD")
+        expected = {
+            "cleat": dict(json.loads((self.root / "profiles/cleat-dependency.json").read_text()),
+                          source="in-tree", revision=head),
+            "jackstay": {"source": "in-tree", "revision": head},
+        }
         for name in HEADERS:
             with self.subTest(name=name):
-                pin = json.loads((self.root / f"profiles/{name}-dependency.json").read_text())
-                self.assertNotEqual(head, pin.pop("revision"))
-                del pin["repository"]
-                self.prepare(name, "--in-tree")
+                self.prepare(name)
                 metadata = json.loads((self.prefix / f"{name}.json").read_text())
-                self.assertEqual(metadata, dict(pin, source="in-tree", revision=head))
+                self.assertEqual(metadata, expected[name])
+                self.assertNotIn("repository", metadata)
 
     def test_in_tree_ignores_edits_elsewhere(self):
         # Tracked edits outside the selected dependency do not affect preparation.
@@ -98,7 +101,7 @@ class PrepareDependenciesTest(unittest.TestCase):
             with self.subTest(name=name):
                 script = self.scripts / f"prepare_{name}.py"
                 script.write_text(script.read_text() + "\n# Local edit\n")
-                self.prepare(name, "--in-tree")
+                self.prepare(name)
 
     def test_in_tree_refuses_dependency_edits(self):
         # Tracked edits inside the selected dependency invalidate the source.
@@ -107,7 +110,7 @@ class PrepareDependenciesTest(unittest.TestCase):
                 header = self.tree / name / f"crates/{name}/include" / headers[0]
                 header.write_text("local edit\n")
                 with self.assertRaisesRegex(SystemExit, "tracked modifications"):
-                    self.prepare(name, "--in-tree")
+                    self.prepare(name)
 
     def test_in_tree_refuses_missing_sibling(self):
         # The sibling must exist even when the surrounding Git tree is valid.
@@ -115,7 +118,7 @@ class PrepareDependenciesTest(unittest.TestCase):
             with self.subTest(name=name):
                 shutil.rmtree(self.tree / name)
                 with self.assertRaisesRegex(SystemExit, "Missing in-tree"):
-                    self.prepare(name, "--in-tree")
+                    self.prepare(name)
 
     def test_in_tree_refuses_different_git_root(self):
         # A sibling directory with its own Git work tree is not an in-tree source.
@@ -123,52 +126,17 @@ class PrepareDependenciesTest(unittest.TestCase):
             with self.subTest(name=name):
                 git(self.tree / name, "init", "--quiet")
                 with self.assertRaisesRegex(SystemExit, "share Katzensteg's Git work tree"):
-                    self.prepare(name, "--in-tree")
-
-    def test_explicit_source_still_requires_pinned_revision(self):
-        # Passing a checkout explicitly preserves the standalone revision check.
-        for name in HEADERS:
-            with self.subTest(name=name):
-                with self.assertRaisesRegex(SystemExit, "pinned revision"):
-                    self.prepare(name, "--source", str(self.tree / name))
-
-    def test_explicit_source_accepts_clean_pinned_checkout(self):
-        # A clean checkout at the pin installs the original pinned metadata.
-        head = git(self.tree, "rev-parse", "HEAD")
-        pins = {}
-        for name in HEADERS:
-            profile = self.root / f"profiles/{name}-dependency.json"
-            pins[name] = dict(json.loads(profile.read_text()), revision=head)
-            profile.write_text(json.dumps(pins[name]))
-        git(self.tree, "add", "katzensteg/profiles")
-        git(self.tree, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
-            "commit", "--quiet", "-m", "Pin the dependency fixture")
-        checkout = self.tree / "pinned"
-        git(self.tree, "clone", "--quiet", "--no-checkout", str(self.tree), str(checkout))
-        git(checkout, "checkout", "--quiet", "--detach", head)
-        for name in HEADERS:
-            with self.subTest(name=name):
-                self.prepare(name, "--source", str(checkout / name))
-                metadata = json.loads((self.prefix / f"{name}.json").read_text())
-                self.assertEqual(metadata, pins[name])
+                    self.prepare(name)
 
     def test_jackstay_does_not_enable_ghostty_vt(self):
         # Jackstay's Cargo command does not request the Cleat-specific feature.
-        commands = self.prepare("jackstay", "--in-tree")
+        commands = self.prepare("jackstay")
         self.assertEqual([command[1] for command in commands], ["rustc"])
         self.assertNotIn("ghostty-vt", commands[0])
 
-    def test_source_flags_are_mutually_exclusive(self):
-        # The CLI refuses to choose between conflicting source modes.
-        for name in HEADERS:
-            with self.subTest(name=name), patch("sys.stderr"):
-                with self.assertRaises(SystemExit) as error:
-                    self.prepare(name, "--in-tree", "--source", str(self.tree / name))
-                self.assertEqual(error.exception.code, 2)
-
     def test_cleat_builds_both_targets_with_ghostty_vt(self):
         # The library and binary both need Ghostty VT even if Cleat changes its defaults.
-        commands = self.prepare("cleat", "--in-tree")
+        commands = self.prepare("cleat")
         self.assertEqual([command[1] for command in commands], ["rustc", "build"])
         for command in commands:
             self.assertIn("--features", command)

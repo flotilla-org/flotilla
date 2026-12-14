@@ -10,7 +10,7 @@ pub fn build(b: *std.Build) void {
     const use_llvm: ?bool = if (target.result.os.tag == .linux) true else null;
     const enable_vulkan = b.option(bool, "vulkan", "Build Vulkan capture layer and probe") orelse true;
     const enable_jackstay = b.option(bool, "jackstay", "Build optional CPU Jackstay connectors") orelse false;
-    const jackstay_prefix = b.option([]const u8, "jackstay-prefix", "Prepared pinned Jackstay dependency prefix");
+    const jackstay_prefix = b.option([]const u8, "jackstay-prefix", "Prepared in-tree Jackstay dependency prefix");
     const features = b.addOptions();
     features.addOption(bool, "jackstay", enable_jackstay);
     const jackstay_mod = b.addModule("jackstay", .{
@@ -41,13 +41,14 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
     const enable_cleat = b.option(bool, "cleat", "Build optional cleat daemon provider") orelse false;
-    const cleat_prefix = b.option([]const u8, "cleat-prefix", "Prepared pinned cleat prefix");
+    const cleat_prefix = b.option([]const u8, "cleat-prefix", "Prepared in-tree cleat prefix");
     features.addOption(bool, "cleat", enable_cleat);
     _ = b.addModule("features", .{ .root_source_file = features.getOutput(), .target = target, .optimize = optimize });
     if (enable_cleat) {
         if (!is_macos and target.result.os.tag != .linux) @panic("Cleat requires macOS or Linux");
         const prefix = cleat_prefix orelse @panic("-Dcleat=true requires -Dcleat-prefix; see docs/development.md");
-        const pin = std.json.parseFromSlice(struct { repository: []const u8, revision: []const u8, abi: u32, protocol: u32 }, b.allocator, @embedFile("profiles/cleat-dependency.json"), .{}) catch @panic("invalid cleat pin");
+        // The ABI/protocol this provider speaks; Cleat itself is the tree's sibling cleat/.
+        const pin = std.json.parseFromSlice(struct { abi: u32, protocol: u32 }, b.allocator, @embedFile("profiles/cleat-dependency.json"), .{}) catch @panic("invalid profiles/cleat-dependency.json");
         const opts = b.addOptions();
         opts.addOption(u32, "abi", pin.value.abi);
         opts.addOption(u32, "protocol", pin.value.protocol);

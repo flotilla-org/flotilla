@@ -10,9 +10,9 @@ input by default and remains observation-only when the source refuses it cleanly
 
 ## Build
 
-The dependency revision and C ABI are pinned in
-[`profiles/jackstay-dependency.json`](../profiles/jackstay-dependency.json).
-Prepare the ABI 0.19 headers and shared library, then enable the connectors:
+Jackstay is the monorepo's sibling `jackstay/` directory, at the tree's own
+commit. Prepare its ABI 0.19 headers and shared library, then enable the
+connectors:
 
 ```sh
 ks_jackstay_prefix="${XDG_CACHE_HOME:-$HOME/.cache}/katzensteg/jackstay"
@@ -21,9 +21,9 @@ zig build -Djackstay=true -Djackstay-prefix="$ks_jackstay_prefix"
 zig build test -Djackstay=true -Djackstay-prefix="$ks_jackstay_prefix"
 ```
 
-The helper clones the pinned revision and runs a locked Cargo release build.
-`--source /path/to/checkout` instead uses a clean checkout at that exact revision.
-`--in-tree` uses the clean sibling `jackstay/` in the same Git work tree.
+The helper runs a locked Cargo release build of the sibling `jackstay/`, which
+must be clean (no tracked modifications) and in the same Git work tree; it
+records the tree commit in the prefix's `jackstay.json`.
 The prepared dependency stays in the local cache for subsequent builds and tests.
 The installed package includes the library in `zig-out/lib` and resolves it through
 package-relative paths; it does not search the preparation directory at runtime.
