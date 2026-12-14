@@ -43,6 +43,8 @@ libc = { workspace = true }
 proc-macro2 = { version = "1", features = ["default", "proc-macro"] }
 quote = { version = "1", features = ["default", "proc-macro"] }
 syn = { version = "2", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
+# serde_derive 1.0.230 takes syn 3; host proc-macros select these on it.
+syn3 = { package = "syn", version = "3", features = ["clone-impls", "default", "derive", "extra-traits", "fold", "full", "parsing", "printing", "proc-macro", "visit", "visit-mut"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 libc = { workspace = true }

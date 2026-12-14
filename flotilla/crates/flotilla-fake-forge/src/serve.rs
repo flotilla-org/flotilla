@@ -52,6 +52,9 @@ pub fn build_forge(config: &Config, clock: Arc<dyn Clock>) -> Result<Arc<FakeFor
 
 /// A TLS acceptor serving the PEM certificate chain and key, with Flotilla's
 /// ring provider.
+// rustls 0.23.48 deprecates ring's provider for lacking post-quantum key exchange; the
+// workspace selects ring and keeps aws-lc-rs out of the graph, so this use is deliberate.
+#[allow(deprecated)]
 pub fn tls_acceptor(cert: &Path, key: &Path) -> Result<TlsAcceptor, StartupError> {
     let chain = CertificateDer::pem_file_iter(cert)
         .and_then(|certs| certs.collect::<Result<Vec<_>, _>>())
