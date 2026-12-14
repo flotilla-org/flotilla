@@ -600,7 +600,6 @@ impl LeafSubscriptionTable {
                 ConvoyAttention { source: source.to_string(), reason, raised_at: now },
             )
         } else {
-            let actuator = self.inner.turn_delivery.lock().await.clone();
             let sessions = self
                 .inner
                 .reads
@@ -622,7 +621,7 @@ impl LeafSubscriptionTable {
             if sessions.iter().any(|session| !matches!(session.object.spec.source, TerminalSessionSource::Agent { .. })) {
                 return Err(DeliveryError::permanent("turn-delivery target is not an agent"));
             }
-            let admission = actuator.deliver(&request).await?;
+            let admission = self.deliver(&request).await?;
             external_patches::record_turn_delivery(
                 source.to_string(),
                 TurnDeliveryEpisode {

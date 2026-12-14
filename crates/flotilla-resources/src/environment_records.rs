@@ -30,6 +30,8 @@ pub struct EnvironmentRecord {
     pub reading: LifecycleReading,
     /// The facts fixed when its launch was realised; none before.
     pub launch: Option<LaunchFacts>,
+    /// Whether its backing runs or is suspended, and since when; none for a launch never suspended.
+    pub power: Option<crate::VesselPower>,
 }
 
 impl EnvironmentRecord {
@@ -105,6 +107,11 @@ pub trait EnvironmentRecords: Send + Sync {
     }
     /// What this home observes of its environments' runtimes, in memory.
     fn observations(&self) -> &EnvironmentObservations;
+    /// Records that launch `name`, homed here, settled into `power`.
+    fn record_power(&self, name: &str, power: &crate::VesselPower) -> Result<(), String> {
+        let _ = (name, power);
+        Err("this home records no environment's power".into())
+    }
 }
 
 /// What this home observes of its environments' runtimes (their containers, memory use and

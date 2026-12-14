@@ -416,6 +416,21 @@ CREATE VIEW "environment_launch_facts_view" AS SELECT
   "environment_launch_facts"."configured_limits_linker_threads",
   "environment_launch_facts"."provider_descriptor"
 FROM "environment_launch_facts";
+CREATE TABLE "environment_power" (
+  "id" INTEGER PRIMARY KEY REFERENCES "resource_identity" ("id"),
+  "version" INTEGER NOT NULL,
+  "state" TEXT NOT NULL,
+  "since" INTEGER NOT NULL
+) STRICT;
+INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
+  ('ep', 'state', 'ru', 'Running'),
+  ('ep', 'state', 'su', 'Suspended');
+CREATE VIEW "environment_power_view" AS SELECT
+  "environment_power"."id",
+  "environment_power"."version",
+  (SELECT "name" FROM "codes" WHERE "kind" = 'ep' AND "field" = 'state' AND "code" = "environment_power"."state") AS "state",
+  "environment_power"."since"
+FROM "environment_power";
 CREATE TABLE "environment" (
   "id" INTEGER PRIMARY KEY REFERENCES "resource_identity" ("id"),
   "version" INTEGER NOT NULL,

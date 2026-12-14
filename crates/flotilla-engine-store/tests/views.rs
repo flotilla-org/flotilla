@@ -212,24 +212,30 @@ async fn a_commit_reaches_the_views_while_the_runtime_is_busy() {
     assert!(views.partition("alpha").expect("partition").watermark() >= created.resource.version().0);
 }
 
-// Behaviour (#4830): a count taken after a write made here has counted it, whatever pass of the
-// materialiser runs beside the reader. A reader that brings this home up and finds its partition
-// current finds that partition's batches counted too: the partition and its counts publish
-// together. Each write here is followed by a count that must have moved since the last.
+// Behaviour (#4825): a count read once the views hold a write counts that write. The materialiser
+// places a partition and counts its subscribers on its own thread; a reader that finds the
+// partition placed brings nothing up itself, and must still not read the count from before it,
+// or a listing that trusts the count serves what it held before the write (a released crew's
+// launch still placed). Each write is read the moment the materialiser places it, which is the
+// moment the count could lag.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_count_after_a_write_here_has_counted_it() {
+async fn a_count_read_once_the_views_hold_a_write_counts_it() {
     let dir = tempfile::tempdir().expect("tempdir");
     let service = service(&dir, "alpha");
     let views = views(&service);
     let counted = views.count([<Resource<AgentSession> as Kind>::CODE]);
     let sessions = Home::<AgentSession, StoreLog>::with_log("alpha", StoreLog::new(service.store())).expect("session home");
-    let mut last = counted.current();
-    for n in 0..2000 {
-        sessions
+    for n in 0..200 {
+        let before = counted.current();
+        let version = sessions
             .create(format!("session-{n}"), agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(n + 1))
-            .expect("session");
-        let now = counted.current();
-        assert!(now > last, "write {n} is counted: the count stayed at {last}");
-        last = now;
+            .expect("session")
+            .resource
+            .version();
+        // Waits for the materialiser to place the write, without bringing the partition up here.
+        while views.partition("alpha").is_none_or(|partition| partition.watermark() < version.0) {
+            std::hint::spin_loop();
+        }
+        assert!(counted.current() > before, "write {n} is held but not counted");
     }
 }

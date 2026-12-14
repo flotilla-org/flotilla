@@ -211,7 +211,8 @@ generation symlinks.
 
 Keep `FLEET_INSTALL_ROOT` unchanged between installs: changing it changes the
 privacy identity. Signing remains the existing comte signing contract (team
-`973L4GV58R` and the existing binary identifiers/designated requirements).
+`973L4GV58R`) with a stable `work.flotilla.<name>` signing identifier per binary
+and library, so the designated requirement does not change between rolls.
 The owner deferred app bundles for #2798; fixed-path copies are the chosen
 identity mechanism for this roll.
 
@@ -540,10 +541,26 @@ if lab tools change. The script never installs or changes the active
 generation.
 
 The gate also refuses a generation whose manifest (`generation.json`) pins a
-Cleat that is neither the checkout's `CLEAT_NEW_REVISION`
-(`ci/cleat-environment/revisions.sh`) nor a descendant of it, naming both
-revisions. The `fleet-candidates` build applies the same rule to `cleat_sha`,
-which defaults to `CLEAT_NEW_REVISION` when empty.
+Cleat its Flotilla does not pair with. The rule follows the layout of the
+generation source checkout the gate runs from
+(`ci/fleet-candidates/source_layout.py`); that checkout is the generation's own
+source revision, so its layout is the generation's. A tree checkout (#4791) is
+`flotilla/` beside `cleat/` in one root Cargo workspace, with no `.git` of its
+own in `flotilla/`:
+
+- From flotilla's own repository, the pinned Cleat must be the checkout's
+  `CLEAT_NEW_REVISION` (`ci/cleat-environment/revisions.sh`) or a descendant of
+  it, naming both revisions. The `fleet-candidates` build applies the same rule
+  to `cleat_sha`, which defaults to `CLEAT_NEW_REVISION` when empty.
+- From a tree checkout, one tree commit builds every program, Cleat included,
+  so `sources.cleat` must equal `sources.flotilla` (the tree commit), naming
+  both otherwise. A tree build refuses a `cleat_sha` other than its tree
+  commit, and promotion of a run without a `cleat_sha` input records the tree
+  commit as its Cleat source.
+
+The manifest itself carries no layout field: generation manifests keep their
+four-source shape in both layouts, so older readers and the Darwin
+finalization, which rewrites `generation.json`, need no change.
 
 The read-only gate hashes raclette's `/usr/local/sbin/lab-fleet-promote`,
 `lab-fleet-finalize-darwin`, and `generation_validation.py` via

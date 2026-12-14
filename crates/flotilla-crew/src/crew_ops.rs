@@ -587,6 +587,10 @@ impl CrewService {
         self.leaf_subscriptions.set_turn_delivery_actuator(actuator).await;
     }
 
+    pub async fn set_vessel_suspension(&self, suspension: Arc<dyn crate::ports::VesselSuspension>) {
+        self.leaf_subscriptions.set_vessel_suspension(suspension).await;
+    }
+
     pub fn subscription_diagnostics(&self) -> &LeafSubscriptionTable {
         &self.leaf_subscriptions
     }

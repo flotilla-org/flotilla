@@ -27,6 +27,7 @@ mod seed;
 mod session_logs;
 pub(crate) mod ssh_host_vessels;
 mod state;
+mod suspension;
 mod tasks;
 mod tender_events;
 pub(crate) mod tender_link;
@@ -610,6 +611,7 @@ impl DaemonRuntime {
             )
             .await;
             daemon.set_session_capability_source(Arc::new(RuntimeSessionCapabilities { state: Arc::downgrade(&state) })).await;
+            daemon.set_vessel_suspension(Arc::new(suspension::RuntimeVesselSuspension { state: Arc::downgrade(&state) })).await;
             delivery_stop = Some(Arc::clone(&state.delivery_stop));
             controller_state = Some(state);
         }

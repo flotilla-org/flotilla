@@ -3,6 +3,15 @@
 set -euo pipefail
 
 selection=all
+# In the monorepo tree (#4791) this runs in flotilla's directory, and Test and
+# Clippy cover flotilla's packages only; other projects run their own jobs.
+project=$(git rev-parse --show-prefix)
+project=${project%%/*}
+project_args=()
+if [ -n "$project" ]; then
+  project_args=(--project "$project")
+  selection=$(python3 ci/affected/selection.py --all "${project_args[@]}")
+fi
 # Non-PR events, malformed stack data and label lookup failures all
 # keep full coverage. A stack's top layer covers the whole stack.
 affected=false
@@ -19,7 +28,7 @@ if [ "$EVENT" = pull_request ] && git rev-parse --verify --quiet HEAD^1 >/dev/nu
 fi
 if [ "$affected" = true ]; then
   git -c core.quotePath=false diff --no-renames --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed-files"
-  selection=$(python3 ci/affected/selection.py "$RUNNER_TEMP/changed-files")
+  selection=$(python3 ci/affected/selection.py ${project_args[@]+"${project_args[@]}"} "$RUNNER_TEMP/changed-files")
 fi
 echo "Selected: $selection"
 echo "selection=$selection" >> "$GITHUB_OUTPUT"

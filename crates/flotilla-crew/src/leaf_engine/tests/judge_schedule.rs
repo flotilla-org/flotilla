@@ -151,7 +151,7 @@ impl EngineMessages for CountedMessages {
 
 /// A leaf table at `home` on paused time, reading messages through `messages` and delivering
 /// turns to `delivery`; and its clock.
-async fn paused_wake(
+pub(super) async fn paused_wake(
     home: &EngineHome,
     messages: crate::ports::MessagePath,
     delivery: Arc<RecordingTurnDelivery>,
@@ -179,7 +179,7 @@ async fn paused_wake(
 }
 
 /// Runs `wake`'s loop in namespace `flotilla`, as its Convoy controller does.
-fn run(wake: &ReconcilerWake) -> tokio::task::JoinHandle<Result<(), String>> {
+pub(super) fn run(wake: &ReconcilerWake) -> tokio::task::JoinHandle<Result<(), String>> {
     let wake = wake.clone();
     let (queue, receiver) = tokio::sync::mpsc::unbounded_channel();
     tokio::spawn(async move {
@@ -189,7 +189,7 @@ fn run(wake: &ReconcilerWake) -> tokio::task::JoinHandle<Result<(), String>> {
 }
 
 /// Lets the loop run `seconds` of paused time, in steps of a second.
-async fn elapse(seconds: u64, loop_task: &tokio::task::JoinHandle<Result<(), String>>) {
+pub(super) async fn elapse(seconds: u64, loop_task: &tokio::task::JoinHandle<Result<(), String>>) {
     for _ in 0..seconds {
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert!(!loop_task.is_finished(), "the judge's loop stopped");
@@ -240,7 +240,7 @@ async fn idle_coder_on_the_loop() -> (Case, Arc<CountedMessages>, tokio::task::J
     (case, messages, loop_task)
 }
 
-fn nudges(case: &Case) -> usize {
+pub(super) fn nudges(case: &Case) -> usize {
     case.delivery.requests.lock().expect("deliveries").len()
 }
 

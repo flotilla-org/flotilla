@@ -156,19 +156,42 @@ def repository(package):
     return (package.get("source") or "").partition("?")[0].partition("#")[0].removesuffix(".git")
 
 
-def rigging_source(package):
-    return repository(package) == "git+https://github.com/flotilla-org/rigging"
+def in_tree_project(metadata, package, project):
+    """Whether a package lives in the monorepo tree's `project/` directory (#4791)."""
+    if package.get("source"):
+        return False
+    root = Path(metadata["workspace_root"]).resolve()
+    return Path(package["manifest_path"]).resolve().is_relative_to(root / project)
 
 
-def drydock_source(package):
-    return repository(package) == "git+https://github.com/flotilla-org/drydock"
+def rigging_source(package, metadata):
+    return repository(package) == "git+https://github.com/flotilla-org/rigging" or in_tree_project(metadata, package, "rigging")
 
 
-def violations(metadata):
+def drydock_source(package, metadata):
+    return repository(package) == "git+https://github.com/flotilla-org/drydock" or in_tree_project(metadata, package, "drydock")
+
+
+def own_members(metadata, root):
+    """The workspace members this check governs: flotilla's own packages.
+
+    In flotilla's own repository that is every member. In the monorepo tree
+    (#4791, decision 4) it is the members beneath flotilla's directory: the
+    other projects' crates are not held to flotilla's layering, and feature
+    contexts are compared within flotilla's layers, not the whole tree's.
+    """
+    root = Path(root).resolve()
+    by_id = {package["id"]: package for package in metadata["packages"]}
+    return {member for member in metadata["workspace_members"]
+            if Path(by_id[member]["manifest_path"]).resolve().is_relative_to(root)}
+
+
+def violations(metadata, members=None):
     packages = {package["name"]: package for package in metadata["packages"]}
-    drydock = {name for name, package in packages.items() if drydock_source(package)}
-    members = set(metadata["workspace_members"])
-    packages = {name: package for name, package in packages.items() if package["id"] in members or rigging_source(package)}
+    drydock = {name for name, package in packages.items() if drydock_source(package, metadata)}
+    members = set(metadata["workspace_members"]) if members is None else set(members)
+    packages = {name: package for name, package in packages.items()
+                if package["id"] in members or rigging_source(package, metadata)}
     production = {
         name: {dependency["name"] for dependency in package["dependencies"]
                if dependency["kind"] in (None, "build") and dependency["name"] in packages}
@@ -390,9 +413,10 @@ def main(arguments=()):
     # Unfiltered metadata resolves and downloads every package for every platform. It must run
     # first: the concurrent trees below resolve offline from the cache it fills.
     metadata = json.loads(cargo("metadata", "--locked", "--format-version", "1"))
-    errors = violations(metadata)
+    own = own_members(metadata, root)
+    errors = violations(metadata, own)
     tree_arguments = ("tree", "--locked", "--prefix", "none", "--format", "{p}|{f}")
-    members = [package for package in metadata["packages"] if package["id"] in metadata["workspace_members"]]
+    members = [package for package in metadata["packages"] if package["id"] in own]
     requests = [("vessel", (*tree_arguments, "-p", "flotilla-cli", "--edges", "normal,build", *target_arguments)),
                 ("operator", (*tree_arguments, "-p", "flotilla", "--edges", "normal,build,dev", *target_arguments))]
     for group in ("base", "native"):
