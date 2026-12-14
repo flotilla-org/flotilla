@@ -23,7 +23,7 @@ use flotilla_resources::attentions::{Attention, Attentions, Fact, OpenAttention,
 use flotilla_resources::convoy::engine::{launch_of, standing_name};
 use flotilla_resources::standing_roles::{RunningValues, StandingRoles};
 use flotilla_resources::{
-    config_changes, Clock, ControllerRetry, ControllerRetryDisposition, Convoy as ResourceConvoy, ConvoyEnsure, ConvoyEnsureSpec,
+    generation_changes, Clock, ControllerRetry, ControllerRetryDisposition, Convoy as ResourceConvoy, ConvoyEnsure, ConvoyEnsureSpec,
     ConvoyPhase, FulfilmentKind, Host as ResourceHost, Project, ReadResourceObject, Repository, ResourceError, ResourceObject,
     ResourceProvenance, WorkflowTemplate, LOCAL_RETRY_LIMIT,
 };
@@ -359,7 +359,7 @@ impl EnsureReconciler {
             _ => None,
         };
         let drift = live
-            .map(|convoy| config_changes(&ensure.spec, convoy.status.as_ref().and_then(|status| status.ensure_admission.as_ref())))
+            .map(|convoy| generation_changes(&ensure.spec, convoy))
             .filter(|changes| !changes.is_empty())
             .map(|changes| format!("ConfigDrift: {}", changes.join("; ")));
         let last_failure = declaration_refused(&*self.reads.projects, namespace, ensure)
@@ -554,11 +554,11 @@ impl EnsurePass<'_> {
             .max_by_key(|convoy| convoy.spec.generation)
             .ok_or_else(|| format!("ConvoyEnsure/{name} has no running convoy on this host"))?;
         self.observe_ensure_config_drift(namespace, &ensure, &convoy).await?;
-        if convoy.status.as_ref().and_then(|status| status.ensure_admission.as_ref()) == Some(&ensure.spec) {
+        if generation_changes(&ensure.spec, &convoy).is_empty() {
             return Ok(format!("ConvoyEnsure/{name} has no configuration drift"));
         }
         let (ensure, admission) = self.admission.prepare(namespace, &ensure).await?;
-        if convoy.status.as_ref().and_then(|status| status.ensure_admission.as_ref()) == Some(&ensure.spec) {
+        if generation_changes(&ensure.spec, &convoy).is_empty() {
             return Ok(format!("ConvoyEnsure/{name} has no configuration drift"));
         }
         self.teardown
@@ -898,7 +898,7 @@ impl EnsurePass<'_> {
         ensure: &ResourceObject<ConvoyEnsure>,
         convoy: &ResourceObject<ResourceConvoy>,
     ) -> Result<(), String> {
-        let changes = config_changes(&ensure.spec, convoy.status.as_ref().and_then(|status| status.ensure_admission.as_ref()));
+        let changes = generation_changes(&ensure.spec, convoy);
         // Only the convoy's authority host raises runtime attention.
         match self.reads.convoys.get(namespace, &convoy.metadata.name).await {
             Ok(_) => {}

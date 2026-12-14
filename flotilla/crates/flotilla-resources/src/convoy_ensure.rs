@@ -51,7 +51,27 @@ pub struct ConvoyEnsureSpec {
 /// How `declared` differs from the configuration that admitted a role's current generation, one
 /// line per change; `admitted` is `None` when that generation recorded none. Empty when they agree.
 /// A role's drift is derived from its generation, never held (#3108).
-pub fn config_changes(declared: &ConvoyEnsureSpec, admitted: Option<&ConvoyEnsureSpec>) -> Vec<String> {
+/// The branch a standing convoy of `role` in `project` works on, in every member repository:
+/// `<project>/<role>`. A role is unique only within its project, while a repository may be a
+/// member of several projects; naming the project keeps two projects' roles off one branch
+/// (#4818). A project name has no `/`, so no two (project, role) pairs spell the same branch.
+pub fn standing_branch(project: &str, role: &str) -> String {
+    format!("{project}/{role}")
+}
+
+/// How the standing role `declared` differs from its current generation, `convoy`: the
+/// configuration that admitted it, and the branch it works on. Empty when nothing has drifted.
+pub fn generation_changes(declared: &ConvoyEnsureSpec, convoy: &crate::ResourceObject<crate::Convoy>) -> Vec<String> {
+    let mut changes = config_changes(declared, convoy.status.as_ref().and_then(|status| status.ensure_admission.as_ref()));
+    let branch = standing_branch(&declared.project_ref, &declared.role);
+    let admitted = convoy.spec.r#ref.as_deref().unwrap_or_default();
+    if admitted != branch {
+        changes.push(format!("branch: {admitted} -> {branch}"));
+    }
+    changes
+}
+
+fn config_changes(declared: &ConvoyEnsureSpec, admitted: Option<&ConvoyEnsureSpec>) -> Vec<String> {
     let Some(old) = admitted else {
         // Never infer a previous generation's admission baseline from the
         // latest observed declaration: it may already have silently drifted.
