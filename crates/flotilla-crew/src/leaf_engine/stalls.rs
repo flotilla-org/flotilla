@@ -1114,6 +1114,9 @@ impl ReconcilerWake {
         self.settle_operator_attention(tick, &convoy.metadata.name, &status.stalls).await;
         let Some(crew) = self.observe_convoy_crew(tick, convoy, status).await? else { return Ok(()) };
         let ConvoyCrew { sessions: selected_sessions, vessels: selected_vessels, mut obligations, holding } = crew;
+        if holding {
+            self.judge_suspensions(tick, convoy, &selected_sessions, &selected_vessels).await;
+        }
         let verdict = self.judge_convoy_rows(tick, convoy, status, &selected_sessions, &selected_vessels, &mut obligations).await?;
         let RowsVerdict { progress_changed, unable, able, unknown, moved_beyond_observation, actionable_rows } = verdict;
         // Nothing can move the convoy: no maker is able, and none is still to be judged.
@@ -1156,6 +1159,30 @@ impl ReconcilerWake {
             }
         }
         self.write_stall_status(tick, convoy, status, obligations, next).await
+    }
+
+    /// Suspends each seat's vessel its crew has left idle waiting for a delivery, and resumes one
+    /// a message waits on.
+    async fn judge_suspensions(
+        &self,
+        tick: StallTick<'_>,
+        convoy: &ResourceObject<Convoy>,
+        sessions: &BTreeMap<String, ResourceObject<TerminalSession>>,
+        vessels: &BTreeMap<String, ResourceObject<flotilla_resources::Vessel>>,
+    ) {
+        for session in sessions.values() {
+            let (Some(work), Some(role)) = (session.metadata.labels.get(VESSEL_LABEL), session.metadata.labels.get(ROLE_LABEL)) else {
+                continue;
+            };
+            let Some(vessel) = super::suspension::seat_vessel(vessels, work) else { continue };
+            let receiver = crew_role_address(&convoy.spec.project_ref, &convoy.metadata.name, work, role);
+            let message_waiting = tick.inputs.messages.iter().any(|message| message.seat == receiver && message.phase.is_waiting());
+            let agent = self.agent_view(tick, session);
+            let seat = super::suspension::Seat { session, vessel, agent: agent.as_ref(), message_waiting };
+            if let Some(at) = self.subscriptions.judge_suspension(tick.namespace, tick.now, seat).await {
+                tick.seat_due(Some(session), at);
+            }
+        }
     }
 
     /// The convoy's crew sessions and vessels, with its turn-hook health and a working stall
@@ -2195,7 +2222,7 @@ impl ReconcilerWake {
             .expectation(flotilla_messaging::IntentExpectation::Outcome { condition })
             .references(vec![reference])
             .build();
-        Ok(self.subscriptions.inner.turn_delivery.lock().await.clone().deliver(&request).await.map(|_| ()))
+        Ok(self.subscriptions.deliver(&request).await.map(|_| ()))
     }
 
     /// Escalates a stall along its supervision policy from rung `start`, recording the rung
@@ -2275,9 +2302,8 @@ impl ReconcilerWake {
                         .maybe_stall_of((rung != StallRung::Operator).then(|| stall_of(convoy, &*condition)))
                         .build()
                 });
-                let actuator = self.subscriptions.inner.turn_delivery.lock().await.clone();
                 let delivered = match delivery {
-                    Ok(delivery) => actuator.deliver(&delivery).await,
+                    Ok(delivery) => self.subscriptions.deliver(&delivery).await,
                     Err(error) => Err(error),
                 };
                 let admission = match delivered {

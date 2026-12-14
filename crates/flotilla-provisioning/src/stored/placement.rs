@@ -62,6 +62,9 @@ pub struct FulfilmentKindDefinition {
     /// One document: admission picks a kind in memory, so no read selects by it.
     #[store(cbor)]
     pub realisation: KindRealisation,
+    /// Seconds a metered crew's vessel may idle waiting for a delivery before it is suspended;
+    /// absent where its vessels are never suspended. Last, so a row written without it decodes.
+    pub idle_suspend_grace_seconds: Option<u64>,
 }
 
 impl FulfilmentKindDefinition {
@@ -97,6 +100,7 @@ impl FulfilmentKindDefinition {
             pool: spec.pool.as_str().into(),
             cost_class: spec.cost_class,
             grants: spec.grants.iter().map(|grant| Text::from(&grant.0)).collect(),
+            idle_suspend_grace_seconds: spec.idle_suspend_grace_seconds,
             realisation,
         })
     }
@@ -130,6 +134,7 @@ impl FulfilmentKindDefinition {
             pool: self.pool.to_string(),
             cost_class: self.cost_class,
             grants: self.grants.iter().map(|grant| FulfilmentGrant(grant.to_string())).collect(),
+            idle_suspend_grace_seconds: self.idle_suspend_grace_seconds,
             realisation,
         }
     }
@@ -176,6 +181,8 @@ mod tests {
         grants: BTreeSet<String>,
         #[store(cbor)]
         realisation: PreviousRealisation,
+        /// The store widens a previous generation's table with this column, NULL in its rows.
+        idle_suspend_grace_seconds: Option<u64>,
     }
 
     // A cloud sandbox kind's row the previous generation stored decodes as the retired
@@ -194,6 +201,7 @@ mod tests {
                 cost_class: FulfilmentCostClass::Metered,
                 grants: BTreeSet::from(["platform:linux".to_string()]),
                 realisation,
+                idle_suspend_grace_seconds: None,
             };
             let decoded: FulfilmentKindDefinition = Decoder::decode(Encoder::encode(&previous).expect("encode")).expect("decode");
             assert_eq!(decoded.realisation, KindRealisation::RetiredCloudSandbox {});

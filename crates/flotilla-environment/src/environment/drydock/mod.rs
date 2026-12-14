@@ -12,6 +12,7 @@ mod exposures;
 #[cfg(test)]
 mod memory;
 mod observations;
+mod power;
 mod vessel_agent;
 use super::{
     agent::{client::AgentLink, AgentRunner},
@@ -23,6 +24,7 @@ use api::{self as wire, ApiError};
 pub use connector::installed_agent_build;
 use flotilla_protocol::provider::AgentConnectionReport;
 use flotilla_resources::HostImageAction;
+use power::DrydockPower;
 use std::{collections::BTreeMap, sync::RwLock, time::Duration};
 
 /// Where the guest's agent and lab service are.
@@ -68,6 +70,7 @@ pub struct DrydockEnvironmentProvider {
     provision_locks: std::sync::Mutex<HashMap<EnvironmentId, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     observations: std::sync::OnceLock<Arc<observations::Hub>>,
     active: tokio::sync::Mutex<HashMap<EnvironmentId, std::sync::Weak<DrydockEnvironment>>>,
+    resume_tokens: power::ResumeTokens,
 }
 impl DrydockEnvironmentProvider {
     /// An instance served by `api`, whose vessels' agents are reached through `link`.
@@ -88,6 +91,7 @@ impl DrydockEnvironmentProvider {
             provision_locks: Default::default(),
             observations: Default::default(),
             active: Default::default(),
+            resume_tokens: Default::default(),
         }
     }
     /// The agent build this instance's vessels run, instead of the installed
@@ -177,6 +181,15 @@ impl DrydockEnvironmentProvider {
             Arc::new(AgentRunner::without_attach_forwards(Arc::new(connector)).with_user(storage.user))
         });
         let mounted = provisioned.map(|storage| storage.mounted).unwrap_or_default();
+        let power = DrydockPower::new(
+            self.api.clone(),
+            self.instance.clone(),
+            environment.id.clone(),
+            &declared.declaration.capabilities,
+            self.resume_tokens.clone(),
+            agent.clone(),
+        )
+        .map(Arc::new);
         Ok(Arc::new(DrydockEnvironment {
             api: self.api.clone(),
             instance: self.instance.clone(),
@@ -202,6 +215,7 @@ impl DrydockEnvironmentProvider {
             exposures,
             created_for_setup: std::sync::atomic::AtomicBool::new(false),
             agent,
+            power,
             report,
         }))
     }
@@ -548,7 +562,7 @@ fn capabilities(declaration: &wire::ProviderDeclaration) -> ProviderCapabilities
         checkout_strategies: vec![CheckoutStrategy::CloneInVessel],
         workspace_root: c.workspace_root.clone().into(),
         reference_root: None,
-        suspend_resume: false,
+        suspend_resume: power::keeps_memory(c),
         export: false,
         egress_route: match c.egress.as_ref().is_some_and(|egress| egress.routes.contains(&wire::EgressRoute::TransparentProxy)) {
             true => EgressRoute::TransparentProxy,
@@ -581,6 +595,8 @@ struct DrydockEnvironment {
     exposures: exposures::Exposures,
     /// The vessel's agent, for a handle provision adopted.
     agent: Option<Arc<AgentRunner>>,
+    /// Suspend and resume, where the module keeps memory.
+    power: Option<Arc<DrydockPower>>,
     /// Where the agent's latest connection went: recorded and shown, never decided on.
     report: Arc<std::sync::Mutex<Option<AgentConnectionReport>>>,
     watch: observations::Watch,
@@ -663,6 +679,9 @@ impl ProvisionedEnvironment for DrydockEnvironment {
             Some(agent) => agent.clone(),
             None => Arc::new(InventoryRunner),
         }
+    }
+    fn power(&self) -> Option<Arc<dyn super::power::VesselPower>> {
+        self.power.clone().map(|power| power as Arc<dyn super::power::VesselPower>)
     }
     fn agent(&self) -> Arc<dyn VesselAgent> {
         match &self.agent {

@@ -375,6 +375,24 @@ impl AgentClient for DrydockClient {
     async fn open_inward(&self, id: &str) -> io::Result<ByteStream> {
         Ok(Box::new(self.0.open_inward(id).await?))
     }
+    async fn activity(&self) -> io::Result<flotilla::Activity> {
+        let activity = self.0.activity().await?;
+        Ok(flotilla::Activity {
+            observed: activity.observed,
+            sampled_at_ms: activity.sampled_at_ms,
+            trees: activity
+                .trees
+                .into_iter()
+                .map(|tree| flotilla::ProcessTree {
+                    pid: tree.pid,
+                    started_at_ms: tree.started_at_ms,
+                    argv: tree.argv,
+                    cpu_ms: tree.cpu_ms,
+                    last_active_at_ms: tree.last_active_at_ms,
+                })
+                .collect(),
+        })
+    }
 }
 
 #[cfg(test)]

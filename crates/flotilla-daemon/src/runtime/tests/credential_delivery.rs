@@ -1215,6 +1215,7 @@ fn cards_kind(host: &str) -> FulfilmentKindSpec {
         pool: "test".to_string(),
         cost_class: Default::default(),
         grants: BTreeSet::from([flotilla_resources::FulfilmentGrant("network:scoped".to_string())]),
+        idle_suspend_grace_seconds: None,
         realisation: FulfilmentRealisation::HostDirect,
     }
 }
