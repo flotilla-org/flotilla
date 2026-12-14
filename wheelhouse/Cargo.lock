@@ -356,14 +356,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
+name = "binnacle-chart"
+version = "0.1.0"
+source = "git+https://github.com/flotilla-org/binnacle?branch=main#d5fac847186c0afb65e60aab49fb6e65149982b7"
+dependencies = [
+ "binnacle-core",
+ "binnacle-format",
+ "unicode-width 0.2.3",
+]
+
+[[package]]
 name = "binnacle-core"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/binnacle?branch=tables-provider-reaches-a-remote-flotillad-through-a-t-b92ccbbf#0fc2b7ddc42cc41ba846de34e2f6ba4ca1d10741"
+source = "git+https://github.com/flotilla-org/binnacle?branch=main#d5fac847186c0afb65e60aab49fb6e65149982b7"
 
 [[package]]
 name = "binnacle-described"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/binnacle?branch=tables-provider-reaches-a-remote-flotillad-through-a-t-b92ccbbf#0fc2b7ddc42cc41ba846de34e2f6ba4ca1d10741"
+source = "git+https://github.com/flotilla-org/binnacle?branch=main#d5fac847186c0afb65e60aab49fb6e65149982b7"
 dependencies = [
  "binnacle-core",
  "binnacle-format",
@@ -372,6 +382,7 @@ dependencies = [
  "binnacle-memory",
  "ciborium",
  "rigging-condition",
+ "rigging-verbs",
  "serde",
  "serde_json",
 ]
@@ -379,7 +390,7 @@ dependencies = [
 [[package]]
 name = "binnacle-described-http"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/binnacle?branch=tables-provider-reaches-a-remote-flotillad-through-a-t-b92ccbbf#0fc2b7ddc42cc41ba846de34e2f6ba4ca1d10741"
+source = "git+https://github.com/flotilla-org/binnacle?branch=main#d5fac847186c0afb65e60aab49fb6e65149982b7"
 dependencies = [
  "binnacle-described",
  "bytes",
@@ -392,7 +403,7 @@ dependencies = [
 [[package]]
 name = "binnacle-ffi"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/binnacle?branch=tables-provider-reaches-a-remote-flotillad-through-a-t-b92ccbbf#0fc2b7ddc42cc41ba846de34e2f6ba4ca1d10741"
+source = "git+https://github.com/flotilla-org/binnacle?branch=main#d5fac847186c0afb65e60aab49fb6e65149982b7"
 dependencies = [
  "binnacle-core",
  "binnacle-described",
@@ -406,7 +417,7 @@ dependencies = [
 [[package]]
 name = "binnacle-format"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/binnacle?branch=tables-provider-reaches-a-remote-flotillad-through-a-t-b92ccbbf#0fc2b7ddc42cc41ba846de34e2f6ba4ca1d10741"
+source = "git+https://github.com/flotilla-org/binnacle?branch=main#d5fac847186c0afb65e60aab49fb6e65149982b7"
 dependencies = [
  "serde_json",
  "unicode-segmentation",
@@ -415,18 +426,21 @@ dependencies = [
 [[package]]
 name = "binnacle-group"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/binnacle?branch=tables-provider-reaches-a-remote-flotillad-through-a-t-b92ccbbf#0fc2b7ddc42cc41ba846de34e2f6ba4ca1d10741"
+source = "git+https://github.com/flotilla-org/binnacle?branch=main#d5fac847186c0afb65e60aab49fb6e65149982b7"
 dependencies = [
  "binnacle-core",
+ "binnacle-format",
  "binnacle-memory",
 ]
 
 [[package]]
 name = "binnacle-layout"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/binnacle?branch=tables-provider-reaches-a-remote-flotillad-through-a-t-b92ccbbf#0fc2b7ddc42cc41ba846de34e2f6ba4ca1d10741"
+source = "git+https://github.com/flotilla-org/binnacle?branch=main#d5fac847186c0afb65e60aab49fb6e65149982b7"
 dependencies = [
+ "binnacle-chart",
  "binnacle-core",
+ "binnacle-format",
  "ciborium",
  "schemars",
  "serde",
@@ -436,7 +450,7 @@ dependencies = [
 [[package]]
 name = "binnacle-memory"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/binnacle?branch=tables-provider-reaches-a-remote-flotillad-through-a-t-b92ccbbf#0fc2b7ddc42cc41ba846de34e2f6ba4ca1d10741"
+source = "git+https://github.com/flotilla-org/binnacle?branch=main#d5fac847186c0afb65e60aab49fb6e65149982b7"
 dependencies = [
  "binnacle-core",
  "regex",
@@ -445,10 +459,13 @@ dependencies = [
 [[package]]
 name = "binnacle-testkit"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/binnacle?branch=tables-provider-reaches-a-remote-flotillad-through-a-t-b92ccbbf#0fc2b7ddc42cc41ba846de34e2f6ba4ca1d10741"
+source = "git+https://github.com/flotilla-org/binnacle?branch=main#d5fac847186c0afb65e60aab49fb6e65149982b7"
 dependencies = [
+ "binnacle-chart",
  "binnacle-core",
  "binnacle-described",
+ "binnacle-format",
+ "binnacle-group",
  "binnacle-memory",
  "rigging-condition",
  "serde_json",
@@ -2293,6 +2310,17 @@ dependencies = [
  "rigging-process",
  "tokio",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rigging-verbs"
+version = "0.1.0"
+source = "git+https://github.com/flotilla-org/rigging?branch=main#b74f974141cfd808c62a3de97804fa7baa232fc5"
+dependencies = [
+ "rigging-condition",
+ "serde",
+ "serde_json",
+ "uuid",
 ]
 
 [[package]]

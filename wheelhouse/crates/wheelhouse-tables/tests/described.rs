@@ -353,7 +353,7 @@ fn grouped_rows_copy_led_by_their_labels() {
     host.until("the rows", |h| h.ids().len() == 10);
     let phase = host.column("Phase");
     let mut grouping = Grouping::rows_by(phase);
-    grouping.row_levels = vec![Level::Field { field: phase, subtotal: Placement::After }];
+    grouping.row_levels = vec![Level::Field { field: phase, subtotal: Placement::After, bucket: None }];
     grouping.rows.grand_total = Placement::After;
     let spec = host.grid.applied_view().clone().with_grouping(Some(grouping));
     host.grid.request_view(spec);
