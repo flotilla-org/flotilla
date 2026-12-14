@@ -107,6 +107,7 @@ An optional field that an older record omits is not a shim: absent stays absent.
 | `drydock-provider-table` | `crates/flotilla-config/src/drydock.rs` | Drydock's old `provider` table name | No host's drydock settings use it |
 | `manifests-binding-optional` | `crates/flotilla-config/src/lib.rs`, `ResourceManifestsConfig::binding` | Manifest config without a bound source | Every host's `daemon.toml` binds its manifests |
 | `presentation-manager-key` | `crates/flotilla-config/src/lib.rs`, `_retired_presentation_manager` | The retired `presentation_manager` key | No host's `config.toml` holds it |
+| `unrecorded-followed-bootstrap` | `crates/flotilla-admission/src/project_ops.rs`, `ProjectService::followed_checkout` | A Project registered before its host recorded the clone it follows in `project-bootstraps.toml`, resolved to the one clone of its repository among the observation roots (#4798) | Every Project registered on each host has a `project-bootstraps.toml` entry there: one registration or refresh per Project on each host |
 | `tui-convoy-vessels-bindings` | `crates/flotilla-config/src/lib.rs`, `convoy_vessels` | The retired TUI binding section | No host's keybindings hold it |
 
 ## Interface versions
