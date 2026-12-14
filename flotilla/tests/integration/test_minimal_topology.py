@@ -1,7 +1,7 @@
 """2-node minimal topology tests (Issue #286).
 
 All tests run commands on node-a (the "user's desktop") and validate
-that multi-host peering with node-b works via the CLI JSON output.
+that node-b, reached through its front door, answers via the CLI JSON output.
 """
 
 import pytest
@@ -16,8 +16,8 @@ def test_both_daemons_running(topology):
         assert "repos" in result
 
 
-def test_host_list_shows_peer(topology):
-    """node-a sees node-b as a connected peer in host list."""
+def test_host_list_shows_linked_host(topology):
+    """node-a lists node-b as a linked host."""
     result = flotilla_json(topology["node-a"], "host list")
     hosts = result["hosts"]
 
@@ -26,9 +26,8 @@ def test_host_list_shows_peer(topology):
 
     peer = next((h for h in hosts if h["host"] == "node-b"), None)
     assert peer is not None, f"node-b not in host list: {hosts}"
-    assert peer["link"] == "Connected"
+    assert peer["linked"]
     assert not peer["is_local"]
-    assert peer["configured"]
 
 
 def test_host_list_shows_local(topology):
@@ -39,26 +38,10 @@ def test_host_list_shows_local(topology):
     assert local["host"] == "node-a"
 
 
-def test_topology_shows_direct_route(topology):
-    """Topology shows a direct, connected route to node-b."""
-    result = flotilla_json(topology["node-a"], "topology")
-    assert result["local_node"]["display_name"] == "node-a"
-
-    routes = result["routes"]
-    node_b_route = next(
-        (r for r in routes if r["target"]["display_name"] == "node-b"), None
-    )
-    assert node_b_route is not None, f"no route to node-b: {routes}"
-    assert node_b_route["direct"]
-    assert node_b_route["connected"]
-    assert node_b_route["next_hop"]["display_name"] == "node-b"
-
-
 def test_host_status_peer(topology):
     """Can query node-b's status from node-a."""
     result = flotilla_json(topology["node-a"], "host node-b status")
     assert result["host_name"] == "node-b"
-    assert result["connection_status"] == "Connected"
     # The query executes on node-b, so the returned status is local from
     # node-b's point of view.
     assert result["is_local"]
@@ -70,7 +53,7 @@ def test_host_providers_peer(topology):
     """Can query node-b's providers from node-a."""
     result = flotilla_json(topology["node-a"], "host node-b providers")
     assert result["host_name"] == "node-b"
-    assert result["connection_status"] == "Connected"
+    assert result["is_local"]
 
     summary = result["summary"]
     # Both fields exist on HostSummary

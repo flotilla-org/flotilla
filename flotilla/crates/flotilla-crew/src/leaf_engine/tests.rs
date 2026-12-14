@@ -590,8 +590,12 @@ async fn unavailable_governor_scenario(unavailable: GovernorUnavailable, restart
     let reachable = if crewed && !matches!(unavailable, GovernorUnavailable::NoLiveGeneration) {
         first
     } else {
-        // An abandoned generation stays terminal, and a crewless one stays crewless. Startup
-        // eventually reveals a new live generation rather than resurrecting the old one.
+        // An abandoned generation stays terminal, and a crewless one stays crewless until it ends.
+        // A new live generation follows rather than resurrecting the old one.
+        if !crewed {
+            let governor = case.home.view(&first).await;
+            case.home.engine().abandon(&governor, "operator", "abandoned").await.expect("end the crewless governor");
+        }
         admit_governor(&case, "governor", 2, "governor").await
     };
     delivery.unavailable.store(false, Ordering::SeqCst);

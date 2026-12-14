@@ -13,6 +13,7 @@ name = "glyph_showcase"
 test = false
 
 [dependencies]
+flotilla-address = { path = "../flotilla-address" }
 flotilla-cli = { path = "../flotilla-cli" }
 flotilla-config = { path = "../flotilla-config" }
 flotilla-discovery-api = { path = "../flotilla-discovery-api" }
@@ -69,6 +70,8 @@ tempfile = { workspace = true }
 flotilla-daemon = { path = "../flotilla-daemon" }
 flotilla-daemon-testkit = { path = "../flotilla-daemon-testkit" }
 flotilla-engine-convoys-testkit = { path = "../flotilla-engine-convoys-testkit" }
+flotilla-dummy-fleet = { path = "../flotilla-dummy-fleet" }
+rigging-process = { workspace = true }
 
 [lints]
 workspace = true

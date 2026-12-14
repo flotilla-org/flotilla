@@ -74,6 +74,10 @@ pub struct DummyTerminalConfig {
     /// a retried delivery goes through.
     #[serde(default, deserialize_with = "deserialize_rate")]
     pub refusal_rate: f64,
+    /// Where the environments' cleat daemons keep their runtime, in place of `/run/cleat`: a
+    /// daemon's socket is `<runtime_root>/<daemon>/socket`, which a test may serve.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_root: Option<String>,
 }
 
 /// What the dummy VCS reports of the checkouts it made. Each checkout's draw is by its path, so a
@@ -210,6 +214,11 @@ pub struct DummyChangeRequestConfig {
     /// Probability that a change request's checks settle failing instead of passing.
     #[serde(default, deserialize_with = "deserialize_rate")]
     pub checks_fail_rate: f64,
+    /// Time the forge takes to answer a lookup of a branch's change requests, as a slow or
+    /// rate-limited forge does: a checkout's branch validation waits on its forge observer that
+    /// long.
+    #[serde(default)]
+    pub branch_lookup_ms: u64,
 }
 
 /// The Forgejo forge, such as the rehearsal's fake forge, that dummy coders

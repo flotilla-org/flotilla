@@ -28,7 +28,6 @@ async fn large_dispatch_board_reads_projection_without_waiting_for_forge() {
         Arc::new(ConfigStore::with_base(temp.path())),
         fake_discovery_with_provider_set(FakeDiscoveryProviders::default().with_issue_tracker(provider.clone())),
         HostName::new("test-host"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
     )
     .await;
     let resources = daemon.resource_reads();

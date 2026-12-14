@@ -91,12 +91,13 @@ mod tests {
                 )
                 .await
                 .expect("project");
-            let mut stalled_launches = BTreeSet::new();
+            let mut stalled_launches = BTreeMap::new();
             for index in 0..count {
                 for terminal in [false, true] {
                     let name = format!("{}-{index}", if terminal { "terminal" } else { "stalled" });
+                    // A role holds one live convoy, so each launch is of a role of its own.
                     let spec =
-                        ConvoySpec::builder().workflow_ref("scratch".into()).role("implement".into()).project_ref("project".into()).build();
+                        ConvoySpec::builder().workflow_ref("scratch".into()).role(name.clone()).project_ref("project".into()).build();
                     let launch = home.admit(&name, spec, flotilla_engine_convoys_testkit::single_agent("coder")).await;
                     let leaves: Vec<_> = (0..roles)
                         .flat_map(|role| {
@@ -154,7 +155,7 @@ mod tests {
                     if terminal {
                         flotilla_engine_convoys_testkit::land(&path, &home.convoy(&launch).await).await;
                     } else {
-                        stalled_launches.insert(launch);
+                        stalled_launches.insert(launch, name);
                     }
                 }
             }
@@ -169,11 +170,11 @@ mod tests {
                 let encoded = serde_json::to_value(&response).expect("JSON");
                 assert_eq!(encoded["rows"].as_array().expect("rows").len(), count * obligations_per_convoy);
                 for row in response.rows {
-                    assert!(stalled_launches.contains(&row.convoy), "{} is a stalled launch", row.convoy);
+                    let role = stalled_launches.get(&row.convoy).unwrap_or_else(|| panic!("{} is a stalled launch", row.convoy));
                     assert_eq!(row.project_display_name.as_deref(), Some("Project display"));
                     // A launch is shown by its role and launch number.
                     let (_, number) = flotilla_resources::convoy::engine::split_launch(&row.convoy).expect("a launch");
-                    assert_eq!(row.convoy_display_name, format!("implement #{number}"));
+                    assert_eq!(row.convoy_display_name, format!("{role} #{number}"));
                     assert_eq!(row.age_seconds, Some(if future { 0 } else { 300 }));
                     assert_eq!(row.vessel.is_none(), unrecognized);
                     assert_eq!(row.role.is_empty(), unrecognized);
@@ -526,11 +527,7 @@ mod tests {
                 .node(node.clone())
                 .system(SystemInfo::default())
                 .build();
-            let registry = flotilla_projections::host_registry::HostRegistry::new(
-                node,
-                summary,
-                std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-            );
+            let registry = flotilla_projections::host_registry::HostRegistry::new(node, summary);
             let environments =
                 EnvironmentManager::from_local_state(environment_id, host_id, Arc::clone(&runner), EnvironmentBag::new(), Arc::new(vec![]));
             let ownership = crate::in_process::source_ownership(&resources, &node_id);
@@ -625,7 +622,7 @@ mod tests {
                 .node(NodeInfo::new(NodeId::new(node_id), host_name))
                 .system(SystemInfo::default())
                 .build();
-            self.registry.publish_peer_summary(summary, &|_| {}).await;
+            self.registry.publish_summary(summary, &|_| {}).await;
             assert_eq!(self.registry.host_name_for_node(&NodeId::new(node_id)).await, Some(HostName::new(host_name)));
         }
     }
@@ -774,19 +771,6 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn fleet_list_projection_reports_configured_unsynced_remote() {
-        let fixture = ProjectionFixture::new();
-        std::fs::write(fixture.temp.path().join("hosts.toml"), "[hosts.remote]\nhostname = 'remote.example'\n").expect("host config");
-        let response =
-            fixture.projections().fleet_list("flotilla", Vec::new(), flotilla_resources::clock::now()).await.expect("fleet list");
-        assert!(response.rows.is_empty());
-        assert_eq!(response.replicas.len(), 1);
-        assert_eq!(response.replicas[0].host, HostName::new("remote"));
-        assert!(!response.replicas[0].reachable);
-        assert!(response.replicas[0].message.as_deref().is_some_and(|message| message.contains("not synced yet")));
-    }
-
-    #[tokio::test(start_paused = true)]
     async fn fleet_list_marks_remote_rows_unreachable_after_replication_failure() {
         let fixture = ProjectionFixture::new();
         let now = flotilla_resources::clock::now();
@@ -928,14 +912,9 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn fleet_views_trust_only_host_self_reports_and_merge_configured_hosts() {
+    async fn fleet_views_trust_only_host_self_reports() {
         let fixture = ProjectionFixture::new();
         let now = flotilla_resources::clock::now();
-        std::fs::write(
-            fixture.temp.path().join("hosts.toml"),
-            "[hosts.remote]\nhostname = 'remote.example'\n[hosts.missing]\nhostname = 'missing.example'\n",
-        )
-        .expect("host config");
         fixture.register_remote_host("remote-node", "remote", "remote-id").await;
         fixture.register_remote_host("free-node", "free", "free-id").await;
 
@@ -965,16 +944,13 @@ mod tests {
         }
 
         let list = fixture.projections().fleet_list("flotilla", Vec::new(), now).await.expect("fleet list");
-        assert_eq!(list.replicas.len(), 3);
-        let remote = list.replicas.iter().find(|row| row.host == HostName::new("remote")).expect("configured remote");
+        assert_eq!(list.replicas.len(), 2);
+        let remote = list.replicas.iter().find(|row| row.host == HostName::new("remote")).expect("replicated remote");
         assert_eq!(remote.generation.as_deref(), Some("trusted"));
         assert!(!remote.reachable, "old replica must be stale");
-        let free = list.replicas.iter().find(|row| row.host == HostName::new("free")).expect("unconfigured replicated host");
+        let free = list.replicas.iter().find(|row| row.host == HostName::new("free")).expect("replicated free host");
         assert_eq!(free.generation.as_deref(), Some("free-generation"));
         assert!(free.reachable);
-        let missing = list.replicas.iter().find(|row| row.host == HostName::new("missing")).expect("unsynced configured host");
-        assert!(!missing.reachable);
-        assert!(missing.last_sync.is_none());
 
         let host_list = fixture.registry.list_hosts(&HashMap::new()).await;
         let health = fixture
@@ -990,8 +966,6 @@ mod tests {
         let local = health.hosts.iter().find(|row| row.host == HostName::new("local")).expect("local health");
         assert_ne!(local.daemon_generation.as_deref(), Some("third-party"));
         assert!(local.interface_versions.is_none());
-        let missing = health.hosts.iter().find(|row| row.host == HostName::new("missing")).expect("missing health");
-        assert!(missing.interface_versions.is_none());
 
         // A second origin with an older heartbeat but a more recent followed round must win in both views.
         fixture.register_remote_host("mirror-node", "remote", "mirror-id").await;

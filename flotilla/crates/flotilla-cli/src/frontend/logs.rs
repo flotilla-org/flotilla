@@ -72,21 +72,6 @@ pub async fn run_wait(
     Ok(())
 }
 
-pub async fn run_topology_command(cli: &Cli, format: OutputFormat, dot: bool) -> Result<()> {
-    reset_sigpipe();
-    let format = topology_output_format(format, dot).map_err(|e| color_eyre::eyre::eyre!(e))?;
-    let daemon = connect_daemon(cli).await?;
-    crate::cli::run_topology(&*daemon, format).await.map_err(|e| color_eyre::eyre::eyre!(e))
-}
-
-fn topology_output_format(format: OutputFormat, dot: bool) -> Result<crate::cli::TopologyOutputFormat, String> {
-    match (format, dot) {
-        (OutputFormat::Json, true) => Err("--dot cannot be used with --json".to_string()),
-        (_, true) => Ok(crate::cli::TopologyOutputFormat::Dot),
-        (format, false) => Ok(format.into()),
-    }
-}
-
 pub async fn run_logs(cli: &Cli, host: Option<&str>, since: Option<Duration>, level: Option<String>, target: Option<String>) -> Result<()> {
     reset_sigpipe();
     let node_id = resolve_optional_host_node(cli, host).await?;
@@ -118,25 +103,5 @@ pub async fn run_logs(cli: &Cli, host: Option<&str>, since: Option<Duration>, le
         }
         CommandValue::Error { message } => Err(color_eyre::eyre::eyre!(message)),
         other => Err(color_eyre::eyre::eyre!("unexpected daemon logs response: {other:?}")),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::cli::args::{SubCommand, TopologyArgs};
-    use clap::Parser;
-    #[test]
-    fn cli_rejects_topology_dot_with_json() {
-        assert!(Cli::try_parse_from(["flotilla", "topology", "--dot", "--json"]).is_err());
-
-        let cli = Cli::try_parse_from(["flotilla", "--json", "topology", "--dot"]).expect("clap accepts this global flag order");
-        let Some(SubCommand::Topology(TopologyArgs { dot })) = cli.command else {
-            panic!("expected topology command");
-        };
-        assert_eq!(
-            topology_output_format(OutputFormat::from_json_flag(cli.json), dot),
-            Err("--dot cannot be used with --json".to_string())
-        );
     }
 }

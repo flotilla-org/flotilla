@@ -55,14 +55,7 @@ async fn start_daemon_with(
 ) -> (Arc<InProcessDaemon>, ResourceReads, Arc<ConfigStore>, DaemonRuntime, tempfile::TempDir) {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let config = test_config(tmp.path().join("config"));
-    let daemon = InProcessDaemon::new(
-        vec![],
-        Arc::clone(&config),
-        fake_discovery(false),
-        HostName::new("local"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon = InProcessDaemon::new(vec![], Arc::clone(&config), fake_discovery(false), HostName::new("local")).await;
     let options = RuntimeOptions {
         namespace: "flotilla".to_string(),
         heartbeat_interval: Duration::from_secs(300),

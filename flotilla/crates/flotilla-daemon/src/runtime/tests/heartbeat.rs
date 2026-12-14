@@ -376,7 +376,7 @@ async fn host_description_watch_publishes_offline_replica_updates() {
     .await
     .expect("watch publishes replicated description");
     assert_eq!(snapshot.summary.system.arch.as_deref(), Some("amd64"));
-    assert_eq!(snapshot.connection_status, flotilla_protocol::PeerConnectionState::Disconnected);
+    assert!(!snapshot.linked);
     remote.host("remote-host", &HostSpec::default(), Some(&described("arm64"))).await;
     remote.replicate_to(&target);
     let updated = tokio::time::timeout(Duration::from_secs(5), async {
@@ -391,7 +391,7 @@ async fn host_description_watch_publishes_offline_replica_updates() {
     .await
     .expect("watch publishes offline update");
     assert!(updated.seq > snapshot.seq);
-    assert_eq!(updated.connection_status, flotilla_protocol::PeerConnectionState::Disconnected);
+    assert!(!updated.linked);
     projection.abort();
     let _ = projection.await;
 }
@@ -538,32 +538,6 @@ async fn a_credential_declared_after_a_heartbeat_is_held_without_waiting_for_the
 
     heartbeat.abort();
     let _ = heartbeat.await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn peer_summary_does_not_author_transitional_host_or_policy_rows() {
-    let temp = TempDir::new().expect("tempdir");
-    fs::write(temp.path().join("daemon.toml"), "machine_id = \"peer-summary-no-materialization-test\"\n").expect("daemon config");
-    let config = Arc::new(ConfigStore::with_base(temp.path()));
-    let daemon = in_memory_daemon(Vec::new(), config).await;
-    let peer_node = flotilla_protocol::NodeInfo::new(flotilla_protocol::NodeId::new("feta-node"), "feta");
-    daemon
-        .publish_peer_summary(
-            HostSummary::builder()
-                .environment_id(EnvironmentId::host(flotilla_protocol::qualified_path::HostId::new("feta-host")))
-                .host_name(flotilla_protocol::HostName::new("feta"))
-                .node(peer_node.clone())
-                .system(flotilla_protocol::SystemInfo::default())
-                .providers(Vec::new())
-                .build(),
-        )
-        .await;
-    daemon.publish_peer_connection_status(&peer_node, flotilla_protocol::PeerConnectionState::Connected).await;
-
-    let hosts = daemon.resource_reads().listed::<Host>();
-    assert!(matches!(hosts.get(NAMESPACE, "feta-host").await, Err(ResourceError::NotFound { .. })));
-    let kinds = daemon.resource_reads().listed::<FulfilmentKind>();
-    assert!(matches!(kinds.get(NAMESPACE, "host-direct-feta-host").await, Err(ResourceError::NotFound { .. })));
 }
 
 // Subprocess boundary stand-in: unresolved provider selection must not invoke a

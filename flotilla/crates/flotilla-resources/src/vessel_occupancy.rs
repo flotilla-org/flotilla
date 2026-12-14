@@ -1,14 +1,12 @@
-//! Vessels held against an SSH host's declared cap (#3793).
+//! The vessels a capped host holds, as the free-slot figure placement prefers by (#3793).
 //!
-//! The owning daemon is the only placer on its SSH hosts, so admission,
-//! the published `free_vessel_slots` fact and a convoy's capacity wait all
-//! count from the same records. A vessel holds its slot from its convoy's
-//! admission until its Vessel record is gone, which the teardown finalizer
-//! allows only once teardown has finished: a crash mid-teardown keeps the slot.
+//! Admission ranks candidates by it and the host publishes it as `free_vessel_slots`; neither
+//! gates anything. The cap itself is decided by the host's home as each lease is placed. A vessel
+//! counts from its convoy's admission until its Vessel record is gone, which the teardown
+//! finalizer allows only once teardown has finished: a crash mid-teardown keeps it counted.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{DateTime, Utc};
 use flotilla_protocol::PlacementDecision;
 
 use crate::{
@@ -20,9 +18,8 @@ use crate::{
 pub struct HostOccupancy {
     /// Vessel records placed on the host, including any still tearing down.
     pub placed: u32,
-    /// Live convoys with vessels on the host that do not exist yet, oldest
-    /// first, with the number of those vessels each holds.
-    pub admitted: Vec<(String, u32)>,
+    /// Vessels live convoys place on the host that do not exist yet.
+    pub admitted: u32,
 }
 
 impl HostOccupancy {
@@ -59,7 +56,7 @@ impl HostOccupancy {
                 placed += 1;
             }
         }
-        let mut admitted = Vec::<(DateTime<Utc>, String, u32)>::new();
+        let mut admitted = 0;
         for (name, convoy) in &convoys_by_name {
             if !is_live(convoy) {
                 continue;
@@ -94,12 +91,9 @@ impl HostOccupancy {
                     pinned.max(usize::from(convoy_wide)) as u32
                 }
             };
-            if held > 0 {
-                admitted.push((convoy.metadata.creation_timestamp, name.to_string(), held));
-            }
+            admitted += held;
         }
-        admitted.sort();
-        Self { placed, admitted: admitted.into_iter().map(|(_, name, held)| (name, held)).collect() }
+        Self { placed, admitted }
     }
 
     /// Whether counting `convoy` on `host` needs its frozen workflow's vessel
@@ -118,21 +112,11 @@ impl HostOccupancy {
 
     /// Vessels counted against the cap.
     pub fn live(&self) -> u32 {
-        self.placed + self.admitted.iter().map(|(_, held)| held).sum::<u32>()
+        self.placed + self.admitted
     }
 
     pub fn free_slots(&self, cap: u32) -> u32 {
         cap.saturating_sub(self.live())
-    }
-
-    /// Whether `convoy` may provision its vessels now. A convoy waits behind
-    /// older admissions; one holding nothing outstanding on the host passes.
-    pub fn admits(&self, convoy: &str, cap: u32) -> bool {
-        let Some(position) = self.admitted.iter().position(|(name, _)| name == convoy) else {
-            return true;
-        };
-        let through = self.admitted[..=position].iter().map(|(_, held)| held).sum::<u32>();
-        self.placed + through <= cap
     }
 }
 
@@ -166,7 +150,7 @@ fn vessel_decision<'a>(
 
 #[cfg(test)]
 mod tests {
-    use chrono::TimeZone;
+    use chrono::{TimeZone, Utc};
     use flotilla_protocol::{CanonicalHostId, PlacementTargetHost};
     use hegel::generators as gs;
 
@@ -268,25 +252,20 @@ mod tests {
     }
 
     // #3793: convoys of one or two vessels are admitted, provisioned a vessel
-    // at a time (the first only when the count admits the convoy), and torn
-    // down in any interleaving. After every step, for every host:
-    // - vessels that exist (including any mid-teardown) never exceed the cap;
-    // - free slots are the cap minus every vessel live convoys place there,
-    //   created or not, and every vessel still tearing down;
-    // - a waiting convoy provisions exactly when the vessels and older
-    //   admissions on its host leave room for all of its vessels.
-    // Caps span 0 (always full) through 3. Admission refuses a convoy with
-    // more vessels than the cap, as placement does. The workflow is read from
-    // the convoy's status or from the snapshot record.
+    // at a time, and torn down in any interleaving. After every step, for
+    // every host, free slots are the cap minus every vessel live convoys place
+    // there, created or not, and every vessel still tearing down. Caps span 0
+    // (always full) through 3. Admission refuses a convoy with more vessels
+    // than the cap, as placement does. The workflow is read from the convoy's
+    // status or from the snapshot record.
     #[hegel::test]
-    fn vessels_never_exceed_the_cap_and_free_slots_track_admission_to_teardown(tc: hegel::TestCase) {
+    fn free_slots_track_admission_to_teardown(tc: hegel::TestCase) {
         let caps = [tc.draw(gs::integers::<u32>().min_value(0).max_value(3)), tc.draw(gs::integers::<u32>().min_value(0).max_value(3))];
         let steps = tc.draw(gs::integers::<usize>().min_value(1).max_value(20));
         let mut model = Vec::<Modelled>::new();
         for _ in 0..steps {
             let op = tc.draw(gs::integers::<usize>().min_value(0).max_value(3));
             let pick = tc.draw(gs::integers::<usize>().min_value(0).max_value(7));
-            let (convoys, vessels, workflow_vessels) = records(&model);
             match op {
                 0 => {
                     let host = pick % HOSTS.len();
@@ -302,10 +281,7 @@ mod tests {
                 }
                 1 if !model.is_empty() => {
                     let index = pick % model.len();
-                    let convoy = &model[index];
-                    let started = convoy.vessels.iter().any(Option::is_some);
-                    let occupancy = HostOccupancy::count(HOSTS[convoy.host], &convoys, &vessels, &workflow_vessels);
-                    if !convoy.terminal && (started || occupancy.admits(&format!("convoy-{index}"), caps[convoy.host])) {
+                    if !model[index].terminal {
                         if let Some(next) = model[index].vessels.iter_mut().find(|vessel| vessel.is_none()) {
                             *next = Some(false);
                         }
@@ -340,22 +316,7 @@ mod tests {
                     }
                 };
                 let pending = on_host.iter().map(|(_, convoy)| outstanding(convoy)).sum::<u32>();
-                assert!(existing <= cap, "{host}: {existing} vessels exceed cap {cap}");
                 assert_eq!(occupancy.free_slots(cap), cap.saturating_sub(existing + pending), "{host}");
-                let mut ahead = 0;
-                for (index, convoy) in &on_host {
-                    if outstanding(convoy) == 0 {
-                        continue;
-                    }
-                    if convoy.vessels.iter().all(Option::is_none) {
-                        assert_eq!(
-                            occupancy.admits(&format!("convoy-{index}"), cap),
-                            existing + ahead + outstanding(convoy) <= cap,
-                            "{host}: convoy-{index} with {ahead} older vessels outstanding"
-                        );
-                    }
-                    ahead += outstanding(convoy);
-                }
             }
         }
     }

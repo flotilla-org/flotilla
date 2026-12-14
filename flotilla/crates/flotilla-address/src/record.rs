@@ -48,7 +48,7 @@ pub fn record_name(address: &Address) -> Option<String> {
             let digest = format!("{:x}", hash.finalize());
             Some(format!("usage-{}", &digest[..54]))
         }
-        Kind::Project | Kind::Convoy | Kind::Host | Kind::Checkout | Kind::Session => Some(address.name().to_string()),
+        Kind::Project | Kind::Convoy | Kind::Host | Kind::Checkout | Kind::Terminal | Kind::Session => Some(address.name().to_string()),
         Kind::Fleet
         | Kind::Provider
         | Kind::Vessel

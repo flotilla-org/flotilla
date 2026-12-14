@@ -1614,7 +1614,6 @@ mod tests {
             ),
             flotilla_protocol::HostName::new("test-host"),
             clock.clone(),
-            Arc::new(crate::peer::HostPeerOverlay::default()),
         )
         .await;
         // Composed with its engine, as the runtime composes a daemon.

@@ -8,7 +8,7 @@ description = "The build step baking a crate's verbs/*.yaml and views/*.json int
 # A build-dependency only: a crate presenting verbs or views calls `bake()` from its build script.
 [dependencies]
 binnacle-layout = { workspace = true }
-flotilla-cbor = { path = "../flotilla-cbor" }
+flotilla-cbor = { workspace = true }
 flotilla-presentation = { path = "../flotilla-presentation" }
 serde = { workspace = true }
 serde_yml = { workspace = true }
@@ -20,6 +20,7 @@ workspace = true
 # build-dependency, where the static layer anchors would add contexts of their own.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 flotilla-build-features = { path = "../flotilla-build-features" }
+flotilla-build-features-types = { path = "../flotilla-build-features-types" }
 hashbrown = { version = "0.16", features = ["raw-entry"] }
 indexmap = { version = "2", features = ["serde"] }
 memchr = "2"

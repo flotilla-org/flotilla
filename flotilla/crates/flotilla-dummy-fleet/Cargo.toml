@@ -17,6 +17,7 @@ path = "src/bin/dummy-fleet-catalog.rs"
 
 [dependencies]
 flotilla-agent = { path = "../flotilla-agent" }
+flotilla-agent-connector = { path = "../flotilla-agent-connector" }
 flotilla-change-request = { path = "../flotilla-change-request" }
 flotilla-client = { path = "../flotilla-client" }
 flotilla-config = { path = "../flotilla-config" }
@@ -47,7 +48,7 @@ uuid = { workspace = true, features = ["v4"] }
 [dev-dependencies]
 flotilla-discovery-testkit = { path = "../flotilla-discovery-testkit" }
 flotilla-fake-forge = { path = "../flotilla-fake-forge" }
-hegeltest = "=0.48.1"
+hegeltest = { workspace = true }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 

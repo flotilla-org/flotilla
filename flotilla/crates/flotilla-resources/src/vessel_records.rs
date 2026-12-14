@@ -46,6 +46,9 @@ pub struct VesselRecord {
     /// When it entered its current state.
     pub since: DateTime<Utc>,
     pub reading: LifecycleReading,
+    /// How its vessel is realised on its host. Shim `vessel-unstored-realisation`: None only on a
+    /// lease placed before the realisation was stored.
+    pub realisation: Option<LeaseRealisation>,
 }
 
 /// The work a vessel launch of `launch_of` serves in convoy `convoy`: the inverse of
@@ -168,6 +171,38 @@ pub struct VesselLaunchRequest {
     pub work: String,
     /// The host it is leased on.
     pub host: String,
+    /// How its vessel is realised there, as its work's fulfilment kind says.
+    pub realisation: Option<LeaseRealisation>,
+    /// The host's cap on the leases it counts, when it declares one.
+    pub cap: Option<HostCap>,
+}
+
+/// How a lease's vessel is realised on its host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LeaseRealisation {
+    HostDirect,
+    DockerPerVessel,
+    Drydock,
+}
+
+impl LeaseRealisation {
+    /// None for a retired realisation, which places nothing.
+    pub fn of(realisation: &crate::FulfilmentRealisation) -> Option<LeaseRealisation> {
+        match realisation {
+            crate::FulfilmentRealisation::HostDirect => Some(LeaseRealisation::HostDirect),
+            crate::FulfilmentRealisation::DockerPerVessel { .. } => Some(LeaseRealisation::DockerPerVessel),
+            crate::FulfilmentRealisation::Drydock { .. } => Some(LeaseRealisation::Drydock),
+            crate::FulfilmentRealisation::RetiredCloudSandbox => None,
+        }
+    }
+}
+
+/// A host's cap: at most `limit` live leases on it, of realisation `of` alone, or of every
+/// realisation when `of` is none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HostCap {
+    pub limit: u32,
+    pub of: Option<LeaseRealisation>,
 }
 
 impl VesselLaunchRequest {
@@ -255,10 +290,15 @@ pub trait VesselRecords: Send + Sync {
         Ok(self.every()?.into_iter().filter(|record| record.convoy == convoy).collect())
     }
     /// The launch that serves `request` at this home: the newest launch when that has not ended,
-    /// else the next launch, requested now.
-    fn request(&self, request: &VesselLaunchRequest) -> Result<String, String>;
+    /// else the next launch, requested now. None while the host holds it: its disk is below the
+    /// free-space floor, or its live leases fill its cap.
+    fn request(&self, request: &VesselLaunchRequest) -> Result<Option<String>, String>;
     /// Writes `step` on launch `name` at this home; returns the launch as it now reads.
     fn step(&self, name: &str, step: &VesselStep) -> Result<VesselRecord, String>;
+    /// Stores `realisation` on launch `name` at this home, which stores none: a lease placed
+    /// before its realisation was stored, so its host's cap counts it from now on. A launch that
+    /// stores one keeps it. Shim `vessel-unstored-realisation`.
+    fn realise(&self, name: &str, realisation: LeaseRealisation) -> Result<(), String>;
     /// The vessels' changes from now on, as their records are written or replicated here. Where
     /// none are followed, the channel is closed.
     fn changes(&self) -> tokio::sync::broadcast::Receiver<VesselChange> {
@@ -439,6 +479,24 @@ pub struct VesselJoins<'a> {
     pub checkouts: &'a [CheckoutLaunch],
 }
 
+/// Why the first of `checkouts` of `repositories` that is still being made is not ready, by its
+/// newest launch: what it waits on, when its latest try said, or its reading's reason.
+fn unready_checkout(checkouts: &[CheckoutLaunch], repositories: &BTreeSet<crate::RepositoryKey>) -> Option<String> {
+    let latest = crate::checkout_records::latest_launches(
+        checkouts.iter().filter(|checkout| repositories.contains(checkout.spec.repo_ref())).cloned(),
+    );
+    latest.into_values().find_map(|checkout| {
+        let making = matches!(
+            checkout.reading,
+            LifecycleReading::InProgress | LifecycleReading::Retrying { .. } | LifecycleReading::Exhausted { .. }
+        );
+        making.then(|| {
+            let reason = checkout.waiting.clone().or_else(|| checkout.reading.reason()).unwrap_or_default();
+            format!("its convoy's checkout {} is not ready: {reason}", checkout.checkout_name())
+        })
+    })
+}
+
 impl VesselRecord {
     /// What this launch says about the terminal sessions held for it: all from the launch itself,
     /// so a session's view needs no join of the vessel's.
@@ -511,10 +569,14 @@ impl VesselRecord {
         } else if self.ended() || matches!(self.reading, LifecycleReading::Retrying { .. } | LifecycleReading::Exhausted { .. }) {
             self.reading.reason()
         } else if !ready {
-            environment.filter(|environment| !environment.is_ready()).map(|environment| match environment.reading.reason() {
-                Some(reason) => format!("environment {}: {reason}", environment.name),
-                None => format!("environment {} to become ready", environment.name),
-            })
+            match environment {
+                Some(environment) => (!environment.is_ready()).then(|| match environment.reading.reason() {
+                    Some(reason) => format!("environment {}: {reason}", environment.name),
+                    None => format!("environment {} to become ready", environment.name),
+                }),
+                // No environment is made until its checkouts are (#4800): what one waits on.
+                None => unready_checkout(joins.checkouts, &repositories),
+            }
         } else {
             None
         };
@@ -631,6 +693,7 @@ mod tests {
             requested_at: at(10),
             since: at(20),
             reading,
+            realisation: None,
         }
     }
 
@@ -833,6 +896,8 @@ mod tests {
             convoy_home: "kiwi".into(),
             work: "build".into(),
             host: "pear".into(),
+            realisation: None,
+            cap: None,
         };
         assert_eq!(request("project:P/convoy:coder#3").launch_of(), "project:P/convoy:coder-build");
         assert_eq!(request("project:P/convoy:coder#4").launch_of(), "project:P/convoy:coder-build");

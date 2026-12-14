@@ -147,6 +147,14 @@ pub struct Sessions {
     observed: tokio::sync::broadcast::Sender<SessionObserved>,
 }
 
+/// The thread a relaunch continues, and the earliest earlier launch of its crew identified with
+/// it: the one whose launch wrote where the harness keeps the thread.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EarlierThread {
+    pub thread: String,
+    pub started_by: String,
+}
+
 /// What this home's writer recorded of one of its sessions, as it recorded it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SessionObserved {
@@ -329,6 +337,30 @@ impl Sessions {
         self.observe(name, activity, SCREEN_CAUSE.to_owned(), now)
     }
 
+    /// The thread of `harness` that the newest earlier launch of crew `launch`'s session was
+    /// identified with, as its record holds it, Ended or Retired: what a relaunch continues. A
+    /// session is named as its launch, `<session>#<n>`, so the earlier launches are the names its
+    /// session prefixes with a lower number. A launch that never named its thread is passed over
+    /// for the one before it; a crew with none starts afresh.
+    pub fn earlier_thread(&self, launch: &str, harness: &str) -> Result<Option<EarlierThread>, String> {
+        let Some((session, number)) = launch.rsplit_once('#').and_then(|(session, n)| Some((session, n.parse::<u64>().ok()?))) else {
+            return Ok(None);
+        };
+        let prefix = format!("{session}#");
+        let earlier = self.home.log().prefixed::<AgentSession>(&prefix).map_err(|error| format!("AgentSession {prefix}*: {error}"))?;
+        let identified: Vec<(u64, &str, String)> = earlier
+            .iter()
+            .filter_map(|record| {
+                let n = record.name().strip_prefix(&prefix)?.parse::<u64>().ok().filter(|n| *n < number)?;
+                let (recorded, thread) = record.state().identity()?;
+                (recorded == harness).then(|| (n, record.name(), thread.to_owned()))
+            })
+            .collect();
+        let Some((_, _, thread)) = identified.iter().max_by_key(|(n, _, _)| *n) else { return Ok(None) };
+        let started_by = identified.iter().filter(|(_, _, other)| other == thread).min_by_key(|(n, _, _)| *n);
+        Ok(started_by.map(|(_, name, _)| EarlierThread { thread: thread.clone(), started_by: (*name).to_owned() }))
+    }
+
     /// One keyed read of a session; absence means no such record.
     pub fn get(&self, name: &str) -> Result<Option<Resource<AgentSession>>, String> {
         let held = self.home.get(name).map_err(|error| format!("AgentSession `{name}`: {error}"))?;
@@ -407,6 +439,7 @@ pub fn register_subjects(registry: &mut VerbRegistry) -> Result<(), Duplicate> {
             session_address(text("convoy.home")?, text("convoy")?, text("role")?, text("resource.name")?)
         },
         described: &[],
+        parent: None,
     })
 }
 
@@ -537,6 +570,28 @@ pub enum Unanswered {
     Dropped(String),
     /// Anything else.
     Failed(String),
+    /// Admitted, and not answered yet: what it waits on (#4800). Asking again with the same key
+    /// reads the same request; its record's next change is when to look again.
+    Waiting(Box<Waiting>),
+}
+
+/// A request admitted to a service's inbox and not answered yet (#4800): which request, where it
+/// is held, whose inbox it waits in, and what is known there of the service that answers it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Waiting {
+    /// The request's record name, as its home stores it.
+    pub message: String,
+    /// The home that holds the request: its inbox's.
+    pub home: String,
+    /// What it waits on, said for a person.
+    pub reason: String,
+}
+
+/// A request to a service as admitted: its home, its record name there and its inbox.
+struct Sent {
+    home: String,
+    message: String,
+    inbox: Address,
 }
 
 impl Unanswered {
@@ -546,6 +601,7 @@ impl Unanswered {
             Self::Unreached { home, reason } => Self::Unreached { home, reason: reword(reason) },
             Self::Dropped(reason) => Self::Dropped(reword(reason)),
             Self::Failed(reason) => Self::Failed(reword(reason)),
+            Self::Waiting(waiting) => Self::Waiting(Box::new(Waiting { reason: reword(waiting.reason), ..*waiting })),
         }
     }
 }
@@ -554,6 +610,7 @@ impl std::fmt::Display for Unanswered {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Unreached { reason, .. } | Self::Dropped(reason) | Self::Failed(reason) => f.write_str(reason),
+            Self::Waiting(waiting) => f.write_str(&waiting.reason),
         }
     }
 }
@@ -636,6 +693,18 @@ pub struct MessagePrimitives {
     acknowledgements: tokio::sync::broadcast::Sender<()>,
     /// One follower of the Message log, shared by every reader woken by its commits.
     changes: flotilla_engine_store::watch::SharedChanges,
+    /// The service roles this home serves, by inbox, and how each stands (#4800).
+    served: Mutex<BTreeMap<Address, RoleState>>,
+}
+
+/// How a service role at this home stands (#4800), as its consumer says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RoleState {
+    /// Its consumer takes its inbox's requests as they arrive.
+    Serving,
+    /// Its consumer stopped, for this reason: nothing here answers its inbox, and a request to it
+    /// is refused.
+    Ended(String),
 }
 
 impl MessagePrimitives {
@@ -711,7 +780,24 @@ impl MessagePrimitives {
             keyed,
             attention_changes,
             acknowledgements: tokio::sync::broadcast::channel(16).0,
+            served: Mutex::new(BTreeMap::new()),
         })
+    }
+
+    /// Service role `inbox`'s consumer takes its requests here from now (#4800).
+    pub fn role_serving(&self, inbox: &Address) {
+        self.served.lock().expect("served roles").insert(inbox.clone(), RoleState::Serving);
+    }
+
+    /// Service role `inbox`'s consumer stopped for `reason` (#4800): a request to it is refused
+    /// from now, and its consumer's last act is to drop those it holds with the same reason.
+    pub fn role_ended(&self, inbox: &Address, reason: &str) {
+        self.served.lock().expect("served roles").insert(inbox.clone(), RoleState::Ended(reason.to_owned()));
+    }
+
+    /// How service role `inbox` stands here; none when no consumer of it has started here.
+    pub fn role_state(&self, inbox: &Address) -> Option<RoleState> {
+        self.served.lock().expect("served roles").get(inbox).cloned()
     }
 
     pub fn home(&self) -> &str {
@@ -992,13 +1078,17 @@ impl MessagePrimitives {
     }
 
     /// Asks the forge observer at `owner`, the home that observes `repository`'s change requests,
-    /// to look for a change request from `branch` of it, and waits for its answer (#3108): a
-    /// ChangeRequestBranch request to `host:<owner>/role:forge-observer` from the teardown role,
-    /// about the repository. `asking` names the question for whoever asks it, so asking it again
-    /// is the request already admitted. Answered, what it found is on the change requests'
-    /// records, read through their `by_branch` index. While the FleetDesignation is missing or
-    /// invalid the request waits for it, as message delivery does: a checkout's branch validation
-    /// then goes on once it is designated.
+    /// to look for a change request from `branch` of it (#3108): a ChangeRequestBranch request to
+    /// `host:<owner>/role:forge-observer` from the teardown role, about the repository. `asking`
+    /// names the question for whoever asks it, so asking it again is the request already admitted.
+    /// Answered, what it found is on the change requests' records, read through their `by_branch`
+    /// index. While the FleetDesignation is missing or invalid the request waits for it, as
+    /// message delivery does: a checkout's branch validation then goes on once it is designated.
+    ///
+    /// It does not wait for the answer (#4800): a request admitted and not answered yet is
+    /// [`Unanswered::Waiting`], naming the request, where it is held and what is known there of
+    /// the observer that answers it. Asking again once that request's record changes reads its
+    /// answer. A request whose observer stopped is dropped by it, or refused, with its reason.
     pub async fn observe_branch(
         &self,
         namespace: &str,
@@ -1011,11 +1101,38 @@ impl MessagePrimitives {
             self.designated_roles(namespace).await?;
             let body = flotilla_messaging::IntentRequest::ChangeRequestBranch { branch: branch.to_owned() };
             let key = format!("branch\0{repository}\0{branch}\0{asking}");
-            self.ask(namespace, owner, roles::forge_observer(owner)?, repository.clone(), body, Some(key)).await
+            let sent = self.send(namespace, owner, roles::forge_observer(owner)?, repository.clone(), body, Some(key)).await?;
+            match self.answer_at(&sent.home, &sent.message)? {
+                Some(RequestAnswer::Answered { .. }) => Ok(()),
+                Some(RequestAnswer::Dropped { reason }) => Err(Unanswered::Dropped(reason)),
+                Some(RequestAnswer::Failed { reason }) => Err(Unanswered::Failed(reason)),
+                held => Err(Unanswered::Waiting(Box::new(self.waiting(sent, held.is_some())))),
+            }
         };
-        looked_up
-            .await
-            .map_err(|unanswered| unanswered.reworded(|reason| format!("branch {branch} of {repository} could not be looked up: {reason}")))
+        looked_up.await.map_err(|unanswered| match unanswered {
+            waiting @ Unanswered::Waiting(_) => waiting,
+            unanswered => unanswered.reworded(|reason| format!("branch {branch} of {repository} could not be looked up: {reason}")),
+        })
+    }
+
+    /// What request `sent`, not answered yet, waits on, as this home knows it (#4800). A request
+    /// held here names how its service role stands here; one held at another home is known only
+    /// by its record, `recorded` once that home's log has brought it.
+    fn waiting(&self, sent: Sent, recorded: bool) -> Waiting {
+        let Sent { home, message, inbox } = sent;
+        let state = if home == self.home {
+            match self.role_state(&inbox) {
+                Some(RoleState::Serving) => "its consumer here is serving and has not answered it".to_owned(),
+                Some(RoleState::Ended(reason)) => format!("its consumer here stopped: {reason}"),
+                None => "no consumer of it has started here".to_owned(),
+            }
+        } else if recorded {
+            format!("{home} holds it and has not answered it")
+        } else {
+            format!("{home} admitted it, and its record has not reached this home yet")
+        };
+        let reason = format!("request {message} waits in {inbox} at {home}: {state}");
+        Waiting { message, home, reason }
     }
 
     /// The fleet roles once the FleetDesignation is designated: while it is missing or invalid,
@@ -1038,7 +1155,9 @@ impl MessagePrimitives {
     /// Sends `body` about `subject` to the service inbox `inbox` at `home` as the teardown role,
     /// and waits for its answer: the request as `home` writes it, read here at each commit of a
     /// Message. The request is named by `key`, so asking again is the request already admitted;
-    /// with none, each ask is a request of its own. The error is why it was not answered.
+    /// with none, each ask is a request of its own. The error is why it was not answered. A
+    /// request its service's consumer stopped before answering is dropped by it with the reason
+    /// (#4800), which ends the wait.
     async fn ask(
         &self,
         namespace: &str,
@@ -1049,6 +1168,33 @@ impl MessagePrimitives {
         key: Option<String>,
     ) -> Result<(), Unanswered> {
         use futures::StreamExt;
+        // Followed before the request is sent, so its answer cannot be missed.
+        let mut changes = self.changes.subscribe().map_err(|error| format!("follow the Message changes: {error}"))?;
+        let Sent { home: admitted, message, .. } = self.send(namespace, home, inbox, subject, body, key).await?;
+        loop {
+            match self.answer_at(&admitted, &message)? {
+                Some(RequestAnswer::Answered { .. }) => return Ok(()),
+                Some(RequestAnswer::Dropped { reason }) => return Err(Unanswered::Dropped(reason)),
+                Some(RequestAnswer::Failed { reason }) => return Err(Unanswered::Failed(reason)),
+                // Admitted at another home, it is here once that home's log is.
+                Some(RequestAnswer::Waiting) | None => {}
+            }
+            changes.next().await.ok_or_else(|| format!("the Message changes ended before request `{message}` was answered"))?;
+        }
+    }
+
+    /// Sends `body` about `subject` to the service inbox `inbox` at `home` as the teardown role:
+    /// the request as admitted, named by `key` so that sending again is the request already
+    /// admitted; with none, each send is a request of its own.
+    async fn send(
+        &self,
+        namespace: &str,
+        home: &str,
+        inbox: Address,
+        subject: Address,
+        body: flotilla_messaging::IntentRequest,
+        key: Option<String>,
+    ) -> Result<Sent, Unanswered> {
         let roles = self.roles(namespace).await?;
         let sender = roles.address("teardown").ok_or("the teardown role is not declared")?;
         let key = key.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
@@ -1059,8 +1205,6 @@ impl MessagePrimitives {
         let revision = flotilla_address::Revision::new(name.clone()).map_err(|error| error.to_string())?;
         intent.references.push(flotilla_messaging::IntentReference::subject(subject, revision));
         intent.request = Some(body);
-        // Followed before the request is sent, so its answer cannot be missed.
-        let mut changes = self.changes.subscribe().map_err(|error| format!("follow the Message changes: {error}"))?;
         let admitted = if home == self.home {
             self.admit(&name, &intent).await.map_err(|error| error.to_string())?
         } else {
@@ -1070,16 +1214,7 @@ impl MessagePrimitives {
             })?
         };
         let message = Address::message(&inbox, &admitted.record).map_err(|error| error.to_string())?.as_str().to_owned();
-        loop {
-            match self.answer_at(&admitted.home, &message)? {
-                Some(RequestAnswer::Answered { .. }) => return Ok(()),
-                Some(RequestAnswer::Dropped { reason }) => return Err(Unanswered::Dropped(reason)),
-                Some(RequestAnswer::Failed { reason }) => return Err(Unanswered::Failed(reason)),
-                // Admitted at another home, it is here once that home's log is.
-                Some(RequestAnswer::Waiting) | None => {}
-            }
-            changes.next().await.ok_or_else(|| format!("the Message changes ended before request `{message}` was answered"))?;
-        }
+        Ok(Sent { home: admitted.home, message, inbox })
     }
 
     /// What request `message`, homed at `home`, has come to as this home holds it; none while
@@ -1127,10 +1262,7 @@ impl MessagePrimitives {
         for inbox in self.person_inboxes(namespace).await? {
             waiting.extend(self.pending_in(&inbox)?);
         }
-        // Each home's messages in its admission order, as one listing.
-        let homes = self.service.homes();
-        let place = |home: &str| homes.iter().position(|followed| followed == home);
-        waiting.sort_by_key(|(home, message)| (place(home), message.spec().admitted_seq));
+        self.in_admission_order(&mut waiting, |message| message.spec().admitted_seq);
         Ok(waiting)
     }
 
@@ -1288,8 +1420,8 @@ impl MessagePrimitives {
     }
 
     /// [`Self::admit`] of a notice that a later revision of its subject replaces: an intent naming
-    /// nothing it supersedes supersedes the newest open message from its sender about its subject,
-    /// as its admission's own write finds it.
+    /// nothing it supersedes supersedes the newest open message from its sender about its subject
+    /// admitted here, as its admission's own write finds it.
     pub async fn admit_succeeding(&self, name: &str, intent: &flotilla_messaging::Intent) -> Result<(), ResourceError> {
         self.admit_by(name, intent, SubjectRule::Succession).await.map(drop)
     }
@@ -1303,6 +1435,10 @@ impl MessagePrimitives {
         rule: SubjectRule,
     ) -> Result<(String, flotilla_messaging::Admitted), ResourceError> {
         intent.validate().map_err(ResourceError::invalid)?;
+        // A request to a service role whose consumer here stopped would wait for nobody (#4800).
+        if let Some(RoleState::Ended(reason)) = self.role_state(&intent.inbox) {
+            return Err(ResourceError::invalid(format!("{} at {} stopped, so nothing here answers it: {reason}", intent.inbox, self.home)));
+        }
         // A message about a subject revision replaces an undelivered one from the same sender to the
         // same receiver about it, and is suppressed while a delivered one awaits its answer
         // (ADR 0055), as its admission's own write decides; one that names what it supersedes
@@ -1629,23 +1765,41 @@ impl MessagePrimitives {
         Ok(found.map(|(home, version)| (id, home, version)))
     }
 
-    /// The messages of `inbox` in `label`, in admission order, at every followed home, with
-    /// their homes: read through the inbox's index, loading only those rows.
+    /// The messages of `inbox` in `label`, at every followed home, with their homes, in
+    /// [`Self::in_admission_order`]: read through the inbox's index, loading only those rows.
     pub fn in_inbox(&self, inbox: &Address, label: MessageLabel) -> Result<Vec<(String, Resource<Message>)>, String> {
         let mut out = Vec::new();
         self.walk(&MessageSpec::by_inbox(inbox, &label), false, |home, message| {
             out.push((home, message));
             true
         })?;
+        self.in_admission_order(&mut out, |message| message.spec().admitted_seq);
         Ok(out)
     }
 
-    /// The pending messages in `inbox`, in admission order, with their homes.
+    /// `rows` of several homes a home at a time, in the order this replica follows the homes, and
+    /// each home's in its admission order: one home's admission order says nothing of another's.
+    fn in_admission_order<T>(&self, rows: &mut [(String, T)], admitted: impl Fn(&T) -> u64) {
+        let homes = self.service.homes();
+        let place = |home: &str| homes.iter().position(|followed| followed == home);
+        rows.sort_by_cached_key(|(home, row)| (place(home), admitted(row)));
+    }
+
+    /// The latest of `rows`, as [`flotilla_messaging::latest_admitted`] picks it.
+    fn latest_admitted(&self, rows: Vec<(String, Resource<Message>)>) -> Result<Option<(String, Resource<Message>)>, ResourceError> {
+        let created = self.created_of(&rows)?;
+        let latest = flotilla_messaging::latest_admitted(rows.into_iter().zip(created), |((home, message), created)| {
+            (home.clone(), message.spec().admitted_seq, *created)
+        });
+        Ok(latest.map(|(row, _)| row))
+    }
+
+    /// The pending messages in `inbox`, with their homes, in [`Self::in_admission_order`].
     pub fn pending_in(&self, inbox: &Address) -> Result<Vec<(String, Resource<Message>)>, String> {
         self.in_inbox(inbox, MessageLabel::Pending)
     }
 
-    /// Every message in `inbox` in each state, a state at a time, each in admission order.
+    /// Every message in `inbox` in each state, a state at a time, each in [`Self::in_admission_order`].
     pub fn inbox_messages(&self, inbox: &Address) -> Result<Vec<(String, Resource<Message>)>, String> {
         let mut all = Vec::new();
         for label in [MessageLabel::Pending, MessageLabel::Awaiting, MessageLabel::Settled, MessageLabel::Dropped] {
@@ -1654,21 +1808,26 @@ impl MessagePrimitives {
         Ok(all)
     }
 
-    /// The open messages in `inbox`, Pending then Awaiting, each in admission order.
+    /// The open messages in `inbox`, Pending then Awaiting, each in [`Self::in_admission_order`].
     pub fn open_in(&self, inbox: &Address) -> Result<Vec<(String, Resource<Message>)>, String> {
         let mut open = self.in_inbox(inbox, MessageLabel::Pending)?;
         open.extend(self.in_inbox(inbox, MessageLabel::Awaiting)?);
         Ok(open)
     }
 
-    /// The last message of `inbox` admitted among those in `label`, read from the top of its
-    /// index.
-    pub fn newest_in(&self, inbox: &Address, label: MessageLabel) -> Result<Option<(String, Resource<Message>)>, String> {
-        let mut newest = None;
-        self.walk(&MessageSpec::by_inbox(inbox, &label), true, |home, message| {
-            newest = Some((home, message));
-            false
-        })?;
+    /// Each followed home's last message of `inbox` admitted among those in `label`, read from
+    /// the top of its index at that home: no one of them is last across homes.
+    pub fn newest_in(&self, inbox: &Address, label: MessageLabel) -> Result<Vec<(String, Resource<Message>)>, String> {
+        let query = MessageSpec::by_inbox(inbox, &label);
+        let read = self.read().map_err(|error| error.to_string())?;
+        let mut newest = Vec::new();
+        for home in read.homes() {
+            read.walk_at::<_, Resource<Message>>(&query, home, true, |message| {
+                newest.push((message.home.to_string(), Resource::clone(&message.value)));
+                false
+            })
+            .map_err(|error| error.to_string())?;
+        }
         Ok(newest)
     }
 
@@ -1954,7 +2113,7 @@ impl MessagePrimitives {
         Ok(rows
             .into_iter()
             .zip(created)
-            .filter_map(|((_, resource), created)| standing(seats.get(&resource.spec().inbox)?.clone(), &resource, created))
+            .filter_map(|((home, resource), created)| standing(seats.get(&resource.spec().inbox)?.clone(), &home, &resource, created))
             .collect())
     }
 
@@ -1970,42 +2129,45 @@ impl MessagePrimitives {
         let mut sent = Vec::new();
         for (inbox, receiver, record) in named_inboxes(&roles, named) {
             let Some((id, home)) = self.locate_in(&inbox, record).map_err(ResourceError::other)? else { continue };
-            let Some((_, created, resource)) = self.load_at(id, home)? else { continue };
-            sent.extend(sent_message(receiver.to_owned(), &resource, created));
+            let Some((home, created, resource)) = self.load_at(id, home)? else { continue };
+            sent.extend(sent_message(receiver.to_owned(), &home, &resource, created));
         }
         Ok(sent)
     }
 
-    /// The last message admitted to `intent`'s inbox from its sender that is still waiting for
-    /// delivery: read through the inbox's pending index.
+    /// The latest message admitted to `intent`'s inbox from its sender that is still waiting for
+    /// delivery, as [`Self::latest_admitted`] picks it: read through the inbox's pending index.
     pub fn undelivered_from(&self, intent: &flotilla_messaging::Intent) -> Result<Option<flotilla_messaging::SentMessage>, ResourceError> {
-        let Some(row) = self
+        let from: Vec<_> = self
             .pending_in(&intent.inbox)
             .map_err(ResourceError::other)?
             .into_iter()
-            .rfind(|(_, message)| message.spec().sender == intent.sender)
-        else {
-            return Ok(None);
-        };
+            .filter(|(_, message)| message.spec().sender == intent.sender)
+            .collect();
+        let Some(row) = self.latest_admitted(from)? else { return Ok(None) };
         let created = self.created_of(std::slice::from_ref(&row))?;
-        Ok(created.into_iter().next().and_then(|created| sent_message(intent.inbox.to_string(), &row.1, created)))
+        Ok(created.into_iter().next().and_then(|created| sent_message(intent.inbox.to_string(), &row.0, &row.1, created)))
     }
 
-    /// The last open message admitted to `inbox` from `sender` that expects a reply and refers to
-    /// one of `about`, at any revision: its record name. Read through the inbox's open indexes.
+    /// The latest open message admitted to `inbox` from `sender` that expects a reply and refers
+    /// to one of `about`, at any revision, as [`Self::latest_admitted`] picks it: its record name.
+    /// Read through the inbox's open indexes.
     pub fn awaited_reply_from(&self, sender: &Address, inbox: &Address, about: &[Address]) -> Result<Option<String>, ResourceError> {
-        let found = self.open_in(inbox).map_err(ResourceError::other)?.into_iter().filter_map(|(_, message)| {
-            let spec = message.spec();
-            let refers = spec.references.iter().any(|reference| about.contains(&reference.address));
-            let awaited = spec.sender == *sender && spec.expectation == Expectation::Reply && refers;
-            let admitted = spec.admitted_seq;
-            awaited.then_some((admitted, message))
-        });
-        Ok(found.max_by_key(|(admitted, _)| *admitted).and_then(|(_, message)| record_name(message.name())))
+        let awaited: Vec<_> = self
+            .open_in(inbox)
+            .map_err(ResourceError::other)?
+            .into_iter()
+            .filter(|(_, message)| {
+                let spec = message.spec();
+                let refers = spec.references.iter().any(|reference| about.contains(&reference.address));
+                spec.sender == *sender && spec.expectation == Expectation::Reply && refers
+            })
+            .collect();
+        Ok(self.latest_admitted(awaited)?.and_then(|(_, message)| record_name(message.name())))
     }
 
     /// The messages to `seats` (old crew addresses) still waiting for delivery that a supervisor
-    /// sent and no fleet role did: each seat's pending index, in admission order.
+    /// sent and no fleet role did: each seat's pending index, in [`Self::in_admission_order`].
     pub async fn queued_briefs(&self, namespace: &str, seats: &[String]) -> Result<Vec<flotilla_messaging::SentMessage>, ResourceError> {
         let roles = self.roles(namespace).await.map_err(ResourceError::invalid)?;
         let mut briefs = Vec::new();
@@ -2027,10 +2189,14 @@ impl MessagePrimitives {
                 })
                 .collect();
             let created = self.created_of(&rows)?;
-            briefs.extend(rows.iter().zip(created).filter_map(|((_, message), created)| sent_message(seat.clone(), message, created)));
+            briefs.extend(
+                rows.iter()
+                    .zip(created)
+                    .filter_map(|((home, message), created)| Some((home.clone(), sent_message(seat.clone(), home, message, created)?))),
+            );
         }
-        briefs.sort_by_key(|brief| brief.standing.accepted_sequence);
-        Ok(briefs)
+        self.in_admission_order(&mut briefs, |brief| brief.standing.accepted_sequence);
+        Ok(briefs.into_iter().map(|(_, brief)| brief).collect())
     }
 
     /// The newest message delivered to `seat` (an old crew address) that a supervisor sent and no
@@ -2066,10 +2232,10 @@ impl MessagePrimitives {
         .map_err(ResourceError::other)?;
         let Some(row) = found else { return Ok(None) };
         let created = self.created_of(std::slice::from_ref(&row))?;
-        Ok(created.into_iter().next().and_then(|created| standing(seat.to_owned(), &row.1, created)))
+        Ok(created.into_iter().next().and_then(|created| standing(seat.to_owned(), &row.0, &row.1, created)))
     }
 
-    /// Each of `inboxes`' open messages, the last one admitted among those settled and the one
+    /// Each of `inboxes`' open messages, each home's last admitted among those settled and the one
     /// delivered last and not dropped since; then each `named` message by its exact identity,
     /// each held with its home.
     fn seat_rows(
@@ -2322,7 +2488,7 @@ fn inbox_change(followed: Vec<flotilla_engine_store::follow::Followed>) -> Optio
 }
 
 /// Where a message created at `created` stands, read as in `seat`'s inbox.
-fn standing(seat: String, resource: &Resource<Message>, created: CreatedAt) -> Option<flotilla_messaging::SeatMessage> {
+fn standing(seat: String, home: &str, resource: &Resource<Message>, created: CreatedAt) -> Option<flotilla_messaging::SeatMessage> {
     let Some(name) = record_name(resource.name()) else {
         tracing::debug!(message = resource.name(), "an engine message with no record name is not read at a seat");
         return None;
@@ -2332,6 +2498,7 @@ fn standing(seat: String, resource: &Resource<Message>, created: CreatedAt) -> O
         name,
         phase: view::old_phase(resource),
         reason: view::old_reason(resource),
+        home: home.to_owned(),
         accepted_sequence: resource.spec().admitted_seq,
         created: created.to_datetime(),
         since: view::since(resource),
@@ -2340,8 +2507,8 @@ fn standing(seat: String, resource: &Resource<Message>, created: CreatedAt) -> O
 }
 
 /// A message read as in `seat`: where it stands, with its body and the message it supersedes.
-fn sent_message(seat: String, resource: &Resource<Message>, created: CreatedAt) -> Option<flotilla_messaging::SentMessage> {
-    let standing = standing(seat, resource, created)?;
+fn sent_message(seat: String, home: &str, resource: &Resource<Message>, created: CreatedAt) -> Option<flotilla_messaging::SentMessage> {
+    let standing = standing(seat, home, resource, created)?;
     let spec = resource.spec();
     Some(flotilla_messaging::SentMessage {
         standing,

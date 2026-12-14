@@ -225,7 +225,7 @@ async fn messages_reach_a_peer_by_log_following() {
     a.dispatch(CrewMix::CoderReviewer, DUMMY_FULFILMENT_KIND).await;
     a.wait("a message at its home", |_: &flotilla_resources::ResourceObject<flotilla_resources::Message>| true).await;
     let sent = message_names(&a).await;
-    let _peering = TestDaemon::peer(&a, &b).await;
+    let _peering = TestDaemon::link(&a, &b).await;
     for name in &sent {
         b.wait("the message at the peer", |message: &flotilla_resources::ResourceObject<flotilla_resources::Message>| {
             message.metadata.name == *name
@@ -361,7 +361,7 @@ async fn vessels_and_terminal_sessions_reach_a_peer_by_log_following() {
     a.wait("a vessel at its home", |_: &flotilla_resources::ResourceObject<Vessel>| true).await;
     a.wait("a terminal session at its home", |_: &flotilla_resources::ResourceObject<TerminalSession>| true).await;
     let (vessels, sessions) = (names_of(a.list::<Vessel>().await), names_of(a.list::<TerminalSession>().await));
-    let _peering = TestDaemon::peer(&a, &b).await;
+    let _peering = TestDaemon::link(&a, &b).await;
     for name in &vessels {
         b.wait("the vessel at the peer", |vessel: &flotilla_resources::ResourceObject<Vessel>| vessel.metadata.name == *name).await;
     }

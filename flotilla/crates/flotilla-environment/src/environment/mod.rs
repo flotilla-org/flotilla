@@ -631,17 +631,7 @@ pub trait ProvisionedEnvironment: Send + Sync {
     fn power(&self) -> Option<Arc<dyn power::VesselPower>> {
         None
     }
-    /// Explicit permission to reach an existing terminal independently of the
-    /// resident vessel agent. A diagnostic runner alone grants no such access.
-    fn terminal_route(&self) -> Option<&dyn ProviderTerminalRoute> {
-        None
-    }
     fn fallback_runner(&self) -> Option<Arc<dyn CommandRunner>> {
-        None
-    }
-    /// A shell that reaches the vessel without its agent, telling the person why: `reason`, the
-    /// agent's own failure.
-    fn fallback_shell_plan(&self, _cwd: &Path, _reason: &str) -> Option<flotilla_protocol::ResolvedAttachPlan> {
         None
     }
     /// Send all the vessel's egress to a proxy, carrying its client credential, and trust the
@@ -669,20 +659,6 @@ impl std::fmt::Debug for EgressCapture {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EgressCapture").field("upstream", &self.upstream).finish_non_exhaustive()
     }
-}
-
-/// Provider-owned transport to existing Cleat terminals on one live backing.
-/// Consumers validate the realised backing, selected session and current endpoint
-/// before asking for a plan. Implementations must never create or replace a session.
-pub trait ProviderTerminalRoute: Send + Sync {
-    /// Terminal inventory/preflight only; does not change the general agent runner.
-    fn terminal_runner(&self) -> Arc<dyn CommandRunner>;
-    fn attach_plan(
-        &self,
-        endpoint: &flotilla_protocol::result_set::CleatEndpoint,
-        client: &Path,
-        seat: flotilla_protocol::commands::AttachMode,
-    ) -> Result<flotilla_protocol::ResolvedAttachPlan, String>;
 }
 
 /// Decode the preceding checkout configuration at its admission seam. Building

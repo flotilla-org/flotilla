@@ -8,7 +8,7 @@ description = "Verb presentation and view files: their types, their schema, and 
 # Light: a crate declaring verbs takes it through flotilla-verbs, so it reaches no other flotilla
 # crate but the CBOR profile, and parses no YAML; flotilla-presentation-bake does that at build time.
 [dependencies]
-flotilla-cbor = { path = "../flotilla-cbor" }
+flotilla-cbor = { workspace = true }
 schemars = "1"
 serde = { workspace = true }
 serde_json = { workspace = true }

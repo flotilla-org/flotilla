@@ -10,6 +10,7 @@ aws-lc-provider = ["rigging-tls/aws-lc-provider"]
 skip-no-sandbox-tests = ["flotilla-store/skip-no-sandbox-tests"]
 
 [dependencies]
+flotilla-address = { path = "../flotilla-address" }
 flotilla-observation = { path = "../flotilla-observation" }
 flotilla-change-request = { path = "../flotilla-change-request" }
 sysinfo = "0.38.4"
@@ -48,7 +49,7 @@ flotilla-protocol-testkit = { path = "../flotilla-protocol-testkit" }
 flotilla-store-testkit = { path = "../flotilla-store-testkit" }
 tokio = { workspace = true, features = ["test-util"] }
 tempfile = { workspace = true }
-hegeltest = "=0.48.1"
+hegeltest = { workspace = true }
 
 [lints]
 workspace = true

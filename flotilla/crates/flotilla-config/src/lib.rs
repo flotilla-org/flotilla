@@ -19,7 +19,6 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
-use flotilla_protocol::NodeId;
 use flotilla_resources::RepositoryVcsSpec;
 use provider_config::{AiUtilityConfig, ChangeRequestConfig, CloudAgentConfig, IssueTrackerConfig, TerminalPoolConfig};
 use serde::{Deserialize, Serialize};
@@ -204,12 +203,10 @@ pub struct HostsConfig {
 pub struct RemoteHostConfig {
     pub hostname: String,
     pub expected_host_name: String,
-    #[serde(default)]
-    pub expected_node_id: Option<NodeId>,
     pub user: Option<String>,
     pub ssh_multiplex: Option<bool>,
     /// This host has no flotillad. The owning daemon may use SSH to actuate
-    /// host-direct placements there, but it must not enter the peer mesh.
+    /// host-direct placements there, but it has no front door.
     pub ssh_host: bool,
     /// What the host supplies to commands flotilla runs there (#3722).
     pub supplies: Vec<HostSupply>,
@@ -300,8 +297,6 @@ struct RawHostsConfig {
 struct RawRemoteHostConfig {
     hostname: String,
     expected_host_name: Option<String>,
-    #[serde(default)]
-    expected_node_id: Option<NodeId>,
     user: Option<String>,
     ssh_multiplex: Option<bool>,
     #[serde(default)]
@@ -333,7 +328,6 @@ impl<'de> Deserialize<'de> for HostsConfig {
                     RemoteHostConfig {
                         hostname: host.hostname,
                         expected_host_name,
-                        expected_node_id: host.expected_node_id,
                         user: host.user,
                         ssh_multiplex: host.ssh_multiplex,
                         ssh_host: host.ssh_host,
@@ -734,6 +728,27 @@ struct ObservationRootsFile {
     paths: Vec<PathBuf>,
 }
 
+/// The clone of its bootstrap repository a Project registered on this host follows (#4798): its
+/// refresh reads this checkout and no other clone of the repository.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FollowedBootstrap {
+    pub namespace: String,
+    pub name: String,
+    /// The bootstrap Repository's key.
+    pub repository: String,
+    /// The followed clone's root, as this host's physical path.
+    pub checkout: PathBuf,
+}
+
+/// Host-local record of the clone each Project follows, written only by the daemon.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectBootstrapsFile {
+    #[serde(default)]
+    projects: Vec<FollowedBootstrap>,
+}
+
 /// One persisted open View (ADR 0013). The address stays a raw string here:
 /// an entry with an unknown or malformed address must degrade to that one
 /// view rendering an error state, never invalidate the whole file.
@@ -763,6 +778,7 @@ pub struct ConfigStore {
     state_dir: DaemonHostPath,
     global_config: OnceLock<Mutex<FlotillaConfig>>,
     observation_roots: Mutex<()>,
+    project_bootstraps: Mutex<()>,
     checkout_configs: Mutex<HashMap<PathBuf, RepositoryVcsSpec>>,
 }
 
@@ -775,6 +791,7 @@ impl ConfigStore {
             state_dir,
             global_config: OnceLock::new(),
             observation_roots: Mutex::new(()),
+            project_bootstraps: Mutex::new(()),
             checkout_configs: Mutex::new(HashMap::new()),
         }
     }
@@ -840,17 +857,50 @@ impl ConfigStore {
     fn save_observation_roots(&self, mut paths: Vec<PathBuf>) -> Result<(), String> {
         paths.sort();
         paths.dedup();
+        self.write_toml_atomically(&self.observation_roots_file(), &ObservationRootsFile { paths })
+    }
+
+    /// Writes `contents` to `file` in the config directory as TOML, replacing it whole through a
+    /// temporary file so a reader never sees it half-written.
+    fn write_toml_atomically(&self, file: &DaemonHostPath, contents: &impl Serialize) -> Result<(), String> {
         std::fs::create_dir_all(self.base.as_path()).map_err(|error| format!("failed to create {}: {error}", self.base))?;
-        let file = self.observation_roots_file();
-        let content =
-            toml::to_string_pretty(&ObservationRootsFile { paths }).map_err(|error| format!("failed to encode {file}: {error}"))?;
+        let content = toml::to_string_pretty(contents).map_err(|error| format!("failed to encode {file}: {error}"))?;
         let temporary = file.as_path().with_extension(format!("toml.tmp-{}", uuid::Uuid::new_v4()));
-        std::fs::write(&temporary, content).map_err(|error| format!("failed to write temporary observation roots file: {error}"))?;
+        std::fs::write(&temporary, content).map_err(|error| format!("failed to write temporary file for {file}: {error}"))?;
         if let Err(error) = std::fs::rename(&temporary, file.as_path()) {
             let _ = std::fs::remove_file(&temporary);
             return Err(format!("failed to replace {file}: {error}"));
         }
         Ok(())
+    }
+
+    fn project_bootstraps_file(&self) -> DaemonHostPath {
+        self.base.join("project-bootstraps.toml")
+    }
+
+    /// Every Project's followed clone on this host (#4798).
+    pub fn load_followed_bootstraps(&self) -> Result<Vec<FollowedBootstrap>, String> {
+        let file = self.project_bootstraps_file();
+        let content = match std::fs::read_to_string(file.as_path()) {
+            Ok(content) => content,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(format!("failed to read {file}: {error}")),
+        };
+        let parsed: ProjectBootstrapsFile = toml::from_str(&content).map_err(|error| format!("failed to parse {file}: {error}"))?;
+        Ok(parsed.projects)
+    }
+
+    /// Record that a Project follows `followed.checkout`, replacing what it followed before.
+    pub fn follow_bootstrap(&self, followed: FollowedBootstrap) -> Result<(), String> {
+        let _guard = self.project_bootstraps.lock().expect("project bootstraps mutex poisoned");
+        let mut projects = self.load_followed_bootstraps()?;
+        if projects.contains(&followed) {
+            return Ok(());
+        }
+        projects.retain(|existing| existing.namespace != followed.namespace || existing.name != followed.name);
+        projects.push(followed);
+        projects.sort_by(|left, right| (&left.namespace, &left.name).cmp(&(&right.namespace, &right.name)));
+        self.write_toml_atomically(&self.project_bootstraps_file(), &ProjectBootstrapsFile { projects })
     }
 
     fn open_views_file(&self) -> DaemonHostPath {

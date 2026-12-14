@@ -81,9 +81,7 @@ pub enum SubCommand {
     Watch,
     /// Block until one condition leaf becomes true
     Wait(WaitArgs),
-    /// Show the daemon's current multi-host routing view
-    Topology(TopologyArgs),
-    /// Read structured daemon logs from this host or a peer
+    /// Read structured daemon logs from this host or another
     Logs(LogsArgs),
     /// Show fleet-wide host health without collapsing independent observations
     Fleet {
@@ -190,13 +188,6 @@ pub struct WaitArgs {
 }
 
 #[derive(clap::Args)]
-pub struct TopologyArgs {
-    /// Output the topology as a Graphviz DOT graph
-    #[arg(long, conflicts_with = "json")]
-    pub dot: bool,
-}
-
-#[derive(clap::Args)]
 pub struct LogsArgs {
     /// Peer host name; omit to read this host
     #[arg(long)]
@@ -250,14 +241,13 @@ pub struct AttachArgs {
     /// Take control and demote every other driver to watcher
     #[arg(long, conflicts_with_all = ["watch", "strict"])]
     pub take: bool,
-    /// Convoy, vessel, role, terminal session, unique prefix, or a convoy or session address
+    /// When the session ends, select again by the reference and view what it selects, waiting
+    /// while it selects nothing
+    #[arg(long)]
+    pub follow: bool,
+    /// A session, role, convoy, vessel or project address; a terminal or agent session name; or
+    /// a convoy name, convoy/role, convoy/vessel/role, role@project or role
     pub reference: String,
-    /// Internal attach mode used by temporary TUI excursions.
-    #[arg(long, hide = true)]
-    pub transient: bool,
-    /// Restrict internal attach resolution to the daemon owning this row.
-    #[arg(long, hide = true)]
-    pub host: Option<String>,
 }
 
 #[derive(clap::Args)]
@@ -644,7 +634,7 @@ pub struct ResourceListArgs {
     /// Resource namespace
     #[arg(long, default_value = "flotilla")]
     pub namespace: String,
-    /// Route the query to a peer host
+    /// Run the query at another host
     #[arg(long)]
     pub host: Option<String>,
     /// Show only records authored by the queried host
@@ -664,7 +654,7 @@ pub struct ResourceGetArgs {
     /// Resource namespace
     #[arg(long, default_value = "flotilla")]
     pub namespace: String,
-    /// Route the query to a peer host
+    /// Run the query at another host
     #[arg(long)]
     pub host: Option<String>,
 }
@@ -689,7 +679,7 @@ pub struct ResourceManifestResolutionArgs {
     /// Resource namespace
     #[arg(long, default_value = "flotilla")]
     pub namespace: String,
-    /// Route the mutation to a peer host
+    /// Run the mutation at another host
     #[arg(long)]
     pub host: Option<String>,
 }
@@ -703,7 +693,7 @@ pub struct ResourceWatchArgs {
     /// Resource namespace
     #[arg(long, default_value = "flotilla")]
     pub namespace: String,
-    /// Route the watch to a peer host
+    /// Run the watch at another host
     #[arg(long)]
     pub host: Option<String>,
     /// Include read-only replicas from peer roots
@@ -740,7 +730,7 @@ pub struct ResourceRemoveRemoteArgs {
     /// Resource namespace
     #[arg(long, default_value = "flotilla")]
     pub namespace: String,
-    /// Route the mutation to a peer host
+    /// Run the mutation at another host
     #[arg(long)]
     pub host: Option<String>,
 }
@@ -753,7 +743,7 @@ pub struct ResourceApplyArgs {
     /// Default namespace when metadata.namespace is omitted
     #[arg(long, default_value = "flotilla")]
     pub namespace: String,
-    /// Route the mutation to a peer host
+    /// Run the mutation at another host
     #[arg(long)]
     pub host: Option<String>,
 }
@@ -770,7 +760,7 @@ pub struct ResourceStatusPatchArgs {
     /// Resource namespace
     #[arg(long, default_value = "flotilla")]
     pub namespace: String,
-    /// Route the mutation to a peer host
+    /// Run the mutation at another host
     #[arg(long)]
     pub host: Option<String>,
 }
@@ -1032,27 +1022,6 @@ mod tests {
     }
 
     #[test]
-    fn cli_parses_topology_subcommand() {
-        let cli = Cli::try_parse_from(["flotilla", "topology"]).expect("topology cli should parse");
-        assert!(matches!(cli.command, Some(SubCommand::Topology(TopologyArgs { dot: false }))));
-        assert!(!cli.json);
-    }
-
-    #[test]
-    fn cli_parses_topology_with_global_json() {
-        let cli = Cli::try_parse_from(["flotilla", "topology", "--json"]).expect("topology json should parse");
-        assert!(matches!(cli.command, Some(SubCommand::Topology(TopologyArgs { dot: false }))));
-        assert!(cli.json);
-    }
-
-    #[test]
-    fn cli_parses_topology_dot() {
-        let cli = Cli::try_parse_from(["flotilla", "topology", "--dot"]).expect("topology dot should parse");
-        assert!(matches!(cli.command, Some(SubCommand::Topology(TopologyArgs { dot: true }))));
-        assert!(!cli.json);
-    }
-
-    #[test]
     fn cli_parses_remote_filtered_logs() {
         let cli = Cli::try_parse_from([
             "flotilla",
@@ -1064,7 +1033,7 @@ mod tests {
             "--level",
             "warn",
             "--target",
-            "flotilla_daemon::peer",
+            "flotilla_daemon::server",
         ])
         .expect("logs cli should parse");
 
@@ -1078,7 +1047,7 @@ mod tests {
             })) if host == "feta"
                 && since == std::time::Duration::from_secs(7200)
                 && level == "warn"
-                && target == "flotilla_daemon::peer"
+                && target == "flotilla_daemon::server"
         ));
     }
 
@@ -1290,7 +1259,7 @@ mod tests {
         let cli = Cli::try_parse_from(["flotilla", "attach", "convoy-a/implement/coder"]).expect("attach cli should parse");
         assert!(matches!(
             cli.command,
-            Some(SubCommand::Attach(AttachArgs { reference, watch: false, strict: false, take: false, transient: false, host: None }))
+            Some(SubCommand::Attach(AttachArgs { reference, watch: false, strict: false, take: false, follow: false }))
                 if reference == "convoy-a/implement/coder"
         ));
         assert_eq!(attach_mode(false, false, false), flotilla_protocol::commands::AttachMode::Shared);
@@ -1302,20 +1271,20 @@ mod tests {
             Cli::try_parse_from(["flotilla", "attach", "--strict", "convoy-a/implement/coder"]).expect("strict attach cli should parse");
         assert!(matches!(
             strict.command,
-            Some(SubCommand::Attach(AttachArgs { reference, watch: false, strict: true, take: false, transient: false, host: None }))
+            Some(SubCommand::Attach(AttachArgs { reference, watch: false, strict: true, take: false, follow: false }))
                 if reference == "convoy-a/implement/coder"
         ));
         let take = Cli::try_parse_from(["flotilla", "attach", "--take", "convoy-a/implement/coder"]).expect("take attach cli should parse");
         assert!(matches!(
             take.command,
-            Some(SubCommand::Attach(AttachArgs { reference, watch: false, strict: false, take: true, transient: false, host: None }))
+            Some(SubCommand::Attach(AttachArgs { reference, watch: false, strict: false, take: true, follow: false }))
                 if reference == "convoy-a/implement/coder"
         ));
         let watch =
             Cli::try_parse_from(["flotilla", "attach", "--watch", "convoy-a/implement/coder"]).expect("watch attach cli should parse");
         assert!(matches!(
             watch.command,
-            Some(SubCommand::Attach(AttachArgs { reference, watch: true, strict: false, take: false, transient: false, host: None }))
+            Some(SubCommand::Attach(AttachArgs { reference, watch: true, strict: false, take: false, follow: false }))
                 if reference == "convoy-a/implement/coder"
         ));
         assert_eq!(attach_mode(true, false, false), flotilla_protocol::commands::AttachMode::Watch);
@@ -1474,28 +1443,6 @@ mod tests {
             "status",
         ])
         .is_err());
-    }
-
-    #[test]
-    fn cli_parses_internal_transient_attach_target() {
-        let cli = Cli::try_parse_from(["flotilla", "attach", "--transient", "--host", "feta", "terminal-scratch"])
-            .expect("transient attach cli should parse");
-        assert!(matches!(
-            cli.command,
-            Some(SubCommand::Attach(AttachArgs { reference, watch: false, strict: false, take: false, transient: true, host: Some(host) }))
-                if reference == "terminal-scratch" && host == "feta"
-        ));
-    }
-
-    #[test]
-    fn cli_parses_host_qualified_materialize_recipe() {
-        let cli = Cli::try_parse_from(["flotilla", "attach", "--host", "feta", "terminal-scratch"])
-            .expect("host-qualified attach cli should parse");
-        assert!(matches!(
-            cli.command,
-            Some(SubCommand::Attach(AttachArgs { reference, watch: false, strict: false, take: false, transient: false, host: Some(host) }))
-                if reference == "terminal-scratch" && host == "feta"
-        ));
     }
 
     #[test]
@@ -1736,8 +1683,8 @@ mod tests {
 
     #[test]
     fn cli_global_json_before_subcommand() {
-        let cli = Cli::try_parse_from(["flotilla", "--json", "topology"]).expect("json before subcommand should parse");
-        assert!(matches!(cli.command, Some(SubCommand::Topology(TopologyArgs { dot: false }))));
+        let cli = Cli::try_parse_from(["flotilla", "--json", "status"]).expect("json before subcommand should parse");
+        assert!(matches!(cli.command, Some(SubCommand::Status)));
         assert!(cli.json);
     }
 

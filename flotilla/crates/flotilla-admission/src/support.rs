@@ -11,7 +11,6 @@ use flotilla_resources::FulfilmentKind;
 use flotilla_resources::FulfilmentKindSpec;
 use flotilla_resources::FulfilmentRealisation;
 use flotilla_resources::Host as ResourceHost;
-use flotilla_resources::HostStatus;
 use flotilla_resources::HostStatus as ResourceHostStatus;
 use flotilla_resources::InputMeta;
 use flotilla_resources::ObservedCheckoutSpec as ResourceObservedCheckoutSpec;
@@ -252,19 +251,6 @@ pub fn unready_placement_refusal(
         }
     }
     Some(reason)
-}
-
-/// Whether the target host has room, from its status: whether its observer judged it below the
-/// free-space floor. Unknown refuses.
-pub fn check_placement_capacity(target_host: &PlacementTargetHost, status: Option<&HostStatus>) -> Result<(), String> {
-    let host = &target_host.display_name;
-    match status.and_then(|status| status.below_free_space_floor) {
-        Some(false) => Ok(()),
-        Some(true) => Err(format!(
-            "placement refused on host `{host}`: free space is below the admission floor; reap settled convoys, run scripts/prune-target.sh, or pick another host"
-        )),
-        None => Err(format!("placement refused on host `{host}`: free space is unavailable")),
-    }
 }
 
 /// SSH hosts run crews in an account the owning daemon does not

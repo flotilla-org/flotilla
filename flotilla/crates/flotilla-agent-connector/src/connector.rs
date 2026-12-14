@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, fmt};
 use crate::{
     choice::{SegmentDeclaration, SegmentKind, SegmentValues, Segments},
     declaration::RouteDeclarations,
-    session_log::SessionLogs,
+    session_log::{SessionLogs, ThreadId},
     state::StateStream,
     HarnessRef,
 };
@@ -42,6 +42,9 @@ pub struct SessionShape {
     pub id: ShapeId,
     /// Whether a person can watch and type into this shape (a TUI).
     pub interactive: bool,
+    /// Whether a launch of this shape can continue a thread an earlier launch left: a host asks
+    /// for a resume ([`LaunchRequest::resume`]) only of a shape that says it can.
+    pub resumes: bool,
 }
 
 /// What a host supplies to launch one shape of a session.
@@ -54,7 +57,13 @@ pub struct LaunchRequest {
     /// Whether the session runs its tools without asking, as a contained crew does.
     pub autonomous: bool,
     pub env: BTreeMap<String, String>,
+    /// The host's own arguments, after the connector's and before the prompt.
     pub args: Vec<String>,
+    /// The thread an earlier launch left, which this launch continues; none starts a new one.
+    pub resume: Option<ThreadId>,
+    /// The first prompt of a shape that takes it on its command line; a fed shape takes its
+    /// prompts as runs and ignores it.
+    pub prompt: Option<String>,
 }
 
 /// How to start one shape: a program, its arguments and its environment.
@@ -63,8 +72,8 @@ pub struct LaunchPlan {
     pub program: String,
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
-    /// The thread the launch starts, where the host chose it before launch; otherwise the
-    /// harness picks it and the program declares it.
+    /// The thread the launch runs: the one it resumes, or the one the host chose for a new one.
+    /// Otherwise the harness picks it and the program declares it.
     pub thread: Option<String>,
 }
 
@@ -108,6 +117,12 @@ pub trait Launcher: Send + Sync {
     }
     /// Its shapes; the first is its default.
     fn shapes(&self) -> Vec<SessionShape>;
+    /// Whether `shape` is one of its shapes and can continue an earlier launch's thread.
+    fn resumes(&self, shape: &ShapeId) -> bool {
+        self.shapes().iter().any(|declared| declared.id == *shape && declared.resumes)
+    }
+    /// How to start `shape`: a new thread, or the one [`LaunchRequest::resume`] names. Every
+    /// launch of the harness, in a terminal or fed, new or resumed, is planned here.
     fn launch(&self, shape: &ShapeId, request: &LaunchRequest) -> Result<LaunchPlan, String>;
 }
 

@@ -957,31 +957,9 @@ impl std::fmt::Display for StallProposedDisposition {
     }
 }
 
-/// Internal attach target used by `environment <id> shell`. It is resolved at
-/// each host hop, so no guest socket path is executed on a different host.
-pub const ENVIRONMENT_SHELL_REFERENCE_PREFIX: &str = "environment-shell/";
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum CommandAction {
-    Attach {
-        reference: String,
-        /// Restrict resolution to the host that advertised the recipe.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        host: Option<crate::HostName>,
-        #[serde(default)]
-        mode: AttachMode,
-    },
-    /// Resolve an attach for a temporary foreground excursion. Unlike the
-    /// human-facing CLI attach, recursive hops must not stamp PM metadata.
-    AttachTransient {
-        reference: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        host: Option<crate::HostName>,
-        #[serde(default)]
-        mode: AttachMode,
-    },
-
     Checkout {
         repo: RepoSelector,
         target: CheckoutTarget,
@@ -1054,7 +1032,8 @@ pub enum CommandAction {
         reason: String,
     },
     /// Close a requester's account binding and open a new one, by pin or
-    /// draw; its harness starts afresh on the new account (#3907).
+    /// draw; its harness restarts on the new account and continues its conversation (#3907,
+    /// #4742).
     ConvoyRebind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         namespace: Option<String>,
@@ -1176,6 +1155,10 @@ pub enum CommandAction {
     ImageBuildRetry {
         name: String,
     },
+    /// Start an ad-hoc shell in an environment, at its home (`flotilla environment <env> shell`).
+    EnvironmentShell {
+        environment: String,
+    },
 
     TrackRepoPath {
         path: PathBuf,
@@ -1256,6 +1239,11 @@ pub enum CommandAction {
     QueryCrewStalls {
         full: bool,
     },
+    /// The bytes of blob `digest` this host holds: a host whose replicated record names a blob it
+    /// lacks reads it from another host through that host's front door.
+    QueryBlob {
+        digest: String,
+    },
     QueryCrewCapabilities {
         context: CrewCommandContext,
     },
@@ -1309,6 +1297,13 @@ pub enum CommandAction {
         namespace: String,
         kind: String,
         name: String,
+    },
+    /// A native verb, run at the home holding its subjects, as one home's call: the verb route
+    /// sends it there and answers with what came of it.
+    InvokeVerb {
+        namespace: String,
+        verb: String,
+        invocation: crate::verbs::Invocation,
     },
     /// The person consumer's pending messages across its role inboxes (#3938).
     PersonInbox {
@@ -1374,6 +1369,7 @@ impl CommandAction {
                 | CommandAction::QueryImageBuild { .. }
                 | CommandAction::QueryFleetList { .. }
                 | CommandAction::QueryCrewStalls { .. }
+                | CommandAction::QueryBlob { .. }
                 | CommandAction::QueryCrewCapabilities { .. }
                 | CommandAction::QueryMessageContacts { .. }
                 | CommandAction::QueryCrewList { .. }
@@ -1382,8 +1378,6 @@ impl CommandAction {
                 | CommandAction::QueryResourceList { .. }
                 | CommandAction::QueryManifestRoots { .. }
                 | CommandAction::QueryResourceGet { .. }
-                | CommandAction::Attach { .. }
-                | CommandAction::AttachTransient { .. }
                 | CommandAction::QueryIssues { .. }
                 | CommandAction::QueryIssueFetchByIds { .. }
                 | CommandAction::QueryIssueOpenInBrowser { .. }
@@ -1412,9 +1406,6 @@ impl Command {
 
     pub fn description(&self) -> &'static str {
         match &self.action {
-            CommandAction::Attach { .. } => "Resolving attach target...",
-            CommandAction::AttachTransient { .. } => "Resolving temporary attach target...",
-
             CommandAction::Checkout { target, .. } => match target {
                 CheckoutTarget::Branch(_) => "Checking out branch...",
                 CheckoutTarget::FreshBranch(_) => "Creating checkout...",
@@ -1475,8 +1466,10 @@ impl Command {
             CommandAction::QueryImageBuild { .. } => "query image build",
             CommandAction::ImageCheck { .. } => "Checking composed image...",
             CommandAction::ImageBuildRetry { .. } => "Retrying image build...",
+            CommandAction::EnvironmentShell { .. } => "Starting environment shell...",
             CommandAction::QueryFleetList { .. } => "query fleet list",
             CommandAction::QueryCrewStalls { .. } => "query crew stalls",
+            CommandAction::QueryBlob { .. } => "query blob",
             CommandAction::QueryCrewCapabilities { .. } => "query crew capabilities",
             CommandAction::QueryMessageContacts { .. } => "query message contacts",
             CommandAction::QueryCrewList { .. } => "query crew list",
@@ -1492,6 +1485,7 @@ impl Command {
             },
             CommandAction::ConvoyEnsureRoll { .. } => "roll changed ensure configuration",
             CommandAction::ResourceReconcileNow { .. } => "reconcile resource now",
+            CommandAction::InvokeVerb { .. } => "invoke verb",
             CommandAction::PersonInbox { .. } => "list the person's inbox",
             CommandAction::PersonAcknowledge { .. } => "acknowledge a message",
             CommandAction::PersonAnswer { .. } => "answer a message",
@@ -1502,49 +1496,11 @@ impl Command {
     }
 }
 
-/// The structured half of an attach resolution: everything the resolver
-/// knows about the binding at the moment it mints the attach command. The
-/// CLI stamps this onto its enclosing PM pane (pane → identity, #708) —
-/// `<host>/<namespace>/<session>` is the canonical join key the catalog
-/// publishes against.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
-#[builder(on(String, into))]
+/// What `flotilla attach` stamps onto a pane-manager pane it did not open: the address of the
+/// facet it views. The pane manager reads the convoy, vessel, role and phase live from it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttachBinding {
-    /// Host whose daemon owns the attach target, including transient checkouts.
-    pub host: crate::HostName,
-    pub namespace: String,
-    /// Session name. Absent when resolution is delegated cross-host and the
-    /// local daemon only knows the target host, not the remote session. Also
-    /// absent for transient checkouts, which have no durable session identity.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub convoy: Option<String>,
-    /// The host holding the convoy's record, which `convoy` and `vessel` are
-    /// addressed under; not the host that owns the attach target. Absent when
-    /// the record's home is unknown, so no convoy identity is stamped.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub convoy_home: Option<crate::HostName>,
-    /// The convoy phase observed when the attach plan was resolved.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub convoy_phase: Option<crate::ConvoyPhase>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub vessel: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub role: Option<String>,
-}
-
-impl AttachBinding {
-    pub fn resource_ref(&self) -> Option<crate::ResourceRef> {
-        match (&self.convoy, &self.vessel, &self.session) {
-            (Some(convoy), Some(vessel), _) => Some(
-                crate::ResourceRef::new("flotilla.work/v1", "Convoy", &self.namespace, convoy).subresource(format!("vessels/{vessel}")),
-            ),
-            (Some(convoy), None, _) => Some(crate::ResourceRef::new("flotilla.work/v1", "Convoy", &self.namespace, convoy)),
-            (None, _, Some(session)) => Some(crate::ResourceRef::new("flotilla.work/v1", "TerminalSession", &self.namespace, session)),
-            (None, _, None) => None,
-        }
-    }
+    pub address: String,
 }
 
 /// Result returned from command execution, or inter-step data passed between steps.
@@ -1566,6 +1522,10 @@ pub enum CommandValue {
         resource_kind: String,
         name: String,
         message: String,
+    },
+    /// What a verb invoked at its subjects' home came to.
+    VerbInvoked {
+        invoked: crate::verbs::Invoked,
     },
     ConvoyBriefDelivered {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1615,13 +1575,6 @@ pub enum CommandValue {
         message: String,
     },
     Cancelled,
-    AttachCommandResolved {
-        plan: crate::ResolvedAttachPlan,
-        /// Structured binding for pane→identity stamping; `None` when the
-        /// resolving path cannot describe the target session.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        binding: Option<AttachBinding>,
-    },
 
     RepositoryResolved {
         /// No match is distinct from a refused or failed lookup.
@@ -1647,6 +1600,10 @@ pub enum CommandValue {
     ImageBuildRetried {
         launch: String,
     },
+    /// The terminal session a command started, by its address (`host:<home>/terminal:<launch>`).
+    TerminalStarted {
+        address: String,
+    },
     FleetList(Box<FleetListResponse>),
     CrewStalls(Box<CrewStallsResponse>),
     CrewCapabilities {
@@ -1669,9 +1626,6 @@ pub enum CommandValue {
     ResourceDeleted(Box<ResourceJsonResponse>),
     ResourceAlreadyDeleted(Box<ResourceJsonResponse>),
     ResourceWatchEvent(Box<ResourceReadEnvelope>),
-    EnvironmentSpecRead {
-        spec: crate::EnvironmentSpec,
-    },
     IssuePage(IssueResultPage),
     IssuesByIds {
         items: Vec<crate::provider_data::Issue>,
@@ -1691,16 +1645,16 @@ pub enum CommandValue {
         /// How the new binding was chosen, for display.
         selection: String,
     },
+    /// A blob's bytes, base64-encoded; none when the host does not hold it.
+    Blob {
+        content: Option<String>,
+    },
     ConvoyStarted {
         name: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         warnings: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         naming: Option<ConvoyNaming>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        attach_plan: Option<crate::ResolvedAttachPlan>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        binding: Option<AttachBinding>,
     },
     WorkflowTemplateApplied {
         name: String,
@@ -1714,6 +1668,10 @@ pub enum CommandValue {
     ProjectRegistered {
         name: String,
         members: usize,
+        /// The clone of its bootstrap repository the Project followed on this host until this
+        /// registration moved it to another (#4798); absent when it was not moved.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        moved_from: Option<String>,
     },
     ProjectRefreshed {
         name: String,
@@ -1729,13 +1687,6 @@ pub enum CommandValue {
         record: String,
         host: String,
         reason: String,
-    },
-    /// `command` was sent to `host`, the home of the record it is about, and no answer came
-    /// within `within_secs`: it may still run there.
-    Unanswered {
-        host: String,
-        command: String,
-        within_secs: u64,
     },
 }
 
@@ -1837,7 +1788,7 @@ mod tests {
             HostListResponse, HostProvidersResponse, HostStatusResponse, RepoProvidersResponse,
         },
         test_helpers::assert_json_roundtrip,
-        HostEnvironment, HostProviderStatus, HostSummary, NodeId, NodeInfo, PeerConnectionState, RepoIdentity, SystemInfo, ToolInventory,
+        HostEnvironment, HostProviderStatus, HostSummary, NodeId, NodeInfo, RepoIdentity, SystemInfo, ToolInventory,
     };
 
     fn repo_identity() -> RepoIdentity {
@@ -1868,14 +1819,6 @@ mod tests {
                     change_request_id: Some("123".into()),
                 })
                 .context_repo(RepoSelector::Path(PathBuf::from("/repo")))
-                .build(),
-            Command::builder().action(CommandAction::Attach { reference: "convoy-a".into(), host: None, mode: AttachMode::Shared }).build(),
-            Command::builder()
-                .action(CommandAction::AttachTransient {
-                    reference: "terminal-scratch".into(),
-                    host: Some(crate::HostName::new("feta")),
-                    mode: AttachMode::Shared,
-                })
                 .build(),
             Command::builder()
                 .action(CommandAction::OpenChangeRequest { id: "99".into() })
@@ -2114,7 +2057,6 @@ mod tests {
             })),
             CommandValue::Error { message: "something failed".into() },
             CommandValue::Cancelled,
-            CommandValue::AttachCommandResolved { plan: crate::ResolvedAttachPlan::shell_command("bash --login"), binding: None },
             CommandValue::RepositoryResolved { key: Some(crate::RepositoryKey("widgets".into())) },
             CommandValue::RepositoryResolved { key: None },
             CommandValue::RepoProviders(Box::new(RepoProvidersResponse {
@@ -2132,9 +2074,7 @@ mod tests {
                     host_name: crate::HostName::new("desktop"),
                     node: Some(NodeInfo::new(NodeId::new("desktop"), "Desktop")),
                     is_local: true,
-                    configured: true,
-                    connection_status: PeerConnectionState::Connected,
-                    reconnect: None,
+                    linked: true,
                     has_summary: true,
                     repo_count: 1,
                 }],
@@ -2146,8 +2086,7 @@ mod tests {
                 host_name: crate::HostName::new("desktop"),
                 node: NodeInfo::new(NodeId::new("desktop"), "Desktop"),
                 is_local: true,
-                configured: true,
-                connection_status: PeerConnectionState::Connected,
+                linked: true,
                 summary: Some(HostSummary {
                     environment_id: EnvironmentId::host(HostId::new("desktop-host")),
                     host_name: Some(crate::HostName::new("desktop")),
@@ -2179,8 +2118,7 @@ mod tests {
                 host_name: crate::HostName::new("desktop"),
                 node: NodeInfo::new(NodeId::new("desktop"), "Desktop"),
                 is_local: true,
-                configured: true,
-                connection_status: PeerConnectionState::Connected,
+                linked: true,
                 summary: HostSummary {
                     environment_id: EnvironmentId::host(HostId::new("desktop-host")),
                     host_name: Some(crate::HostName::new("desktop")),
@@ -2279,12 +2217,6 @@ mod tests {
                     })),
                 }],
             })),
-            CommandValue::EnvironmentSpecRead {
-                spec: crate::EnvironmentSpec {
-                    image: crate::ImageSource::Registry("ubuntu:24.04".into()),
-                    token_env_vars: vec!["GITHUB_TOKEN".into()],
-                },
-            },
             CommandValue::IssuePage(crate::issue_query::IssueResultPage { items: vec![], total: Some(10), has_more: true }),
             CommandValue::IssuesByIds { items: vec![] },
             CommandValue::ConvoyCreated { name: "my-convoy".into() },

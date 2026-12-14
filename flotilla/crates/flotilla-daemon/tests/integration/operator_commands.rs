@@ -2,11 +2,9 @@
 //! retired `flotilla-controllers` in-process suite: each scenario here proves a behaviour no
 //! other suite covers, driven only as an operator.
 
-use std::time::Duration;
-
 use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
 use flotilla_dummy_fleet::catalog::{self, CrewMix, DUMMY_FULFILMENT_KIND};
-use flotilla_protocol::{commands::CommandValue, CommandAction, ConvoyAutoAttach};
+use flotilla_protocol::{commands::CommandValue, CommandAction};
 use flotilla_resources::{Convoy, ConvoyPhase, CrewWorkPhase, Repository, RepositoryRelation, ResourceObject, TerminalSession};
 
 /// The start command of a convoy of `mix` onto the dummy kind, for a test to change before it runs.
@@ -72,19 +70,6 @@ async fn a_fork_stance_repository_refuses_reviewless_dispatch_and_admits_a_revie
     fleet.apply::<Repository>(&fork.key().to_string(), fork.with_allow_reviewless_workflows(true)).await;
     let overridden = fleet.execute(CommandAction::ConvoyStart { intent: start_of("overridden", CrewMix::Coder) }).await;
     assert!(matches!(overridden, CommandValue::ConvoyStarted { .. }), "an explicit override admits it: {overridden:?}");
-}
-
-// A start that waits to attach to its work learns at once that the work failed, rather than
-// waiting out the attach timeout.
-#[tokio::test(start_paused = true)]
-async fn a_start_reports_failed_work_without_waiting_for_the_attach_timeout() {
-    let fleet = TestDaemon::builder().environment("failure_rate = 1.0").start().await;
-    let mut intent = start_of("bootstrap-failure", CrewMix::Coder);
-    intent.auto_attach = ConvoyAutoAttach::Always;
-    let reported = tokio::time::timeout(Duration::from_secs(20), fleet.execute(CommandAction::ConvoyStart { intent }))
-        .await
-        .expect("a failed convoy stops the attach wait promptly");
-    assert!(matches!(reported, CommandValue::Error { .. }), "{reported:?}");
 }
 
 // An operator removes a wrong declared remote from a repository without deleting its record.
@@ -185,4 +170,34 @@ async fn an_applied_document_with_an_undeclared_field_is_refused_naming_it() {
     let refused = fleet.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document }).await;
     assert!(error_message(&refused).contains("spec.mirror"), "{refused:?}");
     assert!(fleet.get::<Forge>("second").await.is_none(), "nothing was written");
+}
+
+// Without a naming utility the branch falls back to the convoy's own name, so two convoys of one
+// project never share it.
+#[tokio::test(start_paused = true)]
+async fn differently_named_convoys_without_a_branch_get_their_own_fallback_branches() {
+    let fleet = TestDaemon::builder().environment("").start().await;
+    for name in ["first", "second"] {
+        let mut intent = start_of(name, CrewMix::Coder);
+        intent.branch = None;
+        let started = fleet.execute(CommandAction::ConvoyStart { intent }).await;
+        assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
+    }
+    let mut branches: Vec<_> = fleet.list::<Convoy>().await.into_iter().map(|convoy| convoy.spec.r#ref.expect("a branch")).collect();
+    branches.sort();
+    assert_eq!(branches, ["first", "second"]);
+}
+
+// A branch a live convoy holds is refused at admission, naming that convoy, and no convoy is made.
+#[tokio::test(start_paused = true)]
+async fn a_branch_a_live_convoy_holds_is_refused_naming_it() {
+    let fleet = TestDaemon::builder().environment("").start().await;
+    let first = fleet.execute(CommandAction::ConvoyStart { intent: start_of("holder", CrewMix::Coder) }).await;
+    assert!(matches!(first, CommandValue::ConvoyStarted { .. }), "{first:?}");
+    let mut intent = start_of("claimant", CrewMix::Coder);
+    intent.branch = Some("dummy/holder".into());
+    let refused = fleet.execute(CommandAction::ConvoyStart { intent }).await;
+    let message = error_message(&refused);
+    assert!(message.contains("dummy/holder") && message.contains("holder@fleet") && message.contains("choose another branch"), "{message}");
+    assert_eq!(fleet.list::<Convoy>().await.len(), 1, "the refused convoy was not created");
 }

@@ -18,8 +18,8 @@ use std::{
 use flotilla_config::ConfigStore;
 use flotilla_daemon_api::daemon::{DaemonHandle, QuerySubscription};
 use flotilla_protocol::{
-    Command, CommandAction, CommandValue, DaemonEvent, EnvironmentId, HostName, HostSummary, NodeId, PeerConnectionState,
-    ProvisioningTarget, RepoIdentity, RepoInfo, RepoLabels, RepoSelector, StepStatus, ViewAddress,
+    Command, CommandAction, CommandValue, DaemonEvent, EnvironmentId, HostName, HostSummary, NodeId, ProvisioningTarget, RepoIdentity,
+    RepoInfo, RepoLabels, RepoSelector, StepStatus, ViewAddress,
 };
 use indexmap::IndexMap;
 pub use open_views::{OpenView, OpenViews, ViewTarget};
@@ -42,35 +42,14 @@ pub enum ProviderStatus {
     Error,
 }
 
-/// Connection status for a remote peer host.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PeerStatus {
-    Connected,
-    Disconnected,
-    Connecting,
-    Reconnecting,
-    Rejected,
-}
-
-impl From<PeerConnectionState> for PeerStatus {
-    fn from(state: PeerConnectionState) -> Self {
-        match state {
-            PeerConnectionState::Connected => PeerStatus::Connected,
-            PeerConnectionState::Disconnected => PeerStatus::Disconnected,
-            PeerConnectionState::Connecting => PeerStatus::Connecting,
-            PeerConnectionState::Reconnecting => PeerStatus::Reconnecting,
-            PeerConnectionState::Rejected { .. } => PeerStatus::Rejected,
-        }
-    }
-}
-
 /// Combined host state for display in the TUI.
 #[derive(Debug, Clone)]
 pub struct TuiHostState {
     pub environment_id: EnvironmentId,
     pub host_name: HostName,
     pub is_local: bool,
-    pub status: PeerStatus,
+    /// Whether this host's Tender holds an available Binding of the host's front door.
+    pub linked: bool,
     pub summary: HostSummary,
 }
 
@@ -203,26 +182,18 @@ impl TuiModel {
         self.resolve_host(host).ok().map(|entry| &entry.summary.node.node_id)
     }
 
+    /// Commands addressed to an environment run at the host that holds it.
     pub fn resolve_environment_target(&self, environment_id: &EnvironmentId) -> Result<(NodeId, ProvisioningTarget), String> {
-        if let Some(host) = self.hosts.get(environment_id) {
-            let target = if environment_id.is_host() {
-                ProvisioningTarget::Host { host: host.host_name.clone() }
-            } else {
-                ProvisioningTarget::ExistingEnvironment { host: host.host_name.clone(), env_id: environment_id.clone() }
-            };
-            return Ok((host.summary.node.node_id.clone(), target));
-        }
-
-        for host in self.hosts.values() {
-            if host.summary.environments.iter().any(|environment| environment.environment_id() == environment_id) {
-                return Ok((
-                    host.summary.node.node_id.clone(),
-                    ProvisioningTarget::ExistingEnvironment { host: host.host_name.clone(), env_id: environment_id.clone() },
-                ));
-            }
-        }
-
-        Err(format!("unknown environment: {environment_id}"))
+        let host = self
+            .hosts
+            .get(environment_id)
+            .or_else(|| {
+                self.hosts
+                    .values()
+                    .find(|host| host.summary.environments.iter().any(|environment| environment.environment_id() == environment_id))
+            })
+            .ok_or_else(|| format!("unknown environment: {environment_id}"))?;
+        Ok((host.summary.node.node_id.clone(), ProvisioningTarget::Host { host: host.host_name.clone() }))
     }
 
     pub fn host_for_node_id(&self, node_id: &NodeId) -> Option<&HostName> {
@@ -378,14 +349,11 @@ pub struct VisibleStatusItem {
 }
 
 fn peer_status_item(index: usize, host: &TuiHostState) -> Option<VisibleStatusItem> {
-    let label = match host.status {
-        PeerStatus::Disconnected => "HOST DOWN",
-        PeerStatus::Connecting => "HOST CONNECTING",
-        PeerStatus::Reconnecting => "HOST RECONNECTING",
-        PeerStatus::Connected => return None,
-        PeerStatus::Rejected => "HOST REJECTED",
-    };
-    Some(VisibleStatusItem { id: index + 1, text: format!("{label} {}", host.host_name), kind: NotificationKind::Error })
+    (!host.linked).then(|| VisibleStatusItem {
+        id: index + 1,
+        text: format!("HOST DOWN {}", host.host_name),
+        kind: NotificationKind::Error,
+    })
 }
 
 pub fn collect_visible_status_items(model: &TuiModel, ui: &UiState) -> Vec<VisibleStatusItem> {
@@ -423,13 +391,14 @@ pub(crate) struct RecentCommandFinish {
 }
 
 /// Command lifecycle events are broadcast to every TUI. Only the TUI that
-/// dispatched a command may run its local terminal attach effect. The finish
-/// event can arrive before the execute acknowledgement supplies its ID.
+/// dispatched a convoy start, asking to attach to it, views the convoy it
+/// started. The finish event can arrive before the execute acknowledgement
+/// supplies its ID.
 #[derive(Default)]
 pub(crate) struct LocalAttachEffects {
     pending_acks: usize,
     acknowledged: HashSet<u64>,
-    finished_before_ack: HashMap<u64, Option<flotilla_protocol::ResolvedAttachPlan>>,
+    finished_before_ack: HashMap<u64, Option<String>>,
 }
 
 impl LocalAttachEffects {
@@ -437,16 +406,19 @@ impl LocalAttachEffects {
         self.pending_acks += 1;
     }
 
-    pub(crate) fn acknowledge(&mut self, result: &Result<u64, String>) -> Option<flotilla_protocol::ResolvedAttachPlan> {
+    /// The convoy to view once `result` acknowledges a dispatch that asked to `attach`.
+    pub(crate) fn acknowledge(&mut self, result: &Result<u64, String>, attach: bool) -> Option<String> {
         if self.pending_acks == 0 {
             return None;
         }
         self.pending_acks -= 1;
-        let plan = match result {
+        let convoy = match result {
             Ok(command_id) => match self.finished_before_ack.remove(command_id) {
-                Some(plan) => plan,
+                Some(convoy) => convoy.filter(|_| attach),
                 None => {
-                    self.acknowledged.insert(*command_id);
+                    if attach {
+                        self.acknowledged.insert(*command_id);
+                    }
                     None
                 }
             },
@@ -455,19 +427,16 @@ impl LocalAttachEffects {
         if self.pending_acks == 0 {
             self.finished_before_ack.clear();
         }
-        plan
+        convoy
     }
 
-    pub(crate) fn finish(
-        &mut self,
-        command_id: u64,
-        plan: Option<flotilla_protocol::ResolvedAttachPlan>,
-    ) -> Option<flotilla_protocol::ResolvedAttachPlan> {
+    /// The convoy to view once `command_id` finishes, having started `started`.
+    pub(crate) fn finish(&mut self, command_id: u64, started: Option<String>) -> Option<String> {
         if self.acknowledged.remove(&command_id) {
-            return plan;
+            return started;
         }
         if self.pending_acks > 0 {
-            self.finished_before_ack.insert(command_id, plan);
+            self.finished_before_ack.insert(command_id, started);
         }
         None
     }
@@ -525,9 +494,25 @@ pub struct App {
     /// Set when the open-view set changed and the daemon subscription no
     /// longer matches it. The event loop re-subscribes and clears this.
     pub subscriptions_dirty: bool,
-    /// A resolved pane attach waiting for the event loop to leave raw mode,
-    /// run it as a child process, and then restore the TUI.
-    pub pending_attach_plan: Option<flotilla_protocol::ResolvedAttachPlan>,
+    /// A terminal to view, waiting for the event loop to leave raw mode, run
+    /// `flotilla attach` on it, and then restore the TUI.
+    pub pending_attach: Option<PendingAttach>,
+    /// The `flotilla` options that reach this TUI's daemon, passed to the viewer it runs.
+    pub viewer_args: Vec<std::ffi::OsString>,
+}
+
+/// What `flotilla attach` is to view: `reference`, following it to its next launch when `follow`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingAttach {
+    pub reference: String,
+    pub follow: bool,
+}
+
+impl PendingAttach {
+    /// A convoy this TUI started, followed as it starts its sessions.
+    pub fn started_convoy(convoy: String) -> Self {
+        Self { reference: convoy, follow: true }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -627,7 +612,8 @@ impl App {
             pending_repo_opens: Vec::new(),
             query_seqs: HashMap::new(),
             subscriptions_dirty: true,
-            pending_attach_plan: None,
+            pending_attach: None,
+            viewer_args: Vec::new(),
             local_attach_effects: LocalAttachEffects::default(),
         }
     }
@@ -821,21 +807,9 @@ impl App {
         Command { node_id: None, provisioning_target: None, context_repo: Some(RepoSelector::Identity(repo_identity)), action }
     }
 
-    /// Check that a provisioning target refers to a known host and (for NewEnvironment)
-    /// an advertised environment provider. Returns `Err(message)` for display if invalid.
+    /// Check that a provisioning target refers to a known host. Returns `Err(message)` for display if invalid.
     fn validate_provisioning_target(&self, target: &ProvisioningTarget) -> Result<(), String> {
-        let host = target.host();
-        self.model.resolve_host(host)?;
-        if let ProvisioningTarget::NewEnvironment { provider, .. } = target {
-            let has_provider = self
-                .model
-                .resolve_host(host)
-                .is_ok_and(|h| h.summary.providers.iter().any(|p| p.category == "environment_provider" && p.implementation == *provider));
-            if !has_provider {
-                return Err(format!("no {provider} environment provider on {host}"));
-            }
-        }
-        Ok(())
+        self.model.resolve_host(target.host()).map(|_| ())
     }
 
     pub fn targeted_command(&self, action: CommandAction) -> Command {
@@ -957,17 +931,7 @@ impl App {
                     // action as a no-op to avoid breaking any remaining callers.
                 }
                 AppAction::SetTarget(name) => {
-                    // Try full syntax first. Only fall back to bare hostname (@-prefix)
-                    // for inputs that don't start with a target prefix — otherwise a
-                    // malformed +docker@ would silently become Host { host: "+docker@" }.
-                    let has_target_prefix = name.starts_with('@') || name.starts_with('+') || name.starts_with('=');
-                    let result = name.parse::<ProvisioningTarget>().or_else(|orig_err| {
-                        if has_target_prefix {
-                            Err(orig_err)
-                        } else {
-                            format!("@{name}").parse::<ProvisioningTarget>()
-                        }
-                    });
+                    let result = if name.starts_with('@') { name.parse() } else { format!("@{name}").parse::<ProvisioningTarget>() };
                     match result {
                         Ok(target) => match self.validate_provisioning_target(&target) {
                             Ok(()) => self.ui.provisioning_target = target,
@@ -1115,11 +1079,7 @@ impl App {
     pub fn handle_daemon_event(&mut self, event: DaemonEvent) {
         if matches!(
             &event,
-            DaemonEvent::ResultSet(_)
-                | DaemonEvent::ResultDelta(_)
-                | DaemonEvent::HostSnapshot(_)
-                | DaemonEvent::HostRemoved { .. }
-                | DaemonEvent::PeerStatusChanged { .. }
+            DaemonEvent::ResultSet(_) | DaemonEvent::ResultDelta(_) | DaemonEvent::HostSnapshot(_) | DaemonEvent::HostRemoved { .. }
         ) {
             self.query_tables.projection.invalidate();
         }
@@ -1151,12 +1111,12 @@ impl App {
                         _ => None,
                     };
                     let project_issue_start = self.command_project_issue_starts.remove(&command_id);
-                    let attach_plan = match &result {
-                        CommandValue::ConvoyStarted { attach_plan, .. } => attach_plan.clone(),
+                    let started = match &result {
+                        CommandValue::ConvoyStarted { name, .. } => Some(name.clone()),
                         _ => None,
                     };
-                    if let Some(plan) = self.local_attach_effects.finish(command_id, attach_plan) {
-                        self.pending_attach_plan = Some(plan);
+                    if let Some(convoy) = self.local_attach_effects.finish(command_id, started) {
+                        self.pending_attach = Some(PendingAttach::started_convoy(convoy));
                     }
                     executor::handle_result(result.clone(), self);
                     if let Some(ctx) = project_issue_start {
@@ -1205,19 +1165,13 @@ impl App {
                     }
                 }
             }
-            DaemonEvent::PeerStatusChanged { node_id, status } => {
-                let peer_status = PeerStatus::from(status);
-                let clear_target = matches!(peer_status, PeerStatus::Disconnected | PeerStatus::Rejected)
-                    && self.model.node_id_for_host(self.ui.provisioning_target.host()).is_some_and(|target| *target == node_id);
-                for entry in self.model.hosts.values_mut().filter(|entry| entry.summary.node.node_id == node_id) {
-                    entry.status = peer_status;
-                }
+            DaemonEvent::HostSnapshot(snap) => {
+                let clear_target = !snap.linked
+                    && !snap.is_local
+                    && self.model.node_id_for_host(self.ui.provisioning_target.host()).is_some_and(|target| *target == snap.node.node_id);
                 if clear_target {
                     self.ui.provisioning_target = ProvisioningTarget::Host { host: HostName::local() };
                 }
-            }
-            DaemonEvent::HostSnapshot(snap) => {
-                let status = PeerStatus::from(snap.connection_status);
                 let environment_id = snap.environment_id.clone();
                 let host_name = self
                     .model
@@ -1228,7 +1182,7 @@ impl App {
                     .unwrap_or_else(|| HostName::new(&snap.node.display_name));
                 self.model.hosts.insert(
                     environment_id.clone(),
-                    TuiHostState { environment_id, host_name, is_local: snap.is_local, status, summary: snap.summary },
+                    TuiHostState { environment_id, host_name, is_local: snap.is_local, linked: snap.linked, summary: snap.summary },
                 );
             }
             DaemonEvent::HostRemoved { environment_id, .. } => {
@@ -1498,13 +1452,7 @@ mod command_effect_tests {
             node_id: NodeId::new("node-local-test"),
             repo_identity,
             repo: None,
-            result: CommandValue::ConvoyStarted {
-                warnings: Vec::new(),
-                naming: None,
-                name: "codex-auth-fail-loud".into(),
-                attach_plan: Some(flotilla_protocol::ResolvedAttachPlan::shell_command("cleat attach vessel")),
-                binding: None,
-            },
+            result: CommandValue::ConvoyStarted { warnings: Vec::new(), naming: None, name: "codex-auth-fail-loud".into() },
             ran_at: None,
         });
     }
@@ -1514,18 +1462,18 @@ mod command_effect_tests {
         let mut observer = stub_app();
         observer.local_attach_effects.begin();
         broadcast_convoy_start(&mut observer);
-        assert!(observer.pending_attach_plan.is_none());
-        executor::handle_dispatch_completion(observer.session_id, Ok(43), None, &mut observer);
-        assert!(observer.pending_attach_plan.is_none());
+        assert!(observer.pending_attach.is_none());
+        executor::handle_dispatch_completion(observer.session_id, Ok(43), None, true, &mut observer);
+        assert!(observer.pending_attach.is_none());
     }
 
     #[test]
     fn initiating_tui_attaches_when_acknowledgement_arrives_first() {
         let mut initiator = stub_app();
         initiator.local_attach_effects.begin();
-        executor::handle_dispatch_completion(initiator.session_id, Ok(42), None, &mut initiator);
+        executor::handle_dispatch_completion(initiator.session_id, Ok(42), None, true, &mut initiator);
         broadcast_convoy_start(&mut initiator);
-        assert!(initiator.pending_attach_plan.is_some());
+        assert_eq!(initiator.pending_attach, Some(PendingAttach { reference: "codex-auth-fail-loud".into(), follow: true }));
     }
 
     #[test]
@@ -1533,8 +1481,8 @@ mod command_effect_tests {
         let mut initiator = stub_app();
         initiator.local_attach_effects.begin();
         broadcast_convoy_start(&mut initiator);
-        assert!(initiator.pending_attach_plan.is_none());
-        executor::handle_dispatch_completion(initiator.session_id, Ok(42), None, &mut initiator);
-        assert!(initiator.pending_attach_plan.is_some());
+        assert!(initiator.pending_attach.is_none());
+        executor::handle_dispatch_completion(initiator.session_id, Ok(42), None, true, &mut initiator);
+        assert_eq!(initiator.pending_attach, Some(PendingAttach { reference: "codex-auth-fail-loud".into(), follow: true }));
     }
 }

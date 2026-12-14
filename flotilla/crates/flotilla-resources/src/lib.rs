@@ -187,9 +187,9 @@ pub use flotilla_protocol::{provider::PublicationId, PrincipalRef, ResourceRef};
 pub use forge::{Forge, ForgeKind, ForgeSpec};
 pub use fulfilment_kind::{FulfilmentCostClass, FulfilmentGrant, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation};
 pub use host::{
-    acting_daemon_ref, canonical_host_id, remote_condition_type, CachedModelProbe, CredentialExpiry, FulfilmentFacts, FulfilmentImage,
-    HarnessFacts, Host, HostCondition, HostConnection, HostSpec, HostStatus, HostStatusPatch, ModelFact, ModelFactSource, ModelProbeState,
-    SshVesselSlots, AGENT_ADAPTERS_CAPABILITY, AMBIENT_CLAUDE_CREDENTIAL_SCOPE, CODEX_CENTRAL_LOGIN_CAPABILITY,
+    acting_daemon_ref, canonical_host_id, remote_condition_type, CachedModelProbe, CredentialExpiry, FreeSpace, FulfilmentFacts,
+    FulfilmentImage, HarnessFacts, Host, HostCondition, HostConnection, HostSpec, HostStatus, HostStatusPatch, ModelFact, ModelFactSource,
+    ModelProbeState, SshVesselSlots, AGENT_ADAPTERS_CAPABILITY, AMBIENT_CLAUDE_CREDENTIAL_SCOPE, CODEX_CENTRAL_LOGIN_CAPABILITY,
     CREDENTIAL_EXPIRY_CAPABILITY, ENVIRONMENT_PROVIDERS_CAPABILITY, HEARTBEAT_READY_TTL_SECS, HELD_CREDENTIALS_CAPABILITY,
     OWNING_DAEMON_CAPABILITY, PLACEMENT_CAPABILITY, REMOTE_CONDITION_PREFIX, SLEEP_INHIBITION_CONDITION_TYPE, SSH_HOST_CAPABILITY,
     TERMINAL_POOLS_CAPABILITY, TRANSPORT_CAPABILITY,
@@ -252,7 +252,7 @@ pub use terminal_session::{
 };
 pub use vessel::{
     vessel_resource_name, Vessel, VesselImage, VesselPhase, VesselPower, VesselPowerState, VesselSpec, VesselStatus, VesselStorage,
-    ACTUATOR_HOST_REF_ANNOTATION, ACTUATOR_SOURCE_ROOT_ANNOTATION,
+    ACTUATOR_HOST_REF_ANNOTATION, ACTUATOR_SOURCE_ROOT_ANNOTATION, CONVOY_ADDRESS_ANNOTATION,
 };
 pub use vessel_occupancy::{home_copies_first, HostOccupancy};
 pub use watch::{ResourceList, ResourcePosition, ResourceTombstone, WatchEvent, WatchStart, WatchStream};

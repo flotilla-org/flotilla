@@ -41,6 +41,11 @@ mod unix {
         /// Loopback HTTP listen address (host:port), overriding daemon.toml's `[http] listen`
         #[arg(long)]
         http_listen: Option<String>,
+
+        /// Check this host's configuration as a start would read it, and exit: 0 when a start
+        /// would accept it, 1 with the start's error otherwise. Opens no store and binds no socket.
+        #[arg(long)]
+        check_config: bool,
     }
 
     fn binary_version() -> &'static str {
@@ -84,6 +89,9 @@ mod unix {
         let state_dir = cli.state_dir();
         let socket_path = cli.socket_path();
         ensure_daemon_socket_belongs_to_config(&socket_path, &config_dir)?;
+        if cli.check_config {
+            return flotilla_daemon::cli::check_config(&config_dir, &state_dir, cli.http_listen.as_deref()).await;
+        }
         flotilla_daemon::cli::run(&socket_path, &config_dir, &state_dir, cli.timeout, cli.http_listen.as_deref()).await
     }
 

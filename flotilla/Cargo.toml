@@ -26,7 +26,6 @@ members = [
     "crates/flotilla-provisioning-testkit",
     "crates/flotilla-build-features",
     "crates/flotilla-capability-contract",
-    "crates/flotilla-cbor",
     "crates/flotilla-change-request",
     "crates/flotilla-github-providers",
     "crates/flotilla-forgejo-providers",
@@ -110,7 +109,6 @@ drydock-protocol = { git = "https://github.com/flotilla-org/drydock", branch = "
 drydock-agent = { git = "https://github.com/flotilla-org/drydock", branch = "main" }
 drydock-transport = { git = "https://github.com/flotilla-org/drydock", branch = "main" }
 drydock-host = { git = "https://github.com/flotilla-org/drydock", branch = "main" }
-rigging-ssh = { git = "https://github.com/flotilla-org/rigging", branch = "main" }
 rigging-stream = { git = "https://github.com/flotilla-org/rigging", branch = "main" }
 rigging-tls = { git = "https://github.com/flotilla-org/rigging", branch = "main" }
 rigging-process = { git = "https://github.com/flotilla-org/rigging", branch = "main" }
@@ -119,6 +117,7 @@ rigging-replay-testkit = { git = "https://github.com/flotilla-org/rigging", bran
 rigging-http-serve = { git = "https://github.com/flotilla-org/rigging", branch = "main" }
 rigging-http-wire = { git = "https://github.com/flotilla-org/rigging", branch = "main" }
 # The condition language (#4108).
+flotilla-cbor = { git = "https://github.com/flotilla-org/rigging", branch = "main" }
 rigging-condition = { git = "https://github.com/flotilla-org/rigging", branch = "main" }
 rigging-verbs = { git = "https://github.com/flotilla-org/rigging", branch = "main" }
 # The webhook relay's wire types (flotilla-org/flotilla.work#1).
@@ -144,7 +143,7 @@ binnacle-ratatui = { git = "https://github.com/flotilla-org/binnacle", branch = 
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 serde_yml = "0.0.12"
 tokio-util = "0.7"
-hegeltest = "=0.48.1"
+hegeltest = "=0.49.2"
 minijinja = "2"
 futures = "0.3"
 imbl = "7"
@@ -246,10 +245,3 @@ flotilla-daemon-testkit = { path = "crates/flotilla-daemon-testkit" }
 flotilla-daemon = { path = "crates/flotilla-daemon" }
 flotilla-engine-convoys-testkit = { path = "crates/flotilla-engine-convoys-testkit" }
 flotilla-dummy-fleet = { path = "crates/flotilla-dummy-fleet" }
-
-# rigging-http-wire speaks the stack CBOR profile through rigging's copy of
-# flotilla-cbor; resolve it to this workspace's copy so the daemon links one profile.
-# Remove it, and crates/flotilla-cbor, once the crate is renamed in rigging and flotilla
-# takes rigging's (flotilla-org/rigging#35).
-[patch."https://github.com/flotilla-org/rigging"]
-flotilla-cbor = { path = "crates/flotilla-cbor" }

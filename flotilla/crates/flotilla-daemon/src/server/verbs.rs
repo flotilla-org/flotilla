@@ -8,7 +8,7 @@
 //!   `verb.invocation` span that records the intent.
 //! - [`when`]: applicability conditions over a subject's row.
 //! - [`subjects`]: subjects' rows, from the table describing each kind's rows.
-//! - [`commands`]: a verb's command, routed as the command route routes it.
+//! - [`commands`]: a verb's command, run here at its subject's home, and the way to other homes.
 pub(crate) mod catalog;
 pub(crate) mod commands;
 pub(crate) mod invoke;
@@ -21,11 +21,12 @@ use flotilla_verbs::VerbRegistry;
 
 use crate::server::tables::DerivedSet;
 use catalog::{Catalog, Subjects};
-pub(crate) use invoke::{Refusal, Verbs};
+pub(crate) use invoke::{Arrival, Homes, Refusal, Verbs};
 
-/// The verb route over `registry`'s verbs and `subjects`' rows.
-pub(crate) fn serve(registry: VerbRegistry, subjects: Arc<dyn Subjects>) -> Verbs {
-    Verbs { catalog: Catalog::new(registry, subjects.as_ref()), subjects, policy: invoke::allow_all }
+/// The verb route over `registry`'s verbs and `subjects`' rows, reaching other homes through
+/// `homes`.
+pub(crate) fn serve(registry: VerbRegistry, subjects: Arc<dyn Subjects>, homes: Arc<dyn Homes>) -> Verbs {
+    Verbs { catalog: Catalog::new(registry, subjects.as_ref()), subjects, policy: invoke::allow_all, homes }
 }
 
 impl Verbs {

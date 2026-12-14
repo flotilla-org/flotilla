@@ -838,8 +838,10 @@ async fn replicated_governor_receives_stall_in_one_pass() {
     // standing role's generation.
     let remote = EngineHome::open("flotilla", "remote");
     let governor = governor_at(&remote, "governor", Some("wheelhouse-governor"), 1).await;
-    governor_at(&remote, "newer-unowned-governor", None, 2).await;
+    let other = EngineHome::open("flotilla", "other-remote");
+    governor_at(&other, "newer-unowned-governor", None, 2).await;
     flotilla_provisioning_testkit::replicate_home(remote.service(), "remote", case.home.service());
+    flotilla_provisioning_testkit::replicate_home(other.service(), "other-remote", case.home.service());
     case.judge(&case.wake, flotilla_resources::clock::now()).await;
     assert_eq!(case.status().await.stalled.expect("stall").supervisor.expect("supervisor").convoy, governor);
     let requests = case.delivery.requests.lock().expect("deliveries");
@@ -906,8 +908,10 @@ async fn stalled_work_without_live_governor_names_reason_at_operator_rung() {
 #[tokio::test(start_paused = true)]
 async fn stalled_work_prefers_governor_owned_by_ensure_over_higher_live_generation() {
     let case = project_supervision_case(&[("governor-three", 3, ConvoyPhase::Active)]).await;
-    // The standing role's generation is older than an unensured governor at work.
-    let owned = governor_at(&case.home, "governor-two", Some("wheelhouse-governor"), 2).await;
+    // The standing role's generation, another home's, is older than an unensured governor at work.
+    let remote = EngineHome::open("flotilla", "remote");
+    let owned = governor_at(&remote, "governor-two", Some("wheelhouse-governor"), 2).await;
+    flotilla_provisioning_testkit::replicate_home(remote.service(), "remote", case.home.service());
     case.judge(&case.wake, flotilla_resources::clock::now()).await;
     let stalled = case.status().await.stalled.expect("stalled");
     assert_eq!(stalled.supervisor.expect("supervisor").convoy, owned);
@@ -928,14 +932,18 @@ async fn stalled_work_names_missing_governor_crew_at_operator_rung() {
 
 #[tokio::test(start_paused = true)]
 async fn stalled_work_ignores_terminal_ensure_attempt_and_uses_highest_live_generation() {
-    let case = project_supervision_case(&[("governor-two", 2, ConvoyPhase::Active), ("governor-three", 3, ConvoyPhase::Active)]).await;
-    // The standing role's only generation has ended.
+    let case = project_supervision_case(&[]).await;
+    // The standing role's only generation has ended; two others are live, one at another home.
     let ended = governor_at(&case.home, "governor-one", Some("wheelhouse-governor"), 1).await;
     case.home.end(&ended, ConvoyPhase::Abandoned).await;
+    let highest = governor_at(&case.home, "governor-three", None, 3).await;
+    let remote = EngineHome::open("flotilla", "remote");
+    governor_at(&remote, "governor-two", None, 2).await;
+    flotilla_provisioning_testkit::replicate_home(remote.service(), "remote", case.home.service());
     case.judge(&case.wake, flotilla_resources::clock::now()).await;
     let stalled = case.status().await.stalled.expect("stalled");
-    assert_eq!(stalled.supervisor.expect("supervisor").convoy, case.governor("governor-three"));
-    assert_eq!(case.delivery.requests.lock().expect("deliveries")[0].convoy, case.governor("governor-three"));
+    assert_eq!(stalled.supervisor.expect("supervisor").convoy, highest);
+    assert_eq!(case.delivery.requests.lock().expect("deliveries")[0].convoy, highest);
 }
 
 // A busy screen gone stale is no evidence the crew is dead. (A session that ended is the seat's

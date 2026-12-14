@@ -54,6 +54,7 @@ mod tests {
             brief: TerminalBrief { path: "unused".into(), content: String::new(), artifact_digest: None, copies: Vec::new() },
             environment: Vec::new(),
             fulfilment_grants: None,
+            resume: None,
         };
         // Adapter environment contains delivered material only; the terminal
         // pool adds the vessel baseline after the launch plan is prepared.
