@@ -99,9 +99,9 @@ account's Tender as `agent-view/fearnought` in the vessel's scope. A
 role in a workflow or project definition may name its `shape` beside `agent`
 and `model`; an override replaces a role's whole choice. The bare form applies to the `code` capability — the one every
 stock coding workflow's crew selects on — so `--agent claude-code:opus` is
-shorthand for `--agent code=claude-code:opus`. Without an override, a
-capability resolves through the seeded table: `code` and `coding` to `codex`,
-`review` and `code-review` to `claude-code` on `opus`.
+shorthand for `--agent code=claude-code:opus`. Without an override, each
+agent role's model and harness are drawn from the fleet's dispatch weights;
+see [Weighted model and harness draw](#weighted-model-and-harness-draw).
 
 Semantics worth knowing:
 
@@ -109,8 +109,8 @@ Semantics worth knowing:
   carried alongside it. Placement validation, the vessel reconciler, and
   terminal launch all read the same effective requirement from the snapshot's
   selector; the template itself stays capability-only.
-- An adapter override does not inherit the seeded capability table's model. The
-  seeded `review` capability pairs `claude-code` with `opus`, but
+- An adapter override does not inherit a drawn model. The built-in weights
+  pair `review` with `claude-code` on `opus`, but
   `--agent review=codex` launches codex with no model, because a model name
   only means something against the harness it was chosen for. Name the model
   explicitly when you want one.
@@ -128,6 +128,57 @@ work should move to another (the budget direction in
 [#1394](https://github.com/flotilla-org/flotilla/issues/1394)). Harness and
 model are separate axes: `--agent claude-code:opus` and
 `--agent claude-code:sonnet` pick the same harness at different cost.
+
+### Weighted model and harness draw
+
+With no `--agent` for its capability, admission draws each agent role's model
+and harness (#4783) from the fleet's `DispatchWeights` record named `fleet`, or
+the built-in weights when the fleet holds none. The built-in weights choose what
+the retired seeded table did: `code` and `coding` run `codex` on its default
+model, `review` and `code-review` run `claude-code` on `opus`, and `governor`
+runs `claude-code` on `fable`. Every weight shape is provisional.
+
+```yaml
+apiVersion: flotilla.work/v1
+kind: DispatchWeights
+metadata: { name: fleet }
+spec:
+  models:            # capability -> neutral model -> base weight
+    code: { codex-default: 1, claude-opus: 3 }
+  features:          # feature -> neutral model -> multiplier (0 excludes)
+    ui: { codex-default: 0 }
+  harnesses:         # harness -> its weight and how it spells each model it runs
+    codex: { weight: 1, models: { codex-default: "" } }
+    claude-code: { weight: 1, models: { claude-opus: opus } }
+  surface_default: cli
+```
+
+The draw:
+
+1. drops each harness that has no shape running in the surface (`--surface`, or
+   `surface_default`): `cli` is the terminal (`tui`), `agent-view` any shape
+   but `tui`, and `any` either;
+2. drops each model no harness left runs;
+3. draws the model from the capability's base row times each feature's
+   multiplier, normalised;
+4. draws a harness, by weight, among those running that model.
+
+A convoy's features are its issues' labels at dispatch and each `--feature`
+it is started with; `convoy explain` lists them with their source. The role's
+agent, model and shape are recorded in the convoy's cascade at layer `sampled`
+with the probability each was drawn with and the weights' version
+(`fleet@<revision>`, or `builtin`), and `convoy explain` prints each drawn
+setting with them. The working (the base row, the multipliers, what was dropped
+and why, both distributions, and the seed) is the `dispatch.draw` span. A choice
+the workflow or a role definition fixes is a pin the draw keeps, and
+`--agent` skips the draw for its capability. A standing convoy draws again at
+each re-admission. A role with nothing left to draw is refused at admission.
+
+Edit the fleet's record through the `dispatchweights` table's verbs (`fleet`
+subject): `fleet.weigh` sets a base weight, a feature multiplier or a
+harness's weight; `fleet.spell` names how a harness spells a model it runs;
+`fleet.drop` removes a cell or a row; and `fleet.surface` sets the default
+surface. Create the first record with `flotilla resource apply`.
 
 ## Convoy placement admission
 

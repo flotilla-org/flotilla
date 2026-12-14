@@ -20,6 +20,7 @@ pub mod repository_inspection;
 pub mod standing;
 pub mod support;
 pub mod surfaces;
+pub mod weights_verbs;
 
 #[cfg(test)]
 mod draw_tests;

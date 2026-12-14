@@ -431,6 +431,20 @@ pub fn register_subjects(registry: &mut flotilla_verbs::VerbRegistry) -> Result<
             Described::Role { column: "spec.vessel_name", role: "caption" },
         ],
         parent: Some("convoy"),
+    })?;
+    // The fleet's dispatch weights (#4783): its `fleet` record is the fleet's, edited by the
+    // `fleet.*` verbs. Another record of the kind is no fleet's and has no address.
+    registry.register_subject(flotilla_verbs::SubjectTable {
+        kind: flotilla_address::Kind::Fleet,
+        table: flotilla_resources::DispatchWeights::API_PATHS.plural,
+        address: |document| {
+            if document["metadata"]["name"].as_str()? != flotilla_resources::dispatch_weights::FLEET_WEIGHTS {
+                return None;
+            }
+            flotilla_address::Address::fleet(document["metadata"]["namespace"].as_str()?).ok()
+        },
+        described: &[],
+        parent: None,
     })
 }
 

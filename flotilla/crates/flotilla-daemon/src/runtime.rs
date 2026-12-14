@@ -1020,6 +1020,7 @@ pub(crate) fn verb_registry(
     flotilla_store::register_subjects(&mut registry)?;
     flotilla_engine_messages::register_subjects(&mut registry)?;
     if let Some(daemon) = daemon {
+        flotilla_admission::weights_verbs::register_verbs(&mut registry, daemon.dispatch_weights())?;
         flotilla_projections::register_verbs(&mut registry, daemon)?;
     }
     if let Some(commands) = commands {
