@@ -25,6 +25,14 @@ Context files are UTF-8 text, carried inline in the `ImageLayer` definition
 directly. Binary assets are not context files: fetch them in the fragment from
 a pinned URL with a `sha256`, like any other download.
 
-A stdlib file may name `{cargo-lock:<package>}`: the build embeds it with the
-commit the workspace's `Cargo.lock` holds for that Git package, so a layer
-builds the source the workspace links (the `fearnought` pin).
+A stdlib file may name `{source-repository:<package>}`, `{source-commit:<package>}`
+or `{source-directory:<package>}`. The build embeds each with where that
+package's source is fetched from, so a layer builds the source the workspace
+links (the `fearnought` pin):
+
+- For a Git dependency: its repository, the commit `Cargo.lock` holds, and an
+  empty directory (the repository's root).
+- For a package of the workspace, as in the monorepo tree (#4791):
+  flotilla-org/flotilla, the tree's last commit that touched the package,
+  anything it compiles, or `Cargo.lock`, and the package's project directory
+  with a trailing slash (`fearnought/`).
