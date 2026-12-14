@@ -732,6 +732,55 @@ async fn a_standing_ensure_readmits_after_abandon() {
     fleet.wait("the next generation admitted", convoy(&second, open)).await;
 }
 
+// Behaviour (#4818): a role is unique only within its project, while a repository may be a member
+// of several. Two projects whose governor ensures share a repository each admit their governor, and
+// both run, each on a branch naming its project.
+#[tokio::test(start_paused = true)]
+async fn two_projects_governors_sharing_a_repository_are_both_admitted_and_run() {
+    use flotilla_resources::{ConvoyEnsure, Project, ProjectRepositorySpec};
+
+    let fleet = TestDaemon::builder().start().await;
+    let mut standing = CrewMix::Coder.workflow(LONG_RUNNER_TURNS);
+    standing.exit = None;
+    fleet.apply::<WorkflowTemplate>("engine-standing-workflow", standing).await;
+    let forge = catalog::forge(&catalog_forge_url(&fleet).await);
+    let repository = catalog::repository(&forge).expect("repository");
+    let mut project = fleet.get::<Project>("fleet").await.expect("project").spec;
+    project.repositories = vec![ProjectRepositorySpec::builder().repo(repository.key()).build()];
+    fleet.apply::<Project>("fleet", project.clone()).await;
+    project.display_name = "harbour".into();
+    fleet.apply::<Project>("harbour", project).await;
+    let source = repository.key().to_string();
+    for project in ["fleet", "harbour"] {
+        let ensure = flotilla_resources::ConvoyEnsureSpec::builder()
+            .project_ref(project.into())
+            .role("governor".into())
+            .workflow_ref("engine-standing-workflow".into())
+            .placement_policy(DUMMY_FULFILMENT_KIND.into())
+            .repositories(vec![repository.key()])
+            .build();
+        apply_annotated::<ConvoyEnsure>(
+            &fleet,
+            &format!("{project}-governor"),
+            &[
+                (flotilla_charter::ops_entry::MATERIALIZED_PROJECT_ANNOTATION, project),
+                (flotilla_charter::ops_entry::SOURCE_REPOSITORY_ANNOTATION, source.as_str()),
+                (flotilla_charter::ops_entry::SOURCE_COMMIT_ANNOTATION, "fixture"),
+            ],
+            ensure,
+        )
+        .await;
+    }
+    for project in ["fleet", "harbour"] {
+        let ensure = format!("{project}-governor");
+        let governor =
+            fleet.wait(&format!("{project}'s governor admitted"), |convoy: &ResourceObject<Convoy>| ensured_from(convoy, &ensure)).await;
+        assert_eq!(governor.spec.r#ref.as_deref(), Some(format!("{project}/governor").as_str()), "the branch names the project");
+        fleet.wait(&format!("{project}'s governor Active"), in_phase(&governor.metadata.name, ConvoyPhase::Active)).await;
+    }
+    assert_eq!(fleet.counts().command_errors, 0);
+}
+
 /// Apply `spec` as the `T` named `name`, with `annotations`, as `flotilla apply -f` does.
 async fn apply_annotated<T: flotilla_resources::Resource>(fleet: &TestDaemon, name: &str, annotations: &[(&str, &str)], spec: T::Spec) {
     let annotations: serde_json::Map<_, _> = annotations.iter().map(|(key, value)| ((*key).to_string(), (*value).into())).collect();
