@@ -397,14 +397,16 @@ def main():
     parser.add_argument("--metadata", type=Path, help="read previously captured cargo metadata")
     parser.add_argument("--explain", action="store_true", help="print the derived repository read map instead")
     parser.add_argument("--project", help="in the tree, narrow the selection to this project's packages")
-    parser.add_argument("--all", action="store_true", help="select everything (an event that is not a pull request); "
-                        "with --project, that project's packages")
+    parser.add_argument("--all", action="store_true", help="a project's packages, as an event that is not a pull request "
+                        "selects them (needs --project)")
     parser.add_argument("--gate", metavar="PROJECT",
                         help="print selected=true|false and packages=... for this tree project's jobs; "
                              "without changed_files the event is not a pull request and every project runs")
     args = parser.parse_args()
     if args.changed_files is None and not (args.explain or args.gate or args.all):
         parser.error("changed_files is required unless --explain, --gate or --all is given")
+    if args.all and not args.project:
+        parser.error("--all names a project's packages: give --project")
     if args.metadata:
         metadata = json.loads(args.metadata.read_text())
     elif args.gate or args.all:
@@ -415,7 +417,7 @@ def main():
         metadata = json.loads(subprocess.check_output(
             ["cargo", "metadata", "--locked", "--all-features", "--format-version", "1"], text=True))
     if args.all and not args.explain and not args.gate:
-        print(restrict("all", metadata, args.project) if args.project else "all")
+        print(restrict("all", metadata, args.project))
         return
     reads = scan_reads(metadata)
     if args.gate:
@@ -431,7 +433,7 @@ def main():
         for target, library in sorted(LIBRARY_READS.items()):
             print(f"{target}: dependents of {library}")
         return
-    selection = "all" if args.all else select(metadata, args.changed_files.read_text().splitlines(), reads)
+    selection = select(metadata, args.changed_files.read_text().splitlines(), reads)
     print(restrict(selection, metadata, args.project) if args.project else selection)
 
 

@@ -158,20 +158,18 @@ def repository(package):
 
 def in_tree_project(metadata, package, project):
     """Whether a package lives in the monorepo tree's `project/` directory (#4791)."""
-    if package.get("source") or "workspace_root" not in metadata or "manifest_path" not in package:
+    if package.get("source"):
         return False
     root = Path(metadata["workspace_root"]).resolve()
     return Path(package["manifest_path"]).resolve().is_relative_to(root / project)
 
 
-def rigging_source(package, metadata=None):
-    return repository(package) == "git+https://github.com/flotilla-org/rigging" or (
-        metadata is not None and in_tree_project(metadata, package, "rigging"))
+def rigging_source(package, metadata):
+    return repository(package) == "git+https://github.com/flotilla-org/rigging" or in_tree_project(metadata, package, "rigging")
 
 
-def drydock_source(package, metadata=None):
-    return repository(package) == "git+https://github.com/flotilla-org/drydock" or (
-        metadata is not None and in_tree_project(metadata, package, "drydock"))
+def drydock_source(package, metadata):
+    return repository(package) == "git+https://github.com/flotilla-org/drydock" or in_tree_project(metadata, package, "drydock")
 
 
 def own_members(metadata, root):
@@ -185,7 +183,7 @@ def own_members(metadata, root):
     root = Path(root).resolve()
     by_id = {package["id"]: package for package in metadata["packages"]}
     return {member for member in metadata["workspace_members"]
-            if "manifest_path" not in by_id[member] or Path(by_id[member]["manifest_path"]).resolve().is_relative_to(root)}
+            if Path(by_id[member]["manifest_path"]).resolve().is_relative_to(root)}
 
 
 def violations(metadata, members=None):
