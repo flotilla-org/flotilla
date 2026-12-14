@@ -431,6 +431,20 @@ pub fn register_subjects(registry: &mut flotilla_verbs::VerbRegistry) -> Result<
             Described::Role { column: "spec.vessel_name", role: "caption" },
         ],
         parent: Some("convoy"),
+    })?;
+    // The fleet's dispatch weights (#4783): its `fleet` record is the fleet's, edited by the
+    // `fleet.*` verbs. Another record of the kind is no fleet's and has no address.
+    registry.register_subject(flotilla_verbs::SubjectTable {
+        kind: flotilla_address::Kind::Fleet,
+        table: flotilla_resources::DispatchWeights::API_PATHS.plural,
+        address: |document| {
+            if document["metadata"]["name"].as_str()? != flotilla_resources::dispatch_weights::FLEET_WEIGHTS {
+                return None;
+            }
+            flotilla_address::Address::fleet(document["metadata"]["namespace"].as_str()?).ok()
+        },
+        described: &[],
+        parent: None,
     })
 }
 
@@ -446,7 +460,16 @@ pub async fn subject_record_name(
         let convoy = ConvoyName::of(address).lookup_address(convoys, namespace).await?;
         return Ok(convoy.map(|convoy| convoy.object.metadata.name));
     }
+    if address.kind() == flotilla_address::Kind::Fleet {
+        return Ok(fleet_subject_record(namespace, address));
+    }
     Ok(flotilla_address::record_name(address))
+}
+
+/// The record a `fleet` subject is (#4783): the fleet `namespace`'s dispatch weights. A fleet
+/// address naming another fleet is none here.
+pub fn fleet_subject_record(namespace: &str, address: &flotilla_address::Address) -> Option<String> {
+    (address.name() == namespace).then(|| flotilla_resources::dispatch_weights::FLEET_WEIGHTS.to_owned())
 }
 
 /// Writes `patch` to this home's notes on convoy `name` as its readers now see it (#3108 C3'), and

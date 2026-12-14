@@ -181,6 +181,14 @@ pub struct ConvoyStartArgs {
     /// Explicit skill import or -name removal (repeatable)
     #[arg(long = "skill", allow_hyphen_values = true)]
     pub skills: Vec<String>,
+    /// Add a feature to the model draw (repeatable), beside the issue's labels: each multiplies
+    /// the models' weights by its row in the dispatch weights, e.g. --feature frontier
+    #[arg(long = "feature")]
+    pub features: Vec<String>,
+    /// Which session shapes the model and harness draw keeps: cli, agent-view or any. The
+    /// dispatch weights' default applies without it
+    #[arg(long = "surface", value_parser = ["cli", "agent-view", "any"])]
+    pub surface: Option<String>,
     /// Create the convoy without attaching the caller to its first crew session
     #[arg(long, conflicts_with = "attach")]
     pub no_attach: bool,
@@ -470,6 +478,8 @@ impl ConvoyNoun {
                     account_pins,
                     promises,
                     skills,
+                    features,
+                    surface,
                     no_attach,
                     attach,
                 } = *args;
@@ -532,6 +542,8 @@ impl ConvoyNoun {
                                     (true, true) => unreachable!("clap rejects conflicting attach flags"),
                                 },
                                 account_pins,
+                                features,
+                                surface,
                             }),
                         },
                     },
@@ -577,6 +589,8 @@ impl ConvoyNoun {
                                     skills: Vec::new(),
                                     auto_attach: ConvoyAutoAttach::Never,
                                     account_pins: Vec::new(),
+                                    features: Vec::new(),
+                                    surface: None,
                                 }),
                             },
                         },
@@ -697,6 +711,8 @@ impl std::fmt::Display for ConvoyNoun {
                     account_pins,
                     promises,
                     skills,
+                    features,
+                    surface,
                     no_attach,
                     attach,
                 } = args.as_ref();
@@ -757,6 +773,12 @@ impl std::fmt::Display for ConvoyNoun {
                 }
                 for choice in agent_overrides {
                     write!(f, " --agent {}", quote_value(&choice.to_string()))?;
+                }
+                for feature in features {
+                    write!(f, " --feature {}", quote_value(feature))?;
+                }
+                if let Some(surface) = surface {
+                    write!(f, " --surface {}", quote_value(surface))?;
                 }
                 if *no_attach {
                     write!(f, " --no-attach")?;
@@ -1259,6 +1281,8 @@ mod tests {
                     skills: Vec::new(),
                     auto_attach: ConvoyAutoAttach::Never,
                     account_pins: Vec::new(),
+                    features: Vec::new(),
+                    surface: None,
                 }),
             },
             RepoContext::None,
@@ -1296,6 +1320,8 @@ mod tests {
                     skills: Vec::new(),
                     auto_attach: ConvoyAutoAttach::Default,
                     account_pins: Vec::new(),
+                    features: Vec::new(),
+                    surface: None,
                 }),
             },
             RepoContext::None,
@@ -1331,6 +1357,8 @@ mod tests {
                     skills: Vec::new(),
                     auto_attach: ConvoyAutoAttach::Default,
                     account_pins: Vec::new(),
+                    features: Vec::new(),
+                    surface: None,
                 }),
             },
             RepoContext::None,
@@ -1375,6 +1403,8 @@ mod tests {
                     skills: Vec::new(),
                     auto_attach: ConvoyAutoAttach::Never,
                     account_pins: Vec::new(),
+                    features: Vec::new(),
+                    surface: None,
                 }),
             },
             RepoContext::None,
@@ -1464,6 +1494,8 @@ mod tests {
                     skills: Vec::new(),
                     auto_attach: ConvoyAutoAttach::Never,
                     account_pins: Vec::new(),
+                    features: Vec::new(),
+                    surface: None,
                 }),
             }
         );

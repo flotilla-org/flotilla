@@ -204,6 +204,10 @@ pub struct ConvoySpec {
     /// frozen at admission (ADR 0061). Bootstrap seeds them as open promises.
     #[builder(default)]
     pub promises: Vec<promises::DispatchPromise>,
+    /// The features admission fixed (#4783): the issues' labels and the dispatcher's
+    /// `--feature`s, which shaped each role's model and harness draw.
+    #[builder(default)]
+    pub features: Vec<crate::ConvoyFeature>,
 }
 
 impl ConvoySpec {
@@ -366,6 +370,9 @@ struct ConvoySpecRecord {
     // Additive (ADR 0047): previous-generation specs decode with no dispatch promises.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     promises: Vec<promises::DispatchPromise>,
+    // Additive (#4783): previous-generation specs decode with no features.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    features: Vec<crate::ConvoyFeature>,
 }
 
 impl ConvoySpec {
@@ -427,6 +434,7 @@ impl Serialize for ConvoySpec {
             change_request: None,
             instruction: self.instruction.clone(),
             promises: self.promises.clone(),
+            features: self.features.clone(),
         }
         .serialize(serializer)
     }
@@ -452,6 +460,7 @@ impl<'de> Deserialize<'de> for ConvoySpec {
             change_request: record.change_request,
             instruction: record.instruction,
             promises: record.promises,
+            features: record.features,
         };
         for issue in spec.subjects.iter().filter_map(|entry| entry.issue.as_ref()) {
             if !spec.issues.iter().any(|existing| existing.reference == issue.reference) {

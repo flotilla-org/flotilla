@@ -222,7 +222,7 @@ User actions flow: **TableIntent/UI action → Command → daemon executor → p
 | `crates/flotilla-executor/src/data.rs` | Checkout status inspection |
 | `crates/flotilla-observation/src/observed_resources.rs` | Holds this host's discovered checkouts in memory (`DiscoveredCheckouts`); adopted ones are the engine's Checkout records |
 | `crates/flotilla-executor/src/step.rs` | Step planning and execution system |
-| `crates/flotilla-agent/src/adapter.rs` | Agent harness adapters, `AgentAdapterRegistry`, capability table and crew brief rendering |
+| `crates/flotilla-agent/src/adapter.rs` | Agent harness adapters, `AgentAdapterRegistry`, selector resolution and crew brief rendering |
 | `crates/flotilla-agent/src/hooks.rs`, `crates/flotilla-agent/src/store.rs` | Agent hook handling and state management |
 | `crates/flotilla-agent/src/process.rs` | Process-exit receipts and image preludes for agents in persistent terminal shells |
 | `crates/flotilla-agent/src/attachable.rs` | Agent-hook identity shim pending AgentSession |
