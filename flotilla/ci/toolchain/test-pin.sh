@@ -12,7 +12,7 @@ printf 'rustc %s (test 2026-10-01)\n' "$TEST_RUST_VERSION"
 EOF
 chmod +x "$work/bin/rustc"
 export PATH="$work/bin:$PATH"
-expected=$(read_rust_pin "$root/rust-toolchain.toml")
+expected=$(read_rust_pin "$(find_rust_pin "$root")")
 # Contract #2792: exact matching compiler passes; other stable and nightly fail.
 export TEST_RUST_VERSION="$expected"
 "$root/ci/toolchain/assert.sh"
