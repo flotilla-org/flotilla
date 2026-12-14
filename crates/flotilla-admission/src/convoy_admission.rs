@@ -553,7 +553,11 @@ impl ConvoyAdmission {
             flotilla_protocol::ConvoyStartIntent::builder().project_ref(project_ref.to_string()).namespace(namespace.to_string()).build();
         let (workflow_ref, workflow) = self
             .reads(self.kinds.clone())
-            .load_placement_workflow(namespace, project_ref, project, &[], &intent, &[], PlacementPurpose::Routing)
+            .load_placement_workflow(
+                &PlacementContext { namespace, project_ref, repositories: &[], intent: &intent, purpose: PlacementPurpose::Routing },
+                project,
+                &[],
+            )
             .await?;
         flotilla_agent::adapter::required_agent_adapters(
             workflow
@@ -2094,7 +2098,8 @@ impl AdmissionReadContext<'_> {
         intent: &flotilla_protocol::ConvoyStartIntent,
         labels: &[String],
     ) -> Result<(String, WorkflowTemplateSpec), String> {
-        self.load_placement_workflow(namespace, project_ref, project, repositories, intent, labels, PlacementPurpose::Admission).await
+        let context = PlacementContext { namespace, project_ref, repositories, intent, purpose: PlacementPurpose::Admission };
+        self.load_placement_workflow(&context, project, labels).await
     }
 
     /// The fleet's dispatch weights and their version: its DispatchWeights record, else the
@@ -2108,16 +2113,14 @@ impl AdmissionReadContext<'_> {
         }
     }
 
+    /// `labels` are the convoy's issues' labels, its label features (#4783).
     async fn load_placement_workflow(
         &self,
-        namespace: &str,
-        project_ref: &str,
+        context: &PlacementContext<'_>,
         project: &ProjectSpec,
-        repositories: &[ConvoyRepositorySpec],
-        intent: &flotilla_protocol::ConvoyStartIntent,
         labels: &[String],
-        purpose: PlacementPurpose,
     ) -> Result<(String, WorkflowTemplateSpec), String> {
+        let PlacementContext { namespace, project_ref, repositories, intent, purpose } = *context;
         let mut cascade = self.kinds.cascade().cascade(namespace, project_ref, project).await.map_err(|error| error.to_string())?;
         let inherited = cascade.workflow(intent.standing_role.as_deref()).clone();
         let mut workflow_ref = match intent.workflow_ref.as_deref() {
