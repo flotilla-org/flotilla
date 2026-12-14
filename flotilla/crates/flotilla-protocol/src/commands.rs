@@ -1657,6 +1657,10 @@ pub enum CommandValue {
     ProjectRegistered {
         name: String,
         members: usize,
+        /// The clone of its bootstrap repository the Project followed on this host until this
+        /// registration moved it to another (#4798); absent when it was not moved.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        moved_from: Option<String>,
     },
     ProjectRefreshed {
         name: String,

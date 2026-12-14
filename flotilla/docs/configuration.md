@@ -6,6 +6,8 @@ Stored in `~/.config/flotilla/`:
 
 - `observation-roots.toml` — a flat `paths = [...]` list of checkouts observed by this host
 - `open-views.toml` — the ordered set of Views opened by the TUI
+- `project-bootstraps.toml` — the clone of its bootstrap repository each
+  Project registered here follows (see [Following one clone](#following-one-clone))
 
 Repos are added interactively from within flotilla using the `a` key.
 The observation-roots schema rejects every field except `paths`; repository
@@ -853,6 +855,32 @@ source of that member that names no `path` reads that directory. A declaration
 at the repository's root reads the whole repository, as before. One
 declaration backs one Project: registering a second Project from a file that
 already declares one is refused, naming the Project that holds it.
+
+#### Following one clone
+
+A Project follows the clone it was registered from. The host records it in
+`project-bootstraps.toml`, beside `observation-roots.toml`, and `flotilla
+project refresh` reads the committed declaration at that clone's `HEAD` and
+nowhere else: other clones of the same repository on the host, and how their
+paths sort, never change what a refresh reads, before or after a restart. The
+file is written by the daemon and rejects unknown fields:
+
+```toml
+[[projects]]
+namespace = "flotilla"
+name = "porthole"
+repository = "22rp9ojmlvbf96uha1soamh0g7ipgrsf3351tekill6s44cp7omg"
+checkout = "/home/me/ops"
+```
+
+If the followed clone is gone, or no longer holds the Project's bootstrap
+repository, refresh refuses and names the missing clone; register the Project
+again from the clone it should follow. Registering a Project from another
+clone is that move, and the reply says so (`project registered: porthole (2
+members); moved from /home/me/ops`). A Project registered before the host kept
+this record follows the one clone of its repository among the host's
+observation roots, preferring a unique main checkout; with several, refresh
+refuses, naming them, until the Project is registered again from one.
 
 The designated host reconciles these ops stores periodically without an ops
 checkout. Use `kind: local_directory` and an absolute `directory` for local ops

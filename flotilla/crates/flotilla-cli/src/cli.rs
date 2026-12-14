@@ -1509,7 +1509,10 @@ pub(crate) fn format_command_result(result: &flotilla_protocol::commands::Comman
         CommandValue::WorkflowTemplateApplied { name } => format!("workflow template applied: {name}"),
         CommandValue::ProjectAdded { name } => format!("project added: {name}"),
         CommandValue::ProjectApplied { name } => format!("project applied: {name}"),
-        CommandValue::ProjectRegistered { name, members } => format!("project registered: {name} ({members} members)"),
+        CommandValue::ProjectRegistered { name, members, moved_from } => {
+            let moved = moved_from.as_ref().map(|from| format!("; moved from {from}")).unwrap_or_default();
+            format!("project registered: {name} ({members} members){moved}")
+        }
         CommandValue::ProjectRefreshed { name, members, converged, changes, operational_entries } => {
             let outcome = if *converged { format!("changed: {}", changes.join(", ")) } else { "already current".to_string() };
             let entries = if operational_entries.is_empty() { String::new() } else { format!("\n{}", operational_entries.join("\n")) };

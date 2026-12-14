@@ -3844,7 +3844,7 @@ impl InProcessDaemon {
         self.project_service().snapshot_project_repositories(namespace, project_ref, selected).await
     }
 
-    async fn project_register(&self, target: &str) -> Result<(String, usize), String> {
+    async fn project_register(&self, target: &str) -> Result<flotilla_admission::project_ops::ProjectRegistration, String> {
         self.project_service().project_register(target).await
     }
 
@@ -6195,6 +6195,18 @@ impl ProjectOperations for InProcessDaemon {
         Ok(())
     }
 
+    fn followed_bootstraps(&self) -> Result<Vec<flotilla_config::FollowedBootstrap>, String> {
+        self.config.load_followed_bootstraps()
+    }
+
+    fn follow_bootstrap(&self, followed: flotilla_config::FollowedBootstrap) -> Result<(), String> {
+        self.config.follow_bootstrap(followed)
+    }
+
+    fn observation_roots(&self) -> Result<Vec<PathBuf>, String> {
+        Ok(self.config.load_observation_roots()?.into_iter().map(|root| root.into_path_buf()).collect())
+    }
+
     async fn repository_inspector(&self) -> Result<Arc<dyn RepositoryInspector>, String> {
         InProcessDaemon::repository_inspector(self).await
     }
@@ -6241,7 +6253,7 @@ impl ProjectOperations for InProcessDaemon {
             .await
             .map_err(|error| format!("retry {name}: {error}"))?
     }
-    async fn project_register(&self, target: &str) -> Result<(String, usize), String> {
+    async fn project_register(&self, target: &str) -> Result<flotilla_admission::project_ops::ProjectRegistration, String> {
         InProcessDaemon::project_register(self, target).await
     }
     async fn roll_convoy_ensure(&self, namespace: &str, name: &str) -> Result<String, String> {
