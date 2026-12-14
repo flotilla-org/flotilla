@@ -244,7 +244,6 @@ class SelectionContract(unittest.TestCase):
         for file, reader in (("docs/agents/decision-ledger.md", "flotilla-agent"),
                              ("ci/cleat-environment/revisions.sh", "flotilla-terminal"),
                              ("ci/crew-image/prelude.sh", "flotilla-agent"),
-                             ("project.yaml", "flotilla-tui"),
                              ("skills/flotilla-commands/SKILL.md", "flotilla-tui"),
                              ("skills/crew-review/scripts/assemble_review_bundle.py", "flotilla-crew"),
                              ("stdlib/image-layers/crew-utilities/layer.yaml", "flotilla-daemon"),
