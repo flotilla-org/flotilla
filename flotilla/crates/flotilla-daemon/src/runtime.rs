@@ -1894,7 +1894,7 @@ impl DrydockComposition {
         let mut drydockds = Vec::new();
         for drydockd in &settings.drydockds {
             let client: Arc<dyn drydock::api::ProviderApi> = Arc::new(
-                drydock::client::Client::unix(&drydockd.socket).map_err(|error| format!("drydockd {}: {error}", drydockd.publication))?,
+                drydock::client::Client::local(&drydockd.socket).map_err(|error| format!("drydockd {}: {error}", drydockd.publication))?,
             );
             // A drydockd that does not answer registers nothing: kinds naming it stay unmet.
             match drydock::api::ProviderApi::providers(&*client).await {

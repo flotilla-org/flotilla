@@ -123,11 +123,11 @@ impl HostFixture {
             dialer,
             host,
             daemon: None,
-            client: Client::unix("/nonexistent").unwrap(),
+            client: Client::local("/nonexistent").unwrap(),
             relayed,
         };
         tokio::time::timeout(Duration::from_secs(5), async {
-            while Client::unix(&socket).unwrap().hello().await.is_err() {
+            while Client::local(&socket).unwrap().hello().await.is_err() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
@@ -177,7 +177,7 @@ impl HostFixture {
         let (serving, socket) = (daemon.clone(), run.join("api.sock"));
         let path = socket.clone();
         let server = tokio::spawn(async move { serving.serve(&path, std::future::pending()).await.unwrap() });
-        self.client = Client::unix(&socket).unwrap();
+        self.client = Client::local(&socket).unwrap();
         tokio::time::timeout(Duration::from_secs(5), async {
             while self.client.hello().await.is_err() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -194,7 +194,7 @@ impl HostFixture {
         server.abort();
         let _ = server.await;
         // Closing the client's connections ends the server's tasks for them.
-        self.client = Client::unix("/nonexistent").unwrap();
+        self.client = Client::local("/nonexistent").unwrap();
         // Aborted tasks release their clones once the runtime drops them.
         tokio::time::timeout(Duration::from_secs(5), async {
             while Arc::strong_count(&daemon) > 1 {
