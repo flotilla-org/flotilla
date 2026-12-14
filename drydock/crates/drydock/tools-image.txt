@@ -1,1 +1,1 @@
-ghcr.io/flotilla-org/drydock-tools@sha256:62cfe2aee6a9843d722740f76631ef4c1416ed3a4bd8b37d8f4a01b2711463ae
+ghcr.io/flotilla-org/drydock-tools@sha256:8de95c25822a50cf48f1bbf723b50eea5744ae27043ca03235500f51d843b60b
