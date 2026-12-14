@@ -1,4 +1,7 @@
 import copy
+import json
+import shutil
+import subprocess
 from pathlib import Path
 import tempfile
 import unittest
@@ -9,29 +12,44 @@ import build_candidate as candidate
 
 class CandidateTests(unittest.TestCase):
     def metadata(self):
-        revision = "a" * 40
-        return {"packages": [
-            {"name": name, "source": f"git+https://github.com/flotilla-org/jackstay?rev={revision}#{revision}",
-             "manifest_path": f"/checkout/crates/{name}/Cargo.toml"}
+        return {"workspace_root": "/tree", "packages": [
+            {"name": name, "source": None, "manifest_path": f"/tree/jackstay/crates/{name}/Cargo.toml"}
             for name in ("jackstay", "jackstay-graph")
         ]}
 
-    def test_resolves_shared_exact_pin(self):
-        self.assertEqual(candidate.resolved_jackstay(self.metadata()), ("a" * 40, Path("/checkout")))
+    def test_resolves_in_tree_path_dependency(self):
+        self.assertEqual(candidate.resolved_jackstay(self.metadata()), ("jackstay", Path("/tree/jackstay")))
 
-    def test_rejects_drift_and_noncanonical_sources(self):
+    def test_rejects_git_sources_and_out_of_tree_paths(self):
         original = self.metadata()
-        for replacement in (None, "path+file:///tmp/jackstay", original["packages"][0]["source"].replace("#aaa", "#bbb"),
-                            original["packages"][0]["source"].replace("flotilla-org", "other")):
+        revision = "a" * 40
+        for source in (f"git+https://github.com/flotilla-org/jackstay?rev={revision}#{revision}",
+                       "registry+https://github.com/rust-lang/crates.io-index"):
             metadata = copy.deepcopy(original)
             for package in metadata["packages"]:
-                package["source"] = replacement
-            with self.subTest(source=replacement), self.assertRaises(ValueError):
+                package["source"] = source
+            with self.subTest(source=source), self.assertRaises(ValueError):
+                candidate.resolved_jackstay(metadata)
+        for manifest in ("/elsewhere/jackstay/crates/jackstay/Cargo.toml", "/tree/vendor/jackstay/crates/jackstay/Cargo.toml"):
+            metadata = copy.deepcopy(original)
+            metadata["packages"][0]["manifest_path"] = manifest
+            with self.subTest(manifest=manifest), self.assertRaises(ValueError):
                 candidate.resolved_jackstay(metadata)
         metadata = copy.deepcopy(original)
-        metadata["packages"][1]["source"] = None
+        metadata["packages"].pop()
         with self.assertRaises(ValueError):
             candidate.resolved_jackstay(metadata)
+
+    def test_resolves_real_tree_metadata(self):
+        if not shutil.which("cargo"):
+            self.skipTest("cargo not available")
+        try:
+            metadata = json.loads(subprocess.check_output(
+                ["cargo", "metadata", "--format-version", "1", "--offline"], cwd=candidate.ROOT, text=True,
+                stderr=subprocess.DEVNULL))
+        except subprocess.CalledProcessError:
+            self.skipTest("cargo metadata unavailable offline")
+        self.assertEqual(candidate.resolved_jackstay(metadata), ("jackstay", candidate.TREE / "jackstay"))
 
     def test_compatibility_reads_abi_from_jackstay_and_wire_from_porthole(self):
         with tempfile.TemporaryDirectory() as temporary:

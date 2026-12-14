@@ -3,8 +3,8 @@ name: 'porthole: Build Porthole fleet candidate'
 on:
   workflow_dispatch:
     inputs:
-      porthole_sha:
-        description: Exact 40-character commit from flotilla-org/porthole
+      tree_sha:
+        description: Exact 40-character commit from flotilla-org/flotilla (the monorepo; Porthole is under porthole/)
         required: true
         type: string
 
@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: porthole-fleet-${{ inputs.porthole_sha }}
+  group: porthole-fleet-${{ inputs.tree_sha }}
   cancel-in-progress: false
 
 jobs:
@@ -21,17 +21,20 @@ jobs:
     runs-on: darwin-aarch64
     timeout-minutes: 120
     env:
-      PORTHOLE_SHA: ${{ inputs.porthole_sha }}
+      TREE_SHA: ${{ inputs.tree_sha }}
+      # Explicit so the cache paths below match where cargo writes; the
+      # builder reads it back through `cargo metadata` (target_directory).
+      CARGO_TARGET_DIR: ${{ github.workspace }}/source/porthole/target
     steps:
       - name: Fetch exact public source
         shell: /bin/bash -e {0}
         run: |
           set -euo pipefail
-          [[ "$PORTHOLE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$TREE_SHA" =~ ^[0-9a-f]{40}$ ]]
           git init source
-          git -C source remote add origin https://github.com/flotilla-org/porthole.git
-          git -C source fetch --depth=1 origin "$PORTHOLE_SHA"
-          test "$(git -C source rev-parse FETCH_HEAD)" = "$PORTHOLE_SHA"
+          git -C source remote add origin https://github.com/flotilla-org/flotilla.git
+          git -C source fetch --depth=1 origin "$TREE_SHA"
+          test "$(git -C source rev-parse FETCH_HEAD)" = "$TREE_SHA"
           git -C source checkout --detach FETCH_HEAD
 
       - name: Restore Cargo caches
@@ -40,15 +43,15 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            source/target/release
-          key: porthole-darwin-v1-${{ inputs.porthole_sha }}-${{ forgejo.run_id }}
+            source/porthole/target/release
+          key: porthole-darwin-v2-${{ inputs.tree_sha }}-${{ forgejo.run_id }}
           restore-keys: |
-            porthole-darwin-v1-${{ inputs.porthole_sha }}-
-            porthole-darwin-v1-
+            porthole-darwin-v2-${{ inputs.tree_sha }}-
+            porthole-darwin-v2-
 
       - name: Build unsigned candidate
         shell: /bin/bash -e {0}
-        run: python3 source/scripts/fleet/build_candidate.py --source-sha "$PORTHOLE_SHA" --output "$PWD/dist"
+        run: python3 source/porthole/scripts/fleet/build_candidate.py --source-sha "$TREE_SHA" --output "$PWD/dist"
 
       - name: Save Cargo caches
         uses: https://code.forgejo.org/actions/cache/save@6f8efc29b200d32929f49075959781ed54ec270c
@@ -56,8 +59,8 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            source/target/release
-          key: porthole-darwin-v1-${{ inputs.porthole_sha }}-${{ forgejo.run_id }}
+            source/porthole/target/release
+          key: porthole-darwin-v2-${{ inputs.tree_sha }}-${{ forgejo.run_id }}
 
       - name: Upload candidate for seven days
         uses: https://code.forgejo.org/actions/upload-artifact@a8a3f3ad30e3422c9c7b888a15615d19a852ae32

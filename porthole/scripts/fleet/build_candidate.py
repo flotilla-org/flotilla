@@ -15,6 +15,7 @@ import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[2]
+TREE = ROOT.parent
 NAME = "porthole-candidate-darwin-aarch64"
 BINARIES = ("PortholeHelper", "portholed", "porthole", "jackstay-bridge")
 RESOURCES = (
@@ -41,24 +42,23 @@ def digest(path):
 
 
 def resolved_jackstay(metadata):
+    # In the monorepo Jackstay is the in-tree sibling directory, built at the
+    # same tree commit as Porthole: a path dependency, never a git pin.
     packages = [p for p in metadata["packages"] if p["name"] in ("jackstay", "jackstay-graph")]
     if sorted(p["name"] for p in packages) != ["jackstay", "jackstay-graph"]:
         raise ValueError("expected exactly one jackstay and jackstay-graph package")
-    sources = {p["source"] for p in packages}
-    if len(sources) != 1:
-        raise ValueError("jackstay and jackstay-graph must resolve to the same source")
-    match = re.fullmatch(
-        r"git\+https://github.com/flotilla-org/jackstay\?rev=([0-9a-f]{40})#([0-9a-f]{40})",
-        sources.pop() or "",
-    )
-    if not match or match[1] != match[2]:
-        raise ValueError("Jackstay must resolve to its exact canonical 40-character pin")
-    package = next(p for p in packages if p["name"] == "jackstay")
-    return match[1], Path(package["manifest_path"]).parents[2]
+    if any(p["source"] is not None for p in packages):
+        raise ValueError("Jackstay must resolve to the in-tree path dependency")
+    tree = Path(metadata["workspace_root"])
+    jackstay = tree / "jackstay"
+    for package in packages:
+        if Path(package["manifest_path"]) != jackstay / "crates" / package["name"] / "Cargo.toml":
+            raise ValueError(f"{package['name']} must resolve to the tree's jackstay/ directory")
+    return jackstay.relative_to(tree).as_posix(), jackstay
 
 
 def compatibility(jackstay, porthole):
-    # The C ABI belongs to the pinned Jackstay library; the bridge and its wire
+    # The C ABI belongs to the in-tree Jackstay library; the bridge and its wire
     # protocol are owned by this workspace (crates/jackstay-bridge).
     header = (jackstay / "crates/jackstay/include/capture_transfer.h").read_text()
     wire = (porthole / "crates/jackstay-bridge/src/wire.rs").read_text()
@@ -143,8 +143,9 @@ def main():
         parser.error("--source-sha must be a full lowercase commit")
     if (platform.system(), platform.machine()) != ("Darwin", "arm64"):
         parser.error("requires Darwin arm64")
-    if output("git", "rev-parse", "HEAD") != args.source_sha or output("git", "status", "--porcelain"):
-        parser.error("requires a clean checkout at --source-sha")
+    # The whole tree must be clean: Jackstay is built from the sibling directory.
+    if output("git", "rev-parse", "HEAD") != args.source_sha or output("git", "status", "--porcelain", cwd=TREE):
+        parser.error("requires a clean tree checkout at --source-sha")
     identities = output("/usr/bin/security", "find-identity", "-v", "-p", "codesigning")
     if not re.search(r"^\s*0 valid identities found\s*$", identities, re.MULTILINE):
         parser.error("candidate worker must have no signing identities")
@@ -157,7 +158,7 @@ def main():
     env["CARGO_INCREMENTAL"] = "0"
     metadata = json.loads(output("cargo", "metadata", "--format-version", "1", "--locked", env=env))
     target_dir = Path(json.loads(output("cargo", "metadata", "--format-version", "1", "--no-deps", env=env))["target_directory"])
-    revision, jackstay = resolved_jackstay(metadata)
+    jackstay_path, jackstay = resolved_jackstay(metadata)
     versions = compatibility(jackstay, ROOT)
     # A fresh module cache prevents serialized Swift/Clang modules referring
     # to a previous VM's checkout. Only Cargo outputs are shared between runs.
@@ -182,7 +183,11 @@ def main():
             (bundle / relative).chmod(int(entry["mode"], 8))
         manifest = {
             "schema_version": 1, "kind": "porthole-fleet-candidate", "state": "requires-central-signing",
-            "platform": "darwin-aarch64", "sources": {"porthole": args.source_sha, "jackstay": revision},
+            "platform": "darwin-aarch64", "sources": {
+                "tree": {"repository": "flotilla-org/flotilla", "commit": args.source_sha},
+                "porthole": {"commit": args.source_sha, "path": ROOT.relative_to(TREE).as_posix()},
+                "jackstay": {"commit": args.source_sha, "path": jackstay_path},
+            },
             "compatibility": versions, "files": files,
             "toolchain": {"rustc": output("rustc", "--version"), "xcode": output("xcodebuild", "-version")},
         }

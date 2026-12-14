@@ -7,17 +7,21 @@ independently; compatibility does not require identical Jackstay commits.
 
 ## Candidate build
 
-`.forgejo/workflows/fleet-candidate.yml` runs only on manual dispatch, with an
-exact Porthole commit. The workflow fetches that public GitHub commit and runs
-on the existing `darwin-aarch64` worker. GitHub continues to run PR checks.
-The Forgejo mirror and the VM controller's repository allowlist must include
-Porthole before dispatch will work.
+`.forgejo/workflows/porthole-fleet-candidate.yml` (at the monorepo root) runs
+only on manual dispatch, with an exact `flotilla-org/flotilla` commit
+(`tree_sha`). The workflow fetches that public GitHub commit, builds in
+`source/porthole` with `CARGO_TARGET_DIR=source/porthole/target`, and runs on
+the existing `darwin-aarch64` worker. GitHub continues to run PR checks. The
+Forgejo mirror and the VM controller's repository allowlist must include
+the monorepo before dispatch will work.
 
-The candidate builder checks that the checkout is clean, resolves Jackstay
-through locked Cargo metadata, and requires both Jackstay packages to use the
-same exact canonical commit. The bridge is a Porthole workspace crate built
-with `backend-macos` by the normal workspace build; its wire version is read
-from this checkout, and the Jackstay C ABI from the pinned library. The
+The candidate builder checks that the whole tree checkout is clean, resolves
+Jackstay through locked Cargo metadata, and requires both Jackstay packages to
+be the in-tree path dependency at `jackstay/`, so Jackstay is built at the same
+tree commit as Porthole. The manifest's `sources` records the tree commit and
+each project's path in the tree. The bridge is a Porthole workspace crate
+built with `backend-macos` by the normal workspace build; its wire version is
+read from this checkout, and the Jackstay C ABI from the in-tree library. The
 builder packages these files:
 
 ```text
