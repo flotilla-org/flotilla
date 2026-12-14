@@ -4106,6 +4106,92 @@ fn cleat_attach_exits_on_sigterm_and_keeps_session_alive() {
     assert!(service.session_dir("alpha").exists(), "signal exit should leave the session directory intact");
 }
 
+#[cfg(feature = "ghostty-vt")]
+fn spawn_attach_draining_stdout(root: &std::path::Path, stdin: Stdio) -> (std::process::Child, std::sync::mpsc::Receiver<()>) {
+    let cleat_bin = std::env::var("CARGO_BIN_EXE_cleat").expect("cleat bin");
+    let mut child = Command::new(cleat_bin)
+        .arg("--runtime-root")
+        .arg(root)
+        .args(["attach", "alpha"])
+        .stdin(stdin)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn cleat attach");
+    let mut stdout = child.stdout.take().expect("attach stdout");
+    let (first_output, first_output_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        while let Ok(1..) = stdout.read(&mut buf) {
+            let _ = first_output.send(());
+        }
+    });
+    (child, first_output_rx)
+}
+
+#[cfg(feature = "ghostty-vt")]
+// The deadline only caps a failure; the wait ends on the process's exit.
+fn wait_attach_exit(child: std::process::Child, what: &str) -> std::process::ExitStatus {
+    let pid = child.id() as libc::pid_t;
+    let (exited, exited_rx) = std::sync::mpsc::channel();
+    let waiter = std::thread::spawn(move || {
+        let mut child = child;
+        let _ = exited.send(child.wait().expect("wait attach child"));
+    });
+    match exited_rx.recv_timeout(Duration::from_secs(30)) {
+        Ok(status) => {
+            waiter.join().expect("attach waiter");
+            status
+        }
+        Err(_) => {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+            let _ = waiter.join();
+            panic!("cleat attach did not exit after {what}");
+        }
+    }
+}
+
+#[cfg(feature = "ghostty-vt")]
+#[test]
+fn cleat_attach_detaches_when_stdin_pipe_closes() {
+    let _lock = env_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let temp = tempfile::tempdir().expect("tempdir");
+    let service = service_for(temp.path());
+    service.create(Some("alpha".into()), None, None, Some("sleep 30".into()), false).expect("create alpha");
+
+    let (mut child, first_output) = spawn_attach_draining_stdout(temp.path(), Stdio::piped());
+    let stdin = child.stdin.take().expect("attach stdin");
+    if first_output.recv_timeout(Duration::from_secs(30)).is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("cleat attach produced no output");
+    }
+    drop(stdin);
+
+    let status = wait_attach_exit(child, "stdin pipe closed");
+    assert_eq!(status.code(), Some(0), "stdin EOF should detach cleanly: {status:?}");
+    assert!(service.session_dir("alpha").exists(), "stdin EOF should leave the session running");
+    service.kill("alpha").expect("kill alpha");
+}
+
+#[cfg(feature = "ghostty-vt")]
+#[test]
+fn cleat_attach_detaches_when_stdin_is_dev_null() {
+    let _lock = env_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let temp = tempfile::tempdir().expect("tempdir");
+    let service = service_for(temp.path());
+    service.create(Some("alpha".into()), None, None, Some("sleep 30".into()), false).expect("create alpha");
+
+    // Exit 75 after EOF was a race with the resize writer, so repeat.
+    for _ in 0..3 {
+        let (child, _first_output) = spawn_attach_draining_stdout(temp.path(), Stdio::null());
+        let status = wait_attach_exit(child, "stdin /dev/null");
+        assert_eq!(status.code(), Some(0), "stdin /dev/null should detach cleanly: {status:?}");
+    }
+    assert!(service.session_dir("alpha").exists(), "stdin EOF should leave the session running");
+    service.kill("alpha").expect("kill alpha");
+}
+
 #[test]
 fn inspect_returns_structured_session_state() {
     let _lock = env_lock().lock().unwrap_or_else(|e| e.into_inner());

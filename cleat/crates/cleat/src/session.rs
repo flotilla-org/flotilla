@@ -748,7 +748,11 @@ fn relay_packet_stdio(
                 actions.extend(decoder.idle());
                 actions
             }
-            Ok(Some(0)) => break Ok(()),
+            Ok(Some(0)) => {
+                // Stdin EOF is a deliberate detach, so later writes failing on the shut socket are not a reconnect.
+                detach_requested.store(true, Ordering::SeqCst);
+                break Ok(());
+            }
             Ok(Some(n)) => {
                 let bytes = probe.feed(&buf[..n], probe_started.elapsed());
                 let mut stdout = std::io::stdout().lock();
@@ -759,7 +763,10 @@ fn relay_packet_stdio(
                 decoder.feed(&bytes)
             }
             Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(err) if matches!(err.kind(), std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::BrokenPipe) => break Ok(()),
+            Err(err) if matches!(err.kind(), std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::BrokenPipe) => {
+                detach_requested.store(true, Ordering::SeqCst);
+                break Ok(());
+            }
             Err(err) => break Err(err.to_string().into()),
         };
         for action in actions {

@@ -23,7 +23,7 @@ impl ForegroundTerminal {
         let fd = std::io::stdin().as_raw_fd();
         // SAFETY: stdin remains open for the lifetime of the guard; we only borrow its fd.
         let borrowed_fd = unsafe { BorrowedFd::borrow_raw(fd) };
-        if !isatty(borrowed_fd).map_err(|err| format!("detect terminal stdin: {err}"))? {
+        if !is_tty(borrowed_fd).map_err(|err| format!("detect terminal stdin: {err}"))? {
             return Ok(Self { fd, original: None });
         }
 
@@ -36,7 +36,13 @@ impl ForegroundTerminal {
     }
 
     pub fn read_input(&mut self, timeout: Duration, buf: &mut [u8]) -> std::io::Result<Option<usize>> {
-        if !poll_fd_readable(self.fd, timeout).map_err(std::io::Error::other)? {
+        let revents = poll_fd(self.fd, timeout).map_err(std::io::Error::other)?;
+        // macOS reports POLLNVAL for /dev/null, whose read() would return EOF.
+        if revents.contains(PollFlags::POLLNVAL) {
+            return Ok(Some(0));
+        }
+        // A pipe whose writer closed reports POLLHUP without POLLIN; read() then sees EOF.
+        if !revents.intersects(PollFlags::POLLIN | PollFlags::POLLHUP | PollFlags::POLLERR) {
             return Ok(None);
         }
         std::io::Read::read(&mut std::io::stdin().lock(), buf).map(Some)
@@ -102,7 +108,15 @@ pub fn stdout_is_tty() -> Result<bool, String> {
     let fd = std::io::stdout().as_raw_fd();
     // SAFETY: stdout remains open for the duration of this check; we only borrow its fd.
     let borrowed_fd = unsafe { BorrowedFd::borrow_raw(fd) };
-    isatty(borrowed_fd).map_err(|err| format!("detect terminal stdout: {err}"))
+    is_tty(borrowed_fd).map_err(|err| format!("detect terminal stdout: {err}"))
+}
+
+fn is_tty(fd: BorrowedFd<'_>) -> nix::Result<bool> {
+    match isatty(fd) {
+        // macOS reports EOPNOTSUPP, not ENOTTY, for a pipe.
+        Err(Errno::EOPNOTSUPP) => Ok(false),
+        result => result,
+    }
 }
 
 pub fn os_terminal_size() -> Option<(u16, u16)> {
@@ -116,15 +130,15 @@ pub fn os_terminal_size() -> Option<(u16, u16)> {
     }
 }
 
-fn poll_fd_readable(fd: RawFd, timeout: Duration) -> Result<bool, String> {
+fn poll_fd(fd: RawFd, timeout: Duration) -> Result<PollFlags, String> {
     // SAFETY: the fd remains open for the duration of the poll call; we only borrow it temporarily.
     let borrowed = unsafe { BorrowedFd::borrow_raw(fd) };
     let mut fds = [PollFd::new(borrowed, PollFlags::POLLIN)];
     let timeout_ms = i32::try_from(timeout.as_millis()).map_err(|_| format!("poll timeout too large: {}ms", timeout.as_millis()))?;
     match poll(&mut fds, PollTimeout::try_from(timeout_ms).map_err(|err| format!("invalid poll timeout: {err}"))?) {
         Ok(_) => {}
-        Err(Errno::EINTR) => return Ok(false),
+        Err(Errno::EINTR) => return Ok(PollFlags::empty()),
         Err(err) => return Err(format!("poll readable fd: {err}")),
     }
-    Ok(fds[0].revents().map(|flags| flags.contains(PollFlags::POLLIN)).unwrap_or(false))
+    Ok(fds[0].revents().unwrap_or(PollFlags::empty()))
 }
