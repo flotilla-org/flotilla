@@ -257,4 +257,48 @@ mod tests {
         doubled.push(second);
         assert_eq!(harness_pins(&doubled).keys().collect::<Vec<_>>(), ["claude-code"]);
     }
+
+    // The fearnought layer builds the source this workspace links (#4791): flotilla on its own
+    // links flotilla-org/fearnought at the commit Cargo.lock holds, so the layer fetches that
+    // repository at that commit, with the feeders at its root. In the monorepo tree fearnought is
+    // a workspace package, and the layer fetches the tree at a commit, with fearnought/ beneath it.
+    #[test]
+    fn fearnought_layer_builds_the_source_the_workspace_links() {
+        let fearnought = STDLIB_IMAGE_LAYERS.iter().find(|layer| layer.directory == "fearnought").expect("fearnought layer");
+        let fragment = fearnought.files.iter().find(|(path, _, _)| *path == "Dockerfile.fragment").expect("fragment").1;
+        let fragment = std::str::from_utf8(fragment).expect("UTF-8 fragment");
+        assert!(!fragment.contains("{source-"), "every source token is filled: {fragment}");
+        let pin = stdlib_image_layers().expect("stdlib").iter().find(|layer| layer.name == "fearnought").expect("parsed layer").pins
+            ["fearnought"]
+            .version
+            .clone();
+        assert!(pin.len() == 40 && pin.bytes().all(|byte| byte.is_ascii_hexdigit()), "a commit pin: {pin}");
+        let lock = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .map(|directory| directory.join("Cargo.lock"))
+            .find(|lock| lock.is_file())
+            .expect("the workspace lock");
+        let lock = std::fs::read_to_string(lock).expect("read the lock");
+        let locked = lock.split("[[package]]").find(|entry| entry.contains("\nname = \"fearnought\"\n")).and_then(|entry| {
+            entry
+                .lines()
+                .find_map(|line| line.strip_prefix("source = \"git+"))
+                .and_then(|source| source.trim_end_matches('"').rsplit_once('#'))
+        });
+        match locked {
+            Some((repository, commit)) => {
+                assert_eq!(pin, commit);
+                let repository = repository.split_once('?').map_or(repository, |(repository, _)| repository);
+                assert!(fragment.contains(&format!("fetch --quiet --depth 1 {repository} ")), "fetches {repository}: {fragment}");
+                assert!(fragment.contains("feeders=\"${src}/feeders\""), "feeders at the repository root: {fragment}");
+            }
+            None => {
+                assert!(
+                    fragment.contains("fetch --quiet --depth 1 https://github.com/flotilla-org/flotilla "),
+                    "fetches the tree: {fragment}"
+                );
+                assert!(fragment.contains("feeders=\"${src}/fearnought/feeders\""), "feeders beneath fearnought/: {fragment}");
+            }
+        }
+    }
 }
