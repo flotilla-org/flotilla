@@ -59,6 +59,13 @@ fi
 cargo +"$rust_version" build -p cleat --release --locked --features ghostty-vt
 mkdir -p "$output_dir/$version"
 install -m 0755 "$CARGO_TARGET_DIR/release/cleat" "$output_dir/$version/cleat"
+if [[ -n "${tree_root:-}" ]]; then
+  # The tree's cleat reports its path-scoped build identity: the last commit touching
+  # what it compiles from the tree (the root manifest and lock, and cleat/crates; cleat's
+  # build.rs scopes it with cargo tree). The launch contract checks the binary against
+  # this file, so it needs no Git of its own (ci/git-boundary).
+  git -C "$tree_root" log -1 --format=%H -- Cargo.toml Cargo.lock cleat/crates > "$output_dir/$version/revision"
+fi
 readelf -d "$output_dir/$version/cleat" > "$output_dir/$version-dynamic-section.txt"
 if grep -q ghostty-vt "$output_dir/$version-dynamic-section.txt"; then
   echo 'contract binary must use static Ghostty VT' >&2
