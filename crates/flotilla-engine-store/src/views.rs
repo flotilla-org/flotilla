@@ -1128,11 +1128,16 @@ impl Inner {
     /// Publishes `partition` and announces what moved it: each subscriber `wake` concerns is
     /// counted, then the readers waiting at_least are woken, then the subscribers. A reader that
     /// waited for a write reads a count that holds it.
+    ///
+    /// The partition is placed and its subscribers counted under the subscribers' lock, as one
+    /// step to [`Counted::current`], which passes through that lock before it reads a count: a
+    /// reader that finds this partition placed, and so does not bring it up itself, never reads a
+    /// count from before it (#4825).
     fn publish(&self, partition: Partition, wake: &ViewWake) {
-        self.partitions.write().unwrap_or_else(PoisonError::into_inner).insert(partition.home.to_string(), Arc::new(partition));
         let mut told = Vec::new();
         {
             let mut subscribers = self.subscribers.lock().unwrap_or_else(PoisonError::into_inner);
+            self.partitions.write().unwrap_or_else(PoisonError::into_inner).insert(partition.home.to_string(), Arc::new(partition));
             subscribers.retain(|subscriber| match subscriber.upgrade() {
                 Some(subscriber) => {
                     if subscriber.tell(wake) {
@@ -1233,6 +1238,9 @@ impl Counted {
     pub fn current(&self) -> u64 {
         let views = Views { inner: Arc::clone(&self._views) };
         drop(views.bring_up(views.inner.source.home()));
+        // A partition the bring-up found placed may be one a publish has not yet counted: wait
+        // out that publish, which places and counts under this lock (#4825).
+        drop(views.inner.subscribers.lock().unwrap_or_else(PoisonError::into_inner));
         self.subscribed.count.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
