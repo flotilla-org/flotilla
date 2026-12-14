@@ -195,3 +195,7 @@ codecs, sender and receiver are still to come; see
 
 Affordances are an offered track kind and the ABI 0.12 typed
 [`jackstay_affordances.h`](crates/jackstay/include/jackstay_affordances.h) surface.
+
+## License
+
+Dual-licensed under the Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE)) or the MIT license ([LICENSE-MIT](LICENSE-MIT)), at your option.
