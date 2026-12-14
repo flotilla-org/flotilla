@@ -26,11 +26,21 @@ fn check_ref_update(root: &Path) {
     for _ in 0..3 {
         assert_eq!(run(&crate_dir, "cargo", &["run", "--quiet", "--offline"]), old_head);
     }
+    // The identity is scoped to what cleat compiles (#4791): a commit that
+    // changes none of it, as another project's commits in a shared tree, leaves it.
     let tree = run(root, "git", &["rev-parse", "HEAD^{tree}"]);
-    let next_head = run(root, "git", &["commit-tree", &tree, "-p", "HEAD", "-m", "ref-only change"]);
-    run(root, "git", &["update-ref", "HEAD", &next_head]);
+    let unrelated = run(root, "git", &["commit-tree", &tree, "-p", "HEAD", "-m", "ref-only change"]);
+    run(root, "git", &["update-ref", "HEAD", &unrelated]);
+    assert_eq!(run(&crate_dir, "cargo", &["run", "--quiet", "--offline"]), old_head, "an unrelated commit must not move the identity");
+    // An edit builds dirty at the old commit; committing it is a ref update
+    // with no file change, which the cached build must still follow.
+    let main = crate_dir.join("src/main.rs");
+    fs::write(&main, format!("{}// edited\n", fs::read_to_string(&main).unwrap())).unwrap();
+    assert_eq!(run(&crate_dir, "cargo", &["run", "--quiet", "--offline"]), old_head);
+    run(root, "git", &["commit", "--quiet", "-am", "edit cleat"]);
+    let next_head = run(root, "git", &["rev-parse", "HEAD"]);
     assert_ne!(old_head, next_head);
-    assert_eq!(run(&crate_dir, "cargo", &["run", "--quiet", "--offline"]), next_head, "build identity must follow a ref-only update");
+    assert_eq!(run(&crate_dir, "cargo", &["run", "--quiet", "--offline"]), next_head, "build identity must follow a commit of its sources");
 }
 
 fn check_ref_backend(use_reftable: bool) {

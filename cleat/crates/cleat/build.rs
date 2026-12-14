@@ -58,14 +58,25 @@ fn main() {
 
 // Watch both repository state and tracked files so incremental builds refresh
 // the identity after commits, checkouts and edits, including in Git worktrees.
+// The identity is scoped to what cleat compiles from this tree (#4791): the last
+// commit touching those packages or the lock, and whether any of them is dirty.
+// In a tree shared with other projects, their commits and edits leave it alone.
 fn emit_build_info() {
-    let root = repo_root().expect("repository layout");
+    let root = workspace_root().unwrap_or_else(|| repo_root().expect("repository layout"));
     let git = |args: &[&str]| -> Option<String> {
         let output = Command::new("git").current_dir(&root).args(args).output().ok()?;
         output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim_end().to_owned())
     };
-    let sha = git(&["rev-parse", "--verify", "HEAD"]);
-    let dirty = git(&["status", "--porcelain", "--untracked-files=no"]).map(|status| !status.is_empty());
+    let scope = build_scope(&root);
+    let with_scope = |args: &[&str]| -> Vec<String> {
+        args.iter().map(|arg| (*arg).to_owned()).chain(["--".to_owned()]).chain(scope.iter().cloned()).collect()
+    };
+    let scoped = |args: &[&str]| -> Option<String> {
+        let args = with_scope(args);
+        git(&args.iter().map(String::as_str).collect::<Vec<_>>())
+    };
+    let sha = scoped(&["log", "-1", "--format=%H"]).filter(|sha| !sha.is_empty());
+    let dirty = scoped(&["status", "--porcelain", "--untracked-files=no"]).map(|status| !status.is_empty());
     // Reftable stores ref updates in its table directory instead of loose refs.
     for name in ["HEAD", "index", "packed-refs", "reftable"].into_iter().map(str::to_owned).chain(git(&["symbolic-ref", "-q", "HEAD"])) {
         if let Some(path) = git(&["rev-parse", "--git-path", &name]) {
@@ -81,7 +92,7 @@ fn emit_build_info() {
             }
         }
     }
-    if let Some(files) = git(&["ls-files", "-z"]) {
+    if let Some(files) = scoped(&["ls-files", "-z"]) {
         for file in files.split('\0').filter(|file| !file.is_empty() && !file.contains(['\n', '\r'])) {
             println!("cargo:rerun-if-changed={}", root.join(file).display());
         }
@@ -254,6 +265,66 @@ fn ghostty_prefix(repo_root: &Path) -> Result<PathBuf, String> {
     }
 
     Ok(repo_root.join(".tools/ghostty-install"))
+}
+
+/// The Cargo workspace root, which holds Cargo.lock and is the Git work tree's root.
+fn workspace_root() -> Option<PathBuf> {
+    let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let output = Command::new(cargo)
+        .current_dir(env::var_os("CARGO_MANIFEST_DIR")?)
+        .args(["locate-project", "--workspace", "--message-format", "plain"])
+        .output()
+        .ok()?;
+    output.status.success().then(|| PathBuf::from(String::from_utf8_lossy(&output.stdout).trim()).parent().map(Path::to_path_buf))?
+}
+
+/// Pathspecs, relative to `root`, of the lock, the workspace manifest and each workspace
+/// package cleat compiles for this target, from Cargo's graph. Without Cargo's answer the
+/// identity falls back to cleat's own directory.
+fn build_scope(root: &Path) -> Vec<String> {
+    let mut scope = vec!["Cargo.lock".to_owned(), "Cargo.toml".to_owned()];
+    let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let target = env::var("TARGET").unwrap_or_default();
+    let package = env::var("CARGO_PKG_NAME").unwrap_or_else(|_| "cleat".to_owned());
+    let output = Command::new(cargo)
+        .current_dir(root)
+        .args([
+            "tree",
+            "--locked",
+            "--edges",
+            "normal,build",
+            "--prefix",
+            "none",
+            "--format",
+            "{p}",
+            "--target",
+            &target,
+            "--package",
+            &package,
+        ])
+        .output();
+    let packages: Vec<String> = match output {
+        Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| {
+                let line = line.trim().trim_end_matches(" (*)");
+                let directory = Path::new(line.rsplit_once(" (")?.1.strip_suffix(')')?);
+                let relative = directory.strip_prefix(root).ok()?;
+                let relative = relative.to_str()?.replace('\\', "/");
+                Some(if relative.is_empty() { ".".to_owned() } else { relative })
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    if packages.is_empty() {
+        let own = repo_root().ok().and_then(|own| own.strip_prefix(root).ok().map(|path| path.to_string_lossy().replace('\\', "/")));
+        scope.push(own.filter(|path| !path.is_empty()).unwrap_or_else(|| ".".to_owned()));
+    } else {
+        scope.extend(packages);
+    }
+    scope.sort();
+    scope.dedup();
+    scope
 }
 
 fn repo_root() -> Result<PathBuf, String> {
