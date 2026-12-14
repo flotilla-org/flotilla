@@ -6370,7 +6370,7 @@ impl ConvoyAdmission {
             .namespace(namespace.to_string())
             .project_ref(ensure.spec.project_ref.clone())
             .name(ensure.spec.role.clone())
-            .branch(ensure.spec.role.clone())
+            .branch(flotilla_resources::standing_branch(&ensure.spec.project_ref, &ensure.spec.role))
             .standing_role(ensure.spec.role.clone())
             .maybe_workflow_ref((!ensure.spec.workflow_ref.is_empty()).then(|| ensure.spec.workflow_ref.clone()))
             .maybe_placement_policy(ensure.spec.placement_policy.clone())
