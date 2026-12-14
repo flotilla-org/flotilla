@@ -460,7 +460,16 @@ pub async fn subject_record_name(
         let convoy = ConvoyName::of(address).lookup_address(convoys, namespace).await?;
         return Ok(convoy.map(|convoy| convoy.object.metadata.name));
     }
+    if address.kind() == flotilla_address::Kind::Fleet {
+        return Ok(fleet_subject_record(namespace, address));
+    }
     Ok(flotilla_address::record_name(address))
+}
+
+/// The record a `fleet` subject is (#4783): the fleet `namespace`'s dispatch weights. A fleet
+/// address naming another fleet is none here.
+pub fn fleet_subject_record(namespace: &str, address: &flotilla_address::Address) -> Option<String> {
+    (address.name() == namespace).then(|| flotilla_resources::dispatch_weights::FLEET_WEIGHTS.to_owned())
 }
 
 /// Writes `patch` to this home's notes on convoy `name` as its readers now see it (#3108 C3'), and
