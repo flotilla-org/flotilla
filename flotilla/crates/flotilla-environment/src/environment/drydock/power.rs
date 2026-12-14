@@ -7,7 +7,7 @@ use crate::environment::power::{Activity, VesselPower};
 /// secret and is held only here: after a restart only a module whose token is the id resumes.
 pub(super) type ResumeTokens = Arc<std::sync::Mutex<HashMap<String, wire::ResumeToken>>>;
 
-pub struct DrydockPower {
+pub(super) struct DrydockPower {
     api: Arc<dyn ProviderApi>,
     instance: String,
     backing: String,
@@ -17,27 +17,18 @@ pub struct DrydockPower {
 }
 
 impl DrydockPower {
-    /// The power of `backing`, when its module suspends with memory kept; `agent` reaches its
-    /// agent, absent for a handle not yet provisioned.
-    pub fn new(
+    /// The power of `backing`, when its module suspends with memory kept, keeping its resume
+    /// token among the provider instance's `tokens`; `agent` reaches its agent, absent for a
+    /// handle not yet provisioned.
+    pub(super) fn new(
         api: Arc<dyn ProviderApi>,
         instance: String,
         backing: String,
         capabilities: &wire::Capabilities,
+        tokens: ResumeTokens,
         agent: Option<Arc<AgentRunner>>,
     ) -> Option<Self> {
-        keeps_memory(capabilities).then(|| Self {
-            api,
-            instance,
-            backing,
-            token_is_id: capabilities.semantics.token_is_id,
-            tokens: ResumeTokens::default(),
-            agent,
-        })
-    }
-
-    pub(super) fn with_tokens(self, tokens: ResumeTokens) -> Self {
-        Self { tokens, ..self }
+        keeps_memory(capabilities).then(|| Self { api, instance, backing, token_is_id: capabilities.semantics.token_is_id, tokens, agent })
     }
 }
 

@@ -24,7 +24,7 @@ use api::{self as wire, ApiError};
 pub use connector::installed_agent_build;
 use flotilla_protocol::provider::AgentConnectionReport;
 use flotilla_resources::HostImageAction;
-pub use power::DrydockPower;
+use power::DrydockPower;
 use std::{collections::BTreeMap, sync::RwLock, time::Duration};
 
 /// Where the guest's agent and lab service are.
@@ -186,9 +186,10 @@ impl DrydockEnvironmentProvider {
             self.instance.clone(),
             environment.id.clone(),
             &declared.declaration.capabilities,
+            self.resume_tokens.clone(),
             agent.clone(),
         )
-        .map(|power| Arc::new(power.with_tokens(self.resume_tokens.clone())));
+        .map(Arc::new);
         Ok(Arc::new(DrydockEnvironment {
             api: self.api.clone(),
             instance: self.instance.clone(),
