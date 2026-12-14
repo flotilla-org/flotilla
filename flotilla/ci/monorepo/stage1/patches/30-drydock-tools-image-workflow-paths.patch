@@ -1,0 +1,25 @@
+From 458f3a8ea2e6daf7a822559e93941afbc0549fec Mon Sep 17 00:00:00 2001
+From: "flotilla-crew[bot]"
+ <309902803+flotilla-crew[bot]@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 16:52:51 +0000
+Subject: [PATCH] drydock: tools-image workflow paths from the checkout root
+
+create-pull-request's add-paths is relative to the checkout root.
+---
+ .github/workflows/drydock-tools-image.yml | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/.github/workflows/drydock-tools-image.yml b/.github/workflows/drydock-tools-image.yml
+index 3a6ccf885..657e85ea3 100644
+--- a/.github/workflows/drydock-tools-image.yml
++++ b/.github/workflows/drydock-tools-image.yml
+@@ -215,7 +215,8 @@ jobs:
+           token: ${{ secrets.DRYDOCK_PIN_PR_TOKEN || github.token }}
+           branch: automation/drydock-tools-pin
+           base: main
+-          add-paths: crates/drydock/tools-image.txt
++          # Relative to the checkout (the tree root), not the working directory.
++          add-paths: drydock/crates/drydock/tools-image.txt
+           commit-message: Bump published drydock tools image pin
+           title: Bump published drydock tools image pin
+           body: |

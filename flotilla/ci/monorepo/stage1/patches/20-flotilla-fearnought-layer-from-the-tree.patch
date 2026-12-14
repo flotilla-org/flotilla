@@ -1,0 +1,248 @@
+From 3a58121b2462ead05a078929492a53952a5cea59 Mon Sep 17 00:00:00 2001
+From: "flotilla-crew[bot]"
+ <309902803+flotilla-crew[bot]@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 16:31:14 +0000
+Subject: [PATCH] flotilla: fetch the fearnought layer from the tree at its
+ commit (decision 2 of #4791)
+
+{cargo-lock:fearnought} named the git commit flotilla's lock held for
+fearnought; a path dependency has none. {tree-commit:fearnought} is the last
+commit touching fearnought or what it compiles from the tree, and the layer
+fetches flotilla-org/flotilla there and builds fearnought/.
+---
+ flotilla/crates/flotilla-resources/build.rs   | 114 +++++++++++++-----
+ flotilla/stdlib/image-layers/README.md        |   7 +-
+ .../fearnought/Dockerfile.fragment            |   6 +-
+ .../stdlib/image-layers/fearnought/layer.yaml |  11 +-
+ 4 files changed, 99 insertions(+), 39 deletions(-)
+
+diff --git a/flotilla/crates/flotilla-resources/build.rs b/flotilla/crates/flotilla-resources/build.rs
+index 93af2eede..81fbf507c 100644
+--- a/flotilla/crates/flotilla-resources/build.rs
++++ b/flotilla/crates/flotilla-resources/build.rs
+@@ -2,21 +2,27 @@
+ //! subdirectory of `stdlib/image-layers/` becomes one entry holding each of its
+ //! files by relative path, with the executable bit where the platform reports
+ //! one. Files directly under `stdlib/image-layers/` (such as README.md) are not
+-//! layers and are skipped. A file naming `{cargo-lock:<package>}` is embedded with
+-//! the commit the workspace's `Cargo.lock` holds for that Git package in its place,
+-//! so a layer builds the same source the workspace links.
++//! layers and are skipped. A file naming `{tree-commit:<package>}` is embedded with
++//! the last commit that touched that package or anything it compiles from this tree
++//! (as Cargo resolves it), or the lock, in its place: a layer fetches this repository at
++//! that commit, so it builds the same source the workspace links (#4791).
++//!
++//! The commit is read when the package's sources or the lock change, not on every
++//! commit: watching HEAD would rebuild this crate and its dependents after each commit.
++//! A fresh build (every release and candidate build) reads it exactly; an incremental
++//! build after a commit keeps the commit it read until those sources change again.
+ use std::{
++    collections::BTreeMap,
+     fmt::Write as _,
+     path::{Path, PathBuf},
++    process::Command,
+ };
+ 
+ fn main() {
+     let manifest_dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("Cargo sets CARGO_MANIFEST_DIR"));
+     let root = manifest_dir.join("../../stdlib/image-layers");
+     println!("cargo::rerun-if-changed={}", root.display());
+-    let lock_path = manifest_dir.join("../../Cargo.lock");
+-    println!("cargo::rerun-if-changed={}", lock_path.display());
+-    let lock = std::fs::read_to_string(&lock_path).unwrap_or_else(|error| panic!("read {}: {error}", lock_path.display()));
++    let mut commits = TreeCommits { manifest_dir: manifest_dir.clone(), resolved: BTreeMap::new() };
+     let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR"));
+     // A missing root is a packaging error, not an empty stdlib: building on
+     // regardless would ship a release whose startup sees no stdlib at all.
+@@ -38,7 +44,7 @@ fn main() {
+         writeln!(generated, "    EmbeddedLayerDirectory {{ directory: {name:?}, files: &[").expect("write to string");
+         for (relative, path, executable) in files {
+             let path = path.canonicalize().unwrap_or_else(|error| panic!("canonicalize {}: {error}", path.display()));
+-            let path = with_locked_commits(&path, &lock, &out_dir.join("stdlib-image-layers").join(name).join(&relative));
++            let path = with_tree_commits(&path, &mut commits, &out_dir.join("stdlib-image-layers").join(name).join(&relative));
+             writeln!(generated, "        ({relative:?}, include_bytes!({:?}), {executable}),", path.display().to_string())
+                 .expect("write to string");
+         }
+@@ -49,10 +55,10 @@ fn main() {
+     std::fs::write(&out, generated).unwrap_or_else(|error| panic!("write {}: {error}", out.display()));
+ }
+ 
+-/// `path` itself, or, when it names `{cargo-lock:<package>}`, a copy at `copy` with each such
+-/// token replaced by the commit `lock` holds for that Git package.
+-fn with_locked_commits(path: &Path, lock: &str, copy: &Path) -> PathBuf {
+-    const OPEN: &str = "{cargo-lock:";
++/// `path` itself, or, when it names `{tree-commit:<package>}`, a copy at `copy` with each such
++/// token replaced by the last commit that touched that package's sources in this tree.
++fn with_tree_commits(path: &Path, commits: &mut TreeCommits, copy: &Path) -> PathBuf {
++    const OPEN: &str = "{tree-commit:";
+     let Ok(text) = std::fs::read_to_string(path) else { return path.to_path_buf() };
+     if !text.contains(OPEN) {
+         return path.to_path_buf();
+@@ -63,10 +69,7 @@ fn with_locked_commits(path: &Path, lock: &str, copy: &Path) -> PathBuf {
+         let (before, token) = rest.split_at(start);
+         let end = token.find('}').unwrap_or_else(|| panic!("{}: unterminated {OPEN}", path.display()));
+         filled.push_str(before);
+-        filled.push_str(
+-            &locked_commit(lock, &token[OPEN.len()..end])
+-                .unwrap_or_else(|| panic!("{}: Cargo.lock holds no Git commit for package `{}`", path.display(), &token[OPEN.len()..end])),
+-        );
++        filled.push_str(&commits.commit(&token[OPEN.len()..end]).unwrap_or_else(|error| panic!("{}: {error}", path.display())));
+         rest = &token[end + 1..];
+     }
+     filled.push_str(rest);
+@@ -76,19 +79,74 @@ fn with_locked_commits(path: &Path, lock: &str, copy: &Path) -> PathBuf {
+     copy.to_path_buf()
+ }
+ 
+-/// The commit of `package`'s Git source in `lock`: what follows `#` in its `source`.
+-fn locked_commit(lock: &str, package: &str) -> Option<String> {
+-    let mut commits = lock.split("[[package]]").filter_map(|entry| {
+-        let field = |key: &str| {
+-            entry.lines().find_map(|line| line.strip_prefix(key)?.trim().strip_prefix('=')?.trim().strip_prefix('"')?.strip_suffix('"'))
+-        };
+-        (field("name ")? == package)
+-            .then(|| field("source "))?
+-            .and_then(|source| source.strip_prefix("git+")?.rsplit_once('#'))
+-            .map(|(_, commit)| commit.to_owned())
+-    });
+-    let commit = commits.next()?;
+-    commits.all(|other| other == commit).then_some(commit)
++struct TreeCommits {
++    manifest_dir: PathBuf,
++    resolved: BTreeMap<String, String>,
++}
++
++impl TreeCommits {
++    /// The last commit touching `package`, the in-tree packages it compiles for this target, or the lock.
++    fn commit(&mut self, package: &str) -> Result<String, String> {
++        if let Some(commit) = self.resolved.get(package) {
++            return Ok(commit.clone());
++        }
++        let manifest = run(&self.manifest_dir, cargo(), &["locate-project", "--workspace", "--message-format", "plain"])?;
++        let root = Path::new(manifest.trim()).parent().ok_or("the workspace manifest has no directory")?.to_owned();
++        let target = std::env::var("TARGET").map_err(|error| format!("Cargo sets TARGET: {error}"))?;
++        let args = [
++            "tree",
++            "--locked",
++            "--edges",
++            "normal,build",
++            "--prefix",
++            "none",
++            "--format",
++            "{p}",
++            "--target",
++            &target,
++            "--package",
++            package,
++        ];
++        let tree = run(&root, cargo(), &args)?;
++        let mut paths = vec!["Cargo.lock".to_owned()];
++        for line in tree.lines() {
++            let line = line.trim().trim_end_matches(" (*)");
++            let Some(directory) = line.rsplit_once(" (").and_then(|(_, source)| source.strip_suffix(')')).map(Path::new) else { continue };
++            let Ok(relative) = directory.strip_prefix(&root) else { continue };
++            if directory.is_absolute() {
++                println!("cargo::rerun-if-changed={}", directory.display());
++                let relative = relative.to_str().ok_or("non-UTF-8 package path")?.replace('\\', "/");
++                paths.push(if relative.is_empty() { ".".to_owned() } else { relative });
++            }
++        }
++        println!("cargo::rerun-if-changed={}", root.join("Cargo.lock").display());
++        paths.sort();
++        paths.dedup();
++        let mut log = vec!["log", "-1", "--format=%H", "--"];
++        log.extend(paths.iter().map(String::as_str));
++        let commit = run(&root, "git".into(), &log)?.trim().to_owned();
++        if commit.len() != 40 {
++            return Err(format!("no commit touches package `{package}` in {}", root.display()));
++        }
++        self.resolved.insert(package.to_owned(), commit.clone());
++        Ok(commit)
++    }
++}
++
++fn cargo() -> std::ffi::OsString {
++    std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into())
++}
++
++fn run(directory: &Path, program: std::ffi::OsString, args: &[&str]) -> Result<String, String> {
++    let output = Command::new(&program)
++        .current_dir(directory)
++        .args(args)
++        .output()
++        .map_err(|error| format!("cannot run {} {}: {error}", program.to_string_lossy(), args.join(" ")))?;
++    if !output.status.success() {
++        return Err(format!("{} {} failed: {}", program.to_string_lossy(), args.join(" "), String::from_utf8_lossy(&output.stderr)));
++    }
++    String::from_utf8(output.stdout).map_err(|error| format!("{} printed non-UTF-8: {error}", program.to_string_lossy()))
+ }
+ 
+ fn collect(root: &Path, directory: &Path, files: &mut Vec<(String, PathBuf, bool)>) {
+diff --git a/flotilla/stdlib/image-layers/README.md b/flotilla/stdlib/image-layers/README.md
+index 3f3c17d6a..9c33a7f40 100644
+--- a/flotilla/stdlib/image-layers/README.md
++++ b/flotilla/stdlib/image-layers/README.md
+@@ -25,6 +25,7 @@ Context files are UTF-8 text, carried inline in the `ImageLayer` definition
+ directly. Binary assets are not context files: fetch them in the fragment from
+ a pinned URL with a `sha256`, like any other download.
+ 
+-A stdlib file may name `{cargo-lock:<package>}`: the build embeds it with the
+-commit the workspace's `Cargo.lock` holds for that Git package, so a layer
+-builds the source the workspace links (the `fearnought` pin).
++A stdlib file may name `{tree-commit:<package>}`: the build embeds it with the
++last commit of this tree that touched that package, the in-tree packages it
++compiles, or `Cargo.lock`, so a layer that fetches flotilla-org/flotilla at
++that commit builds the source the workspace links (the `fearnought` pin).
+diff --git a/flotilla/stdlib/image-layers/fearnought/Dockerfile.fragment b/flotilla/stdlib/image-layers/fearnought/Dockerfile.fragment
+index 3a5147905..07e771d0c 100644
+--- a/flotilla/stdlib/image-layers/fearnought/Dockerfile.fragment
++++ b/flotilla/stdlib/image-layers/fearnought/Dockerfile.fragment
+@@ -1,5 +1,5 @@
+ # Fearnought (requires toolchain:node and toolchain:rust). The build stage
+-# fetches the pinned commit, which git checks against its object ids, compiles
++# fetches the pinned commit of the tree, which git checks against its object ids, compiles
+ # the server and installs the feeders with their Node dependencies, and the
+ # Claude session log translator the SDK feeder replays a resumed session's
+ # history through; the output stage copies only the result with COPY --link. A feeder is a Node script, started by a wrapper on PATH so the
+@@ -11,13 +11,13 @@ RUN set -eu; \
+     dest=/opt/flotilla/fearnought; \
+     mkdir -p "${src}" "${dest}/bin" "${dest}/feeders"; \
+     git -C "${src}" init --quiet; \
+-    git -C "${src}" fetch --quiet --depth 1 https://github.com/flotilla-org/fearnought "${PIN_FEARNOUGHT_VERSION}"; \
++    git -C "${src}" fetch --quiet --depth 1 https://github.com/flotilla-org/flotilla "${PIN_FEARNOUGHT_VERSION}"; \
+     git -C "${src}" checkout --quiet FETCH_HEAD; \
+     test "$(git -C "${src}" rev-parse HEAD)" = "${PIN_FEARNOUGHT_VERSION}"; \
+     RUSTUP_HOME=/opt/flotilla/toolchains/rust/rustup CARGO_HOME=/tmp/cargo-home CARGO_TARGET_DIR=/tmp/fearnought-target \
+         cargo build --locked --release --manifest-path "${src}/Cargo.toml" -p fearnought --bin fearnought; \
+     install -m 0755 /tmp/fearnought-target/release/fearnought "${dest}/bin/fearnought"; \
+-    cp -R "${src}/feeders/claude-sdk" "${src}/feeders/claude-log" "${src}/feeders/codex" "${dest}/feeders/"; \
++    cp -R "${src}/fearnought/feeders/claude-sdk" "${src}/fearnought/feeders/claude-log" "${src}/fearnought/feeders/codex" "${dest}/feeders/"; \
+     npm_config_cache=/tmp/npm-cache npm ci --prefix "${dest}/feeders/claude-sdk" --omit=dev --no-audit --no-fund; \
+     printf '#!/bin/sh\nexec node /opt/flotilla/fearnought/feeders/claude-sdk/claude-sdk-feeder.mjs "$@"\n' > "${dest}/bin/fearnought-claude-sdk-feeder"; \
+     printf '#!/bin/sh\nexec node /opt/flotilla/fearnought/feeders/codex/codex-feeder.mjs "$@"\n' > "${dest}/bin/fearnought-codex-feeder"; \
+diff --git a/flotilla/stdlib/image-layers/fearnought/layer.yaml b/flotilla/stdlib/image-layers/fearnought/layer.yaml
+index 52c308f0b..666271f4c 100644
+--- a/flotilla/stdlib/image-layers/fearnought/layer.yaml
++++ b/flotilla/stdlib/image-layers/fearnought/layer.yaml
+@@ -1,7 +1,8 @@
+-# Fearnought (flotilla-org/fearnought): the Agent View server a vessel runs its
+-# crews' conversations on, and the Claude Agent SDK and Codex app-server
+-# feeders it starts them with. Built from the commit flotilla's Cargo.lock holds,
+-# which the build writes in as the pin's version and git checks on fetch;
++# Fearnought (fearnought/ in flotilla-org/flotilla): the Agent View server a vessel
++# runs its crews' conversations on, and the Claude Agent SDK and Codex app-server
++# feeders it starts them with. Built from the last tree commit that touched
++# fearnought or what it compiles, which the build writes in as the pin's version
++# and git checks on fetch;
+ # the SDK feeder's Node dependencies come from its package-lock.json (npm
+ # verifies each package's sha512 integrity).
+ name: fearnought
+@@ -11,7 +12,7 @@ provides: [tool:fearnought, tool:fearnought@0.1.0]
+ requires: [toolchain:node, toolchain:rust]
+ pins:
+   fearnought:
+-    version: "{cargo-lock:fearnought}"
++    version: "{tree-commit:fearnought}"
+ probe: |
+   set -eu
+   test "$(command -v fearnought)" = /opt/flotilla/fearnought/bin/fearnought

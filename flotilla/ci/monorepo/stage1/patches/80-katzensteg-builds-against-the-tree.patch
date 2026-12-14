@@ -1,0 +1,469 @@
+From 7856b43a066b4838c5e261d4995f32fd64818e9e Mon Sep 17 00:00:00 2001
+From: "flotilla-crew[bot]"
+ <309902803+flotilla-crew[bot]@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 16:52:51 +0000
+Subject: [PATCH] katzensteg: build against the tree's cleat and jackstay
+
+prepare_cleat.py and prepare_jackstay.py always use the sibling directory and
+record the tree commit; the clone mode and its pins go. cleat-dependency.json
+keeps the ABI and protocol versions build.zig embeds. CI configures jackstay's
+SDL viewer from the tree instead of cloning flotilla-org/jackstay.
+---
+ .github/workflows/katzensteg-ci.yml           |  6 +-
+ katzensteg/build.zig                          |  7 +-
+ katzensteg/docs/development.md                | 19 +++---
+ katzensteg/docs/jackstay.md                   | 12 ++--
+ katzensteg/profiles/cleat-dependency.json     |  2 -
+ katzensteg/profiles/jackstay-dependency.json  |  5 --
+ .../scripts/katzensteg/prepare_cleat.py       | 51 +++++---------
+ .../scripts/katzensteg/prepare_jackstay.py    | 49 ++++---------
+ .../katzensteg/test_prepare_dependencies.py   | 68 +++++--------------
+ .../scripts/katzensteg/test_wm_sessions.py    |  4 +-
+ 10 files changed, 74 insertions(+), 149 deletions(-)
+ delete mode 100644 katzensteg/profiles/jackstay-dependency.json
+
+diff --git a/.github/workflows/katzensteg-ci.yml b/.github/workflows/katzensteg-ci.yml
+index efaa08f10..0e76fa317 100644
+--- a/.github/workflows/katzensteg-ci.yml
++++ b/.github/workflows/katzensteg-ci.yml
+@@ -132,9 +132,9 @@ jobs:
+           zig build -Djackstay=true -Djackstay-prefix=/tmp/ks-jackstay
+           zig build test -Djackstay=true -Djackstay-prefix=/tmp/ks-jackstay
+           python3 scripts/katzensteg/test_jackstay.py
+-          git clone --no-checkout https://github.com/flotilla-org/jackstay.git /tmp/ks-jackstay-reference
+-          git -C /tmp/ks-jackstay-reference checkout --detach "$(python3 -c 'import json; print(json.load(open("profiles/jackstay-dependency.json"))["revision"])')"
+-          cmake -S /tmp/ks-jackstay-reference/tools/capture-viewer-sdl -B /tmp/ks-reference-viewer \
++          # The reference viewer comes from the tree's own jackstay/, the same
++          # source prepare_jackstay.py built the library from.
++          cmake -S ../jackstay/tools/capture-viewer-sdl -B /tmp/ks-reference-viewer \
+             -DJACKSTAY_LIB=/tmp/ks-jackstay/lib/libjackstay.so \
+             -DJACKSTAY_INCLUDE_DIR=/tmp/ks-jackstay/include
+           cmake --build /tmp/ks-reference-viewer --target capture-viewer-sdl
+diff --git a/katzensteg/build.zig b/katzensteg/build.zig
+index 638b74ff4..82938e08b 100644
+--- a/katzensteg/build.zig
++++ b/katzensteg/build.zig
+@@ -10,7 +10,7 @@ pub fn build(b: *std.Build) void {
+     const use_llvm: ?bool = if (target.result.os.tag == .linux) true else null;
+     const enable_vulkan = b.option(bool, "vulkan", "Build Vulkan capture layer and probe") orelse true;
+     const enable_jackstay = b.option(bool, "jackstay", "Build optional CPU Jackstay connectors") orelse false;
+-    const jackstay_prefix = b.option([]const u8, "jackstay-prefix", "Prepared pinned Jackstay dependency prefix");
++    const jackstay_prefix = b.option([]const u8, "jackstay-prefix", "Prepared in-tree Jackstay dependency prefix");
+     const features = b.addOptions();
+     features.addOption(bool, "jackstay", enable_jackstay);
+     const jackstay_mod = b.addModule("jackstay", .{
+@@ -41,13 +41,14 @@ pub fn build(b: *std.Build) void {
+         .optimize = optimize,
+     });
+     const enable_cleat = b.option(bool, "cleat", "Build optional cleat daemon provider") orelse false;
+-    const cleat_prefix = b.option([]const u8, "cleat-prefix", "Prepared pinned cleat prefix");
++    const cleat_prefix = b.option([]const u8, "cleat-prefix", "Prepared in-tree cleat prefix");
+     features.addOption(bool, "cleat", enable_cleat);
+     _ = b.addModule("features", .{ .root_source_file = features.getOutput(), .target = target, .optimize = optimize });
+     if (enable_cleat) {
+         if (!is_macos and target.result.os.tag != .linux) @panic("Cleat requires macOS or Linux");
+         const prefix = cleat_prefix orelse @panic("-Dcleat=true requires -Dcleat-prefix; see docs/development.md");
+-        const pin = std.json.parseFromSlice(struct { repository: []const u8, revision: []const u8, abi: u32, protocol: u32 }, b.allocator, @embedFile("profiles/cleat-dependency.json"), .{}) catch @panic("invalid cleat pin");
++        // The ABI/protocol this provider speaks; Cleat itself is the tree's sibling cleat/.
++        const pin = std.json.parseFromSlice(struct { abi: u32, protocol: u32 }, b.allocator, @embedFile("profiles/cleat-dependency.json"), .{}) catch @panic("invalid profiles/cleat-dependency.json");
+         const opts = b.addOptions();
+         opts.addOption(u32, "abi", pin.value.abi);
+         opts.addOption(u32, "protocol", pin.value.protocol);
+diff --git a/katzensteg/docs/development.md b/katzensteg/docs/development.md
+index 341588b56..79b04893f 100644
+--- a/katzensteg/docs/development.md
++++ b/katzensteg/docs/development.md
+@@ -318,16 +318,15 @@ zig build -Dcleat=true -Dcleat-prefix=/tmp/ks-cleat
+ zig build test -Dcleat=true -Dcleat-prefix=/tmp/ks-cleat
+ ```
+ 
+-`--in-tree` uses the clean sibling `cleat/` in the same Git work tree.
+-
+-Preparation builds the pinned Ghostty VT engine, cleat library, and cleat binary
+-from `profiles/cleat-dependency.json`. It requires Git, Cargo/rustup (the pinned
+-cleat toolchain), Bash, curl, and tar; the upstream preparation tool downloads
+-its pinned Zig toolchain if needed. `--source <checkout>` uses a clean checkout
+-at the exact pinned revision. The prepared prefix contains `include/`, `lib/`,
+-and `bin/cleat`. The library must come from the same cleat revision as the
+-installed binary. Provider open checks the library's reported ABI and the
+-selected binary's `cleat --version` protocol against the pin, returning a
++Preparation builds the Ghostty VT engine, cleat library, and cleat binary from
++the monorepo's sibling `cleat/` directory, which must be clean (no tracked
++modifications) and in the same Git work tree. It requires Git, Cargo/rustup,
++Bash, curl, and tar; cleat's preparation tool downloads its pinned Zig
++toolchain if needed. The prepared prefix contains `include/`, `lib/`, and
++`bin/cleat`, and `cleat.json` records the tree commit. The library must come
++from the same cleat build as the installed binary. Provider open checks the
++library's reported ABI and the selected binary's `cleat --version` protocol
++against the ABI/protocol in `profiles/cleat-dependency.json`, returning a
+ mismatch with both expected and actual pairs before connecting.
+ 
+ `zig build test-cleat` with the same options runs the provider and desktop session tests.
+diff --git a/katzensteg/docs/jackstay.md b/katzensteg/docs/jackstay.md
+index 407bdeb57..3d11ea8e6 100644
+--- a/katzensteg/docs/jackstay.md
++++ b/katzensteg/docs/jackstay.md
+@@ -10,9 +10,9 @@ input by default and remains observation-only when the source refuses it cleanly
+ 
+ ## Build
+ 
+-The dependency revision and C ABI are pinned in
+-[`profiles/jackstay-dependency.json`](../profiles/jackstay-dependency.json).
+-Prepare the ABI 0.19 headers and shared library, then enable the connectors:
++Jackstay is the monorepo's sibling `jackstay/` directory, at the tree's own
++commit. Prepare its ABI 0.19 headers and shared library, then enable the
++connectors:
+ 
+ ```sh
+ ks_jackstay_prefix="${XDG_CACHE_HOME:-$HOME/.cache}/katzensteg/jackstay"
+@@ -21,9 +21,9 @@ zig build -Djackstay=true -Djackstay-prefix="$ks_jackstay_prefix"
+ zig build test -Djackstay=true -Djackstay-prefix="$ks_jackstay_prefix"
+ ```
+ 
+-The helper clones the pinned revision and runs a locked Cargo release build.
+-`--source /path/to/checkout` instead uses a clean checkout at that exact revision.
+-`--in-tree` uses the clean sibling `jackstay/` in the same Git work tree.
++The helper runs a locked Cargo release build of the sibling `jackstay/`, which
++must be clean (no tracked modifications) and in the same Git work tree; it
++records the tree commit in the prefix's `jackstay.json`.
+ The prepared dependency stays in the local cache for subsequent builds and tests.
+ The installed package includes the library in `zig-out/lib` and resolves it through
+ package-relative paths; it does not search the preparation directory at runtime.
+diff --git a/katzensteg/profiles/cleat-dependency.json b/katzensteg/profiles/cleat-dependency.json
+index 2e65680d9..aeb8148f2 100644
+--- a/katzensteg/profiles/cleat-dependency.json
++++ b/katzensteg/profiles/cleat-dependency.json
+@@ -1,6 +1,4 @@
+ {
+-  "repository": "https://github.com/flotilla-org/cleat.git",
+-  "revision": "e233d6d244da0ba495858582c9364ad062572159",
+   "abi": 10,
+   "protocol": 11
+ }
+diff --git a/katzensteg/profiles/jackstay-dependency.json b/katzensteg/profiles/jackstay-dependency.json
+deleted file mode 100644
+index 6585e81c2..000000000
+--- a/katzensteg/profiles/jackstay-dependency.json
++++ /dev/null
+@@ -1,5 +0,0 @@
+-{
+-  "repository": "https://github.com/flotilla-org/jackstay.git",
+-  "revision": "fca6b5813ff54377cf3682c32a87653b7a02318e",
+-  "abi": 19
+-}
+diff --git a/katzensteg/scripts/katzensteg/prepare_cleat.py b/katzensteg/scripts/katzensteg/prepare_cleat.py
+index 66209ec9b..6579eb4a9 100644
+--- a/katzensteg/scripts/katzensteg/prepare_cleat.py
++++ b/katzensteg/scripts/katzensteg/prepare_cleat.py
+@@ -1,5 +1,6 @@
+ #!/usr/bin/env python3
+-"""Prepare the optional Cleat header/shared library for a native build."""
++"""Prepare the optional Cleat header/shared library for a native build
++from the tree's sibling cleat/ directory."""
+ import argparse
+ import json
+ import os
+@@ -7,26 +8,22 @@ from pathlib import Path
+ import shutil
+ import subprocess
+ import sys
+-import tempfile
+ 
+ ROOT = Path(__file__).resolve().parents[2]
+ 
+ 
+-def prepare(source, prefix, pin, *, in_tree=False):
+-    if in_tree:
+-        if not source.is_dir():
+-            raise SystemExit(f"Missing in-tree Cleat source: {source}")
+-        git_root = ["git", "rev-parse", "--show-toplevel"]
+-        source_root = subprocess.check_output(git_root, cwd=source, text=True).strip()
+-        katzensteg_root = subprocess.check_output(git_root, cwd=ROOT, text=True).strip()
+-        if not Path(source_root).samefile(katzensteg_root):
+-            raise SystemExit("Cleat source must share Katzensteg's Git work tree")
++def prepare(source, prefix, expected):
++    # The tree's sibling cleat/ at the tree's own commit; there is no pinned
++    # standalone checkout.
++    if not source.is_dir():
++        raise SystemExit(f"Missing in-tree Cleat source: {source}")
++    git_root = ["git", "rev-parse", "--show-toplevel"]
++    source_root = subprocess.check_output(git_root, cwd=source, text=True).strip()
++    katzensteg_root = subprocess.check_output(git_root, cwd=ROOT, text=True).strip()
++    if not Path(source_root).samefile(katzensteg_root):
++        raise SystemExit("Cleat source must share Katzensteg's Git work tree")
+     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source, text=True).strip()
+-    if not in_tree and revision != pin["revision"]:
+-        raise SystemExit(f"Expected Cleat {pin['revision']}, got {revision}; use a checkout at the pinned revision")
+-    status = ["git", "status", "--porcelain", "--untracked-files=no"]
+-    if in_tree:
+-        status += ["--", "."]
++    status = ["git", "status", "--porcelain", "--untracked-files=no", "--", "."]
+     if subprocess.check_output(status, cwd=source):
+         raise SystemExit("Cleat source has tracked modifications")
+     subprocess.run(["bash", "tools/prepare-ghostty-vt.sh"], cwd=source, check=True)
+@@ -54,33 +51,19 @@ def prepare(source, prefix, pin, *, in_tree=False):
+     shutil.copy2(source / "target/release" / library, prefix / "lib" / library)
+     if sys.platform == "darwin":
+         subprocess.run(["install_name_tool", "-id", "@rpath/libcleat.dylib", str(prefix / "lib" / library)], check=True)
+-    metadata = dict(pin)
+-    if in_tree:
+-        metadata.pop("repository", None)
+-        metadata.update(source="in-tree", revision=revision)
++    metadata = dict(expected, source="in-tree", revision=revision)
+     (prefix / "cleat.json").write_text(json.dumps(metadata, indent=2) + "\n")
+ 
+ 
+ def main():
+     parser = argparse.ArgumentParser(description=__doc__)
+     parser.add_argument("--prefix", required=True, type=Path)
+-    sources = parser.add_mutually_exclusive_group()
+-    sources.add_argument("--in-tree", action="store_true", help="Use the sibling in the same Git work tree")
+-    sources.add_argument("--source", type=Path, help="Explicit checkout at the pinned revision; otherwise clone it")
+     args = parser.parse_args()
+     if sys.platform not in ("darwin", "linux"):
+         parser.error("Cleat currently supports macOS and Linux")
+-    pin = json.loads((ROOT / "profiles/cleat-dependency.json").read_text())
+-    if args.in_tree:
+-        prepare(ROOT.parent / "cleat", args.prefix.resolve(), pin, in_tree=True)
+-    elif args.source:
+-        prepare(args.source.resolve(), args.prefix.resolve(), pin)
+-    else:
+-        with tempfile.TemporaryDirectory(prefix="katzensteg-cleat-") as tmp:
+-            source = Path(tmp) / "source"
+-            subprocess.run(["git", "clone", "--no-checkout", pin["repository"], str(source)], check=True)
+-            subprocess.run(["git", "checkout", "--detach", pin["revision"]], cwd=source, check=True)
+-            prepare(source, args.prefix.resolve(), pin)
++    # ABI/protocol Katzensteg's provider expects (build.zig embeds the same file).
++    expected = json.loads((ROOT / "profiles/cleat-dependency.json").read_text())
++    prepare(ROOT.parent / "cleat", args.prefix.resolve(), expected)
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/katzensteg/scripts/katzensteg/prepare_jackstay.py b/katzensteg/scripts/katzensteg/prepare_jackstay.py
+index 7d37c2257..56cd12b52 100644
+--- a/katzensteg/scripts/katzensteg/prepare_jackstay.py
++++ b/katzensteg/scripts/katzensteg/prepare_jackstay.py
+@@ -1,31 +1,28 @@
+ #!/usr/bin/env python3
+-"""Prepare the optional Jackstay header/shared library for a native build."""
++"""Prepare the optional Jackstay header/shared library for a native build
++from the tree's sibling jackstay/ directory."""
+ import argparse
+ import json
+ from pathlib import Path
+ import shutil
+ import subprocess
+ import sys
+-import tempfile
+ 
+ ROOT = Path(__file__).resolve().parents[2]
+ 
+ 
+-def prepare(source, prefix, pin, *, in_tree=False):
+-    if in_tree:
+-        if not source.is_dir():
+-            raise SystemExit(f"Missing in-tree Jackstay source: {source}")
+-        git_root = ["git", "rev-parse", "--show-toplevel"]
+-        source_root = subprocess.check_output(git_root, cwd=source, text=True).strip()
+-        katzensteg_root = subprocess.check_output(git_root, cwd=ROOT, text=True).strip()
+-        if not Path(source_root).samefile(katzensteg_root):
+-            raise SystemExit("Jackstay source must share Katzensteg's Git work tree")
++def prepare(source, prefix):
++    # The tree's sibling jackstay/ at the tree's own commit; there is no pinned
++    # standalone checkout.
++    if not source.is_dir():
++        raise SystemExit(f"Missing in-tree Jackstay source: {source}")
++    git_root = ["git", "rev-parse", "--show-toplevel"]
++    source_root = subprocess.check_output(git_root, cwd=source, text=True).strip()
++    katzensteg_root = subprocess.check_output(git_root, cwd=ROOT, text=True).strip()
++    if not Path(source_root).samefile(katzensteg_root):
++        raise SystemExit("Jackstay source must share Katzensteg's Git work tree")
+     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source, text=True).strip()
+-    if not in_tree and revision != pin["revision"]:
+-        raise SystemExit(f"Expected Jackstay {pin['revision']}, got {revision}; use a checkout at the pinned revision")
+-    status = ["git", "status", "--porcelain", "--untracked-files=no"]
+-    if in_tree:
+-        status += ["--", "."]
++    status = ["git", "status", "--porcelain", "--untracked-files=no", "--", "."]
+     if subprocess.check_output(status, cwd=source):
+         raise SystemExit("Jackstay source has tracked modifications")
+     command = ["cargo", "rustc", "--locked", "--release", "--target-dir", str(source / "target"), "-p", "jackstay", "--lib"]
+@@ -42,33 +39,17 @@ def prepare(source, prefix, pin, *, in_tree=False):
+     shutil.copy2(source / "target/release" / library, prefix / "lib" / library)
+     if sys.platform == "darwin":
+         subprocess.run(["install_name_tool", "-id", "@rpath/libjackstay.dylib", str(prefix / "lib" / library)], check=True)
+-    metadata = dict(pin)
+-    if in_tree:
+-        metadata.pop("repository", None)
+-        metadata.update(source="in-tree", revision=revision)
++    metadata = {"source": "in-tree", "revision": revision}
+     (prefix / "jackstay.json").write_text(json.dumps(metadata, indent=2) + "\n")
+ 
+ 
+ def main():
+     parser = argparse.ArgumentParser(description=__doc__)
+     parser.add_argument("--prefix", required=True, type=Path)
+-    sources = parser.add_mutually_exclusive_group()
+-    sources.add_argument("--in-tree", action="store_true", help="Use the sibling in the same Git work tree")
+-    sources.add_argument("--source", type=Path, help="Explicit checkout at the pinned revision; otherwise clone it")
+     args = parser.parse_args()
+     if sys.platform not in ("darwin", "linux"):
+         parser.error("CPU connectors currently support macOS and Linux")
+-    pin = json.loads((ROOT / "profiles/jackstay-dependency.json").read_text())
+-    if args.in_tree:
+-        prepare(ROOT.parent / "jackstay", args.prefix.resolve(), pin, in_tree=True)
+-    elif args.source:
+-        prepare(args.source.resolve(), args.prefix.resolve(), pin)
+-    else:
+-        with tempfile.TemporaryDirectory(prefix="katzensteg-jackstay-") as tmp:
+-            source = Path(tmp) / "source"
+-            subprocess.run(["git", "clone", "--no-checkout", pin["repository"], str(source)], check=True)
+-            subprocess.run(["git", "checkout", "--detach", pin["revision"]], cwd=source, check=True)
+-            prepare(source, args.prefix.resolve(), pin)
++    prepare(ROOT.parent / "jackstay", args.prefix.resolve())
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/katzensteg/scripts/katzensteg/test_prepare_dependencies.py b/katzensteg/scripts/katzensteg/test_prepare_dependencies.py
+index 2df93322d..fc39c980b 100644
+--- a/katzensteg/scripts/katzensteg/test_prepare_dependencies.py
++++ b/katzensteg/scripts/katzensteg/test_prepare_dependencies.py
+@@ -35,10 +35,10 @@ class PrepareDependenciesTest(unittest.TestCase):
+         self.scripts.mkdir(parents=True)
+         self.prefix = self.tree / "prepared"
+         (self.root / "profiles").mkdir()
++        profile = "profiles/cleat-dependency.json"
++        shutil.copy2(SCRIPTS.parents[1] / profile, self.root / profile)
+         for name, headers in HEADERS.items():
+             shutil.copy2(SCRIPTS / f"prepare_{name}.py", self.scripts)
+-            profile = f"profiles/{name}-dependency.json"
+-            shutil.copy2(SCRIPTS.parents[1] / profile, self.root / profile)
+             for header in headers:
+                 self.write(self.tree / name / f"crates/{name}/include" / header)
+         git(self.tree, "init", "--quiet")
+@@ -80,17 +80,20 @@ class PrepareDependenciesTest(unittest.TestCase):
+                 module.main()
+         return commands
+ 
+-    def test_clean_in_tree_source_records_actual_revision(self):
+-        # A shared Git root supplies the revision even when the standalone pin differs.
++    def test_clean_in_tree_source_records_tree_revision(self):
++        # The sibling at the tree's own commit is the source; no pin is involved.
+         head = git(self.tree, "rev-parse", "HEAD")
++        expected = {
++            "cleat": dict(json.loads((self.root / "profiles/cleat-dependency.json").read_text()),
++                          source="in-tree", revision=head),
++            "jackstay": {"source": "in-tree", "revision": head},
++        }
+         for name in HEADERS:
+             with self.subTest(name=name):
+-                pin = json.loads((self.root / f"profiles/{name}-dependency.json").read_text())
+-                self.assertNotEqual(head, pin.pop("revision"))
+-                del pin["repository"]
+-                self.prepare(name, "--in-tree")
++                self.prepare(name)
+                 metadata = json.loads((self.prefix / f"{name}.json").read_text())
+-                self.assertEqual(metadata, dict(pin, source="in-tree", revision=head))
++                self.assertEqual(metadata, expected[name])
++                self.assertNotIn("repository", metadata)
+ 
+     def test_in_tree_ignores_edits_elsewhere(self):
+         # Tracked edits outside the selected dependency do not affect preparation.
+@@ -98,7 +101,7 @@ class PrepareDependenciesTest(unittest.TestCase):
+             with self.subTest(name=name):
+                 script = self.scripts / f"prepare_{name}.py"
+                 script.write_text(script.read_text() + "\n# Local edit\n")
+-                self.prepare(name, "--in-tree")
++                self.prepare(name)
+ 
+     def test_in_tree_refuses_dependency_edits(self):
+         # Tracked edits inside the selected dependency invalidate the source.
+@@ -107,7 +110,7 @@ class PrepareDependenciesTest(unittest.TestCase):
+                 header = self.tree / name / f"crates/{name}/include" / headers[0]
+                 header.write_text("local edit\n")
+                 with self.assertRaisesRegex(SystemExit, "tracked modifications"):
+-                    self.prepare(name, "--in-tree")
++                    self.prepare(name)
+ 
+     def test_in_tree_refuses_missing_sibling(self):
+         # The sibling must exist even when the surrounding Git tree is valid.
+@@ -115,7 +118,7 @@ class PrepareDependenciesTest(unittest.TestCase):
+             with self.subTest(name=name):
+                 shutil.rmtree(self.tree / name)
+                 with self.assertRaisesRegex(SystemExit, "Missing in-tree"):
+-                    self.prepare(name, "--in-tree")
++                    self.prepare(name)
+ 
+     def test_in_tree_refuses_different_git_root(self):
+         # A sibling directory with its own Git work tree is not an in-tree source.
+@@ -123,52 +126,17 @@ class PrepareDependenciesTest(unittest.TestCase):
+             with self.subTest(name=name):
+                 git(self.tree / name, "init", "--quiet")
+                 with self.assertRaisesRegex(SystemExit, "share Katzensteg's Git work tree"):
+-                    self.prepare(name, "--in-tree")
+-
+-    def test_explicit_source_still_requires_pinned_revision(self):
+-        # Passing a checkout explicitly preserves the standalone revision check.
+-        for name in HEADERS:
+-            with self.subTest(name=name):
+-                with self.assertRaisesRegex(SystemExit, "pinned revision"):
+-                    self.prepare(name, "--source", str(self.tree / name))
+-
+-    def test_explicit_source_accepts_clean_pinned_checkout(self):
+-        # A clean checkout at the pin installs the original pinned metadata.
+-        head = git(self.tree, "rev-parse", "HEAD")
+-        pins = {}
+-        for name in HEADERS:
+-            profile = self.root / f"profiles/{name}-dependency.json"
+-            pins[name] = dict(json.loads(profile.read_text()), revision=head)
+-            profile.write_text(json.dumps(pins[name]))
+-        git(self.tree, "add", "katzensteg/profiles")
+-        git(self.tree, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+-            "commit", "--quiet", "-m", "Pin the dependency fixture")
+-        checkout = self.tree / "pinned"
+-        git(self.tree, "clone", "--quiet", "--no-checkout", str(self.tree), str(checkout))
+-        git(checkout, "checkout", "--quiet", "--detach", head)
+-        for name in HEADERS:
+-            with self.subTest(name=name):
+-                self.prepare(name, "--source", str(checkout / name))
+-                metadata = json.loads((self.prefix / f"{name}.json").read_text())
+-                self.assertEqual(metadata, pins[name])
++                    self.prepare(name)
+ 
+     def test_jackstay_does_not_enable_ghostty_vt(self):
+         # Jackstay's Cargo command does not request the Cleat-specific feature.
+-        commands = self.prepare("jackstay", "--in-tree")
++        commands = self.prepare("jackstay")
+         self.assertEqual([command[1] for command in commands], ["rustc"])
+         self.assertNotIn("ghostty-vt", commands[0])
+ 
+-    def test_source_flags_are_mutually_exclusive(self):
+-        # The CLI refuses to choose between conflicting source modes.
+-        for name in HEADERS:
+-            with self.subTest(name=name), patch("sys.stderr"):
+-                with self.assertRaises(SystemExit) as error:
+-                    self.prepare(name, "--in-tree", "--source", str(self.tree / name))
+-                self.assertEqual(error.exception.code, 2)
+-
+     def test_cleat_builds_both_targets_with_ghostty_vt(self):
+         # The library and binary both need Ghostty VT even if Cleat changes its defaults.
+-        commands = self.prepare("cleat", "--in-tree")
++        commands = self.prepare("cleat")
+         self.assertEqual([command[1] for command in commands], ["rustc", "build"])
+         for command in commands:
+             self.assertIn("--features", command)
+diff --git a/katzensteg/scripts/katzensteg/test_wm_sessions.py b/katzensteg/scripts/katzensteg/test_wm_sessions.py
+index a70112681..d954fea0f 100644
+--- a/katzensteg/scripts/katzensteg/test_wm_sessions.py
++++ b/katzensteg/scripts/katzensteg/test_wm_sessions.py
+@@ -458,8 +458,8 @@ while not (root / 'end').exists():
+         fake.chmod(0o755)
+         wm = self.start({"KATZENSTEG_CLEAT_BINARY": str(fake)})
+         self.until(wm, lambda s: "mismatch" in self.text(s, 40))
+-        # ABI/protocol are pinned by profiles/cleat-dependency.json; update
+-        # these expectations together with that pin when upgrading cleat.
++        # ABI/protocol are the expectations in profiles/cleat-dependency.json;
++        # update these together with that file when moving to a newer cleat.
+         self.assertIn("library 10/11", self.text(wm[3], 40))
+         self.assertIn("installed 10/999", self.text(wm[3], 40))
+         self.assertFalse(self.title_visible(wm[3]))
