@@ -1,3 +1,10 @@
+# The build context is the Cargo workspace root, where Cargo.lock,
+# rust-toolchain.toml and target/ are: flotilla's own repository, or the tree
+# root (#4791), with flotilla's code under FLOTILLA_PROJECT_DIR (`flotilla`).
+# Dockerfile.dockerignore trims the context in both layouts; the compose files
+# take both from FLOTILLA_INTEGRATION_CONTEXT and FLOTILLA_PROJECT_DIR, which
+# tests/integration/conftest.py sets from where Cargo.lock is.
+
 # === Cargo build stage (only executed when building the 'full' target) ===
 FROM rust:slim-trixie AS builder
 ARG FLOTILLA_BUILD_ID=compose-integration
@@ -8,8 +15,9 @@ WORKDIR /app
 # source change does not reinstall it.
 COPY rust-toolchain.toml ./
 RUN rustup toolchain install && cargo --version
-# The whole context, as .dockerignore trims it: crates read files outside
-# their own directories at compile time (docs/agents/, ci/, stdlib/, views/).
+# The whole context, as Dockerfile.dockerignore trims it: crates read files
+# outside their own directories at compile time (docs/agents/, ci/, stdlib/,
+# views/), and the workspace needs every member.
 COPY . .
 # A plain build, not a dependency-only pre-build: Cargo.toml patches a git
 # dependency's crate to a workspace path, which a stubbed workspace cannot
@@ -18,7 +26,7 @@ COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/cargo-target,sharing=locked \
-    cargo build --release --locked --bin flotilla --bin flotillad \
+    cargo build --release --locked -p flotilla --bin flotilla --bin flotillad \
     && cargo build --release --locked -p tender --bin tender \
     && mkdir -p /out \
     && cp /cargo-target/release/flotilla /cargo-target/release/flotillad /cargo-target/release/tender /out/
@@ -46,9 +54,11 @@ RUN useradd -m -s /bin/bash flotilla \
     && chmod 700 /home/flotilla/.ssh \
     && chown flotilla:flotilla /home/flotilla/.ssh
 
-COPY tests/integration/docker/cleat-stub /usr/local/bin/cleat
-COPY tests/integration/docker/entrypoint.sh /entrypoint.sh
-COPY tests/integration/docker/refresh-authorized-keys.sh /refresh-authorized-keys.sh
+# flotilla's directory in the context: `.` in its own repository, `flotilla` in the tree.
+ARG FLOTILLA_PROJECT_DIR=.
+COPY ${FLOTILLA_PROJECT_DIR}/tests/integration/docker/cleat-stub /usr/local/bin/cleat
+COPY ${FLOTILLA_PROJECT_DIR}/tests/integration/docker/entrypoint.sh /entrypoint.sh
+COPY ${FLOTILLA_PROJECT_DIR}/tests/integration/docker/refresh-authorized-keys.sh /refresh-authorized-keys.sh
 RUN chmod +x /entrypoint.sh
 
 EXPOSE 22
@@ -62,7 +72,8 @@ COPY --from=builder /out/flotillad /usr/local/bin/flotillad
 COPY --from=builder /out/tender /usr/local/bin/tender
 
 # --- Dev target: pre-built binaries from host ---
-# FLOTILLA_BIN_DIR is relative to the build context (e.g. target/debug).
+# FLOTILLA_BIN_DIR is relative to the build context (e.g. target/debug): the
+# workspace's target/, where a local `cargo build` writes in either layout.
 FROM runtime-base AS dev
 ARG FLOTILLA_BIN_DIR=target/release
 COPY ${FLOTILLA_BIN_DIR}/flotilla /usr/local/bin/flotilla
