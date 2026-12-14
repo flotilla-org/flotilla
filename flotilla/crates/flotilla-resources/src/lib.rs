@@ -167,8 +167,8 @@ pub use convoy::{
     VESSEL_PLACEMENTS_ANNOTATION, WORKFLOW_SNAPSHOT_ANNOTATION,
 };
 pub use convoy_ensure::{
-    config_changes, ConvoyEnsure, ConvoyEnsureCondition, ConvoyEnsureConfigDrift, ConvoyEnsureHoldReason, ConvoyEnsureSpec,
-    ConvoyEnsureStatus,
+    generation_changes, standing_branch, ConvoyEnsure, ConvoyEnsureCondition, ConvoyEnsureConfigDrift, ConvoyEnsureHoldReason,
+    ConvoyEnsureSpec, ConvoyEnsureStatus,
 };
 pub use credential::{
     capped_github_app_permissions, permission_level_rank, validate_matching_grant_permissions, CloneCredentials, CredentialConsumer,
