@@ -113,5 +113,7 @@ impl SubjectPicker {
             keys: KEYS.into(),
         };
         self.session.draw(source, &status, table, buf);
+        // The picker's table runs nothing.
+        self.session.effects.clear();
     }
 }

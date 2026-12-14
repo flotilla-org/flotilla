@@ -21,7 +21,7 @@ use binnacle_layout::view::{
 };
 use binnacle_layout::{JsonId, Layout, Order};
 use binnacle_ratatui::cli::{
-    CliTable, Exit, Format, InlineOptions, Selection, print, print_rows, run_inline_with,
+    CliTable, Exit, Format, InlineOptions, Live, Selection, print, print_rows, run_inline_with,
 };
 use ratatui::backend::{Backend, ClearType, TestBackend, WindowSize};
 use ratatui::buffer::{Buffer, Cell};
@@ -449,7 +449,7 @@ fn a_change_notice_from_the_live_feed_shows_in_the_next_frame() {
     let mut source = crews();
     let calls = Rc::new(RefCell::new(0));
     let counted = Rc::clone(&calls);
-    let live = Box::new(move |source: &mut DescribedSource| {
+    let live: Live<DescribedSource> = Box::new(move |source, _, _| {
         *counted.borrow_mut() += 1;
         if *counted.borrow() != 2 {
             return Some(Vec::new());
@@ -495,7 +495,7 @@ fn chosen_after(resyncs: &[bool]) -> (Exit, String) {
         .collect();
     let frames = Rc::new(RefCell::new(0));
     let counted = Rc::clone(&frames);
-    let live = Box::new(move |source: &mut DescribedSource| {
+    let live: Live<DescribedSource> = Box::new(move |source, _, _| {
         *counted.borrow_mut() += 1;
         // The first three frames: the table, then each move.
         if *counted.borrow() <= 3 {
@@ -575,7 +575,7 @@ fn a_live_feed_that_ends_closes_the_viewport_choosing_nothing() {
     let mut source = crews();
     let calls = Rc::new(RefCell::new(0));
     let counted = Rc::clone(&calls);
-    let live = Box::new(move |_: &mut DescribedSource| {
+    let live: Live<DescribedSource> = Box::new(move |_, _, _| {
         *counted.borrow_mut() += 1;
         (*counted.borrow() < 2).then(Vec::new)
     });
@@ -1331,6 +1331,7 @@ fn drained(source: &mut DescribedSource, events: Vec<Wired>, notes: &mut feed::N
     let mut events: VecDeque<Wired> = events.into();
     let fed = feed::drain(
         source,
+        None,
         || events.pop_front(),
         |_| {},
         notes,
@@ -1368,6 +1369,7 @@ fn a_watch_that_cannot_open_says_why() {
         let mut notes = feed::Notes::default();
         let fed = feed::drain(
             &mut crews(),
+            None,
             || events.pop_front(),
             |_| {},
             &mut notes,
@@ -1439,7 +1441,7 @@ fn a_burst_of_changes_yields_to_a_key_press_between_frames() {
     let mut source = crews();
     let queued = Rc::new(RefCell::new(100_000u32));
     let left = Rc::clone(&queued);
-    let live = Box::new(move |source: &mut DescribedSource| {
+    let live: Live<DescribedSource> = Box::new(move |source, _, _| {
         let mut notes = feed::Notes::default();
         let next = || {
             let mut left = left.borrow_mut();
@@ -1449,7 +1451,15 @@ fn a_burst_of_changes_yields_to_a_key_press_between_frames() {
             let key = vec![Wire::Text(name)];
             Some(Wired::Message(Message::Upsert { key, row }))
         };
-        feed::drain(source, next, |_| {}, &mut notes, Duration::from_millis(5)).ok()
+        feed::drain(
+            source,
+            None,
+            next,
+            |_| {},
+            &mut notes,
+            Duration::from_millis(5),
+        )
+        .ok()
     });
     let options = InlineOptions {
         live: Some(live),
@@ -1529,4 +1539,198 @@ fn a_layout_that_sets_the_bands_keeps_the_row_band_it_saved() {
     // The numbers would fit a band of 2; the saved 12 puts the names further out.
     let alpha = lines.iter().find(|l| l.contains("alpha")).unwrap();
     assert_eq!(alpha.find("alpha"), Some(12), "{}", frames[0]);
+}
+
+/// Where the verbs session has got to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Step {
+    Menu,
+    Form,
+    Confirm,
+    Pending,
+    Answered,
+    Cleared,
+}
+
+#[test]
+fn binnacle_tables_live_runs_a_destructive_verb_from_the_row_menu() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Instant;
+
+    use binnacle_described::{Row, Scope};
+    use binnacle_described_http::{Blocking, Endpoint, Options};
+    use binnacle_testkit::fake_tables::{FakeTable, FakeTables};
+
+    let fixture = |name: &str| FakeTable::from_fixture(support::path(name)).unwrap();
+    let schema = binnacle_described::Schema::from_json(&json!({
+        "fields": [
+            {"name": "name", "type": "string"},
+            {"name": "address", "type": "string"},
+            {"name": "status.phase", "type": "string", "roles": ["state"]},
+        ],
+        "primaryKey": ["name"],
+    }))
+    .unwrap();
+    let convoys: Vec<Row> = [("alpha", "Running"), ("bravo", "Landed")]
+        .map(|(name, phase)| {
+            Row::from([
+                ("name".into(), Wire::Text(name.into())),
+                ("address".into(), Wire::Text(format!("convoy:{name}"))),
+                ("status.phase".into(), Wire::Text(phase.into())),
+            ])
+        })
+        .into();
+    // The answer waits until the test has seen the row marked.
+    let release = Arc::new(AtomicBool::new(false));
+    let released = Arc::clone(&release);
+    let fake = FakeTables::new()
+        .table(
+            FakeTable::new("convoys", schema)
+                .with_rows(convoys)
+                .with_subject("convoy", "address"),
+        )
+        .table(fixture("verbs.ndjson"))
+        .table(fixture("verbs_params.ndjson"))
+        .route("POST", "/verbs/convoy.abandon", move |request| {
+            let until = Instant::now() + Duration::from_secs(10);
+            while !released.load(Ordering::SeqCst) && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+            let outcomes: Vec<_> = (body["subjects"].as_array().unwrap().iter())
+                .map(|subject| json!({"subject": subject, "status": "done"}))
+                .collect();
+            let answer = json!({"invocation": body["invocation"], "outcomes": outcomes});
+            (200, answer.to_string().into_bytes())
+        })
+        .start()
+        .unwrap();
+
+    let options = Options::new(Endpoint::Tcp(fake.url().unwrap()));
+    let catalogue = feed::Catalogue::open(&options, "flotilla").unwrap();
+    let rows = Blocking::new(options).unwrap();
+    let mut source =
+        DescribedSource::new("convoys", Scope::new("flotilla")).verbs(catalogue.verbs());
+    let notes = RefCell::new(feed::Notes::default());
+    while !source.status().synced {
+        if let Some(request) = source.poll_request() {
+            rows.open(request);
+        }
+        let next = || rows.recv_timeout(Duration::from_millis(10));
+        let open = |request| rows.open(request);
+        feed::drain(
+            &mut source,
+            None,
+            next,
+            open,
+            &mut notes.borrow_mut(),
+            feed::BUDGET,
+        )
+        .unwrap();
+    }
+    let failed = RefCell::new(None);
+    let options = InlineOptions {
+        live: Some(feed::live(&rows, &catalogue, &notes, &failed)),
+        note: Some(Box::new(|| notes.borrow().line())),
+        origin: Some(Timestamp::from_unix_secs(1_793_232_000)),
+        ..InlineOptions::default()
+    };
+
+    let frames = Rc::new(RefCell::new(Vec::new()));
+    let mut backend = Recording {
+        inner: TestBackend::new(100, 20),
+        frames: Rc::clone(&frames),
+    };
+    backend.set_cursor_position((0, 2)).unwrap();
+    let viewport = Viewport::Inline(12);
+    let mut terminal = Terminal::with_options(backend, TerminalOptions { viewport }).unwrap();
+    // Each key goes once the frame shows what it answers; between, frames
+    // with no input, a few milliseconds apart.
+    let step = Rc::new(RefCell::new(Step::Menu));
+    let at = Rc::clone(&step);
+    let seen = Rc::clone(&frames);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let events = std::iter::from_fn(move || {
+        if Instant::now() > deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+        let frame = seen.borrow().last().map(text).unwrap_or_default();
+        let alpha = frame
+            .lines()
+            .find(|l| l.contains("alpha") && l.contains("Running"));
+        let marked = alpha.is_some_and(|l| l.contains('⋯'));
+        let mut step = at.borrow_mut();
+        let (next, key) = match *step {
+            Step::Menu if frame.contains("Abandon") => (Step::Form, Some('a')),
+            // Until the catalogue syncs the row has no menu to open.
+            Step::Menu if !frame.contains("Row ") => (Step::Menu, Some('x')),
+            Step::Form if frame.contains("Reason") => (Step::Confirm, Some('\n')),
+            Step::Confirm if frame.contains("Abandon alpha?") => (Step::Pending, Some('y')),
+            Step::Pending if marked => {
+                release.store(true, Ordering::SeqCst);
+                (Step::Answered, None)
+            }
+            Step::Answered if alpha.is_some() && !marked => (Step::Cleared, None),
+            Step::Cleared => return None,
+            other => (other, None),
+        };
+        *step = next;
+        Some(key.map(|c| match c {
+            '\n' => Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            c => Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)),
+        }))
+    });
+    let exit = run_inline_with(
+        &mut terminal,
+        events,
+        &mut source,
+        &Layout::default(),
+        options,
+    );
+    assert_eq!(exit.unwrap(), Exit::Left);
+    let frames: Vec<String> = frames.borrow().iter().map(text).collect();
+    assert_eq!(*step.borrow(), Step::Cleared, "{}", frames.last().unwrap());
+    assert_eq!(failed.take(), None);
+    let posted: Vec<_> = (fake.requests().into_iter())
+        .filter(|r| r.method == "POST")
+        .collect();
+    assert_eq!(posted.len(), 1);
+    let body: serde_json::Value = serde_json::from_slice(&posted[0].body).unwrap();
+    assert_eq!(body["subjects"], json!(["convoy:alpha"]));
+}
+
+#[test]
+fn a_verbs_result_or_an_opening_says_one_line_on_the_status_line() {
+    use binnacle_core::{Effect, FacetOpening, FacetSubject, Grid};
+    let said = |effect: Effect| {
+        let mut notes = feed::Notes::default();
+        let mut grid = Grid::new(
+            binnacle_core::AxisConfig::new(0, 1.0),
+            binnacle_core::AxisConfig::new(0, 1.0),
+        );
+        feed::act(&mut crews(), &mut grid, vec![effect], &mut notes);
+        notes.line()
+    };
+    let result = Effect::ActionResult {
+        action: "convoy.look".into(),
+        invocation: "i1".into(),
+        subject: "convoy:a".into(),
+        result: "{\"held\":\n 3}".into(),
+    };
+    assert_eq!(
+        said(result).as_deref(),
+        Some(r#"convoy.look convoy:a: {"held": 3}"#)
+    );
+    let opened = Effect::Opened {
+        subject: "convoy:a2".into(),
+    };
+    assert_eq!(said(opened).as_deref(), Some("opened convoy:a2"));
+    let facet = Effect::FacetOpened {
+        subject: Some(FacetSubject::Address("agent:s1".into())),
+        presentation: Some("terminal".into()),
+        opening: FacetOpening::Command(vec!["true".into()]),
+    };
+    assert_eq!(said(facet).as_deref(), Some("open terminal of agent:s1"));
 }

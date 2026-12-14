@@ -8,6 +8,16 @@
 //! screen and back; `--full-screen` starts it there. The nested columns start
 //! hidden and the key and state columns pinned leading.
 //!
+//! Live in a terminal, a row offers the verbs of its subject's kind, read
+//! from the server's `verbs` and `verbs_params` tables: `x` opens the
+//! focused row's menu (or the picked rows'), a verb's letter or Enter runs
+//! one, its parameter form comes first if it has any (Tab between fields,
+//! Enter submits), and a verb that asks to confirm does, naming each row
+//! (`y` confirms, `n` or Esc cancels). A row shows `⋯` while its verb runs
+//! and `!` if it failed, with why on the status line when focused; what a
+//! verb's run gave, and a Facet the user opens, show there as one line.
+//! The example runs nothing itself.
+//!
 //! ```text
 //! binnacle-tables <fixture.ndjson|.cborseq> [flags]
 //! binnacle-tables (--url <base> | --socket <path>) --table <name>
@@ -49,13 +59,13 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 
-use binnacle_described::{DescribedSource, Scope};
+use binnacle_described::Scope;
 use binnacle_described_http::{Auth, Blocking, Endpoint, Options};
 use binnacle_format::Timestamp;
 use binnacle_layout::IdMap;
-use binnacle_ratatui::cli::{Exit, Flags, InlineOptions, Live, Presentation, print, run_inline};
+use binnacle_ratatui::cli::{Exit, Flags, InlineOptions, Presentation, print, run_inline};
 
-use feed::{Notes, drain};
+use feed::{BUDGET, Catalogue, Notes, drain};
 use table::Tables;
 
 /// The command line past the shared flags: where the rows come from, and
@@ -147,11 +157,6 @@ fn args(args: Vec<String>) -> Args {
     Args { rows, presentation }
 }
 
-/// The longest [`drain`] takes events at once, so a burst of changes still
-/// lets frames draw and keys work between its parts; while changes keep
-/// coming, the viewport doesn't wait for input between frames.
-const BUDGET: Duration = Duration::from_millis(30);
-
 /// What a partial table's note adds: `--where` only filters the rows
 /// already read, so the way to more of them is the server's own read.
 const PARTIAL_HINT: &str = "narrow the server's read with --scope-where";
@@ -184,8 +189,16 @@ fn main() -> io::Result<()> {
                 true => *options,
                 false => (*options).retries(Some(PRINT_RETRIES)),
             };
+            // Only a terminal runs verbs: a print reads no catalogue.
+            let catalogue = match interactive {
+                true => Some(Catalogue::open(&options, scope.namespace())?),
+                false => None,
+            };
             let transport = Blocking::new(options)?;
             let mut tables = Tables::live(&table, scope, origin);
+            if let Some(catalogue) = &catalogue {
+                tables.source.set_verbs(catalogue.verbs());
+            }
             let deadline = Instant::now() + Duration::from_secs(30);
             let mut said = None;
             while !tables.source.status().synced {
@@ -194,6 +207,7 @@ fn main() -> io::Result<()> {
                 }
                 let fed = drain(
                     &mut tables.source,
+                    None,
                     || transport.try_recv(),
                     |request| transport.open(request),
                     &mut notes.borrow_mut(),
@@ -210,7 +224,7 @@ fn main() -> io::Result<()> {
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
-            (tables, Some(transport))
+            (tables, catalogue.map(|catalogue| (transport, catalogue)))
         }
     };
     // No flotilla default view or saved user Layout here: the generic one.
@@ -246,21 +260,8 @@ fn main() -> io::Result<()> {
     // A failure mid-session ends it; it is reported once the terminal is
     // restored, as exiting in raw mode would leave the shell in it.
     let failed = RefCell::new(None);
-    let failed_ref = &failed;
-    let notes = &notes;
-    let live = transport.map(|transport| -> Live<'_, DescribedSource> {
-        Box::new(move |source: &mut DescribedSource| {
-            drain(
-                source,
-                || transport.try_recv(),
-                |request| transport.open(request),
-                &mut notes.borrow_mut(),
-                BUDGET,
-            )
-            .map_err(|e| *failed_ref.borrow_mut() = Some(e))
-            .ok()
-        })
-    });
+    let live = (transport.as_ref())
+        .map(|(transport, catalogue)| feed::live(transport, catalogue, &notes, &failed));
     let options = InlineOptions {
         live,
         note: Some(Box::new(|| notes.borrow().line())),

@@ -1,6 +1,7 @@
 //! The table inline below the prompt or full screen, `f` switching
 //! between them, with the full widget: keys and the mouse, sort, the header
-//! menu with grouping, the chooser, the quick and column filters and find.
+//! menu with grouping, the chooser, the quick and column filters, find, and
+//! the row-action menu on `x` with its parameter form and confirm prompt.
 //! Enter hands back the focused or picked rows; Esc or `q` hands back
 //! nothing, and Ctrl-C or a signal says it was interrupted. Either way the
 //! rows the inline viewport shows stay behind as aligned text.
@@ -34,15 +35,19 @@ use super::viewport::{aligned, columns, headless, title_aligns};
 use super::{CliTable, Exit, Selection, notify, partial_status, thousands};
 use crate::{
     CellRenderer, Chooser, ColumnFilter, Content, Control, Controls, FindBar, FindStatus,
-    HeaderMenu, Keymap, Mouse, Preset, QuickFilter, RenderContext, Theme, ValueRenderer,
-    begin_frame, render_with, row_band_fit, wheel,
+    HeaderMenu, Keymap, Mouse, PendingMarks, Preset, QuickFilter, RenderContext, Theme,
+    ValueRenderer, begin_frame, render_row_confirm, render_row_form, render_row_menu, render_with,
+    row_band_fit, row_menu_key, wheel,
 };
 
-/// A host's live feed: called between frames, it may feed the source and
-/// returns the Change Notices to apply, or `None` to end the session as
-/// Esc does (the feed failed, say). The terminal is restored before
-/// [`run_inline`] returns, so the host reports why after that.
-pub type Live<'a, T> = Box<dyn FnMut(&mut T) -> Option<Vec<(Axis, ChangeNotice)>> + 'a>;
+/// A host's live feed: called between frames with the Grid and every
+/// Effect the last frame drained (an `ActionInvoked` to run, say), it may
+/// feed the source and the Grid and returns the Change Notices to apply,
+/// or `None` to end the session as Esc does (the feed failed, say). The
+/// terminal is restored before [`run_inline`] returns, so the host reports
+/// why after that.
+pub type Live<'a, T> =
+    Box<dyn FnMut(&mut T, &mut Grid, Vec<Effect>) -> Option<Vec<(Axis, ChangeNotice)>> + 'a>;
 
 /// A host's note for the status line, asked each frame: the state of its
 /// feed, say "reconnecting". `None` shows nothing.
@@ -147,8 +152,8 @@ pub fn run_inline<'a, T: CliTable + 'a>(
     let busy = Rc::new(Cell::new(false));
     if let Some(mut live) = options.live.take() {
         let busy = Rc::clone(&busy);
-        options.live = Some(Box::new(move |source: &mut T| {
-            let fed = live(source);
+        options.live = Some(Box::new(move |source: &mut T, grid: &mut Grid, effects| {
+            let fed = live(source, grid, effects);
             busy.set(fed.as_ref().is_some_and(|n| !n.is_empty()));
             fed
         }));
@@ -210,6 +215,9 @@ pub fn run_inline<'a, T: CliTable + 'a>(
 /// - `s` cycles the sort by the focused column: ascending, descending,
 ///   none.
 /// - `f` switches the [`Presentation`], unless a text field has focus.
+/// - `x` opens the focused row's menu of Row Actions, when the Grid has
+///   any: the keys [`row_menu_key`] gives work in it, its parameter form
+///   and its confirm prompt, whose `{column}`s name fields.
 ///
 /// The session starts in `options.presentation`. Full screen draws over
 /// the whole backend, and back inline it draws in `terminal`'s viewport
@@ -256,8 +264,10 @@ fn run<T: CliTable, B: Backend>(
     }
     let mut events = events.into_iter();
     let chosen = loop {
+        // With no live feed, nothing takes the Effects.
+        let effects = std::mem::take(&mut session.effects);
         if let Some(live) = options.live.as_mut() {
-            let Some(notices) = live(source) else {
+            let Some(notices) = live(source, &mut session.grid, effects) else {
                 break Exit::Left;
             };
             notify(&mut session.grid, source, notices);
@@ -701,24 +711,35 @@ fn lay_out<T: CliTable>(
     area: Rect,
     reveal: bool,
     fit: &mut bool,
+    effects: &mut Vec<Effect>,
 ) -> crate::Layout {
     begin_frame(grid, ctx, area, |grid, viewport| {
-        fill(grid, source, viewport, fit);
+        fill(grid, source, viewport, fit, effects);
         if reveal {
             reveal_focus(grid);
-            fill(grid, source, viewport, fit);
+            fill(grid, source, viewport, fit, effects);
         }
     })
 }
 
-/// Answers the Grid's Effects, then fills its Windows, outlines and all.
-fn fill<T: CliTable>(grid: &mut Grid, source: &mut T, viewport: Viewport, fit: &mut bool) {
-    binnacle_memory::pump(grid, source, |_, stamped| match stamped.effect {
-        Effect::BandAutoSizeRequested { axis: Axis::Cols } => *fit = true,
-        Effect::BandSizeChanged {
-            axis: Axis::Cols, ..
-        } => *fit = false,
-        _ => {}
+/// Answers the Grid's Effects, keeping each for the live feed, then fills
+/// its Windows, outlines and all.
+fn fill<T: CliTable>(
+    grid: &mut Grid,
+    source: &mut T,
+    viewport: Viewport,
+    fit: &mut bool,
+    effects: &mut Vec<Effect>,
+) {
+    binnacle_memory::pump(grid, source, |_, stamped| {
+        match stamped.effect {
+            Effect::BandAutoSizeRequested { axis: Axis::Cols } => *fit = true,
+            Effect::BandSizeChanged {
+                axis: Axis::Cols, ..
+            } => *fit = false,
+            _ => {}
+        }
+        effects.push(stamped.effect);
     });
     for (axis, range) in grid.begin_frame(viewport) {
         let window = source.window(axis, range.clone());
@@ -755,6 +776,23 @@ impl<T: CliTable> Content for View<'_, T> {
 
     fn column_header(&self, col: Key) -> String {
         self.source.header(col)
+    }
+
+    /// The row's primary key's values, as the row menu's title names it.
+    fn row_label(&self, row: Key) -> String {
+        let Some(id) = binnacle_layout::IdMap::row_id(self.source, row) else {
+            return self.row_header(row, row.0);
+        };
+        let text = |value: &serde_json::Value| match value {
+            serde_json::Value::String(text) => text.clone(),
+            other => other.to_string(),
+        };
+        match id.value() {
+            serde_json::Value::Array(values) => {
+                values.iter().map(text).collect::<Vec<_>>().join(", ")
+            }
+            value => text(value),
+        }
     }
 
     fn column_align(&self, col: Key) -> Align {
@@ -801,6 +839,10 @@ pub(super) struct Session {
     start: Instant,
     keymap: Keymap,
     controls: Controls,
+    /// When each row's pending Action Mark went pending.
+    marks: PendingMarks,
+    /// The Effects drained since the live feed last took them.
+    pub(super) effects: Vec<Effect>,
 }
 
 /// What the status line says besides the table's own state: the host's
@@ -850,11 +892,14 @@ impl Session {
             start: Instant::now(),
             keymap: Keymap::preset(Preset::Chords),
             controls: Controls::preset(Preset::Chords),
+            marks: PendingMarks::default(),
+            effects: Vec::new(),
         }
     }
 
-    /// Offers `key` to the popups and bars over the table and to their
-    /// controls; returns whether one took it.
+    /// Offers `key` to the row-action menu, its form and its prompt, then
+    /// to the popups and bars over the table and to their controls; returns
+    /// whether one took it.
     pub(super) fn widget_key<T: CliTable>(&mut self, key: &KeyEvent, source: &mut T) -> bool {
         let Session {
             grid,
@@ -866,7 +911,7 @@ impl Session {
             controls,
             ..
         } = self;
-        if popup.key(key, grid) || chooser.key(key, grid) {
+        if row_menu_key(grid, key) || popup.key(key, grid) || chooser.key(key, grid) {
             return true;
         }
         if menu.key(key, grid, |axis, range| source.window(axis, range).keys) {
@@ -955,7 +1000,15 @@ impl Session {
         let ctx = RenderContext::new(theme).at(self.start.elapsed());
         let reveal = std::mem::take(&mut self.reveal);
         let mut fit = self.fit_rows;
-        self.bars = lay_out(&mut self.grid, source, &ctx, area, reveal, &mut fit);
+        self.bars = lay_out(
+            &mut self.grid,
+            source,
+            &ctx,
+            area,
+            reveal,
+            &mut fit,
+            &mut self.effects,
+        );
         if fit {
             // Fit to the rows this frame shows, then lay it out again.
             let snapshot = self.grid.snapshot();
@@ -969,11 +1022,21 @@ impl Session {
                 .filter(|&w| w != snapshot.header(Axis::Cols));
             if let Some(width) = width {
                 self.grid.set_header(Axis::Cols, width);
-                self.bars = lay_out(&mut self.grid, source, &ctx, area, reveal, &mut fit);
+                self.bars = lay_out(
+                    &mut self.grid,
+                    source,
+                    &ctx,
+                    area,
+                    reveal,
+                    &mut fit,
+                    &mut self.effects,
+                );
             }
         }
         self.fit_rows = fit;
         let snapshot = self.grid.snapshot();
+        self.marks.seen(&snapshot, ctx.now);
+        let ctx = ctx.marks(&self.marks);
         self.shown = snapshot.drawn(Axis::Rows).filter_map(|i| i.key).collect();
         self.popup.fetch(&snapshot, |axis, key, query| {
             source.distinct(axis, key, query)
@@ -1031,6 +1094,13 @@ impl Session {
             .render(&snapshot, &view, theme, self.bars.grid, buf);
         self.chooser.fetch(&snapshot, &view, |_, _| listed);
         self.chooser.render(&snapshot, theme, self.bars.grid, buf);
+        render_row_menu(&snapshot, &view, theme, self.bars.grid, buf);
+        render_row_form(&snapshot, theme, self.bars.grid, buf);
+        let columns = source.columns();
+        render_row_confirm(&snapshot, theme, self.bars.grid, buf, |row, name| {
+            let col = columns.iter().find(|&&c| source.field(c) == name)?;
+            Some(view.cell(row, *col))
+        });
     }
 }
 

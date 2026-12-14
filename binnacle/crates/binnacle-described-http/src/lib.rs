@@ -1,9 +1,10 @@
 //! binnacle-described-http: an optional HTTP transport for Described
 //! Tables. A [`binnacle_described::DescribedSource`] does no I/O; it asks
-//! its host to open a watch ([`HostRequest`]). This crate serves those
-//! requests over HTTP/1.1 (TCP, a Unix socket or a Windows named pipe, no
-//! TLS) and hands back
-//! [`Event`]s for the host to feed the source.
+//! its host to open a watch, run a verb or follow a verb's command
+//! ([`HostRequest`]). This crate serves those requests over HTTP/1.1 (TCP,
+//! a Unix socket or a Windows named pipe, no TLS) and hands back
+//! [`Event`]s for the host to feed the source: a watch's with
+//! [`Transport::watch`], a verb's with [`Transport::invoke`].
 //!
 //! The host passes in everything: where to connect ([`Endpoint`]), what
 //! credential to send ([`Auth`], exactly as given), the encoding to ask for
@@ -28,6 +29,7 @@
 //! request before it feeds the new one's events.
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, mpsc};
@@ -36,7 +38,7 @@ use std::time::Duration;
 
 use binnacle_described::{DecodeError, Decoder, Encoding, HostRequest, Message};
 use bytes::Bytes;
-use http_body_util::{BodyExt, Empty};
+use http_body_util::{BodyExt, Full};
 use hyper::Request;
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
@@ -106,6 +108,32 @@ impl Default for Backoff {
     }
 }
 
+/// How a verb's command is followed: each read `every` after the request
+/// for it, until `within` has passed since the run's first, when the run
+/// is given up as [`Event::Lost`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Follow {
+    pub every: Duration,
+    pub within: Duration,
+}
+
+impl Default for Follow {
+    /// A read a second, for five minutes.
+    fn default() -> Self {
+        Follow {
+            every: Duration::from_secs(1),
+            within: Duration::from_secs(300),
+        }
+    }
+}
+
+/// How many failed attempts in a row a verb's request retries when
+/// [`Options::retries`] is `None`. The server takes the invocation id as
+/// the run's identity, so a repeat does nothing new
+/// ([`rigging_verbs`' `Invocation`](https://github.com/flotilla-org/rigging/blob/main/crates/rigging-verbs/src/wire.rs)):
+/// retrying one the server may have taken is safe.
+pub const VERB_RETRIES: u32 = 2;
+
 /// What the host gives the transport.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Options {
@@ -124,10 +152,14 @@ pub struct Options {
     /// periods is a good value: it catches a server host that vanished
     /// without closing the connection.
     pub idle: Option<Duration>,
-    /// How many failed attempts in a row a watch retries before it gives
-    /// up with [`Event::Failed`]; `None`, by default, retries for ever. A
-    /// one-shot reader sets it so a wrong port or a server down fails.
+    /// How many failed attempts in a row a request retries before it gives
+    /// up, a watch with [`Event::Failed`] and a verb with [`Event::Lost`];
+    /// `None`, by default, retries a watch for ever and a verb
+    /// [`VERB_RETRIES`] times. A one-shot reader sets it so a wrong port or
+    /// a server down fails.
     pub retries: Option<u32>,
+    /// How a verb's command is followed.
+    pub follow: Follow,
     /// Seeds the backoff's jitter, so its waits repeat; `None`, by
     /// default, seeds it differently for each transport.
     pub seed: Option<u64>,
@@ -143,6 +175,7 @@ impl Options {
             timeout: Duration::from_secs(10),
             idle: None,
             retries: None,
+            follow: Follow::default(),
             seed: None,
         }
     }
@@ -212,6 +245,16 @@ pub enum Event {
     /// the last failure's status, `None` if it had none, and body): the
     /// watch is not open, and is not opened again.
     Failed { status: Option<u16>, body: Vec<u8> },
+    /// The server's answer to a verb's request for run `invocation`:
+    /// give it to `source.verb_answered`.
+    Answered {
+        invocation: String,
+        status: u16,
+        body: Vec<u8>,
+    },
+    /// No answer came to a verb's request for run `invocation`, and none
+    /// will: `why` says what failed. Call `source.verb_lost`.
+    Lost { invocation: String, why: String },
     /// The transport sent nothing, and will not: the request is not one it
     /// serves, or the options cannot make it.
     Unserved(Unserved),
@@ -266,6 +309,18 @@ struct Pace {
     wait: bool,
     /// The jitter's random state.
     random: u64,
+    /// When each verb's run being followed was first followed, and last.
+    /// A run's entry goes at the first follow of any run after its last
+    /// one is [`Follow::within`] old, so a finished run's lingers that long.
+    following: HashMap<String, (Instant, Instant)>,
+}
+
+/// Why a request was not sent, or no answer came.
+enum NotSent {
+    /// The options cannot make it.
+    Unserved(Box<Unserved>),
+    /// Refused or timed out, and why: try again after the backoff.
+    Retry(String),
 }
 
 /// Why an attempt did not open a stream.
@@ -289,6 +344,7 @@ impl Transport {
             delay,
             wait: false,
             random,
+            following: HashMap::new(),
         };
         Transport {
             options,
@@ -343,6 +399,105 @@ impl Transport {
         }
     }
 
+    /// Serves a verb's `request`: an `InvokeVerb` as `POST
+    /// {VerbRequest::path()}` with its body, a `FollowCommand` as `GET
+    /// {CommandRequest::path()}` [`Follow::every`] after it is asked for. A
+    /// refused connection, a timeout or a 5xx is retried with backoff, up to
+    /// [`Options::retries`], else [`VERB_RETRIES`], times, without pacing
+    /// the watches. One event goes to `emit`: [`Event::Answered`] with any
+    /// other answer, else [`Event::Lost`], when the retries ran out (a 5xx
+    /// on the last attempt too: the server could not take the verb, so its
+    /// outcome is unknown), the options cannot make the request or the run
+    /// has been followed for [`Follow::within`]. An `OpenWatch` is
+    /// [`Event::Unserved`].
+    pub async fn invoke(&self, request: &HostRequest, mut emit: impl FnMut(Event)) {
+        let (invocation, method, target, body) = match request {
+            HostRequest::InvokeVerb(verb) => {
+                let body = Some(verb.body());
+                (&verb.invocation, hyper::Method::POST, verb.path(), body)
+            }
+            HostRequest::FollowCommand(command) => {
+                let invocation = &command.invocation;
+                if !self.follows(invocation) {
+                    let within = self.options.follow.within;
+                    emit(Event::Lost {
+                        invocation: invocation.clone(),
+                        why: format!("no outcome within {within:?}"),
+                    });
+                    return;
+                }
+                tokio::time::sleep(self.options.follow.every).await;
+                (invocation, hyper::Method::GET, command.path(), None)
+            }
+            _ => {
+                emit(Event::Unserved(Unserved::Request(request.clone())));
+                return;
+            }
+        };
+        let most = self.options.retries.unwrap_or(VERB_RETRIES);
+        let mut delay = self.options.backoff.initial;
+        let mut failures = 0;
+        loop {
+            let why = match self.send(method.clone(), &target, body.clone()).await {
+                Ok(response) => {
+                    let status = response.status();
+                    match self.whole(response).await {
+                        Ok(body) if !status.is_server_error() => {
+                            emit(Event::Answered {
+                                invocation: invocation.clone(),
+                                status: status.as_u16(),
+                                body,
+                            });
+                            return;
+                        }
+                        Ok(body) => {
+                            let body = &body[..body.len().min(MAX_RETRY_BODY)];
+                            let body = String::from_utf8_lossy(body);
+                            format!("the server answered {status}: {}", body.trim())
+                        }
+                        Err(why) => format!("the server answered {status}, but {why}"),
+                    }
+                }
+                Err(NotSent::Unserved(why)) => {
+                    emit(Event::Lost {
+                        invocation: invocation.clone(),
+                        why: why.to_string(),
+                    });
+                    return;
+                }
+                Err(NotSent::Retry(why)) => why,
+            };
+            failures += 1;
+            if failures > most {
+                emit(Event::Lost {
+                    invocation: invocation.clone(),
+                    why,
+                });
+                return;
+            }
+            let wait = self.jitter(delay);
+            delay = (delay * 2).min(self.options.backoff.max);
+            tokio::time::sleep(wait).await;
+        }
+    }
+
+    /// Notes that run `invocation` is followed now: false, and forgotten,
+    /// once it has been followed for [`Follow::within`].
+    fn follows(&self, invocation: &str) -> bool {
+        let within = self.options.follow.within;
+        let now = Instant::now();
+        let mut pace = self.pace();
+        let began = (pace.following.get(invocation)).map_or(now, |&(began, _)| began);
+        // A run not followed for as long has its outcomes, or was given up.
+        (pace.following).retain(|_, (_, last)| now.duration_since(*last) < within);
+        if now.duration_since(began) >= within {
+            pace.following.remove(invocation);
+            return false;
+        }
+        pace.following.insert(invocation.to_owned(), (began, now));
+        true
+    }
+
     fn pace(&self) -> std::sync::MutexGuard<'_, Pace> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -352,26 +507,43 @@ impl Transport {
     fn grow(&self, pace: &mut Pace) -> Duration {
         let delay = pace.delay;
         pace.delay = (pace.delay * 2).min(self.options.backoff.max);
-        let half = delay / 2;
-        let span = (delay - half).as_nanos().min(u64::MAX as u128) as u64;
-        let draw = splitmix(&mut pace.random) % span.saturating_add(1);
-        half + Duration::from_nanos(draw)
+        draw(&mut pace.random, delay)
     }
 
-    async fn attempt(&self, target: &str, emit: &mut impl FnMut(Event)) -> Attempt {
+    /// A wait drawn from `[delay / 2, delay]`, leaving the watches' delay
+    /// as it is.
+    fn jitter(&self, delay: Duration) -> Duration {
+        draw(&mut self.pace().random, delay)
+    }
+
+    /// Sends `method {target}` with `body` (JSON, when there is one) and
+    /// the credential, and gives back the response's head, bounded by the
+    /// timeout; its body is not.
+    async fn send(
+        &self,
+        method: hyper::Method,
+        target: &str,
+        body: Option<Vec<u8>>,
+    ) -> Result<hyper::Response<hyper::body::Incoming>, NotSent> {
         let (host, path) = match &self.options.endpoint {
             Endpoint::Tcp(base) => match split(base) {
                 Some((host, prefix)) => (host, format!("{prefix}{target}")),
-                None => {
-                    emit(Event::Unserved(Unserved::Endpoint));
-                    return Attempt::Done;
-                }
+                None => return Err(NotSent::Unserved(Box::new(Unserved::Endpoint))),
             },
             Endpoint::Unix(_) | Endpoint::Pipe(_) => ("localhost".to_owned(), target.to_owned()),
         };
-        let request = Request::get(path)
+        let accept = match body {
+            Some(_) => "application/json",
+            None => self.options.encoding.content_type(),
+        };
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
             .header(hyper::header::HOST, host.as_str())
-            .header(hyper::header::ACCEPT, self.options.encoding.content_type());
+            .header(hyper::header::ACCEPT, accept);
+        if body.is_some() {
+            request = request.header(hyper::header::CONTENT_TYPE, "application/json");
+        }
         let secret = |text: String| {
             let mut value = hyper::header::HeaderValue::try_from(text).ok()?;
             value.set_sensitive(true);
@@ -386,27 +558,21 @@ impl Transport {
             }
         };
         let Some(request) = request else {
-            emit(Event::Unserved(Unserved::Auth));
-            return Attempt::Done;
+            return Err(NotSent::Unserved(Box::new(Unserved::Auth)));
         };
         // The credential is checked above and the target is encoded, so
         // what is left to be invalid is the base URL's prefix.
-        let Ok(request) = request.body(Empty::<Bytes>::new()) else {
-            emit(Event::Unserved(Unserved::Endpoint));
-            return Attempt::Done;
+        let Ok(request) = request.body(Full::new(Bytes::from(body.unwrap_or_default()))) else {
+            return Err(NotSent::Unserved(Box::new(Unserved::Endpoint)));
         };
         #[cfg(not(unix))]
         if let Endpoint::Unix(_) = &self.options.endpoint {
-            emit(Event::Unserved(Unserved::Unix));
-            return Attempt::Done;
+            return Err(NotSent::Unserved(Box::new(Unserved::Unix)));
         }
         #[cfg(not(windows))]
         if let Endpoint::Pipe(_) = &self.options.endpoint {
-            emit(Event::Unserved(Unserved::Pipe));
-            return Attempt::Done;
+            return Err(NotSent::Unserved(Box::new(Unserved::Pipe)));
         }
-        // Connecting and the response's head are bounded; the body, a
-        // watch's stream, is not.
         let opened = tokio::time::timeout(self.options.timeout, async {
             let sent = match &self.options.endpoint {
                 Endpoint::Tcp(_) => match tokio::net::TcpStream::connect(&host).await {
@@ -432,18 +598,29 @@ impl Transport {
             };
             sent.map_err(|e| format!("sending the request: {e}"))
         });
-        let response = match opened.await {
-            Ok(Ok(response)) => response,
-            Ok(Err(why)) => {
+        match opened.await {
+            Ok(Ok(response)) => Ok(response),
+            Ok(Err(why)) => Err(NotSent::Retry(why)),
+            Err(_) => Err(NotSent::Retry(format!(
+                "no answer within {:?}",
+                self.options.timeout
+            ))),
+        }
+    }
+
+    async fn attempt(&self, target: &str, emit: &mut impl FnMut(Event)) -> Attempt {
+        // Connecting and the response's head are bounded; the body, a
+        // watch's stream, is not.
+        let response = match self.send(hyper::Method::GET, target, None).await {
+            Ok(response) => response,
+            Err(NotSent::Unserved(why)) => {
+                emit(Event::Unserved(*why));
+                return Attempt::Done;
+            }
+            Err(NotSent::Retry(why)) => {
                 return Attempt::Retry {
                     status: None,
                     body: why.into_bytes(),
-                };
-            }
-            Err(_) => {
-                return Attempt::Retry {
-                    status: None,
-                    body: format!("no answer within {:?}", self.options.timeout).into_bytes(),
                 };
             }
         };
@@ -518,6 +695,37 @@ impl Transport {
         Attempt::Done
     }
 
+    /// `response`'s whole body, or why there is none: it did not all come
+    /// within the timeout, the connection broke, or it is over
+    /// [`MAX_ANSWER_BODY`]. A verb's answer
+    /// cut short is no answer.
+    async fn whole(
+        &self,
+        response: hyper::Response<hyper::body::Incoming>,
+    ) -> Result<Vec<u8>, String> {
+        let timeout = self.options.timeout;
+        let cut = || format!("not whole within {timeout:?}");
+        let read = async {
+            let mut body = Vec::new();
+            let mut incoming = response.into_body();
+            while let Some(frame) = incoming.frame().await {
+                if let Ok(data) = frame
+                    .map_err(|e| format!("the connection broke: {e}"))?
+                    .into_data()
+                {
+                    body.extend_from_slice(&data);
+                }
+                if body.len() > MAX_ANSWER_BODY {
+                    return Err(format!("over {MAX_ANSWER_BODY} bytes"));
+                }
+            }
+            Ok(body)
+        };
+        tokio::time::timeout(timeout, read)
+            .await
+            .unwrap_or_else(|_| Err(cut()))
+    }
+
     /// Up to `most` bytes of `response`'s body: what comes within the
     /// timeout, which is enough to say why.
     async fn body(&self, response: hyper::Response<hyper::body::Incoming>, most: usize) -> Vec<u8> {
@@ -565,7 +773,7 @@ impl Transport {
 /// Sends `request` over a fresh connection.
 async fn send<S>(
     stream: S,
-    request: Request<Empty<Bytes>>,
+    request: Request<Full<Bytes>>,
 ) -> Result<hyper::Response<hyper::body::Incoming>, hyper::Error>
 where
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
@@ -575,6 +783,13 @@ where
         let _ = connection.await;
     });
     sender.send_request(request).await
+}
+
+/// A wait drawn from `[delay / 2, delay]` with `random`.
+fn draw(random: &mut u64, delay: Duration) -> Duration {
+    let half = delay / 2;
+    let span = (delay - half).as_nanos().min(u64::MAX as u128) as u64;
+    half + Duration::from_nanos(splitmix(random) % span.saturating_add(1))
 }
 
 /// The next of a SplitMix64 sequence: enough to spread waits, not secret.
@@ -588,6 +803,9 @@ fn splitmix(state: &mut u64) -> u64 {
 
 /// The most of a failed answer's body kept for [`Event::Failed`].
 const MAX_FAILED_BODY: usize = 64 << 10;
+
+/// The most of a verb's answer read for [`Event::Answered`].
+const MAX_ANSWER_BODY: usize = 1 << 20;
 
 /// The most of a retried answer's body kept for [`Event::Retrying`].
 const MAX_RETRY_BODY: usize = 1 << 10;
@@ -621,15 +839,16 @@ fn split(base: &str) -> Option<(String, String)> {
 /// A transport for a sync host: a thread of its own runs a current-thread
 /// tokio runtime, and events come back through a channel. The channels are
 /// unbounded, so a host reads events each frame. It serves one watch at a
-/// time: each request it opens replaces the watch before, which is dropped
+/// time: each watch it opens replaces the watch before, which is dropped
 /// with any of its events not yet read, so a source never takes messages of
-/// two streams. Dropping it stops the thread and waits for its runtime to
-/// shut down, dropping any watch still open.
+/// two streams. A verb's requests run alongside the watch, which they never
+/// replace, and their events always come. Dropping it stops the thread and
+/// waits for its runtime to shut down, dropping any request still open.
 pub struct Blocking {
-    requests: Option<tokio::sync::mpsc::UnboundedSender<(u64, HostRequest)>>,
-    /// Each event with the request it is for.
-    events: mpsc::Receiver<(u64, Event)>,
-    /// How many requests were opened: the latest's number.
+    requests: Option<tokio::sync::mpsc::UnboundedSender<(Option<u64>, HostRequest)>>,
+    /// Each event with the watch it is for, `None` for a verb's.
+    events: mpsc::Receiver<(Option<u64>, Event)>,
+    /// How many watches were opened: the latest's number.
     opened: Cell<u64>,
     thread: Option<thread::JoinHandle<()>>,
 }
@@ -639,7 +858,8 @@ impl Blocking {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        let (requests, mut incoming) = tokio::sync::mpsc::unbounded_channel::<(u64, HostRequest)>();
+        let (requests, mut incoming) =
+            tokio::sync::mpsc::unbounded_channel::<(Option<u64>, HostRequest)>();
         let (events, outgoing) = mpsc::channel();
         let transport = Transport::new(options);
         let thread = thread::Builder::new()
@@ -651,17 +871,22 @@ impl Blocking {
                         .run_until(async move {
                             let mut serving: Option<tokio::task::JoinHandle<()>> = None;
                             while let Some((number, request)) = incoming.recv().await {
+                                let transport = transport.clone();
+                                let events = events.clone();
+                                let emit = move |event| {
+                                    let _ = events.send((number, event));
+                                };
+                                if number.is_none() {
+                                    tokio::task::spawn_local(async move {
+                                        transport.invoke(&request, emit).await;
+                                    });
+                                    continue;
+                                }
                                 if let Some(old) = serving.take() {
                                     old.abort();
                                 }
-                                let transport = transport.clone();
-                                let events = events.clone();
                                 serving = Some(tokio::task::spawn_local(async move {
-                                    transport
-                                        .watch(&request, |event| {
-                                            let _ = events.send((number, event));
-                                        })
-                                        .await;
+                                    transport.watch(&request, emit).await;
                                 }));
                             }
                         })
@@ -676,36 +901,51 @@ impl Blocking {
         })
     }
 
-    /// Serves `request`, as [`Transport::watch`] does, in place of the
-    /// watch served before: from now on, only its events come.
+    /// Serves `request`: a watch as [`Transport::watch`] does, in place of
+    /// the watch served before, so from now on only its events come of a
+    /// watch's; a verb's request as [`Transport::invoke`] does, alongside.
     pub fn open(&self, request: HostRequest) {
         if let Some(requests) = &self.requests {
-            let number = self.opened.get() + 1;
-            self.opened.set(number);
+            let number = match request {
+                HostRequest::OpenWatch(_) => {
+                    let number = self.opened.get() + 1;
+                    self.opened.set(number);
+                    Some(number)
+                }
+                _ => None,
+            };
             let _ = requests.send((number, request));
         }
     }
 
-    /// The next event of the latest watch, waiting up to `timeout`.
+    /// Whether an event of the watch numbered `number` (`None` for a
+    /// verb's) is still wanted.
+    fn current(&self, number: Option<u64>) -> bool {
+        number.is_none_or(|n| n == self.opened.get())
+    }
+
+    /// The next event of the latest watch or of a verb's request, waiting
+    /// up to `timeout`.
     pub fn recv_timeout(&self, timeout: Duration) -> Option<Event> {
         // Stale events skipped count against the same deadline.
         let deadline = std::time::Instant::now() + timeout;
         loop {
             let left = deadline.saturating_duration_since(std::time::Instant::now());
             match self.events.recv_timeout(left).ok()? {
-                (number, event) if number == self.opened.get() => return Some(event),
+                (number, event) if self.current(number) => return Some(event),
                 _ => {}
             }
         }
     }
 
-    /// The next event of the latest watch, if one is waiting. An aborted
-    /// watch sends nothing more, but what it sent before is still queued:
-    /// its events, its `Ended` among them, are skipped.
+    /// The next event of the latest watch or of a verb's request, if one is
+    /// waiting. An aborted watch sends nothing more, but what it sent
+    /// before is still queued: its events, its `Ended` among them, are
+    /// skipped.
     pub fn try_recv(&self) -> Option<Event> {
         loop {
             match self.events.try_recv().ok()? {
-                (number, event) if number == self.opened.get() => return Some(event),
+                (number, event) if self.current(number) => return Some(event),
                 _ => {}
             }
         }
@@ -714,8 +954,8 @@ impl Blocking {
 
 impl Drop for Blocking {
     fn drop(&mut self) {
-        // Closing the channel ends the loop; a watch still streaming is
-        // dropped with the runtime.
+        // Closing the channel ends the loop; a watch still streaming, or a
+        // verb's request still waiting, is dropped with the runtime.
         self.requests.take();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();

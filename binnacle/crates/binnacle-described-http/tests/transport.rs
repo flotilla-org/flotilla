@@ -1,17 +1,23 @@
 //! The HTTP transport against an in-process fake table server: both
 //! encodings, live changes, reconnecting as a resync with jittered backoff,
 //! the idle timeout, credentials sent exactly as given, errors, Unix
-//! sockets, and tokio kept out of the other crates.
+//! sockets, tokio kept out of the other crates, and a verb's requests run
+//! and followed alongside the watch.
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use binnacle_core::{Axis, AxisConfig, Grid, Viewport};
-use binnacle_described::{DescribedSource, Encoding, Message, Received, Scope, Wire};
-use binnacle_described_http::{
-    Auth, Backoff, Blocking, Endpoint, Event, Options, Transport, Unserved,
+use binnacle_core::{ActionMark, Axis, AxisConfig, Grid, Viewport};
+use binnacle_described::{
+    CommandRequest, DescribedSource, Encoding, HostRequest, Message, Received, Scope, VerbRequest,
+    Verbs, Wire,
 };
-use binnacle_testkit::fake_tables::{FakeTables, Running, Step};
+use binnacle_described_http::{
+    Auth, Backoff, Blocking, Endpoint, Event, Follow, Options, Transport, Unserved, VERB_RETRIES,
+};
+use binnacle_testkit::fake_tables::{FakeTable, FakeTables, Running, Step};
 
 fn crews() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -868,4 +874,348 @@ fn a_stream_gone_idle_inside_a_message_ends_without_an_undecodable() {
     let transport = Blocking::new(options).unwrap();
     transport.open(source().poll_request().unwrap());
     assert_eq!(transport.recv_timeout(WAIT), Some(Event::Ended));
+}
+
+fn described(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../binnacle-described/tests/fixtures")
+        .join(name)
+}
+
+fn verb(name: &str, invocation: &str) -> HostRequest {
+    HostRequest::InvokeVerb(VerbRequest {
+        name: name.into(),
+        invocation: invocation.into(),
+        subjects: vec!["alpha".into()],
+        params: Default::default(),
+    })
+}
+
+fn follow(invocation: &str, command: &str) -> HostRequest {
+    HostRequest::FollowCommand(CommandRequest {
+        invocation: invocation.into(),
+        command: command.into(),
+    })
+}
+
+#[test]
+fn an_invoke_posts_its_body_with_the_credential_and_hands_back_the_answer() {
+    let fake = fake()
+        .route("POST", "/verbs/convoy.look", |_| {
+            (200, br#"{"held":3}"#.to_vec())
+        })
+        .start()
+        .unwrap();
+    let transport = Blocking::new(options(&fake).auth(Auth::Bearer("t0k".into()))).unwrap();
+    let request = verb("convoy.look", "i1");
+    transport.open(request.clone());
+    let answered = transport.recv_timeout(WAIT);
+    assert_eq!(
+        answered,
+        Some(Event::Answered {
+            invocation: "i1".into(),
+            status: 200,
+            body: br#"{"held":3}"#.to_vec(),
+        })
+    );
+    let posted = &fake.requests()[0];
+    let HostRequest::InvokeVerb(sent) = &request else {
+        unreachable!()
+    };
+    assert_eq!(
+        (posted.method.as_str(), posted.path()),
+        ("POST", "/verbs/convoy.look")
+    );
+    assert_eq!(posted.body, sent.body());
+    assert_eq!(posted.header("content-type"), Some("application/json"));
+    assert_eq!(posted.header("authorization"), Some("Bearer t0k"));
+}
+
+#[test]
+fn an_invoke_while_a_watch_is_open_leaves_the_watch_streaming() {
+    let fake = fake()
+        .route("POST", "/verbs/convoy.look", |_| (200, b"{}".to_vec()))
+        .start()
+        .unwrap();
+    let transport = Blocking::new(options(&fake)).unwrap();
+    let mut source = source();
+    host(&transport, &mut source, synced);
+    transport.open(verb("convoy.look", "i1"));
+    let events = host(&transport, &mut source, |_, e| {
+        matches!(e, Event::Answered { .. })
+    });
+    assert_eq!(events.len(), 1, "{events:?}");
+    let row = [("name".to_owned(), Wire::Text("golf".into()))].into();
+    fake.push(Step::Upsert {
+        table: "crews".into(),
+        row,
+    });
+    host(&transport, &mut source, |_, e| {
+        matches!(e, Event::Message(Message::Upsert { .. }))
+    });
+    assert_eq!(source.row_count(), 7);
+    assert_eq!(fake.requests().len(), 2, "one watch, one invoke");
+}
+
+/// The crews as convoys, each row's subject its name, beside its server's
+/// verbs; `split` goes on as command `c1`, which names a new convoy when it
+/// is read the second time.
+fn verbed() -> Running {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let table = |name| FakeTable::from_fixture(described(name)).unwrap();
+    FakeTables::new()
+        .table(table("crews.ndjson").with_subject("convoy", "name"))
+        .table(table("verbs.ndjson"))
+        .table(table("verbs_params.ndjson"))
+        .route("POST", "/verbs/convoy.split", |request| {
+            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+            let answer = serde_json::json!({"invocation": body["invocation"], "command": "c1"});
+            (202, answer.to_string().into_bytes())
+        })
+        .route("GET", "/v1/commands/c1", move |_| {
+            let outcomes = match reads.fetch_add(1, Ordering::SeqCst) {
+                0 => "[]",
+                _ => r#"[{"subject":"alpha","status":"done","result":"alpha2"}]"#,
+            };
+            let answer = format!(r#"{{"invocation":"i","outcomes":{outcomes}}}"#);
+            (200, answer.into_bytes())
+        })
+        .start()
+        .unwrap()
+}
+
+/// A host of the crews with their server's verbs: a transport for each
+/// catalogue table's watch, and the source's own, which carries its verbs'
+/// requests too.
+struct Verbed {
+    source: DescribedSource,
+    grid: Grid,
+    verbs: Verbs,
+    rows: Blocking,
+    catalogue: Vec<(String, Blocking)>,
+    effects: Vec<binnacle_core::Effect>,
+}
+
+impl Verbed {
+    fn new(options: Options) -> Verbed {
+        let verbs = Verbs::new(Scope::new("flotilla"));
+        let catalogue = std::iter::from_fn(|| verbs.poll_request())
+            .map(|request| {
+                let HostRequest::OpenWatch(watch) = &request else {
+                    panic!("{request:?}")
+                };
+                let transport = Blocking::new(options.clone()).unwrap();
+                let table = watch.table.clone();
+                transport.open(request);
+                (table, transport)
+            })
+            .collect();
+        let source = source().verbs(verbs.clone());
+        let grid = Grid::new(AxisConfig::new(0, 1.0), AxisConfig::new(0, 10.0));
+        Verbed {
+            source,
+            grid,
+            verbs,
+            rows: Blocking::new(options).unwrap(),
+            catalogue,
+            effects: Vec::new(),
+        }
+    }
+
+    /// Serves what the source and the catalogue ask, feeding back what
+    /// comes, until `until` holds.
+    fn serve(&mut self, until: impl Fn(&mut Verbed) -> bool) {
+        let deadline = Instant::now() + WAIT;
+        while !until(self) {
+            assert!(Instant::now() < deadline, "not in time");
+            while let Some(request) = self.source.poll_request() {
+                self.rows.open(request);
+            }
+            for (table, watch) in &self.catalogue {
+                while let Some(event) = watch.try_recv() {
+                    match event {
+                        Event::Message(message) => self.verbs.receive(table, message),
+                        Event::Ended => self.verbs.ended(table),
+                        _ => {}
+                    }
+                }
+            }
+            let Some(event) = self.rows.recv_timeout(Duration::from_millis(10)) else {
+                continue;
+            };
+            match event {
+                Event::Message(message) => {
+                    self.source.receive(message);
+                }
+                Event::Ended => {
+                    self.source.ended();
+                }
+                Event::Answered {
+                    invocation,
+                    status,
+                    body,
+                } => (self.source).verb_answered(&mut self.grid, &invocation, status, &body),
+                Event::Lost { invocation, .. } => {
+                    self.source.verb_lost(&mut self.grid, &invocation)
+                }
+                _ => {}
+            }
+            while let Some(stamped) = self.grid.poll_effect() {
+                self.effects.push(stamped.effect);
+            }
+        }
+    }
+
+    /// Serves until the source and the catalogue have synced.
+    fn ready(&mut self) {
+        // Run on no rows, a verb sends nothing: it is known once the
+        // catalogue has synced.
+        self.serve(|v| {
+            let known = |v: &mut Verbed| v.source.invoke(&mut v.grid, "convoy.look", &[], &[]);
+            v.source.status().synced && known(v)
+        });
+    }
+
+    /// Runs `verb` on alpha.
+    fn invoke(&mut self, verb: &str) -> binnacle_core::Key {
+        let alpha = (self.source)
+            .row_key(&[Wire::Text("alpha".into())])
+            .unwrap();
+        assert!(self.source.invoke(&mut self.grid, verb, &[alpha], &[]));
+        alpha
+    }
+
+    fn mark(&mut self, row: binnacle_core::Key) -> Option<ActionMark> {
+        self.grid.snapshot().action_mark(row).cloned()
+    }
+}
+
+#[test]
+fn a_202_is_followed_until_every_subject_has_an_outcome() {
+    let fake = verbed();
+    let mut options = options(&fake);
+    options.follow.every = Duration::from_millis(100);
+    let mut verbed = Verbed::new(options);
+    verbed.ready();
+    let alpha = verbed.invoke("convoy.split");
+    assert_eq!(
+        verbed.mark(alpha),
+        Some(ActionMark::Pending { progress: None })
+    );
+    verbed.serve(|v| !v.effects.is_empty());
+    assert_eq!(
+        verbed.effects,
+        [binnacle_core::Effect::Opened {
+            subject: "alpha2".into()
+        }]
+    );
+    assert_eq!(verbed.mark(alpha), None);
+    let requests = fake.requests();
+    let follows: Vec<_> = (requests.iter())
+        .filter(|r| r.target == "/v1/commands/c1")
+        .collect();
+    assert_eq!(follows.len(), 2, "read again while alpha had no outcome");
+    let posted = requests.iter().find(|r| r.method == "POST").unwrap();
+    assert!(follows[0].at - posted.at >= Duration::from_millis(100));
+    assert!(follows[1].at - follows[0].at >= Duration::from_millis(100));
+}
+
+#[test]
+fn a_refused_connection_reaches_verb_lost() {
+    let fake = verbed();
+    let options = options(&fake).backoff(Backoff {
+        initial: Duration::from_millis(10),
+        ..Backoff::default()
+    });
+    let mut verbed = Verbed::new(options);
+    verbed.ready();
+    drop(fake);
+    let alpha = verbed.invoke("convoy.abandon");
+    verbed.serve(|v| v.mark(alpha) != Some(ActionMark::Pending { progress: None }));
+    assert_eq!(
+        verbed.mark(alpha),
+        Some(ActionMark::Failed {
+            reason: "lost contact".into()
+        })
+    );
+}
+
+#[test]
+fn a_verb_retries_a_5xx_then_is_lost_and_a_follow_gives_up_in_time() {
+    let fake = fake()
+        .route("POST", "/verbs/convoy.look", |_| (503, b"busy".to_vec()))
+        .route("GET", "/v1/commands/c1", |_| {
+            (200, br#"{"invocation":"i2","outcomes":[]}"#.to_vec())
+        })
+        .start()
+        .unwrap();
+    let backoff = Backoff {
+        initial: Duration::from_millis(10),
+        ..Backoff::default()
+    };
+    let mut options = options(&fake).backoff(backoff);
+    options.follow = Follow {
+        every: Duration::from_millis(20),
+        within: Duration::from_millis(150),
+    };
+    let transport = Blocking::new(options).unwrap();
+    transport.open(verb("convoy.look", "i1"));
+    let Some(Event::Lost { invocation, why }) = transport.recv_timeout(WAIT) else {
+        panic!("lost")
+    };
+    assert_eq!(invocation, "i1");
+    assert!(why.contains("503") && why.contains("busy"), "{why}");
+    let posts = fake.requests().len();
+    assert_eq!(posts, 1 + VERB_RETRIES as usize);
+
+    let began = Instant::now();
+    let lost = loop {
+        assert!(began.elapsed() < WAIT, "never given up");
+        transport.open(follow("i2", "c1"));
+        match transport.recv_timeout(WAIT) {
+            Some(Event::Answered { .. }) => continue,
+            other => break other,
+        }
+    };
+    let Some(Event::Lost { invocation, why }) = lost else {
+        panic!("{lost:?}")
+    };
+    assert_eq!(
+        (invocation.as_str(), why.as_str()),
+        ("i2", "no outcome within 150ms")
+    );
+    assert!(began.elapsed() >= Duration::from_millis(150));
+    assert!(fake.requests().len() - posts >= 5, "followed every 20 ms");
+}
+
+#[test]
+fn an_answer_cut_short_by_the_timeout_is_retried_then_lost() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    // Each request gets the head and half the body it promises, then nothing.
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let _ = stream.read(&mut [0; 4096]);
+            let head = "HTTP/1.1 200 OK\r\ncontent-length: 20\r\n\r\n{\"invocation\":";
+            stream.write_all(head.as_bytes()).unwrap();
+            held.push(stream);
+        }
+    });
+    let options = Options::new(Endpoint::Tcp(url))
+        .timeout(Duration::from_millis(100))
+        .backoff(Backoff {
+            initial: Duration::from_millis(10),
+            ..Backoff::default()
+        });
+    let transport = Blocking::new(options).unwrap();
+    transport.open(verb("convoy.look", "i1"));
+    let lost = transport.recv_timeout(WAIT);
+    let Some(Event::Lost { invocation, why }) = lost else {
+        panic!("{lost:?}")
+    };
+    assert_eq!(invocation, "i1");
+    assert!(why.contains("not whole"), "{why}");
 }

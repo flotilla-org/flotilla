@@ -9,7 +9,7 @@ use std::rc::Rc;
 use binnacle_described::{DescribedSource, Message, Received, Wire};
 use binnacle_format::Timestamp;
 use binnacle_layout::Layout;
-use binnacle_ratatui::cli::{Exit, InlineOptions, Presentation, run_inline_with};
+use binnacle_ratatui::cli::{Exit, InlineOptions, Live, Presentation, run_inline_with};
 use ratatui::backend::{Backend, ClearType, TestBackend, WindowSize};
 use ratatui::buffer::{Buffer, Cell};
 use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
@@ -370,7 +370,7 @@ fn live_changes_while_full_screen_show_and_stay_inline() {
     let calls = Rc::new(RefCell::new(0));
     let counted = Rc::clone(&calls);
     // A row comes on the third frame, the second full screen.
-    let live = Box::new(move |source: &mut DescribedSource| {
+    let live: Live<DescribedSource> = Box::new(move |source, _, _| {
         *counted.borrow_mut() += 1;
         if *counted.borrow() != 3 {
             return Some(Vec::new());
