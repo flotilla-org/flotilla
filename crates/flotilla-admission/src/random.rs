@@ -8,10 +8,8 @@ pub trait RandomSource: Send + Sync {
     /// A uniform draw from `0..bound`. `bound` is never zero.
     fn below(&self, bound: u32) -> u32;
 
-    /// The seed the draws follow, where the source has one, for the draw's span.
-    fn seed(&self) -> Option<u64> {
-        None
-    }
+    /// The seed the draws follow, for the draw's span.
+    fn seed(&self) -> u64;
 }
 
 #[derive(Debug)]
@@ -36,7 +34,7 @@ impl RandomSource for SeededRandom {
         self.rng.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).random_range(0..bound)
     }
 
-    fn seed(&self) -> Option<u64> {
-        Some(self.seed)
+    fn seed(&self) -> u64 {
+        self.seed
     }
 }

@@ -198,10 +198,12 @@ pub fn draw(
     working.models = models.iter().map(|(model, weight)| ((*model).to_owned(), weight / total)).collect();
     let model = models[pick(&models.iter().map(|(_, weight)| *weight).collect::<Vec<_>>(), random)].0;
 
-    // 4. A harness that runs the model, by weight.
+    // 4. A harness that runs the model, by weight. A model pinned by a harness's spelling keeps
+    // only the harnesses that spell it so.
+    let spells = |spelling: &String| pins.model.as_deref().is_none_or(|pinned| pinned == model || pinned == spelling);
     let running: Vec<(&str, f64, &Vec<String>)> = harnesses
         .iter()
-        .filter(|(name, _)| weights.harnesses.get(**name).is_some_and(|harness| harness.models.contains_key(model)))
+        .filter(|(name, _)| weights.harnesses.get(**name).and_then(|harness| harness.models.get(model)).is_some_and(spells))
         .map(|(name, (weight, shapes))| (*name, *weight, shapes))
         .collect();
     let harness_total: f64 = running.iter().map(|(_, weight, _)| weight).sum();
