@@ -634,5 +634,5 @@ The Rust crates under `crates/` are Robert Wittams' and dual-licensed in the sam
 
 Third-party code and assets keep their own licenses:
 - `native/src/third_party/stb` is public domain;
-- `native/src/third_party/xxHash` is under its `LICENSE`;
+- `native/src/third_party/xxHash` is under the BSD 2-Clause License, in its `LICENSE`;
 - the bundled fonts are listed in [data/FONTS.md](data/FONTS.md), with the SIL Open Font License in `data/OFL.txt`.
