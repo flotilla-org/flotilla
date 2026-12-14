@@ -4427,7 +4427,6 @@ dependencies = [
  "flotilla-build-features-time",
  "flotilla-build-features-tracing",
  "flotilla-build-features-types",
- "flotilla-charter",
  "flotilla-cli",
  "flotilla-client",
  "flotilla-commands",
