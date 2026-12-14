@@ -753,6 +753,56 @@ async fn convoy_abandon_abandons_each_live_convoy_and_not_a_landed_one() {
     assert_eq!(convoy.status.map(|status| status.phase), Some(flotilla_resources::ConvoyPhase::Landed));
 }
 
+// Behaviour (#4783): the fleet's dispatch weights are edited through the general verb route on
+// the `dispatchweights` table: each verb rewrites one cell of the fleet's record, a weight the
+// document refuses writes nothing and is the subject's refusal, and the catalog lists the verbs.
+#[tokio::test]
+async fn the_fleet_weights_verbs_edit_the_fleets_dispatch_weights() {
+    let (dir, daemon) = super::super::tests::empty_daemon().await;
+    let namespace = daemon.provisioning_namespace().await;
+    let weights = daemon.resource_reads().keyed::<flotilla_resources::DispatchWeights>();
+    let meta = flotilla_resources::InputMeta::builder().name(flotilla_resources::dispatch_weights::FLEET_WEIGHTS.into()).build();
+    weights.create(&namespace, &meta, flotilla_resources::DispatchWeightsSpec::builtin()).await.expect("weights");
+    let router = routed(&daemon, dir.path());
+    let verbs = rows(&router, "/tables/verbs/rows").await;
+    for name in ["fleet.weigh", "fleet.spell", "fleet.drop", "fleet.surface"] {
+        let verb = verbs.iter().find(|verb| verb["name"] == name).unwrap_or_else(|| panic!("{name} listed"));
+        assert_eq!(verb["broken"], Value::Null, "{verb:?}");
+    }
+
+    let fleet = format!("fleet:{namespace}");
+    let mut invocation = 0;
+    let mut run = |verb: &'static str, params: Value| {
+        invocation += 1;
+        let request = json!({"invocation": format!("w-{invocation}"), "subjects": [fleet.clone()], "params": params});
+        let router = router.clone();
+        async move { invoke(&router, CallerAuth::Bearer, verb, request).await }
+    };
+    for (verb, params) in [
+        ("fleet.weigh", json!({"table": "models", "row": "code", "model": "claude-opus", "weight": 3.0})),
+        ("fleet.weigh", json!({"table": "features", "row": "ui", "model": "codex-default", "weight": 0.0})),
+        ("fleet.spell", json!({"harness": "claude-code", "model": "claude-sonnet", "spelling": "sonnet"})),
+        ("fleet.weigh", json!({"table": "harnesses", "row": "codex", "weight": 2.0})),
+        ("fleet.drop", json!({"table": "models", "row": "governor"})),
+        ("fleet.surface", json!({"surface": "agent-view"})),
+    ] {
+        let (status, body) = run(verb, params).await;
+        assert_eq!((status, &body["outcomes"][0]["status"]), (StatusCode::OK, &json!("done")), "{verb}: {body}");
+    }
+    let (status, body) = run("fleet.weigh", json!({"table": "models", "row": "code", "model": "claude-opus", "weight": -1.0})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["outcomes"][0]["status"], "refused", "{body}");
+
+    let spec = weights.get(&namespace, flotilla_resources::dispatch_weights::FLEET_WEIGHTS).await.expect("weights").spec;
+    use flotilla_resources::Weight;
+    assert_eq!(spec.models["code"]["claude-opus"], Weight(3.0));
+    assert_eq!(spec.features["ui"]["codex-default"], Weight(0.0));
+    assert_eq!(spec.harnesses["claude-code"].models["claude-sonnet"], "sonnet");
+    assert_eq!(spec.harnesses["codex"].weight, Weight(2.0));
+    assert!(!spec.models.contains_key("governor"));
+    assert_eq!(spec.surface_default, flotilla_resources::DispatchSurface::AgentView);
+}
+
 /// A checked-in capture of what the daemon serves, for clients to test against: compared with
 /// `captured`, or rewritten with `FLOTILLA_WRITE_FIXTURES=1`.
 fn captured_fixture(name: &str, captured: &str) {
