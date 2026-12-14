@@ -45,11 +45,6 @@ group = "unit"
 run = ["python", "tools/test-embed-sidebar-fixture.py"]
 
 [[check]]
-name = "pins"
-group = "unit"
-run = ["python", "ci/test_pins.py"]
-
-[[check]]
 name = "ui-diagnostics-list"
 group = "unit"
 run = ["python", "ci/test_run_ui_diagnostics.py"]

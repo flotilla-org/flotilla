@@ -20,7 +20,8 @@ CI = pathlib.Path(__file__).resolve().parent
 ROOT = CI.parent
 RUNNER = CI / "run-windows-checks.py"
 CHECKED_IN = CI / "windows-checks.toml"
-BUILD_YML = ROOT / ".github" / "workflows" / "build.yml"
+# The workflow is at the tree root, beside the other projects' workflows.
+BUILD_YML = ROOT.parent / ".github" / "workflows" / "wheelhouse-build.yml"
 
 
 def load_runner():

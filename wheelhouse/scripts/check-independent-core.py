@@ -33,12 +33,15 @@ while pending:
         reachable.add(package)
         pending.extend(dependencies[package])
 rigging = "git+https://github.com/flotilla-org/rigging"
+# In the monorepo rigging is the tree's rigging/ directory, a path dependency
+# with no source; recognise its crates by where their manifests are.
+rigging_dir = Path(metadata["workspace_root"]) / "rigging"
 forbidden = []
 for package_id in reachable:
     package = packages[package_id]
     name = package["name"]
     source = package["source"]
-    shared = (source is None and name == "flotilla-cbor") or (
+    shared = (source is None and rigging_dir in Path(package["manifest_path"]).parents) or (
         source is not None and source.startswith((rigging + "?", rigging + "#")))
     if "zellij" in name or (name.startswith("flotilla") and not shared):
         forbidden.append(name)

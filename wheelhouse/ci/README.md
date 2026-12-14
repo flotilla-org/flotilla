@@ -1,47 +1,28 @@
 # CI inputs
 
-Lists and pins that the workflows in `.github/workflows` read, kept here so
-that bumping a pin or adding a diagnostic needs no workflow edit.
+Lists that the workflows in the tree's root `.github/workflows/wheelhouse-*.yml`
+read, kept here so that adding a diagnostic or check needs no workflow edit.
 
 | File | What it is |
 | --- | --- |
-| `pins.toml` | The Cleat and Jackstay commits CI builds against. |
-| `pins.py` | Reads `pins.toml`; `python ci/pins.py github-env >> "$GITHUB_ENV"` exports each pin. |
 | `ui-diagnostics.toml` | The UI diagnostics each OS runs, in order. |
 | `run-ui-diagnostics.py` | Runs the Linux or macOS list; prints the Windows names. |
 | `check-ui-diagnostics-migration.py` | One-off check that the list matches the workflow lines it replaced (#236). |
-| `windows-checks.toml` | The checks the Windows jobs in `build.yml` run, in order. |
+| `windows-checks.toml` | The checks the Windows jobs in `wheelhouse-build.yml` run, in order. |
 | `run-windows-checks.py` | Runs them, keeping going after a failure; `native\check_windows.bat` calls it. |
-| `test_pins.py`, `test_run_ui_diagnostics.py`, `test_run_windows_checks.py` | Tests for the above (`python3 ci/test_pins.py`). |
+| `test_run_ui_diagnostics.py`, `test_run_windows_checks.py` | Tests for the above (`python3 ci/test_run_ui_diagnostics.py`). |
 
 The scripts use only the Python standard library and need Python 3.11 or
 later, for `tomllib`.
 
-## Pins
+## Cleat, Jackstay and Binnacle
 
-```toml
-format = 1
-
-[cleat]
-env = "CLEAT_REV"            # variable the workflows read, as ${{ env.CLEAT_REV }}
-repo = "flotilla-org/cleat"  # the repository the commit is in
-rev = "c88692aa…"            # full 40-character lower-case commit
-track = "manual"             # how the pin moves; "manual" is the only policy
-```
-
-`pins.py` fails if the file is missing, a `rev` is not 40 lower-case hex
-characters, two pins share an `env` name, or a key is missing or unknown.
-
-To bump a pin, change its `rev` and update the comment under it to say what the
-new commit brings (ABI, protocol, rollout constraints). Locally, check out the
-sibling repository at the same commit (`WHEELHOUSE_CLEAT_DIR`,
-`WHEELHOUSE_JACKSTAY_DIR`) and build. No workflow changes.
-
-Binnacle is not pinned here. Cargo pins it: `binnacle-core`, `binnacle-ffi`
-and `binnacle-memory` (with the `binnacle-described*`, `binnacle-format` and `binnacle-testkit` crates) are git dependencies on binnacle's `main` branch in
-`Cargo.toml`, and `Cargo.lock` holds the commit, as for rigging (rigging's README
-says why). Move it with `cargo update -p binnacle-core --precise <commit>`. Tool versions (Zig, Python, Node) are still in the
-workflows.
+Nothing is pinned here. Wheelhouse builds against the tree's own `cleat/` and
+`jackstay/` (the native build's default `WHEELHOUSE_CLEAT_DIR` and
+`WHEELHOUSE_JACKSTAY_DIR`, `../cleat` and `../jackstay`), so a change to either
+and the Wheelhouse change that needs it land in one commit. Binnacle's crates
+are path dependencies on the tree's `binnacle/`, locked by the tree's one
+`Cargo.lock`. Tool versions (Zig, Python, Node) are still in the workflows.
 
 ## UI diagnostics
 
@@ -85,7 +66,7 @@ must be one `native/src/uishell/uishell_main.c` accepts;
 
 Diagnostics that run without `--user`/`--project` and outside the display
 steps (Jackstay viewport geometry, terminal clipboard effects on Linux and
-macOS) stay as their own steps in `build.yml`.
+macOS) stay as their own steps in `wheelhouse-build.yml`.
 
 ## Windows checks
 
@@ -119,5 +100,5 @@ needs = ["build"]
 ```
 
 See the header of `windows-checks.toml` for the keys. `test_run_windows_checks.py`
-checks that `build.yml` runs each group on Windows and that no other
-`build.yml` step runs a listed script there.
+checks that `wheelhouse-build.yml` runs each group on Windows and that no other
+`wheelhouse-build.yml` step runs a listed script there.

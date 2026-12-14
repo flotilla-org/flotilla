@@ -26,7 +26,7 @@ STEPS = {"linux": "Linux UI diagnostics", "macos": "macOS UI diagnostics"}
 
 def git_show(base, path):
     return subprocess.run(
-        ["git", "show", f"{base}:{path}"], cwd=ROOT, check=True, capture_output=True, text=True
+        ["git", "show", f"{base}:./{path}"], cwd=ROOT, check=True, capture_output=True, text=True
     ).stdout
 
 

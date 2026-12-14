@@ -78,8 +78,6 @@ jobs:
         if: runner.os != 'Windows'
       - run: python3 tools/test-check-shader-reflection.py
         if: runner.os != 'Windows'
-      - run: python3 ci/test_pins.py
-        if: runner.os != 'Windows'
       - run: python3 ci/test_run_ui_diagnostics.py
         if: runner.os != 'Windows'
       - run: python3 ci/test_run_windows_checks.py
@@ -114,9 +112,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Read dependency pins from ci/pins.toml
-        shell: bash
-        run: python ci/pins.py github-env >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
       - name: Install Linux build and display dependencies
         if: runner.os == 'Linux'

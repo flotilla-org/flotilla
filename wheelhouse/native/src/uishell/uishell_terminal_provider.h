@@ -9,7 +9,7 @@
 #include "cleat_provider.h"
 
 #if CLEAT_PROVIDER_ABI_VERSION != 12u
-# error "Wheelhouse requires Cleat provider ABI 12: build against the Cleat revision in ci/pins.toml"
+# error "Wheelhouse requires Cleat provider ABI 12: build against the tree's cleat/"
 #endif
 
 // Views within an attachment (cleat#399, packet protocol 16): one attachment

@@ -1,8 +1,8 @@
 name: 'wheelhouse: Sidebar memory regression'
 
 # Native sidebar benchmark with an RSS ceiling and growth gate (#195, #199):
-# a scheduled and on-demand regression check, not a required gate. Pins come from ci/pins.toml, as in
-# build.yml, so the two workflows cannot drift.
+# a scheduled and on-demand regression check, not a required gate. It builds against the tree's
+# cleat/ and jackstay/, as wheelhouse-build.yml does.
 on:
   schedule:
     - cron: '23 4 * * 1'
@@ -58,8 +58,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Read dependency pins from ci/pins.toml
-        run: python ci/pins.py github-env >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
       - name: Install build, display and measurement dependencies
         run: |
