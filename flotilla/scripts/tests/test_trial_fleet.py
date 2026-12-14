@@ -116,15 +116,6 @@ class ForgeConfigTest(unittest.TestCase):
                 trial.forge_config(path)
 
 
-class AttachPlanTest(unittest.TestCase):
-    def test_the_last_command_of_a_resolved_plan_is_what_attach_execs(self):
-        plan = {'kind': 'attach_command_resolved', 'plan': [
-            {'type': 'command', 'value': [{'type': 'Literal', 'value': 'true'}]},
-            {'type': 'command', 'value': [{'type': 'Literal', 'value': 'cleat'}, {'type': 'Quoted', 'value': '/a b.sock'}]}]}
-        self.assertEqual(trial.plan_argv(plan), ['cleat', '/a b.sock'])
-        self.assertIsNone(trial.plan_argv({'plan': []}))
-
-
 class EndPointTest(unittest.TestCase):
     def test_a_failure_is_reported_at_the_end_point_after_the_last_reached(self):
         self.assertEqual([trial.next_end_point(reached) for reached in (None, 'provisioned', 'attached', 'landed')],

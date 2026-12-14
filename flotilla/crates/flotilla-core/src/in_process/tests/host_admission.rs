@@ -256,7 +256,7 @@ async fn resource_host_routing_refuses_unresolved_host_ref() {
             .await;
 
     let error = daemon
-        .target_host_for_resource_ref("flotilla", "unregistered-host-id")
+        .canonical_host_id_internal("flotilla", "unregistered-host-id")
         .await
         .expect_err("unknown host refs must not cross the canonical identity boundary");
 

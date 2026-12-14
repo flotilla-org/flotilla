@@ -17,9 +17,17 @@ pub enum Event {
     Mouse(crossterm::event::MouseEvent),
     Daemon(Box<DaemonEvent>),
     DaemonDisconnected,
-    CommandDispatchCompleted { session_id: uuid::Uuid, result: Result<u64, String>, pending_ctx: Option<PendingActionContext> },
-    AttachDispatchCompleted { session_id: uuid::Uuid, result: Result<CommandValue, String> },
-    ProjectAddressesLoaded { session_id: uuid::Uuid, result: Result<CommandValue, String> },
+    /// `attach`: the dispatch was a convoy start asking to view the convoy it starts.
+    CommandDispatchCompleted {
+        session_id: uuid::Uuid,
+        result: Result<u64, String>,
+        pending_ctx: Option<PendingActionContext>,
+        attach: bool,
+    },
+    ProjectAddressesLoaded {
+        session_id: uuid::Uuid,
+        result: Result<CommandValue, String>,
+    },
     FleetHealthRefreshed(Result<CommandValue, String>),
 }
 
@@ -93,7 +101,6 @@ impl EventHandler {
                 Event::Daemon(_)
                     | Event::DaemonDisconnected
                     | Event::CommandDispatchCompleted { .. }
-                    | Event::AttachDispatchCompleted { .. }
                     | Event::ProjectAddressesLoaded { .. }
             ) {
                 self.retained.push_back(event);
@@ -180,19 +187,13 @@ mod tests {
         sender.send(Event::Tick).expect("event handler should remain open");
         let session_id = uuid::Uuid::new_v4();
         sender
-            .send(Event::CommandDispatchCompleted { session_id, result: Ok(42), pending_ctx: None })
-            .expect("event handler should remain open");
-        sender
-            .send(Event::AttachDispatchCompleted { session_id, result: Err("attach failed".into()) })
+            .send(Event::CommandDispatchCompleted { session_id, result: Ok(42), pending_ctx: None, attach: true })
             .expect("event handler should remain open");
 
         handler.pause_terminal_input().await;
 
         assert!(
-            matches!(handler.try_next(), Some(Event::CommandDispatchCompleted { session_id: id, result: Ok(42), pending_ctx: None }) if id == session_id)
-        );
-        assert!(
-            matches!(handler.try_next(), Some(Event::AttachDispatchCompleted { session_id: id, result: Err(message) }) if id == session_id && message == "attach failed")
+            matches!(handler.try_next(), Some(Event::CommandDispatchCompleted { session_id: id, result: Ok(42), pending_ctx: None, attach: true }) if id == session_id)
         );
         assert!(handler.try_next().is_none(), "ticks should not survive a terminal pause");
     }

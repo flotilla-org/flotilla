@@ -408,12 +408,35 @@ pub struct DetailField {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TableIntent {
-    AttachPane { reference: String, host: HostName },
-    OpenChangeRequest { id: String, repository_key: RepositoryKey, host: Option<HostName> },
-    ForceCompleteWork { convoy: String, vessel: String, host: HostName },
-    StartConvoy { namespace: String, project: String, issue: TableIssueStart },
-    StartConvoys { namespace: String, project: String, issues: Vec<TableIssueStart> },
-    StartBatchConvoy { namespace: String, project: String, issues: Vec<TableIssueStart> },
+    /// View a terminal with `flotilla attach <reference>`.
+    Attach {
+        reference: String,
+    },
+    OpenChangeRequest {
+        id: String,
+        repository_key: RepositoryKey,
+        host: Option<HostName>,
+    },
+    ForceCompleteWork {
+        convoy: String,
+        vessel: String,
+        host: HostName,
+    },
+    StartConvoy {
+        namespace: String,
+        project: String,
+        issue: TableIssueStart,
+    },
+    StartConvoys {
+        namespace: String,
+        project: String,
+        issues: Vec<TableIssueStart>,
+    },
+    StartBatchConvoy {
+        namespace: String,
+        project: String,
+        issues: Vec<TableIssueStart>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1484,7 +1507,7 @@ fn vessel_description(row: &VesselProjection) -> Vec<DetailField> {
 }
 
 fn attach_vessel(row: &VesselProjection) -> Option<TableIntent> {
-    Some(TableIntent::AttachPane { reference: row.vessel.materialize_ref.clone()?, host: row.vessel.host.clone()? })
+    Some(TableIntent::Attach { reference: row.vessel.attach.clone()? })
 }
 
 fn force_complete_vessel(row: &VesselProjection) -> Option<TableIntent> {
@@ -1517,8 +1540,10 @@ fn independent_description(row: &IndependentRow) -> Vec<DetailField> {
     ]
 }
 
+/// The session's facet address as its row carries it, while the session can be attached to.
 fn attach_independent(row: &IndependentRow) -> Option<TableIntent> {
-    Some(TableIntent::AttachPane { reference: row.attach.clone()?, host: row.host.clone() })
+    row.attach.as_ref()?;
+    Some(TableIntent::Attach { reference: row.facet.clone()? })
 }
 
 #[cfg(test)]
@@ -1557,7 +1582,7 @@ mod tests {
             crew: vec![ProcessSummary { role: "coder".into(), command_preview: "codex".into() }],
             host: Some(HostName::new("kiwi")),
             carried_by: None,
-            materialize_ref: None,
+            attach: None,
             completion_target: None,
             ready_at: None,
             started_at: None,
@@ -1605,6 +1630,7 @@ mod tests {
             .repo(RepoKey("flotilla-org/flotilla".to_string()))
             .host(HostName::new(host))
             .maybe_attach(attach.map(ToString::to_string))
+            .facet(format!("host:home-{host}/terminal:{name}%231"))
             .phase(SessionPhase::Running)
             .build()
     }
@@ -2055,18 +2081,20 @@ mod tests {
         assert!(implement.rows[0].describe.contains(&DetailField { label: "Local image ID", value: "sha256:test-image".to_string() }));
     }
 
-    // Attach uses the TerminalSession capability without a personal workspace.
     #[test]
     fn vessel_actions_are_resolved_only_when_capability_fields_allow_them() {
         let mut actionable = vessel("implement", &[], WorkPhase::Running);
-        actionable.materialize_ref = Some("terminal-1".into());
+        actionable.attach = Some("project:flotilla/convoy:tables/vessel:implement".into());
         actionable.completion_target =
             Some(WorkCompletionTarget { convoy: "tables".into(), vessel: "implement".into(), host: HostName::new("kiwi") });
         let row = convoy(vec![actionable, vessel("review", &["implement"], WorkPhase::Pending)]);
         let view = project_convoys("convoy/dev/tables", &[&row]).expect("project table");
 
         assert_eq!(view.rows[0].actions.iter().map(|action| action.id).collect::<Vec<_>>(), vec!["attach", "force_complete"]);
-        assert_eq!(view.rows[0].actions[0].intent, TableIntent::AttachPane { reference: "terminal-1".into(), host: HostName::new("kiwi") });
+        assert_eq!(
+            view.rows[0].actions[0].intent,
+            TableIntent::Attach { reference: "project:flotilla/convoy:tables/vessel:implement".into() }
+        );
         assert_eq!(view.rows[1].actions.iter().map(|action| action.id).collect::<Vec<_>>(), Vec::<&str>::new());
     }
 
@@ -2088,10 +2116,7 @@ mod tests {
         assert_eq!(view.columns.iter().map(|column| column.id).collect::<Vec<_>>(), vec!["name", "repo", "host", "phase", "attach"]);
         assert_eq!(view.rows.iter().map(|row| row.cells[0].text.as_str()).collect::<Vec<_>>(), vec!["scratch", "wedged"]);
         assert_eq!(view.rows[0].cells[4], CellValue::toned("available", CellTone::Success));
-        assert_eq!(
-            view.rows[0].actions[0].intent,
-            TableIntent::AttachPane { reference: "terminal-scratch".to_string(), host: HostName::new("kiwi") }
-        );
+        assert_eq!(view.rows[0].actions[0].intent, TableIntent::Attach { reference: "host:home-kiwi/terminal:scratch%231".into() });
         assert_eq!(view.rows[1].cells[4], CellValue::toned("unavailable", CellTone::Muted));
         assert!(view.rows[1].actions.is_empty(), "an unavailable attach must not render as an action");
     }
@@ -2207,7 +2232,7 @@ mod tests {
         );
         assert_eq!(
             panels[3].table.rows[0].actions[0].intent,
-            TableIntent::AttachPane { reference: "terminal-governor".into(), host: HostName::new("feta") }
+            TableIntent::Attach { reference: "host:home-feta/terminal:governor%231".into() }
         );
     }
 

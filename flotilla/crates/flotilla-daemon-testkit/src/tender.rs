@@ -17,9 +17,10 @@ pub struct TestTender {
 }
 
 impl TestTender {
-    /// Starts Tender with its directories under `root`, once its control socket answers.
+    /// Starts Tender with its directories under `root`, laid out as `TENDER_ROOT=<root>` finds them
+    /// for a command run on this host, once its control socket answers.
     pub fn start(root: &std::path::Path) -> Self {
-        let paths = Paths { config: root.join("config"), state: root.join("state"), runtime: root.join("run") };
+        let paths = Paths { config: root.join("config"), state: root.join("state"), runtime: root.join("runtime") };
         let runtime = paths.runtime.clone();
         let (stop, stopped) = oneshot::channel();
         let (started, ready) = std::sync::mpsc::channel();

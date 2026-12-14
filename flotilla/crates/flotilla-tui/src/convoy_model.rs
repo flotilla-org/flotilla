@@ -4,6 +4,7 @@
 //! ([`flotilla_protocol::result_set`]). This adapter model is intentionally
 //! surface-owned and may evolve with consumer-side view requirements.
 
+use flotilla_address::{Address, Kind as AddressKind};
 use flotilla_protocol::{
     result_set::{self as wire, SurfaceState},
     HostName, PlacementDecision, PrincipalRef, RepoKey, ResourceRef,
@@ -156,7 +157,8 @@ pub struct VesselSummary {
     pub host: Option<HostName>,
     /// Machine the vessel runs on, when known (#4021).
     pub carried_by: Option<HostName>,
-    pub materialize_ref: Option<String>,
+    /// The vessel's address, which `flotilla attach` views it by, while it has a terminal to attach to.
+    pub attach: Option<String>,
     pub completion_target: Option<WorkCompletionTarget>,
     pub ready_at: Option<Timestamp>,
     pub started_at: Option<Timestamp>,
@@ -272,7 +274,7 @@ fn vessel_summary(row: &wire::ConvoyRow, vessel: &wire::VesselRow) -> VesselSumm
         crew,
         host: Some(vessel.host.clone()),
         carried_by: vessel.carried_by.clone(),
-        materialize_ref: vessel.materialize.clone(),
+        attach: vessel.materialize.as_ref().and_then(|_| vessel_address(row, &vessel.name)),
         completion_target: vessel.complete_work.then(|| WorkCompletionTarget {
             convoy: wire_convoy_address(row),
             vessel: vessel.name.clone(),
@@ -290,6 +292,17 @@ fn vessel_summary(row: &wire::ConvoyRow, vessel: &wire::VesselRow) -> VesselSumm
 
 fn wire_convoy_address(row: &wire::ConvoyRow) -> String {
     format!("{}@{}", row.name, row.project_ref)
+}
+
+/// `<convoy>/vessel:<vessel>`, the convoy addressed as its subject row is: a live convoy by its
+/// role, an ended one by its record, under its project.
+fn vessel_address(row: &wire::ConvoyRow, vessel: &str) -> Option<String> {
+    let convoy = row.address_role.as_deref().filter(|role| !row.is_ended() && !role.is_empty()).unwrap_or(&row.resource.name);
+    let convoy = match Some(row.project_ref.as_str()).filter(|project| !project.is_empty()) {
+        Some(project) => Address::project(project).and_then(|project| project.child(AddressKind::Convoy, convoy)),
+        None => Address::convoy(convoy),
+    };
+    convoy.and_then(|convoy| convoy.child(AddressKind::Vessel, vessel)).ok().map(|address| address.to_string())
 }
 
 #[cfg(test)]
@@ -327,5 +340,35 @@ mod tests {
         let summary = ConvoySummary::from(&row);
 
         assert_eq!(summary.origin_host, Some(HostName::new("feta")));
+    }
+
+    #[test]
+    fn a_vessel_with_a_terminal_attaches_by_its_address_under_its_convoys() {
+        let resource = ResourceRef::new("flotilla.work/v1", "Convoy", "flotilla", "ensure-1#2");
+        let vessel = |name: &str, materialize: Option<&str>| {
+            wire::VesselRow::builder()
+                .resource(resource.subresource(format!("vessels/{name}")))
+                .name(name)
+                .phase(wire::WorkPhase::Running)
+                .host(HostName::new("kiwi"))
+                .maybe_materialize(materialize.map(str::to_owned))
+                .build()
+        };
+        let row = |phase| {
+            wire::ConvoyRow::builder()
+                .resource(resource.clone())
+                .home(HostName::new("kiwi"))
+                .address_role("governor")
+                .name("governor")
+                .workflow_ref("govern")
+                .project_ref("flotilla")
+                .phase(phase)
+                .vessels(vec![vessel("main", Some("governor#2")), vessel("idle", None)])
+                .build()
+        };
+        let attach = |phase| ConvoySummary::from(&row(phase)).vessels.into_iter().map(|vessel| vessel.attach).collect::<Vec<_>>();
+
+        assert_eq!(attach(wire::ConvoyPhase::Active), [Some("project:flotilla/convoy:governor/vessel:main".to_owned()), None]);
+        assert_eq!(attach(wire::ConvoyPhase::Failed), [Some("project:flotilla/convoy:ensure-1%232/vessel:main".to_owned()), None]);
     }
 }

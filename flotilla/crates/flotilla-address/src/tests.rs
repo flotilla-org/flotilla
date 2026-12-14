@@ -642,20 +642,23 @@ fn fleet_shape_and_short_input() {
 }
 
 // ADR 0066 amendment: a host has roles, its daemon's own inboxes, and
-// checkouts, by name; a checkout sits only directly under its host.
+// checkouts and terminals, by name; a checkout or terminal sits only directly under its host.
 #[hegel::test]
-fn host_roles_and_checkouts_round_trip(tc: hegel::TestCase) {
+fn host_roles_checkouts_and_terminals_round_trip(tc: hegel::TestCase) {
     let host = value(&tc, 1);
     let name = value(&tc, 1);
     let place = Address::root(Kind::Host, &host).expect("host");
     let role = place.child(Kind::Role, &name).expect("role");
     let checkout = place.child(Kind::Checkout, &name).expect("checkout");
-    for address in [role.clone(), Address::message(&role, &name).expect("message"), checkout.clone()] {
+    let terminal = place.child(Kind::Terminal, &name).expect("terminal");
+    assert!(role.child(Kind::Terminal, &name).is_err(), "a terminal sits only under its host");
+    for address in [role.clone(), Address::message(&role, &name).expect("message"), checkout.clone(), terminal.clone()] {
         assert_eq!(address.get(Kind::Host), Some(host.as_str()));
         assert_eq!(address.to_string().parse::<Address>().expect("canonical"), address);
         assert_eq!(resolve(&address.to_string(), &BuiltinForges).expect("lenient"), address);
     }
     assert_eq!(record_name(&checkout), Some(name.clone()));
+    assert_eq!(record_name(&terminal), Some(name.clone()));
     assert_eq!(record_name(&role), None);
 }
 

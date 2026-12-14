@@ -139,8 +139,8 @@ trial repository's forge; git goes to a local bare repository. The script starts
 a convoy on a fixed trial issue and waits for the end point:
 
 - `provisioned`: the environment and vessel are Ready (the agent answered hello);
-- `attached`: the crew session runs, and the plan `flotilla attach` resolves
-  reaches the crew's screen;
+- `attached`: the crew session runs, and `flotilla attach --watch` reaches the
+  crew's screen over this account's Tender;
 - `landed` (default): the crew pushed, opened a pull request on the fake forge
   and submitted it, and the convoy reached Landing.
 

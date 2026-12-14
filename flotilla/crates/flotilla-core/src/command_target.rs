@@ -139,8 +139,6 @@ impl InProcessDaemon {
             | A::QueryIssues { .. }
             | A::QueryIssueFetchByIds { .. }
             | A::QueryIssueOpenInBrowser { .. }
-            | A::Attach { .. }
-            | A::AttachTransient { .. }
             | A::ResourceWatch { .. } => TargetReason::LocalRead,
             A::Checkout { .. }
             | A::RemoveCheckout { .. }
@@ -157,7 +155,8 @@ impl InProcessDaemon {
             | A::ProjectRegister { .. }
             | A::TrackRepoPath { .. }
             | A::UntrackRepo { .. }
-            | A::Refresh { .. } => TargetReason::LocalMutation,
+            | A::Refresh { .. }
+            | A::EnvironmentShell { .. } => TargetReason::LocalMutation,
         };
 
         let host = match action {

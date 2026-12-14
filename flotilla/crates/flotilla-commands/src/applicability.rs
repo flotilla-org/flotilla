@@ -58,15 +58,15 @@ pub fn tui_actionable_action(action: &CommandAction) -> bool {
         | CommandAction::QueryResourceGet { .. }
         // A person's inbox listing is a CLI report.
         | CommandAction::PersonInbox { .. }
+        // A shell is viewed by the CLI that started it, never from a palette.
+        | CommandAction::EnvironmentShell { .. }
         | CommandAction::ResourceWatch { .. } => false,
 
         // A verb's call between homes; surfaces invoke verbs through the verb route.
         CommandAction::InvokeVerb { .. } => false,
 
         // Controller transport commands are unavailable to interactive surfaces.
-        CommandAction::Attach { .. }
-        | CommandAction::AttachTransient { .. }
-        | CommandAction::Checkout { .. }
+        CommandAction::Checkout { .. }
         | CommandAction::RemoveCheckout { .. }
         | CommandAction::OpenChangeRequest { .. }
         | CommandAction::CloseChangeRequest { .. }

@@ -545,7 +545,6 @@ impl VesselAgents for SshVesselAgents {
 /// A prepared vessel: its agent ready, its generation layer published, its
 /// environment pushed and its daemon forward up.
 pub(super) struct VesselAccess {
-    pub(super) key: VesselKey,
     pub(super) paths: VesselPaths,
     pub(super) handle: Arc<dyn VesselHandle>,
     pub(super) registry: Arc<ProviderRegistry>,
@@ -663,7 +662,7 @@ impl SshHostVessels {
         match self.prepare_opened(preparation, profile, &key, &paths, &handle, &tools).await {
             Ok(registry) => {
                 info!(environment = %key.environment, vessel = %key.vessel, agent = %paths.agent.display(), "vessel agent ready");
-                Ok(VesselAccess { key, paths, handle, registry })
+                Ok(VesselAccess { paths, handle, registry })
             }
             Err(error) => {
                 handle.close().await;
@@ -907,41 +906,6 @@ impl VesselSessions {
 impl flotilla_core::in_process::SshHostVesselAccess for VesselSessions {
     async fn runner(&self, spec: TerminalSessionTarget<'_>) -> Option<Result<Arc<dyn CommandRunner>, String>> {
         Some(self.access(spec).await?.map(|access| access.runner()))
-    }
-
-    async fn attach(
-        &self,
-        spec: TerminalSessionTarget<'_>,
-        session_id: &str,
-        seat: flotilla_protocol::commands::AttachMode,
-    ) -> Option<Result<(PathBuf, String), String>> {
-        let access = match self.access(spec).await? {
-            Ok(access) => access,
-            Err(error) => return Some(Err(error)),
-        };
-        Some(
-            async {
-                let pool = access
-                    .registry
-                    .terminal_pools
-                    .get(&spec.pool)
-                    .map(|(_, pool)| Arc::clone(pool))
-                    .ok_or_else(|| format!("terminal pool {} unavailable in vessel {}", spec.pool, access.key.vessel))?;
-                match pool.session_liveness(session_id).await? {
-                    flotilla_terminal::TerminalSessionLiveness::Running => {}
-                    flotilla_terminal::TerminalSessionLiveness::Lost(reason) => {
-                        return Err(format!("session {session_id} is unreachable: {reason}"))
-                    }
-                    _ => return Err(format!("session {session_id} no longer exists in vessel {}", access.key.vessel)),
-                }
-                pool.preflight_attach(seat).await?;
-                let endpoint = pool.cleat_endpoint(session_id).await?.ok_or("vessel attach requires a cleat socket endpoint")?;
-                let guest = endpoint.socket();
-                let socket = access.handle.agent().forward_socket(&guest).await?;
-                Ok((socket, endpoint.session))
-            }
-            .await,
-        )
     }
 }
 
