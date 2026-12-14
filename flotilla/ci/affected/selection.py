@@ -3,6 +3,13 @@
 
 The output is `all` (the whole workspace), `none` (no Rust test input
 changed), or `-p name ...` (the affected packages and their dependents).
+
+The workspace is either this repository alone or the monorepo tree (#4791),
+whose top-level directories are projects (flotilla/, cleat/, ...) sharing one
+Cargo workspace at the root. Changed paths are relative to the workspace root.
+In the tree, `--project NAME` narrows the selection to that project's packages
+(`all` becomes their explicit list), and `--gate NAME` prints whether that
+project's CI jobs run at all, for the per-project workflows.
 """
 import argparse
 import json
@@ -25,11 +32,23 @@ import subprocess
 # their own jobs run on every pull request.
 WORKSPACE_FILES = {"Cargo.lock", "rust-toolchain.toml", ".config/nextest.toml", ".github/workflows/ci.yml"}
 WORKSPACE_PREFIXES = (".cargo/", "ci/affected/", "ci/toolchain/")
+# The project whose CI this selector and its toolchain action belong to. In the
+# tree its ci/ paths are beneath its directory, while the lock, the toolchain,
+# the Cargo and nextest configuration and the workflows stay at the root.
+OWN_PROJECT = "flotilla"
+OWN_FILES = ("ci/affected/", "ci/toolchain/")
+
+# Non-Cargo reads between projects of the tree (#4791): wheelhouse's native
+# build compiles against cleat's and jackstay's C ABIs and binnacle's sources,
+# and katzensteg builds cleat and jackstay. A selected source selects its reader.
+NON_RUST_READS = {"wheelhouse": ("cleat", "jackstay", "binnacle"), "katzensteg": ("cleat", "jackstay")}
 
 # Repository files that a library reads on the tests' behalf, so no literal in
 # workspace code names them. Each maps to the dependency whose dependents read
-# it. hegeltest loads hegel.toml from the workspace root to resolve the profile
-# (test case count, seed) of every Hegel property test.
+# it. hegeltest loads the nearest hegel.toml above the test's working directory
+# (its package) to resolve the profile (test case count, seed) of every Hegel
+# property test. Names are relative to each project's root, and a project's
+# file selects only that project's dependents.
 LIBRARY_READS = {"hegel.toml": "hegeltest"}
 
 Reads = namedtuple("Reads", ["edges", "files"])
@@ -46,6 +65,28 @@ BARE = re.compile(r"[\w.][\w.+-]*(?:/[\w.+-]+)*/?")
 # A path computed from the manifest directory's grandparent is the workspace
 # root, e.g. Path::new(env!("CARGO_MANIFEST_DIR")).parent().and_then(Path::parent).
 GRANDPARENT = re.compile(r"CARGO_MANIFEST_DIR[^;]*?\.parent\(\)[^;]*?(?:\.parent\(\)|Path::parent)")
+
+
+def project_roots(metadata):
+    """Each workspace member's project root: the repository root, or its top-level tree directory.
+
+    A member at the workspace root or beneath its `crates/` is this repository's
+    own layout, a single project at the root. Otherwise every member belongs to
+    the top-level directory it is in. Members outside the root map to None.
+    """
+    root = Path(metadata["workspace_root"]).resolve()
+    members = set(metadata["workspace_members"])
+    directories = {p["id"]: Path(p["manifest_path"]).parent.resolve() for p in metadata["packages"] if p["id"] in members}
+    single = any(d == root or d.is_relative_to(root / "crates") for d in directories.values())
+    roots = {}
+    for key, directory in directories.items():
+        if not directory.is_relative_to(root):
+            roots[key] = None
+        elif single or directory == root:
+            roots[key] = root
+        else:
+            roots[key] = root / directory.relative_to(root).parts[0]
+    return roots
 
 
 def scan_reads(metadata):
@@ -65,6 +106,7 @@ def scan_reads(metadata):
     A read of Rust source outside every package (#[path] or include!) is
     scanned too, as part of its reader. Targets that do not exist still map
     by their nearest existing directory. False positives only add coverage.
+    "The workspace root" above is the reader's project root (project_roots).
     This is a literal audit, not Rust evaluation: a path assembled from
     nonliteral fragments needs a LIBRARY_READS entry or a literal anchor.
     """
@@ -76,26 +118,33 @@ def scan_reads(metadata):
     # outside the checkout while computing reads for that fallback.
     if any(not directory.is_relative_to(root) for directory in directories):
         return Reads(set(), {})
-    root_package = directories.get(root)
-    root_sources = set()
-    if root_package is not None:
-        root_sources = {Path(t["src_path"]).resolve() for t in packages[root_package].get("targets", [])}
-    crate_names = {directory.name for directory in directories if directory.parent == root / "crates"}
+    bases = project_roots(metadata)
+    # Each project's root package (whose manifest directory is the project root) and its sources.
+    root_packages = {bases[key]: key for directory, key in directories.items() if directory == bases[key]}
+    root_sources = {base: {Path(t["src_path"]).resolve() for t in packages[key].get("targets", [])}
+                    for base, key in root_packages.items()}
+    crate_names = {}
+    for directory, key in directories.items():
+        if directory.parent == bases[key] / "crates":
+            crate_names.setdefault(bases[key], set()).add(directory.name)
     edges, files = set(), {}
 
     def owner_of(target):
-        owners = [(path, key) for path, key in directories.items() if path != root and target.is_relative_to(path)]
+        owners = [(path, key) for path, key in directories.items() if path not in root_packages and target.is_relative_to(path)]
         if owners:
             return max(owners, key=lambda item: len(item[0].parts))[1]
-        if root_package is not None and (target.is_relative_to(root / "src") or target in root_sources):
-            return root_package
+        for base, key in root_packages.items():
+            if target.is_relative_to(base / "src") or target in root_sources[base]:
+                return key
         return None
 
     for directory, reader in directories.items():
+        base = bases[reader]
         # The root package's sources are src/ and its explicit targets; walking
-        # the workspace again would attribute every crate's reads to it.
-        if directory == root:
-            queue = sorted(set((root / "src").rglob("*.rs")) | {s for s in root_sources if not s.is_relative_to(root / "src")})
+        # the project again would attribute every crate's reads to it.
+        if directory == base:
+            queue = sorted(set((base / "src").rglob("*.rs"))
+                           | {s for s in root_sources[base] if not s.is_relative_to(base / "src")})
         else:
             queue = sorted(directory.rglob("*.rs"))
         seen = set(queue)
@@ -115,17 +164,17 @@ def scan_reads(metadata):
                     # format!("{}/...", env!("CARGO_MANIFEST_DIR")).
                     candidates.append(directory / literal.split("/", 1)[1])
                 elif literal.startswith("crates/"):
-                    candidates.append(root / literal)
-                elif anchored and literal.split("/", 1)[0] in crate_names and "/" in literal:
-                    candidates.append(root / "crates" / literal)
+                    candidates.append(base / literal)
+                elif anchored and literal.split("/", 1)[0] in crate_names.get(base, ()) and "/" in literal:
+                    candidates.append(base / "crates" / literal)
             resolved = [Path(*_normalise(candidate)) for candidate in candidates]
-            root_anchor = (directory == root and anchored) or root in resolved or bool(GRANDPARENT.search(text))
+            root_anchor = (directory == base and anchored) or base in resolved or bool(GRANDPARENT.search(text))
             if root_anchor:
                 for literal in literals:
-                    if BARE.fullmatch(literal) and not literal.startswith("../") and (root / literal).exists():
-                        resolved.append(Path(*_normalise(root / literal)))
+                    if BARE.fullmatch(literal) and not literal.startswith("../") and (base / literal).exists():
+                        resolved.append(Path(*_normalise(base / literal)))
             for target in resolved:
-                if not target.is_relative_to(root) or target == root:
+                if not target.is_relative_to(root) or target in (root, base):
                     continue
                 owner = owner_of(target)
                 if owner is not None:
@@ -135,13 +184,100 @@ def scan_reads(metadata):
                 existing = target
                 while not existing.exists():
                     existing = existing.parent
-                if existing in (root, root / "crates"):
+                if existing in (root, base, base / "crates"):
                     continue
                 files.setdefault(existing.relative_to(root).as_posix(), set()).add(reader)
                 if existing.suffix == ".rs" and existing not in seen:
                     seen.add(existing)
                     queue.append(existing)
     return Reads(edges, files)
+
+
+def library_reads(file, library_readers, bases):
+    """The packages a library reads `file` for: dependents of that library in the file's project."""
+    readers = set()
+    for name, library in LIBRARY_READS.items():
+        for reader in library_readers.get(library, ()):
+            base = bases.get(reader)
+            if base is not None and file == (name if base == "." else f"{base}/{name}"):
+                readers.add(reader)
+    return readers
+
+
+def restrict(selection, metadata, project):
+    """Narrow a selection to one tree project's packages; `all` becomes their explicit list."""
+    if selection == "none":
+        return selection
+    root = Path(metadata["workspace_root"]).resolve()
+    bases = project_roots(metadata)
+    names = {p["id"]: p["name"] for p in metadata["packages"]}
+    own = sorted(names[key] for key, base in bases.items() if base == root / project)
+    if selection != "all":
+        chosen = selection.split()[1::2]
+        own = [name for name in own if name in chosen]
+    return " ".join(f"-p {name}" for name in own) if own else "none"
+
+
+def gate(metadata, changed, project, reads=Reads(set(), {}), projects=None):
+    """Whether a tree project's jobs run for these changed files, and its packages.
+
+    `changed` is None for an event that is not a pull request (a main push, a
+    merge group or a manual run): every project runs. Otherwise a project runs
+    when a workspace-wide input changed, a file under its directory changed, a
+    changed package or repository file reaches one of its packages through
+    Cargo's graph or a read, a project it reads outside Cargo (NON_RUST_READS)
+    runs for a source change, or one of its own workflows changed. A workflow
+    change runs only its owner: it changes no project's inputs.
+    """
+    root = Path(metadata["workspace_root"]).resolve()
+    members = set(metadata["workspace_members"])
+    bases = project_roots(metadata)
+    names = {p["id"]: p["name"] for p in metadata["packages"]}
+    project_of = {key: (base.relative_to(root).parts or (".",))[0] for key, base in bases.items() if base is not None}
+    packages = " ".join(f"-p {name}" for name in sorted(names[k] for k, p in project_of.items() if p == project))
+    if projects is None:
+        projects = {entry.name for entry in root.iterdir() if entry.is_dir() and not entry.name.startswith(".")}
+    if changed is None:
+        return True, packages
+    reverse, _ = graph_edges(metadata, members)
+    for dependency, reader in reads.edges:
+        reverse[dependency].add(reader)
+    directories = sorted(((Path(p["manifest_path"]).parent.resolve().relative_to(root).as_posix(), p["id"])
+                          for p in metadata["packages"] if p["id"] in members and bases.get(p["id"]) is not None),
+                         key=lambda item: len(item[0]), reverse=True)
+    workspace_files, workspace_prefixes = workspace_inputs(metadata)
+    selected, affected, workflows = set(), set(), set()
+    for file in changed:
+        path = PurePosixPath(file)
+        if (not file or path.is_absolute() or ".." in path.parts or file == "Cargo.toml"
+                or file in workspace_files - {".github/workflows/ci.yml"} or file.startswith(workspace_prefixes)):
+            return True, packages
+        if file.startswith(".github/workflows/") or file.startswith(".forgejo/workflows/"):
+            stem = path.name
+            owner = next((p for p in sorted(projects, key=len, reverse=True) if stem.startswith(p + "-")), OWN_PROJECT)
+            workflows.add(owner)
+            continue
+        if path.parts[0] in projects:
+            selected.add(path.parts[0])
+        owner = next((key for directory, key in directories if file.startswith(directory + "/")), None)
+        if owner is not None:
+            affected.add(owner)
+        affected |= {reader for target, targets in reads.files.items()
+                     if file == target or file.startswith(target.rstrip("/") + "/") for reader in targets}
+    pending = list(affected)
+    while pending:
+        for dependent in reverse[pending.pop()] - affected:
+            affected.add(dependent)
+            pending.append(dependent)
+    selected |= {project_of[key] for key in affected if key in project_of}
+    changed_projects = True
+    while changed_projects:
+        changed_projects = False
+        for reader, sources in NON_RUST_READS.items():
+            if reader not in selected and selected.intersection(sources):
+                selected.add(reader)
+                changed_projects = True
+    return project in selected | workflows, packages
 
 
 def _normalise(path):
@@ -156,43 +292,77 @@ def _normalise(path):
     return parts
 
 
+def graph_edges(metadata, members):
+    """reverse: package -> its dependents; library_readers: library name -> its dependents.
+
+    Resolved IDs (full metadata) handle renamed dependencies, every kind and
+    target, and optional features via --all-features. Without a resolve
+    (`--no-deps`), declared path dependencies give the same workspace edges.
+    """
+    names = {p["id"]: p["name"] for p in metadata["packages"]}
+    reverse = {key: set() for key in members}
+    library_readers = {library: set() for library in LIBRARY_READS.values()}
+    if metadata.get("resolve"):
+        for node in metadata["resolve"]["nodes"]:
+            if node["id"] in members:
+                for dependency in node["deps"]:
+                    if dependency["pkg"] in members:
+                        reverse[dependency["pkg"]].add(node["id"])
+                    if names.get(dependency["pkg"]) in library_readers:
+                        library_readers[names[dependency["pkg"]]].add(node["id"])
+        return reverse, library_readers
+    by_directory = {Path(p["manifest_path"]).parent.resolve(): p["id"] for p in metadata["packages"] if p["id"] in members}
+    for package in metadata["packages"]:
+        if package["id"] not in members:
+            continue
+        for dependency in package.get("dependencies", []):
+            target = by_directory.get(Path(dependency["path"]).resolve()) if dependency.get("path") else None
+            if target is not None:
+                reverse[target].add(package["id"])
+            if dependency["name"] in library_readers:
+                library_readers[dependency["name"]].add(package["id"])
+    return reverse, library_readers
+
+
+def workspace_inputs(metadata):
+    """(files, prefixes) that every package's build or test run depends on, relative to the workspace root."""
+    bases = set(project_roots(metadata).values())
+    root = Path(metadata["workspace_root"]).resolve()
+    if bases == {root} or root / OWN_PROJECT not in bases:
+        return WORKSPACE_FILES, WORKSPACE_PREFIXES
+    own = tuple(f"{OWN_PROJECT}/{prefix}" for prefix in OWN_FILES)
+    return WORKSPACE_FILES, tuple(p for p in WORKSPACE_PREFIXES if p not in OWN_FILES) + own
+
+
 def select(metadata, changed, reads=Reads(set(), {})):
     root = Path(metadata["workspace_root"])
     members = set(metadata["workspace_members"])
     packages = {p["id"]: p for p in metadata["packages"] if p["id"] in members}
-    names = {p["id"]: p["name"] for p in metadata["packages"]}
     try:
         directories = sorted(((Path(p["manifest_path"]).parent.relative_to(root).as_posix(), key)
                               for key, p in packages.items()), key=lambda item: len(item[0]), reverse=True)
     except ValueError:
         # Repository-relative diffs cannot establish ownership outside root.
         return "all"
-    reverse = {key: set() for key in members}
-    # Resolved IDs handle renamed dependencies. Include every kind and target,
-    # including dev/build dependencies and optional features via --all-features.
-    library_readers = {library: set() for library in LIBRARY_READS.values()}
-    for node in metadata["resolve"]["nodes"]:
-        if node["id"] in members:
-            for dependency in node["deps"]:
-                if dependency["pkg"] in members:
-                    reverse[dependency["pkg"]].add(node["id"])
-                if names.get(dependency["pkg"]) in library_readers:
-                    library_readers[names[dependency["pkg"]]].add(node["id"])
+    bases = {key: base.relative_to(root.resolve()).as_posix() for key, base in project_roots(metadata).items()}
+    reverse, library_readers = graph_edges(metadata, members)
     for dependency, reader in reads.edges:
         reverse[dependency].add(reader)
+    workspace_files, workspace_prefixes = workspace_inputs(metadata)
     affected = set()
     for file in changed:
         path = PurePosixPath(file)
         if (not file or path.is_absolute() or ".." in path.parts or path.name == "Cargo.toml"
-                or file in WORKSPACE_FILES or file.startswith(WORKSPACE_PREFIXES)):
+                or file in workspace_files or file.startswith(workspace_prefixes)):
             return "all"
         owner = next((key for directory, key in directories
                       if directory == "." or file.startswith(directory + "/")), None)
-        # The root package owns its sources and targets, not every repository
-        # file beneath it.
-        if owner is not None and Path(packages[owner]["manifest_path"]).parent == root:
+        # A project's root package owns its sources and targets, not every
+        # repository file beneath it.
+        if owner is not None and Path(packages[owner]["manifest_path"]).parent.relative_to(root).as_posix() == bases[owner]:
+            base = "" if bases[owner] == "." else bases[owner] + "/"
             sources = {Path(t["src_path"]).relative_to(root).as_posix() for t in packages[owner].get("targets", [])}
-            if not file.startswith("src/") and file not in sources:
+            if not file.startswith(base + "src/") and file not in sources:
                 owner = None
         if owner is not None:
             # Feature-anchor crates shape every native package's build.
@@ -202,7 +372,7 @@ def select(metadata, changed, reads=Reads(set(), {})):
             continue
         readers = {reader for target, targets in reads.files.items()
                    if file == target or file.startswith(target.rstrip("/") + "/") for reader in targets}
-        readers |= library_readers.get(LIBRARY_READS.get(file), set())
+        readers |= library_reads(file, library_readers, bases)
         if readers:
             affected |= readers
         elif path.suffix == ".rs":
@@ -226,15 +396,34 @@ def main():
     parser.add_argument("changed_files", type=Path, nargs="?", help="newline-delimited git diff --name-only output")
     parser.add_argument("--metadata", type=Path, help="read previously captured cargo metadata")
     parser.add_argument("--explain", action="store_true", help="print the derived repository read map instead")
+    parser.add_argument("--project", help="in the tree, narrow the selection to this project's packages")
+    parser.add_argument("--all", action="store_true", help="select everything (an event that is not a pull request); "
+                        "with --project, that project's packages")
+    parser.add_argument("--gate", metavar="PROJECT",
+                        help="print selected=true|false and packages=... for this tree project's jobs; "
+                             "without changed_files the event is not a pull request and every project runs")
     args = parser.parse_args()
-    if args.changed_files is None and not args.explain:
-        parser.error("changed_files is required unless --explain is given")
+    if args.changed_files is None and not (args.explain or args.gate or args.all):
+        parser.error("changed_files is required unless --explain, --gate or --all is given")
     if args.metadata:
         metadata = json.loads(args.metadata.read_text())
+    elif args.gate or args.all:
+        # The gate needs only the workspace's own graph: no registry download.
+        metadata = json.loads(subprocess.check_output(
+            ["cargo", "metadata", "--no-deps", "--format-version", "1"], text=True))
     else:
         metadata = json.loads(subprocess.check_output(
             ["cargo", "metadata", "--locked", "--all-features", "--format-version", "1"], text=True))
+    if args.all and not args.explain and not args.gate:
+        print(restrict("all", metadata, args.project) if args.project else "all")
+        return
     reads = scan_reads(metadata)
+    if args.gate:
+        changed = args.changed_files.read_text().splitlines() if args.changed_files else None
+        selected, packages = gate(metadata, changed, args.gate, reads)
+        print(f"selected={str(selected).lower()}")
+        print(f"packages={packages}")
+        return
     if args.explain:
         names = {p["id"]: p["name"] for p in metadata["packages"]}
         for target, readers in sorted(reads.files.items()):
@@ -242,7 +431,8 @@ def main():
         for target, library in sorted(LIBRARY_READS.items()):
             print(f"{target}: dependents of {library}")
         return
-    print(select(metadata, args.changed_files.read_text().splitlines(), reads))
+    selection = "all" if args.all else select(metadata, args.changed_files.read_text().splitlines(), reads)
+    print(restrict(selection, metadata, args.project) if args.project else selection)
 
 
 if __name__ == "__main__":
