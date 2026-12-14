@@ -23,6 +23,7 @@
 use std::collections::BTreeMap;
 
 use flotilla_schema::{Described, Stored, Text};
+use serde::{Deserialize, Serialize};
 
 use super::{
     convoy::{ConvoyId, Priority, VesselClass},
@@ -79,7 +80,9 @@ pub type Vessel = Lifecycle<VesselKind>;
     kind = "Vessel",
     code = "ve",
     state = LifecycleState,
-    index(name = "live_by_host", eq(host), when(state in [Requested, Realised, Releasing])),
+    // A host's live leases, of one realisation or (its host prefix) of every one: the lease-placing
+    // write counts them against the host's cap.
+    index(name = "live_by_host_realisation", eq(host, realisation), when(state in [Requested, Realised, Releasing])),
     // Live launches, oldest state first: a home's live set.
     index(name = "live", order(state_since), when(state in [Requested, Realised, Releasing])),
     // A convoy's vessels, a work's launches together in launch order: the newest is the last.
@@ -101,9 +104,40 @@ pub struct VesselSpec {
     /// text (`hs`). It is not a stored resource, so a plain column rather
     /// than a `Ref`.
     pub host: Host,
+    /// How the lease's vessel is realised on its host, which decides whether the host's cap counts
+    /// it. Shim `vessel-unstored-realisation`: None only on a lease placed before the realisation
+    /// was stored. Retires when no live lease lacks one.
+    pub realisation: Option<Realisation>,
+}
+
+/// How a lease's vessel is realised on its host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Stored)]
+pub enum Realisation {
+    /// Run directly on the host.
+    #[store(code = "hd")]
+    HostDirect,
+    /// A Docker container per vessel on the host.
+    #[store(code = "dv")]
+    DockerPerVessel,
+    /// A vessel made by a drydockd's provider instance.
+    #[store(code = "dd")]
+    Drydock,
 }
 
 impl VesselSpec {
+    /// The live leases on `host`, of realisation `of` alone or of every realisation: through
+    /// `live_by_host_realisation`, or its `host` prefix.
+    pub fn live_on(host: &Host, of: Option<Realisation>) -> flotilla_schema::IndexQuery<VesselSpec> {
+        let values = || {
+            let mut values = vec![flotilla_schema::interned_value(host)];
+            if let Some(of) = of {
+                values.push(flotilla_schema::key_value(&of)?);
+            }
+            Ok(values)
+        };
+        flotilla_schema::IndexQuery::new(<Self as flotilla_schema::KindSpec>::CODE, "live_by_host_realisation", values())
+    }
+
     /// The lease the vessel was created with.
     pub fn lease(&self) -> Lease {
         let request =
@@ -116,7 +150,7 @@ impl VesselSpec {
     /// The spec of a launch of `launch_of` granted `lease`, numbered when its create is logged.
     pub fn of(launch_of: impl Into<Text>, lease: Lease) -> VesselSpec {
         let Lease { request: Request { convoy, class, shape, priority }, host } = lease;
-        VesselSpec { launch_of: launch_of.into(), launch: 0, convoy, class, shape, priority, host }
+        VesselSpec { launch_of: launch_of.into(), launch: 0, convoy, class, shape, priority, host, realisation: None }
     }
 }
 

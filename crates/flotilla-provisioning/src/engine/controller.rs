@@ -72,7 +72,7 @@ use flotilla_state_machines::{
 };
 use futures::StreamExt;
 use tokio::sync::mpsc;
-use tracing::{debug, info_span, warn, Instrument};
+use tracing::{debug, info, info_span, warn, Instrument};
 
 mod runner;
 
@@ -109,18 +109,27 @@ pub struct ProviderFailure {
     /// about the resource, so it is not counted, and it is tried again once that home's front door
     /// changes.
     pub unreached: Option<String>,
+    /// The record whose change could answer what the try waited on (#4800), such as a request to
+    /// another role: the failure says nothing about the resource, so it is not counted, and it is
+    /// tried again once that record changes.
+    pub awaiting: Option<Box<Identity>>,
 }
 
 impl ProviderFailure {
     /// A failure that only an event, or nothing, could change.
     pub fn new(cause: Cause, retryable: bool) -> Self {
-        Self { cause, retryable, retry_at: None, unreached: None }
+        Self { cause, retryable, retry_at: None, unreached: None, awaiting: None }
     }
 
     /// A request to `home` that never reached it: not counted, and tried again once `home`'s front
     /// door changes.
     pub fn unreached(cause: Cause, home: impl Into<String>) -> Self {
-        Self { cause, retryable: true, retry_at: None, unreached: Some(home.into()) }
+        Self { cause, retryable: true, retry_at: None, unreached: Some(home.into()), awaiting: None }
+    }
+
+    /// A try waiting on `record` (#4800): not counted, and tried again once `record` changes.
+    pub fn awaiting(cause: Cause, record: Identity) -> Self {
+        Self { cause, retryable: true, retry_at: None, unreached: None, awaiting: Some(Box::new(record)) }
     }
 }
 
@@ -632,8 +641,9 @@ where
 
     /// Decides and acts for each touched resource, in a span of its kind.
     async fn evaluate(&mut self, runner: &mut Runner<Done>, mut touched: BTreeMap<String, Trigger>) {
-        // One waiting on a home's front door recorded why itself: its own commit is no news.
-        touched.retain(|name, trigger| !(*trigger == Trigger::Own && runner.waits_on_a_door(name)));
+        // One waiting on a home's front door, or on a record, recorded why itself: its own commit is
+        // no news.
+        touched.retain(|name, trigger| !(*trigger == Trigger::Own && runner.waits(name)));
         let now = runner.now();
         for (name, trigger) in touched.iter_mut().filter(|(_, trigger)| **trigger == Trigger::Retry) {
             let Some(Requeued { trigger: requeued, displaced }) = self.requeued.remove(name) else { continue };
@@ -1035,6 +1045,17 @@ where
                 runner.retry_at(name, at);
             }
             runner.when_door_changes(name, &home);
+            return true;
+        }
+        if let Some(record) = failure.awaiting {
+            // As for an unreached home: the try is recorded with its cause, so the resource says
+            // what it waits on, and counts none; it runs again at the record's next change.
+            self.write(runner, name, Step::FailedEarly { cause: cause.clone(), retryable }).await;
+            info!(kind = K::NAME, name, record = %record.name, home = %record.home, cause = %cause.detail, "a try waits on a record; tried again once it changes");
+            if let Some(at) = scheduled {
+                runner.retry_at(name, at);
+            }
+            runner.when_record_changes(name, *record);
             return true;
         }
         match judge::<K>(state) {

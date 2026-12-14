@@ -8,7 +8,7 @@ use flotilla_dummy_fleet::{
     DummyVendor,
 };
 use flotilla_protocol::{
-    commands::{AttachMode, CommandValue, CrewSupervisionAction},
+    commands::{CommandValue, CrewSupervisionAction},
     table::{Message, Row},
     AgentActivity, AgentSessionReading, CommandAction, QueryId, ResultSet,
 };
@@ -97,113 +97,6 @@ async fn cloud_sandbox_becomes_lost(vendor: fn(&DummyVendor, &str) -> bool) {
             text(row, "resource.name") == name && text(row, "state") == "Gone" && text(row, "ending") == "Lost"
         })
         .await;
-}
-
-// Attach is offered only while a session's environment is live on the engine (owner ruling): once
-// the vendor deletes the crew's backing and the probe ends it Lost, attaching to the crew's
-// session is refused for that reason and its vessel row offers no attach. The dummy fleet's
-// containers offer no terminal route, so before the loss attach is refused for that instead.
-#[tokio::test(start_paused = true)]
-async fn a_lost_environment_withdraws_its_sessions_attach() {
-    let daemon = TestDaemon::builder().agent("turn_delay_ms = 60000").start().await;
-    let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    let ready = daemon.wait_row("a Realised environment", "environment", "", of_convoy(&convoy, "Realised")).await;
-    let name = text(&ready, "resource.name").to_owned();
-    let vessel_row = |set: &ResultSet| {
-        set.rows
-            .as_convoys()
-            .and_then(|rows| rows.iter().find(|row| row.resource.name == convoy))
-            .and_then(|row| row.vessels.first().cloned())
-    };
-    let launched = daemon
-        .wait_query(QueryId::Convoys { scope: None }, |set| {
-            vessel_row(set).is_some_and(|vessel| vessel.crew.iter().any(|crew| crew.session.is_some()))
-        })
-        .await;
-    // The row names the session by address; attach takes its name.
-    let address = vessel_row(&launched).and_then(|vessel| vessel.crew.into_iter().find_map(|crew| crew.session)).expect("session");
-    let session = address.rsplit('/').next().unwrap_or(&address).to_owned();
-    let attach = || CommandAction::Attach { reference: session.clone(), host: None, mode: AttachMode::default() };
-    let lost = format!("environment {name} is Lost");
-    let before = daemon.execute(attach()).await;
-    assert!(!matches!(&before, CommandValue::Error { message } if message.contains(&lost)), "{before:?}");
-    assert!(DummyVendor::vanish(daemon.vendor(), &name), "{ready:?}");
-    daemon
-        .wait_row("Lost", "environment", "", |row| {
-            text(row, "resource.name") == name && text(row, "state") == "Gone" && text(row, "ending") == "Lost"
-        })
-        .await;
-    let refused = daemon.execute(attach()).await;
-    let CommandValue::Error { message } = &refused else { panic!("attach to {session} on a lost environment: {refused:?}") };
-    assert!(message.contains(&lost), "{message}");
-    daemon.wait_query(QueryId::Convoys { scope: None }, |set| vessel_row(set).is_some_and(|vessel| vessel.materialize.is_none())).await;
-}
-
-// `flotilla attach {address}` takes a subject row's address. A session's address attaches
-// to the terminal launch declaring that session, and a convoy's to its crew, as their names do.
-// The dummy fleet's containers offer no terminal route, so each attach reaches its terminal and is
-// refused for that.
-#[tokio::test(start_paused = true)]
-async fn attach_takes_a_subject_rows_address() {
-    let daemon = TestDaemon::builder().agent("turn_delay_ms = 60000").start().await;
-    let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    let session = daemon
-        .wait_row("the crew's addressed session", "agent_session", "", |row| {
-            text(row, "convoy") == convoy && !text(row, "address").is_empty()
-        })
-        .await;
-    let name = text(&session, "resource.name").to_owned();
-    let terminal = daemon
-        .wait_row("its running terminal", "terminal_session", "", |row| {
-            text(row, "agent_session") == name && text(row, "state") == "Realised"
-        })
-        .await;
-    let attach = |reference: &str| {
-        daemon.execute(CommandAction::Attach { reference: reference.to_owned(), host: None, mode: AttachMode::default() })
-    };
-    let by_name = attach(text(&terminal, "launch_of")).await;
-    assert!(matches!(&by_name, CommandValue::Error { message } if message.contains("selected terminal")), "{by_name:?}");
-    assert_eq!(attach(text(&session, "address")).await, by_name);
-    let mut convoys = daemon.watch_table("convoys").await;
-    let address = loop {
-        match convoys.next().await {
-            Message::Rows { rows, .. } => {
-                if let Some(row) = rows.iter().find(|row| text(row, "metadata.name") == convoy) {
-                    break text(row, "address").to_owned();
-                }
-            }
-            other @ Message::Synced { .. } => panic!("no convoys row for {convoy}: {other:?}"),
-            _ => {}
-        }
-    };
-    assert_eq!(attach(&address).await, by_name);
-    assert_eq!(attach(&convoy).await, by_name);
-}
-
-// A project's row renders `flotilla attach project:<name>`. A project runs no session, so attach
-// refuses it and names the addresses of the live convoys it holds; an unknown project is named.
-#[tokio::test(start_paused = true)]
-async fn attaching_a_project_names_its_live_convoys() {
-    let daemon = TestDaemon::builder().agent("turn_delay_ms = 60000").start().await;
-    let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    let mut convoys = daemon.watch_table("convoys").await;
-    let row = loop {
-        match convoys.next().await {
-            Message::Rows { rows, .. } => {
-                if let Some(row) = rows.into_iter().find(|row| text(row, "metadata.name") == convoy) {
-                    break row;
-                }
-            }
-            other @ Message::Synced { .. } => panic!("no convoys row for {convoy}: {other:?}"),
-            _ => {}
-        }
-    };
-    let project = text(&row, "spec.project_ref").to_owned();
-    let attach = |reference: String| daemon.execute(CommandAction::Attach { reference, host: None, mode: AttachMode::default() });
-    let refused = attach(format!("project:{project}")).await;
-    let expected = format!("project {project} has no session to attach; attach one of its live convoys: {}", text(&row, "address"));
-    assert_eq!(refused, CommandValue::Error { message: expected });
-    assert_eq!(attach("project:absent".into()).await, CommandValue::Error { message: "no project absent".into() });
 }
 
 // A vessel whose backing the vendor deletes mid-exchange is relaunched, and its role passes to
@@ -301,7 +194,7 @@ async fn a_crew_members_row_shows_its_agent_session_at_another_home() {
     };
     let idle = |set: &ResultSet| reading(set).is_some_and(|reading| reading.activity == Some(AgentActivity::Idle));
     let at_home = reading(&a.wait_query(QueryId::Convoys { scope: None }, idle).await).expect("reading at its home");
-    let _peering = TestDaemon::peer(&a, &b).await;
+    let _peering = TestDaemon::link(&a, &b).await;
     let elsewhere = b.wait_query(QueryId::Convoys { scope: None }, |set| reading(set).is_some_and(|reading| reading == at_home)).await;
     assert_eq!(reading(&elsewhere), Some(at_home));
 }
@@ -312,14 +205,14 @@ async fn a_crew_members_row_shows_its_agent_session_at_another_home() {
 #[tokio::test(start_paused = true)]
 async fn another_homes_convoy_and_session_are_rows_here_and_its_changes_reach_a_watch() {
     // Fleet hosts trust each other's Tender: either may observe a forge source the other asks about.
-    let (a, b) = tokio::join!(
-        TestDaemon::builder().settings("host_name = \"tables-a\"\n").tender(true).start(),
-        TestDaemon::builder().settings("host_name = \"tables-b\"\n").tender(true).start()
-    );
+    // a starts first, so its copy of the Fleet project is the earliest and a is the project's home.
+    let a = TestDaemon::builder().settings("host_name = \"tables-a\"\n").tender(true).start().await;
+    tokio::time::advance(std::time::Duration::from_secs(1)).await;
+    let b = TestDaemon::builder().settings("host_name = \"tables-b\"\n").tender(true).start().await;
     TestDaemon::trust(&a, &b).await;
     // Read before the peering, while a holds only its own Host.
     let a_home = home(&a).await;
-    let _peering = TestDaemon::peer(&a, &b).await;
+    let _peering = TestDaemon::link(&a, &b).await;
     let mut convoys = b.watch_table("convoys").await;
     let convoy = a.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
     let session = b
@@ -376,7 +269,7 @@ async fn a_crew_members_row_goes_stale_at_its_deadline_once_its_home_is_unheard(
     };
     let idle = |set: &ResultSet| reading(set).is_some_and(|reading| reading.activity == Some(AgentActivity::Idle));
     let at_home = reading(&a.wait_query(QueryId::Convoys { scope: None }, idle).await).expect("reading at its home");
-    let peering = TestDaemon::peer(&a, &b).await;
+    let peering = TestDaemon::link(&a, &b).await;
     b.wait_query(QueryId::Convoys { scope: None }, |set| reading(set).is_some_and(|reading| reading == at_home)).await;
 
     drop(peering);
@@ -491,7 +384,7 @@ async fn a_host_that_stops_observing_a_change_request_deletes_its_copy() {
 /// drawn until its home sorts after `b`'s, so its own copy is the one read. The draw comes before
 /// either convoy, as it can take many tries and the merge's minutes run from `b`'s convoy. Returns
 /// `a`, `b`, `a`'s convoy and the peering.
-async fn observed_elsewhere() -> (TestDaemon, TestDaemon, String, flotilla_daemon_testkit::daemon::Peering) {
+async fn observed_elsewhere() -> (TestDaemon, TestDaemon, String, flotilla_daemon_testkit::daemon::Linked) {
     let b = TestDaemon::builder().change_request("merge_after_ms = 300000").settings("host_name = \"observer\"\n").start().await;
     let a = loop {
         let a = TestDaemon::builder()
@@ -512,7 +405,7 @@ async fn observed_elsewhere() -> (TestDaemon, TestDaemon, String, flotilla_daemo
         found.status.as_ref().is_some_and(|status| status.state.value == Some(ObservedChangeRequestState::Open))
     })
     .await;
-    let peering = TestDaemon::peer(&a, &b).await;
+    let peering = TestDaemon::link(&a, &b).await;
     (a, b, convoy, peering)
 }
 

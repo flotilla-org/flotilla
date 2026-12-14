@@ -50,6 +50,14 @@ class Processes:
         self.started = False
         self.completed = False
         self.manifests = {}
+        self.removed = []
+
+    def containers(self):
+        """The host's containers by environment: a fleet crew's, and the probe's until its teardown reaps it."""
+        running = {'fleet-container': 'env-fleet-work-1'}
+        if not (self.completed and self.failure != 'container'):
+            running['canary-container'] = self.ENVIRONMENT
+        return {container: environment for container, environment in running.items() if container not in self.removed}
 
     def start(self, args, log):
         self.calls.append(args)
@@ -130,7 +138,13 @@ class Processes:
                     self.completed = True
                     return ''
             if args[1:] == ['ps', '-aq', '--no-trunc']:
-                return 'canary-container\n' if self.failure == 'container' else 'fleet-container\n'
+                return ''.join(f'{container}\n' for container in self.containers())
+            if args[1:5] == ['ps', '-aq', '--no-trunc', '--filter'] and args[5].startswith('label=flotilla.environment='):
+                labelled = args[5].partition('=')[2].partition('=')[2]
+                return ''.join(f'{container}\n' for container, environment in self.containers().items() if environment == labelled)
+            if args[1:3] == ['rm', '--force']:
+                self.removed.extend(args[3:])
+                return ''
             raise AssertionError(args)
         if Path(args[0]).name != 'flotilla' or args[1:4] != ['--socket', str(self.root / 'config/run/flotilla.sock'), '--json']:
             raise AssertionError('all CLI calls must use the incoming binary and canary socket')
@@ -212,28 +226,53 @@ class Contract(unittest.TestCase):
             with self.subTest(image=image), self.assertRaisesRegex(canary.CanaryFailure, 'FLEET_CANARY_IMAGE'):
                 canary.canary_image(image)
 
-    def test_live_canary_image_uses_newest_ready_identity_without_fallback(self):
-        # A concrete placed image is independent of the candidate's retired
-        # baseline payload. Malformed newest evidence must not pick an older tag.
-        # Records name their creation time creationTimestamp; the name alone would pick 'old'.
-        old = {'metadata': {'name': 'old', 'creationTimestamp': '2026-01-01'},
-               'spec': {'docker': {'image': 'old:tag'}}, 'status': {'phase': 'Ready', 'local_image_id': 'sha256:' + 'a' * 64}}
-        newest = copy.deepcopy(old)
-        newest['metadata'] = {'name': 'new', 'creationTimestamp': '2026-02-01'}
-        newest['status']['local_image_id'] = 'sha256:' + 'b' * 64
+    @staticmethod
+    def host(convoys, vessels):
+        """The installed client answering for the host's convoys and vessels."""
+        def run(self, args, *, cwd=None):
+            kind = args[args.index('list') + 1]
+            records = {'convoys': convoys, 'vessels': vessels}[kind]
+            return json.dumps({'records': [{'object': record} for record in records]})
+        return patch.object(canary.Commands, 'run', run)
+
+    # The newest vessel among flotilla's crews names the image, however much newer another
+    # project's crews are; a drydock vessel's registry reference is runnable where its digest is not.
+    def test_canary_image_is_the_one_flotilla_crews_run(self):
+        def convoy(name, project):
+            return {'metadata': {'name': name, 'labels': {'flotilla.work/project': project}}}
+
+        def vessel(name, convoy, created, **status):
+            return {'metadata': {'name': name, 'creationTimestamp': created}, 'spec': {'convoy_ref': convoy}, 'status': status}
+        convoys = [convoy('convoy-f#1', 'flotilla'), convoy('convoy-p#1', 'porthole')]
+        older = vessel('convoy-f#1-old', 'convoy-f#1', '2026-12-01', local_image_id='sha256:' + 'a' * 64)
+        newest = vessel('convoy-f#1-new', 'convoy-f#1', '2026-12-09', local_image_id='sha256:' + 'b' * 64,
+                        registry_digest='forgejo.example/lab/crew@sha256:' + 'b' * 64)
+        porthole = vessel('convoy-p#1-work', 'convoy-p#1', '2026-12-10', local_image_id='sha256:' + 'c' * 64)
+        host_direct = vessel('convoy-f#1-host', 'convoy-f#1', '2026-12-10')
         with patch.dict(os.environ, {}, clear=True):
-            for records in [[old, newest], [newest, old]]:
-                with patch.object(canary.Commands, 'run', return_value=json.dumps({'records': [{'object': r} for r in records]})):
-                    self.assertEqual(canary.live_canary_image(io.StringIO()), 'sha256:' + 'b' * 64)
-            newest['status']['local_image_id'] = 'mutable:tag'
-            for records in [[], [old, newest], [{'spec': {'docker': {}}, 'status': None}],
-                            [{'spec': True}], [{'spec': {'docker': True}, 'status': {'phase': 'Ready'}, 'metadata': None}]]:
-                with patch.object(canary.Commands, 'run', return_value=json.dumps({'records': [{'object': r} for r in records]})):
-                    with self.assertRaises(canary.CanaryFailure):
-                        canary.live_canary_image(io.StringIO())
+            for vessels in ([older, newest, porthole, host_direct], [porthole, host_direct, newest, older]):
+                with self.host(convoys, vessels):
+                    self.assertEqual(canary.live_canary_image(io.StringIO()), 'forgejo.example/lab/crew@sha256:' + 'b' * 64)
+            with self.host(convoys, [older, porthole]):
+                self.assertEqual(canary.live_canary_image(io.StringIO()), 'sha256:' + 'a' * 64)
         with patch.dict(os.environ, {'FLEET_CANARY_IMAGE': 'sha256:' + 'c' * 64}), patch.object(canary.Commands, 'run') as run:
             self.assertEqual(canary.live_canary_image(io.StringIO()), 'sha256:' + 'c' * 64)
             run.assert_not_called()
+
+    # Without a flotilla crew image the gate refuses, saying so, and has started nothing.
+    def test_no_flotilla_crew_image_refuses_before_starting(self):
+        porthole = {'metadata': {'name': 'convoy-p#1-work', 'creationTimestamp': '2026-12-10'},
+                    'spec': {'convoy_ref': 'convoy-p#1'}, 'status': {'local_image_id': 'sha256:' + 'c' * 64}}
+        convoys = [{'metadata': {'name': 'convoy-p#1', 'labels': {'flotilla.work/project': 'porthole'}}}]
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {}, clear=True), \
+                self.host(convoys, [porthole]), patch.object(canary, 'live_registry_spec', return_value=None), \
+                patch.object(canary.tempfile, 'mkdtemp', return_value=directory), \
+                patch.object(canary.Commands, 'start') as start, contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()) as stderr:
+            self.assertEqual(canary.main([directory]), 1)
+            start.assert_not_called()
+            self.assertIn('no flotilla crew image on this host', stderr.getvalue())
+            self.assertEqual(sorted(path.name for path in Path(directory).iterdir()), ['commands.log'])
 
     def test_live_registry_lookup(self):
         live = {'consumer': {'adapter': 'docker-registry', 'registry': 'live.example', 'username': 'live-user'},
@@ -445,56 +484,69 @@ class Contract(unittest.TestCase):
                 message, _ = self.exercise(failure)
                 self.assertIn(diagnostic, message)
 
+    @contextlib.contextmanager
+    def gate(self, failure):
+        """Run the whole gate through main over the fake process boundary: (exit status, boundary, stderr)."""
+        with tempfile.TemporaryDirectory() as directory:
+            release = Path(directory)
+            (release / 'fleet-canary-agent.sh').write_text('#!/bin/bash\n')
+            token = release / '.config/flotilla/credentials/lab-forgejo-registry-pull.token'
+            token.parent.mkdir(parents=True)
+            token.write_text('test-registry-token\n')
+            (release / '.config/flotilla/daemon.toml').write_text('[docker_vessels]\nslice = "crews.slice"\nmemory_ceiling_gib = 8\n')
+            processes = []
+
+            def factory(environment, log):
+                self.assertNotIn('GH_TOKEN', environment)
+                self.assertNotIn('GITHUB_TOKEN_FILE', environment)
+                root = Path(environment['HOME']).parent
+                self.assertEqual(environment['CLEAT_RUNTIME_DIR'], str(root / 'cleat'))
+                self.assertEqual(environment['FLOTILLA_SKILLS_DIR'], str(release / 'share/flotilla/skills'))
+                fake = Processes(root, failure)
+                # A real stand-in process verifies shutdown without a daemon/socket.
+                def start(args, daemon_log):
+                    Processes.start(fake, args, daemon_log)
+                    fake.process = subprocess.Popen(['/bin/sleep', '60'], start_new_session=True,
+                                                    stdout=daemon_log, stderr=daemon_log)
+                    return fake.process
+                fake.start = start
+                processes.append(fake)
+                return fake
+
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with patch.object(canary, 'Commands', factory), patch.object(canary, 'live_registry_spec', return_value=None), \
+                    patch.object(canary, 'live_canary_image', return_value='sha256:' + 'a' * 64), \
+                    patch.object(Path, 'home', return_value=release), \
+                    contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                result = canary.main([str(release)])
+            try:
+                yield result, processes[0], stderr.getvalue()
+            finally:
+                shutil.rmtree(processes[0].root, ignore_errors=True)
+
     # Success removes scratch state only after stopping the daemon; failure
     # preserves diagnostic files and evidence while also stopping that daemon.
     def test_success_cleans_and_failure_retains_diagnostics(self):
         for failure in (None, 'skills'):
-            with tempfile.TemporaryDirectory() as directory:
-                release = Path(directory)
-                (release / 'fleet-canary-agent.sh').write_text('#!/bin/bash\n')
-                token = release / '.config/flotilla/credentials/lab-forgejo-registry-pull.token'
-                token.parent.mkdir(parents=True)
-                token.write_text('test-registry-token\n')
-                (release / '.config/flotilla/daemon.toml').write_text('[docker_vessels]\nslice = "crews.slice"\nmemory_ceiling_gib = 8\n')
-                processes = []
+            with self.gate(failure) as (result, processes, stderr):
+                root = processes.root
+                self.assertIsNotNone(processes.process.poll())
+                self.assertIn(['reap-host-cleat', str(root)], processes.calls)
+                self.assertEqual(result, 1 if failure else 0)
+                if failure:
+                    self.assertTrue((root / 'crew-report.json').is_file())
+                    self.assertTrue((root / 'daemon.log').is_file())
+                    self.assertIn('baseline crew skills', stderr)
+                    self.assertIn(str(root), stderr)
+                else:
+                    self.assertFalse(root.exists())
 
-                def factory(environment, log):
-                    self.assertNotIn('GH_TOKEN', environment)
-                    self.assertNotIn('GITHUB_TOKEN_FILE', environment)
-                    root = Path(environment['HOME']).parent
-                    self.assertEqual(environment['CLEAT_RUNTIME_DIR'], str(root / 'cleat'))
-                    self.assertEqual(environment['FLOTILLA_SKILLS_DIR'], str(release / 'share/flotilla/skills'))
-                    fake = Processes(root, failure)
-                    # A real stand-in process verifies shutdown without a daemon/socket.
-                    def start(args, daemon_log):
-                        Processes.start(fake, args, daemon_log)
-                        fake.process = subprocess.Popen(['/bin/sleep', '60'], start_new_session=True,
-                                                        stdout=daemon_log, stderr=daemon_log)
-                        return fake.process
-                    fake.start = start
-                    processes.append(fake)
-                    return fake
-
-                stdout, stderr = io.StringIO(), io.StringIO()
-                with patch.object(canary, 'Commands', factory), patch.object(canary, 'live_registry_spec', return_value=None), \
-                        patch.object(canary, 'live_canary_image', return_value='sha256:' + 'a' * 64), \
-                        patch.object(Path, 'home', return_value=release), \
-                        contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-                    result = canary.main([str(release)])
-                root = processes[0].root
-                try:
-                    self.assertIsNotNone(processes[0].process.poll())
-                    self.assertIn(['reap-host-cleat', str(root)], processes[0].calls)
-                    self.assertEqual(result, 1 if failure else 0)
-                    if failure:
-                        self.assertTrue((root / 'crew-report.json').is_file())
-                        self.assertTrue((root / 'daemon.log').is_file())
-                        self.assertIn('baseline crew skills', stderr.getvalue())
-                        self.assertIn(str(root), stderr.getvalue())
-                    else:
-                        self.assertFalse(root.exists())
-                finally:
-                    shutil.rmtree(root, ignore_errors=True)
+    # A probe that fails leaves none of its containers running, and never touches a fleet crew's.
+    def test_failed_canary_removes_its_containers(self):
+        with self.gate('skills') as (result, processes, _):
+            self.assertEqual(result, 1)
+            self.assertEqual(processes.removed, ['canary-container'])
+            self.assertEqual(list(processes.containers()), ['fleet-container'])
 
     # PID files are not authority to signal arbitrary processes. Cleanup must
     # match both the candidate executable and the private runtime before reaping.

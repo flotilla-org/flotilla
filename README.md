@@ -44,7 +44,6 @@ flotilla daemon [--timeout <seconds>]             # run daemon standalone
 flotilla status [--json]                          # show repos and their state
 flotilla watch [--json]                           # stream daemon events
 flotilla refresh [<repo>] [--json]                # trigger refresh (all or one repo)
-flotilla topology [--json]                        # show multi-host routing view
 ```
 
 ### Repos & checkouts

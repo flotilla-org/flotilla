@@ -2,7 +2,7 @@
 //! `FleetTarget`. Each home is a full in-process daemon composed as `flotillad`
 //! composes one (SQLite store, `DaemonRuntime` at production cadences, the
 //! dummy fleet installed through the composition-root switch); several homes
-//! replicate over the production peer runtime on in-memory transports.
+//! replicate through their front doors, served on in-memory Bindings.
 //!
 //! `load_driver_smoke` runs a few convoys in CI. `load_baseline` is ignored by
 //! default and measures a configured run:
@@ -205,14 +205,7 @@ async fn start_home(root: &std::path::Path, index: usize, dummy_fleet: &str, opt
         .expect("dummy fleet configured");
     // The engine's decided store, which the daemon opens where flotillad opens it.
     let database = config.state_dir().as_path().join(flotilla_core::in_process::decided::ENGINE_STORE);
-    let daemon = InProcessDaemon::new(
-        vec![],
-        Arc::clone(&config),
-        discovery,
-        HostName::new(format!("load-{index}")),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon = InProcessDaemon::new(vec![], Arc::clone(&config), discovery, HostName::new(format!("load-{index}"))).await;
     fleet.resume();
     // The crews reach the daemon through their environments' sockets and hook routes, as
     // flotillad's server serves them.
@@ -503,7 +496,7 @@ impl InProcessFleet {
         let mesh = if homes > 1 {
             let daemons = started.iter().map(|home| Arc::clone(&home.daemon)).collect();
             let metrics = started.iter().map(|home| Arc::clone(&home.replication)).collect();
-            Some(spawn_in_memory_request_mesh_with_replication_metrics(daemons, metrics).await.expect("peer mesh"))
+            Some(spawn_in_memory_request_mesh_with_replication_metrics(daemons, metrics).await.expect("request mesh"))
         } else {
             None
         };

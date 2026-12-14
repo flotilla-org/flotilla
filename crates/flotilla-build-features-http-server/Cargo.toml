@@ -30,8 +30,7 @@ smallvec = { version = "1", default-features = false, features = ["const_generic
 sync_wrapper = { version = "1", features = ["futures"] }
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["codec", "io", "io-util", "rt", "compat"] }
-# tonic's channel, through drydock-host, takes tower's balancing layers.
-tower = { version = "0.5", default-features = false, features = ["balance", "buffer", "discover", "limit", "load", "load-shed", "log", "make", "ready-cache", "retry", "timeout", "tracing", "util"] }
+tower = { version = "0.5", default-features = false, features = ["balance", "buffer", "discover", "indexmap", "limit", "load", "load-shed", "log", "make", "ready-cache", "retry", "slab", "timeout", "tokio-util", "tracing", "util"] }
 tracing = { version = "0.1", features = ["log"] }
 tracing-core = { version = "0.1" }
 

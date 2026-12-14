@@ -61,7 +61,8 @@ CREATE TABLE "project" (
   "version" INTEGER NOT NULL,
   "parent" TEXT,
   "chartered" INTEGER NOT NULL CHECK ("chartered" IN (0, 1)),
-  "definition" BLOB NOT NULL REFERENCES "objects" ("hash")
+  "definition" BLOB NOT NULL REFERENCES "objects" ("hash"),
+  "declaration_directory" TEXT
 ) STRICT;
 CREATE TABLE "project_repositories" (
   "project" INTEGER NOT NULL,
@@ -75,7 +76,8 @@ CREATE VIEW "project_view" AS SELECT
   "project"."version",
   "project"."parent",
   "project"."chartered",
-  "project"."definition"
+  "project"."definition",
+  "project"."declaration_directory"
 FROM "project";
 CREATE VIEW "project_repositories_view" AS SELECT
   "project_repositories"."project",

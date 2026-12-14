@@ -1,7 +1,6 @@
 use crate::{TerminalEnvVars, TerminalPool, TerminalSession, TerminalSessionLiveness, TerminalSize, TerminalSubmission};
 use async_trait::async_trait;
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
-use flotilla_protocol::commands::AttachMode;
 use flotilla_protocol::result_set::CleatEndpoint;
 use flotilla_provider_runtime::scan_cache::SharedScan;
 use std::{sync::Arc, time::Duration};
@@ -78,38 +77,6 @@ impl TerminalPool for SharedTerminalPool {
             self.sessions.invalidate();
         }
         result
-    }
-
-    fn attach_args(
-        &self,
-        session_name: &str,
-        cwd: &ExecutionEnvironmentPath,
-        env_vars: &TerminalEnvVars,
-    ) -> Result<Vec<flotilla_protocol::arg::Arg>, String> {
-        self.inner.attach_args(session_name, cwd, env_vars)
-    }
-
-    async fn preflight_attach(&self, mode: AttachMode) -> Result<(), String> {
-        self.inner.preflight_attach(mode).await
-    }
-
-    fn attach_args_for_mode(
-        &self,
-        session_name: &str,
-        cwd: &ExecutionEnvironmentPath,
-        env_vars: &TerminalEnvVars,
-        mode: AttachMode,
-    ) -> Result<Vec<flotilla_protocol::arg::Arg>, String> {
-        self.inner.attach_args_for_mode(session_name, cwd, env_vars, mode)
-    }
-
-    async fn attach_command(
-        &self,
-        session_name: &str,
-        cwd: &ExecutionEnvironmentPath,
-        env_vars: &TerminalEnvVars,
-    ) -> Result<String, String> {
-        self.inner.attach_command(session_name, cwd, env_vars).await
     }
 
     async fn kill_session(&self, session_name: &str) -> Result<(), String> {

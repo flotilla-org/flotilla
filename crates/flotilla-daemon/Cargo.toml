@@ -12,7 +12,7 @@ skip-no-sandbox-tests = ["flotilla-executor/skip-no-sandbox-tests", "flotilla-co
 [dependencies]
 opentelemetry-otlp = { version = "0.33", default-features = false, features = ["trace", "http-proto", "reqwest-blocking-client"] }
 flotilla-tracing = { path = "../flotilla-tracing" }
-flotilla-cbor = { path = "../flotilla-cbor" }
+flotilla-cbor = { workspace = true }
 flotilla-admission = { path = "../flotilla-admission" }
 flotilla-crew = { path = "../flotilla-crew" }
 flotilla-observation = { path = "../flotilla-observation" }
@@ -70,7 +70,6 @@ flotilla-protocol = { path = "../flotilla-protocol" }
 rigging-relay-protocol = { workspace = true }
 flotilla-resources = { path = "../flotilla-resources" }
 flotilla-transport = { path = "../flotilla-transport" }
-rigging-ssh = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true, features = ["rt"] }
 serde = { workspace = true }

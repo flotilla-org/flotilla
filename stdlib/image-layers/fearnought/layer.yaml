@@ -18,6 +18,7 @@ probe: |
   test "$(command -v fearnought-claude-sdk-feeder)" = /opt/flotilla/fearnought/bin/fearnought-claude-sdk-feeder
   test "$(command -v fearnought-codex-feeder)" = /opt/flotilla/fearnought/bin/fearnought-codex-feeder
   test -d /opt/flotilla/fearnought/feeders/claude-sdk/node_modules/@anthropic-ai/claude-agent-sdk
+  test -f /opt/flotilla/fearnought/feeders/claude-log/claude-to-events.py
   fearnought --help 2>&1 | grep -q 'fearnought serve --socket PATH'
 context_files: []
 build_secrets: []

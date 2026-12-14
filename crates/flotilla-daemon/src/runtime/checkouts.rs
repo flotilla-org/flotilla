@@ -451,6 +451,102 @@ mod tests {
         panic!("{message} was not answered");
     }
 
+    /// A message to an inbox nobody serves, which wakes every inbox watch at the home.
+    async fn unrelated(primitives: &MessagePrimitives) -> String {
+        let roles = primitives.roles(NAMESPACE).await.expect("roles");
+        let spec = MessageSpec::new(
+            roles.address("teardown").expect("declared"),
+            format!("host:{HOME}/role:unrelated").parse::<Address>().expect("inbox"),
+            Relation::System,
+            Frozen::new(MessageBody::Request(RequestBody::CheckoutInspection { remote: false })).expect("body"),
+        );
+        primitives.inbox().enqueue(spec).await.expect("enqueued")
+    }
+
+    /// Expires every idle inbox watch at the home, as an archive's expunge does: a message is
+    /// admitted and read, then deleted and expunged behind the watches' backs, so the log no longer
+    /// bridges their cursors; the next admission wakes them onto the gap.
+    async fn expire_watches(primitives: &MessagePrimitives) {
+        use flotilla_schema::{Kind, NewChange, Timestamp};
+        use flotilla_state_machines::machines::message::Message;
+        let gone = unrelated(primitives).await;
+        settle().await;
+        {
+            let handle = primitives.service().store();
+            let mut store = handle.lock().expect("store");
+            let mut write = store.write().expect("write");
+            let id = write.resolve(flotilla_state_machines::Resource::<Message>::CODE, &gone, HOME).expect("resolve").expect("held");
+            let current = write.load::<flotilla_state_machines::Resource<Message>>(id).expect("load").expect("present");
+            let origin = NewChange::new("archive", Timestamp::from_datetime(&flotilla_resources::clock::now()));
+            write.delete::<flotilla_state_machines::Resource<Message>>(current.stamp(), &origin).expect("delete");
+            write.expunge::<flotilla_state_machines::Resource<Message>>(id, &origin).expect("expunge");
+            write.commit().expect("commit");
+        }
+        unrelated(primitives).await;
+        settle().await;
+    }
+
+    /// Lets every task that can run, run.
+    async fn settle() {
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
+    // Behaviour (#4800): a role's inbox watch that the log can no longer bridge, as an archive's
+    // expunge makes it, is opened again and the inbox read afresh: however often it expires with
+    // no request between, the role answers the next request.
+    #[tokio::test(start_paused = true)]
+    async fn the_inspector_answers_after_its_inbox_watch_expires_again_and_again() {
+        let (_engine, messages) = home().await;
+        let primitives = Arc::clone(messages.primitives());
+        let inspector = Arc::new(CheckoutInspector { inspection: Arc::new(Realised::default()) as _ });
+        tokio::spawn(super::super::role_consumer::serve_role(Arc::clone(&primitives), inspector));
+        let first = request(&primitives, "feature").await;
+        answered(&primitives, &first).await;
+        for _ in 0..5 {
+            expire_watches(&primitives).await;
+        }
+        let inbox = roles::checkout_inspector(HOME).expect("inbox");
+        assert_eq!(primitives.role_state(&inbox), Some(flotilla_engine_messages::RoleState::Serving), "it serves on");
+        let after = request(&primitives, "feature").await;
+        answered(&primitives, &after).await;
+    }
+
+    /// Inspects nothing: it panics on a checkout named `panic`.
+    struct Panicking;
+
+    #[async_trait]
+    impl RequestedInspection for Panicking {
+        async fn inspect(&self, checkout: &str, _remote: bool) -> Result<Option<String>, String> {
+            assert_ne!(checkout, "panic", "an inspection that panics");
+            Ok(None)
+        }
+    }
+
+    // Behaviour (#4800): a role whose handling panics ends loudly: it is marked stopped with the
+    // panic's message, and the request it held fails with that reason rather than waiting on it.
+    #[tokio::test(start_paused = true)]
+    async fn a_role_whose_handling_panics_ends_failing_what_it_holds() {
+        let (_engine, messages) = home().await;
+        let primitives = Arc::clone(messages.primitives());
+        let inspector = Arc::new(CheckoutInspector { inspection: Arc::new(Panicking) as _ });
+        tokio::spawn(super::super::role_consumer::serve_role(Arc::clone(&primitives), inspector));
+        let panicked = request(&primitives, "panic").await;
+        let failed = loop {
+            match primitives.request_answer(&panicked).await.expect("answer") {
+                RequestAnswer::Failed { reason } => break reason,
+                RequestAnswer::Waiting => settle().await,
+                other => panic!("the request the role held fails: {other:?}"),
+            }
+        };
+        assert!(failed.contains("stopped") && failed.contains("an inspection that panics"), "{failed}");
+        let inbox = roles::checkout_inspector(HOME).expect("inbox");
+        let ended = matches!(primitives.role_state(&inbox), Some(flotilla_engine_messages::RoleState::Ended(reason)) if reason.contains("panicked"));
+        assert!(ended, "{:?}", primitives.role_state(&inbox));
+    }
+
     // Behaviour: the inspector answers each request in its inbox as it arrives, after inspecting
     // the subject checkout with the remote read the request asks for; a request for a checkout
     // not realised here is answered too.

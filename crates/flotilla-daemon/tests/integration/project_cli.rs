@@ -62,14 +62,7 @@ async fn start_daemon() -> (Arc<InProcessDaemon>, ResourceReads, Arc<ConfigStore
 async fn start_daemon_in(namespace: &str) -> (Arc<InProcessDaemon>, ResourceReads, Arc<ConfigStore>, DaemonRuntime, tempfile::TempDir) {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let config = test_config(tmp.path().join("config"));
-    let daemon = InProcessDaemon::new(
-        vec![],
-        Arc::clone(&config),
-        fake_discovery_on_host_os(false, "linux"),
-        HostName::new("local"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon = InProcessDaemon::new(vec![], Arc::clone(&config), fake_discovery_on_host_os(false, "linux"), HostName::new("local")).await;
     let backend = daemon.resource_reads();
     let options = RuntimeOptions {
         namespace: namespace.to_string(),
@@ -122,7 +115,7 @@ impl RepositoryInspector for DeclarationInspector {
         let repository = self.inspect_path(path, None).await?;
         let yaml = std::fs::read_to_string(path.join("project.yaml")).map_err(|error| error.to_string())?;
         let commit = self.commit.read().expect("commit lock should not be poisoned").clone();
-        Ok(ProjectDeclarationInspection { repository, yaml, commit })
+        Ok(ProjectDeclarationInspection { repository, yaml, commit, directory: None })
     }
 
     async fn resolve_remote(&self, remote: &str) -> Result<RepositorySpec, String> {
@@ -218,14 +211,7 @@ async fn replicated_remote_declaration_resolution_preserves_existing_mirror_proj
     let mirror_spec = RepositorySpec::remote(mirror).expect("provisional mirror repository");
     let mirror_key = mirror_spec.key();
 
-    let daemon = InProcessDaemon::new(
-        vec![],
-        Arc::clone(&config),
-        fake_discovery(false),
-        HostName::new("feta"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon = InProcessDaemon::new(vec![], Arc::clone(&config), fake_discovery(false), HostName::new("feta")).await;
     crate::engine(&daemon);
     let feta = daemon.resource_reads();
     // kiwi authors the declaration at its home; it reaches feta as kiwi's log does.
@@ -274,14 +260,7 @@ async fn independently_observed_same_repository_remains_resolvable_after_replica
     let repository_key = repository_spec.key();
     let meta = InputMeta::builder().name(repository_key.to_string()).build();
 
-    let daemon = InProcessDaemon::new(
-        vec![],
-        Arc::clone(&config),
-        fake_discovery(false),
-        HostName::new("feta"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon = InProcessDaemon::new(vec![], Arc::clone(&config), fake_discovery(false), HostName::new("feta")).await;
     crate::engine(&daemon);
     let feta = daemon.resource_reads();
     // kiwi observes the same repository at its home; it reaches feta as kiwi's log does.
@@ -397,7 +376,7 @@ async fn project_declarations_register_single_and_multi_member_projects_with_pro
     assert_eq!(
         execute_project_command(&daemon, &mut rx, CommandAction::ProjectRegister { target: tmp.path().to_string_lossy().into_owned() },)
             .await,
-        CommandValue::ProjectRegistered { name: "flotilla".to_string(), members: 1 }
+        CommandValue::ProjectRegistered { name: "flotilla".to_string(), members: 1, moved_from: None }
     );
     let flotilla = backend.keyed::<Project>().get("flotilla", "flotilla").await.expect("flotilla project");
     // Issue #2484: only portable provenance may be replicated.
@@ -417,6 +396,8 @@ async fn project_declarations_register_single_and_multi_member_projects_with_pro
     assert_eq!(flotilla.metadata.annotations.get(BOOTSTRAP_REPOSITORY_ANNOTATION), Some(&bootstrap.key().to_string()));
     assert_eq!(flotilla.metadata.annotations.get(BOOTSTRAP_COMMIT_ANNOTATION).map(String::as_str), Some("0123456789abcdef"));
 
+    // One declaration backs one Project (#4792): the file declares another only once the first is gone.
+    backend.keyed::<Project>().delete("flotilla", "flotilla").await.expect("delete the first project");
     std::fs::write(
         tmp.path().join("project.yaml"),
         "name: split\ndefault_workflow: single-agent\nmembers:\n  - alias: app\n    url: https://github.com/example/app\n    roles: [code]\n  - alias: operations\n    url: https://github.com/example/ops\n    roles: [ops]\n",
@@ -425,7 +406,7 @@ async fn project_declarations_register_single_and_multi_member_projects_with_pro
     assert_eq!(
         execute_project_command(&daemon, &mut rx, CommandAction::ProjectRegister { target: tmp.path().to_string_lossy().into_owned() },)
             .await,
-        CommandValue::ProjectRegistered { name: "split".to_string(), members: 2 }
+        CommandValue::ProjectRegistered { name: "split".to_string(), members: 2, moved_from: None }
     );
     let split = backend.keyed::<Project>().get("flotilla", "split").await.expect("split project");
     assert_eq!(split.spec.default_workflow_ref, "single-agent");
@@ -499,7 +480,6 @@ async fn selected_detached_ops_checkout_loads_without_rederiving_identity() {
             test_config(tmp.path().join("config")),
             git_process_discovery(false),
             HostName::new("local"),
-            std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
         )
         .await,
     );
@@ -512,7 +492,7 @@ async fn selected_detached_ops_checkout_loads_without_rederiving_identity() {
         execute_project_command(&daemon, &mut rx, CommandAction::ProjectRegister { target: bootstrap.to_string_lossy().into_owned() })
             .await;
     let backend = daemon.resource_reads();
-    assert_eq!(result, CommandValue::ProjectRegistered { name: "detached-ops".into(), members: 2 });
+    assert_eq!(result, CommandValue::ProjectRegistered { name: "detached-ops".into(), members: 2, moved_from: None });
     let key = RepositorySpec::remote("https://github.com/example/bootstrap").expect("repository").key();
     let repository = backend.keyed::<Repository>().get("flotilla", &key.to_string()).await.expect("code repository");
     assert_eq!(repository.spec.verification_commands().get("test").map(String::as_str), Some("cargo test --workspace"));
@@ -541,7 +521,7 @@ async fn declaration_adoption_survives_whole_repository_project_reconciliation()
     assert_eq!(
         execute_project_command(&daemon, &mut rx, CommandAction::ProjectRegister { target: checkout.to_string_lossy().into_owned() },)
             .await,
-        CommandValue::ProjectRegistered { name: "flotilla".to_string(), members: 1 }
+        CommandValue::ProjectRegistered { name: "flotilla".to_string(), members: 1, moved_from: None }
     );
     let projects = backend.listed::<Project>();
     let registered = projects.get("flotilla", "flotilla").await.expect("registered project");
@@ -848,7 +828,7 @@ async fn ops_entries_materialization_scenario() {
     assert_eq!(
         execute_project_command(&daemon, &mut rx, CommandAction::ProjectRegister { target: tmp.path().to_string_lossy().into_owned() })
             .await,
-        CommandValue::ProjectRegistered { name: "demo".to_string(), members: 3 }
+        CommandValue::ProjectRegistered { name: "demo".to_string(), members: 3, moved_from: None }
     );
     let project = backend.keyed::<Project>().get(NAMESPACE, "demo").await.expect("project");
     let app = project.spec.repositories.iter().find(|member| member.alias.as_deref() == Some("app")).expect("app");
@@ -1274,14 +1254,7 @@ async fn tracked_repo_labels_materialized_project_without_overwriting_user_field
     init_git_repo_with_remote(&checkout_path, "https://github.com/org/tracked.git");
     let repository_spec = RepositorySpec::remote("https://github.com/org/tracked.git").expect("repository spec");
     let repository_key = repository_spec.key();
-    let daemon = InProcessDaemon::new(
-        vec![checkout_path.clone()],
-        config,
-        git_process_discovery(false),
-        HostName::new("local"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon = InProcessDaemon::new(vec![checkout_path.clone()], config, git_process_discovery(false), HostName::new("local")).await;
     let backend = daemon.resource_reads();
     crate::engine(&daemon);
     daemon.set_repository_inspector(Arc::new(FixedInspector { spec: repository_spec, host_ref: "host-01".to_string() })).await;
@@ -1332,14 +1305,7 @@ async fn mirror_and_canonical_roots_preserve_the_existing_mirror_project() {
     init_git_repo_with_remote(&mirror_root, mirror_url);
     init_git_repo_with_remote(&github_root, canonical_url);
     let config = test_config(tmp.path().join("config"));
-    let daemon = InProcessDaemon::new(
-        vec![],
-        Arc::clone(&config),
-        git_process_discovery(false),
-        HostName::new("local"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon = InProcessDaemon::new(vec![], Arc::clone(&config), git_process_discovery(false), HostName::new("local")).await;
     let backend = daemon.resource_reads();
     // The engine's readings, which a running daemon always has: they hold no clone here.
     crate::engine(&daemon);
@@ -1422,14 +1388,7 @@ async fn tracked_repo_labels_matching_unlabelled_project_once() {
     std::fs::create_dir(&checkout_path).expect("checkout dir");
     let repository_spec = RepositorySpec::remote("https://github.com/org/tracked.git").expect("repository spec");
     let repository_key = repository_spec.key();
-    let daemon = InProcessDaemon::new(
-        vec![checkout_path.clone()],
-        config,
-        fake_discovery(false),
-        HostName::new("local"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon = InProcessDaemon::new(vec![checkout_path.clone()], config, fake_discovery(false), HostName::new("local")).await;
     let backend = daemon.resource_reads();
     crate::engine(&daemon);
     daemon.set_repository_inspector(Arc::new(FixedInspector { spec: repository_spec.clone(), host_ref: "host-01".to_string() })).await;
@@ -1776,14 +1735,7 @@ async fn daemon_start_and_restart_do_not_backfill_projects() {
     let config = test_config(tmp.path().join("config"));
     let checkout_path = tmp.path().join("backfilled");
     std::fs::create_dir(&checkout_path).expect("checkout dir");
-    let daemon = InProcessDaemon::new(
-        vec![checkout_path],
-        Arc::clone(&config),
-        fake_discovery(false),
-        HostName::new("local"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon = InProcessDaemon::new(vec![checkout_path], Arc::clone(&config), fake_discovery(false), HostName::new("local")).await;
     let backend = daemon.resource_reads();
     let repository_spec = RepositorySpec::remote("https://github.com/org/backfilled.git").expect("repository spec");
     daemon.set_repository_inspector(Arc::new(FixedInspector { spec: repository_spec, host_ref: "host-01".to_string() })).await;
@@ -1804,14 +1756,8 @@ async fn daemon_start_and_restart_do_not_backfill_projects() {
     drop(daemon);
 
     // A restart composes a new daemon over the same stores, as a restarted flotillad does.
-    let daemon = InProcessDaemon::new(
-        vec![tmp.path().join("backfilled")],
-        Arc::clone(&config),
-        fake_discovery(false),
-        HostName::new("local"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon =
+        InProcessDaemon::new(vec![tmp.path().join("backfilled")], Arc::clone(&config), fake_discovery(false), HostName::new("local")).await;
     let repository_spec = RepositorySpec::remote("https://github.com/org/backfilled.git").expect("repository spec");
     daemon.set_repository_inspector(Arc::new(FixedInspector { spec: repository_spec, host_ref: "host-01".to_string() })).await;
     let _restarted = DaemonRuntime::start_with_options(Arc::clone(&daemon), config, None, options).await.expect("runtime restart");
@@ -1826,14 +1772,8 @@ async fn daemon_restart_does_not_create_project_while_preserving_applied_project
     let config = test_config(tmp.path().join("config"));
     let checkout_path = tmp.path().join("flotilla");
     std::fs::create_dir(&checkout_path).expect("checkout dir");
-    let daemon = InProcessDaemon::new(
-        vec![checkout_path.clone()],
-        Arc::clone(&config),
-        fake_discovery(false),
-        HostName::new("local"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon =
+        InProcessDaemon::new(vec![checkout_path.clone()], Arc::clone(&config), fake_discovery(false), HostName::new("local")).await;
     let backend = daemon.resource_reads();
     let local_spec = RepositorySpec::local("host-01", checkout_path.join(".git").to_string_lossy()).expect("local repository spec");
     let local_key = local_spec.key();
@@ -1879,14 +1819,7 @@ async fn daemon_restart_does_not_create_project_while_preserving_applied_project
     drop(daemon);
 
     // A restart composes a new daemon over the same stores, as a restarted flotillad does.
-    let daemon = InProcessDaemon::new(
-        vec![checkout_path],
-        Arc::clone(&config),
-        fake_discovery(false),
-        HostName::new("local"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon = InProcessDaemon::new(vec![checkout_path], Arc::clone(&config), fake_discovery(false), HostName::new("local")).await;
     daemon.set_repository_inspector(Arc::new(MutableInspector { spec: Arc::clone(&inspected_spec), host_ref })).await;
     let _restarted = DaemonRuntime::start_with_options(Arc::clone(&daemon), config, None, options)
         .await
@@ -1907,14 +1840,7 @@ async fn daemon_start_skips_a_tracked_repo_that_cannot_be_backfilled() {
     let config = test_config(tmp.path().join("config"));
     let checkout_path = tmp.path().join("uninspectable");
     std::fs::create_dir(&checkout_path).expect("checkout dir");
-    let daemon = InProcessDaemon::new(
-        vec![checkout_path],
-        Arc::clone(&config),
-        fake_discovery(false),
-        HostName::new("local"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon = InProcessDaemon::new(vec![checkout_path], Arc::clone(&config), fake_discovery(false), HostName::new("local")).await;
     let backend = daemon.resource_reads();
     daemon.set_repository_inspector(Arc::new(FailingInspector)).await;
 
@@ -2040,14 +1966,7 @@ async fn project_add_untracked_path_ensures_repository_checkout_and_whole_repo_p
 
 async fn project_checkout_set_with_store_history(tmp: &tempfile::TempDir, with_history: bool) -> Vec<CheckoutSpec> {
     let config = test_config(tmp.path().join(if with_history { "history-config" } else { "cold-config" }));
-    let daemon = InProcessDaemon::new(
-        vec![],
-        Arc::clone(&config),
-        fake_discovery(false),
-        HostName::new("local"),
-        std::sync::Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon = InProcessDaemon::new(vec![], Arc::clone(&config), fake_discovery(false), HostName::new("local")).await;
     let backend = daemon.resource_reads();
     let options = RuntimeOptions {
         namespace: "flotilla".to_string(),

@@ -9,16 +9,16 @@ use flotilla_protocol::{
     CommandAction, CommandCaller, CommandValue, PrincipalRef,
 };
 use flotilla_schema::Table;
-use flotilla_verbs::{Call, Failure, NativeVerb, Picks, Presentation, Verb, VerbRegistry};
+use flotilla_verbs::{Call, Failure, NativeVerb, ParamPresentation, Picks, Presentation, Verb, VerbRegistry};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::{
     catalog::{Catalog, Entry, Subjects},
-    invoke::{allow_all, Policy, Refusal, Verbs},
+    invoke::{allow_all, Arrival, Policy, Refusal, Verbs},
     subjects::StoredSubjects,
 };
-use crate::server::tables;
+use crate::server::tables::{self, Held};
 
 #[derive(Verb, Deserialize)]
 #[verb(name = "convoy.wipe", subject = "convoy", effect = "destructive", invocation)]
@@ -63,8 +63,8 @@ impl Subjects for Convoys {
         (kind == Kind::Convoy).then(|| tables::descriptor("convoys", tables::SubjectTables::registered().of_table("convoys").as_ref()))
     }
 
-    async fn row(&self, _namespace: &str, _address: &Address) -> Result<Option<Row>, String> {
-        Ok(None)
+    async fn held(&self, _namespace: &str, _address: &Address) -> Result<Held, String> {
+        Ok(Held::Nowhere)
     }
 }
 
@@ -76,8 +76,9 @@ fn broken(catalog: &Catalog, name: &str) -> Option<String> {
 // broken, with every reason, rather than dropping it: a `when` that does not parse or reads no
 // column of the subject's table, a confirm naming no column, a destructive verb without a
 // confirm, `picks: set` on a verb that takes one subject a run, a second default of a kind, a
-// subject kind no table serves, or a default that does not fit its parameter. An entry naming
-// no verb is set aside as unmatched.
+// subject kind no table serves, a default that does not fit its parameter, or a picker on a
+// parameter that is no subject or whose `pick_where` reads what the picked kind's table lacks.
+// An entry naming no verb is set aside as unmatched.
 #[test]
 fn the_load_check_lists_broken_verbs_with_their_reasons() {
     let mut registry = VerbRegistry::new();
@@ -90,7 +91,13 @@ fn the_load_check_lists_broken_verbs_with_their_reasons() {
     registry
         .present([
             Presentation { when, picks: Picks::Set, default: true, ..Presentation::new("convoy.wipe") },
-            Presentation { confirm: Some("Retry {metadata.name} after {status.nothing}?".into()), ..Presentation::new("convoy.retry") },
+            Presentation {
+                confirm: Some("Retry {metadata.name} after {status.nothing}?".into()),
+                params: [("_after", "nothing == row.subject"), ("_times", "metadata.name == row.subject")]
+                    .map(|(name, pick)| (name.to_owned(), ParamPresentation { pick_where: Some(pick.into()), pick_view: None }))
+                    .into(),
+                ..Presentation::new("convoy.retry")
+            },
             Presentation { default: true, picks: Picks::Set, ..Presentation::new("convoy.group") },
             Presentation::new("convoy.gone"),
         ])
@@ -109,8 +116,9 @@ fn the_load_check_lists_broken_verbs_with_their_reasons() {
     assert_eq!(broken(&catalog, "vessel.peek").expect("broken"), "no table serves `vessel` subjects");
     assert_eq!(
         broken(&catalog, "convoy.retry").expect("broken"),
-        "confirm names `status.nothing`, which is not a column of `convoys`; parameter `_times`: default `lots` does not parse as integer; parameter `_style`: default `c` is not one of a, b; \
-         parameter `_after`: default `project:flotilla` is not a convoy address"
+        "confirm names `status.nothing`, which is not a column of `convoys`; parameter `_after`: pick_where `nothing == row.subject`: \
+         unknown field nothing; parameter `_times` is not a subject, so it has no picker; parameter `_times`: default `lots` does not parse as integer; \
+         parameter `_style`: default `c` is not one of a, b; parameter `_after`: default `project:flotilla` is not a convoy address"
     );
     let (verbs, params) = catalog.rows();
     assert_eq!(verbs.len(), 5);
@@ -197,14 +205,64 @@ impl Subjects for Rows {
         Convoys.table(kind)
     }
 
-    async fn row(&self, _namespace: &str, address: &Address) -> Result<Option<Row>, String> {
+    async fn held(&self, _namespace: &str, address: &Address) -> Result<Held, String> {
         let phase = match address.as_str() {
             RUNNING | OTHER => "Running",
             LANDED => "Landed",
-            _ => return Ok(None),
+            _ => return Ok(Held::Nowhere),
         };
-        Ok(Some(Row::from([("status.phase".into(), json!(phase))])))
+        Ok(Held::Here(Row::from([("status.phase".into(), json!(phase))])))
     }
+}
+
+const AWAY: &str = "project:flotilla/convoy:away";
+
+/// [`Rows`], and `AWAY` held at home `there`.
+struct RowsAndAway;
+
+#[async_trait]
+impl Subjects for RowsAndAway {
+    fn table(&self, kind: Kind) -> Option<Table> {
+        Convoys.table(kind)
+    }
+
+    async fn held(&self, namespace: &str, address: &Address) -> Result<Held, String> {
+        match address.as_str() {
+            AWAY => Ok(Held::At("there".into())),
+            _ => Rows.held(namespace, address).await,
+        }
+    }
+}
+
+/// A home that runs every subject it is called with.
+struct Running;
+
+#[async_trait]
+impl super::Homes for Running {
+    async fn invoke(&self, _: &str, _: &CommandCaller, _: &str, _: &str, request: Invocation) -> Result<Invoked, super::invoke::NotRun> {
+        let outcomes = request.subjects.into_iter().map(|subject| flotilla_protocol::verbs::Outcome::done(subject, None)).collect();
+        Ok(Invoked { invocation: request.invocation, outcomes })
+    }
+
+    async fn name(&self, home: &str) -> String {
+        home.to_owned()
+    }
+}
+
+// Behaviour: a set whose subjects are held at different homes cannot run once with them all, so
+// it runs nowhere; each of its subjects says so. Held at one other home, the set runs there.
+#[tokio::test]
+async fn a_set_held_at_different_homes_runs_nowhere() {
+    let Verbs { catalog, .. } = verbs(allow_all);
+    let verbs = Verbs { catalog, subjects: Arc::new(RowsAndAway), policy: allow_all, homes: Arc::new(Running) };
+    let invoked = call(&verbs, "convoy.group", &[RUNNING, AWAY], json!({})).await.unwrap();
+    assert_eq!(statuses(&invoked), [Status::Failed, Status::Failed]);
+    assert!(invoked
+        .outcomes
+        .iter()
+        .all(|outcome| outcome.error.as_deref() == Some("not run: the set's subjects are held at different homes")));
+    let invoked = call(&verbs, "convoy.group", &[AWAY], json!({})).await.unwrap();
+    assert_eq!(statuses(&invoked), [Status::Done]);
 }
 
 /// Refuses every caller on `OTHER`.
@@ -226,13 +284,14 @@ fn verbs(policy: Policy) -> Verbs {
     for entry in catalog.entries() {
         assert_eq!(entry.broken, None, "{}", entry.declaration.name);
     }
-    Verbs { catalog, subjects: Arc::new(Rows), policy }
+    Verbs { catalog, subjects: Arc::new(Rows), policy, homes: Arc::new(super::commands::NoHomes) }
 }
 
 async fn call(verbs: &Verbs, verb: &str, subjects: &[&str], params: Value) -> Result<Invoked, Refusal> {
     let params = params.as_object().cloned().unwrap_or_default();
     verbs
         .invoke(
+            Arrival::Client,
             &CommandCaller { principal_ref: PrincipalRef::implicit_for_namespace("default"), process: None, crew: None, host: None },
             "default",
             verb,

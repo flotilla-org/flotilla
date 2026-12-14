@@ -30,6 +30,42 @@ pub struct ProjectDeclarationInspection {
     pub repository: RepositoryInspection,
     pub yaml: String,
     pub commit: String,
+    /// The directory of the repository whose `project.yaml` was read, relative to its root; none
+    /// for the root's own (#4792).
+    pub directory: Option<String>,
+}
+
+impl ProjectDeclarationInspection {
+    /// The declaration's file, relative to its repository's root.
+    pub fn file(&self) -> String {
+        flotilla_charter::project_declaration::declaration_file(self.directory.as_deref())
+    }
+}
+
+/// The directory `target` names inside the checkout at `checkout`, relative to its root, with `/`
+/// separators: none for the root itself. Both are physical paths. A target outside the checkout is
+/// refused.
+pub fn declaration_directory_in(checkout: &Path, target: &Path) -> Result<Option<String>, String> {
+    let relative = target
+        .strip_prefix(checkout)
+        .map_err(|_| format!("{} is not inside its repository's checkout {}", target.display(), checkout.display()))?;
+    let mut parts = Vec::new();
+    for component in relative.components() {
+        match component {
+            std::path::Component::Normal(part) => {
+                parts.push(part.to_str().ok_or_else(|| format!("{} is not a UTF-8 path", target.display()))?.to_owned())
+            }
+            std::path::Component::CurDir => {}
+            _ => return Err(format!("{} is not a directory inside its repository's checkout", target.display())),
+        }
+    }
+    Ok((!parts.is_empty()).then(|| parts.join("/")))
+}
+
+/// Whether the operational entry at `path`, relative to its repository's root, lies in
+/// `directory`: every entry does for none, the root.
+pub fn in_declaration_directory(directory: Option<&str>, path: &str) -> bool {
+    directory.is_none_or(|directory| path.strip_prefix(directory).is_some_and(|rest| rest.starts_with('/')))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, bon::Builder)]
@@ -98,11 +134,15 @@ pub trait RepositoryInspector: Send + Sync {
         RepositoryContinuity::Unproven { evidence: "repository inspector cannot compare Git history".to_string() }
     }
 
+    /// The `project.yaml` in directory `path` of a checkout: its root, or a directory inside it
+    /// (#4792), whose repository is the checkout's.
     async fn inspect_project_declaration(&self, path: &Path) -> Result<ProjectDeclarationInspection, String> {
         let repository = self.inspect_path(path, None).await?;
-        let declaration_path = repository.checkout.path.join(flotilla_charter::project_declaration::DECLARATION_FILE);
+        let physical = |path: &Path| std::fs::canonicalize(path).map_err(|error| format!("resolve {}: {error}", path.display()));
+        let directory = declaration_directory_in(&physical(&repository.checkout.path)?, &physical(path)?)?;
+        let declaration_path = repository.checkout.path.join(flotilla_charter::project_declaration::declaration_file(directory.as_deref()));
         let yaml = std::fs::read_to_string(&declaration_path).map_err(|error| format!("read {}: {error}", declaration_path.display()))?;
-        Ok(ProjectDeclarationInspection { commit: repository.checkout.git_ref.clone(), repository, yaml })
+        Ok(ProjectDeclarationInspection { commit: repository.checkout.git_ref.clone(), repository, yaml, directory })
     }
 
     async fn inspect_operational_entries(&self, path: &Path) -> Result<OperationalEntriesInspection, String> {
@@ -227,7 +267,8 @@ pub async fn inspect_project_ops_entries(
                 .operational_entry_files_at(&path)
                 .await
                 .map_err(|error| format!("Project/{} ops member {}: {error}", project.metadata.name, member.repo))?;
-            for mut file in source {
+            let directory = crate::project_ops::charter_directory(project, &member.repo)?;
+            for mut file in source.into_iter().filter(|file| in_declaration_directory(directory.as_deref(), &file.path)) {
                 file.path = format!(
                     "{}/{}/{}/{}",
                     project.metadata.namespace,
@@ -267,6 +308,20 @@ mod tests {
     use flotilla_resources::{ObjectMeta, ProjectRepositorySpec, ProjectSpec, ResourceObject};
 
     use super::*;
+
+    // Behaviour (#4792): a target names its directory relative to its checkout, none for the root,
+    // and an entry lies in a directory only beneath it, never in a sibling sharing its prefix.
+    #[test]
+    fn a_declaration_directory_is_relative_to_its_checkout() {
+        let checkout = Path::new("/srv/ops");
+        assert_eq!(declaration_directory_in(checkout, checkout), Ok(None));
+        assert_eq!(declaration_directory_in(checkout, &checkout.join("teams/porthole")), Ok(Some("teams/porthole".into())));
+        assert!(declaration_directory_in(checkout, Path::new("/srv/other")).is_err());
+        assert!(in_declaration_directory(None, "porthole-old/entry.md"));
+        assert!(in_declaration_directory(Some("porthole"), "porthole/entry.md"));
+        assert!(!in_declaration_directory(Some("porthole"), "porthole-old/entry.md"));
+        assert!(!in_declaration_directory(Some("porthole"), "entry.md"));
+    }
 
     /// Identifies every path as a main checkout of one repository; entries are walked from disk.
     struct CheckoutInspector;

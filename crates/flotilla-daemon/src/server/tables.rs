@@ -1,7 +1,7 @@
 //! Carrier-neutral table reads. Sources lower conditions; paging and live reconciliation
 //! have one implementation shared by every carrier and both storage adapters.
 mod decided;
-mod filter;
+pub(crate) mod filter;
 mod position;
 mod query;
 #[cfg(test)]
@@ -11,9 +11,10 @@ use flotilla_address::Address;
 use flotilla_core::in_process::memory_tables::MemoryTable;
 use flotilla_protocol::table::{Message, Row, ValueCount};
 use flotilla_read_surface::{DynamicWatchRequest, ResourceReads};
+use flotilla_resources::ResourceProvenance;
 use flotilla_resources::{ResourceError, WatchStart};
 use flotilla_schema::{ColumnType, Described, Filterable, Layout, Table, TableSet};
-use flotilla_store::{replica::ORIGIN_ROOT_ANNOTATION, ConvoyIdentity, ConvoyName, StoreQuery, REGISTERED_RESOURCE_KINDS};
+use flotilla_store::{replica::ORIGIN_ROOT_ANNOTATION, ConvoyName, StoreQuery, REGISTERED_RESOURCE_KINDS};
 use flotilla_verbs::SubjectTable;
 use futures::{stream::BoxStream, StreamExt};
 pub(crate) use position::Positions;
@@ -63,13 +64,26 @@ impl SubjectTables {
     }
 }
 
-/// `row` with its subject's address in the derived field, from what the row is read from.
+/// `row` with its subject's address in the derived field, and its parent's in the subject's
+/// parent column, from what the row is read from.
 fn addressed(mut row: Row, subject: Option<&SubjectTable>, source: &Value) -> Row {
     if let Some(subject) = subject {
-        let address = (subject.address)(source).map_or(Value::Null, |address| Value::String(address.as_str().to_owned()));
-        row.insert(ADDRESS.into(), address);
+        let address = (subject.address)(source);
+        let text = |address: Option<Address>| address.map_or(Value::Null, |address| Value::String(address.as_str().to_owned()));
+        if let Some(parent) = subject.parent {
+            row.insert(parent.into(), text(address.as_ref().and_then(Address::parent)));
+        }
+        row.insert(ADDRESS.into(), text(address));
     }
     row
+}
+
+/// The address column `name`, titled `title`.
+fn address_column(name: &str, title: &str) -> flotilla_schema::ColumnDef {
+    let mut column = flotilla_schema::ColumnDef::new(name, ColumnType::Text, false);
+    column.address = true;
+    column.properties.insert("title".into(), json!(title));
+    column
 }
 #[derive(Debug, Clone)]
 pub(crate) struct Failure {
@@ -154,6 +168,9 @@ pub(crate) fn descriptor(kind: &str, subject: Option<&SubjectTable>) -> Table {
         }
     }
     let mut table = layout.finish().tables.remove(0);
+    if let Some(parent) = subject.and_then(|subject| subject.parent) {
+        table.columns.push(address_column(parent, "Parent"));
+    }
     let marks = subject.map_or(&[][..], |subject| subject.described);
     for mark in marks {
         let (Described::Role { column, .. } | Described::Parent { column, .. }) = *mark else { continue };
@@ -208,6 +225,8 @@ pub(crate) struct Query {
     scope: Option<rigging_condition::Checked<rigging_condition::Condition>>,
     /// Each `where` apart, for the distinct values of the fields they mention.
     clauses: Vec<filter::Clause>,
+    /// Each `bind.<variable>`'s value, by variable.
+    bindings: BTreeMap<String, String>,
     /// The fields whose distinct values the read sends.
     distinct: Vec<String>,
     /// The fields the filter reads, for sources that evaluate it over their rows.
@@ -242,6 +261,9 @@ struct Cursor {
     sort: Vec<(String, bool)>,
     filter: Option<String>,
     values: Vec<Value>,
+    /// The bound values; absent in a cursor of a read that bound none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    bindings: BTreeMap<String, String>,
 }
 const CURSOR_VERSION: u8 = 2;
 impl Query {
@@ -249,7 +271,7 @@ impl Query {
         let get = |name: &str| params.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str());
         let fields: BTreeSet<_> = table.key.iter().chain(&table.columns).map(|column| column.name.as_str()).collect();
         let filterable = filter::fields(table);
-        let filter::Conditions { filter, scope, clauses } = filter::parse(params, table, &filterable)?;
+        let filter::Conditions { filter, scope, clauses, bindings } = filter::parse(params, table, &filterable)?;
         let mut distinct = Vec::new();
         for name in params.iter().filter(|(key, _)| key == "values").flat_map(|(_, value)| value.split(',')) {
             let name = filter::distinct_field(name, table, &filterable)?;
@@ -335,6 +357,7 @@ impl Query {
             filter,
             scope,
             clauses,
+            bindings,
             distinct,
             fields: filterable,
             sort,
@@ -447,6 +470,7 @@ impl Query {
             sort: self.sort.clone(),
             filter: self.filter_text(),
             values: self.values(row),
+            bindings: self.bindings.clone(),
         };
         flotilla_cbor::to_vec(&cursor, &Default::default()).map(|bytes| URL_SAFE_NO_PAD.encode(bytes)).map_err(|error| error.to_string())
     }
@@ -459,6 +483,7 @@ impl Query {
             || cursor.namespace != self.namespace
             || cursor.sort != self.sort
             || cursor.filter != self.filter_text()
+            || cursor.bindings != self.bindings
             || cursor.values.len() != self.sort.len()
         {
             return Err("cursor does not describe this query".into());
@@ -620,46 +645,78 @@ impl Catalog {
         Self { reads, service, subjects, derived: Vec::new(), memory: Vec::new(), queries: None, incarnation, positions: Arc::default() }
     }
 
-    /// The row of the subject at `address`, read from `table`, the table its kind's owner
-    /// registered (#4355): from the engine's store at this daemon's home for an engine kind, by
-    /// its record name (`flotilla_address::record_name`), or from the resource store in
-    /// `namespace` for a kind not yet moved (`flotilla_store::subject_record_name`, whose lookup
-    /// decides which addresses name a record). A record name ignores the address's parents, so an
-    /// engine row is the subject's only when the address it carries is `address`.
-    pub(crate) async fn subject_row(&self, table: &Table, namespace: &str, address: &Address) -> Result<Option<Row>, String> {
+    /// Where the subject at `address` is held, read from `table`, the table its kind's owner
+    /// registered (#4355): its row when its record is this daemon's own, else the home whose
+    /// record it is. An engine kind's record is found by its record name
+    /// (`flotilla_address::record_name`) among every home's, and is the subject's only when the
+    /// address it carries is `address`; a kind not yet moved is read from the resource store in
+    /// `namespace` (`flotilla_store::subject_record_name`, whose lookup decides which addresses
+    /// name a record), its replicas carrying their home.
+    pub(crate) async fn subject_held(&self, table: &Table, namespace: &str, address: &Address) -> Result<Held, String> {
         let Some(subject) = self.subjects.iter().find(|subject| subject.kind == address.kind()) else {
             return Err(format!("no table serves `{}` subjects", address.kind()));
         };
         match TableSource::open(subject.table.to_owned(), self).map_err(|failure| failure.to_string())? {
             TableSource::Resource { reads, name, subject, .. } => {
-                let Some(record) = subject_record_name(&reads, namespace, address).await? else { return Ok(None) };
-                let query = StoreQuery::names([record.clone()], false);
-                let document = reads.query(namespace, &name, &query).await.map_err(|error| error.to_string())?;
-                if let Some(row) = resource_rows(&document, table, subject.as_ref())?.into_iter().next() {
-                    return Ok(Some(row));
-                }
-                // A record its listing leaves out, such as a retired convoy, still reads by name.
-                let read = match reads.get(namespace, &name, &record).await {
-                    Ok(read) => read.value,
-                    Err(ResourceError::NotFound { .. }) => return Ok(None),
-                    Err(error) => return Err(error.to_string()),
+                let record = match subject_record(&reads, namespace, address).await? {
+                    Subject::Nowhere => return Ok(Held::Nowhere),
+                    // The copy a convoy address chose is another home's: the subject is held there,
+                    // whatever copy of the same name this home holds.
+                    Subject::Copy(copy) => match copy.provenance {
+                        ResourceProvenance::Replica { origin_root, .. } => return Ok(Held::At(origin_root.as_str().to_owned())),
+                        ResourceProvenance::Local => copy.object.metadata.name,
+                    },
+                    Subject::Named(record) => record,
                 };
-                Ok(resource_rows(&json!({ "items": [read] }), table, subject.as_ref())?.into_iter().next())
+                let query = StoreQuery::names([record.clone()], true);
+                let mut document = reads.query(namespace, &name, &query).await.map_err(|error| error.to_string())?;
+                one_per_name(&mut document);
+                let copy = match document["items"].as_array().and_then(|items| items.first()) {
+                    Some(copy) => copy.clone(),
+                    // A record its listing leaves out, such as a retired convoy, still reads by name.
+                    None => match reads.get_including_replicas(namespace, &name, &record).await {
+                        Ok(read) => read.value,
+                        Err(ResourceError::NotFound { .. }) => return Ok(Held::Nowhere),
+                        Err(error) => return Err(error.to_string()),
+                    },
+                };
+                let origin = copy.pointer("/metadata/annotations").and_then(|annotations| annotations.get(ORIGIN_ROOT_ANNOTATION));
+                if let Some(home) = origin.and_then(Value::as_str) {
+                    return Ok(Held::At(home.to_owned()));
+                }
+                let row = resource_rows(&json!({ "items": [copy] }), table, subject.as_ref())?.into_iter().next();
+                Ok(row.map_or(Held::Nowhere, Held::Here))
             }
             TableSource::Decided { service, name, subject } => {
-                let Some(record) = flotilla_address::record_name(address) else { return Ok(None) };
-                // An engine subject is this daemon's own record: read at the store's home.
-                let condition = format!("resource.home == {} && resource.name == {}", json!(service.home()), json!(record));
+                let Some(record) = flotilla_address::record_name(address) else { return Ok(Held::Nowhere) };
+                let here = service.home().to_owned();
                 let source = TableSource::Decided { service, name, subject };
-                let params = [("where".into(), condition)];
+                let params = [("where".into(), format!("resource.name == {}", json!(record)))];
                 let mut query = Query::parse(&params, table).map_err(|failure| failure.to_string())?;
                 query.retired = Retired::Read;
                 let rows = source.read(table, &query).await.map_err(|failure| failure.to_string())?.rows;
-                Ok(rows.into_iter().find(|row| row.get(ADDRESS).and_then(Value::as_str) == Some(address.as_str())))
+                let mut homes = Vec::new();
+                for row in rows.into_iter().filter(|row| row.get(ADDRESS).and_then(Value::as_str) == Some(address.as_str())) {
+                    match row.get("resource.home").and_then(Value::as_str) {
+                        Some(home) if home == here => return Ok(Held::Here(row)),
+                        Some(home) => homes.push(home.to_owned()),
+                        None => {}
+                    }
+                }
+                Ok(homes.into_iter().next().map_or(Held::Nowhere, Held::At))
             }
             _ => Err(format!("`{}` is not a stored table", subject.table)),
         }
     }
+}
+
+/// Where a subject is held: its row here, or the home whose record it is.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Held {
+    Here(Row),
+    /// The home, by its node id, whose record the subject is.
+    At(String),
+    Nowhere,
 }
 
 /// A watch of every home's copies from now, with no members listed first.
@@ -667,25 +724,26 @@ fn now_including_replicas() -> DynamicWatchRequest {
     DynamicWatchRequest { start: Some(WatchStart::Now), include_replicas: true, bookmarks: false }
 }
 
-/// The record a subject address names: a convoy address through the convoys that may answer
-/// for it, the live ones first; any other address by its record name.
-async fn subject_record_name(reads: &ResourceReads, namespace: &str, address: &Address) -> Result<Option<String>, String> {
+/// What a subject address names.
+enum Subject {
+    /// The copy of the convoy a convoy address answers with, at its home or a replica of it.
+    Copy(Box<flotilla_resources::ReadResourceObject<flotilla_resources::Convoy>>),
+    /// The record any other address names by its record name.
+    Named(String),
+    Nowhere,
+}
+
+/// What a subject address names: a convoy address the copy of the convoy it answers with, as the
+/// command route resolves it (the live holder of its role first, then the ended ones, then a
+/// launch of its name, the newest launch when all have retired); any other address its record
+/// name.
+async fn subject_record(reads: &ResourceReads, namespace: &str, address: &Address) -> Result<Subject, String> {
     if address.kind() != flotilla_address::Kind::Convoy {
-        return Ok(flotilla_address::record_name(address));
+        return Ok(flotilla_address::record_name(address).map_or(Subject::Nowhere, Subject::Named));
     }
     let convoys = reads.of::<flotilla_resources::Convoy>().map_err(|error| error.to_string())?;
     let name = ConvoyName::of(address);
-    let live = convoys.query(namespace, &name.live_query()).await.map_err(|error| error.to_string())?;
-    let rows = if !name.may_name_role() || live.iter().any(|row| name.holds_live(&ConvoyIdentity::of(&row.object))) {
-        live
-    } else {
-        convoys.query(namespace, &name.query()).await.map_err(|error| error.to_string())?
-    };
-    if let Some(selected) = name.select(&rows)? {
-        return Ok(Some(selected.object.metadata.name.clone()));
-    }
-    let copies = convoys.get_all(namespace, name.name).await.map_err(|error| error.to_string())?;
-    Ok(name.select(&copies)?.map(|copy| copy.object.metadata.name.clone()))
+    Ok(name.lookup(&convoys, namespace).await?.map_or(Subject::Nowhere, |found| Subject::Copy(Box::new(found))))
 }
 
 /// A watch's resume point: the `incarnation` and `sequence` of the last message a client applied.
@@ -893,10 +951,7 @@ impl TableSource {
                 // The rows wire names enum values; codes stay in storage (ADR 0047: wire only).
                 table = table.with_natural_references().with_read_fields().readable();
                 if let Some(subject) = subject {
-                    let mut address = flotilla_schema::ColumnDef::new(ADDRESS, ColumnType::Text, false);
-                    address.address = true;
-                    address.properties.insert("title".into(), json!("Address"));
-                    table.columns.push(address);
+                    table.columns.push(address_column(ADDRESS, "Address"));
                     table.subject = Some(flotilla_schema::Subject { kind: Some(subject.kind), field: ADDRESS.into() });
                 }
                 mark_scalar_columns(&mut table);
@@ -952,8 +1007,11 @@ impl TableSource {
             Self::Query(source) => Some(source.query()?),
             _ => None,
         };
-        let parameters = serde_json::to_vec(&(self.name(), named, &query.namespace, query.filter_text(), &query.sort, &query.columns))
-            .map_err(|error| Failure::from(error.to_string()))?;
+        let parameters = (self.name(), named, &query.namespace, query.filter_text(), &query.sort, &query.columns);
+        // A read binding nothing names the parameters it named before bindings existed.
+        let parameters =
+            if query.bindings.is_empty() { serde_json::to_vec(&parameters) } else { serde_json::to_vec(&(parameters, &query.bindings)) }
+                .map_err(|error| Failure::from(error.to_string()))?;
         let digest = Sha256::digest(parameters);
         snapshot.incarnation =
             format!("{}~{}", snapshot.incarnation, digest[..8].iter().map(|byte| format!("{byte:02x}")).collect::<String>());

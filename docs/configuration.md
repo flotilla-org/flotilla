@@ -6,6 +6,8 @@ Stored in `~/.config/flotilla/`:
 
 - `observation-roots.toml` — a flat `paths = [...]` list of checkouts observed by this host
 - `open-views.toml` — the ordered set of Views opened by the TUI
+- `project-bootstraps.toml` — the clone of its bootstrap repository each
+  Project registered here follows (see [Following one clone](#following-one-clone))
 
 Repos are added interactively from within flotilla using the `a` key.
 The observation-roots schema rejects every field except `paths`; repository
@@ -210,7 +212,7 @@ The remote account needs a writable `HOME`, a `XDG_RUNTIME_DIR` in its SSH
 login, Git, and the selected agent adapter. SSH access must work in batch
 mode. The owning daemon probes the host, publishes its stable Host identity and
 a `host-direct-<host-id>` FulfilmentKind, and provisions the checkout through
-its SSH connection. SSH hosts are excluded from the daemon peer mesh and
+its SSH connection. SSH hosts have no front door and are excluded
 from contained placement. No container image is built or pulled.
 
 Each vessel on the host runs through its own drydock vessel agent, as a Docker
@@ -371,28 +373,24 @@ max_vessels = 1
 ```
 
 The owning daemon is the only daemon that places on its SSH hosts, and it
-counts their vessels. A vessel holds its slot from its convoy's admission until
-its teardown finishes, so a crash mid-teardown does not free the slot early.
-Every vessel a convoy's workflow places on the host counts, created or not, and
-a host is refused for a convoy that would hold more vessels there than its cap.
-If a convoy's frozen workflow snapshot record is missing, its vessels are
-counted from its placement pins and convoy-wide decision instead, which can
-undercount a convoy with several vessels. The owning daemon logs a warning
-naming the convoy when that happens.
+holds the cap as it places each vessel's lease: the lease's write counts the
+host's live leases, and at the cap nothing is written and the convoy waits. A
+lease holds its slot until its teardown finishes, so a crash mid-teardown does
+not free the slot early. A waiting convoy is placed when a lease at that daemon
+ends or a host's cap changes. A host is refused at admission for a convoy that
+would hold more vessels there than its cap.
 Among otherwise equal hosts, placement prefers the one with the most free
-slots; a host with none is chosen only when no host has room. A convoy admitted
-to a full host waits before provisioning, with "no free vessel slots" in
-`convoy explain`, and starts in admission order once a vessel on that host
-finishes teardown. The order is strict: an older convoy waiting for two slots
-holds back a newer one-vessel convoy even while one slot is free, so a large
-convoy is never starved by smaller ones. `convoy explain` and `fulfilment list` show each capped
-host's free slots as `<free> of <cap>`. The cap counts vessels only: memory
-and CPU are not considered.
+slots. That figure counts every vessel an admitted convoy's workflow places on
+the host, created or not, and is only a preference: a host with none is chosen
+when no host has room, and its convoys wait for their leases. If a convoy's
+frozen workflow snapshot record is missing, its vessels are counted from its
+placement pins and convoy-wide decision instead, and the owning daemon logs a
+warning naming the convoy. `convoy explain` and `fulfilment list` show each
+capped host's free slots as `<free> of <cap>`. The cap counts vessels only:
+memory and CPU are not considered.
 
-The cap is read when a convoy is admitted. Lowering `max_vessels` later does
-not move convoys already admitted to the host: one that now needs more slots
-than the new cap stays in its capacity wait until it is abandoned or the cap
-is raised.
+The cap is read as each lease is placed. Lowering `max_vessels` holds new
+leases until the host's live leases fall below it; leases already placed stay.
 
 #### Single-tenant hosts
 
@@ -433,18 +431,20 @@ field, in that host's `~/.config/flotilla/daemon.toml` (#4002):
 max_vessels = 6
 ```
 
-Its Docker kinds' free slots are then counted from the vessels placed on the
-host, as for an SSH host, and a convoy that finds every candidate full
-waits in the same capacity stall. Host-direct placements on the daemon's host
+Its Docker leases are then held to the cap as an SSH host's are, and its Docker
+kinds' free slots are counted the same way. Host-direct placements on the daemon's host
 are not capped, though its vessels count against the Docker cap. Without a cap
 Docker placement stays unbounded. The daemon reads `max_vessels` from
 `daemon.toml` at startup, so a changed cap takes effect after a restart.
 
-The admission free-space floor below is checked against the SSH host's
+The free-space floor below is measured on the SSH host's
 `~/dev/flotilla-repos` checkout volume using its remote `df` result.
 
-Each daemon host refuses new convoy placement when the volume containing its Flotilla
-state directory is below a free-space floor. The default is 20 GiB. Override it
+A host's daemon holds each new vessel lease on the host while the volume
+containing its Flotilla state directory is below a free-space floor. The convoy
+is still admitted; its lease is placed once the host's next observation finds
+free space above the floor, and the refusal is logged at the host's daemon
+naming the host and the remedies. The default is 20 GiB. Override it
 per host in that host's `~/.config/flotilla/daemon.toml`:
 
 ```toml
@@ -458,8 +458,8 @@ Hosts that separate those volumes should provide an equivalent capacity guard
 for each checkout volume.
 
 If Flotilla cannot identify the state-directory volume or measure its available
-space, placement is refused. This fail-closed behavior prevents an unavailable
-measurement from silently disabling admission.
+space, leases are held. This fail-closed behavior prevents an unavailable
+measurement from silently disabling the floor.
 
 Set the floor to `0` only when an external system provides an equivalent
 capacity guard.
@@ -615,7 +615,10 @@ requires a separate daemon credential declaration and this host configuration.
 ## Blob stores
 
 Every daemon stores blobs by SHA-256 beneath its state directory in
-`blobs/sha256/`. A fleet store is optional. To replicate local blobs to one or
+`blobs/sha256/`. A blob a daemon's own tiers miss, such as the brief of a convoy
+admitted at its project's home whose vessel runs here, is read from the homes it
+links through their front doors and kept locally. A fleet store is optional. To
+replicate local blobs to one or
 more S3-compatible stores, add an entry per store to the daemon's
 `~/.config/flotilla/daemon.toml`:
 
@@ -857,6 +860,44 @@ members:
         path: operations
 ```
 
+One ops repository can hold several Projects, each declared by the
+`project.yaml` in a directory of its own (for example `porthole/project.yaml`).
+Register each from its directory, as in `flotilla project register
+~/ops/porthole`: the repository is the checkout holding that directory, and
+`flotilla project refresh` rereads the same file. A declaration in a directory
+reads its ops entries from that directory: its own repository, as an ops
+member, loads only the entries under it, and a `charter_store` repository
+source of that member that names no `path` reads that directory. A declaration
+at the repository's root reads the whole repository, as before. One
+declaration backs one Project: registering a second Project from a file that
+already declares one is refused, naming the Project that holds it.
+
+#### Following one clone
+
+A Project follows the clone it was registered from. The host records it in
+`project-bootstraps.toml`, beside `observation-roots.toml`, and `flotilla
+project refresh` reads the committed declaration at that clone's `HEAD` and
+nowhere else: other clones of the same repository on the host, and how their
+paths sort, never change what a refresh reads, before or after a restart. The
+file is written by the daemon and rejects unknown fields:
+
+```toml
+[[projects]]
+namespace = "flotilla"
+name = "porthole"
+repository = "22rp9ojmlvbf96uha1soamh0g7ipgrsf3351tekill6s44cp7omg"
+checkout = "/home/me/ops"
+```
+
+If the followed clone is gone, or no longer holds the Project's bootstrap
+repository, refresh refuses and names the missing clone; register the Project
+again from the clone it should follow. Registering a Project from another
+clone is that move, and the reply says so (`project registered: porthole (2
+members); moved from /home/me/ops`). A Project registered before the host kept
+this record follows the one clone of its repository among the host's
+observation roots, preferring a unique main checkout; with several, refresh
+refuses, naming them, until the Project is registered again from one.
+
 The designated host reconciles these ops stores periodically without an ops
 checkout. Use `kind: local_directory` and an absolute `directory` for local ops
 inputs. A project's ops stores must share one home host so the operational
@@ -951,55 +992,66 @@ operator_login = "your-login"
 
 When this is unset, `review_requested_from_owner` remains Unknown rather than assuming that the repository owner is the operator.
 
-## Windows viewers and attached terminals
+## Attaching to a terminal
 
-A Windows viewer connects to an existing daemon over OpenSSH; it does not run a
-local daemon. For example, in PowerShell:
+`flotilla attach REFERENCE` selects one running terminal session from a daemon's described
+tables and views it with the client its facet's recipe names (`cleat` for a `cleat-session`
+facet), over this host's Tender Binding of the publication the facet's endpoint names. It works
+from any host whose Tender reaches the publishing host, including one that is only dialled
+into: it reads no `hosts.toml` and opens no SSH route to the session. Pair the hosts' Tender
+instances as [fleet install](fleet-install.md) describes.
+
+The reference is an address (a session, `host:<home>/terminal:<name>`, a role, vessel, convoy,
+project or host, or a lenient short form such as `convoy/<name>`); `role@project`, the
+project's standing convoy of that role, as everywhere in the CLI; a terminal or agent session
+name; or a convoy name, `convoy/role`, `convoy/vessel/role` or a role, a vessel named by the
+work its workflow names. A reference to a whole running convoy selects its entry, its
+workflow's first vessel's first crew member, until that crew has finished: while the entry's
+session has yet to run it selects none, whichever of the convoy's sessions started first, so a
+convoy start's attach always opens the entry. Otherwise exactly one running session must match.
+When several do in one convoy, the convoy's entry is selected; otherwise they are refused and
+listed. When every match has ended each is named with why. `--watch`, `--strict` and `--take`
+choose the seat, which the client enforces. A dropped connection reconnects to the same session
+after a backoff, which starts again once a connection has lasted. A daemon or Tender that
+cannot be reached, as while it restarts, is reached again after the same backoff; an open
+client keeps its seat meanwhile, so a fleet roll does not end the viewer. When the session
+ends the viewer stops and says what ended it, or with `--follow` selects again by the reference,
+waiting while nothing matches. A convoy the reference names that fails, is abandoned or ends in
+any other terminal phase, or is deleted, stops the viewer, naming it, whether it was viewing or
+waiting; this is how a convoy start's attach learns its work failed.
+
+`--json` prints the facet selected without viewing it: `{address, recipe, endpoint}`, the
+endpoint's fields as the `terminal_session` table describes them. A refusal prints its `message`
+and kind (`refusal`) with the structured `matches` (each `address`, `recipe` and, for one that
+has ended, `reason`), and exits 1.
+
+With `--daemon ssh://…` or `FLOTILLA_DAEMON`, the tables are read from that daemon through
+`ssh … flotilla daemon-bridge` and the Binding is still this host's Tender's, so the viewer is
+the same on every platform.
+
+### Windows viewers
+
+On Windows the viewer is the same: `flotilla attach` reads the tables from a daemon, here
+usually another host's through native Windows OpenSSH, and opens `cleat` on this account's
+Tender Binding, a named pipe. For example, in PowerShell:
 
 ```powershell
 $env:FLOTILLA_DAEMON = "ssh://crew@kiwi"
-flotilla attach --host kiwi <session-or-role-reference>
+flotilla attach coder@flotilla
 ```
 
-Use Windows Terminal (ConPTY) and the native Windows OpenSSH client (`ssh.exe`
-on PATH). Authenticate and accept the server's host key with an interactive
-`ssh crew@kiwi` first. Both the daemon bridge and attachment use batch
-authentication. The remote account must find `flotilla` in its login-shell PATH.
+Run Tender for the account on the Windows machine and pair it with the fleet's instances, as
+[fleet install](fleet-install.md) describes; no `hosts.toml` entry is needed. Use Windows
+Terminal (ConPTY), with `ssh.exe` and a Windows `cleat` client on PATH. Authenticate and accept the daemon
+host's key with an interactive `ssh crew@kiwi` first: the table bridge uses batch
+authentication, and the remote account must find `flotilla` in its login-shell PATH. The
+viewer inherits the real console handles; Flotilla scopes raw input mode to the `cleat` child
+and restores it after exit or a spawn or wait error.
 
-The daemon endpoint and terminal route are separate: the endpoint supplies
-fleet metadata and resolves the session; the viewer opens SSH to the resolved
-binding's host. Add routes to the **Windows viewer's** `hosts.toml` in its
-Flotilla config directory (or select that directory with `--config-dir`):
-
-```toml
-[hosts.kiwi]
-hostname = "kiwi" # Windows OpenSSH config alias or reachable DNS name
-user = "crew"
-expected_host_name = "kiwi" # Flotilla host identity, not necessarily DNS
-ssh_multiplex = false
-```
-
-Add one entry per host the viewer attaches to, even when it is also the daemon
-endpoint. Multiple entries for the same `expected_host_name` are ambiguous and
-are refused. Windows OpenSSH does not need Unix ControlMaster sockets.
-
-Attachment inherits the real console handles. Native OpenSSH carries console
-size changes to its remote PTY; Flotilla scopes raw input mode to the SSH child
-and restores it after exit or a spawn/wait error. No byte-copying pipe is placed
-between OpenSSH and ConPTY.
-
-Remote-daemon attachment uses the same viewer-side routing on Linux and macOS:
-SSH batch authentication avoids unattended prompts, and a login shell finds the
-remote account's Flotilla executable. Attach consumes `hostname` and optional
-`user` from `hosts.toml`; configure ports, identity files and jump hosts in the
-viewer's native OpenSSH config under that hostname/alias. `hosts.toml` has no
-port, identity-file or jump-host fields. Viewer attaches do not use daemon-side
-SSH multiplex settings.
-
-For a remote endpoint, `flotilla --json attach --host kiwi <reference>` resolves
-and prints the **viewer-side SSH plan**, rather than the daemon-relative
-terminal-pool command. It does not start the attachment. With a local daemon,
-JSON output retains the daemon-relative plan.
+`flotilla environment ENV shell` starts a login shell in a live environment, at the
+environment's home, as a terminal session in no vessel (in its `cleat` pool), then waits for it to start and views it
+as `flotilla attach` does. An unknown or not-live environment is refused, naming why. `--json`
+prints the new session's address without viewing it.
 
 ## Message adoption gate
 

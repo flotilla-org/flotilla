@@ -46,7 +46,8 @@ pub enum ProjectVerb {
     },
     /// Register a project from project.yaml in a bootstrap repository
     Register {
-        /// Local bootstrap checkout path or Repository forge slug
+        /// Local bootstrap checkout path, a directory inside one holding its project.yaml, or
+        /// Repository forge slug
         target: String,
     },
     /// Re-read and converge a registered project's declaration

@@ -3,9 +3,7 @@ use std::{any::Any, collections::HashMap};
 use chrono::{DateTime, Utc};
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use flotilla_discovery_api::ProviderCategory;
-use flotilla_protocol::{
-    CredentialAttentionSeverity, FleetHostRow, FleetHostStaleness, FleetObservationAgreement, PeerConnectionState, SleepInhibitionHealth,
-};
+use flotilla_protocol::{CredentialAttentionSeverity, FleetHostRow, FleetHostStaleness, FleetObservationAgreement, SleepInhibitionHealth};
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Style},
@@ -16,7 +14,7 @@ use ratatui::{
 
 use super::{InteractiveWidget, Outcome, RenderContext, WidgetContext};
 use crate::{
-    app::{PeerStatus, ProviderStatus, TuiHostState, TuiModel},
+    app::{ProviderStatus, TuiHostState, TuiModel},
     binding_table::{BindingModeId, KeyBindingMode},
     event_log::{self, LevelExt},
     keymap::Action,
@@ -319,47 +317,45 @@ fn render_hosts_status(model: &TuiModel, theme: &Theme, frame: &mut Frame, area:
         _ => a.host_name.cmp(&b.host_name),
     });
 
-    let rows: Vec<Row> =
-        hosts
-            .iter()
-            .map(|h| {
-                let (icon, icon_style) = match h.status {
-                    PeerStatus::Connected => ("\u{25cf}", Style::default().fg(theme.status_ok)),
-                    PeerStatus::Disconnected => ("\u{25cb}", Style::default().fg(theme.error)),
-                    PeerStatus::Connecting => ("\u{25d0}", Style::default().fg(theme.warning)),
-                    PeerStatus::Reconnecting => ("\u{25d0}", Style::default().fg(theme.warning)),
-                    PeerStatus::Rejected => ("\u{2717}", Style::default().fg(theme.error)),
-                };
+    let rows: Vec<Row> = hosts
+        .iter()
+        .map(|h| {
+            let (icon, icon_style) =
+                if h.linked { ("\u{25cf}", Style::default().fg(theme.status_ok)) } else { ("\u{25cb}", Style::default().fg(theme.error)) };
 
-                let name = if h.is_local { format!("{} (local)", h.host_name) } else { h.host_name.to_string() };
+            let name = if h.is_local { format!("{} (local)", h.host_name) } else { h.host_name.to_string() };
 
-                let sys = &h.summary.system;
-                let os_arch = match (sys.os.as_deref(), sys.arch.as_deref()) {
-                    (Some(os), Some(arch)) => format!("{os}/{arch}"),
-                    (Some(os), None) => os.to_string(),
-                    _ => "\u{2014}".to_string(),
-                };
-                let cpus = sys.cpu_count.map_or("\u{2014}".to_string(), |c| format!("{c} CPUs"));
-                let mem = sys.memory_total_mb.map_or("\u{2014}".to_string(), |m| {
-                    if m >= 1024 {
-                        format!("{} GB", m / 1024)
-                    } else {
-                        format!("{m} MB")
-                    }
-                });
+            let sys = &h.summary.system;
+            let os_arch = match (sys.os.as_deref(), sys.arch.as_deref()) {
+                (Some(os), Some(arch)) => format!("{os}/{arch}"),
+                (Some(os), None) => os.to_string(),
+                _ => "\u{2014}".to_string(),
+            };
+            let cpus = sys.cpu_count.map_or("\u{2014}".to_string(), |c| format!("{c} CPUs"));
+            let mem =
+                sys.memory_total_mb.map_or(
+                    "\u{2014}".to_string(),
+                    |m| {
+                        if m >= 1024 {
+                            format!("{} GB", m / 1024)
+                        } else {
+                            format!("{m} MB")
+                        }
+                    },
+                );
 
-                let providers: String = h.summary.providers.iter().map(format_host_provider_status).collect::<Vec<_>>().join("  ");
+            let providers: String = h.summary.providers.iter().map(format_host_provider_status).collect::<Vec<_>>().join("  ");
 
-                Row::new(vec![
-                    Cell::from(Span::styled(format!("{icon} "), icon_style)),
-                    Cell::from(name),
-                    Cell::from(os_arch),
-                    Cell::from(cpus),
-                    Cell::from(mem),
-                    Cell::from(providers),
-                ])
-            })
-            .collect();
+            Row::new(vec![
+                Cell::from(Span::styled(format!("{icon} "), icon_style)),
+                Cell::from(name),
+                Cell::from(os_arch),
+                Cell::from(cpus),
+                Cell::from(mem),
+                Cell::from(providers),
+            ])
+        })
+        .collect();
 
     let widths = [
         Constraint::Length(2),
@@ -423,13 +419,7 @@ fn render_fleet_health(hosts: &[FleetHostRow], theme: &Theme, frame: &mut Frame,
             short_generation(host.daemon_generation.as_deref()),
             host.daemon_uptime_seconds.map_or_else(|| "-".to_string(), |seconds| format!("{seconds}s"))
         );
-        let link = match &host.link {
-            PeerConnectionState::Connected => "connected",
-            PeerConnectionState::Disconnected => "disconnected",
-            PeerConnectionState::Connecting => "connecting",
-            PeerConnectionState::Reconnecting => "reconnecting",
-            PeerConnectionState::Rejected { .. } => "rejected",
-        };
+        let link = if host.linked { "linked" } else { "unlinked" };
         let replica = format!("{} {}", fleet_age(host.replica_last_sync, now), short_generation(host.replica_generation.as_deref()));
         let disk =
             host.disk_free_bytes.map_or_else(|| "-".to_string(), |bytes| format!("{:.1}G", bytes as f64 / (1024.0 * 1024.0 * 1024.0)));

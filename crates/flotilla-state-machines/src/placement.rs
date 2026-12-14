@@ -21,7 +21,7 @@ use crate::{
     machines::{
         convoy::{ConvoyId, Priority, VesselClass},
         lifecycle::{LifecycleEdge, LifecycleWorld, MemoryLifecycleWorld},
-        vessel::{live_leases, Vessel as VesselMachine, VesselSpec},
+        vessel::{live_leases, Realisation, Vessel as VesselMachine, VesselSpec},
     },
     Home, Log, Resource, WriteError,
 };
@@ -361,9 +361,21 @@ impl<L: Log<VesselMachine>> Placements<L> {
     /// under that name from then on. A refusal leaves the ledger as it was; a log that does not
     /// take the create returns the lease and queues the request again, as it waited before.
     pub fn place(&mut self, id: &VesselId, host: Host, now: Timestamp) -> Result<Resource<VesselMachine>, PlacementError> {
+        self.place_as(id, host, None, now)
+    }
+
+    /// [`Placements::place`], its vessel realised as `realisation`.
+    pub fn place_as(
+        &mut self,
+        id: &VesselId,
+        host: Host,
+        realisation: Option<Realisation>,
+        now: Timestamp,
+    ) -> Result<Resource<VesselMachine>, PlacementError> {
         let lease = self.ledger.place(id, host).map_err(PlacementError::Ledger)?.clone();
         let world = MemoryLifecycleWorld::default();
-        let created = match self.home.create(id.0.clone(), VesselSpec::of(id.0.clone(), lease.clone()), &world, now) {
+        let spec = VesselSpec { realisation, ..VesselSpec::of(id.0.clone(), lease.clone()) };
+        let created = match self.home.create(id.0.clone(), spec, &world, now) {
             Ok(created) => created.resource,
             Err(error) => {
                 // Undo the grant: the lease returns and the request waits again, where it waited.

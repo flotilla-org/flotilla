@@ -1,7 +1,7 @@
 use color_eyre::Result;
 use flotilla_cli::cli::args::Cli;
 use flotilla_commands::commands::image::{ImageNoun, ImageVerb};
-use flotilla_protocol::{output::OutputFormat, Command, CommandAction, CommandValue};
+use flotilla_protocol::{output::OutputFormat, Command, CommandAction};
 
 use super::{
     daemon::{connect_daemon, reset_sigpipe},
@@ -30,8 +30,10 @@ async fn run_image_retry(cli: &Cli, name: String, format: OutputFormat) -> Resul
     let daemon = connect_daemon(cli).await?;
     let command = Command::builder().action(CommandAction::ImageBuildRetry { name }).build();
     match flotilla_cli::cli::run_command(&*daemon, command, format).await {
-        Ok(CommandValue::Error { .. }) => std::process::exit(1),
-        Ok(_) => Ok(()),
+        Ok(result) => match flotilla_cli::cli::exit_status(&result) {
+            Some(code) => std::process::exit(code),
+            None => Ok(()),
+        },
         Err(message) => exit_command_error(message, format),
     }
 }

@@ -22,7 +22,7 @@ pub struct EnvironmentNoun {
 
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum EnvironmentVerb {
-    /// Open an ad-hoc cleat shell (uses the native fallback if the agent is dead)
+    /// Start an ad-hoc shell in the environment and attach to it
     Shell,
     /// Refresh environment data
     Refresh { repo: Option<String> },
@@ -37,17 +37,17 @@ impl EnvironmentNoun {
         match (subject, self.verb) {
             (Some(subject), Some(EnvironmentVerb::Shell)) => {
                 let environment_id = EnvironmentId::parse(&subject)?;
-                Ok(Resolved::Ready(
-                    Command::builder()
-                        .action(CommandAction::AttachTransient {
-                            reference: format!("{}{environment_id}", flotilla_protocol::commands::ENVIRONMENT_SHELL_REFERENCE_PREFIX),
-                            host: None,
-                            mode: flotilla_protocol::commands::AttachMode::Shared,
-                        })
-                        .build(),
-                ))
+                Ok(Resolved::NeedsContext {
+                    command: Command {
+                        node_id: None,
+                        provisioning_target: None,
+                        context_repo: None,
+                        action: CommandAction::EnvironmentShell { environment: environment_id.canonical_string() },
+                    },
+                    repo: RepoContext::None,
+                    host: HostResolution::ExplicitEnvironment(environment_id),
+                })
             }
-
             (Some(subject), Some(EnvironmentVerb::Refresh { repo })) => {
                 let environment_id = EnvironmentId::parse(&subject)?;
                 Ok(Resolved::NeedsContext {
@@ -68,6 +68,13 @@ impl EnvironmentNoun {
                 let matches = cmd.try_get_matches_from(&tokens).map_err(crate::subject::format_parse_error)?;
                 let noun = <NounCommand as clap::FromArgMatches>::from_arg_matches(&matches).map_err(crate::subject::format_parse_error)?;
                 let mut resolved = noun.resolve()?;
+                let is_checkout =
+                    matches!(&resolved, Resolved::NeedsContext { command, .. } if matches!(command.action, CommandAction::Checkout { .. }));
+                if is_checkout && !environment_id.is_host() {
+                    return Err(format!(
+                        "a checkout is created on a host, not in environment {environment_id}: run it as `host <name> checkout ...`"
+                    ));
+                }
                 resolved.set_explicit_environment(environment_id);
                 Ok(resolved)
             }
@@ -118,15 +125,16 @@ mod tests {
         EnvironmentNoun::try_parse_from(args).expect("should parse")
     }
 
-    // Glue: shell is an ad-hoc attach target, resolved anew at each host hop.
-    // Missing subjects still fail before contacting any daemon.
+    // A shell is started at the environment's home; a missing subject fails before any daemon.
     #[test]
-    fn shell_resolves_an_environment_attach_target() {
-        let resolved = parse(&["environment", "prov:crew-one", "shell"]).resolve().unwrap();
-        let Resolved::Ready(command) = resolved else {
-            panic!("shell command");
-        };
-        assert!(matches!(command.action, CommandAction::AttachTransient { reference, .. } if reference == "environment-shell/crew-one"));
+    fn shell_resolves_to_a_shell_started_at_the_environments_home() {
+        let resolved = parse(&["environment", "prov:crew-one", "shell"]).resolve().expect("resolve");
+        crate::test_utils::assert_needs_context(
+            resolved,
+            CommandAction::EnvironmentShell { environment: "prov:crew-one".into() },
+            RepoContext::None,
+            HostResolution::ExplicitEnvironment(EnvironmentId::new("crew-one")),
+        );
         assert!(parse(&["environment", "shell"]).resolve().is_err());
     }
 
@@ -178,5 +186,13 @@ mod tests {
                 ..
             } if environment_id == &EnvironmentId::host(HostId::new("alpha-env"))
         ));
+    }
+
+    #[test]
+    fn checkout_routed_to_a_non_host_environment_is_refused() {
+        let refused = parse(&["environment", "builder-1", "checkout", "create", "--branch", "feat"]).resolve().expect_err("refused");
+        assert!(refused.contains("not in environment builder-1"), "{refused}");
+        let at_host = parse(&["environment", "host:alpha-env", "checkout", "create", "--branch", "feat"]).resolve().expect("host route");
+        assert!(matches!(at_host, Resolved::NeedsContext { host: HostResolution::ExplicitEnvironment(_), .. }));
     }
 }

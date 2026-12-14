@@ -2,7 +2,7 @@ use chrono::{TimeZone, Utc};
 use flotilla_protocol::SleepInhibitionHealth;
 use flotilla_resources::{
     CheckoutBranchProvenance, CheckoutIntegrationStatus, CheckoutPhase, CheckoutStatus, CheckoutStatusPatch, ClonePhase, CloneStatus,
-    CloneStatusPatch, ConditionValue, EnvironmentPhase, EnvironmentStatus, EnvironmentStatusPatch, HostCondition, HostStatus,
+    CloneStatusPatch, ConditionValue, EnvironmentPhase, EnvironmentStatus, EnvironmentStatusPatch, FreeSpace, HostCondition, HostStatus,
     HostStatusPatch, IntegrationCondition, LandedEvidence, StatusPatch, TerminalSessionStatus, VesselStatus,
 };
 
@@ -20,7 +20,7 @@ fn host_status_patch_updates_heartbeat_snapshot() {
         ready: true,
         daemon_generation: None,
         interface_versions: Some("client=22-22, hosts=22-22".to_string()),
-        below_free_space_floor: None,
+        free_space: FreeSpace::default(),
         agent_adapter_baseline: None,
         conditions: Vec::new(),
     }
@@ -86,7 +86,7 @@ fn heartbeat_patch_preserves_independent_status_written_by_another_writer() {
         ready: true,
         daemon_generation: None,
         interface_versions: None,
-        below_free_space_floor: None,
+        free_space: FreeSpace::default(),
         agent_adapter_baseline: Some(["codex".to_string()].into()),
         conditions: vec![heartbeat_condition.clone()],
     }
@@ -256,7 +256,7 @@ fn heartbeat_description_has_one_availability_authority(tc: hegel::TestCase) {
         ready: true,
         daemon_generation: None,
         interface_versions: None,
-        below_free_space_floor: Some(false),
+        free_space: FreeSpace { free_bytes: Some(1), floor_bytes: Some(0) },
         agent_adapter_baseline: None,
         conditions: vec![],
     };

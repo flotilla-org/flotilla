@@ -85,7 +85,7 @@ use self::terminal::TerminalControllerRuntime;
 use crate::server::{change_stream::Replication, environment_sockets::EnvironmentSocketService};
 use crate::{
     blobs::TieredBlobStore,
-    kind_reads::{cascade_catalog, credential_reads, ensure_reads, occupancy_reads, receiver_catalog},
+    kind_reads::{cascade_catalog, credential_reads, ensure_reads, receiver_catalog},
     resource_manifest::manifest_root_name,
     startup::{phase, result_phase},
     supervisor::ControllerSupervision,
@@ -199,9 +199,10 @@ impl DaemonRuntime {
         let daemon_work: Arc<dyn ProcessComponent> = Arc::new(DaemonWork(Arc::downgrade(&daemon)));
         // Messages reach another home at its front door, through this account's Tender.
         let tender = options.tender_runtime.clone().unwrap_or_else(|| Err("this daemon runs without Tender".to_owned()));
-        daemon.install_owner_calls(Arc::new(front_door_call::FrontDoorCalls::new(Arc::new(front_door_call::TenderDoors::new(
-            &daemon, tender,
-        )))))?;
+        daemon.install_owner_calls(Arc::new(front_door_call::FrontDoorCalls::new(
+            &daemon,
+            Arc::new(front_door_call::TenderDoors::new(&daemon, tender)),
+        )))?;
         phase("set_provisioning_namespace", daemon.set_provisioning_namespace(options.namespace.clone())).await;
         let aggregator_projection_state = phase("aggregator_projection_state", daemon.aggregator_projection_state()).await;
         let daemon_config = config.load_daemon_config()?;
@@ -758,11 +759,8 @@ impl StartupRestoration {
         controller_tasks.push(AbortOnDropHandle::new(spawn_environment_orphan_sweep_task(Arc::clone(state))));
         controller_tasks.push(AbortOnDropHandle::new(remotes::spawn_remote_probe_task(Arc::clone(state), remotes::REMOTE_PROBE_INTERVAL)));
         if let Some(runtime) = &options.tender_runtime {
-            let publisher = Arc::new(cleat_publications::CleatPublisher::new(
-                runtime.clone(),
-                state.daemon.host_name().as_str(),
-                runtime_health.clone(),
-            ));
+            let publisher =
+                Arc::new(cleat_publications::CleatPublisher::new(runtime.clone(), state.daemon.node_id().as_str(), runtime_health.clone()));
             controller_tasks.push(AbortOnDropHandle::new(cleat_publications::spawn_cleat_publisher(Arc::clone(state), publisher)));
         }
         if let (Some(Ok(runtime)), Some(replication)) = (&options.tender_runtime, &self.replication) {
@@ -894,7 +892,12 @@ fn spawn_controller_loops(
                 state.daemon.lifecycle_reads(),
                 CanonicalHostId::resolved(state.local_host_ref.clone()),
                 state.ssh_host_refs(),
-            ),
+            )
+            .with_terms(std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::RecordLeaseTerms::new(
+                state.daemon.resource_reads().keyed::<flotilla_resources::FulfilmentKind>(),
+                state.daemon.host_records(),
+                namespace_string.clone(),
+            ))),
             state.daemon.lifecycle_reads(),
             state.daemon.clock_for_scenarios(),
             state.daemon.decided_store(),
@@ -1503,7 +1506,6 @@ fn spawn_convoy_controller(
                 daemon.convoy_engine_path(),
                 daemon.crew_message_path(),
             )
-            .with_occupancy(occupancy_reads(&surface), &namespace_string)
             .with_forges(daemon.forge_records())
             .with_change_requests(surface.keyed(), daemon.change_request_stale_after())
             .with_artifacts(surface.keyed())
@@ -1653,6 +1655,7 @@ async fn open_provisioning_lifecycles(
         feeders::EngineFeeders,
         image_builds::EngineImageBuilds,
         launch_log::{LaunchLog, StagedFacts},
+        leasing::LeasingLog,
         reads::{LifecycleReadPort, StoreReads},
         terminals::EngineTerminals,
         vessel::{EngineVessels, PlacementLifecycles},
@@ -1717,6 +1720,7 @@ async fn open_provisioning_lifecycles(
         let feeder_records = Arc::new(EngineFeeders::over(Arc::clone(&processes), Arc::clone(&service), sessions));
         let image_builds: Arc<dyn flotilla_provisioning::engine::Lifecycles<_>> = Arc::new(LifecycleHome::new(&home, homed(&home, log())?));
         let image_build_records = Arc::new(EngineImageBuilds::over(Arc::clone(&image_builds), service));
+        let (leasing, vessel_caps) = LeasingLog::new(log());
         Ok::<_, String>(ProvisioningLifecycles {
             environments: Arc::new(LifecycleHome::new(
                 &home,
@@ -1739,7 +1743,8 @@ async fn open_provisioning_lifecycles(
             processes,
             process_facts,
             feeder_records,
-            vessels: Arc::new(PlacementLifecycles::new(&home, homed(&home, log())?)?),
+            vessels: Arc::new(PlacementLifecycles::new(&home, homed(&home, leasing)?)?),
+            vessel_caps,
         })
     }))
     .await
@@ -1759,7 +1764,8 @@ async fn open_provisioning_lifecycles(
     let feeders = Arc::clone(&lifecycles.feeder_records);
     let feeder_changes = feeders.follow(daemon.decided_store())?;
     // Every vessel reader goes through the engine's launches; this home's are written only here.
-    let vessels = Arc::new(EngineVessels::over(Arc::clone(&lifecycles.vessels), daemon.decided_store()));
+    let vessels =
+        Arc::new(EngineVessels::over(Arc::clone(&lifecycles.vessels), daemon.decided_store()).capped(lifecycles.vessel_caps.clone()));
     let vessel_changes = vessels.follow(daemon.decided_store())?;
     // Capability cards follow a build's launches: a built image's verified tools are on them.
     let image_build_changes = lifecycles.image_build_records.follow(daemon.decided_store())?;
@@ -1779,6 +1785,45 @@ async fn open_provisioning_lifecycles(
         lifecycles,
         vec![environment_changes, clone_changes, checkout_changes, terminal_changes, feeder_changes, vessel_changes, image_build_changes],
     ))
+}
+
+/// The harness thread launch `launch` of a crew continues (#4742): the one its newest earlier
+/// launch was identified with, where `harness`'s connector says its `shape` resumes. None starts
+/// a new thread, as an unreadable record does: a crew is never kept from launching by it.
+async fn earlier_thread(
+    daemon: &InProcessDaemon,
+    harness: &str,
+    shape: &str,
+    launch: &str,
+) -> Option<flotilla_agent::adapter::ResumedThread> {
+    let launcher = flotilla_protocol::agent_choice::launcher(harness)?;
+    if !launcher.resumes(&flotilla_agent_connector::ShapeId::new(shape)) {
+        return None;
+    }
+    let sessions = Arc::clone(daemon.message_primitives().sessions());
+    let (named, recorded) = (launch.to_owned(), harness.to_owned());
+    let found = tokio::task::spawn_blocking(move || sessions.earlier_thread(&named, &recorded)).await;
+    let earlier = match found {
+        Ok(Ok(earlier)) => earlier?,
+        Ok(Err(error)) => {
+            warn!(%launch, %error, "the crew's earlier thread could not be read; it starts a new one");
+            return None;
+        }
+        Err(error) => {
+            warn!(%launch, %error, "the read of the crew's earlier thread did not finish; it starts a new one");
+            return None;
+        }
+    };
+    match flotilla_agent_connector::ThreadId::new(earlier.thread) {
+        Ok(thread) => {
+            info!(%launch, %harness, %thread, started_by = %earlier.started_by, "the launch continues its crew's earlier thread");
+            Some(flotilla_agent::adapter::ResumedThread { thread, started_by: earlier.started_by })
+        }
+        Err(error) => {
+            warn!(%launch, %error, "the crew's earlier thread cannot be resumed; it starts a new one");
+            None
+        }
+    }
 }
 
 /// Each new feeder launch's AgentSession, created with the launch and named as it, for its role
@@ -1817,6 +1862,77 @@ mod test_git_repo;
 #[cfg(test)]
 mod tests;
 
+/// This host's `drydock.toml`, and the provider instances each drydockd it names lists.
+#[cfg(unix)]
+pub(crate) struct DrydockComposition {
+    configuration: drydock::config::Config,
+    settings: flotilla_config::drydock::DrydockSettings,
+    /// Each other drydockd that answered.
+    drydockds: Vec<ListedDrydockd>,
+}
+
+/// A drydockd this flotillad drives, and the provider instances it listed, by name and module.
+#[cfg(unix)]
+struct ListedDrydockd {
+    publication: flotilla_protocol::provider::PublicationId,
+    api: Arc<dyn drydock::api::ProviderApi>,
+    instances: Vec<(String, String)>,
+}
+
+#[cfg(unix)]
+impl DrydockComposition {
+    /// Read `drydock.toml` (none: `None`) and ask each drydockd it names for its providers. Reads only:
+    /// nothing is started, bound or written.
+    pub(crate) async fn read(config: &ConfigStore) -> Result<Option<Self>, String> {
+        let path = config.base_path().as_path().join("drydock.toml");
+        let text = match tokio::fs::read_to_string(&path).await {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(format!("read drydock provider configuration: {error}")),
+        };
+        let (provider_text, settings) = flotilla_config::drydock::split_configuration(&text)?;
+        let configuration = drydock::config::Config::parse(&provider_text)?;
+        let mut drydockds = Vec::new();
+        for drydockd in &settings.drydockds {
+            let client: Arc<dyn drydock::api::ProviderApi> = Arc::new(
+                drydock::client::Client::unix(&drydockd.socket).map_err(|error| format!("drydockd {}: {error}", drydockd.publication))?,
+            );
+            // A drydockd that does not answer registers nothing: kinds naming it stay unmet.
+            match drydock::api::ProviderApi::providers(&*client).await {
+                Ok(declarations) => {
+                    let instances = declarations.into_iter().map(|declaration| (declaration.provider, declaration.module)).collect();
+                    drydockds.push(ListedDrydockd { publication: drydockd.publication.clone(), api: client, instances });
+                }
+                Err(error) => {
+                    warn!(drydockd = %drydockd.publication, %error, "drydockd did not list its providers; kinds naming it stay unmet")
+                }
+            }
+        }
+        Ok(Some(Self { configuration, settings, drydockds }))
+    }
+
+    fn embedded(&self) -> Vec<(String, String)> {
+        self.configuration.providers.iter().map(|(name, provider)| (name.clone(), provider.module.clone())).collect()
+    }
+
+    /// Refuse an instance named twice, or named like one of `taken`, the environment providers
+    /// already registered beside it.
+    pub(crate) fn refuse_duplicates(&self, mut taken: std::collections::BTreeSet<String>) -> Result<(), String> {
+        let listed = self.drydockds.iter().flat_map(|drydockd| drydockd.instances.iter());
+        for (name, _) in self.embedded().iter().chain(listed) {
+            if !taken.insert(name.clone()) {
+                return Err(duplicate_instance(name));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+fn duplicate_instance(name: &str) -> String {
+    format!("duplicate environment provider instance {name}")
+}
+
 /// Optional provider-only Drydock configuration, served by drydock's daemon
 /// embedded here: it supervises the hosts and keeps each vessel's key and
 /// exposures under the state directory, across restarts. The drydockds named
@@ -1824,16 +1940,10 @@ mod tests;
 /// ProviderApi.
 #[cfg(unix)]
 async fn compose_drydock(config: &ConfigStore, registry: &mut ProviderRegistry) -> Result<(), String> {
-    let path = config.base_path().as_path().join("drydock.toml");
-    let text = match tokio::fs::read_to_string(&path).await {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(format!("read drydock provider configuration: {error}")),
-    };
-    let (provider_text, settings) = flotilla_config::drydock::split_configuration(&text)?;
-    let configuration = drydock::config::Config::parse(&provider_text)?;
-    if !configuration.providers.is_empty() {
-        let instances: Vec<(String, String)> = configuration.providers.iter().map(|(name, p)| (name.clone(), p.module.clone())).collect();
+    let Some(composition) = DrydockComposition::read(config).await? else { return Ok(()) };
+    let instances = composition.embedded();
+    let DrydockComposition { configuration, settings, drydockds } = composition;
+    if !instances.is_empty() {
         // A missing bundled host leaves its providers advertised as missing-tool.
         let hosts = drydock::daemon::HostOption::installed().await.unwrap_or_else(|error| {
             warn!(%error, "drydock's bundled host is not installed; its providers stay missing-tool unless drydock-host is on PATH");
@@ -1856,21 +1966,8 @@ async fn compose_drydock(config: &ConfigStore, registry: &mut ProviderRegistry) 
         register_drydock_providers(registry, daemon, instances, settings.publication.clone(), &settings.lab_reach, &settings.capture)
             .await?;
     }
-    for drydockd in &settings.drydockds {
-        let client: Arc<dyn drydock::api::ProviderApi> = Arc::new(
-            drydock::client::Client::unix(&drydockd.socket).map_err(|error| format!("drydockd {}: {error}", drydockd.publication))?,
-        );
-        // A drydockd that does not answer registers nothing: kinds naming it stay unmet.
-        let declarations = match drydock::api::ProviderApi::providers(&*client).await {
-            Ok(declarations) => declarations,
-            Err(error) => {
-                warn!(drydockd = %drydockd.publication, %error, "drydockd did not list its providers; kinds naming it stay unmet");
-                continue;
-            }
-        };
-        let instances = declarations.into_iter().map(|declaration| (declaration.provider, declaration.module)).collect();
-        register_drydock_providers(registry, client, instances, Some(drydockd.publication.clone()), &settings.lab_reach, &settings.capture)
-            .await?;
+    for ListedDrydockd { publication, api, instances } in drydockds {
+        register_drydock_providers(registry, api, instances, Some(publication), &settings.lab_reach, &settings.capture).await?;
     }
     Ok(())
 }
@@ -1888,7 +1985,7 @@ async fn register_drydock_providers(
     use flotilla_environment::environment::{drydock::DrydockEnvironmentProvider, EnvironmentProvider};
     for (name, module) in instances {
         if registry.environment_providers.contains_key(&name) {
-            return Err(format!("duplicate environment provider instance {name}"));
+            return Err(duplicate_instance(&name));
         }
         let adapter: Arc<dyn EnvironmentProvider> = Arc::new(
             DrydockEnvironmentProvider::new(

@@ -2009,6 +2009,14 @@ impl Aggregator {
         let resource = self.terminal_session_ref(session)?;
         let host = resource.host.clone().expect("terminal session read reference is host-qualified");
         let attachable = self.attachable(session);
+        // The session's facet as `flotilla attach` selects it: its launch under its home.
+        let facet = self.agent_session_home_of(session).zip(flotilla_resources::terminal_records::launch_of(&session.object)).and_then(
+            |(home, launch)| {
+                let address = flotilla_address::Address::root(flotilla_address::Kind::Host, home.as_str())
+                    .and_then(|host| host.child(flotilla_address::Kind::Terminal, launch));
+                address.ok().map(|address| address.to_string())
+            },
+        );
         let session = &session.object;
         if !is_independent_session(session) {
             return None;
@@ -2035,6 +2043,7 @@ impl Aggregator {
                 .maybe_repository_key(repository_key)
                 .host(host)
                 .maybe_attach(attach)
+                .maybe_facet(facet)
                 .maybe_cleat_endpoint(session.status.as_ref().and_then(|status| status.cleat_endpoint.clone()))
                 .phase(SessionPhase::Running)
                 .build(),
@@ -4207,15 +4216,20 @@ mod tests {
 
     /// The Host record `host`'s daemon writes about itself, running as node `node`.
     fn named_host(node: &str, host: &str) -> ResourceObject<flotilla_resources::Host> {
-        let identity = flotilla_protocol::HostIdentity {
+        let node = flotilla_protocol::NodeInfo::new(flotilla_protocol::NodeId::new(node), host);
+        let description = flotilla_protocol::HostSummary {
             environment_id: flotilla_protocol::EnvironmentId::host(flotilla_protocol::qualified_path::HostId::new(host)),
             host_name: Some(HostName::new(host)),
-            node: flotilla_protocol::NodeInfo::new(flotilla_protocol::NodeId::new(node), host),
+            node,
+            system: Default::default(),
+            inventory: Default::default(),
+            providers: Vec::new(),
+            environments: Vec::new(),
         };
         flotilla_provisioning_testkit::object::<flotilla_resources::Host>(
             host,
             flotilla_resources::HostSpec { display_name: host.into(), ..Default::default() },
-            flotilla_resources::HostStatus { description: Some(identity.into()), ..Default::default() },
+            flotilla_resources::HostStatus { description: Some(description), ..Default::default() },
         )
     }
 
@@ -4508,6 +4522,7 @@ mod tests {
             requested_at: chrono::DateTime::UNIX_EPOCH,
             reading: flotilla_protocol::LifecycleReading::Ready { identity: String::new() },
             degraded: None,
+            waiting: None,
             integration: (),
         }
     }
@@ -5412,6 +5427,7 @@ mod tests {
                         requested_at: chrono::DateTime::UNIX_EPOCH,
                         reading,
                         degraded: None,
+                        waiting: None,
                         integration: (),
                     });
                 }

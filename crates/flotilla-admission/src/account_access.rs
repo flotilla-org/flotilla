@@ -601,7 +601,7 @@ pub async fn bind_unbound(
 
 /// An explicit rebind (#3882 lifecycle): the old binding is closed and kept for attribution, and
 /// a new one opens by pin or draw for the requester. Its places see the new opening, remove the
-/// old copies and start a fresh harness session.
+/// old copies and restart the harness, which continues its conversation on the new account.
 #[allow(clippy::too_many_arguments)]
 pub async fn rebind(
     reads: &AccountAccessReads,

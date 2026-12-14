@@ -10,7 +10,7 @@ fn help_hooks_and_host_surface_refusal_are_standalone() {
         .parent()
         .unwrap()
         .join(format!("flotilla-vessel{}", std::env::consts::EXE_SUFFIX));
-    for args in [vec!["--help"], vec!["hook", "--help"], vec!["environment", "shell", "--help"]] {
+    for args in [vec!["--help"], vec!["hook", "--help"]] {
         let result = Command::new(&binary).args(args).output().unwrap();
         assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
     }

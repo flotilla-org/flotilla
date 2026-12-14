@@ -212,12 +212,16 @@ impl VesselRecords for CountedVessels {
         self.port().of_convoy(convoy)
     }
 
-    fn request(&self, request: &VesselLaunchRequest) -> Result<String, String> {
+    fn request(&self, request: &VesselLaunchRequest) -> Result<Option<String>, String> {
         self.port().request(request)
     }
 
     fn step(&self, name: &str, step: &VesselStep) -> Result<VesselRecord, String> {
         self.port().step(name, step)
+    }
+
+    fn realise(&self, name: &str, realisation: flotilla_resources::vessel_records::LeaseRealisation) -> Result<(), String> {
+        self.port().realise(name, realisation)
     }
 
     fn changes(&self) -> tokio::sync::broadcast::Receiver<VesselChange> {

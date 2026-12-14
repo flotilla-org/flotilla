@@ -35,7 +35,7 @@ fn notification_history_uses_configured_binding() {
 use crate::{
     app::{
         test_support::{key, stub_app},
-        PeerStatus, TuiHostState,
+        PendingAttach, TuiHostState,
     },
     table_view::{RowId, TableIntent, TableIssueStart},
 };
@@ -61,7 +61,7 @@ fn insert_peer_host(model: &mut crate::app::TuiModel, name: &str) {
             environment_id: environment_id.clone(),
             host_name: host_name.clone(),
             is_local: false,
-            status: PeerStatus::Connected,
+            linked: true,
             summary: flotilla_protocol::HostSummary {
                 environment_id,
                 host_name: Some(host_name),
@@ -133,6 +133,16 @@ fn convoy_open_pr_routes_with_repository_context() {
     assert_eq!(command.node_id, Some(NodeId::new("remote-host")));
     assert_eq!(command.context_repo, Some(RepoSelector::Identity(identity)));
     assert_eq!(command.action, CommandAction::OpenChangeRequest { id: "815".into() });
+}
+
+#[test]
+fn a_row_attach_views_its_reference_without_following() {
+    let mut app = stub_app();
+
+    app.execute_table_intent(TableIntent::Attach { reference: "host:kiwi/terminal:scratch".into() });
+
+    assert_eq!(app.pending_attach, Some(PendingAttach { reference: "host:kiwi/terminal:scratch".into(), follow: false }));
+    assert!(app.proto_commands.take_next().is_none());
 }
 
 #[test]

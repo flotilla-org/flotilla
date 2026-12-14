@@ -26,14 +26,15 @@ use flotilla_resources::{
 use flotilla_schema::{reads::carry, Identity, Kind, Timestamp};
 use flotilla_state_machines::{
     machines::convoy::{
-        AbandonCause, AddSeat, Authority, Convoy, ConvoyEdge, ConvoyLabel, ConvoyState, Declare, FailSeat, Keep, Link, LinkSource,
-        Progress, Promise, PromiseId, Reassign, Reject, Retract, SeatName, Submit, Unlink,
+        AbandonCause, AddSeat, Authority, Convoy, ConvoyEdge, ConvoyLabel, ConvoyRequest, ConvoyState, Declare, FailSeat, Keep, Link,
+        LinkSource, Progress, Promise, PromiseId, Reassign, Reject, Retract, SeatName, Submit, Unlink,
     },
-    Ref, Resource,
+    Ref, Resource, WriteError,
 };
 use flotilla_store::kind_ports::KindListed;
 
 use super::{
+    admitting::{Held, Uniqueness},
     convoy_map::{self as map, Crews},
     convoys::{Convoys, EditError, Retirement},
 };
@@ -58,6 +59,30 @@ const CHANGES: usize = 1024;
 impl ConvoyEngine {
     pub fn new(convoys: Arc<Convoys>, forges: Arc<dyn KindListed<Forge>>, clock: Arc<dyn flotilla_resources::Clock>) -> Self {
         Self { convoys, forges, clock, changes: tokio::sync::broadcast::channel(CHANGES).0 }
+    }
+
+    /// What `convoy`'s launch must hold alone among this home's open convoys: its project's role,
+    /// its branches and, for a continuation, the change requests it continues.
+    async fn uniqueness(&self, convoy: &ResourceObject<OldConvoy>, request: &ConvoyRequest) -> Result<Uniqueness, String> {
+        let produced: Vec<Subject> = match convoy.spec.continuation {
+            Some(_) => convoy
+                .spec
+                .declared_subjects()?
+                .into_iter()
+                .filter(|entry| entry.relationship == flotilla_protocol::Relationship::Produces)
+                .map(|entry| entry.subject)
+                .collect(),
+            None => Vec::new(),
+        };
+        let forges = if produced.is_empty() { Vec::new() } else { self.forges(&convoy.metadata.namespace).await? };
+        Ok(Uniqueness {
+            project: request.project.clone(),
+            role: (!request.role.is_empty()).then(|| request.role.as_str().into()),
+            address: flotilla_resources::convoy_address::convoy_address(&convoy.spec.role, &convoy.spec.project_ref),
+            continues: produced.iter().map(|subject| subject_address(subject, &forges)).collect::<Result<_, _>>()?,
+            branches: request.branches.clone(),
+            continuation: convoy.spec.continuation.is_some(),
+        })
     }
 
     /// The engine record of `convoy` at `home` (`None` for this one): one keyed read.
@@ -243,13 +268,14 @@ impl EngineConvoys for ConvoyEngine {
         if let Some(clash) = map::clash(&request) {
             return Err(format!("convoy `{launch}`: {clash}"));
         }
+        let rule = self.uniqueness(convoy, &request).await?;
         let project = request.project.clone();
         let (convoys, now) = (Arc::clone(&self.convoys), self.now());
         let named = launch.clone();
         let admitted = tokio::task::spawn_blocking(carry(move || {
             // Admission read the project; the engine's gate reads that record.
             convoys.world(|world| world.projects.put(&Ref::new(project.as_str()), ()));
-            convoys.create_reserved(&named, request, now)
+            convoys.create_reserved(&named, request, rule, now)
         }))
         .await
         .map_err(|error| error.to_string())?;
@@ -258,6 +284,7 @@ impl EngineConvoys for ConvoyEngine {
                 self.changed(&launch);
                 Ok(())
             }
+            Err(WriteError::Log(error)) if error.source().downcast_ref::<Held>().is_some() => Err(error.to_string()),
             Err(error) => match error.refusal() {
                 Some(refusal) => Err(format!("the engine refused convoy `{launch}`: {refusal:?}")),
                 None => Err(format!("convoy `{launch}` engine admission: {error:?}")),

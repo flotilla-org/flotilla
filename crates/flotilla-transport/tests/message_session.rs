@@ -12,13 +12,13 @@ async fn session_contract(pair: (MessageSession, MessageSession)) {
 
 async fn run_session_contract((left, right): (MessageSession, MessageSession)) {
     for id in [0, 1, u64::MAX] {
-        left.write(Message::Request { id, request: Request::GetTopology }).await.expect("send request");
-        right.write(Message::Request { id, request: Request::GetTopology }).await.expect("send response");
+        left.write(Message::Request { id, request: Request::GetStatus }).await.expect("send request");
+        right.write(Message::Request { id, request: Request::GetStatus }).await.expect("send response");
     }
     for id in [0, 1, u64::MAX] {
         for session in [&left, &right] {
             assert!(
-                matches!(session.read().await.expect("receive"), Some(Message::Request { id: received, request: Request::GetTopology }) if received == id)
+                matches!(session.read().await.expect("receive"), Some(Message::Request { id: received, request: Request::GetStatus }) if received == id)
             );
         }
     }
@@ -26,7 +26,7 @@ async fn run_session_contract((left, right): (MessageSession, MessageSession)) {
     assert!(left.read().await.expect("clean EOF").is_none());
     // Stream implementations may observe closure after a buffered write.
     for _ in 0..32 {
-        if left.write(Message::Request { id: 2, request: Request::GetTopology }).await.is_err() {
+        if left.write(Message::Request { id: 2, request: Request::GetStatus }).await.is_err() {
             return;
         }
         tokio::task::yield_now().await;
@@ -63,7 +63,7 @@ async fn prefix_and_wire_contract() {
 }
 
 async fn run_prefix_and_wire_contract() {
-    let message = Message::Request { id: 7, request: Request::GetTopology };
+    let message = Message::Request { id: 7, request: Request::GetStatus };
     let mut bytes = serde_json::to_vec(&message).expect("serialize");
     bytes.push(b'\n');
     for prefix_len in [0, 1, bytes.len() - 1, bytes.len()] {

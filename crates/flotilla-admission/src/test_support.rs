@@ -23,6 +23,8 @@ pub(crate) struct TestProjectOperations {
     /// The remote every inspected checkout reports; without one, inspection is unexpected.
     pub checkout_remote: Option<String>,
     pub tasks: std::sync::Mutex<Vec<ConvoyStartTask>>,
+    /// The clones Projects follow, as a host's `project-bootstraps.toml` holds them.
+    pub followed: std::sync::Mutex<Vec<flotilla_config::FollowedBootstrap>>,
 }
 #[async_trait]
 impl crate::project_ops::ProjectOperations for TestProjectOperations {
@@ -32,7 +34,7 @@ impl crate::project_ops::ProjectOperations for TestProjectOperations {
     async fn project_refresh(&self, _: &str) -> Result<(usize, bool, Vec<String>, Vec<String>), String> {
         panic!("no project edits")
     }
-    async fn project_register(&self, _: &str) -> Result<(String, usize), String> {
+    async fn project_register(&self, _: &str) -> Result<crate::project_ops::ProjectRegistration, String> {
         panic!("no project edits")
     }
     async fn image_check(
@@ -60,6 +62,18 @@ impl crate::project_ops::ProjectOperations for TestProjectOperations {
 
     fn remember_bootstrap_checkout(&self, _inspection: &RepositoryInspection) -> Result<(), String> {
         Ok(())
+    }
+    fn followed_bootstraps(&self) -> Result<Vec<flotilla_config::FollowedBootstrap>, String> {
+        Ok(self.followed.lock().unwrap().clone())
+    }
+    fn follow_bootstrap(&self, followed: flotilla_config::FollowedBootstrap) -> Result<(), String> {
+        let mut records = self.followed.lock().unwrap();
+        records.retain(|existing| existing.namespace != followed.namespace || existing.name != followed.name);
+        records.push(followed);
+        Ok(())
+    }
+    fn observation_roots(&self) -> Result<Vec<std::path::PathBuf>, String> {
+        Ok(Vec::new())
     }
     async fn repository_inspector(&self) -> Result<Arc<dyn RepositoryInspector>, String> {
         self.inspector.clone().ok_or_else(|| "unexpected repository_inspector".into())

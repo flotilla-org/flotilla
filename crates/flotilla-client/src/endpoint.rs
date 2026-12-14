@@ -145,6 +145,52 @@ impl SshEndpoint {
     }
 }
 
+impl SshEndpoint {
+    /// A byte stream to the remote daemon's socket, over ssh running the remote `daemon-bridge`,
+    /// for as long as the stream is held; ssh's own complaints go to this process's stderr.
+    pub fn bridge(&self) -> Result<Bridge, String> {
+        let mut child = Command::new(&self.ssh_program)
+            .args(self.ssh_args())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::inherit())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|error| format!("cannot start {}: {error}", PathBuf::from(&self.ssh_program).display()))?;
+        let stdin = child.stdin.take().expect("ssh stdin is piped");
+        let stdout = child.stdout.take().expect("ssh stdout is piped");
+        Ok(Bridge { stdin, stdout, _child: child })
+    }
+}
+
+/// A remote daemon's socket through ssh: reads are ssh's stdout, writes its stdin. Dropping it
+/// kills ssh.
+pub struct Bridge {
+    stdin: tokio::process::ChildStdin,
+    stdout: ChildStdout,
+    _child: Child,
+}
+
+impl AsyncRead for Bridge {
+    fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().stdout).poll_read(cx, buf)
+    }
+}
+
+impl tokio::io::AsyncWrite for Bridge {
+    fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.get_mut().stdin).poll_write(cx, buf)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().stdin).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().stdin).poll_shutdown(cx)
+    }
+}
+
 impl fmt::Display for SshEndpoint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.destination)?;

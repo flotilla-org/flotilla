@@ -464,36 +464,6 @@ async fn sequential_vessels_share_a_convoy_owned_worktree_checkout() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn unrelated_convoys_with_the_same_branch_use_distinct_worktree_paths() {
-    let home = &open_home();
-    let lease_engine = engine(home);
-    let one = admit_single_task(home, "convoy-one", "implement", "policy-shared-branch").await;
-    let two = admit_single_task(home, "convoy-two", "implement", "policy-shared-branch").await;
-    create_host_direct_kind(home, NAMESPACE, "policy-shared-branch", HOST_REF, "cleat").await;
-    create_ready_host_direct_environment(&lease_engine.environments, HOST_REF, "/Users/alice/dev/flotilla-repos");
-    let clone_name =
-        format!("clone-{}", clone_key(&canonicalize_repo_url(REPO_URL).expect("repo canonicalization"), &host_direct_env_name()));
-    create_ready_clone(&lease_engine.clones, &clone_name, REPO_URL, &host_direct_env_name(), "/tmp/clone");
-    let first = launch_workspace(home, &one, "implement").await;
-    let second = launch_workspace(home, &two, "implement").await;
-
-    let reconciler = test_vessel_reconciler(home);
-    reconciler.prepare(&first).await.expect("first dependencies");
-    reconciler.prepare(&second).await.expect("second dependencies");
-    let requested = requested_checkouts(lease_engine);
-    let (one_checkout, two_checkout) = (managed_checkout(home, &one, None).await, managed_checkout(home, &two, None).await);
-    let checkout_path = |checkout: &str| {
-        requested.get(checkout).and_then(|record| record.path().map(str::to_string)).expect("convoy should request a checkout")
-    };
-    let first_path = checkout_path(&one_checkout);
-    let second_path = checkout_path(&two_checkout);
-
-    assert_eq!(first_path, format!("/Users/alice/dev/flotilla-repos/{}/flotilla.feat-task-provisioning", slug(&one)));
-    assert_eq!(second_path, format!("/Users/alice/dev/flotilla-repos/{}/flotilla.feat-task-provisioning", slug(&two)));
-    assert_ne!(first_path, second_path);
-}
-
-#[tokio::test(start_paused = true)]
 async fn multi_repository_vessel_provisions_every_checkout_and_runs_crew_at_workspace_root() {
     let home = &open_home();
     let lease_engine = engine(home);
@@ -2555,6 +2525,8 @@ async fn a_vessel_reaches_ready_from_wakes_alone(#[case] remote: bool) {
         convoy_home: admitting.engine.home().to_owned(),
         work: "implement".to_owned(),
         host: HOST_REF.to_owned(),
+        realisation: None,
+        cap: None,
     });
     let session = || requested_terminals(lease_engine).into_iter().find(|terminal| terminal.vessel.as_deref() == Some(launch.as_str()));
 
@@ -2580,6 +2552,8 @@ async fn plan_launch(home: &EngineHome, convoy: &str, convoy_home: &str, work: &
         convoy_home: convoy_home.to_owned(),
         work: work.to_owned(),
         host: HOST_REF.to_owned(),
+        realisation: None,
+        cap: None,
     });
     test_vessel_reconciler(home).planning.plan(&launch).await.expect("a plan")
 }

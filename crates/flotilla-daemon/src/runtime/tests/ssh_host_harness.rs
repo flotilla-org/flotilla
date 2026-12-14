@@ -1284,7 +1284,7 @@ async fn a_revoked_binding_stops_the_session_and_deletes_its_copy() {
 }
 
 // Acceptance (#3907 rebind, at the place): a binding reopened after the delivery (a rebind)
-// has its old copy deleted and its session stopped, so the requester starts afresh.
+// has its old copy deleted and its session stopped, so the requester restarts on the new copy.
 #[tokio::test(start_paused = true)]
 async fn a_rebound_requester_loses_its_old_copy_and_session() {
     let tokens = TempDir::new().expect("token dir");

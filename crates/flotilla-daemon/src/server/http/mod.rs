@@ -6,6 +6,7 @@
 //! with `tower::ServiceExt::oneshot`.
 
 mod auth;
+mod call;
 mod commands;
 #[cfg(test)]
 mod hook_tests;
@@ -219,9 +220,15 @@ impl HttpRouter {
                 assert!(self.daemon.is_none(), "subject tables the daemon cannot describe: {undescribed}");
                 tracing::info!(%undescribed, "subject tables these stores do not hold");
             }
-            Arc::new(verbs::serve(registry, Arc::new(subjects)))
+            let homes: Arc<dyn verbs::Homes> = match &self.daemon {
+                Some(daemon) => Arc::new(verbs::commands::HomeCalls { daemon: Arc::clone(daemon) }),
+                None => Arc::new(verbs::commands::NoHomes),
+            };
+            Arc::new(verbs::serve(registry, Arc::new(subjects), homes))
         });
         self.derived = vec![Arc::new(verbs.tables())];
+        // A call to this home may carry a verb for it to run.
+        self.verbs = Some(Arc::clone(&verbs));
         let router = Router::new()
             .route("/", get(root::handle))
             .route("/metrics", get(metrics::handle))
@@ -236,10 +243,9 @@ impl HttpRouter {
             .route(LOGOUT_PATH, post(logout))
             .route(hooks::CLAUDE_CODE_HOOK_ROUTE, post(hooks::claude_code))
             .route(hooks::CODEX_HOOK_ROUTE, post(hooks::codex))
-            .route("/v1/commands", axum::routing::any(commands::handle))
+            .route("/v1/commands", axum::routing::any(commands_or_call))
             .route("/v1/commands/{id}", axum::routing::any(commands::handle))
             .route("/v1/status", axum::routing::any(commands::handle))
-            .route("/v1/topology", axum::routing::any(commands::handle))
             .route("/v1/repos", axum::routing::any(commands::handle))
             .route("/v1/repos/refresh", axum::routing::any(commands::handle))
             .route("/v1/artifacts", axum::routing::any(commands::handle))
@@ -252,6 +258,17 @@ impl HttpRouter {
         #[cfg(test)]
         let router = router.layer(middleware::from_fn(auth::inject_evidence));
         router
+    }
+}
+
+/// `/v1/commands`: a call when the request accepts only a sequence, else the command records.
+async fn commands_or_call(state: State<RouterState>, Extension(caller): Extension<CallerAuth>, request: Request) -> Response {
+    if call::is_call(&request) {
+        return call::handle(&state.0 .0, caller, request).await;
+    }
+    match rigging_http_wire::Encoding::negotiate(request.headers()) {
+        Ok(encoding) => commands::handle(state, Extension(caller), encoding, request).await,
+        Err(refused) => refused.respond(request.headers()),
     }
 }
 

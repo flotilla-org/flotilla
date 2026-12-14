@@ -1242,7 +1242,6 @@ mod tests {
             Arc::new(ConfigStore::with_base(root.join("other"))),
             fake_discovery(false),
             flotilla_protocol::HostName::new("other"),
-            Arc::new(flotilla_discovery_testkit::HostPeerOverlay::default()),
         )
         .await;
         other

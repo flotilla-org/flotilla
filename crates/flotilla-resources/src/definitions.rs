@@ -13,11 +13,11 @@ use std::collections::BTreeMap;
 
 use crate::{
     definition_provenance::{
-        BOOTSTRAP_COMMIT_ANNOTATION, BOOTSTRAP_REPOSITORY_ANNOTATION, CHARTER_REVISION_ANNOTATION, CHARTER_SCOPE_ANNOTATION,
-        CHARTER_SOURCE_ANNOTATION, DECLARATION_FILE, DECLARATION_FILE_ANNOTATION, MANIFEST_MANAGED_BY_VALUE, MANIFEST_PATH_ANNOTATION,
-        MANIFEST_RECONCILER_ROOT_ANNOTATION, MANIFEST_REVISION_ANNOTATION, MANIFEST_SOURCE_ANNOTATION, MATERIALIZED_PROJECT_ANNOTATION,
-        PROJECT_IMAGE_MANAGER, SOURCE_COMMIT_ANNOTATION, SOURCE_ENTRY_PATH_ANNOTATION, SOURCE_REPOSITORY_ANNOTATION,
-        WHOLE_REPOSITORY_PROJECT_MANAGER,
+        declaration_directory, declaration_file, BOOTSTRAP_COMMIT_ANNOTATION, BOOTSTRAP_REPOSITORY_ANNOTATION, CHARTER_REVISION_ANNOTATION,
+        CHARTER_SCOPE_ANNOTATION, CHARTER_SOURCE_ANNOTATION, DECLARATION_FILE_ANNOTATION, MANIFEST_MANAGED_BY_VALUE,
+        MANIFEST_PATH_ANNOTATION, MANIFEST_RECONCILER_ROOT_ANNOTATION, MANIFEST_REVISION_ANNOTATION, MANIFEST_SOURCE_ANNOTATION,
+        MATERIALIZED_PROJECT_ANNOTATION, PROJECT_IMAGE_MANAGER, SOURCE_COMMIT_ANNOTATION, SOURCE_ENTRY_PATH_ANNOTATION,
+        SOURCE_REPOSITORY_ANNOTATION, WHOLE_REPOSITORY_PROJECT_MANAGER,
     },
     CONVOY_LABEL, MANAGED_BY_LABEL, PREPARED_SNAPSHOT_LABEL, WORKFLOW_SNAPSHOT_KIND,
 };
@@ -59,8 +59,9 @@ pub enum DefinitionOrigin {
     /// A workflow snapshot admission prepared for `convoy`, which releases it. One a previous
     /// generation prepared, shared by its convoys, names none.
     Snapshot { convoy: Option<String> },
-    /// A Project project operations materialised from a repository's `project.yaml` declaration.
-    ProjectDeclaration { repository: String, commit: String },
+    /// A Project project operations materialised from a repository's `project.yaml` declaration:
+    /// the one at its root, or the one in `directory` (#4792).
+    ProjectDeclaration { repository: String, commit: String, directory: Option<String> },
     /// A Project project operations generated for one whole repository.
     WholeRepository,
 }
@@ -138,9 +139,13 @@ pub fn origin(labels: &BTreeMap<String, String>, annotations: &BTreeMap<String, 
     // A declaration-backed Project stays the declaration's even when a whole-repository label
     // survives from before its registration, as project operations read it.
     if annotations.contains_key(BOOTSTRAP_REPOSITORY_ANNOTATION) {
+        // Every writer stamps the declaration's file; a stamp without one names no directory, as
+        // every declaration was at its repository's root before #4792.
+        let directory = annotations.get(DECLARATION_FILE_ANNOTATION).map(|file| declaration_directory(file)).transpose()?.flatten();
         return Ok(DefinitionOrigin::ProjectDeclaration {
             repository: annotation(BOOTSTRAP_REPOSITORY_ANNOTATION)?,
             commit: annotation(BOOTSTRAP_COMMIT_ANNOTATION)?,
+            directory,
         });
     }
     if managed_by == Some(WHOLE_REPOSITORY_PROJECT_MANAGER) {
@@ -192,12 +197,12 @@ pub fn stamp(origin: &DefinitionOrigin) -> (BTreeMap<String, String>, BTreeMap<S
             labels.extend(convoy.iter().map(|convoy| (CONVOY_LABEL.to_owned(), convoy.clone())));
             (labels, BTreeMap::new())
         }
-        DefinitionOrigin::ProjectDeclaration { repository, commit } => (
+        DefinitionOrigin::ProjectDeclaration { repository, commit, directory } => (
             BTreeMap::new(),
             pairs(&[
                 (BOOTSTRAP_REPOSITORY_ANNOTATION, repository),
                 (BOOTSTRAP_COMMIT_ANNOTATION, commit),
-                (DECLARATION_FILE_ANNOTATION, DECLARATION_FILE),
+                (DECLARATION_FILE_ANNOTATION, &declaration_file(directory.as_deref())),
             ]),
         ),
         DefinitionOrigin::WholeRepository => (pairs(&[(MANAGED_BY_LABEL, WHOLE_REPOSITORY_PROJECT_MANAGER)]), BTreeMap::new()),
@@ -217,7 +222,7 @@ mod tests {
 
     // Behaviour (#3824 layer 2b-ii): every origin a writer can declare survives its stamps, so a
     // definition written with an origin reads back with it through the labels and annotations. A
-    // declaration's file is always `DECLARATION_FILE` (#4024).
+    // declaration's file is its repository root's `project.yaml` or a directory's (#4792).
     #[hegel::test]
     fn every_origin_reads_back_from_its_stamps(tc: hegel::TestCase) {
         let origin = match tc.draw(gs::integers::<u8>().min_value(0).max_value(6)) {
@@ -237,7 +242,11 @@ mod tests {
                 entry_path: tc.draw(gs::booleans()).then(|| text(&tc)),
             },
             3 => DefinitionOrigin::ProjectImage { project: text(&tc), commit: text(&tc) },
-            4 => DefinitionOrigin::ProjectDeclaration { repository: text(&tc), commit: text(&tc) },
+            4 => DefinitionOrigin::ProjectDeclaration {
+                repository: text(&tc),
+                commit: text(&tc),
+                directory: tc.draw(gs::sampled_from(vec![None, Some("porthole"), Some("ops/porthole")])).map(str::to_owned),
+            },
             5 => DefinitionOrigin::WholeRepository,
             _ => DefinitionOrigin::Snapshot { convoy: tc.draw(gs::booleans()).then(|| text(&tc)) },
         };

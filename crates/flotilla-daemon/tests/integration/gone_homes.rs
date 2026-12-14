@@ -33,7 +33,7 @@ async fn a_gone_home_is_forgotten_and_a_followed_or_own_home_is_not() {
         TestDaemon::builder().settings("host_name = \"gone\"\n").start()
     );
     let host = gone.list::<flotilla_resources::Host>().await.into_iter().map(|host| host.metadata.name).next().expect("gone's Host");
-    let peering = TestDaemon::peer(&here, &gone).await;
+    let peering = TestDaemon::link(&here, &gone).await;
     here.wait("gone's Host replicated", |record: &flotilla_resources::ResourceObject<flotilla_resources::Host>| {
         record.metadata.name == host
     })

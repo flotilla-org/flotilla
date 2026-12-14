@@ -37,14 +37,9 @@ async fn the_main_socket_is_published_and_republished_after_a_tender_restart() {
     fs::create_dir_all(dir.path().join("config")).expect("config directory");
     fs::write(dir.path().join("config/daemon.toml"), "machine_id = \"front-door-test\"\n").expect("daemon config");
     let config = Arc::new(ConfigStore::with_base(dir.path().join("config")));
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        config,
-        fake_discovery_with_provider_set(FakeDiscoveryProviders::new()),
-        HostName::new("kiwi"),
-        Arc::new(crate::peer::HostPeerOverlay::default()),
-    )
-    .await;
+    let daemon =
+        InProcessDaemon::new(Vec::new(), config, fake_discovery_with_provider_set(FakeDiscoveryProviders::new()), HostName::new("kiwi"))
+            .await;
     let socket = dir.path().join("flotilla.sock");
     let serving = tokio::spawn(crate::stopped_store::serve_resource_socket(UnixListener::bind(&socket).expect("main socket"), daemon));
     let health = RuntimeHealth::default();

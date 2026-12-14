@@ -786,7 +786,7 @@ fn an_unreadable_created_environment_is_left_made() {
         id: "vendor-7".into(),
         label: Some("crew".into()),
         provider: "reference".into(),
-        state: wire::Observation::Stopped { cause: None },
+        state: wire::Observation::Stopped { cause: None, kept: None },
         granted_size: None,
         egress: wire::Enforcement::Advisory,
         platform: None,

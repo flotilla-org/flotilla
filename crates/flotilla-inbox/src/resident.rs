@@ -10,7 +10,7 @@ use std::{
 use flotilla_schema::{Address, Timestamp};
 use flotilla_state_machines::{
     machines::{
-        convoy::{AdmittedPromise, ConvoyRequest, Duty, DutyId, DutyScope, PromiseId, Seat, SeatName},
+        convoy::{AdmittedPromise, ConvoyRequest, Duty, DutyId, DutyScope, HeldBranch, PromiseId, Seat, SeatName},
         message::*,
     },
     Resource, Transport,
@@ -101,8 +101,19 @@ pub(crate) fn resource(value: &Resource<Message>, receipts: Option<&BTreeMap<Rec
             MessageBody::Request(RequestBody::CheckoutInspection { remote: _ }) => 0,
             MessageBody::Request(RequestBody::ChangeRequestBranch { branch }) => branch.capacity(),
             MessageBody::Request(RequestBody::Convoy(request)) => {
-                let ConvoyRequest { launch_of, role, workflow_ref, admission, project, promises, duties, seats, priority: _, kinds } =
-                    request.as_ref();
+                let ConvoyRequest {
+                    launch_of,
+                    role,
+                    workflow_ref,
+                    admission,
+                    project,
+                    promises,
+                    duties,
+                    seats,
+                    priority: _,
+                    kinds,
+                    branches,
+                } = request.as_ref();
                 let nodes = |len: usize, slot: usize| if len == 0 { 0 } else { len.saturating_mul(2).max(11) * slot + (len / 5 + 1) * 96 };
                 let seat = |seat: &SeatName| seat.role.len() + seat.seat.len();
                 let scope = |duty: &Duty| match &duty.scope {
@@ -119,6 +130,8 @@ pub(crate) fn resource(value: &Resource<Message>, receipts: Option<&BTreeMap<Rec
                     + nodes(duties.len(), size_of::<(DutyId, Duty)>())
                     + duties.values().map(|d| seat(&d.owner) + scope(d) + d.terms.note.as_ref().map_or(0, String::capacity)).sum::<usize>()
                     + seats.capacity() * size_of::<Seat>()
+                    + branches.capacity() * size_of::<HeldBranch>()
+                    + branches.iter().map(|b| b.repository.len() + b.branch.len()).sum::<usize>()
                     + seats
                         .iter()
                         .map(|s| {

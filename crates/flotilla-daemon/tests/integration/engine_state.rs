@@ -20,7 +20,7 @@ async fn a_read_asking_for_a_writes_token_sees_that_write() {
         TestDaemon::builder().settings("host_name = \"tokens-a\"\n").start(),
         TestDaemon::builder().settings("host_name = \"tokens-b\"\n").start()
     );
-    let peering = TestDaemon::peer(&a, &b).await;
+    let peering = TestDaemon::link(&a, &b).await;
     peering.hold(&a.home());
     let before = a.written();
     let spec = catalog::cloud_fulfilment_kind();
