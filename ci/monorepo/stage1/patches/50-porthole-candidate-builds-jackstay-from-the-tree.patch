@@ -1,0 +1,430 @@
+From 6be2a117ab9083fe56207696f66cb8a8acaa77da Mon Sep 17 00:00:00 2001
+From: "flotilla-crew[bot]"
+ <309902803+flotilla-crew[bot]@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 16:52:51 +0000
+Subject: [PATCH] porthole: the fleet candidate builds jackstay from the tree
+
+build_candidate.py takes jackstay as the in-tree path dependency and records the
+tree commit with porthole's and jackstay's paths; the Forgejo candidate fetches
+flotilla-org/flotilla at that commit (input tree_sha). The manual smoke scripts
+find Cargo's target directory through cargo metadata.
+---
+ .../workflows/porthole-fleet-candidate.yml    | 33 ++++++++-------
+ porthole/docs/fleet-darwin.md                 | 26 +++++++-----
+ porthole/scripts/fleet/build_candidate.py     | 37 +++++++++-------
+ .../scripts/fleet/test_build_candidate.py     | 42 +++++++++++++------
+ .../scripts/manual-capture-transfer-smoke.sh  |  7 +++-
+ .../scripts/manual-native-viewer-smoke.sh     |  7 +++-
+ porthole/scripts/manual-terminal-smoke.sh     |  2 +-
+ porthole/scripts/manual-windows-smoke.ps1     | 17 ++++++--
+ .../scripts/windows-native-capture-smoke.ps1  | 19 +++++++--
+ 9 files changed, 124 insertions(+), 66 deletions(-)
+
+diff --git a/.forgejo/workflows/porthole-fleet-candidate.yml b/.forgejo/workflows/porthole-fleet-candidate.yml
+index 6af02d887..58dcc062b 100644
+--- a/.forgejo/workflows/porthole-fleet-candidate.yml
++++ b/.forgejo/workflows/porthole-fleet-candidate.yml
+@@ -3,8 +3,8 @@ name: 'porthole: Build Porthole fleet candidate'
+ on:
+   workflow_dispatch:
+     inputs:
+-      porthole_sha:
+-        description: Exact 40-character commit from flotilla-org/porthole
++      tree_sha:
++        description: Exact 40-character commit from flotilla-org/flotilla (the monorepo; Porthole is under porthole/)
+         required: true
+         type: string
+ 
+@@ -12,7 +12,7 @@ permissions:
+   contents: read
+ 
+ concurrency:
+-  group: porthole-fleet-${{ inputs.porthole_sha }}
++  group: porthole-fleet-${{ inputs.tree_sha }}
+   cancel-in-progress: false
+ 
+ jobs:
+@@ -21,17 +21,20 @@ jobs:
+     runs-on: darwin-aarch64
+     timeout-minutes: 120
+     env:
+-      PORTHOLE_SHA: ${{ inputs.porthole_sha }}
++      TREE_SHA: ${{ inputs.tree_sha }}
++      # Explicit so the cache paths below match where cargo writes; the
++      # builder reads it back through `cargo metadata` (target_directory).
++      CARGO_TARGET_DIR: ${{ github.workspace }}/source/porthole/target
+     steps:
+       - name: Fetch exact public source
+         shell: /bin/bash -e {0}
+         run: |
+           set -euo pipefail
+-          [[ "$PORTHOLE_SHA" =~ ^[0-9a-f]{40}$ ]]
++          [[ "$TREE_SHA" =~ ^[0-9a-f]{40}$ ]]
+           git init source
+-          git -C source remote add origin https://github.com/flotilla-org/porthole.git
+-          git -C source fetch --depth=1 origin "$PORTHOLE_SHA"
+-          test "$(git -C source rev-parse FETCH_HEAD)" = "$PORTHOLE_SHA"
++          git -C source remote add origin https://github.com/flotilla-org/flotilla.git
++          git -C source fetch --depth=1 origin "$TREE_SHA"
++          test "$(git -C source rev-parse FETCH_HEAD)" = "$TREE_SHA"
+           git -C source checkout --detach FETCH_HEAD
+ 
+       - name: Restore Cargo caches
+@@ -40,15 +43,15 @@ jobs:
+           path: |
+             ~/.cargo/registry
+             ~/.cargo/git
+-            source/target/release
+-          key: porthole-darwin-v1-${{ inputs.porthole_sha }}-${{ forgejo.run_id }}
++            source/porthole/target/release
++          key: porthole-darwin-v2-${{ inputs.tree_sha }}-${{ forgejo.run_id }}
+           restore-keys: |
+-            porthole-darwin-v1-${{ inputs.porthole_sha }}-
+-            porthole-darwin-v1-
++            porthole-darwin-v2-${{ inputs.tree_sha }}-
++            porthole-darwin-v2-
+ 
+       - name: Build unsigned candidate
+         shell: /bin/bash -e {0}
+-        run: python3 source/scripts/fleet/build_candidate.py --source-sha "$PORTHOLE_SHA" --output "$PWD/dist"
++        run: python3 source/porthole/scripts/fleet/build_candidate.py --source-sha "$TREE_SHA" --output "$PWD/dist"
+ 
+       - name: Save Cargo caches
+         uses: https://code.forgejo.org/actions/cache/save@6f8efc29b200d32929f49075959781ed54ec270c
+@@ -56,8 +59,8 @@ jobs:
+           path: |
+             ~/.cargo/registry
+             ~/.cargo/git
+-            source/target/release
+-          key: porthole-darwin-v1-${{ inputs.porthole_sha }}-${{ forgejo.run_id }}
++            source/porthole/target/release
++          key: porthole-darwin-v2-${{ inputs.tree_sha }}-${{ forgejo.run_id }}
+ 
+       - name: Upload candidate for seven days
+         uses: https://code.forgejo.org/actions/upload-artifact@a8a3f3ad30e3422c9c7b888a15615d19a852ae32
+diff --git a/porthole/docs/fleet-darwin.md b/porthole/docs/fleet-darwin.md
+index 118825100..19815f9df 100644
+--- a/porthole/docs/fleet-darwin.md
++++ b/porthole/docs/fleet-darwin.md
+@@ -7,17 +7,21 @@ independently; compatibility does not require identical Jackstay commits.
+ 
+ ## Candidate build
+ 
+-`.forgejo/workflows/fleet-candidate.yml` runs only on manual dispatch, with an
+-exact Porthole commit. The workflow fetches that public GitHub commit and runs
+-on the existing `darwin-aarch64` worker. GitHub continues to run PR checks.
+-The Forgejo mirror and the VM controller's repository allowlist must include
+-Porthole before dispatch will work.
+-
+-The candidate builder checks that the checkout is clean, resolves Jackstay
+-through locked Cargo metadata, and requires both Jackstay packages to use the
+-same exact canonical commit. The bridge is a Porthole workspace crate built
+-with `backend-macos` by the normal workspace build; its wire version is read
+-from this checkout, and the Jackstay C ABI from the pinned library. The
++`.forgejo/workflows/porthole-fleet-candidate.yml` (at the monorepo root) runs
++only on manual dispatch, with an exact `flotilla-org/flotilla` commit
++(`tree_sha`). The workflow fetches that public GitHub commit, builds in
++`source/porthole` with `CARGO_TARGET_DIR=source/porthole/target`, and runs on
++the existing `darwin-aarch64` worker. GitHub continues to run PR checks. The
++Forgejo mirror and the VM controller's repository allowlist must include
++the monorepo before dispatch will work.
++
++The candidate builder checks that the whole tree checkout is clean, resolves
++Jackstay through locked Cargo metadata, and requires both Jackstay packages to
++be the in-tree path dependency at `jackstay/`, so Jackstay is built at the same
++tree commit as Porthole. The manifest's `sources` records the tree commit and
++each project's path in the tree. The bridge is a Porthole workspace crate
++built with `backend-macos` by the normal workspace build; its wire version is
++read from this checkout, and the Jackstay C ABI from the in-tree library. The
+ builder packages these files:
+ 
+ ```text
+diff --git a/porthole/scripts/fleet/build_candidate.py b/porthole/scripts/fleet/build_candidate.py
+index 693ba8eee..031616d31 100644
+--- a/porthole/scripts/fleet/build_candidate.py
++++ b/porthole/scripts/fleet/build_candidate.py
+@@ -15,6 +15,7 @@ import tempfile
+ 
+ 
+ ROOT = Path(__file__).resolve().parents[2]
++TREE = ROOT.parent
+ NAME = "porthole-candidate-darwin-aarch64"
+ BINARIES = ("PortholeHelper", "portholed", "porthole", "jackstay-bridge")
+ RESOURCES = (
+@@ -41,24 +42,23 @@ def digest(path):
+ 
+ 
+ def resolved_jackstay(metadata):
++    # In the monorepo Jackstay is the in-tree sibling directory, built at the
++    # same tree commit as Porthole: a path dependency, never a git pin.
+     packages = [p for p in metadata["packages"] if p["name"] in ("jackstay", "jackstay-graph")]
+     if sorted(p["name"] for p in packages) != ["jackstay", "jackstay-graph"]:
+         raise ValueError("expected exactly one jackstay and jackstay-graph package")
+-    sources = {p["source"] for p in packages}
+-    if len(sources) != 1:
+-        raise ValueError("jackstay and jackstay-graph must resolve to the same source")
+-    match = re.fullmatch(
+-        r"git\+https://github.com/flotilla-org/jackstay\?rev=([0-9a-f]{40})#([0-9a-f]{40})",
+-        sources.pop() or "",
+-    )
+-    if not match or match[1] != match[2]:
+-        raise ValueError("Jackstay must resolve to its exact canonical 40-character pin")
+-    package = next(p for p in packages if p["name"] == "jackstay")
+-    return match[1], Path(package["manifest_path"]).parents[2]
++    if any(p["source"] is not None for p in packages):
++        raise ValueError("Jackstay must resolve to the in-tree path dependency")
++    tree = Path(metadata["workspace_root"])
++    jackstay = tree / "jackstay"
++    for package in packages:
++        if Path(package["manifest_path"]) != jackstay / "crates" / package["name"] / "Cargo.toml":
++            raise ValueError(f"{package['name']} must resolve to the tree's jackstay/ directory")
++    return jackstay.relative_to(tree).as_posix(), jackstay
+ 
+ 
+ def compatibility(jackstay, porthole):
+-    # The C ABI belongs to the pinned Jackstay library; the bridge and its wire
++    # The C ABI belongs to the in-tree Jackstay library; the bridge and its wire
+     # protocol are owned by this workspace (crates/jackstay-bridge).
+     header = (jackstay / "crates/jackstay/include/capture_transfer.h").read_text()
+     wire = (porthole / "crates/jackstay-bridge/src/wire.rs").read_text()
+@@ -143,8 +143,9 @@ def main():
+         parser.error("--source-sha must be a full lowercase commit")
+     if (platform.system(), platform.machine()) != ("Darwin", "arm64"):
+         parser.error("requires Darwin arm64")
+-    if output("git", "rev-parse", "HEAD") != args.source_sha or output("git", "status", "--porcelain"):
+-        parser.error("requires a clean checkout at --source-sha")
++    # The whole tree must be clean: Jackstay is built from the sibling directory.
++    if output("git", "rev-parse", "HEAD") != args.source_sha or output("git", "status", "--porcelain", cwd=TREE):
++        parser.error("requires a clean tree checkout at --source-sha")
+     identities = output("/usr/bin/security", "find-identity", "-v", "-p", "codesigning")
+     if not re.search(r"^\s*0 valid identities found\s*$", identities, re.MULTILINE):
+         parser.error("candidate worker must have no signing identities")
+@@ -157,7 +158,7 @@ def main():
+     env["CARGO_INCREMENTAL"] = "0"
+     metadata = json.loads(output("cargo", "metadata", "--format-version", "1", "--locked", env=env))
+     target_dir = Path(json.loads(output("cargo", "metadata", "--format-version", "1", "--no-deps", env=env))["target_directory"])
+-    revision, jackstay = resolved_jackstay(metadata)
++    jackstay_path, jackstay = resolved_jackstay(metadata)
+     versions = compatibility(jackstay, ROOT)
+     # A fresh module cache prevents serialized Swift/Clang modules referring
+     # to a previous VM's checkout. Only Cargo outputs are shared between runs.
+@@ -182,7 +183,11 @@ def main():
+             (bundle / relative).chmod(int(entry["mode"], 8))
+         manifest = {
+             "schema_version": 1, "kind": "porthole-fleet-candidate", "state": "requires-central-signing",
+-            "platform": "darwin-aarch64", "sources": {"porthole": args.source_sha, "jackstay": revision},
++            "platform": "darwin-aarch64", "sources": {
++                "tree": {"repository": "flotilla-org/flotilla", "commit": args.source_sha},
++                "porthole": {"commit": args.source_sha, "path": ROOT.relative_to(TREE).as_posix()},
++                "jackstay": {"commit": args.source_sha, "path": jackstay_path},
++            },
+             "compatibility": versions, "files": files,
+             "toolchain": {"rustc": output("rustc", "--version"), "xcode": output("xcodebuild", "-version")},
+         }
+diff --git a/porthole/scripts/fleet/test_build_candidate.py b/porthole/scripts/fleet/test_build_candidate.py
+index 829feab6f..c0328cc76 100644
+--- a/porthole/scripts/fleet/test_build_candidate.py
++++ b/porthole/scripts/fleet/test_build_candidate.py
+@@ -1,4 +1,7 @@
+ import copy
++import json
++import shutil
++import subprocess
+ from pathlib import Path
+ import tempfile
+ import unittest
+@@ -9,30 +12,45 @@ import build_candidate as candidate
+ 
+ class CandidateTests(unittest.TestCase):
+     def metadata(self):
+-        revision = "a" * 40
+-        return {"packages": [
+-            {"name": name, "source": f"git+https://github.com/flotilla-org/jackstay?rev={revision}#{revision}",
+-             "manifest_path": f"/checkout/crates/{name}/Cargo.toml"}
++        return {"workspace_root": "/tree", "packages": [
++            {"name": name, "source": None, "manifest_path": f"/tree/jackstay/crates/{name}/Cargo.toml"}
+             for name in ("jackstay", "jackstay-graph")
+         ]}
+ 
+-    def test_resolves_shared_exact_pin(self):
+-        self.assertEqual(candidate.resolved_jackstay(self.metadata()), ("a" * 40, Path("/checkout")))
++    def test_resolves_in_tree_path_dependency(self):
++        self.assertEqual(candidate.resolved_jackstay(self.metadata()), ("jackstay", Path("/tree/jackstay")))
+ 
+-    def test_rejects_drift_and_noncanonical_sources(self):
++    def test_rejects_git_sources_and_out_of_tree_paths(self):
+         original = self.metadata()
+-        for replacement in (None, "path+file:///tmp/jackstay", original["packages"][0]["source"].replace("#aaa", "#bbb"),
+-                            original["packages"][0]["source"].replace("flotilla-org", "other")):
++        revision = "a" * 40
++        for source in (f"git+https://github.com/flotilla-org/jackstay?rev={revision}#{revision}",
++                       "registry+https://github.com/rust-lang/crates.io-index"):
+             metadata = copy.deepcopy(original)
+             for package in metadata["packages"]:
+-                package["source"] = replacement
+-            with self.subTest(source=replacement), self.assertRaises(ValueError):
++                package["source"] = source
++            with self.subTest(source=source), self.assertRaises(ValueError):
++                candidate.resolved_jackstay(metadata)
++        for manifest in ("/elsewhere/jackstay/crates/jackstay/Cargo.toml", "/tree/vendor/jackstay/crates/jackstay/Cargo.toml"):
++            metadata = copy.deepcopy(original)
++            metadata["packages"][0]["manifest_path"] = manifest
++            with self.subTest(manifest=manifest), self.assertRaises(ValueError):
+                 candidate.resolved_jackstay(metadata)
+         metadata = copy.deepcopy(original)
+-        metadata["packages"][1]["source"] = None
++        metadata["packages"].pop()
+         with self.assertRaises(ValueError):
+             candidate.resolved_jackstay(metadata)
+ 
++    def test_resolves_real_tree_metadata(self):
++        if not shutil.which("cargo"):
++            self.skipTest("cargo not available")
++        try:
++            metadata = json.loads(subprocess.check_output(
++                ["cargo", "metadata", "--format-version", "1", "--offline"], cwd=candidate.ROOT, text=True,
++                stderr=subprocess.DEVNULL))
++        except subprocess.CalledProcessError:
++            self.skipTest("cargo metadata unavailable offline")
++        self.assertEqual(candidate.resolved_jackstay(metadata), ("jackstay", candidate.TREE / "jackstay"))
++
+     def test_compatibility_reads_abi_from_jackstay_and_wire_from_porthole(self):
+         with tempfile.TemporaryDirectory() as temporary:
+             jackstay = Path(temporary) / "jackstay"
+diff --git a/porthole/scripts/manual-capture-transfer-smoke.sh b/porthole/scripts/manual-capture-transfer-smoke.sh
+index 69499749f..f842b4186 100755
+--- a/porthole/scripts/manual-capture-transfer-smoke.sh
++++ b/porthole/scripts/manual-capture-transfer-smoke.sh
+@@ -22,7 +22,7 @@ Usage: $0 [--surface-id ID] [--frames N] [--skip-build]
+   --surface-id ID  Use an existing porthole surface id instead of attaching
+                    the current frontmost window.
+   --frames N       Exit the viewer after N frames (default: $FRAMES).
+-  --skip-build     Reuse an existing target/capture-viewer-sdl build.
++  --skip-build     Reuse an existing <cargo target dir>/capture-viewer-sdl build.
+ EOF
+ }
+ 
+@@ -72,6 +72,9 @@ for cmd in porthole jq; do
+     fi
+ done
+ 
++# Standalone: <repo>/target; in the monorepo: the workspace root's target (or CARGO_TARGET_DIR).
++TARGET_DIR="$(cargo metadata --format-version 1 --no-deps | jq -er .target_directory)"
++
+ if ! porthole info | grep -q "system permission accessibility: granted"; then
+     echo "Accessibility is not granted. Run: porthole onboard" >&2
+     exit 1
+@@ -102,7 +105,7 @@ if [[ -z "$session_id" || -z "$porthole_socket" ]]; then
+     exit 1
+ fi
+ 
+-target/capture-viewer-sdl/capture-viewer-sdl \
++"$TARGET_DIR/capture-viewer-sdl/capture-viewer-sdl" \
+     --porthole-socket "$porthole_socket" \
+     --session-id "$session_id" \
+     --frames "$FRAMES"
+diff --git a/porthole/scripts/manual-native-viewer-smoke.sh b/porthole/scripts/manual-native-viewer-smoke.sh
+index d6ef77226..2cc561717 100755
+--- a/porthole/scripts/manual-native-viewer-smoke.sh
++++ b/porthole/scripts/manual-native-viewer-smoke.sh
+@@ -32,7 +32,7 @@ Usage: $0 [--surface-id ID] [--frames N] [--skip-build]
+   --surface-id ID  Use an existing porthole surface id instead of attaching
+                    the current frontmost window.
+   --frames N       Exit the viewer after N presented frames (default: $FRAMES).
+-  --skip-build     Reuse an existing target/capture-viewer-sdl build.
++  --skip-build     Reuse an existing <cargo target dir>/capture-viewer-sdl build.
+ EOF
+ }
+ 
+@@ -63,6 +63,9 @@ for cmd in porthole jq cmake; do
+     fi
+ done
+ 
++# Standalone: <repo>/target; in the monorepo: the workspace root's target (or CARGO_TARGET_DIR).
++TARGET_DIR="$(cargo metadata --format-version 1 --no-deps | jq -er .target_directory)"
++
+ if ! porthole info | grep -q "system permission screen_recording: granted"; then
+     echo "Screen Recording is not granted. Run: porthole onboard" >&2
+     exit 1
+@@ -99,7 +102,7 @@ if [[ -z "$mach_service" || -z "$attach_token" ]]; then
+     exit 1
+ fi
+ 
+-target/capture-viewer-sdl/capture-viewer-sdl \
++"$TARGET_DIR/capture-viewer-sdl/capture-viewer-sdl" \
+     --native \
+     --mach-service "$mach_service" \
+     --token "$attach_token" \
+diff --git a/porthole/scripts/manual-terminal-smoke.sh b/porthole/scripts/manual-terminal-smoke.sh
+index 0d3922172..0dd5d2306 100755
+--- a/porthole/scripts/manual-terminal-smoke.sh
++++ b/porthole/scripts/manual-terminal-smoke.sh
+@@ -18,7 +18,7 @@ OUT="${OUT:-/tmp/porthole-smoke}"
+ 
+ if ! command -v porthole >/dev/null; then
+     echo "porthole not on PATH. Either install via the .app bundle's symlink or run:" >&2
+-    echo "    export PATH=\$PWD/target/debug/Porthole.app/Contents/MacOS:\$PATH" >&2
++    echo '    export PATH="$(cargo metadata --format-version 1 --no-deps | jq -r .target_directory)/debug/Porthole.app/Contents/MacOS:$PATH"' >&2
+     exit 1
+ fi
+ if ! command -v jq >/dev/null; then
+diff --git a/porthole/scripts/manual-windows-smoke.ps1 b/porthole/scripts/manual-windows-smoke.ps1
+index e8cd40272..e4ec91854 100644
+--- a/porthole/scripts/manual-windows-smoke.ps1
++++ b/porthole/scripts/manual-windows-smoke.ps1
+@@ -1,10 +1,21 @@
+ param([string]$EvidenceDir = (Join-Path $PSScriptRoot '..\target\windows-117-evidence'))
+ $ErrorActionPreference = 'Stop'
+ $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
++# Cargo's target directory: <repo>\target standalone, the workspace root's
++# target in the monorepo, or CARGO_TARGET_DIR when set.
++function Get-CargoTargetDirectory([string]$Directory) {
++    Push-Location -LiteralPath $Directory
++    try { $metadata = (cargo metadata --format-version 1 --no-deps) -join "`n" } finally { Pop-Location }
++    if ($LASTEXITCODE -ne 0) { throw "cargo metadata failed in $Directory" }
++    # Parse only this field: the full workspace document is large.
++    if ($metadata -notmatch '"target_directory":("(?:[^"\\]|\\.)*")') { throw 'cargo metadata has no target_directory' }
++    return ('{"t":' + $Matches[1] + '}' | ConvertFrom-Json).t
++}
++$target = Get-CargoTargetDirectory $repo
+ $EvidenceDir = [IO.Path]::GetFullPath($EvidenceDir)
+-$cli = Join-Path $repo 'target\debug\porthole.exe'
+-$daemonExe = Join-Path $repo 'target\debug\portholed.exe'
+-$fixture = Join-Path $repo 'target\debug\examples\desktop_fixture.exe'
++$cli = Join-Path $target 'debug\porthole.exe'
++$daemonExe = Join-Path $target 'debug\portholed.exe'
++$fixture = Join-Path $target 'debug\examples\desktop_fixture.exe'
+ foreach ($file in @($cli, $daemonExe, $fixture)) { if (!(Test-Path -LiteralPath $file)) { throw "Build first: missing $file" } }
+ $session = (Get-Process -Id $PID).SessionId
+ if ($session -eq 0 -or !(Get-Process explorer | Where-Object SessionId -EQ $session)) { throw 'Run inside the existing explorer GUI session.' }
+diff --git a/porthole/scripts/windows-native-capture-smoke.ps1 b/porthole/scripts/windows-native-capture-smoke.ps1
+index 3980d5ebe..407c8b9dc 100644
+--- a/porthole/scripts/windows-native-capture-smoke.ps1
++++ b/porthole/scripts/windows-native-capture-smoke.ps1
+@@ -43,11 +43,22 @@ param(
+ )
+ $ErrorActionPreference = 'Stop'
+ $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
++# Cargo's target directory: <repo>\target standalone, the workspace root's
++# target in the monorepo, or CARGO_TARGET_DIR when set.
++function Get-CargoTargetDirectory([string]$Directory) {
++    Push-Location -LiteralPath $Directory
++    try { $metadata = (cargo metadata --format-version 1 --no-deps) -join "`n" } finally { Pop-Location }
++    if ($LASTEXITCODE -ne 0) { throw "cargo metadata failed in $Directory" }
++    # Parse only this field: the full workspace document is large.
++    if ($metadata -notmatch '"target_directory":("(?:[^"\\]|\\.)*")') { throw 'cargo metadata has no target_directory' }
++    return ('{"t":' + $Matches[1] + '}' | ConvertFrom-Json).t
++}
++$target = Get-CargoTargetDirectory $repo
+ $EvidenceDir = [IO.Path]::GetFullPath($EvidenceDir)
+-$cli = Join-Path $repo 'target\debug\porthole.exe'
+-$server = Join-Path $repo 'target\debug\examples\windows_capture_server.exe'
+-$consumerExe = Join-Path $repo 'target\debug\examples\windows_native_capture_consumer.exe'
+-$fixture = Join-Path $repo 'target\debug\examples\capture_fixture.exe'
++$cli = Join-Path $target 'debug\porthole.exe'
++$server = Join-Path $target 'debug\examples\windows_capture_server.exe'
++$consumerExe = Join-Path $target 'debug\examples\windows_native_capture_consumer.exe'
++$fixture = Join-Path $target 'debug\examples\capture_fixture.exe'
+ $log = Join-Path $EvidenceDir 'commands.txt'
+ $watchLog = Join-Path $EvidenceDir 'status-watch.log'
+ $transitionsLog = Join-Path $EvidenceDir 'status-transitions.jsonl'

@@ -1,0 +1,137 @@
+From bfbba81c53f06734ef84456babe1db91a0573c12 Mon Sep 17 00:00:00 2001
+From: "flotilla-crew[bot]"
+ <309902803+flotilla-crew[bot]@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 16:52:51 +0000
+Subject: [PATCH] jackstay: viewers and smoke scripts find Cargo's target
+ directory
+
+The capture viewers' CMake resolves -DJACKSTAY_TARGET_DIR, CARGO_TARGET_DIR,
+cargo metadata, then jackstay/target. The smoke scripts build jackstay's
+packages by name: --workspace is every project in the tree.
+---
+ jackstay/scripts/smoke-viewer.ps1             |  7 ++--
+ jackstay/scripts/smoke-viewer.sh              |  6 ++--
+ .../tools/capture-viewer-d3d11/CMakeLists.txt |  5 ++-
+ .../tools/capture-viewer-sdl/CMakeLists.txt   |  5 +--
+ jackstay/tools/cmake/JackstayTargetDir.cmake  | 35 +++++++++++++++++++
+ 5 files changed, 51 insertions(+), 7 deletions(-)
+ create mode 100644 jackstay/tools/cmake/JackstayTargetDir.cmake
+
+diff --git a/jackstay/scripts/smoke-viewer.ps1 b/jackstay/scripts/smoke-viewer.ps1
+index bc8d1d565..6ba8fe769 100644
+--- a/jackstay/scripts/smoke-viewer.ps1
++++ b/jackstay/scripts/smoke-viewer.ps1
+@@ -48,13 +48,16 @@ function Find-CMake {
+ 
+ if (-not $SkipBuild) {
+   # --lib: the cdylib the viewer links; --examples alone does not refresh it.
+-  Invoke-Checked cargo @('build', '--workspace', '--locked', '--features', 'backend-windows', '--lib', '--examples')
++  # jackstay's packages by name: in the monorepo tree `--workspace` is every project.
++  Invoke-Checked cargo @('build', '-p', 'jackstay', '-p', 'jackstay-graph', '-p', 'jackstay-net', '-p', 'jackstay-producer', '--locked', '--features', 'jackstay/backend-windows', '--lib', '--examples')
+   $cmake = Find-CMake
+   Invoke-Checked $cmake @('-S', 'tools/capture-viewer-d3d11', '-B', 'build/viewer-d3d11')
+   Invoke-Checked $cmake @('--build', 'build/viewer-d3d11', '--config', 'Debug')
+ }
+ $viewer = Join-Path $root 'build\viewer-d3d11\Debug\capture-viewer-d3d11.exe'
+-$sourceExe = Join-Path $root 'target\debug\examples\d3d11_source.exe'
++# Cargo's target directory: the monorepo root's, or CARGO_TARGET_DIR.
++$targetDir = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).target_directory
++$sourceExe = Join-Path $targetDir 'debug\examples\d3d11_source.exe'
+ 
+ $name = "jackstay-smoke-$PID-$(Get-Random)"
+ $scratch = Join-Path ([IO.Path]::GetTempPath()) $name
+diff --git a/jackstay/scripts/smoke-viewer.sh b/jackstay/scripts/smoke-viewer.sh
+index 036c3e5ef..8a881e27d 100755
+--- a/jackstay/scripts/smoke-viewer.sh
++++ b/jackstay/scripts/smoke-viewer.sh
+@@ -2,9 +2,11 @@
+ set -euo pipefail
+ jackstay_root="$(cd "$(dirname "$0")/.." && pwd)"
+ cd "$jackstay_root"
++# jackstay's packages by name: in the monorepo tree `--workspace` is every project.
++packages=(-p jackstay -p jackstay-graph -p jackstay-net -p jackstay-producer)
+ case "$(uname -s)" in
+-  Darwin) cargo build --workspace --locked --features backend-macos ;;
+-  Linux) cargo build --workspace --locked ;;
++  Darwin) cargo build "${packages[@]}" --locked --features jackstay/backend-macos ;;
++  Linux) cargo build "${packages[@]}" --locked ;;
+   *) echo "SDL reference viewer supports macOS and Linux; on Windows run scripts/smoke-viewer.ps1" >&2; exit 1 ;;
+ esac
+ cmake -S tools/capture-viewer-sdl -B build/viewer
+diff --git a/jackstay/tools/capture-viewer-d3d11/CMakeLists.txt b/jackstay/tools/capture-viewer-d3d11/CMakeLists.txt
+index 8390e86f5..6d7554654 100644
+--- a/jackstay/tools/capture-viewer-d3d11/CMakeLists.txt
++++ b/jackstay/tools/capture-viewer-d3d11/CMakeLists.txt
+@@ -13,7 +13,10 @@ get_filename_component(JACKSTAY_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUT
+ set(JACKSTAY_INCLUDE_DIR "${JACKSTAY_ROOT}/crates/jackstay/include" CACHE PATH "Jackstay public headers")
+ # The import library of a backend-windows build: the D3D11 entry points exist
+ # only there.
+-set(JACKSTAY_LIB "${JACKSTAY_ROOT}/target/debug/jackstay.dll.lib" CACHE FILEPATH "Jackstay import library")
++if(NOT JACKSTAY_LIB)
++  include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/JackstayTargetDir.cmake")
++  set(JACKSTAY_LIB "${JACKSTAY_TARGET_DIR}/debug/jackstay.dll.lib" CACHE FILEPATH "Jackstay import library")
++endif()
+ if(NOT EXISTS "${JACKSTAY_LIB}")
+   message(FATAL_ERROR "Build Jackstay first with --features backend-windows, or set JACKSTAY_LIB to its jackstay.dll.lib")
+ endif()
+diff --git a/jackstay/tools/capture-viewer-sdl/CMakeLists.txt b/jackstay/tools/capture-viewer-sdl/CMakeLists.txt
+index 2924776b5..69d977a74 100644
+--- a/jackstay/tools/capture-viewer-sdl/CMakeLists.txt
++++ b/jackstay/tools/capture-viewer-sdl/CMakeLists.txt
+@@ -16,12 +16,13 @@ pkg_check_modules(SDL2 REQUIRED sdl2)
+ get_filename_component(JACKSTAY_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+ set(JACKSTAY_INCLUDE_DIR "${JACKSTAY_ROOT}/crates/jackstay/include" CACHE PATH "Jackstay public headers")
+ if(NOT JACKSTAY_LIB)
++  include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/JackstayTargetDir.cmake")
+   if(APPLE)
+-    set(JACKSTAY_LIB "${JACKSTAY_ROOT}/target/debug/libjackstay.dylib")
++    set(JACKSTAY_LIB "${JACKSTAY_TARGET_DIR}/debug/libjackstay.dylib")
+   elseif(WIN32)
+     message(FATAL_ERROR "The SDL reference viewer supports macOS and Linux; on Windows use tools/capture-viewer-d3d11")
+   else()
+-    set(JACKSTAY_LIB "${JACKSTAY_ROOT}/target/debug/libjackstay.so")
++    set(JACKSTAY_LIB "${JACKSTAY_TARGET_DIR}/debug/libjackstay.so")
+   endif()
+ endif()
+ if(NOT EXISTS "${JACKSTAY_LIB}")
+diff --git a/jackstay/tools/cmake/JackstayTargetDir.cmake b/jackstay/tools/cmake/JackstayTargetDir.cmake
+new file mode 100644
+index 000000000..3febde6fd
+--- /dev/null
++++ b/jackstay/tools/cmake/JackstayTargetDir.cmake
+@@ -0,0 +1,35 @@
++# Sets JACKSTAY_TARGET_DIR to the Cargo target directory that holds the
++# Jackstay build of JACKSTAY_ROOT, unless it is already set (-D).
++#
++# Order: CARGO_TARGET_DIR (relative values resolve against JACKSTAY_ROOT, the
++# directory Jackstay's scripts and CI run cargo from), then
++# `cargo metadata` (target_directory; covers a workspace above JACKSTAY_ROOT,
++# such as the monorepo root, and .cargo/config build.target-dir), then
++# JACKSTAY_ROOT/target.
++if(NOT JACKSTAY_TARGET_DIR)
++  if(NOT "$ENV{CARGO_TARGET_DIR}" STREQUAL "")
++    get_filename_component(JACKSTAY_TARGET_DIR "$ENV{CARGO_TARGET_DIR}" ABSOLUTE BASE_DIR "${JACKSTAY_ROOT}")
++  else()
++    find_program(CARGO_EXECUTABLE cargo)
++    if(CARGO_EXECUTABLE)
++      execute_process(
++        COMMAND "${CARGO_EXECUTABLE}" metadata --format-version 1 --no-deps --offline
++        WORKING_DIRECTORY "${JACKSTAY_ROOT}"
++        OUTPUT_VARIABLE _jackstay_metadata
++        RESULT_VARIABLE _jackstay_metadata_result
++        ERROR_QUIET)
++      if(_jackstay_metadata_result EQUAL 0)
++        string(JSON JACKSTAY_TARGET_DIR ERROR_VARIABLE _jackstay_json_error
++          GET "${_jackstay_metadata}" target_directory)
++        if(_jackstay_json_error)
++          unset(JACKSTAY_TARGET_DIR)
++        endif()
++      endif()
++    endif()
++    if(NOT JACKSTAY_TARGET_DIR)
++      set(JACKSTAY_TARGET_DIR "${JACKSTAY_ROOT}/target")
++    endif()
++  endif()
++  file(TO_CMAKE_PATH "${JACKSTAY_TARGET_DIR}" JACKSTAY_TARGET_DIR)
++endif()
++message(STATUS "Jackstay Cargo target directory: ${JACKSTAY_TARGET_DIR}")
