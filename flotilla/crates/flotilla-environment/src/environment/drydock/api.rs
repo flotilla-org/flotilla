@@ -32,6 +32,14 @@ pub trait ProviderApi: Send + Sync {
     async fn reach_kind(&self, provider: &str, id: &str) -> ApiResult<ReachKind>;
     /// A connection to the vessel's agent that drydock's host carries (a relay reach).
     async fn relay(&self, provider: &str, id: &str) -> ApiResult<ByteStream>;
+    /// Suspend the vessel; drydockd answers once the vendor has stopped it.
+    async fn suspend(&self, _provider: &str, _id: &str) -> ApiResult<ResumeToken> {
+        Err(ApiError::not_found("unknown route"))
+    }
+    /// Resume a suspended vessel; drydockd answers once the vendor runs it again.
+    async fn resume(&self, _provider: &str, _id: &str, _token: &ResumeToken) -> ApiResult<()> {
+        Err(ApiError::not_found("unknown route"))
+    }
     /// Capture the vessel's egress to a proxy on drydock's machine.
     async fn put_egress(&self, _provider: &str, _id: &str, _request: &EgressCaptureRequest) -> ApiResult<EgressCapture> {
         Err(ApiError::not_found("unknown route"))
@@ -168,6 +176,30 @@ pub struct Capabilities {
     pub remaps_users: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub egress: Option<EgressCapability>,
+    #[serde(default)]
+    pub suspend_resume: bool,
+    /// Whether a suspend keeps the vessel's processes and memory; absent where the module does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suspend_preserves_memory: Option<bool>,
+    #[serde(default)]
+    pub semantics: Semantics,
+}
+/// What the module's operations guarantee, as far as this adapter reads it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Semantics {
+    /// The resume token is the environment's id, and resume ignores it.
+    #[serde(default)]
+    pub token_is_id: bool,
+}
+/// What resumes a suspended vessel. A secret: it never reaches a `Debug` rendering or the store.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResumeToken {
+    pub token: String,
+}
+impl std::fmt::Debug for ResumeToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResumeToken").finish_non_exhaustive()
+    }
 }
 /// How a guest's traffic can leave, as far as this adapter reads it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

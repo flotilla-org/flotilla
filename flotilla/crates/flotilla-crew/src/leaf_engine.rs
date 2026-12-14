@@ -234,6 +234,10 @@ struct LeafSubscriptionTableInner {
     issues: IssueRefresher,
     reconciler_tx: broadcast::Sender<String>,
     turn_delivery: Mutex<Arc<dyn TurnDeliveryActuator>>,
+    /// Which vessels may be suspended while their crews wait.
+    vessel_suspension: Mutex<Arc<dyn crate::ports::VesselSuspension>>,
+    /// Each vessel's last activity sample read, by vessel launch.
+    activity_samples: std::sync::Mutex<HashMap<String, suspension::Sample>>,
     episode_limit: u32,
     /// Turn-delivery failures awaiting their convoy's single status write (#3455).
     pending_failures: turn_delivery::PendingFailureMap,
@@ -350,6 +354,8 @@ impl LeafSubscriptionTable {
                 issues,
                 reconciler_tx,
                 turn_delivery: Mutex::new(Arc::new(UnavailableTurnDeliveryActuator)),
+                vessel_suspension: Mutex::new(Arc::new(crate::ports::NoSuspension)),
+                activity_samples: Default::default(),
                 episode_limit,
                 pending_failures: Default::default(),
                 decisions: Default::default(),
@@ -376,6 +382,10 @@ impl LeafSubscriptionTable {
 
     pub async fn set_turn_delivery_actuator(&self, actuator: Arc<dyn TurnDeliveryActuator>) {
         *self.inner.turn_delivery.lock().await = actuator;
+    }
+
+    pub async fn set_vessel_suspension(&self, suspension: Arc<dyn crate::ports::VesselSuspension>) {
+        *self.inner.vessel_suspension.lock().await = suspension;
     }
 
     /// The convoys the leaf rows wake, for their controller: the rows follow their inputs and the
@@ -462,6 +472,7 @@ mod sources;
 mod stalls;
 mod subscriptions;
 mod supervision;
+mod suspension;
 pub(crate) use supervision::EscalationAdmission;
 mod turn_delivery;
 mod wake;

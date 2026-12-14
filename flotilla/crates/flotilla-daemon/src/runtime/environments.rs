@@ -402,6 +402,8 @@ async fn reconcile_cloud_environment(state: &Arc<ControllerRuntimeState>, enviro
     };
     match handle {
         Some(handle) => match handle.observe().await.state {
+            // Suspended while its crew waits: a delivery resumes it.
+            observed if super::suspension::suspended(handle.as_ref(), &observed) => Ok(()),
             ObservationState::Running => {
                 if cached.is_none() {
                     if let Err(error) = super::provider_path::provision(state, &environment.name, &environment.spec).await {
@@ -503,6 +505,9 @@ pub(super) async fn backing_gone_now(state: &Arc<ControllerRuntimeState>, env_re
         None => format!("environment {env_ref} is gone from its provider's inventory"),
         Some(handle) => {
             let observed = handle.observe().await;
+            if super::suspension::suspended(handle.as_ref(), &observed.state) {
+                return None;
+            }
             match (observed.runtime.as_ref().and_then(|runtime| runtime.termination.as_ref()), &observed.state) {
                 (Some(termination), _) => format!("environment {env_ref} {termination}"),
                 (None, state @ (ObservationState::Stopped { .. } | ObservationState::Gone { .. })) => {

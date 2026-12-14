@@ -365,8 +365,7 @@ impl super::LeafSubscriptionTable {
                 .references(vec![super::stalls::convoy_reference(convoy)?])
                 .maybe_stall_of((rung != StallRung::Operator).then(|| super::stalls::stall_of(convoy, stalled)))
                 .build();
-            let actuator = self.inner.turn_delivery.lock().await.clone();
-            let admission = match actuator.deliver(&intent).await {
+            let admission = match self.deliver(&intent).await {
                 Ok(admission) => admission,
                 Err(reason) => {
                     return Ok(EscalationAdmission::Refused(Box::new(CommandValue::CrewEscalationRefused {
