@@ -3844,6 +3844,11 @@ impl InProcessDaemon {
         self.crew.reap(namespace, name).await
     }
 
+    /// The fleet's dispatch weights, which the `fleet.*` verbs edit (#4783).
+    pub fn dispatch_weights(&self) -> Arc<dyn flotilla_store::kind_ports::KindKeyed<flotilla_resources::DispatchWeights>> {
+        self.admission.kinds().dispatch_weights.clone()
+    }
+
     pub fn admission_free_space_floor_bytes(&self) -> Result<u64, String> {
         self.admission.admission_free_space_floor_bytes()
     }
@@ -6624,5 +6629,6 @@ fn admission_kinds(reads: &flotilla_read_surface::ResourceReads) -> flotilla_adm
         terminals: reads.listed(),
         change_requests: reads.listed(),
         vessels: reads.listed(),
+        dispatch_weights: reads.listed(),
     }
 }

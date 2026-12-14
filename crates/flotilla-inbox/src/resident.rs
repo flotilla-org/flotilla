@@ -10,7 +10,7 @@ use std::{
 use flotilla_schema::{Address, Timestamp};
 use flotilla_state_machines::{
     machines::{
-        convoy::{AdmittedPromise, ConvoyRequest, Duty, DutyId, DutyScope, HeldBranch, PromiseId, Seat, SeatName},
+        convoy::{AdmittedPromise, ConvoyRequest, Duty, DutyId, DutyScope, FeatureSource, HeldBranch, PromiseId, Seat, SeatName},
         message::*,
     },
     Resource, Transport,
@@ -113,6 +113,7 @@ pub(crate) fn resource(value: &Resource<Message>, receipts: Option<&BTreeMap<Rec
                     priority: _,
                     kinds,
                     branches,
+                    features,
                 } = request.as_ref();
                 let nodes = |len: usize, slot: usize| if len == 0 { 0 } else { len.saturating_mul(2).max(11) * slot + (len / 5 + 1) * 96 };
                 let seat = |seat: &SeatName| seat.role.len() + seat.seat.len();
@@ -127,6 +128,8 @@ pub(crate) fn resource(value: &Resource<Message>, receipts: Option<&BTreeMap<Rec
                     + heap_address(project)
                     + nodes(promises.len(), size_of::<(PromiseId, AdmittedPromise)>())
                     + promises.values().map(|p| p.kind.capacity() + heap_address(&p.target) + seat(&p.owner)).sum::<usize>()
+                    + nodes(features.len(), size_of::<(String, FeatureSource)>())
+                    + features.keys().map(String::capacity).sum::<usize>()
                     + nodes(duties.len(), size_of::<(DutyId, Duty)>())
                     + duties.values().map(|d| seat(&d.owner) + scope(d) + d.terms.note.as_ref().map_or(0, String::capacity)).sum::<usize>()
                     + seats.capacity() * size_of::<Seat>()

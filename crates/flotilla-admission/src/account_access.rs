@@ -12,7 +12,7 @@ use std::{
 
 use flotilla_agent::{
     account_access::{AccountProvisioners, EnvironmentKind},
-    adapter::CapabilityTable,
+    adapter::AgentRequirement,
 };
 use flotilla_protocol::{PlacementDecision, PlacementTargetHost};
 use flotilla_resources::{
@@ -109,12 +109,11 @@ pub fn plan_refusal(workflow: &WorkflowTemplateSpec, kind: EnvironmentKind) -> R
 
 /// The requesters in a workflow whose items declare account access.
 fn requesters(workflow: &WorkflowTemplateSpec) -> Result<Vec<Requester>, String> {
-    let capabilities = CapabilityTable::seeded();
     let mut requesters = Vec::new();
     for vessel in &workflow.vessels {
         for crew in &vessel.crew {
             let CrewSource::Agent { selector, .. } = &crew.source else { continue };
-            let requirement = capabilities.resolve_selector(selector)?;
+            let requirement = AgentRequirement::of_selector(selector)?;
             if let Some(access) = requirement.account_access() {
                 requesters.push(Requester {
                     vessel: vessel.name.clone(),
