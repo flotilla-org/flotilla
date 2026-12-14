@@ -210,3 +210,7 @@ inside the consumer-death test.
 
 See [source history](docs/source-history.md) for the filtered import and commit
 map, and [live macOS evidence](docs/live-macos.md) for presenter validation.
+
+## License
+
+Dual-licensed under the Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE)) or the MIT license ([LICENSE-MIT](LICENSE-MIT)), at your option.

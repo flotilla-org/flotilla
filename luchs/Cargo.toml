@@ -6,6 +6,7 @@ members = ["crates/luchs"]
 edition = "2024"
 rust-version = "1.99"
 repository = "https://github.com/flotilla-org/luchs"
+license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 # Keep Jackstay and its producer toolkit at the same revision.
