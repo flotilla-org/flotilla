@@ -98,6 +98,7 @@ fn convoy_request() -> ConvoyRequest {
         }],
         priority: Priority(4),
         kinds: Frozen::new(PromiseKinds::default()).expect("freeze"),
+        features: Default::default(),
     }
 }
 
@@ -444,6 +445,11 @@ fn convoy_and_awaiting_reply_round_trip() {
         duties,
         seats,
         promises,
+        features: [
+            ("needs-ui".into(), flotilla_state_machines::machines::convoy::FeatureSource::Label),
+            ("frontier".into(), flotilla_state_machines::machines::convoy::FeatureSource::Dispatcher),
+        ]
+        .into(),
     };
     let state = State::new(
         ConvoyState::Abandoned { retired_duties: BTreeSet::from([DutyId(0)]), cause: AbandonCause::Operator, reason: "decision".into() },

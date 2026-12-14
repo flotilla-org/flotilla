@@ -73,6 +73,7 @@ fn convoy_spec(workflow_ref: &str) -> ConvoySpec {
         change_request: None,
         instruction: None,
         promises: Vec::new(),
+        features: Default::default(),
     }
 }
 

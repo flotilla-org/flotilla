@@ -25,8 +25,8 @@ use flotilla_resources::{
     definitions::{origin, stamp, DefinitionOrigin},
     engine_records::{KindRecords, LogPosition, Record, Since, Ticks, WriteError},
     repository::forge_service_url_key,
-    ConvoyEnsure, CredentialGrant, CredentialSpec, CrewDefaults, FleetDesignation, Forge, ImageLayer, ImageLayerResourceSpec, Resource,
-    WorkflowTemplate,
+    ConvoyEnsure, CredentialGrant, CredentialSpec, CrewDefaults, DispatchWeights, FleetDesignation, Forge, ImageLayer,
+    ImageLayerResourceSpec, Resource, WorkflowTemplate,
 };
 use flotilla_schema::{Kind, KindCode, NewChange, Text, Timestamp};
 use flotilla_schema_sqlite::stream::Service;
@@ -38,8 +38,8 @@ use super::provenance;
 use super::reads::{by_name, resolved, written_since, StoreReads};
 use super::watch::SharedChanges;
 use crate::stored::definition::{
-    ConvoyEnsureDefinition, CredentialGrantDefinition, CredentialSpecDefinition, CrewDefaultsDefinition, FleetDesignationDefinition,
-    ForgeDefinition, ImageLayerDefinition, WorkflowTemplateDefinition,
+    ConvoyEnsureDefinition, CredentialGrantDefinition, CredentialSpecDefinition, CrewDefaultsDefinition, DispatchWeightsDefinition,
+    FleetDesignationDefinition, ForgeDefinition, ImageLayerDefinition, WorkflowTemplateDefinition,
 };
 use crate::stored::manifest_root::ManifestRoot;
 
@@ -101,6 +101,7 @@ whole!(
     CredentialGrantDefinition => CredentialGrant;
     CrewDefaultsDefinition => CrewDefaults;
     ConvoyEnsureDefinition => ConvoyEnsure;
+    DispatchWeightsDefinition => DispatchWeights;
 );
 
 impl Definition for ImageLayerDefinition {
@@ -156,6 +157,7 @@ fn followed() -> Vec<KindCode> {
         ImageLayerDefinition::CODE,
         WorkflowTemplateDefinition::CODE,
         ConvoyEnsureDefinition::CODE,
+        DispatchWeightsDefinition::CODE,
         ROOT,
     ]
 }
@@ -323,6 +325,7 @@ impl flotilla_store::ServesKinds for EngineDefinitions {
             flotilla_resources::engine_records::KindPort::of::<ImageLayer>(self.clone()),
             flotilla_resources::engine_records::KindPort::of::<WorkflowTemplate>(self.clone()),
             flotilla_resources::engine_records::KindPort::of::<ConvoyEnsure>(self.clone()),
+            flotilla_resources::engine_records::KindPort::of::<DispatchWeights>(self.clone()),
         ]
     }
 }

@@ -140,5 +140,6 @@ pub(crate) fn kinds_of(engine: &flotilla_provisioning_testkit::EngineReads) -> c
         terminals: reads.listed(),
         change_requests: reads.listed(),
         vessels: reads.listed(),
+        dispatch_weights: reads.listed(),
     }
 }

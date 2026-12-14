@@ -174,6 +174,7 @@ async fn a_table_missing_a_defaulted_column_and_a_code_is_widened() {
         seats: vec![seat],
         promises: BTreeMap::new(),
         duties: BTreeMap::from([(DutyId(0), Duty { owner, scope: DutyScope::Lifetime, terms: Terms::default() })]),
+        features: Default::default(),
     };
     home.create("standing", request, &MemoryConvoyWorld::default().with_project(&project), Timestamp(0)).expect("convoy");
     drop(home);
@@ -233,6 +234,7 @@ async fn a_store_holding_convoy_quotas_opens_and_drops_them() {
         seats: vec![seat],
         promises: BTreeMap::new(),
         duties: BTreeMap::from([(DutyId(0), Duty { owner, scope: DutyScope::Lifetime, terms: Terms::default() })]),
+        features: Default::default(),
     };
     let created = home
         .create("standing", request, &MemoryConvoyWorld::default().with_project(&project), Timestamp(0))

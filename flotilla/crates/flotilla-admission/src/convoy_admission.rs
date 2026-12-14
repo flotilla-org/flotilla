@@ -9,7 +9,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use flotilla_agent::adapter::{
-    minimum_harness_version, required_agent_adapters, CapabilityTable, CrewAssignment, CrewBriefTemplateResolver,
+    minimum_harness_version, required_agent_adapters, AgentRequirement, CrewAssignment, CrewBriefTemplateResolver,
 };
 use flotilla_agent::brief_artifact::BriefArtifactWriter;
 use flotilla_agent_connector::{valid_token, ChosenSegments};
@@ -174,6 +174,8 @@ struct AdmissionRuntime<'a> {
     clock: &'a dyn Clock,
     fulfilment_decider: &'a dyn FulfilmentDecider,
     builds: PlacementBuildJoiner<'a>,
+    /// The draws admission makes: accounts, and each role's model and harness (#4783).
+    random: Arc<dyn crate::random::RandomSource>,
 }
 
 /// The only store-writing action allowed during planning: get-or-creating the
@@ -224,6 +226,7 @@ impl ConvoyAdmission {
                 clock: self.clock.as_ref(),
                 fulfilment_decider: self.fulfilment_decider.as_ref(),
                 builds: PlacementBuildJoiner { kinds: &self.kinds },
+                random: self.account_random(),
             },
         }
     }
@@ -550,7 +553,11 @@ impl ConvoyAdmission {
             flotilla_protocol::ConvoyStartIntent::builder().project_ref(project_ref.to_string()).namespace(namespace.to_string()).build();
         let (workflow_ref, workflow) = self
             .reads(self.kinds.clone())
-            .load_placement_workflow(namespace, project_ref, project, &[], &intent, PlacementPurpose::Routing)
+            .load_placement_workflow(
+                &PlacementContext { namespace, project_ref, repositories: &[], intent: &intent, purpose: PlacementPurpose::Routing },
+                project,
+                &[],
+            )
             .await?;
         flotilla_agent::adapter::required_agent_adapters(
             workflow
@@ -571,7 +578,7 @@ impl ConvoyAdmission {
         repositories: &[ConvoyRepositorySpec],
         intent: &flotilla_protocol::ConvoyStartIntent,
     ) -> Result<(String, WorkflowTemplateSpec), String> {
-        self.reads(self.kinds.clone()).resolve_workflow(namespace, project_ref, project, repositories, intent).await
+        self.reads(self.kinds.clone()).resolve_workflow(namespace, project_ref, project, repositories, intent, &[]).await
     }
 
     #[doc(hidden)]
@@ -1311,6 +1318,7 @@ impl ConvoyAdmission {
             change_request: None,
             instruction: None,
             promises: Vec::new(),
+            features: Default::default(),
         };
         let read_snapshot = match self.load_brief_definitions(namespace, &spec, workflow).await {
             Ok(reads) => reads,
@@ -1773,6 +1781,10 @@ impl AdmissionReadContext<'_> {
         snapshot.insert_definitions::<Forge>(forges)?;
         snapshot.insert_definitions::<WorkflowTemplate>(workflows)?;
         snapshot.insert_definitions::<ImageLayer>(image_layers)?;
+        // The weights each role's agent is drawn from (#4783).
+        snapshot.insert_definitions::<flotilla_resources::DispatchWeights>(
+            flotilla_store::read_definition_catalog(&*kinds.dispatch_weights, namespace).await?,
+        )?;
         snapshot.insert::<Repository>(ReadResourceList { items: repository_sources })?;
         snapshot.insert::<FulfilmentKind>(ReadResourceList { items: fulfilment_kinds })?;
         snapshot.insert::<CredentialGrant>(ReadResourceList { items: grants })?;
@@ -2084,19 +2096,31 @@ impl AdmissionReadContext<'_> {
         project: &ProjectSpec,
         repositories: &[ConvoyRepositorySpec],
         intent: &flotilla_protocol::ConvoyStartIntent,
+        labels: &[String],
     ) -> Result<(String, WorkflowTemplateSpec), String> {
-        self.load_placement_workflow(namespace, project_ref, project, repositories, intent, PlacementPurpose::Admission).await
+        let context = PlacementContext { namespace, project_ref, repositories, intent, purpose: PlacementPurpose::Admission };
+        self.load_placement_workflow(&context, project, labels).await
     }
 
+    /// The fleet's dispatch weights and their version: its DispatchWeights record, else the
+    /// built-in weights (#4783).
+    async fn dispatch_weights(&self, namespace: &str) -> Result<(flotilla_resources::DispatchWeightsSpec, String), String> {
+        use flotilla_resources::dispatch_weights::FLEET_WEIGHTS;
+        match self.kinds.dispatch_weights.get(namespace, FLEET_WEIGHTS).await {
+            Ok(record) => Ok((record.spec, format!("{FLEET_WEIGHTS}@{}", record.metadata.resource_version))),
+            Err(ResourceError::NotFound { .. }) => Ok((flotilla_resources::DispatchWeightsSpec::builtin(), "builtin".to_owned())),
+            Err(error) => Err(format!("dispatch weights: {error}")),
+        }
+    }
+
+    /// `labels` are the convoy's issues' labels, its label features (#4783).
     async fn load_placement_workflow(
         &self,
-        namespace: &str,
-        project_ref: &str,
+        context: &PlacementContext<'_>,
         project: &ProjectSpec,
-        repositories: &[ConvoyRepositorySpec],
-        intent: &flotilla_protocol::ConvoyStartIntent,
-        purpose: PlacementPurpose,
+        labels: &[String],
     ) -> Result<(String, WorkflowTemplateSpec), String> {
+        let PlacementContext { namespace, project_ref, repositories, intent, purpose } = *context;
         let mut cascade = self.kinds.cascade().cascade(namespace, project_ref, project).await.map_err(|error| error.to_string())?;
         let inherited = cascade.workflow(intent.standing_role.as_deref()).clone();
         let mut workflow_ref = match intent.workflow_ref.as_deref() {
@@ -2146,7 +2170,12 @@ impl AdmissionReadContext<'_> {
         if workflow.metadata.annotations.get(MATERIALIZED_PROJECT_ANNOTATION).is_some_and(|owner| !cascade.project_chain.contains(owner)) {
             return Err(format!("workflow template {workflow_ref} is materialized by another project"));
         }
-        choose_agents(&mut workflow.spec, &mut cascade, &intent.agent_overrides, override_layer)?;
+        let (weights, version) = self.dispatch_weights(namespace).await?;
+        let features = flotilla_resources::convoy_features(labels.iter().map(String::as_str), &intent.features);
+        let surface = intent.surface.as_deref().map(flotilla_resources::DispatchSurface::parse).transpose()?;
+        let random = Arc::clone(&self.runtime.random);
+        let draw = AgentDraw { weights: &weights, version, features: &features, surface, random: &*random };
+        choose_agents(&mut workflow.spec, &mut cascade, &intent.agent_overrides, override_layer, &draw)?;
         if purpose == PlacementPurpose::Admission {
             self.runtime.resolve_convoy_skills(&cascade, intent, &mut workflow.spec).await?;
             validate_fork_workflow_admission(&*self.kinds.repositories, namespace, repositories, &workflow_ref, &workflow.spec).await?;
@@ -2195,7 +2224,7 @@ impl AdmissionReadContext<'_> {
                         vessel_needs.extend(crew.needs.iter().cloned());
                         continue;
                     }
-                    let requirement = CapabilityTable::seeded().resolve_selector(selector)?;
+                    let requirement = AgentRequirement::of_selector(selector)?;
                     if let Some(minimum) = minimum_harness_version(&requirement.adapter) {
                         crew.needs
                             .insert(CapabilityNeed::Harness { adapter: requirement.adapter.clone(), minimum_version: minimum.to_string() });
@@ -2868,8 +2897,9 @@ impl AdmissionReadContext<'_> {
                 issues.push(self.resolve_convoy_issue(namespace, &project, selector).await?);
             }
         }
+        let labels = issue_labels(&issues);
         let (workflow_ref, mut workflow) =
-            self.resolve_workflow(namespace, project_ref, &project.spec, &repositories_snapshot, intent).await?;
+            self.resolve_workflow(namespace, project_ref, &project.spec, &repositories_snapshot, intent, &labels).await?;
         let exclusions = intent
             .promise_exclusions
             .iter()
@@ -3014,6 +3044,7 @@ impl AdmissionReadContext<'_> {
             change_request: change_request.map(|change_request| change_request.binding),
             instruction: intent.instruction.clone(),
             promises,
+            features: flotilla_resources::convoy_features(labels.iter().map(String::as_str), &intent.features),
         };
         Ok(PreparedConvoyAdmission::builder()
             .evidence(self.kinds.clone())
@@ -4193,16 +4224,49 @@ pub fn apply_agent_overrides(workflow: &mut WorkflowTemplateSpec, overrides: &[f
     Ok(())
 }
 
+/// What admission draws each role's agent with (#4783): the fleet's dispatch weights, the
+/// convoy's features, the surface pin and the random source.
+pub struct AgentDraw<'a> {
+    pub weights: &'a flotilla_resources::DispatchWeightsSpec,
+    /// The weights' version: `<record>@<revision>`, or `builtin` when the fleet holds none.
+    pub version: String,
+    pub features: &'a [flotilla_resources::ConvoyFeature],
+    /// `--surface`; none takes the weights' default.
+    pub surface: Option<flotilla_resources::DispatchSurface>,
+    pub random: &'a dyn crate::random::RandomSource,
+}
+
+/// The shapes `harness`'s connector declares, its default first; none for a harness without one.
+fn declared_shapes(harness: &str) -> Vec<String> {
+    use flotilla_agent_connector::{SegmentKind, SegmentValues};
+    let segments = segments_of(harness);
+    let Some(declaration) = segments.declarations().iter().find(|declaration| declaration.kind == SegmentKind::Shape) else {
+        return Vec::new();
+    };
+    let SegmentValues::Named(values) = &declaration.values else { return Vec::new() };
+    let mut shapes = values.clone();
+    if let Some(position) = declaration.default.as_ref().and_then(|default| shapes.iter().position(|shape| shape == default)) {
+        let default = shapes.remove(position);
+        shapes.insert(0, default);
+    }
+    shapes
+}
+
 /// Each agent role's choice, by precedence: a convoy-start override replaces the whole choice of
 /// its capability; otherwise the workflow's selector, each field it leaves out taken from the
-/// role's definition. A field left out of both stays empty for the connector's default at
-/// launch. Records where each setting came from in `cascade`.
+/// role's definition, and what neither fixes drawn from the dispatch weights (#4783). A role
+/// drawn once keeps its draw wherever it appears in the workflow. Records where each setting
+/// came from in `cascade`: a drawn one as `sampled`, with its probability and the weights' version.
 pub fn choose_agents(
     workflow: &mut WorkflowTemplateSpec,
     cascade: &mut flotilla_resources::ResolvedCascade,
     overrides: &[flotilla_protocol::AgentOverride],
     override_layer: &str,
+    draw: &AgentDraw<'_>,
 ) -> Result<(), String> {
+    let features: Vec<String> = draw.features.iter().map(|feature| feature.name.clone()).collect();
+    let surface = draw.surface.unwrap_or(draw.weights.surface_default);
+    let mut drawn: BTreeMap<String, Option<crate::agent_draw::Drawn>> = BTreeMap::new();
     for crew in workflow.roles.iter_mut().chain(workflow.vessels.iter_mut().flat_map(|vessel| &mut vessel.crew)) {
         if let CrewSource::Agent { selector, brief_template, .. } = &mut crew.source {
             let definition = cascade.roles.get(&crew.role).cloned().unwrap_or_default();
@@ -4220,6 +4284,89 @@ pub fn choose_agents(
             if let Some(template) = brief_template {
                 cascade.set(&format!("roles.{}.brief_template", crew.role), template, "convoy:workflow");
                 cascade.roles.entry(crew.role.clone()).or_default().brief_template = None;
+            }
+            // `--agent` pins the capability exactly as it always has: nothing is drawn for it.
+            if overrides.iter().any(|choice| choice.capability == selector.capability) {
+                continue;
+            }
+            // A model the weights don't name rides on whichever harness is drawn, as a model
+            // without a harness always reskinned the capability's harness.
+            let known = |model: &String| {
+                draw.weights
+                    .harnesses
+                    .values()
+                    .any(|harness| harness.models.contains_key(model) || harness.models.values().any(|s| s == model))
+            };
+            let pins = crate::agent_draw::Pins {
+                harness: selector.adapter.clone(),
+                model: selector.model.clone().filter(known),
+                shape: selector.shape.clone(),
+            };
+            // A harness the weights don't name keeps its configured choice whole. Every other role
+            // draws, even one pinning harness, model and shape: the draw is then certain, and it
+            // spells the pinned model for the harness.
+            let unweighted = pins.harness.as_ref().is_some_and(|harness| !draw.weights.harnesses.contains_key(harness));
+            if unweighted {
+                continue;
+            }
+            let choice = match drawn.get(&crew.role) {
+                Some(choice) => choice.clone(),
+                None => {
+                    let (working, result) = crate::agent_draw::draw(
+                        draw.weights,
+                        &selector.capability,
+                        &features,
+                        surface,
+                        &pins,
+                        &declared_shapes,
+                        draw.random,
+                    );
+                    log_draw(&crew.role, &draw.version, draw.random.seed(), &working, result.as_ref().err());
+                    let choice = match result {
+                        Ok(choice) => Some(choice),
+                        // A role whose harness is configured keeps that choice when the weights
+                        // offer it nothing: the connector's defaults reach the rest, as before.
+                        Err(_) if pins.harness.is_some() => None,
+                        Err(reason) => return Err(format!("role `{}`: {reason}", crew.role)),
+                    };
+                    drawn.insert(crew.role.clone(), choice.clone());
+                    choice
+                }
+            };
+            let Some(choice) = choice else {
+                // Nothing drawn for a pinned harness: a pinned model it runs still reaches it in
+                // its spelling.
+                if let (Some(harness), Some(model)) = (&pins.harness, &pins.model) {
+                    if let Some(spelling) = draw.weights.harnesses.get(harness).and_then(|harness| harness.models.get(model)) {
+                        selector.model = (!spelling.is_empty()).then(|| spelling.clone());
+                    }
+                }
+                continue;
+            };
+            let sampled = |value: &str, probability: f64| flotilla_resources::ResolvedSetting {
+                value: value.to_owned(),
+                layer: SAMPLED_LAYER.to_owned(),
+                probability: Some(flotilla_resources::Weight(probability)),
+                weights_version: Some(draw.version.clone()),
+            };
+            if selector.adapter.is_none() {
+                selector.adapter = Some(choice.harness.clone());
+                cascade.settings.insert(format!("roles.{}.agent", crew.role), sampled(&choice.harness, choice.harness_p));
+            }
+            if selector.model.is_none() {
+                selector.model = choice.spelling.clone();
+                cascade.settings.insert(format!("roles.{}.model", crew.role), sampled(&choice.model, choice.model_p));
+            } else if pins.model.is_some() {
+                // A model the weights name, pinned by its neutral id or a spelling, reaches the
+                // drawn harness as that harness spells it.
+                selector.model = choice.spelling.clone();
+            }
+            if selector.shape.is_none() {
+                if let Some(shape) = &choice.shape {
+                    selector.shape = Some(shape.clone());
+                    // The shape follows the harness and the surface: it is certain once they are.
+                    cascade.settings.insert(format!("roles.{}.shape", crew.role), sampled(shape, 1.0));
+                }
             }
         }
     }
@@ -4242,12 +4389,38 @@ pub fn choose_agents(
     validate_agent_choices(workflow)
 }
 
+/// The labels of a convoy's issues at dispatch, each once, in order: its label features (#4783).
+fn issue_labels(issues: &[ConvoyIssue]) -> Vec<String> {
+    let mut labels: Vec<String> = Vec::new();
+    for label in issues.iter().flat_map(|issue| &issue.snapshot.labels) {
+        if !labels.contains(label) {
+            labels.push(label.clone());
+        }
+    }
+    labels
+}
+
+/// The cascade layer of a value the weighted draw chose (#4783).
+pub const SAMPLED_LAYER: &str = "sampled";
+
+/// The draw's working, on the `dispatch.draw` span the OpenTelemetry path exports: the base row,
+/// the multipliers, what was dropped and why, the distributions, and the seed.
+fn log_draw(role: &str, version: &str, seed: u64, working: &crate::agent_draw::Working, refusal: Option<&String>) {
+    let working = serde_json::to_string(working).unwrap_or_else(|error| format!("unencodable working: {error}"));
+    let span = tracing::info_span!("dispatch.draw", role, weights_version = version, seed, working = %working);
+    let _entered = span.enter();
+    match refusal {
+        Some(reason) => tracing::warn!(role, %reason, "no agent could be drawn"),
+        None => tracing::info!(role, "drew the role's agent"),
+    }
+}
+
 /// Refuses a role whose choice names a model or shape its harness's connector does not declare,
 /// such as `codex:sdk`, which a role's harness and shape from different layers can make.
 pub fn validate_agent_choices(workflow: &WorkflowTemplateSpec) -> Result<(), String> {
     for crew in workflow.roles.iter().chain(workflow.vessels.iter().flat_map(|vessel| &vessel.crew)) {
         if let CrewSource::Agent { selector, .. } = &crew.source {
-            let adapter = CapabilityTable::seeded().resolve_selector(selector)?.adapter;
+            let adapter = AgentRequirement::of_selector(selector)?.adapter;
             let chosen = ChosenSegments { model: selector.model.clone(), shape: selector.shape.clone() };
             chosen.check(&segments_of(&adapter)).map_err(|reason| format!("role `{}` chooses {adapter}: {reason}", crew.role))?;
         }
@@ -4577,6 +4750,17 @@ fn source_reads(engine: &flotilla_provisioning_testkit::EngineReads) -> flotilla
 /// host-direct kind admission places onto it.
 #[cfg(test)]
 pub async fn register_host_direct_kind(engine: &flotilla_provisioning_testkit::EngineReads, host: &str) {
+    register_host_direct_kind_with(engine, host, BTreeSet::new(), |_| {}).await
+}
+
+/// [`register_host_direct_kind`], its kind granting `grants` and its status as `observe` leaves it.
+#[cfg(test)]
+pub async fn register_host_direct_kind_with(
+    engine: &flotilla_provisioning_testkit::EngineReads,
+    host: &str,
+    grants: BTreeSet<FulfilmentGrant>,
+    observe: impl FnOnce(&mut flotilla_resources::HostStatus),
+) {
     use flotilla_protocol::provider::{
         CheckoutStrategy, EnvironmentClass, MaterialMode, ProviderAdvertisement, ProviderCapabilities, ProviderKind, ProviderReadiness,
     };
@@ -4601,7 +4785,7 @@ pub async fn register_host_direct_kind(engine: &flotilla_provisioning_testkit::E
             ..Default::default()
         },
     }];
-    let status = flotilla_resources::HostStatus {
+    let mut status = flotilla_resources::HostStatus {
         capabilities: [(flotilla_resources::ENVIRONMENT_PROVIDERS_CAPABILITY.into(), serde_json::json!(providers))].into_iter().collect(),
         heartbeat_at: Some(flotilla_resources::clock::now()),
         ready: true,
@@ -4609,6 +4793,7 @@ pub async fn register_host_direct_kind(engine: &flotilla_provisioning_testkit::E
         admission_free_space_floor_bytes: Some(0),
         ..Default::default()
     };
+    observe(&mut status);
     hosts.set_status("flotilla", host, &created.metadata.resource_version, &status).await.expect("host status");
     engine
         .keyed::<FulfilmentKind>()
@@ -4618,6 +4803,7 @@ pub async fn register_host_direct_kind(engine: &flotilla_provisioning_testkit::E
             FulfilmentKindSpec::builder()
                 .host_ref(host.into())
                 .pool("fake-terminals".into())
+                .grants(grants)
                 .realisation(flotilla_resources::FulfilmentRealisation::HostDirect)
                 .build(),
         )

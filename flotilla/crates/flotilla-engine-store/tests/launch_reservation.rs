@@ -61,6 +61,7 @@ fn request(of: &str) -> ConvoyRequest {
         }],
         priority: Priority(0),
         kinds: Catalog::resolve(&stock(), &[]).expect("stock").freeze(["pr"]).expect("freeze"),
+        features: Default::default(),
     }
 }
 

@@ -79,6 +79,7 @@ pub async fn single_task_convoy(
         change_request: None,
         instruction: None,
         promises: Vec::new(),
+        features: Default::default(),
     };
     let status = ConvoyStatus {
         workflow_snapshot: Some(WorkflowSnapshot {

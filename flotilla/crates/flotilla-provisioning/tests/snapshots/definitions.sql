@@ -391,6 +391,16 @@ CREATE VIEW "crew_defaults_roles_view" AS SELECT
   "crew_defaults_roles"."adoptable",
   "crew_defaults_roles"."principal"
 FROM "crew_defaults_roles";
+CREATE TABLE "dispatch_weights" (
+  "id" INTEGER PRIMARY KEY REFERENCES "resource_identity" ("id"),
+  "version" INTEGER NOT NULL,
+  "weights" BLOB NOT NULL
+) STRICT;
+CREATE VIEW "dispatch_weights_view" AS SELECT
+  "dispatch_weights"."id",
+  "dispatch_weights"."version",
+  "dispatch_weights"."weights"
+FROM "dispatch_weights";
 CREATE TABLE "fleet_designation" (
   "id" INTEGER PRIMARY KEY REFERENCES "resource_identity" ("id"),
   "version" INTEGER NOT NULL,

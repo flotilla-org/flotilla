@@ -211,6 +211,8 @@ impl App {
                         skills: Vec::new(),
                         auto_attach: flotilla_protocol::ConvoyAutoAttach::Default,
                         account_pins: Vec::new(),
+                        features: Default::default(),
+                        surface: Default::default(),
                     }),
                 }));
             }
@@ -240,6 +242,8 @@ impl App {
                             skills: Vec::new(),
                             auto_attach: flotilla_protocol::ConvoyAutoAttach::Never,
                             account_pins: Vec::new(),
+                            features: Default::default(),
+                            surface: Default::default(),
                         }),
                     });
                     let pending_ctx = PendingActionContext::project_issue_start(
@@ -279,6 +283,8 @@ impl App {
                         skills: Vec::new(),
                         auto_attach: flotilla_protocol::ConvoyAutoAttach::Default,
                         account_pins: Vec::new(),
+                        features: Default::default(),
+                        surface: Default::default(),
                     }),
                 }));
                 if let Some(index) = self.views.find(&address) {
