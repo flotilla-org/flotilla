@@ -47,7 +47,7 @@ pin (`rust-toolchain.toml`) and cleat's Zig and Ghostty pins, verifies Zig's che
 records the tree commit, cleat's tree hash, whether cleat's inputs were dirty, and the
 binary's version and hash. The real contract asserts the binary's build identity is this
 checkout's cleat: the last commit touching the root `Cargo.toml`, `Cargo.lock` or
-`cleat/crates`, as cleat's `build.rs` scopes it.
+`cleat/crates`, as cleat's `build.rs` scopes it. `build.sh` writes that commit to `new/revision`, beside the binary, and the contract reads it there, so the contract runs no Git itself.
 
 Each scenario uses a private
 short runtime directory beneath `/tmp`, subprocess-local environment pollution,

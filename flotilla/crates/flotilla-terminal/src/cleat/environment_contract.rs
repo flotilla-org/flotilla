@@ -92,22 +92,15 @@ impl Harness {
                 let version: serde_json::Value = serde_json::from_str(&version).expect("version JSON");
                 let project = std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).expect("project directory");
                 let revision = match tree_root(&project) {
-                    // The tree's own cleat (#4791). Its build identity is the last commit touching
-                    // what it compiles from the tree: the root manifest and lock and cleat/crates
-                    // (cleat's build.rs scopes it with cargo tree; widen this if cleat gains an
-                    // in-tree dependency outside cleat/).
-                    Some(tree) => harness
-                        .runner
-                        .run(
-                            "git",
-                            &["log", "-1", "--format=%H", "--", "Cargo.toml", "Cargo.lock", "cleat/crates"],
-                            &tree,
-                            &ChannelLabel::Default,
-                        )
-                        .await
-                        .expect("the tree's cleat revision")
-                        .trim()
-                        .to_owned(),
+                    // The tree's own cleat (#4791): ci/cleat-environment/build.sh records the
+                    // binary's path-scoped build identity beside it.
+                    Some(_) => {
+                        let recorded = Path::new(&harness.binary).with_file_name("revision");
+                        std::fs::read_to_string(&recorded)
+                            .unwrap_or_else(|error| panic!("{}: the tree's cleat revision: {error}", recorded.display()))
+                            .trim()
+                            .to_owned()
+                    }
                     // Flotilla's own repository: the pinned flotilla-org/cleat commit.
                     None => {
                         let pins = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../ci/cleat-environment/revisions.sh"));
