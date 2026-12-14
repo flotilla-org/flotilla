@@ -146,8 +146,6 @@ if [[ "$platform" == darwin-aarch64 ]]; then
 fi
 
 source_root="$PWD/sources"
-flotilla_root="$source_root/flotilla"
-cleat_root="$source_root/cleat"
 output_root="$PWD/dist"
 bundle_name="fleet-candidate-$platform"
 bundle="$output_root/$bundle_name"
@@ -156,16 +154,57 @@ if [[ "$PWD" == / || "$output_root" != "$PWD/dist" ]]; then
   exit 1
 fi
 
-fetch_exact https://github.com/flotilla-org/flotilla.git "$flotilla_sha" "$flotilla_root"
-# An empty pin selects the Cleat this Flotilla revision declares; an older one is refused.
-cleat_sha="$(python3 "$(dirname "${BASH_SOURCE[0]}")/cleat_pairing.py" "$flotilla_root" "${FLEET_CLEAT_SHA:-}")"
-fetch_exact https://github.com/flotilla-org/cleat.git "$cleat_sha" "$cleat_root"
+# FLEET_FLOTILLA_SHA names a commit of flotilla-org/flotilla in either source
+# layout (ci/fleet-candidates/source_layout.py). The checkout lands where this
+# orchestration checkout's own workflow fetched it for the dependency cache:
+# sources/tree from a tree checkout, sources/flotilla from flotilla's own.
+layout_tool="$(dirname "${BASH_SOURCE[0]}")/source_layout.py"
+if python3 "$layout_tool" tree-of "$(dirname "${BASH_SOURCE[0]}")/../.." >/dev/null; then
+  checkout_root="$source_root/tree"
+else
+  checkout_root="$source_root/flotilla"
+fi
+fetch_exact https://github.com/flotilla-org/flotilla.git "$flotilla_sha" "$checkout_root"
+if python3 "$layout_tool" is-tree "$checkout_root"; then
+  # The tree (#4791): this one commit builds every program, Cleat included, in
+  # its one Cargo workspace with its one compiler pin.
+  source_layout=tree
+  tree_root="$checkout_root"
+  flotilla_root="$tree_root/flotilla"
+  cleat_root="$tree_root/cleat"
+  drydock_root="$tree_root/drydock"
+  rust_pin_file="$tree_root/rust-toolchain.toml"
+  if [[ -n "${FLEET_CLEAT_SHA:-}" && "${FLEET_CLEAT_SHA,,}" != "$flotilla_sha" ]]; then
+    printf 'cleat pin %s refused: tree commit %s builds its own cleat\n' "$FLEET_CLEAT_SHA" "$flotilla_sha" >&2
+    exit 1
+  fi
+  cleat_sha="$flotilla_sha"
+else
+  # Flotilla's own repository: Cleat comes from flotilla-org/cleat.
+  source_layout=repository
+  flotilla_root="$checkout_root"
+  cleat_root="$source_root/cleat"
+  rust_pin_file="$flotilla_root/rust-toolchain.toml"
+  # An empty pin selects the Cleat this Flotilla revision declares; an older one is refused.
+  cleat_sha="$(python3 "$(dirname "${BASH_SOURCE[0]}")/cleat_pairing.py" "$flotilla_root" "${FLEET_CLEAT_SHA:-}")"
+  fetch_exact https://github.com/flotilla-org/cleat.git "$cleat_sha" "$cleat_root"
+fi
 # Both platforms build with the selected Flotilla revision's compiler.
 source "$(dirname "${BASH_SOURCE[0]}")/../toolchain/pin.sh"
-rust_toolchain="$(read_rust_pin "$flotilla_root/rust-toolchain.toml")"
+rust_toolchain="$(read_rust_pin "$rust_pin_file")"
 rustup toolchain install "$rust_toolchain" --profile minimal
 export RUSTUP_TOOLCHAIN="$rust_toolchain"
-assert_rust_pin "$flotilla_root/rust-toolchain.toml"
+assert_rust_pin "$rust_pin_file"
+metadata="$(cd "$flotilla_root" && cargo metadata --locked --no-deps --format-version 1)"
+if [[ "$source_layout" == tree ]]; then
+  # One Cargo workspace: its target directory (CARGO_TARGET_DIR when set) holds
+  # every program's binaries. Absolute, so every build below shares it
+  # whichever directory it runs from.
+  target_dir="$(python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])' <<<"$metadata")"
+  export CARGO_TARGET_DIR="$target_dir"
+else
+  target_dir="$flotilla_root/target"
+fi
 zig_version="$(read_cleat_toolchain_value "$cleat_root/tools/ghostty-toolchain.toml" zig version)"
 test "$(zig version)" = "$zig_version"
 
@@ -177,6 +216,7 @@ mkdir -p "$skills_bundle"
 FLEET_SKILLS_BUNDLE="$skills_bundle" \
   FLEET_FLOTILLA_SHA="$flotilla_sha" \
   FLEET_CLEAT_SHA="$cleat_sha" \
+  FLEET_SOURCE_LAYOUT="$source_layout" \
   FLEET_MATTPOCOCK_SKILLS_SHA="$mattpocock_skills_sha" \
   FLEET_RJW_SKILLS_SHA="$rjw_skills_sha" \
   python3 - <<'PY'
@@ -185,6 +225,9 @@ import os
 from pathlib import Path
 
 bundle = Path(os.environ["FLEET_SKILLS_BUNDLE"])
+# In the tree (#4791) Cleat's and Flotilla's skills both come from the tree
+# commit, each from its own project directory.
+tree = os.environ["FLEET_SOURCE_LAYOUT"] == "tree"
 # Supply side only: the manifest pins sources. Per-crew skill requirements are
 # demand declarations (flotilla-org/flotilla#1790), never a list baked into a
 # generation.
@@ -204,6 +247,11 @@ manifest = {
         },
         {
             "name": "cleat",
+            "repository": "https://github.com/flotilla-org/flotilla.git",
+            "revision": os.environ["FLEET_CLEAT_SHA"],
+            "paths": ["cleat/skills"],
+        } if tree else {
+            "name": "cleat",
             "repository": "https://github.com/flotilla-org/cleat.git",
             "revision": os.environ["FLEET_CLEAT_SHA"],
         },
@@ -211,7 +259,7 @@ manifest = {
             "name": "flotilla",
             "repository": "https://github.com/flotilla-org/flotilla.git",
             "revision": os.environ["FLEET_FLOTILLA_SHA"],
-            "paths": ["skills"],
+            "paths": ["flotilla/skills" if tree else "skills"],
         },
     ],
 }
@@ -233,14 +281,36 @@ python3 "$(dirname "$0")/generation_validation.py" codex-home "$codex_home_bundl
 # whose crate has not landed yet (no `flotilla-<command>` binary in the workspace).
 siblings=()
 while IFS= read -r sibling; do
-  if (cd "$flotilla_root" && cargo metadata --locked --no-deps --format-version 1) \
-    | python3 -c 'import json, sys; sys.exit(sys.argv[1] not in {t["name"] for p in json.load(sys.stdin)["packages"] for t in p["targets"] if "bin" in t["kind"]})' "flotilla-$sibling"; then
+  if python3 -c 'import json, sys; sys.exit(sys.argv[1] not in {t["name"] for p in json.load(sys.stdin)["packages"] for t in p["targets"] if "bin" in t["kind"]})' "flotilla-$sibling" <<<"$metadata"; then
     siblings+=("$sibling")
   else
     printf 'skipping sibling flotilla-%s: no such binary in this flotilla revision yet\n' "$sibling" >&2
   fi
 done < <(python3 "$(dirname "${BASH_SOURCE[0]}")/generation_validation.py" siblings "$flotilla_root/crates/flotilla-client/src/sibling.rs")
 
+if [[ "$source_layout" == tree ]]; then
+(
+  cd "$tree_root"
+  export FLOTILLA_BUILD_ID="${flotilla_sha:0:12}"
+  cargo build --locked --release -p flotilla --bin flotilla --bin flotillad
+  # Built with the same build id, which `flotilla` hands each one and it checks.
+  for sibling in ${siblings[@]+"${siblings[@]}"}; do
+    cargo build --locked --release -p "flotilla-$sibling" --bin "flotilla-$sibling"
+  done
+  # flotillad embeds the drydock daemon, which finds provider hosts beside itself.
+  # drydock-host and tender are workspace members of the tree, built from this commit.
+  cargo build --locked --release -p drydock-host --bin drydock-host
+  cargo build --locked --release -p tender --bin tender
+  # The TypeScript host comes from the same tree commit.
+  build_typescript_host "$drydock_root" "$target_dir/drydock-host-typescript"
+  if [[ "$platform" == linux-* ]]; then
+    cargo build --locked --release -p flotilla-cli --bin flotilla-vessel
+    cargo build --locked --release -p drydock-agent --bin drydock-agent
+  fi
+)
+drydock_host_binary="$target_dir/release/drydock-host"
+tender_binary="$target_dir/release/tender"
+else
 (
   cd "$flotilla_root"
   export FLOTILLA_BUILD_ID="${flotilla_sha:0:12}"
@@ -270,6 +340,9 @@ done < <(python3 "$(dirname "${BASH_SOURCE[0]}")/generation_validation.py" sibli
     cargo build --locked --release -p drydock-agent --bin drydock-agent
   fi
 )
+drydock_host_binary="$flotilla_root/target/drydock-host-install/bin/drydock-host"
+tender_binary="$flotilla_root/target/tender-install/bin/tender"
+fi
 
 (
   cd "$cleat_root"
@@ -279,7 +352,7 @@ done < <(python3 "$(dirname "${BASH_SOURCE[0]}")/generation_validation.py" sibli
   trap 'rm -rf "$scratch"' EXIT
   if [[ -n "$zig_package_mirror" ]]; then
     grep -q 'ZIG_PACKAGE_MIRROR' tools/prepare-ghostty-vt.sh \
-      || { printf 'cleat %s predates the Zig package mirror; dispatch a cleat that has it, or set FLEET_ZIG_PACKAGE_MIRROR= to fetch from upstream\n' "$cleat_sha" >&2; exit 1; }
+      || { printf 'cleat %s predates the Zig package mirror; dispatch a commit whose cleat has it, or set FLEET_ZIG_PACKAGE_MIRROR= to fetch from upstream\n' "$cleat_sha" >&2; exit 1; }
     write_zig_package_mirror_header "$zig_package_mirror_token" "$scratch/mirror.header"
     export ZIG_PACKAGE_MIRROR="$zig_package_mirror" ZIG_PACKAGE_MIRROR_AUTH_HEADER_FILE="$scratch/mirror.header"
   else
@@ -295,22 +368,28 @@ done < <(python3 "$(dirname "${BASH_SOURCE[0]}")/generation_validation.py" sibli
 # seam. Passthrough is sufficient: this proves PTY ownership, not rendering.
 "$(dirname "${BASH_SOURCE[0]}")/test-tools-handover.sh" "$cleat_root"
 
-install -m 0755 "$flotilla_root/target/release/flotilla" "$bundle/bin/flotilla"
-install -m 0755 "$flotilla_root/target/release/flotillad" "$bundle/bin/flotillad"
-install -m 0755 "$flotilla_root/target/drydock-host-install/bin/drydock-host" "$bundle/bin/drydock-host"
-install -m 0755 "$flotilla_root/target/tender-install/bin/tender" "$bundle/bin/tender"
+# Cleat's binary: the tree's one target directory, or the Cleat checkout's own.
+if [[ "$source_layout" == tree ]]; then
+  cleat_binary="$target_dir/release/cleat"
+else
+  cleat_binary="$cleat_root/target/release/cleat"
+fi
+install -m 0755 "$target_dir/release/flotilla" "$bundle/bin/flotilla"
+install -m 0755 "$target_dir/release/flotillad" "$bundle/bin/flotillad"
+install -m 0755 "$drydock_host_binary" "$bundle/bin/drydock-host"
+install -m 0755 "$tender_binary" "$bundle/bin/tender"
 mkdir -p "$bundle/share/flotilla"
-cp -R "$flotilla_root/target/drydock-host-typescript" "$bundle/share/flotilla/drydock-host-typescript"
+cp -R "$target_dir/drydock-host-typescript" "$bundle/share/flotilla/drydock-host-typescript"
 write_typescript_host_wrapper "$bundle/bin/drydock-host-typescript"
 chmod 0755 "$bundle/bin/drydock-host-typescript"
 if [[ "$platform" == linux-* ]]; then
-  install -m 0755 "$flotilla_root/target/release/flotilla-vessel" "$bundle/bin/flotilla-vessel"
-  install -m 0755 "$flotilla_root/target/release/drydock-agent" "$bundle/bin/drydock-agent"
+  install -m 0755 "$target_dir/release/flotilla-vessel" "$bundle/bin/flotilla-vessel"
+  install -m 0755 "$target_dir/release/drydock-agent" "$bundle/bin/drydock-agent"
 fi
 for sibling in ${siblings[@]+"${siblings[@]}"}; do
-  install -m 0755 "$flotilla_root/target/release/flotilla-$sibling" "$bundle/bin/flotilla-$sibling"
+  install -m 0755 "$target_dir/release/flotilla-$sibling" "$bundle/bin/flotilla-$sibling"
 done
-install -m 0755 "$cleat_root/target/release/cleat" "$bundle/bin/cleat"
+install -m 0755 "$cleat_binary" "$bundle/bin/cleat"
 package_cleat_terminfo "$cleat_root" "$bundle"
 
 if [[ "$platform" == darwin-aarch64 && -f "$cleat_root/.tools/ghostty-install/lib/$ghostty_library" ]]; then
@@ -375,6 +454,9 @@ test "$(read_protocol_version "$bundle/bin/flotillad")" = "$protocol_version"
 export FLEET_BUNDLE="$bundle"
 export FLEET_PLATFORM="$platform"
 export FLEET_FLOTILLA_SHA="$flotilla_sha"
+# In the tree (#4791) Cleat is built from the same commit, so its source is the
+# tree commit too: the manifests keep their `cleat` source (the generation id,
+# promotion and validation read it), equal to `flotilla`.
 export FLEET_CLEAT_SHA="$cleat_sha"
 export FLEET_MATTPOCOCK_SKILLS_SHA="$mattpocock_skills_sha"
 export FLEET_RJW_SKILLS_SHA="$rjw_skills_sha"

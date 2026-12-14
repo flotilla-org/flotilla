@@ -13,19 +13,35 @@ export RUSTUP_HOME="$toolchain_root/rustup"
 # GitHub, whose archive redirects can exceed Zig's HTTP header buffer.
 export ZIG_GLOBAL_CACHE_DIR="$PWD/.fleet-cache/zig"
 source "$(dirname "${BASH_SOURCE[0]}")/../toolchain/pin.sh"
-rust_toolchain="$(read_rust_pin "$(dirname "${BASH_SOURCE[0]}")/../../rust-toolchain.toml")"
+# The orchestration checkout's compiler pin: its repository root's, or, in a
+# tree checkout (#4791, ci/fleet-candidates/source_layout.py), the tree root's.
+# build-candidate.sh fetches the selected commit to the matching sources/ path.
+if orchestration_tree="$(python3 "$(dirname "${BASH_SOURCE[0]}")/source_layout.py" tree-of "$(dirname "${BASH_SOURCE[0]}")/../..")"; then
+  orchestration_rust_pin="$orchestration_tree/rust-toolchain.toml"
+  fetched_checkout="$PWD/sources/tree"
+else
+  orchestration_rust_pin="$(dirname "${BASH_SOURCE[0]}")/../../rust-toolchain.toml"
+  fetched_checkout="$PWD/sources/flotilla"
+fi
+rust_toolchain="$(read_rust_pin "$orchestration_rust_pin")"
 rustup_version="1.28.2"
 rustup_sha256="20a06e644b0d9bd2fbdbfd52d42540bdde820ea7df86e92e533c073da0cdd43c"
 mkdir -p "$CARGO_HOME" "$RUSTUP_HOME" "$ZIG_GLOBAL_CACHE_DIR" "$toolchain_root"
 
-cleat_sha="$(require_sha FLEET_CLEAT_SHA "${FLEET_CLEAT_SHA:-}")"
-cleat_toolchain="$toolchain_root/cleat-$cleat_sha-ghostty-toolchain.toml"
-if [[ ! -f "$cleat_toolchain" ]]; then
-  cleat_toolchain_download="$cleat_toolchain.download"
-  curl --proto '=https' --tlsv1.2 --fail --show-error --silent \
-    "https://raw.githubusercontent.com/flotilla-org/cleat/$cleat_sha/tools/ghostty-toolchain.toml" \
-    -o "$cleat_toolchain_download"
-  mv "$cleat_toolchain_download" "$cleat_toolchain"
+if python3 "$(dirname "${BASH_SOURCE[0]}")/source_layout.py" is-tree "$fetched_checkout"; then
+  # Zig comes from the Cleat pin of the selected tree, which the workflow
+  # fetched before this runs.
+  cleat_toolchain="$fetched_checkout/cleat/tools/ghostty-toolchain.toml"
+else
+  cleat_sha="$(require_sha FLEET_CLEAT_SHA "${FLEET_CLEAT_SHA:-}")"
+  cleat_toolchain="$toolchain_root/cleat-$cleat_sha-ghostty-toolchain.toml"
+  if [[ ! -f "$cleat_toolchain" ]]; then
+    cleat_toolchain_download="$cleat_toolchain.download"
+    curl --proto '=https' --tlsv1.2 --fail --show-error --silent \
+      "https://raw.githubusercontent.com/flotilla-org/cleat/$cleat_sha/tools/ghostty-toolchain.toml" \
+      -o "$cleat_toolchain_download"
+    mv "$cleat_toolchain_download" "$cleat_toolchain"
+  fi
 fi
 zig_version="$(read_cleat_toolchain_value "$cleat_toolchain" zig version)"
 zig_sha256="$(read_cleat_toolchain_value "$cleat_toolchain" zig_sha256 x86_64-linux)"
@@ -76,6 +92,6 @@ if [[ ! -x "$node_root/bin/node" ]]; then
   tar -xJf "$node_archive" --strip-components=1 -C "$node_root"
 fi
 
-assert_rust_pin "$(dirname "${BASH_SOURCE[0]}")/../../rust-toolchain.toml"
+assert_rust_pin "$orchestration_rust_pin"
 test "$(node --version)" = "v$node_version"
 test "$(zig version)" = "$zig_version"
