@@ -15,8 +15,8 @@ use flotilla_cli::{
     frontend::attach::{reach, select_once, view, Attach, Cleat, Ended, Note, Reach, Refusal},
 };
 use flotilla_daemon_testkit::daemon::{MainSocket, TestDaemon};
-use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FULFILMENT_KIND, FLEET_PROJECT};
-use flotilla_protocol::{commands::AttachMode, table::Row};
+use flotilla_dummy_fleet::catalog::{self, CrewMix, DUMMY_FULFILMENT_KIND, FLEET_PROJECT};
+use flotilla_protocol::{commands::AttachMode, table::Row, CommandAction, CommandValue};
 use rigging_process::EnvVars;
 
 /// The environment a CLI on the daemon's host runs in: its Tender's root, and nothing else.
@@ -101,9 +101,45 @@ fn stand_in_daemon(root: &Path) -> tokio::net::UnixListener {
 }
 
 async fn host_direct_kind(daemon: &TestDaemon) -> String {
+    // The listing holds a trusted peer's kinds too, its host-direct kind among them.
+    let own = daemon.get::<flotilla_resources::FulfilmentKind>(DUMMY_FULFILMENT_KIND).await.expect("the host's own kind").spec.host_ref;
     let kinds = daemon.list::<flotilla_resources::FulfilmentKind>().await;
-    let kind = kinds.iter().find(|kind| kind.spec.realisation == flotilla_resources::FulfilmentRealisation::HostDirect);
+    let kind = kinds
+        .iter()
+        .find(|kind| kind.spec.realisation == flotilla_resources::FulfilmentRealisation::HostDirect && kind.spec.host_ref == own);
     kind.expect("the host's host-direct kind").metadata.name.clone()
+}
+
+/// Once `peer`'s contained kind, and its host's probe of that kind, have reached `daemon`, whose
+/// admission then ranks it: a dispatch meets that state, not whichever the replication race left.
+async fn contained_kind_arrived(daemon: &TestDaemon, peer: &TestDaemon) {
+    use flotilla_resources::{FulfilmentKind, Host, ResourceObject, DOCKER_POLICY_NAME_PREFIX};
+    let kinds = peer.list::<FulfilmentKind>().await;
+    let contained = kinds.iter().find(|kind| kind.metadata.name.starts_with(DOCKER_POLICY_NAME_PREFIX)).expect("the peer's contained kind");
+    let (name, host) = (contained.metadata.name.as_str(), contained.spec.host_ref.as_str());
+    daemon.wait("the peer's contained kind", |kind: &ResourceObject<FulfilmentKind>| kind.metadata.name == name).await;
+    daemon
+        .wait("the peer's host probed for it", |record: &ResourceObject<Host>| {
+            let facts = record.status.as_ref().and_then(|status| status.fulfilment_facts.get(name));
+            record.metadata.name == host && facts.is_some_and(|facts| !facts.harnesses.is_empty())
+        })
+        .await;
+}
+
+/// Dispatch a coder convoy at `daemon` onto `kind` with an escalation reason, as `flotilla convoy
+/// ROLE create --fulfilment KIND --escalation-reason REASON` does, and return the convoy's resource
+/// name; `daemon` must be the Fleet project's home, which admits it. A trusted peer's contained
+/// kinds rank below a host-direct kind, and admission refuses a pin above the least-privileged
+/// alternatives without a reason (ADR 0046).
+async fn dispatch_escalated(daemon: &TestDaemon, kind: &str) -> String {
+    let role = "escalated-coder";
+    let mut start = catalog::dispatch(role, CrewMix::Coder.workflow_name(), kind);
+    let CommandAction::ConvoyStart { intent } = &mut start else { unreachable!("a convoy start") };
+    intent.escalation_reason = Some("the crew's host publishes the session the test opens".to_owned());
+    let started = daemon.execute(start).await;
+    assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "dispatch {role}: {started:?}");
+    let convoys = daemon.list::<flotilla_resources::Convoy>().await;
+    convoys.into_iter().find(|convoy| convoy.spec.role == role).unwrap_or_else(|| panic!("no convoy {role}")).metadata.name
 }
 
 /// A directory for sockets, short enough for their paths.
@@ -153,10 +189,15 @@ async fn a_host_only_dialled_into_opens_a_session_published_on_another() {
         .terminal(&format!("runtime_root = \"{}\"", cleat.path().display()))
         .start()
         .await;
+    // Started later, the viewer's copy of the Fleet project is not the earliest: the crews' host is
+    // the project's home, which admits the convoy.
+    tokio::time::advance(std::time::Duration::from_secs(1)).await;
     let viewer = TestDaemon::builder().tender(true).settings("host_name = \"feta\"").start().await;
     let _daemon = stand_in_daemon(cleat.path());
     TestDaemon::trust(&crews, &viewer).await;
-    let convoy = crews.dispatch(CrewMix::Coder, &host_direct_kind(&crews).await).await;
+    let kind = host_direct_kind(&crews).await;
+    contained_kind_arrived(&crews, &viewer).await;
+    let convoy = dispatch_escalated(&crews, &kind).await;
     let session = text(&running_sessions(&viewer, 1).await[0], "identity");
     let sockets = socket_dir();
     let (reach, _socket) = reached(&viewer, sockets.path(), true);
