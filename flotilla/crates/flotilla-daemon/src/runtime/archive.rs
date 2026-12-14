@@ -78,6 +78,7 @@ pub(crate) fn archive_kinds() -> ArchiveKinds {
         image_build::ImageBuild,
         launch_facts::EnvironmentLaunchFacts,
         manifest_root::ManifestRoot,
+        power::EnvironmentPower,
         process::Process,
         terminal_session::TerminalSession,
     };
@@ -93,6 +94,8 @@ pub(crate) fn archive_kinds() -> ArchiveKinds {
         .with::<Environment>()
         // A launch's facts end with the launch.
         .companion::<Environment, EnvironmentLaunchFacts>()
+        // So does its power.
+        .companion::<Environment, EnvironmentPower>()
         .with::<ImageBuild>()
         .with::<Clone>()
         // The facts a clone launch found end with it.

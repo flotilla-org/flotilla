@@ -1922,6 +1922,10 @@ impl InProcessDaemon {
         self.crew.set_work_credential_reconciler(reconciler).await;
     }
 
+    pub async fn set_vessel_suspension(&self, suspension: Arc<dyn flotilla_crew::ports::VesselSuspension>) {
+        self.crew.set_vessel_suspension(suspension).await;
+    }
+
     pub async fn ledger_delivery_environment(&self, namespace: &str, environment_ref: &str) -> Result<BTreeMap<String, String>, String> {
         self.crew.ledger_delivery_environment(namespace, environment_ref).await
     }

@@ -214,6 +214,7 @@ mod tests {
                 requested_at: chrono::DateTime::UNIX_EPOCH,
                 reading: LifecycleReading::InProgress,
                 launch: None,
+                power: None,
             };
             Ok(self.0.lock().expect("authority").iter().map(record).collect())
         }

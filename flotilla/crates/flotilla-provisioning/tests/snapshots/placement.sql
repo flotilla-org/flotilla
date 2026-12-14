@@ -62,7 +62,8 @@ CREATE TABLE "fulfilment_kind" (
   "host_ref" TEXT NOT NULL,
   "pool" TEXT NOT NULL,
   "cost_class" TEXT NOT NULL,
-  "realisation" BLOB NOT NULL
+  "realisation" BLOB NOT NULL,
+  "idle_suspend_grace_seconds" INTEGER
 ) STRICT;
 CREATE TABLE "fulfilment_kind_grants" (
   "fulfilment_kind" INTEGER NOT NULL,
@@ -80,7 +81,8 @@ CREATE VIEW "fulfilment_kind_view" AS SELECT
   "fulfilment_kind"."host_ref",
   "fulfilment_kind"."pool",
   (SELECT "name" FROM "codes" WHERE "kind" = 'fk' AND "field" = 'cost_class' AND "code" = "fulfilment_kind"."cost_class") AS "cost_class",
-  "fulfilment_kind"."realisation"
+  "fulfilment_kind"."realisation",
+  "fulfilment_kind"."idle_suspend_grace_seconds"
 FROM "fulfilment_kind";
 CREATE VIEW "fulfilment_kind_grants_view" AS SELECT
   "fulfilment_kind_grants"."fulfilment_kind",

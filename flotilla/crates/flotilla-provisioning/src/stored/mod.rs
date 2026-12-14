@@ -40,6 +40,7 @@ pub mod image_build;
 pub mod launch_facts;
 pub mod manifest_root;
 pub mod placement;
+pub mod power;
 pub mod process;
 pub mod process_facts;
 pub mod project;
@@ -117,6 +118,7 @@ pub fn register(registry: &mut KindRegistry) -> Result<(), RegistryError> {
 fn register_provisioning(registry: &mut KindRegistry) -> Result<(), RegistryError> {
     registry.register::<Resource<environment::Environment>>()?;
     registry.register::<launch_facts::EnvironmentLaunchFacts>()?;
+    registry.register::<power::EnvironmentPower>()?;
     registry.register::<Resource<image_build::ImageBuild>>()?;
     registry.register::<image_build::ImageBuildDemand>()?;
     registry.register::<Resource<clone::Clone>>()?;

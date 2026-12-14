@@ -26,6 +26,7 @@ use crate::stored::{
         LAUNCH_DERIVED_ENV,
     },
     launch_facts::{EnvironmentLaunchFacts, LaunchLimits},
+    power::{EnvironmentPower, PowerState},
     Holder,
 };
 
@@ -214,18 +215,37 @@ fn facts_at(read: &Reading, home: &str) -> Result<HashMap<String, LaunchFacts>, 
     Ok(read.every::<EnvironmentLaunchFacts>(home).into_iter().map(|found| (found.name, facts_of(&found.value))).collect())
 }
 
-/// `view` as a reader sees it, with its launch's facts.
-fn record(read: &Reading, view: View<EnvironmentKind>) -> Result<EnvironmentRecord, ReadError> {
-    let launch = stored_facts(read, &view.name, &view.home)?;
-    record_with(view, launch)
+/// A launch's power as its readers see it; none for a time no reader can tell.
+pub fn power_of(power: &EnvironmentPower) -> Option<flotilla_resources::VesselPower> {
+    let state = match power.state {
+        PowerState::Running => flotilla_resources::VesselPowerState::Running,
+        PowerState::Suspended => flotilla_resources::VesselPowerState::Suspended,
+    };
+    Some(flotilla_resources::VesselPower { state, since: power.since.to_datetime()? })
 }
 
-/// `view` as a reader sees it, with `launch`, the facts its launch was realised with.
-fn record_with(view: View<EnvironmentKind>, launch: Option<LaunchFacts>) -> Result<EnvironmentRecord, ReadError> {
+/// The power of every launch at `home` that has one, by launch.
+fn powers_at(read: &Reading, home: &str) -> HashMap<String, flotilla_resources::VesselPower> {
+    read.every::<EnvironmentPower>(home).into_iter().filter_map(|found| Some((found.name, power_of(&found.value)?))).collect()
+}
+
+/// `view` as a reader sees it, with its launch's facts and power.
+fn record(read: &Reading, view: View<EnvironmentKind>) -> Result<EnvironmentRecord, ReadError> {
+    let launch = stored_facts(read, &view.name, &view.home)?;
+    let power = read.get::<EnvironmentPower>(&view.name, &view.home).and_then(|found| power_of(&found.value));
+    record_with(view, launch, power)
+}
+
+/// `view` as a reader sees it, with `launch`, the facts its launch was realised with, and `power`.
+fn record_with(
+    view: View<EnvironmentKind>,
+    launch: Option<LaunchFacts>,
+    power: Option<flotilla_resources::VesselPower>,
+) -> Result<EnvironmentRecord, ReadError> {
     let spec = spec_of(&view.request).map_err(ReadError)?;
     let vessel = view.request.holder.as_ref().and_then(|holder| holder.0.strip_prefix("vessel:")).map(str::to_owned);
     let requested_at = view.created;
-    Ok(EnvironmentRecord { reading: view.judgement.reading(), name: view.name, home: view.home, spec, vessel, requested_at, launch })
+    Ok(EnvironmentRecord { reading: view.judgement.reading(), name: view.name, home: view.home, spec, vessel, requested_at, launch, power })
 }
 
 /// The [`EnvironmentRecords`] port over one decided store: this home's environments through its
@@ -236,6 +256,8 @@ pub struct EngineEnvironments {
     homes: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
     changes: tokio::sync::broadcast::Sender<EnvironmentChange>,
     observations: EnvironmentObservations,
+    /// Where this home writes its launches' power.
+    power: flotilla_engine_store::plain::PlainLog,
 }
 
 /// How many changes a slow follower may fall behind by; one that lags rereads everything.
@@ -250,6 +272,7 @@ impl EngineEnvironments {
     ) -> Self {
         Self {
             lifecycles,
+            power: flotilla_engine_store::plain::PlainLog::new(store.clone()),
             reads: StoreReads::new(store),
             homes: Arc::new(homes),
             changes: tokio::sync::broadcast::channel(CHANGES).0,
@@ -266,8 +289,8 @@ impl EngineEnvironments {
     /// Follows the environments' records in `service`'s log, at every home, telling
     /// [`EnvironmentRecords::changes`] of each. It runs at the store's commits.
     pub fn follow(&self, service: Arc<flotilla_schema_sqlite::stream::Service>) -> Result<tokio::task::JoinHandle<()>, String> {
-        let mut watch =
-            super::watch::EngineWatch::start(service, [<Resource<Environment> as Kind>::CODE]).map_err(|error| error.to_string())?;
+        let mut watch = super::watch::EngineWatch::start(service, [<Resource<Environment> as Kind>::CODE, EnvironmentPower::CODE])
+            .map_err(|error| error.to_string())?;
         let changes = self.changes.clone();
         Ok(tokio::spawn(async move {
             loop {
@@ -283,13 +306,48 @@ impl EngineEnvironments {
     }
 }
 
+/// The writer of a launch's power.
+const POWER_WRITER: &str = "environment-power";
+/// How often a power write that loses a race reads and tries again.
+const POWER_WRITE_ATTEMPTS: usize = 3;
+
 impl EnvironmentRecords for EngineEnvironments {
     fn codes(&self) -> Vec<flotilla_schema::KindCode> {
-        vec![<Resource<Environment> as Kind>::CODE, EnvironmentLaunchFacts::CODE]
+        vec![<Resource<Environment> as Kind>::CODE, EnvironmentLaunchFacts::CODE, EnvironmentPower::CODE]
+    }
+
+    fn record_power(&self, name: &str, power: &flotilla_resources::VesselPower) -> Result<(), String> {
+        use flotilla_engine_store::plain::{PendingChange, PlainError};
+        let value = EnvironmentPower {
+            state: match power.state {
+                flotilla_resources::VesselPowerState::Running => PowerState::Running,
+                flotilla_resources::VesselPowerState::Suspended => PowerState::Suspended,
+            },
+            since: Timestamp::from_datetime(&power.since),
+        };
+        let home = self.home().to_owned();
+        for _ in 0..POWER_WRITE_ATTEMPTS {
+            let change = PendingChange::new(flotilla_schema::NewChange::new(POWER_WRITER, value.since));
+            let written = match self.power.get::<EnvironmentPower>(name, &home).map_err(|error| error.to_string())? {
+                Some(current) if current.spec == value => return Ok(()),
+                Some(current) => self.power.edit(name, current.version, &value, &change),
+                None => self.power.create(name, &value, &change),
+            };
+            match written {
+                Ok(_) => return Ok(()),
+                Err(PlainError::Conflict { .. } | PlainError::Exists { .. } | PlainError::Missing { .. }) => continue,
+                Err(error) => return Err(format!("record environment {name}'s power: {error}")),
+            }
+        }
+        Err(format!("record environment {name}'s power: lost {POWER_WRITE_ATTEMPTS} races with concurrent writers"))
     }
 
     fn cursor(&self) -> Option<Box<dyn flotilla_resources::lifecycle_reads::ChangeCursor<EnvironmentChange>>> {
-        let cursor = super::kind_cursor::KindCursor::start(&self.reads, [<Resource<Environment> as Kind>::CODE], environment_change);
+        let cursor = super::kind_cursor::KindCursor::start(
+            &self.reads,
+            [<Resource<Environment> as Kind>::CODE, EnvironmentPower::CODE],
+            environment_change,
+        );
         match cursor {
             Ok(cursor) => Some(Box::new(cursor)),
             Err(error) => {
@@ -367,9 +425,11 @@ impl EnvironmentRecords for EngineEnvironments {
                     let views = held.into_iter().map(|found| view::<EnvironmentKind>(read, found)).collect::<Result<Vec<_>, _>>()?;
                     // The home's launch facts in one scan, joined here.
                     let mut facts = facts_at(read, home)?;
+                    let mut powers = powers_at(read, home);
                     for view in views {
                         let launch = facts.remove(&view.name);
-                        records.push(record_with(view, launch)?);
+                        let power = powers.remove(&view.name);
+                        records.push(record_with(view, launch, power)?);
                     }
                 }
                 Ok(records)

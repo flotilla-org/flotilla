@@ -223,6 +223,21 @@ vessel's adopted worktree, the vessel mounts that worktree and its main
 repository's `.git`, each at its own path, and runs its processes as the
 worktree's owner; otherwise it clones in the vessel. The vessel's status records which, as `storage`.
 
+A metered drydock kind may set `idle_suspend_grace_seconds`. A crew of the kind
+that is between turns, waiting for a delivery with no message on its way, and
+whose vessel has run nothing beyond flotilla's own vessel daemons for that long,
+has its vessel suspended through drydock. Only a provider whose suspend keeps
+processes and memory (`suspend_preserves_memory`) is suspended. The next
+delivery to the crew resumes the vessel, waits until drydock reports it running
+and its agent answers, then goes. A crew mid-turn is never suspended. The
+vessel's status shows its `power`: `running` or `suspended`, and since when.
+
+```yaml
+spec:
+  cost_class: metered
+  idle_suspend_grace_seconds: 900
+```
+
 ### SSH hosts
 
 An owning daemon can place a trusted, host-direct crew on an SSH host without
