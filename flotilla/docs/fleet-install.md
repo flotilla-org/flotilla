@@ -211,7 +211,8 @@ generation symlinks.
 
 Keep `FLEET_INSTALL_ROOT` unchanged between installs: changing it changes the
 privacy identity. Signing remains the existing comte signing contract (team
-`973L4GV58R` and the existing binary identifiers/designated requirements).
+`973L4GV58R`) with a stable `work.flotilla.<name>` signing identifier per binary
+and library, so the designated requirement does not change between rolls.
 The owner deferred app bundles for #2798; fixed-path copies are the chosen
 identity mechanism for this roll.
 
