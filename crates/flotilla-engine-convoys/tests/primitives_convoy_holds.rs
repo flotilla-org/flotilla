@@ -130,6 +130,7 @@ fn request(document: AdmissionDocument) -> ConvoyRequest {
     let ledger = (PromiseId(0), promise("template/coder/decision-ledger".into(), "decision-ledger"));
     let prs = PRS.map(|id| (PromiseId(id), promise(format!("pr-{id}"), "pr")));
     ConvoyRequest {
+        branches: Vec::new(),
         role: String::new(),
         launch_of: "fix-it".into(),
         workflow_ref: "single".into(),
@@ -188,7 +189,14 @@ impl Fixture {
             world.authority.put(&Ref::new("granted"), true);
         });
         let reserved = convoys.reserve("fix-it", Timestamp(1_000_000)).expect("reserved");
-        convoys.create_reserved(&reserved, request(document), Timestamp(1_000_000)).expect("admitted");
+        convoys
+            .create_reserved(
+                &reserved,
+                request(document.clone()),
+                flotilla_engine_convoys::admitting::Uniqueness::of(&request(document)),
+                Timestamp(1_000_000),
+            )
+            .expect("admitted");
         let launch = convoys.get("fix-it").expect("the log reads").expect("launch").name().to_owned();
         Fixture { service, convoys, launch }
     }

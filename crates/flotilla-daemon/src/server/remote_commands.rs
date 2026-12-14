@@ -2,11 +2,12 @@
 //! elsewhere is followed here under a command id of this daemon's, from the call's stream of its
 //! progress; cancelling it ends the call, which cancels it there.
 
+use base64::Engine as _;
 use std::sync::{Arc, OnceLock};
 
 use flotilla_core::{
     command_target::{CommandTarget, TargetError, TargetHost, TargetReason},
-    in_process::InProcessDaemon,
+    in_process::{InProcessDaemon, START_HOME_WAIT},
     owner_calls::Called,
 };
 use flotilla_daemon_api::daemon::DaemonHandle;
@@ -100,12 +101,14 @@ enum NotRun {
     Refused(String),
     /// The home gave no answer.
     Unreached(String),
+    /// The home was not reached: nothing was sent to it.
+    Unsent(String),
 }
 
 impl From<NotRun> for String {
     fn from(not_run: NotRun) -> Self {
         match not_run {
-            NotRun::Refused(reason) | NotRun::Unreached(reason) => reason,
+            NotRun::Refused(reason) | NotRun::Unreached(reason) | NotRun::Unsent(reason) => reason,
         }
     }
 }
@@ -121,8 +124,20 @@ impl RemoteCommandRouter {
         Self { inner: Arc::new(RemoteCommandRouterInner { daemon, blob_store: Arc::new(OnceLock::new()) }) }
     }
 
+    /// Installs this host's blob store, which reads a blob its tiers miss from the homes this host
+    /// links.
     pub fn install_blob_store(&self, store: Arc<TieredBlobStore>) -> Result<(), String> {
+        store.install_peers(Arc::new(LinkedHomes(Arc::downgrade(&self.daemon))));
+        self.daemon.install_held_blobs(Arc::clone(&store) as _);
         self.blob_store.set(store).map_err(|_| "blob store already installed".to_string())
+    }
+
+    /// The bytes of blob `digest` this host's tiers hold, for another host's read.
+    async fn held_blob(&self, digest: &str) -> CommandValue {
+        match self.daemon.held_blob(digest).await {
+            Ok(bytes) => CommandValue::Blob { content: bytes.map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes)) },
+            Err(message) => CommandValue::Error { message },
+        }
     }
 
     pub(super) fn blob_store(&self) -> Result<Arc<TieredBlobStore>, String> {
@@ -213,7 +228,7 @@ impl RemoteCommandRouter {
                 };
                 let about = command.about_record();
                 let called = tokio::select! {
-                    called = router.call(&route, command, caller, &mut progress) => Some(called),
+                    called = router.call_until_reached(&route, command, caller, &mut progress) => Some(called),
                     () = cancelled.cancelled() => None,
                 };
                 daemon.end_followed_command(command_id).await;
@@ -222,7 +237,7 @@ impl RemoteCommandRouter {
                     None => (local, CommandValue::Cancelled, None),
                     Some(Ok(value)) => (home, value, Some(RanAt { host, home_of: about.map(|about| about.record()) })),
                     Some(Err(NotRun::Refused(message))) => (local, CommandValue::Error { message }, None),
-                    Some(Err(NotRun::Unreached(reason))) => match about {
+                    Some(Err(NotRun::Unreached(reason) | NotRun::Unsent(reason))) => match about {
                         Some(about) => (local, CommandValue::Unreached { record: about.record(), host, reason }, None),
                         None => (local, CommandValue::Error { message: reason }, None),
                     },
@@ -232,6 +247,61 @@ impl RemoteCommandRouter {
             .in_current_span(),
         );
         command_id
+    }
+
+    /// [`Self::call`], except that an admission its project's home does not reach waits for that
+    /// home to be linked again, or heard from through the link it kept, and calls it then: no other
+    /// home decides in its place, and the admission is not failed for the home being down. A home
+    /// not reached within [`START_HOME_WAIT`] refuses it, saying nothing was started.
+    async fn call_until_reached(
+        &self,
+        route: &Route,
+        command: Command,
+        caller: Option<CommandCaller>,
+        progress: &mut (dyn FnMut(CallEvent) + Send),
+    ) -> Result<CommandValue, NotRun> {
+        if route.target.reason != TargetReason::Admission {
+            return self.call(route, command, caller, progress).await;
+        }
+        let deadline = tokio::time::Instant::now() + START_HOME_WAIT;
+        loop {
+            // Watched before the call, so a link or a hearing landing while the call fails is not
+            // missed.
+            let mut linked = self.daemon.linked_homes();
+            linked.mark_unchanged();
+            let heard = self.daemon.heard_from(&route.home);
+            match self.call(route, command.clone(), caller.clone(), progress).await {
+                Err(NotRun::Unsent(reason)) => {
+                    info!(home = %route.home, %reason, "admission waits for its project's home");
+                    let relinked = async {
+                        loop {
+                            linked.changed().await.ok()?;
+                            if linked.borrow_and_update().contains(&route.home) {
+                                return Some(());
+                            }
+                        }
+                    };
+                    let relinked = async {
+                        tokio::select! {
+                            relinked = relinked => relinked,
+                            () = heard => Some(()),
+                        }
+                    };
+                    match tokio::time::timeout_at(deadline, relinked).await {
+                        Ok(Some(())) => {}
+                        Ok(None) => return Err(NotRun::Unsent(reason)),
+                        Err(_) => {
+                            let home = self.daemon.home_named(route.home.as_str()).await;
+                            let waited = format!("{} minutes", START_HOME_WAIT.as_secs() / 60);
+                            return Err(NotRun::Refused(format!(
+                                "the project's home on {home} was not reached within {waited}, so nothing was started: {reason}"
+                            )));
+                        }
+                    }
+                }
+                outcome => return outcome,
+            }
+        }
     }
 
     /// Calls `route`'s home to run `command` for `caller`: its outcome, or why the home gave none,
@@ -251,8 +321,8 @@ impl RemoteCommandRouter {
             Called::Answered(value) => Ok(*value),
             Called::Refused(message) => Err(NotRun::Refused(message)),
             Called::Incompatible(reason) | Called::Lost(reason) => Err(NotRun::Unreached(reason)),
-            Called::Unreachable(reason) if about_record => Err(NotRun::Unreached(reason)),
-            Called::Unreachable(reason) => Err(NotRun::Unreached(match &route.target.host {
+            Called::Unreachable(reason) if about_record => Err(NotRun::Unsent(reason)),
+            Called::Unreachable(reason) => Err(NotRun::Unsent(match &route.target.host {
                 TargetHost::ConvoyHome(home) => home.unreachable_message(&reason),
                 TargetHost::Node(origin) if route.target.reason == TargetReason::RecordHome => {
                     format!("resource origin {origin} is unreachable: {reason}")
@@ -292,6 +362,11 @@ impl RemoteCommandRouter {
     ) -> Result<mpsc::Receiver<CallEvent>, DispatcherError> {
         self.here(&mut command).await?;
         let (events, receiver) = mpsc::channel(64);
+        if let CommandAction::QueryBlob { digest } = &command.action {
+            let result = self.held_blob(digest).await;
+            let _ = events.send(CallEvent::Finished { result }).await;
+            return Ok(receiver);
+        }
         if command.action.is_query() {
             let router = self.clone();
             tokio::spawn(
@@ -424,5 +499,39 @@ pub(super) fn extract_command_repo_identity(command: &Command) -> Option<RepoIde
         CommandAction::UntrackRepo { repo: RepoSelector::Identity(identity) } => Some(identity.clone()),
         CommandAction::Refresh { repo: Some(RepoSelector::Identity(identity)) } => Some(identity.clone()),
         _ => None,
+    }
+}
+
+/// The homes this host links, each asked through its front door for a blob this host's tiers miss.
+struct LinkedHomes(std::sync::Weak<InProcessDaemon>);
+
+#[async_trait::async_trait]
+impl crate::blobs::BlobPeers for LinkedHomes {
+    async fn read(&self, digest: &crate::blobs::BlobDigest) -> Result<Option<Vec<u8>>, String> {
+        let Some(daemon) = self.0.upgrade() else { return Ok(None) };
+        let calls = daemon.owner_calls()?;
+        let homes: Vec<NodeId> = daemon.linked_homes().borrow().iter().filter(|home| *home != daemon.node_id()).cloned().collect();
+        let mut failure = None;
+        for home in homes {
+            let action = CommandAction::QueryBlob { digest: digest.as_str().to_owned() };
+            let call = CommandCall { command: Command::builder().action(action).build(), on_behalf_of: None };
+            match calls.call(home.as_str(), call, &mut |_| {}).await {
+                Called::Answered(value) => match *value {
+                    CommandValue::Blob { content: Some(content) } => {
+                        let bytes = base64::engine::general_purpose::STANDARD.decode(content).map_err(|error| error.to_string())?;
+                        return Ok(Some(bytes));
+                    }
+                    CommandValue::Blob { content: None } => {}
+                    other => failure = Some(format!("{home} answered a blob read with {other:?}")),
+                },
+                Called::Refused(reason) | Called::Incompatible(reason) | Called::Lost(reason) | Called::Unreachable(reason) => {
+                    failure = Some(format!("{home}: {reason}"))
+                }
+            }
+        }
+        match failure {
+            Some(failure) => Err(failure),
+            None => Ok(None),
+        }
     }
 }

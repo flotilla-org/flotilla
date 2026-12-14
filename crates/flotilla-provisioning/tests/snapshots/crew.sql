@@ -475,6 +475,7 @@ CREATE TABLE "vessel" (
   "class" INTEGER NOT NULL REFERENCES "strings" ("id"),
   "priority" INTEGER NOT NULL,
   "host" INTEGER NOT NULL REFERENCES "strings" ("id"),
+  "realisation" TEXT,
   "state" TEXT NOT NULL,
   "state_since" INTEGER NOT NULL,
   "failures" INTEGER,
@@ -568,8 +569,11 @@ CREATE TABLE "vessel_shape" (
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX "vessel_by_launch" ON "vessel" ("convoy", "launch_of", "launch");
 CREATE INDEX "vessel_live" ON "vessel" ("state_since") WHERE "state" IN ('rq', 'rl', 'rg');
-CREATE INDEX "vessel_live_by_host" ON "vessel" ("host") WHERE "state" IN ('rq', 'rl', 'rg');
+CREATE INDEX "vessel_live_by_host_realisation" ON "vessel" ("host", "realisation") WHERE "state" IN ('rq', 'rl', 'rg');
 INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
+  ('ve', 'realisation', 'dd', 'Drydock'),
+  ('ve', 'realisation', 'dv', 'DockerPerVessel'),
+  ('ve', 'realisation', 'hd', 'HostDirect'),
   ('ve', 'state', 'go', 'Gone'),
   ('ve', 'state', 'gu', 'GaveUp'),
   ('ve', 'state', 'rg', 'Releasing'),
@@ -609,6 +613,7 @@ CREATE VIEW "vessel_view" AS SELECT
   (SELECT "s" FROM "strings" WHERE "id" = "vessel"."class") AS "class",
   "vessel"."priority",
   (SELECT "s" FROM "strings" WHERE "id" = "vessel"."host") AS "host",
+  (SELECT "name" FROM "codes" WHERE "kind" = 've' AND "field" = 'realisation' AND "code" = "vessel"."realisation") AS "realisation",
   (SELECT "name" FROM "codes" WHERE "kind" = 've' AND "field" = 'state' AND "code" = "vessel"."state") AS "state",
   "vessel"."state_since",
   "vessel"."failures",

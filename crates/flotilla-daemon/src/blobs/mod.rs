@@ -47,6 +47,13 @@ impl BlobDigest {
     }
 }
 
+/// Other hosts, read for a blob through their front doors.
+#[async_trait]
+pub trait BlobPeers: Send + Sync {
+    /// `digest`'s bytes from the first host that holds them; none when no host reached does.
+    async fn read(&self, digest: &BlobDigest) -> Result<Option<Vec<u8>>, String>;
+}
+
 #[async_trait]
 pub trait BlobStore: Send + Sync {
     async fn put(&self, bytes: &[u8]) -> Result<BlobDigest, String>;
@@ -271,6 +278,9 @@ pub struct TieredBlobStore {
     unwritten: broadcast::Sender<BlobDigest>,
     /// The blobs each fleet target now holds, told to the artifacts that name them.
     uploaded: broadcast::Sender<BlobDigest>,
+    /// The other hosts a blob this host's tiers miss is read from: a record replicated here may
+    /// name a blob put at its home.
+    peers: std::sync::OnceLock<Arc<dyn BlobPeers>>,
 }
 
 /// How many unwritten blobs retention may fall behind by before it sweeps the stores instead.
@@ -331,6 +341,7 @@ impl TieredBlobStore {
             writing: std::array::from_fn(|_| Mutex::new(())),
             unwritten: broadcast::channel(UNWRITTEN).0,
             uploaded: broadcast::channel(UNWRITTEN).0,
+            peers: std::sync::OnceLock::new(),
         }
     }
     async fn writing(&self, digest: &BlobDigest) -> tokio::sync::MutexGuard<'_, ()> {
@@ -355,6 +366,44 @@ impl TieredBlobStore {
     pub fn follow_uploaded(&self) -> broadcast::Receiver<BlobDigest> {
         self.uploaded.subscribe()
     }
+    /// `digest`'s bytes from this host's tiers, the local one first: what it answers another
+    /// host's read with, never asking a peer in turn.
+    pub async fn held(&self, digest: &BlobDigest) -> Result<Option<Vec<u8>>, String> {
+        let mut error = match self.local.get(digest).await {
+            Ok(Some(bytes)) => return Ok(Some(bytes)),
+            Ok(None) => None,
+            Err(error) => Some(error),
+        };
+        for target in &self.fleet {
+            match target.store.get(digest).await {
+                Ok(Some(bytes)) => {
+                    if let Err(failure) = digest.verify(&bytes) {
+                        error = Some(failure);
+                        continue;
+                    }
+                    self.local.write_digest(digest, &bytes).await?;
+                    let marker = self.marker(&target.id, digest);
+                    tokio::fs::create_dir_all(marker.parent().expect("marker has parent")).await.map_err(|error| error.to_string())?;
+                    tokio::fs::write(marker, b"").await.map_err(|error| error.to_string())?;
+                    self.queue_new(digest, Some(&target.id)).await;
+                    return Ok(Some(bytes));
+                }
+                Ok(None) => {}
+                Err(failure) => error = Some(failure),
+            }
+        }
+        match error {
+            Some(error) => Err(error),
+            None => Ok(None),
+        }
+    }
+
+    /// The hosts a blob none of this host's tiers holds is read from; the first install stands,
+    /// as each of a daemon's routers installs the same store.
+    pub fn install_peers(&self, peers: Arc<dyn BlobPeers>) {
+        let _ = self.peers.set(peers);
+    }
+
     /// Whether `digest`, put here, is held by every fleet target: none is left to upload it to.
     pub async fn uploaded(&self, digest: &BlobDigest) -> bool {
         let inventory = self.inventory.lock().await;
@@ -743,32 +792,19 @@ impl BlobStore for TieredBlobStore {
         }
     }
     async fn get(&self, digest: &BlobDigest) -> Result<Option<Vec<u8>>, String> {
-        let mut error = match self.local.get(digest).await {
-            Ok(Some(bytes)) => return Ok(Some(bytes)),
-            Ok(None) => None,
-            Err(error) => Some(error),
-        };
-        for target in &self.fleet {
-            match target.store.get(digest).await {
-                Ok(Some(bytes)) => {
-                    if let Err(failure) = digest.verify(&bytes) {
-                        error = Some(failure);
-                        continue;
-                    }
-                    self.local.write_digest(digest, &bytes).await?;
-                    let marker = self.marker(&target.id, digest);
-                    tokio::fs::create_dir_all(marker.parent().expect("marker has parent")).await.map_err(|error| error.to_string())?;
-                    tokio::fs::write(marker, b"").await.map_err(|error| error.to_string())?;
-                    self.queue_new(digest, Some(&target.id)).await;
-                    return Ok(Some(bytes));
-                }
-                Ok(None) => {}
-                Err(failure) => error = Some(failure),
-            }
+        let held = self.held(digest).await;
+        if let Ok(Some(bytes)) = held {
+            return Ok(Some(bytes));
         }
-        match error {
-            Some(error) => Err(error),
-            None => Ok(None),
+        let Some(peers) = self.peers.get() else { return held };
+        match peers.read(digest).await {
+            Ok(Some(bytes)) => {
+                digest.verify(&bytes)?;
+                self.local.write_digest(digest, &bytes).await?;
+                Ok(Some(bytes))
+            }
+            Ok(None) => held,
+            Err(error) => held.and(Err(error)),
         }
     }
     async fn has(&self, digest: &BlobDigest) -> Result<bool, String> {
@@ -801,6 +837,13 @@ impl BlobStore for TieredBlobStore {
     fn unwritten(&self, digest: &BlobDigest) {
         // No retention follows the store: its start sweeps the stores.
         drop(self.unwritten.send(digest.clone()));
+    }
+}
+
+#[async_trait]
+impl flotilla_core::in_process::HeldBlobs for TieredBlobStore {
+    async fn held(&self, digest: &str) -> Result<Option<Vec<u8>>, String> {
+        TieredBlobStore::held(self, &BlobDigest::parse(digest)?).await
     }
 }
 

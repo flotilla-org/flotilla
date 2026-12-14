@@ -151,6 +151,7 @@ fn vessel(convoy: &str, work: &str, reading: LifecycleReading) -> VesselRecord {
         requested_at: at(110),
         since: at(115),
         reading,
+        realisation: None,
     }
 }
 
@@ -438,11 +439,14 @@ impl VesselRecords for Vessels {
     fn every(&self) -> Result<Vec<VesselRecord>, String> {
         Ok(self.records())
     }
-    fn request(&self, _request: &VesselLaunchRequest) -> Result<String, String> {
+    fn request(&self, _request: &VesselLaunchRequest) -> Result<Option<String>, String> {
         Err("not requested here".into())
     }
     fn step(&self, _name: &str, _step: &VesselStep) -> Result<VesselRecord, String> {
         Err("not stepped here".into())
+    }
+    fn realise(&self, _name: &str, _realisation: flotilla_resources::vessel_records::LeaseRealisation) -> Result<(), String> {
+        Err("not realised here".into())
     }
     fn cursor(&self) -> Option<Box<dyn ChangeCursor<VesselChange>>> {
         Some(Box::new(LogCursor { log: self.log.clone(), kind: Written::Vessel }))

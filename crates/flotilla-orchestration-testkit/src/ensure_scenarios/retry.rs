@@ -119,119 +119,8 @@ pub async fn concurrent_periodic_and_explicit_ensure_admission_creates_only_one_
     assert_eq!(quartermaster(&daemon).await.convoy_ref, Some(live[0].metadata.name.clone()));
 }
 
-pub async fn declared_driver_derives_bounded_backoff_from_its_homed_generations(factory: &dyn EnsureScenarioController) {
-    let (authority, authority_reads, _authority_clock, _authority_temp) = standing_ensure_fixture_for(factory, "kiwi", true).await;
-    let (driver, driver_reads, driver_clock, _driver_temp) = standing_ensure_fixture_for(factory, "udder", false).await;
-    let (other, other_reads, _other_clock, _other_temp) = standing_ensure_fixture_for(factory, "feta", false).await;
-    let driver_id = driver.local_host_id().expect("driver host identity").to_string();
-    set_ensure_driver(&authority_reads, &driver_id).await;
-
-    // The authority's Project and ConvoyEnsure reach the others through its log.
-    let authority_root = authority.node_id().clone();
-    let decided = |daemon: &InProcessDaemon| daemon.decided_store();
-    for daemon in [&driver, &other] {
-        flotilla_provisioning_testkit::replicate_home(&decided(&authority), authority_root.as_str(), &decided(daemon));
-    }
-
-    // The driver publishes its own Host, ready, and every root hears it.
-    let hosts = driver_reads.listed::<ResourceHost>();
-    let host = match hosts.get("flotilla", &driver_id).await {
-        Ok(host) => host,
-        Err(_) => hosts
-            .create(
-                "flotilla",
-                &test_meta(&driver_id),
-                HostSpec { display_name: "udder".to_string(), connection: Default::default(), ..HostSpec::default() },
-            )
-            .await
-            .expect("driver host"),
-    };
-    hosts
-        .set_status("flotilla", &host.metadata.name, &host.metadata.resource_version, &HostStatus { ready: true, ..Default::default() })
-        .await
-        .expect("ready driver host");
-    for daemon in [&authority, &other] {
-        flotilla_provisioning_testkit::replicate_home(&decided(&driver), driver.node_id().as_str(), &decided(daemon));
-    }
-
-    assert!(authority.reconcile_convoy_ensures_once("flotilla").await.expect("authority skip").is_empty());
-    assert_eq!(driver.reconcile_convoy_ensures_once("flotilla").await.expect("driver admission").len(), 1);
-    assert!(other.reconcile_convoy_ensures_once("flotilla").await.expect("non-driver skip").is_empty());
-    assert!(driver.reconcile_convoy_ensures_once("flotilla").await.expect("steady-state driver pass").is_empty());
-    assert_eq!(driver_reads.listed::<ResourceConvoy>().local("flotilla").await.expect("driver convoys").len(), 1);
-    assert!(authority_reads.listed::<ResourceConvoy>().local("flotilla").await.expect("authority convoys").is_empty());
-    assert!(other_reads.listed::<ResourceConvoy>().local("flotilla").await.expect("other convoys").is_empty());
-    assert!(driver_reads.listed::<ConvoyEnsure>().local("flotilla").await.expect("driver local ensures").is_empty());
-
-    for delay in [30, 60] {
-        fail_latest_ensured_generation(&driver, &driver_clock).await;
-        assert!(driver
-            .reconcile_convoy_ensures_once_with_backing_inspector("flotilla", &VerifiedDeadBacking)
-            .await
-            .expect("backoff pass")
-            .is_empty());
-        driver_clock.advance(ChronoDuration::seconds(delay - 1));
-        assert!(driver
-            .reconcile_convoy_ensures_once_with_backing_inspector("flotilla", &VerifiedDeadBacking)
-            .await
-            .expect("retry not yet due")
-            .is_empty());
-        driver_clock.advance(ChronoDuration::seconds(1));
-        assert_eq!(
-            driver
-                .reconcile_convoy_ensures_once_with_backing_inspector("flotilla", &VerifiedDeadBacking)
-                .await
-                .expect("admit replacement")
-                .len(),
-            1
-        );
-    }
-
-    fail_latest_ensured_generation(&driver, &driver_clock).await;
-    assert_eq!(
-        driver
-            .reconcile_convoy_ensures_once_with_backing_inspector("flotilla", &VerifiedDeadBacking)
-            .await
-            .expect("escalate bounded failures"),
-        vec!["ConvoyEnsure/quartermaster exhausted restart budget"]
-    );
-    assert_eq!(open_holds(&driver).await.len(), 1, "driver-homed escalation");
-    driver_clock.advance(ChronoDuration::hours(1));
-    assert!(driver
-        .reconcile_convoy_ensures_once_with_backing_inspector("flotilla", &VerifiedDeadBacking)
-        .await
-        .expect("unresolved escalation blocks admission")
-        .is_empty());
-    assert_eq!(driver_reads.listed::<ResourceConvoy>().local("flotilla").await.expect("bounded generations").len(), 3);
-
-    assert_eq!(
-        driver
-            .reconcile_convoy_ensure_now("flotilla", "quartermaster", &VerifiedDeadBacking)
-            .await
-            .expect("forced reconcile bypasses active driver escalation"),
-        "started quartermaster@standing-project".to_string()
-    );
-    assert!(open_holds(&driver).await.is_empty());
-    assert_eq!(driver_reads.listed::<ResourceConvoy>().local("flotilla").await.expect("resumed generations").len(), 4);
-}
-
-pub async fn declared_driver_admission_refusals_retry_indefinitely_without_strikes_or_human_gate(factory: &dyn EnsureScenarioController) {
+pub async fn admission_refusals_retry_indefinitely_without_strikes_or_human_gate(factory: &dyn EnsureScenarioController) {
     let (daemon, reads, clock, _temp) = standing_ensure_fixture(factory).await;
-    let driver_id = daemon.local_host_id().expect("driver host identity").to_string();
-    let hosts = reads.listed::<ResourceHost>();
-    let host = hosts
-        .create(
-            "flotilla",
-            &test_meta(&driver_id),
-            HostSpec { display_name: "local".to_string(), connection: Default::default(), ..HostSpec::default() },
-        )
-        .await
-        .expect("driver host");
-    hosts
-        .set_status("flotilla", &host.metadata.name, &host.metadata.resource_version, &HostStatus { ready: true, ..Default::default() })
-        .await
-        .expect("ready driver host");
-    set_ensure_driver(&reads, &driver_id).await;
     let ensures = reads.listed::<ConvoyEnsure>();
     let ensure = ensures.get("flotilla", "quartermaster").await.expect("ensure");
     let mut spec = ensure.spec.clone();
@@ -248,7 +137,7 @@ pub async fn declared_driver_admission_refusals_retry_indefinitely_without_strik
     assert_eq!(refused.convoy_ref, None);
     assert_eq!(refused.strikes, 0);
     assert!(refused.next_attempt.is_some());
-    assert!(refused.last_failure.is_some(), "the driver shows why it was refused");
+    assert!(refused.last_failure.is_some(), "the home shows why it was refused");
 
     assert!(daemon.reconcile_convoy_ensures_once("flotilla").await.expect("backoff suppresses retry").is_empty());
     assert_eq!(

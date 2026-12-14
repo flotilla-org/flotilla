@@ -19,12 +19,13 @@ use super::support::{
     ensure_vessel, host_direct_kind, host_direct_kind_spec, install_engine_messages, put_host, read_host, test_engine, test_meta,
     trusted_codex_workflow,
 };
-use crate::in_process::{placement_actuator_host_ref, placement_target_host, ConditionValue, InProcessDaemon};
+use crate::in_process::{placement_actuator_host_ref, ConditionValue, InProcessDaemon};
 use crate::testkits::discovery::fake_discovery;
 use flotilla_admission::convoy_admission::{
     placement_agent_adapters, resolve_workflow_credentials, validate_workflow_agent_adapters, validate_workflow_credentials,
     PlacementResolution,
 };
+use flotilla_admission::support::placement_target_host;
 
 /// A daemon resolving placements over its own store, with the directory holding it.
 async fn placement_daemon(machine: &str) -> (Arc<InProcessDaemon>, tempfile::TempDir) {

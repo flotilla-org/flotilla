@@ -1239,6 +1239,11 @@ pub enum CommandAction {
     QueryCrewStalls {
         full: bool,
     },
+    /// The bytes of blob `digest` this host holds: a host whose replicated record names a blob it
+    /// lacks reads it from another host through that host's front door.
+    QueryBlob {
+        digest: String,
+    },
     QueryCrewCapabilities {
         context: CrewCommandContext,
     },
@@ -1364,6 +1369,7 @@ impl CommandAction {
                 | CommandAction::QueryImageBuild { .. }
                 | CommandAction::QueryFleetList { .. }
                 | CommandAction::QueryCrewStalls { .. }
+                | CommandAction::QueryBlob { .. }
                 | CommandAction::QueryCrewCapabilities { .. }
                 | CommandAction::QueryMessageContacts { .. }
                 | CommandAction::QueryCrewList { .. }
@@ -1463,6 +1469,7 @@ impl Command {
             CommandAction::EnvironmentShell { .. } => "Starting environment shell...",
             CommandAction::QueryFleetList { .. } => "query fleet list",
             CommandAction::QueryCrewStalls { .. } => "query crew stalls",
+            CommandAction::QueryBlob { .. } => "query blob",
             CommandAction::QueryCrewCapabilities { .. } => "query crew capabilities",
             CommandAction::QueryMessageContacts { .. } => "query message contacts",
             CommandAction::QueryCrewList { .. } => "query crew list",
@@ -1637,6 +1644,10 @@ pub enum CommandValue {
         account: Option<String>,
         /// How the new binding was chosen, for display.
         selection: String,
+    },
+    /// A blob's bytes, base64-encoded; none when the host does not hold it.
+    Blob {
+        content: Option<String>,
     },
     ConvoyStarted {
         name: String,

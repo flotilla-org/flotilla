@@ -1508,12 +1508,9 @@ impl ReconcilerWake {
             }
             obligation.progress.extend(progress);
             let receiver_address = crew_role_address(&convoy.spec.project_ref, &convoy.metadata.name, vessel, role);
-            let current_message = messages
-                .iter()
-                .filter(|message| {
-                    message.seat == receiver_address && (!message.phase.is_terminal() || message.phase.has_delivery_evidence())
-                })
-                .max_by_key(|message| (message.accepted_sequence, message.created));
+            let current_message = latest_admitted(messages.iter().filter(|message| {
+                message.seat == receiver_address && (!message.phase.is_terminal() || message.phase.has_delivery_evidence())
+            }));
             let session_status = session.and_then(|session| session.status.as_ref());
             let message_id = current_message.map(|message| message.name.clone());
             let delivered_id = messages
@@ -2550,4 +2547,9 @@ impl ReconcilerWake {
             }
         }
     }
+}
+
+/// The latest of `messages`, as [`flotilla_messaging::latest_admitted`] picks it.
+fn latest_admitted<'a>(messages: impl Iterator<Item = &'a flotilla_messaging::SeatMessage>) -> Option<&'a flotilla_messaging::SeatMessage> {
+    flotilla_messaging::latest_admitted(messages, |message| (message.home.clone(), message.accepted_sequence, message.created))
 }

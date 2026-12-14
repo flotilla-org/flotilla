@@ -17,12 +17,10 @@ use flotilla_resources::ResourceError;
 use flotilla_store::kind_ports::ApplyMeta;
 
 use crate::convoy_admission::normalize_convoy_start_intent;
-use crate::convoy_admission::refuse_live_convoy_in;
 use crate::convoy_admission::resolve_and_validate_workflow_credentials;
 use crate::convoy_admission::validate_convoy_name;
 use crate::convoy_admission::ConvoyAdmission;
 use crate::convoy_admission::ConvoyCreateAdmission;
-use crate::convoy_admission::ConvoyStartKey;
 use crate::convoy_admission::ConvoyStartTask;
 use crate::project_ops::is_declaration_backed_project;
 use crate::project_ops::validate_project_name;
@@ -102,7 +100,7 @@ impl AdmissionActions<'_> {
             let empty_identity = self.events.start(id, command.description().to_string());
             let acting_namespace = self.provisioning_namespace().await;
             let default_namespace = intent.namespace.clone().unwrap_or_else(|| acting_namespace.clone());
-            let (namespace, intent) = match normalize_convoy_start_intent(&default_namespace, intent) {
+            let intent = match normalize_convoy_start_intent(&default_namespace, intent) {
                 Ok(resolved) => resolved,
                 Err(message) => {
                     self.finish_admission(id, empty_identity, CommandValue::Error { message });
@@ -111,23 +109,9 @@ impl AdmissionActions<'_> {
             };
             let dispatching_principal_ref =
                 dispatching_principal_ref.clone().unwrap_or_else(|| PrincipalRef::implicit_for_namespace(&acting_namespace));
-            let key = ConvoyStartKey::new(namespace, &intent);
-            if !self.admission.mark_pending(key.clone()).await {
-                self.finish_admission(
-                    id,
-                    empty_identity,
-                    CommandValue::Error { message: format!("convoy start for project {} is already in progress", intent.project_ref) },
-                );
-                return Ok(id);
-            }
-            let task = ConvoyStartTask::builder()
-                .command_id(id)
-                .intent(intent)
-                .key(key.clone())
-                .dispatching_principal_ref(dispatching_principal_ref)
-                .build();
+            let task =
+                ConvoyStartTask::builder().command_id(id).intent(intent).dispatching_principal_ref(dispatching_principal_ref).build();
             if !self.port.spawn_convoy_start(task) {
-                self.admission.clear_pending(&key).await;
                 self.finish_admission(
                     id,
                     empty_identity,
@@ -171,25 +155,7 @@ impl AdmissionActions<'_> {
                 self.finish_admission(id, empty_identity, result);
                 return Ok(id);
             }
-            // An adopted checkout is on this host, and adoption writes its
-            // record before placement is known, so check this host first.
-            let adopts_checkout = adopted_checkout.is_some();
-            if adopts_checkout {
-                if let Err(message) = self.admission.check_local_free_space_floor().await {
-                    let result = CommandValue::Error { message };
-                    self.finish_admission(id, empty_identity, result);
-                    return Ok(id);
-                }
-            }
-            // Use the admission transaction before checking identity or writing
-            // adopted checkout resources. A duplicate must have no side effects.
-            let admission_guard = self.admission.lock().await;
             let kinds = self.admission.kinds();
-            if let Err(message) = refuse_live_convoy_in(&*kinds.convoys, &namespace, project_ref, &role).await {
-                let result = CommandValue::Error { message };
-                self.finish_admission(id, empty_identity, result);
-                return Ok(id);
-            }
             // The launch is named before anything keyed by it is written.
             let record_name = match self.admission.reserve_launch(&convoy_record_name()).await {
                 Ok(launch) => launch,
@@ -330,16 +296,6 @@ impl AdmissionActions<'_> {
                 },
                 None => None,
             };
-            if !adopts_checkout {
-                if let Err(message) = self.admission.check_admitting_host_floor(placement_decision.iter()).await {
-                    self.finish_admission(id, empty_identity, CommandValue::Error { message });
-                    return Ok(id);
-                }
-            }
-            if let Err(message) = self.admission.check_remote_placement_free_space_floor(&namespace, placement_decision.as_ref()).await {
-                self.finish_admission(id, empty_identity, CommandValue::Error { message });
-                return Ok(id);
-            }
             let (vessel_placements, image_builds) = match self
                 .admission
                 .join_convoy_placement_builds(&namespace, project_identity, &workflow.spec, &mut placement, placement_decision.as_ref())
@@ -372,7 +328,6 @@ impl AdmissionActions<'_> {
                         .vessel_placements(vessel_placements)
                         .image_builds(image_builds)
                         .build(),
-                    admission_guard,
                 )
                 .await;
             self.finish_admission(id, empty_identity, result);

@@ -85,6 +85,7 @@ fn document() -> AdmissionDocument {
 fn request() -> ConvoyRequest {
     let bytes = document().encode().expect("encode");
     ConvoyRequest {
+        branches: Vec::new(),
         role: String::new(),
         launch_of: "fix-it".into(),
         workflow_ref: "single".into(),
@@ -137,7 +138,9 @@ async fn a_launch_reads_its_seats_links_stalls_and_end() {
         .expect("records");
     convoys.world(|world| world.projects.put(&Ref::new(project().as_str()), ()));
     let reserved = convoys.reserve("fix-it", Timestamp(1_000_000)).expect("reserved");
-    convoys.create_reserved(&reserved, request(), Timestamp(1_000_000)).expect("admitted");
+    convoys
+        .create_reserved(&reserved, request(), flotilla_engine_convoys::admitting::Uniqueness::of(&request()), Timestamp(1_000_000))
+        .expect("admitted");
     let launch = convoys.get("fix-it").expect("the log reads").expect("launch").name().to_owned();
 
     settled(&service).await;
@@ -230,16 +233,21 @@ async fn an_undecodable_launch_is_listed_as_unreadable_beside_the_others() {
         .expect("records");
     convoys.world(|world| world.projects.put(&Ref::new(project().as_str()), ()));
     let reserved = convoys.reserve("fix-it", Timestamp(1_000_000)).expect("reserved");
-    convoys.create_reserved(&reserved, request(), Timestamp(1_000_000)).expect("admitted");
+    convoys
+        .create_reserved(&reserved, request(), flotilla_engine_convoys::admitting::Uniqueness::of(&request()), Timestamp(1_000_000))
+        .expect("admitted");
     let readable = convoys.get("fix-it").expect("the log reads").expect("launch").name().to_owned();
     let broken = ConvoyRequest {
+        branches: Vec::new(),
         role: String::new(),
         launch_of: "broken".into(),
         admission: Frozen::new(AdmissionBytes::new(vec![0xff, 0x00])).expect("freeze"),
         ..request()
     };
     let reserved = convoys.reserve("broken", Timestamp(2_000_000)).expect("reserved");
-    convoys.create_reserved(&reserved, broken, Timestamp(2_000_000)).expect("admitted");
+    convoys
+        .create_reserved(&reserved, broken.clone(), flotilla_engine_convoys::admitting::Uniqueness::of(&broken), Timestamp(2_000_000))
+        .expect("admitted");
     let unreadable = convoys.get("broken").expect("the log reads").expect("launch").name().to_owned();
 
     settled(&service).await;
@@ -293,7 +301,9 @@ fn admitted(convoys: &Convoys) -> String {
     convoys.world(|world| world.projects.put(&Ref::new(project().as_str()), ()));
     convoys.world(|world| world.authority.put(&Ref::new("granted"), true));
     let reserved = convoys.reserve("fix-it", Timestamp(1_000_000)).expect("reserved");
-    convoys.create_reserved(&reserved, request(), Timestamp(1_000_000)).expect("admitted");
+    convoys
+        .create_reserved(&reserved, request(), flotilla_engine_convoys::admitting::Uniqueness::of(&request()), Timestamp(1_000_000))
+        .expect("admitted");
     convoys.get("fix-it").expect("the log reads").expect("launch").name().to_owned()
 }
 
@@ -442,7 +452,9 @@ async fn a_handoff_reads_as_handed_back() {
         .expect("records");
     convoys.world(|world| world.projects.put(&Ref::new(project().as_str()), ()));
     let reserved = convoys.reserve("fix-it", Timestamp(1_000_000)).expect("reserved");
-    convoys.create_reserved(&reserved, request(), Timestamp(1_000_000)).expect("admitted");
+    convoys
+        .create_reserved(&reserved, request(), flotilla_engine_convoys::admitting::Uniqueness::of(&request()), Timestamp(1_000_000))
+        .expect("admitted");
     let (coder, reviewer) = (SeatName::new("coder", ""), SeatName::new("reviewer", "work"));
     convoys.world(|world| world.authority.put(&Ref::new("handoff"), true));
     let add = AddSeat {

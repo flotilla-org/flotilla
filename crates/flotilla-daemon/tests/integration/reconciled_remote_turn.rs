@@ -124,6 +124,8 @@ async fn modern_remote_nudge_uses_ordinary_message_admission() {
         convoy_home: home_daemon.node_id().as_str().to_string(),
         work: "work".to_string(),
         host: "placement-host".to_string(),
+        realisation: None,
+        cap: None,
     });
     placement.keyed::<Vessel>().get("flotilla", &held).await.expect("placement vessel");
     // The vessel is realised and its crew seated; its session's launch runs the crew's agent at

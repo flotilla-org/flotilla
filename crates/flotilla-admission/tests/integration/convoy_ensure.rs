@@ -59,11 +59,6 @@ async fn admission_rejects_agent_roles_reused_across_vessels_before_writing_brie
 }
 
 #[tokio::test]
-async fn changed_ensure_driver_waits_for_operator_roll_of_the_running_remote_generation() {
-    ensure_scenarios::changed_ensure_driver_waits_for_operator_roll_of_the_running_remote_generation(&Controller).await;
-}
-
-#[tokio::test]
 async fn changing_ensure_config_starts_a_fresh_retry_episode() {
     ensure_scenarios::changing_ensure_config_starts_a_fresh_retry_episode(&Controller).await;
 }
@@ -139,18 +134,8 @@ async fn declaration_refusal_staleness_uses_the_daemon_clock_at_the_24_hour_boun
 }
 
 #[tokio::test]
-async fn declared_driver_admission_refusals_retry_indefinitely_without_strikes_or_human_gate() {
-    ensure_scenarios::declared_driver_admission_refusals_retry_indefinitely_without_strikes_or_human_gate(&Controller).await;
-}
-
-#[tokio::test]
-async fn declared_driver_derives_bounded_backoff_from_its_homed_generations() {
-    ensure_scenarios::declared_driver_derives_bounded_backoff_from_its_homed_generations(&Controller).await;
-}
-
-#[tokio::test]
-async fn driver_reconcile_now_acknowledges_recordless_teardown_and_readmits_the_ensure() {
-    ensure_scenarios::driver_reconcile_now_acknowledges_recordless_teardown_and_readmits_the_ensure(&Controller).await;
+async fn admission_refusals_retry_indefinitely_without_strikes_or_human_gate() {
+    ensure_scenarios::admission_refusals_retry_indefinitely_without_strikes_or_human_gate(&Controller).await;
 }
 
 #[tokio::test]
@@ -186,16 +171,6 @@ async fn a_reap_ends_a_convoy_whose_checkout_is_live() {
 #[tokio::test]
 async fn foreign_statusless_generation_at_ensure_address_blocks_admission_without_labels() {
     ensure_scenarios::foreign_statusless_generation_at_ensure_address_blocks_admission_without_labels(&Controller).await;
-}
-
-#[tokio::test]
-async fn generation_allocation_sees_live_and_terminal_replicated_convoys() {
-    ensure_scenarios::generation_allocation_sees_live_and_terminal_replicated_convoys(&Controller).await;
-}
-
-#[tokio::test]
-async fn off_home_driver_admits_an_ensure_from_replicated_project_definitions() {
-    ensure_scenarios::off_home_driver_admits_an_ensure_from_replicated_project_definitions(&Controller).await;
 }
 
 #[tokio::test]
@@ -249,8 +224,8 @@ async fn standing_backing_inspection_holds_empty_evidence_after_provisioning_sta
 }
 
 #[tokio::test]
-async fn standing_ensure_admission_uses_default_branch_observed_only_on_non_driver_root() {
-    ensure_scenarios::standing_ensure_admission_uses_default_branch_observed_only_on_non_driver_root(&Controller).await;
+async fn project_snapshot_refuses_conflicting_observed_default_branches() {
+    ensure_scenarios::project_snapshot_refuses_conflicting_observed_default_branches(&Controller).await;
 }
 
 #[tokio::test]
@@ -308,48 +283,25 @@ async fn two_origins_admit_identical_placements_without_authorship_collision() {
     ensure_scenarios::two_origins_admit_identical_placements_without_authorship_collision(&Controller).await;
 }
 
-#[tokio::test]
-async fn unavailable_declared_driver_surfaces_named_admission_conditions_without_fallback() {
-    ensure_scenarios::unavailable_declared_driver_surfaces_named_admission_conditions_without_fallback(&Controller).await;
+#[tokio::test(start_paused = true)]
+async fn ensure_has_one_acting_home() {
+    for refused in [false, true] {
+        ensure_scenarios::ensure_has_one_acting_home(&Controller, refused, &[2, 1, 0, 1, 2, 0]).await;
+    }
 }
 
-// Driverless ensures act only at their ManifestRoot home, despite local copies.
-#[tokio::test]
-async fn declared_driverless_ensure_has_one_acting_home() {
-    ensure_scenarios::driverless_ensure_has_one_acting_home(&Controller, true, &[2, 0, 1, 0, 2, 1]).await;
-}
-
-// A declared copy owns a driverless ensure beside an undeclared original, until it is deleted.
-#[tokio::test]
-async fn a_declared_copy_owns_a_driverless_ensure_until_deleted() {
-    ensure_scenarios::a_declared_copy_owns_a_driverless_ensure_until_deleted(&Controller).await;
-}
-
-// Undeclared driverless ensures act only where they were created.
-#[tokio::test]
-async fn undeclared_driverless_ensure_has_one_acting_home() {
-    ensure_scenarios::driverless_ensure_has_one_acting_home(&Controller, false, &[2, 1, 0, 1, 2, 0]).await;
-}
-
-// ADR 0064: arbitrary repeated host passes preserve one acting home, both
-// after declaration and while undeclared, for successful and refused admissions.
-// Each case draws one variant; the pinned tests above run every variant.
+// Arbitrary repeated host passes leave one acting home, for successful and refused admissions.
 // Hegel charges each case's store scenario to generation time, and CPU scheduling is not a
 // generation-cost oracle; keep the other health checks.
 #[hegel::test(suppress_health_check = [hegel::HealthCheck::TooSlow])]
-fn generated_driverless_ensure_has_one_acting_home(tc: hegel::TestCase) {
+fn generated_ensure_has_one_acting_home(tc: hegel::TestCase) {
     use hegel::generators as gs;
-    let declared = tc.draw(gs::booleans());
-    let legacy = declared && tc.draw(gs::booleans());
     let refused = tc.draw(gs::booleans());
-    // Generate repeated/interleaved host passes; the suffix visits every host
-    // and exercises home steady state even when the random prefix omits it.
     let count = tc.draw(gs::integers::<usize>().min_value(0).max_value(8));
-    let mut passes: Vec<usize> = (0..count).map(|_| tc.draw(gs::integers::<usize>().min_value(0).max_value(2))).collect();
-    passes.extend([2, 1, 0, 1, 2, 0]);
+    let passes: Vec<usize> = (0..count).map(|_| tc.draw(gs::integers::<usize>().min_value(0).max_value(2))).collect();
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("runtime")
-        .block_on(ensure_scenarios::driverless_ensure_home_case(&Controller, declared, legacy, refused, &passes));
+        .block_on(ensure_scenarios::ensure_has_one_acting_home(&Controller, refused, &passes));
 }

@@ -48,6 +48,7 @@ pub fn tui_actionable_action(action: &CommandAction) -> bool {
         | CommandAction::ImageBuildRetry { .. }
         | CommandAction::QueryFleetList { .. }
         | CommandAction::QueryCrewStalls { .. }
+        | CommandAction::QueryBlob { .. }
         | CommandAction::QueryCrewCapabilities { .. }
         | CommandAction::QueryMessageContacts { .. }
         | CommandAction::QueryCrewList { .. }

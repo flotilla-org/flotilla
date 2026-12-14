@@ -301,6 +301,7 @@ impl World {
             shape: BTreeMap::new(),
             priority: Priority(0),
             host: Host::new(HOME),
+            realisation: None,
         };
         self.vessels.request(name, lease, now()).expect("lease").name().to_owned()
     }

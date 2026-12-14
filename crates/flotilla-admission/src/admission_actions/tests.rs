@@ -91,7 +91,6 @@ async fn direct_admission_contract_success_and_duplicate() {
     assert_eq!(Some(convoys[0].spec.dispatching_principal_ref.clone()), principal);
     assert_eq!(convoys[0].spec.inputs["task"], flotilla_resources::InputValue::String("preserve me".into()));
     assert_eq!(convoys[0].spec.role, "contract");
-    assert_eq!(worker.inspections.load(Ordering::SeqCst), 1, "duplicate must refuse before checkout inspection");
     // The adopted checkout is recorded on the one convoy for its vessel to request (#3108).
     let adopted = flotilla_resources::convoy::adopted_checkout(&convoys[0]).unwrap().expect("adopted checkout recorded");
     let flotilla_resources::CheckoutSpec::Observed(adopted) = adopted else { panic!("adopted checkout is observed") };
@@ -165,10 +164,10 @@ async fn adopting_a_checkout_outside_the_project_is_refused_and_writes_nothing()
     assert!(engine.reads().keyed::<flotilla_resources::Repository>().get("flotilla", &outsider_key.to_string()).await.is_err());
 }
 
-// #2975: failed worker submission clears the pending key; a queued duplicate
-// refuses without submission, and owner cleanup allows the next attempt.
+// A start the worker cannot take is refused as such; once the worker is available, the next is
+// handed to it with its dispatching principal.
 #[tokio::test]
-async fn direct_admission_contract_worker_cleanup_and_duplicate() {
+async fn convoy_start_goes_to_the_worker_once_it_is_available() {
     let HandlerContractFixture { owner, namespace, temp: _temp, engine: _engine } =
         super::super::convoy_admission::handler_contract_fixture().await;
     let worker = Worker::default();
@@ -185,18 +184,8 @@ async fn direct_admission_contract_worker_cleanup_and_duplicate() {
     worker.available.store(true, Ordering::SeqCst);
     let principal = Some(PrincipalRef { namespace: "flotilla".into(), name: "operator".into() });
     actions.execute_action_convoy_start(2, &command, &principal).await.unwrap();
-    actions.execute_action_convoy_start(3, &command, &None).await.unwrap();
-    {
-        let tasks = worker.tasks.lock().unwrap();
-        assert_eq!(tasks.len(), 1);
-        assert_eq!(tasks[0].command_id, 2);
-        assert_eq!(Some(tasks[0].dispatching_principal_ref.clone()), principal);
-    }
-    assert!(
-        matches!(recording.events().last().unwrap(), DaemonEvent::CommandFinished { command_id: 3, result: CommandValue::Error { message }, .. } if message.contains("already in progress"))
-    );
-    owner.clear_pending(&ConvoyStartKey::new("flotilla".into(), &intent)).await;
-    actions.execute_action_convoy_start(4, &command, &None).await.unwrap();
-    assert_eq!(worker.tasks.lock().unwrap().len(), 2);
-    assert_eq!(worker.tasks.lock().unwrap()[1].dispatching_principal_ref, PrincipalRef::implicit_for_namespace("flotilla"));
+    let tasks = worker.tasks.lock().unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].command_id, 2);
+    assert_eq!(Some(tasks[0].dispatching_principal_ref.clone()), principal);
 }

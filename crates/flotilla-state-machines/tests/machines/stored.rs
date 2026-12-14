@@ -79,6 +79,7 @@ fn promise() -> AdmittedPromise {
 /// A convoy whose seat `coder` owns promise 0 and a lifetime duty.
 fn convoy_request() -> ConvoyRequest {
     ConvoyRequest {
+        branches: Vec::new(),
         role: String::new(),
         launch_of: "c".into(),
         workflow_ref: "w".into(),
@@ -331,15 +332,15 @@ fn a_resources_edge_moves_since_only_with_the_label() {
     );
 }
 
-// `live_leases` and the `live_by_host` index agree on which vessels are live:
+// `live_leases` and the `live_by_host_realisation` index agree on which vessels are live:
 // `LifecycleState::live` holds for exactly the labels the index's predicate
 // names, so the ledger's view and the index read the same vessels.
 #[test]
-fn live_leases_and_the_live_by_host_index_agree() {
+fn live_leases_and_the_live_by_host_realisation_index_agree() {
     let set = Resource::<Vessel>::table_set();
-    let index = set.indexes.iter().find(|index| index.name == "live_by_host").expect("declared");
+    let index = set.indexes.iter().find(|index| index.name == "live_by_host_realisation").expect("declared");
     let [flotilla_schema::Condition::In { column, codes }] = index.predicate.as_slice() else {
-        panic!("live_by_host is partial on the state: {:?}", index.predicate);
+        panic!("live_by_host_realisation is partial on the state: {:?}", index.predicate);
     };
     assert_eq!(column, "state");
     let cause = flotilla_state_machines::Cause::new(flotilla_state_machines::CauseCategory::Transient, "lost");
@@ -439,6 +440,7 @@ fn convoy_and_awaiting_reply_round_trip() {
         priority: Priority(3),
         kinds: Frozen::new(kinds).expect("frozen"),
         subjects,
+        branches: Records::new(),
         duties,
         seats,
         promises,
