@@ -11,6 +11,8 @@ publish = false
 chrono = { version = "0.4", default-features = true, features = ["clock", "serde"] }
 form_urlencoded = { version = "1" }
 hashbrown = { version = "0.16", features = ["raw-entry"] }
+# indexmap 2.15 takes hashbrown 0.17 beside 0.16.
+hashbrown017 = { package = "hashbrown", version = "0.17", features = ["default", "raw-entry"] }
 indexmap = { version = "2", features = ["serde"] }
 num-traits = { version = "0.2", features = ["i128", "libm"] }
 percent-encoding = { version = "2" }

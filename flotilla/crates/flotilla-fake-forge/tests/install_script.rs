@@ -32,6 +32,9 @@ fn read(path: impl AsRef<Path>) -> String {
 
 /// A client that trusts only the staged rehearsal CA, as a rehearsal host
 /// does after installing it.
+// rustls 0.23.48 deprecates ring's provider for lacking post-quantum key exchange; the
+// workspace selects ring and keeps aws-lc-rs out of the graph, so this use is deliberate.
+#[allow(deprecated)]
 fn client(ca: &Path) -> reqwest::Client {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let ca = reqwest::Certificate::from_pem(read(ca).as_bytes()).expect("CA PEM");
