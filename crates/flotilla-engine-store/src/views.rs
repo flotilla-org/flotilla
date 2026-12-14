@@ -1129,9 +1129,14 @@ impl Inner {
     /// counted, then the readers waiting at_least are woken, then the subscribers. A reader that
     /// waited for a write reads a count that holds it.
     fn publish(&self, partition: Partition, wake: &ViewWake) {
-        self.partitions.write().unwrap_or_else(PoisonError::into_inner).insert(partition.home.to_string(), Arc::new(partition));
         let mut told = Vec::new();
         {
+            // The partition and its subscribers' counts move together, under the partitions'
+            // lock: a reader that finds the partition current, as `Counted::current` does once it
+            // has brought this home up, finds its batches counted (#4830). Woken subscribers are
+            // notified after, and read the partition then.
+            let mut partitions = self.partitions.write().unwrap_or_else(PoisonError::into_inner);
+            partitions.insert(partition.home.to_string(), Arc::new(partition));
             let mut subscribers = self.subscribers.lock().unwrap_or_else(PoisonError::into_inner);
             subscribers.retain(|subscriber| match subscriber.upgrade() {
                 Some(subscriber) => {

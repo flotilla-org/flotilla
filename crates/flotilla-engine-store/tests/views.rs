@@ -211,3 +211,25 @@ async fn a_commit_reaches_the_views_while_the_runtime_is_busy() {
     assert_eq!(take.recv_timeout(std::time::Duration::from_secs(10)).as_deref(), Ok("alpha"), "the views took the write");
     assert!(views.partition("alpha").expect("partition").watermark() >= created.resource.version().0);
 }
+
+// Behaviour (#4830): a count taken after a write made here has counted it, whatever pass of the
+// materialiser runs beside the reader. A reader that brings this home up and finds its partition
+// current finds that partition's batches counted too: the partition and its counts publish
+// together. Each write here is followed by a count that must have moved since the last.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_count_after_a_write_here_has_counted_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let service = service(&dir, "alpha");
+    let views = views(&service);
+    let counted = views.count([<Resource<AgentSession> as Kind>::CODE]);
+    let sessions = Home::<AgentSession, StoreLog>::with_log("alpha", StoreLog::new(service.store())).expect("session home");
+    let mut last = counted.current();
+    for n in 0..2000 {
+        sessions
+            .create(&format!("session-{n}"), agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(n + 1))
+            .expect("session");
+        let now = counted.current();
+        assert!(now > last, "write {n} is counted: the count stayed at {last}");
+        last = now;
+    }
+}
