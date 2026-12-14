@@ -1,4 +1,4 @@
-From bc107b05988c364c11af40cd0a38cf473c6a33d8 Mon Sep 17 00:00:00 2001
+From ae014ba8a511f0026f841afba96172f422945ca1 Mon Sep 17 00:00:00 2001
 From: "flotilla-crew[bot]"
  <309902803+flotilla-crew[bot]@users.noreply.github.com>
 Date: Mon, 14 Dec 2026 17:00:16 +0000
@@ -20,7 +20,7 @@ root, which holds the lock and the toolchain, with its own .dockerignore.
 ---
  .forgejo/workflows/fleet-candidates.yml       | 47 ++++------
  .github/workflows/ci.yml                      | 17 ++--
- .github/workflows/compose-integration.yml     | 14 ++-
+ .github/workflows/compose-integration.yml     | 19 +++-
  .github/workflows/coverage.yml                |  2 +-
  flotilla/.dockerignore                        |  9 +-
  flotilla/ci/affected/test_selection.py        |  1 -
@@ -49,7 +49,7 @@ root, which holds the lock and the toolchain, with its own .dockerignore.
  flotilla/tests/integration/docker-compose.yml | 10 +-
  .../tests/integration/docker/base/Dockerfile  | 21 +++--
  .../docker/base/Dockerfile.dockerignore       | 35 +++++++
- 31 files changed, 363 insertions(+), 400 deletions(-)
+ 31 files changed, 368 insertions(+), 400 deletions(-)
  delete mode 100644 flotilla/ci/cleat-environment/revisions.sh
  delete mode 100755 flotilla/ci/fleet-candidates/cleat_pairing.py
  delete mode 100644 flotilla/ci/fleet-candidates/test_cleat_pairing.py
@@ -230,19 +230,20 @@ index e2d9e171c..e40487e02 100644
            else
              : > "$RUNNER_TEMP/changed-files"
 diff --git a/.github/workflows/compose-integration.yml b/.github/workflows/compose-integration.yml
-index 15130a933..643ac16f8 100644
+index ef6a1d06d..055ebc8bf 100644
 --- a/.github/workflows/compose-integration.yml
 +++ b/.github/workflows/compose-integration.yml
-@@ -116,7 +116,7 @@ jobs:
+@@ -115,7 +115,8 @@ jobs:
+       - name: Build full integration base image
          uses: docker/build-push-action@v7
          with:
-           context: .
--          file: tests/integration/docker/base/Dockerfile
-+          file: flotilla/tests/integration/docker/base/Dockerfile
+-          context: flotilla
++          # The tree root: the image builds from the root's lock, toolchain and target/.
++          context: .
+           file: flotilla/tests/integration/docker/base/Dockerfile
            target: full
            push: false
- 
-@@ -144,6 +144,8 @@ jobs:
+@@ -144,6 +145,8 @@ jobs:
            name: flotilla-binaries
            path: ${{ env.FLOTILLA_BIN_DIR }}
        - name: Restore executable bits
@@ -251,25 +252,27 @@ index 15130a933..643ac16f8 100644
          run: chmod +x "$FLOTILLA_BIN_DIR/flotilla" "$FLOTILLA_BIN_DIR/flotillad" "$FLOTILLA_BIN_DIR/tender"
        - uses: docker/setup-docker-action@v4
          with:
-@@ -164,7 +166,7 @@ jobs:
+@@ -163,7 +166,8 @@ jobs:
+       - name: Build integration runtime layers
          uses: docker/build-push-action@v7
          with:
-           context: .
--          file: tests/integration/docker/base/Dockerfile
-+          file: flotilla/tests/integration/docker/base/Dockerfile
+-          context: flotilla
++          # The tree root: the image builds from the root's lock, toolchain and target/.
++          context: .
+           file: flotilla/tests/integration/docker/base/Dockerfile
            target: runtime-base
            load: true
-           cache-from: type=gha,scope=compose-integration-runtime-base
-@@ -173,7 +175,7 @@ jobs:
+@@ -172,7 +176,8 @@ jobs:
+       - name: Build integration base image
          uses: docker/build-push-action@v7
          with:
-           context: .
--          file: tests/integration/docker/base/Dockerfile
-+          file: flotilla/tests/integration/docker/base/Dockerfile
+-          context: flotilla
++          # The tree root: the image builds from the root's lock, toolchain and target/.
++          context: .
+           file: flotilla/tests/integration/docker/base/Dockerfile
            target: ${{ env.FLOTILLA_BASE_TARGET }}
            build-args: FLOTILLA_BIN_DIR=${{ env.FLOTILLA_BIN_DIR }}
-           tags: flotilla-base
-@@ -216,6 +218,8 @@ jobs:
+@@ -216,6 +221,8 @@ jobs:
            name: flotilla-binaries
            path: ${{ env.FLOTILLA_BIN_DIR }}
        - name: Restore executable bits
@@ -278,24 +281,26 @@ index 15130a933..643ac16f8 100644
          run: chmod +x "$FLOTILLA_BIN_DIR/flotilla" "$FLOTILLA_BIN_DIR/flotillad" "$FLOTILLA_BIN_DIR/tender"
        - uses: docker/setup-docker-action@v4
          with:
-@@ -238,7 +242,7 @@ jobs:
+@@ -237,7 +244,8 @@ jobs:
+       - name: Build integration runtime layers
          uses: docker/build-push-action@v7
          with:
-           context: .
--          file: tests/integration/docker/base/Dockerfile
-+          file: flotilla/tests/integration/docker/base/Dockerfile
+-          context: flotilla
++          # The tree root: the image builds from the root's lock, toolchain and target/.
++          context: .
+           file: flotilla/tests/integration/docker/base/Dockerfile
            target: runtime-base
            load: true
-           cache-from: type=gha,scope=compose-integration-runtime-base
-@@ -247,7 +251,7 @@ jobs:
+@@ -246,7 +254,8 @@ jobs:
+       - name: Build integration base image
          uses: docker/build-push-action@v7
          with:
-           context: .
--          file: tests/integration/docker/base/Dockerfile
-+          file: flotilla/tests/integration/docker/base/Dockerfile
+-          context: flotilla
++          # The tree root: the image builds from the root's lock, toolchain and target/.
++          context: .
+           file: flotilla/tests/integration/docker/base/Dockerfile
            target: ${{ env.FLOTILLA_BASE_TARGET }}
            build-args: FLOTILLA_BIN_DIR=${{ env.FLOTILLA_BIN_DIR }}
-           tags: flotilla-base
 diff --git a/.github/workflows/coverage.yml b/.github/workflows/coverage.yml
 index e963c087e..eb374080b 100644
 --- a/.github/workflows/coverage.yml

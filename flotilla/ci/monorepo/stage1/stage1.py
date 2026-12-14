@@ -77,7 +77,13 @@ def clone(repositories, src: Path) -> dict[str, str]:
         if destination.exists():
             shutil.rmtree(destination)
         run("git", "clone", "--quiet", "--no-tags", "--no-local", repository["source"], destination)
-        git(destination, "checkout", "--quiet", "--detach", repository["ref"])
+        # A ref names a commit, a tag or a branch of the source (cloned as origin/<branch>).
+        revision = next((candidate for candidate in (repository["ref"], f"origin/{repository['ref']}")
+                         if subprocess.run(["git", "-C", str(destination), "rev-parse", "--verify", "--quiet",
+                                            f"{candidate}^{{commit}}"], stdout=subprocess.DEVNULL).returncode == 0), None)
+        if revision is None:
+            raise SystemExit(f"{repository['name']}: no commit or branch {repository['ref']} in {repository['source']}")
+        git(destination, "checkout", "--quiet", "--detach", revision)
         heads[repository["name"]] = git(destination, "rev-parse", "HEAD", capture=True)
         # filter-repo rewrites only what is reachable; keep exactly the head.
         git(destination, "checkout", "--quiet", "-B", "stage1-head")
