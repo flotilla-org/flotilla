@@ -948,55 +948,66 @@ operator_login = "your-login"
 
 When this is unset, `review_requested_from_owner` remains Unknown rather than assuming that the repository owner is the operator.
 
-## Windows viewers and attached terminals
+## Attaching to a terminal
 
-A Windows viewer connects to an existing daemon over OpenSSH; it does not run a
-local daemon. For example, in PowerShell:
+`flotilla attach REFERENCE` selects one running terminal session from a daemon's described
+tables and views it with the client its facet's recipe names (`cleat` for a `cleat-session`
+facet), over this host's Tender Binding of the publication the facet's endpoint names. It works
+from any host whose Tender reaches the publishing host, including one that is only dialled
+into: it reads no `hosts.toml` and opens no SSH route to the session. Pair the hosts' Tender
+instances as [fleet install](fleet-install.md) describes.
+
+The reference is an address (a session, `host:<home>/terminal:<name>`, a role, vessel, convoy,
+project or host, or a lenient short form such as `convoy/<name>`); `role@project`, the
+project's standing convoy of that role, as everywhere in the CLI; a terminal or agent session
+name; or a convoy name, `convoy/role`, `convoy/vessel/role` or a role, a vessel named by the
+work its workflow names. A reference to a whole running convoy selects its entry, its
+workflow's first vessel's first crew member, until that crew has finished: while the entry's
+session has yet to run it selects none, whichever of the convoy's sessions started first, so a
+convoy start's attach always opens the entry. Otherwise exactly one running session must match.
+When several do in one convoy, the convoy's entry is selected; otherwise they are refused and
+listed. When every match has ended each is named with why. `--watch`, `--strict` and `--take`
+choose the seat, which the client enforces. A dropped connection reconnects to the same session
+after a backoff, which starts again once a connection has lasted. A daemon or Tender that
+cannot be reached, as while it restarts, is reached again after the same backoff; an open
+client keeps its seat meanwhile, so a fleet roll does not end the viewer. When the session
+ends the viewer stops and says what ended it, or with `--follow` selects again by the reference,
+waiting while nothing matches. A convoy the reference names that fails, is abandoned or ends in
+any other terminal phase, or is deleted, stops the viewer, naming it, whether it was viewing or
+waiting; this is how a convoy start's attach learns its work failed.
+
+`--json` prints the facet selected without viewing it: `{address, recipe, endpoint}`, the
+endpoint's fields as the `terminal_session` table describes them. A refusal prints its `message`
+and kind (`refusal`) with the structured `matches` (each `address`, `recipe` and, for one that
+has ended, `reason`), and exits 1.
+
+With `--daemon ssh://…` or `FLOTILLA_DAEMON`, the tables are read from that daemon through
+`ssh … flotilla daemon-bridge` and the Binding is still this host's Tender's, so the viewer is
+the same on every platform.
+
+### Windows viewers
+
+On Windows the viewer is the same: `flotilla attach` reads the tables from a daemon, here
+usually another host's through native Windows OpenSSH, and opens `cleat` on this account's
+Tender Binding, a named pipe. For example, in PowerShell:
 
 ```powershell
 $env:FLOTILLA_DAEMON = "ssh://crew@kiwi"
-flotilla attach --host kiwi <session-or-role-reference>
+flotilla attach coder@flotilla
 ```
 
-Use Windows Terminal (ConPTY) and the native Windows OpenSSH client (`ssh.exe`
-on PATH). Authenticate and accept the server's host key with an interactive
-`ssh crew@kiwi` first. Both the daemon bridge and attachment use batch
-authentication. The remote account must find `flotilla` in its login-shell PATH.
+Run Tender for the account on the Windows machine and pair it with the fleet's instances, as
+[fleet install](fleet-install.md) describes; no `hosts.toml` entry is needed. Use Windows
+Terminal (ConPTY), with `ssh.exe` and a Windows `cleat` client on PATH. Authenticate and accept the daemon
+host's key with an interactive `ssh crew@kiwi` first: the table bridge uses batch
+authentication, and the remote account must find `flotilla` in its login-shell PATH. The
+viewer inherits the real console handles; Flotilla scopes raw input mode to the `cleat` child
+and restores it after exit or a spawn or wait error.
 
-The daemon endpoint and terminal route are separate: the endpoint supplies
-fleet metadata and resolves the session; the viewer opens SSH to the resolved
-binding's host. Add routes to the **Windows viewer's** `hosts.toml` in its
-Flotilla config directory (or select that directory with `--config-dir`):
-
-```toml
-[hosts.kiwi]
-hostname = "kiwi" # Windows OpenSSH config alias or reachable DNS name
-user = "crew"
-expected_host_name = "kiwi" # Flotilla host identity, not necessarily DNS
-ssh_multiplex = false
-```
-
-Add one entry per host the viewer attaches to, even when it is also the daemon
-endpoint. Multiple entries for the same `expected_host_name` are ambiguous and
-are refused. Windows OpenSSH does not need Unix ControlMaster sockets.
-
-Attachment inherits the real console handles. Native OpenSSH carries console
-size changes to its remote PTY; Flotilla scopes raw input mode to the SSH child
-and restores it after exit or a spawn/wait error. No byte-copying pipe is placed
-between OpenSSH and ConPTY.
-
-Remote-daemon attachment uses the same viewer-side routing on Linux and macOS:
-SSH batch authentication avoids unattended prompts, and a login shell finds the
-remote account's Flotilla executable. Attach consumes `hostname` and optional
-`user` from `hosts.toml`; configure ports, identity files and jump hosts in the
-viewer's native OpenSSH config under that hostname/alias. `hosts.toml` has no
-port, identity-file or jump-host fields. Viewer attaches do not use daemon-side
-SSH multiplex settings.
-
-For a remote endpoint, `flotilla --json attach --host kiwi <reference>` resolves
-and prints the **viewer-side SSH plan**, rather than the daemon-relative
-terminal-pool command. It does not start the attachment. With a local daemon,
-JSON output retains the daemon-relative plan.
+`flotilla environment ENV shell` starts a login shell in a live environment, at the
+environment's home, as a terminal session in no vessel (in its `cleat` pool), then waits for it to start and views it
+as `flotilla attach` does. An unknown or not-live environment is refused, naming why. `--json`
+prints the new session's address without viewing it.
 
 ## Message adoption gate
 

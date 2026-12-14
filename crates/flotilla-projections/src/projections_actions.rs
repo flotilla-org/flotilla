@@ -7,7 +7,6 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use flotilla_config::ConfigStore;
-use flotilla_protocol::commands::AttachMode;
 use flotilla_protocol::CliListKind;
 use flotilla_protocol::CliListResponse;
 use flotilla_protocol::Command;
@@ -22,7 +21,6 @@ use flotilla_protocol::FleetHealthResponse;
 use flotilla_protocol::FleetListResponse;
 use flotilla_protocol::FulfilmentListResponse;
 use flotilla_protocol::HostListResponse;
-use flotilla_protocol::HostName;
 use flotilla_protocol::HostProvidersResponse;
 use flotilla_protocol::HostStatusResponse;
 use flotilla_protocol::IssueRef;
@@ -50,7 +48,6 @@ use flotilla_protocol::RepoIdentity;
 fn empty_repo_identity() -> RepoIdentity {
     RepoIdentity { authority: String::new(), path: String::new() }
 }
-use crate::ports::ResolvedAttach;
 use crate::resource_explain::resource_read_envelope;
 use crate::resource_explain::resource_record;
 use crate::resource_explain::run_resource_watch_command;
@@ -73,7 +70,6 @@ pub trait ProjectionsActionPort: Send + Sync {
         &self,
         context: &flotilla_protocol::CrewCommandContext,
     ) -> Result<flotilla_protocol::CrewListResponse, String>;
-    async fn attach_project_context(&self, selector: Option<&RepoSelector>) -> Result<Option<String>, String>;
     async fn scoped_fleet_list(
         &self,
         project: Option<&str>,
@@ -81,14 +77,6 @@ pub trait ProjectionsActionPort: Send + Sync {
         convoy: Option<&str>,
     ) -> Result<FleetListResponse, String>;
     async fn resolve_repository_selector(&self, selector: &RepoSelector) -> Result<Option<RepositoryKey>, String>;
-    async fn resolve_attach_with_context(
-        &self,
-        reference: &str,
-        host: Option<&HostName>,
-        transient: bool,
-        mode: AttachMode,
-        project_context: Option<&str>,
-    ) -> Result<ResolvedAttach, String>;
     async fn list_projects_internal(&self) -> Result<ProjectListResponse, String>;
     async fn list_hosts_internal(&self) -> Result<HostListResponse, String>;
     async fn list_cli_items_internal(&self, kind: CliListKind) -> Result<CliListResponse, String>;
@@ -395,20 +383,6 @@ impl ProjectionsActions<'_> {
                     ResourceCursor::from_position(resource_version, generation),
                     vec![record],
                 ))))
-            }
-            CommandAction::Attach { reference, host, mode } => {
-                let project_context = self.port.attach_project_context(command.context_repo.as_ref()).await?;
-                match self.port.resolve_attach_with_context(reference, host.as_ref(), false, *mode, project_context.as_deref()).await {
-                    Ok(resolved) => Ok(CommandValue::AttachCommandResolved { plan: resolved.plan, binding: resolved.binding }),
-                    Err(message) => Ok(CommandValue::Error { message }),
-                }
-            }
-            CommandAction::AttachTransient { reference, host, mode } => {
-                let project_context = self.port.attach_project_context(command.context_repo.as_ref()).await?;
-                match self.port.resolve_attach_with_context(reference, host.as_ref(), true, *mode, project_context.as_deref()).await {
-                    Ok(resolved) => Ok(CommandValue::AttachCommandResolved { plan: resolved.plan, binding: resolved.binding }),
-                    Err(message) => Ok(CommandValue::Error { message }),
-                }
             }
             CommandAction::QueryIssues { repo, params, page, count } => {
                 let (provider, source) = self.port.get_issue_provider_for_repository(repo).await?;

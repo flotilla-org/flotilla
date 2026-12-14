@@ -303,8 +303,8 @@ async fn ssh_host_provisions_clone_and_worktree_through_its_runner() {
         let commands = commands.lock().expect("command log");
         assert!(commands.iter().any(|command| command == "git"));
     }
-    // #3804: a tool's identity label selects its vessel for launch, observation,
-    // attach and teardown. Unlabelled or empty identities cannot use the host pool.
+    // #3804: a tool's identity label selects its vessel for launch, observation
+    // and teardown. Unlabelled or empty identities cannot use the host pool.
     let terminal = TerminalControllerRuntime { state: Arc::clone(&state) };
     let sessions = daemon.resource_reads().listed::<TerminalSession>();
     let identity = flotilla_resources::TerminalSessionIdentity::builder()
@@ -368,53 +368,6 @@ async fn ssh_host_provisions_clone_and_worktree_through_its_runner() {
     )
     .unwrap();
     assert_eq!(agents.recorded(&paths).tool_pushes, 1);
-    // Attach forwards the Cleat socket through this vessel's agent.
-    let access = super::ssh_host_vessels::VesselSessions { state: Arc::downgrade(&state) };
-    let attached = flotilla_core::in_process::SshHostVesselAccess::attach(
-        &access,
-        (&session).into(),
-        &session_id,
-        flotilla_protocol::commands::AttachMode::Shared,
-    )
-    .await
-    .expect("vessel attach route")
-    .expect("vessel attach");
-    assert_eq!(attached, (paths.agent.join("attach.sock"), session_id.clone()));
-    assert_eq!(agents.recorded(&paths).attach_forwards, [PathBuf::from("/vessel/cleat/vessel-daemon/socket")]);
-    // #4468: through the attach path, --watch is `cleat watch`, a plain attach shares, only --take is exclusive.
-    engine(&daemon).terminals.ready(&launch, &session_id, &Default::default());
-    daemon.set_ssh_host_vessel_access(Arc::new(access));
-    daemon.set_direct_environment_ssh_destination_for_test(&environment_id, "crew@beaufort.example".to_string()).expect("SSH destination");
-    use flotilla_protocol::arg::Arg;
-    let socket = paths.agent.join("attach.sock");
-    for (mode, verb, seat) in [
-        (flotilla_protocol::commands::AttachMode::Shared, "attach", None),
-        (flotilla_protocol::commands::AttachMode::Watch, "watch", None),
-        (flotilla_protocol::commands::AttachMode::Strict, "attach", Some("--strict")),
-        (flotilla_protocol::commands::AttachMode::Take, "attach", Some("--take")),
-    ] {
-        let plan = flotilla_projections::projections_actions::ProjectionsActionPort::resolve_attach_with_context(
-            daemon.as_ref(),
-            &identity.name(),
-            None,
-            false,
-            mode,
-            None,
-        )
-        .await
-        .expect("vessel attach plan")
-        .plan;
-        let mut expected = vec![
-            Arg::Literal("cleat".into()),
-            Arg::Literal(verb.into()),
-            Arg::Literal("--socket".into()),
-            Arg::Quoted(socket.display().to_string()),
-            Arg::Literal("--no-create".into()),
-        ];
-        expected.extend(seat.map(|flag| Arg::Literal(flag.into())));
-        expected.push(Arg::Quoted(session_id.clone()));
-        assert_eq!(plan, flotilla_protocol::ResolvedAttachPlan::command(expected), "{mode:?}");
-    }
     terminal.kill_session(&session_id, (&session).into()).await.expect("kill in vessel");
     assert_eq!(vessel_pool.0.killed.lock().await.as_slice(), std::slice::from_ref(&session_id));
     assert!(pool.killed.lock().await.is_empty(), "host pool must not kill tool crews");

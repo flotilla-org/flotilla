@@ -350,6 +350,10 @@ fn computed(parts: &[Part], cells: &BTreeMap<String, Cell>) -> Result<Cell, Stri
             Part::Text(piece) => Some(piece.to_owned()),
             Part::Present(present) => (*field(present)? != Cell::Null).then(String::new),
             Part::Absent(absent) => (*field(absent)? == Cell::Null).then(String::new),
+            Part::Unless { field: from, parts } => match field(from)? {
+                Cell::Null => textual(&computed(parts, cells)?),
+                _ => Some(String::new()),
+            },
             Part::Otherwise { field: from, parts } => match textual(field(from)?) {
                 Some(piece) => Some(piece),
                 None => textual(&computed(parts, cells)?),

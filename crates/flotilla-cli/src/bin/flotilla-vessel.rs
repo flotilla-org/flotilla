@@ -23,17 +23,7 @@ async fn run() -> Result<()> {
         Some(SubCommand::Domain(command)) => {
             frontend::dispatch(command.resolve().map_err(color_eyre::eyre::Report::msg)?, &cli, format).await
         }
-        Some(SubCommand::Attach(args)) => {
-            frontend::attach::run_attach(
-                &cli,
-                &args.reference,
-                flotilla_cli::cli::args::attach_mode(args.watch, args.strict, args.take),
-                args.transient,
-                args.host.as_deref(),
-                format,
-            )
-            .await
-        }
+        Some(SubCommand::Attach(args)) => frontend::attach::run_attach(&cli, args, format).await,
         Some(SubCommand::Resource { command }) => frontend::resource::run_resource_command(&cli, command, format).await,
         Some(SubCommand::Manifest { command }) => frontend::manifest::run_manifest_command(&cli, command, format).await,
         Some(SubCommand::Ensure { command }) => frontend::manifest::run_ensure_command(&cli, command, format).await,

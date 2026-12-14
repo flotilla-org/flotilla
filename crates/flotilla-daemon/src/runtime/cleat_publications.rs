@@ -88,16 +88,16 @@ pub(super) fn carried_servers(records: impl IntoIterator<Item = FeederRecord>) -
     servers.into_values().collect()
 }
 
-/// The daemons the running launches at `host` in `records` name, one per vessel (or none) and
+/// The daemons the running launches at `home` in `records` name, one per vessel (or none) and
 /// logical daemon: the newest launch's generation, which is the one a handover moved its
 /// sessions to.
-pub(super) fn carried(records: impl IntoIterator<Item = TerminalRecord>, host: &str) -> Vec<CarriedDaemon> {
+pub(super) fn carried(records: impl IntoIterator<Item = TerminalRecord>, home: &str) -> Vec<CarriedDaemon> {
     let mut newest = BTreeMap::<(Option<String>, String), (u64, CarriedDaemon)>::new();
     for record in records {
         let Some(endpoint) = record.cleat_endpoint() else { continue };
         let (name, display) = match &record.vessel {
             Some(vessel) => (endpoint.publication(vessel).name, format!("Cleat daemon {} of vessel {vessel}", endpoint.logical_daemon())),
-            None => (endpoint.host_publication_name(host), format!("Cleat daemon {} of {host}'s sessions", endpoint.logical_daemon())),
+            None => (endpoint.home_publication_name(home), format!("Cleat daemon {} of {home}'s sessions", endpoint.logical_daemon())),
         };
         let key = (record.vessel.clone(), name.clone());
         let launch = record.launch_number();
@@ -150,13 +150,13 @@ impl CleatSockets for Arc<ControllerRuntimeState> {
 
 pub(super) struct CleatPublisher {
     tender: TenderLink,
-    /// This daemon's host, which names the daemons of its sessions in no vessel.
-    host: String,
+    /// This daemon's home, which names the daemons of its sessions in no vessel.
+    home: String,
 }
 
 impl CleatPublisher {
-    pub(super) fn new(runtime: Result<PathBuf, String>, host: impl Into<String>, health: RuntimeHealth) -> Self {
-        Self { tender: TenderLink::new(runtime, health), host: host.into() }
+    pub(super) fn new(runtime: Result<PathBuf, String>, home: impl Into<String>, health: RuntimeHealth) -> Self {
+        Self { tender: TenderLink::new(runtime, health), home: home.into() }
     }
 
     /// Publish every daemon in `carried` and withdraw this instance's other Cleat and Agent View
@@ -242,10 +242,9 @@ pub(super) fn spawn_cleat_publisher(state: Arc<ControllerRuntimeState>, publishe
             }
         };
         let home = reads.terminals().map(|terminals| terminals.home().to_owned()).unwrap_or_default();
-        let host = publisher.host.clone();
         let launches = || {
             let terminals = reads.terminals()?;
-            let daemons = carried(terminals.at(terminals.home())?.into_iter().filter(TerminalRecord::is_running), &host);
+            let daemons = carried(terminals.at(terminals.home())?.into_iter().filter(TerminalRecord::is_running), &publisher.home);
             Ok(daemons.into_iter().chain(carried_servers(reads.feeders()?.live()?)).collect())
         };
         let registered = state.environment_registered.subscribe();

@@ -1,8 +1,6 @@
-use std::{io::stdout, process::Command, sync::Once};
+use std::{ffi::OsString, io::stdout, process::Command, sync::Once};
 
 use crossterm::{event::DisableMouseCapture, execute};
-pub use flotilla_cli::terminal::{attach_argv, client_attach_plan, remote_attach_plan};
-use flotilla_protocol::ResolvedAttachPlan;
 
 /// Restore the terminal to its original state.
 ///
@@ -27,19 +25,33 @@ static ATTACH_PANIC_HOOK: Once = Once::new();
 #[cfg(unix)]
 static ATTACH_SIGNAL_HANDLER: Once = Once::new();
 
-/// Temporarily leave the TUI to inspect a terminal session, then restore it.
-///
-/// This deliberately does not stamp Presentation Manager metadata: the pane
-/// remains owned by its existing project/archipelago context while the attach
-/// is only a transient foreground excursion.
-pub fn run_temporary_attach(plan: &ResolvedAttachPlan) -> (ratatui::DefaultTerminal, Result<(), String>) {
+/// Leave the TUI to view `reference` with `flotilla attach`, following it when `follow`, reaching
+/// the daemon through `options`, then restore it when the viewer ends.
+pub fn run_temporary_attach(options: &[OsString], reference: &str, follow: bool) -> (ratatui::DefaultTerminal, Result<(), String>) {
     restore_terminal();
-    let result = attach_argv(plan).and_then(|(program, args)| {
-        let status =
-            Command::new(&program).args(args).status().map_err(|error| format!("could not start {program} attach hop: {error}"))?;
-        status.success().then_some(()).ok_or_else(|| format!("{program} attach hop exited with status {status}"))
-    });
+    let result = flotilla_client::sibling::running_binary()
+        .and_then(|binary| {
+            let dir = binary.parent().ok_or_else(|| format!("{} has no directory", binary.display()))?;
+            Ok(dir.join(format!("flotilla{}", std::env::consts::EXE_SUFFIX)))
+        })
+        .and_then(|flotilla| {
+            let status = Command::new(&flotilla)
+                .args(options)
+                .args(attach_args(reference, follow))
+                .status()
+                .map_err(|error| format!("could not start {}: {error}", flotilla.display()))?;
+            status.success().then_some(()).ok_or_else(|| format!("flotilla attach {reference} exited with status {status}"))
+        });
     (reinitialize_terminal(), result)
+}
+
+fn attach_args(reference: &str, follow: bool) -> Vec<&str> {
+    let mut args = vec!["attach"];
+    if follow {
+        args.push("--follow");
+    }
+    args.push(reference);
+    args
 }
 
 /// Install a panic hook that restores the terminal before printing the panic.
@@ -99,4 +111,15 @@ pub fn suspend_and_resume() -> ratatui::DefaultTerminal {
     }
     // Resumed — re-initialise terminal
     reinitialize_terminal()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::attach_args;
+
+    #[test]
+    fn attach_follows_only_when_asked() {
+        assert_eq!(attach_args("tables@flotilla", true), ["attach", "--follow", "tables@flotilla"]);
+        assert_eq!(attach_args("host:kiwi/terminal:scratch", false), ["attach", "host:kiwi/terminal:scratch"]);
+    }
 }

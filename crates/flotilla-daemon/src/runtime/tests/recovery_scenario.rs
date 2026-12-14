@@ -539,12 +539,6 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
         .expect("reviewer session after restart");
     let reviewer_id = reviewer.status.as_ref().and_then(|status| status.crew.as_ref()).expect("revived reviewer identity").id.clone();
 
-    let attach = daemon.resolve_attach_command_internal(&format!("{crew_record}/implement/coder")).await.expect("attach coder");
-    let [flotilla_protocol::ResolvedAttachAction::Command(args)] = attach.plan.0.as_slice() else {
-        panic!("expected one local attach command, got {:?}", attach.plan);
-    };
-    assert!(flotilla_protocol::arg::flatten(args, 0).contains(&format!("attach {}", revived_coder.metadata.name)));
-
     let ledgers = surface.listed::<flotilla_resources::Artifact>();
     let prior_ledger = ledgers.get(NAMESPACE, &ledger_name).await.expect("coder ledger");
     let mut revised_ledger = prior_ledger.spec.clone();

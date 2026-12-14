@@ -821,12 +821,10 @@ class Trial:
 
     def attached(self):
         self.until('crew session Running', lambda: [name for name, phase in self.phase('terminalsessions') if phase == 'Running'])
-        # `--json attach` resolves the plan `flotilla attach` would exec; run it
-        # under a pseudo-terminal and read the crew's screen through it.
-        plan = self.until('attach resolves', lambda: json.loads(self.cli('attach', self.convoy, timeout=30)))
-        argv = plan_argv(plan)
-        if not argv:
-            raise TrialFailure(f'attach resolved no command: {json.dumps(plan)[:400]}')
+        # `--json attach` names the facet `flotilla attach` selects; view it under a pseudo-terminal
+        # (over this account's Tender) and read the crew's screen.
+        self.until('attach selects', lambda: json.loads(self.cli('attach', self.convoy, timeout=30)).get('publication'))
+        argv = [self.root / 'generation/bin/flotilla', '--socket', self.socket, 'attach', '--watch', self.convoy]
         transcript = self.root / 'attach.out'
         command = f'stty rows 40 cols 120; exec {" ".join(map(shell_quote, argv))}'
         self.watch(script_command(command, transcript), seconds=8)
@@ -892,14 +890,6 @@ class Trial:
 
 class Failed(Exception):
     pass
-
-
-def plan_argv(plan):
-    """The argv of the last command a resolved attach plan execs."""
-    commands = [step['value'] for step in plan.get('plan') or [] if isinstance(step, dict) and step.get('type') == 'command']
-    if not commands:
-        return None
-    return [part['value'] for part in commands[-1]]
 
 
 def script_command(command, transcript):

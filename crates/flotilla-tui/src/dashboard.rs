@@ -1,6 +1,7 @@
 //! Dashboard startup, landing selection and re-exec handoff, moved from `flotilla` (#4263).
 
 use std::{
+    ffi::OsString,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -10,6 +11,7 @@ use flotilla_cli::{
     cli::args::Cli,
     frontend::connection::{connect_cli_socket, host_daemon_socket_required},
 };
+use flotilla_client::SshEndpoint;
 use flotilla_config::ConfigStore;
 use flotilla_daemon_api::daemon::DaemonHandle;
 use flotilla_paths::path_context::{DaemonHostPath, ExecutionEnvironmentPath};
@@ -90,6 +92,7 @@ pub(crate) async fn run_tui(cli: Cli, scoped_view: Option<flotilla_protocol::Vie
         resolved_state_dir.as_path().join(flotilla_config::log_file::DAEMON_LOG_DIRECTORY).join(flotilla_config::log_file::DAEMON_LOG_FILE);
     let daemon_panic_log_path = resolved_config_dir.join("daemon-panic.log");
     let remote = cli.remote_daemon().map_err(|error| color_eyre::eyre::eyre!(error))?;
+    let viewer_args = viewer_args(&resolved_config_dir, resolved_state_dir.as_path(), &socket_path, remote.as_ref());
     let initial_remote = remote.clone();
     let initial_socket_path = socket_path.clone();
     let initial_config_dir = resolved_config_dir.clone();
@@ -159,6 +162,7 @@ pub(crate) async fn run_tui(cli: Cli, scoped_view: Option<flotilla_protocol::Vie
         Some(address) => app::App::new_scoped(daemon.clone(), repos_info, Arc::clone(&config), initial_theme.clone(), address),
         None => app::App::new_with_default_landing(daemon.clone(), repos_info, Arc::clone(&config), initial_theme.clone(), default_landing),
     };
+    app.viewer_args = viewer_args;
     restore_tui_handoff(&mut app);
 
     loop {
@@ -204,6 +208,17 @@ pub(crate) async fn run_tui(cli: Cli, scoped_view: Option<flotilla_protocol::Vie
 
 const TUI_HANDOFF_ENV: &str = "FLOTILLA_TUI_HANDOFF";
 
+/// The `flotilla` options a viewer this TUI runs reaches its daemon with: `remote`'s endpoint when
+/// the daemon is another host's, else this host's socket.
+fn viewer_args(config_dir: &Path, state_dir: &Path, socket: &Path, remote: Option<&SshEndpoint>) -> Vec<OsString> {
+    let mut args: Vec<OsString> = vec!["--config-dir".into(), config_dir.into(), "--state-dir".into(), state_dir.into()];
+    match remote {
+        Some(remote) => args.extend(["--daemon".into(), remote.to_string().into()]),
+        None => args.extend(["--socket".into(), socket.into()]),
+    }
+    args
+}
+
 fn persist_tui_handoff(app: &app::App, state_dir: &Path) -> Result<()> {
     std::fs::create_dir_all(state_dir)?;
     let path = state_dir.join(format!("tui-handoff-{}-{}.json", std::process::id(), uuid::Uuid::new_v4()));
@@ -232,6 +247,20 @@ fn restore_tui_handoff(app: &mut app::App) {
 mod tests {
     use super::*;
     use flotilla_protocol::{ProjectListEntry, ProjectListRepository, RepoLabels, RepositoryKey};
+
+    #[test]
+    fn a_viewer_reaches_a_remote_daemon_through_its_endpoint() {
+        let (config, state, socket) = (Path::new("/c"), Path::new("/s"), Path::new("/c/flotilla.sock"));
+        let remote = SshEndpoint::parse("ssh://kiwi/opt/bin/flotilla").expect("endpoint");
+        assert_eq!(
+            viewer_args(config, state, socket, Some(&remote)),
+            ["--config-dir", "/c", "--state-dir", "/s", "--daemon", "ssh://kiwi/opt/bin/flotilla"].map(OsString::from)
+        );
+        assert_eq!(
+            viewer_args(config, state, socket, None),
+            ["--config-dir", "/c", "--state-dir", "/s", "--socket", "/c/flotilla.sock"].map(OsString::from)
+        );
+    }
 
     fn landing_repo(path: &str, name: &str, key: Option<&str>) -> RepoInfo {
         RepoInfo {

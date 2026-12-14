@@ -771,70 +771,12 @@ impl ProvisionedEnvironment for DockerProvisionedEnvironment {
             Arc::new(super::vessel_ops::UnavailableAgent(format!("container {} has no live vessel agent", self.container_name)))
         })
     }
-    fn terminal_route(&self) -> Option<&dyn super::ProviderTerminalRoute> {
-        Some(self)
-    }
     fn fallback_runner(&self) -> Option<Arc<dyn CommandRunner>> {
         Some(Arc::new(DockerEnvironmentRunner::new(self.container_name.clone(), self.inner.runner.clone())))
     }
 
-    fn fallback_shell_plan(&self, cwd: &Path, reason: &str) -> Option<flotilla_protocol::ResolvedAttachPlan> {
-        use flotilla_protocol::arg::Arg;
-        Some(flotilla_protocol::ResolvedAttachPlan::command(vec![
-            Arg::Literal("sh".into()),
-            Arg::Literal("-c".into()),
-            Arg::Quoted("printf 'Vessel agent unavailable: %s; using Docker fallback runner.\\n' \"$1\" >&2; shift; exec \"$@\"".into()),
-            Arg::Literal("flotilla-fallback-shell".into()),
-            Arg::Quoted(reason.to_owned()),
-            Arg::Literal("docker".into()),
-            Arg::Literal("exec".into()),
-            Arg::Literal("-it".into()),
-            Arg::Literal("-w".into()),
-            Arg::Quoted(cwd.to_string_lossy().into_owned()),
-            Arg::Quoted(self.container_name.clone()),
-            Arg::Literal("sh".into()),
-            Arg::Literal("-l".into()),
-        ]))
-    }
-
     async fn destroy(&self) -> Result<(), String> {
         self.inner.destroy(&self.backing_id).await
-    }
-}
-
-impl super::ProviderTerminalRoute for DockerProvisionedEnvironment {
-    fn terminal_runner(&self) -> Arc<dyn CommandRunner> {
-        // Immutable runtime identity, never a container name that can be reused.
-        Arc::new(DockerEnvironmentRunner::new(self.backing_id.clone(), self.inner.runner.clone()))
-    }
-
-    fn attach_plan(
-        &self,
-        endpoint: &flotilla_protocol::result_set::CleatEndpoint,
-        client: &Path,
-        seat: flotilla_protocol::commands::AttachMode,
-    ) -> Result<flotilla_protocol::ResolvedAttachPlan, String> {
-        use flotilla_protocol::{arg::Arg, commands::AttachMode, ResolvedAttachPlan};
-        let socket = endpoint.socket();
-        let verb = if seat == AttachMode::Watch { "watch" } else { "attach" };
-        let mut args = vec![
-            Arg::Literal("docker".into()),
-            Arg::Literal("exec".into()),
-            Arg::Literal("-it".into()),
-            Arg::Quoted(self.backing_id.clone()),
-            Arg::Quoted(client.to_string_lossy().into_owned()),
-            Arg::Literal(verb.into()),
-            Arg::Literal("--socket".into()),
-            Arg::Quoted(socket.to_string_lossy().into_owned()),
-            Arg::Literal("--no-create".into()),
-        ];
-        match seat {
-            AttachMode::Shared | AttachMode::Watch => {}
-            AttachMode::Strict => args.push(Arg::Literal("--strict".into())),
-            AttachMode::Take => args.push(Arg::Literal("--take".into())),
-        }
-        args.push(Arg::Quoted(endpoint.session.clone()));
-        Ok(ResolvedAttachPlan::command(args))
     }
 }
 
@@ -1983,33 +1925,6 @@ mod runtime_path_tests {
         // Retried teardown is idempotent.
         provider.inner.remove_agent_directory(&owned).await;
     }
-
-    // Glue: the dead-agent diagnosis path retains an interactive tty and cwd,
-    // and tells the viewer explicitly that it is using Docker's fallback.
-    #[test]
-    fn fallback_shell_is_interactive_and_reports_the_fallback() {
-        use flotilla_protocol::{arg::Arg, ResolvedAttachAction};
-        let provider = DockerEnvironmentProvider::new(Arc::new(flotilla_provider_runtime::ProcessCommandRunner));
-        let handle = provider.inner.provisioned_environment(
-            EnvironmentId::new("shell"),
-            ImageId::new("image"),
-            None,
-            "backing".into(),
-            "container".into(),
-            Vec::new(),
-        );
-        let plan = handle.fallback_shell_plan(Path::new("/workspace with spaces"), "agent socket refused").unwrap();
-        let [ResolvedAttachAction::Command(args)] = plan.0.as_slice() else {
-            panic!("one hop");
-        };
-        assert!(args.contains(&Arg::Literal("-it".into())));
-        assert!(args.contains(&Arg::Quoted("/workspace with spaces".into())));
-        assert!(args.contains(&Arg::Quoted("container".into())));
-        assert!(args.contains(&Arg::Quoted("agent socket refused".into())), "the agent's reason is shown");
-        assert!(args
-            .iter()
-            .any(|arg| matches!(arg, Arg::Quoted(text) if text.contains("agent unavailable") && text.contains("fallback runner"))));
-    }
 }
 
 #[cfg(all(test, unix))]
@@ -2132,8 +2047,6 @@ mod adoption_tests {
         let old = handles.iter().find(|h| h.id().as_str() == "pre-agent").unwrap();
         assert!(old.agent().ready().await.is_err());
         assert!(old.provisioned_mounts().is_empty());
-        assert!(old.terminal_route().is_some());
-        assert!(handles.iter().find(|h| h.id().as_str() == "bad").unwrap().terminal_route().is_some());
         let healthy = handles.iter().find(|h| h.id().as_str() == "healthy").unwrap();
         assert!(healthy.agent().ready().await.is_ok());
         let starts = engine.starts.load(Ordering::SeqCst);
