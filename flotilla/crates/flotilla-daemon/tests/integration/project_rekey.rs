@@ -339,7 +339,10 @@ async fn held<T: Resource>(daemon: &TestDaemon) -> Vec<String> {
         .into_iter()
         .map(|record| {
             let spec = serde_json::to_string(&record.spec).expect("spec");
-            format!("{} {} {:?} {spec}", record.metadata.name, record.metadata.resource_version, record.metadata.annotations)
+            // When a replica was read is not part of the record.
+            let mut annotations = record.metadata.annotations;
+            annotations.remove("flotilla.work/last-synced-at");
+            format!("{} {} {annotations:?} {spec}", record.metadata.name, record.metadata.resource_version)
         })
         .collect();
     held.sort();
