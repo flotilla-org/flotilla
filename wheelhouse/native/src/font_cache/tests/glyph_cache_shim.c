@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // The glyph cache (font_glyph_cache.c) over CPU pages, and the providers'
 // shared font-table helpers (font_provider.c), for
 // crates/wheelhouse-glyph-cache's tests. Its rasterizer draws a pattern the

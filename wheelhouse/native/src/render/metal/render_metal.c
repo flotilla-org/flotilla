@@ -1,5 +1,5 @@
-// Copyright (c) Epic Games Tools
-// Licensed under the MIT license (https://opensource.org/license/mit/)
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
 
 // The rect and blur shaders, generated from native/src/shaders/*.slang.
 #include "shaders/generated/core_shaders_msl.h"

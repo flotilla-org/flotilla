@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // Headless tests of what the shell keeps of arrangements: its live copy's
 // nodes across the core's edits, copies and matching, weight strings, and
 // the renderer's panel tree and geometry read from it. The edit rules are

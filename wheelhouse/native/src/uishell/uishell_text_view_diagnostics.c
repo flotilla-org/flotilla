@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // Text view checks (#622), headless: the per-line token lookup against the
 // linear scan it replaced, the scope tree on unbalanced brackets, and the
 // timing test: a 10k-line file scrolled to its end a wheel notch a frame,

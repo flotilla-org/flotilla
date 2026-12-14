@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // A Workspace's (or the sidebar's, or a Floating Panel's) arrangement as one
 // typed document (ADR 0012, "Arrangements are documents"): panels with
 // stable IDs, each panel's tabs (by View Address) and Selected View, and

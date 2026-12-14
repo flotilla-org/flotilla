@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 //- A workspace's lifecycle and home (#631). The core keeps each
 // workspace's Life (whether it is kept, and its Workspace Home) and decides
 // what opening, closing and re-homing one does (crates/wheelhouse-core/src/

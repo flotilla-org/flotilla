@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // The logical state as text (uishell_logical_state.h). It reads the config
 // tree, each window's current sidebar view and dashboard record, and
 // what its workspace store last read of each Workspace Overlay, and changes

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // An agent thread's state documents (#700): the Checklist and Agent Tasks
 // Renderers, and a task's output. Each View follows its thread on a watch of
 // its own, as a conversation View does, so it keeps showing once it is

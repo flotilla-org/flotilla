@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // Requires RAD's base layer (base_inc.h/.c) earlier in the translation unit:
 // workers use base threads, mutexes, time and sleep on every platform.
 #include "wheelhouse_jackstay.h"

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // Licensed under the MIT license (https://opensource.org/license/mit/)
 // Adapted from RAD regressions in 0cff14e4, 7b3c7388 and 1ad634d6.
 // Uses the normal initialized shell; fixture files belong to the caller's temp dir.

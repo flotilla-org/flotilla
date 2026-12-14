@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // The sidebar model (uishell_sidebar_model.c) against fresh snapshots: a
 // model built only from deltas lists, after every change, what a snapshot
 // taken then lists, node for node, with fields, details and controls. The

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 internal void
 rd_popup_slots_assign(RD_PopupSlot *pool, U64 pool_count, RD_PopupSlotPart *parts, U64 part_count,
                       U64 *part_slots, B32 *used, B32 *opened)

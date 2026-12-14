@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 //- The Dashboard's sidebar arrangement in the core (ADR 0012; wheelhouse.h,
 // "the Dashboard's sidebar arrangement"; the core's
 // docs/core/sidebar-design/sidebar-arrangement.md). Which sections are docked

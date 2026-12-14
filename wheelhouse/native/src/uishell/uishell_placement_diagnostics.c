@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // The Placement Tree's annotations and walk (#564, uishell_placement.c):
 // the walk skips unannotated boxes and puts each annotated one under its
 // nearest annotated ancestor, leaves out a hidden subtree, and says what a

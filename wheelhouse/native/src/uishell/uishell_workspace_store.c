@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 //- Workspace arrangements and Slots in the core (ADR 0012; wheelhouse.h,
 // "Slots and arrangement documents"). The core keeps each workspace's Slots,
 // with their View Specs, and its arrangement document; this device keeps the

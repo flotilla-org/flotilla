@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // Workspace IDs (shell_workspace_id.h).
 
 typedef struct UIShell_WorkspaceIdSlot UIShell_WorkspaceIdSlot;

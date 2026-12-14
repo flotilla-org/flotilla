@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // Fixture feeds and the input sink stand in only for the Cleat process boundary.
 // These traces use the same feed, mouse and Copy consumers as Terminal View.
 typedef struct UIShell_SelectionFixture UIShell_SelectionFixture;

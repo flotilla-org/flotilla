@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // Remote terminal diagnostics (#104): a Terminal View attaches to a Cleat
 // endpoint over its connection's ssh bridge, round-trips input and resize,
 // keeps the admission warning out of the content, re-attaches to the same

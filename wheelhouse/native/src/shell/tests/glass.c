@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // Headless tests of Glass (native/src/shell/shell_glass.c; CONTEXT.md, #908).
 #define BUILD_CONSOLE_INTERFACE 1
 #include "base/base_inc.h"

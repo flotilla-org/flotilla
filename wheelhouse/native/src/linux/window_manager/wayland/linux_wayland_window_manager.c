@@ -1,5 +1,5 @@
-// Copyright (c) Epic Games Tools
-// Licensed under the MIT license (https://opensource.org/license/mit/)
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
 
 // A native Wayland window manager beside the X11 one (ADR 0015), chosen with
 // --window_manager:wayland. Not yet here, and so still X11's under Xwayland:

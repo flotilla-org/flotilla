@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // Structured cards retain exact entity identities, never snapshot pointers or
 // action indices, across frames. Placement remains an anchor, not a relation.
 global B32 uishell_hover_cards_outside;

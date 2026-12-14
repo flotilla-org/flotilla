@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // Shared command traces use the production key map, command packs, local terminal
 // selection and the same text-edit consumer as line edits and settings cells.
 // Fakes stand in only for the OS clipboard and Cleat process/transport boundary.

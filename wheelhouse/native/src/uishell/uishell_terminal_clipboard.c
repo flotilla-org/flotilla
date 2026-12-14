@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // Live provider effects have one destructive consumption path. Render updates,
 // recordings, cell caches and preview surfaces never call this consumer.
 typedef struct UIShell_TerminalClipboardContext UIShell_TerminalClipboardContext;

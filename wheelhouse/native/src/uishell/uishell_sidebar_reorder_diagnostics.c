@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // Row reorder (drag-model.md, "Reorder"): drags through the production
 // renderer reorder siblings only, save the run's order per window, restore it
 // into a fresh core, snap back outside the run, and reset from the row menu.

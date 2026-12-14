@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 //- The Dashboard (CONTEXT.md; ADR 0012). One process opens one: the one
 // `--dashboard:<name|path>` names, else the one opened last on this device,
 // else a new one named "default". A name is a directory under the platform's

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // Rich Text View checks (#561), headless: synthetic markdown, and a
 // synthetic conversation as chat (#616), opened in the View and driven by the
 // UI events and commands the window sends, asserting on boxes and the core's

@@ -1,4 +1,5 @@
 // Copyright (c) Epic Games Tools
+// Copyright (c) 2026 Robert Wittams
 // Licensed under the MIT license (https://opensource.org/license/mit/)
 
 #ifndef FONT_PROVIDER_H

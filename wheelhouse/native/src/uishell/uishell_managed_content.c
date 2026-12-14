@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // Managed content: a terminal's runtime half of an update the core plans.
 // Reconciliation policy and tokens are owned by the core; this adapter owns
 // configuration and terminal runtime operations.

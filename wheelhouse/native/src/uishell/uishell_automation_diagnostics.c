@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // The Automation Endpoint's input stamp (#922, uishell_automation.c): with
 // an event stream open on this instance's endpoint and nothing changing,
 // frames build no Semantic Tree; then splitting a panel, switching tabs,

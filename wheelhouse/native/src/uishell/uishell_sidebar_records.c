@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 //- The core's records (ADR 0012; wheelhouse.h, "named records"). The core
 // owns the sidebar's logical state: display values, row collapse, sibling
 // orders, and local sections, groups and pins (the `dashboard` record); and

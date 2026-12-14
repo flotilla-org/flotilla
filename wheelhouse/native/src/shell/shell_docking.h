@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // Declared View/host validity, independent of gestures and rendering. The
 // rule, and restore's repair, are the core's (crates/wheelhouse-core/src/
 // dock.rs, through wheelhouse.h): the shell supplies its Renderers'

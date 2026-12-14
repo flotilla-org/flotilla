@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // Adapted from RAD e8ecc3121b3e33e6ab12c55d327cf2c95460babb.
 // Licensed under the MIT license (https://opensource.org/license/mit/)
 #define BUILD_CONSOLE_INTERFACE 1

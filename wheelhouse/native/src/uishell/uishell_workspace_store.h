@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // Workspace arrangements and Slots, kept by the core (uishell_workspace_store.c).
 #ifndef UISHELL_WORKSPACE_STORE_H
 #define UISHELL_WORKSPACE_STORE_H

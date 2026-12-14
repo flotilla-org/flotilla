@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // Production-policy regressions shared by standalone and application diagnostics.
 // Licensed under the MIT license (https://opensource.org/license/mit/)
 

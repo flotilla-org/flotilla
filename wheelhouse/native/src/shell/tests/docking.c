@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // Headless tests of the shell's docking: its Renderers' declarations as the
 // core's rule judges them, the production drag, creation and close queries,
 // and restore's round trip through the core. The rule's own cases are the

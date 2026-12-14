@@ -25,7 +25,9 @@ Additional terminal symbol fallbacks installed from Homebrew's Noto font casks a
 
 These fill non-color symbol ranges that terminal UI examples often use, including arrows, geometric shapes, and mathematical operators.
 
-Atkinson Hyperlegible Next, JetBrains Mono and Noto fonts are distributed under the SIL Open Font License 1.1. A copy is included in `OFL.txt`.
+`Inconsolata-Regular.ttf` (Copyright (c) 2006-2012 Raph Levien, Copyright (c) 2011-2012 Cyreal) is not bundled into the executable. The macOS font-provider test `native/src/mac/font_provider/tests/text_positions.c` loads it.
+
+Atkinson Hyperlegible Next, JetBrains Mono, Inconsolata and Noto fonts are distributed under the SIL Open Font License 1.1. A copy is included in `OFL.txt`.
 
 `NotoColorEmoji.ttf` is included in the terminal fallback list before the monochrome Noto Emoji face. On macOS, UIShell also prefers the system Apple Color Emoji face because CoreText does not accept the bundled CBDT/CBLC Noto color font through `CGFontCreateWithDataProvider`, font descriptors, or process-scope registration. Color glyphs require the font renderer's source-color raster path; monochrome glyphs remain tintable atlas entries.
 

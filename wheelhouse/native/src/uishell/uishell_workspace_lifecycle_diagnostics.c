@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // Workspace close affordances (#229): detach keeps a subject workspace's layout
 // for its row to reopen, close destroys a subjectless one, the last close
 // leaves a fresh workspace, and new-workspace sits on the Other workspaces

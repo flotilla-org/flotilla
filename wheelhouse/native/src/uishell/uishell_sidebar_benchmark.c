@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // Native UI benchmark: real core, panel host, font metrics and precise events.
 // Measures UI construction/layout, excluding GPU submission and frame pacing.
 // Real-core scenario: a refused intent still invalidates, and a followed

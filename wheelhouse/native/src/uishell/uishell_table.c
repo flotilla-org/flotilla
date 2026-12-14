@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // The table View (#506): a binnacle Grid over a table the core owns. The
 // core answers the Grid's source Effects and fills its Windows
 // (wheelhouse_table_frame); this View forwards input to the Grid through

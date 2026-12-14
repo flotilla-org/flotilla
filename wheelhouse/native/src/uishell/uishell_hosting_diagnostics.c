@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // Hosting settings diagnostics run against the production schema and view state.
 internal B32
 uishell_hosting_diagnostics(RD_WindowState *ws)

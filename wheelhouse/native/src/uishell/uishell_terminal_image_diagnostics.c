@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // Included beside the cache implementation; exercises the production cache with
 // deterministic byte/texture collaborators, without allocating real GPU assets.
 typedef struct UIShell_ImageTest UIShell_ImageTest;

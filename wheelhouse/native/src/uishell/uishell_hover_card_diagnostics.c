@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // The fixture's (data/sidebar/fixture.jsonl) change requests these
 // diagnostics hover.
 #define HoverCr281 "forge:fixture/repo:flotilla-org%2Fwheelhouse/cr:281"

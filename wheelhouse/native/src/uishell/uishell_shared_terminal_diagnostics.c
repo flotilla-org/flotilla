@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // Shared terminal diagnostics (#417): Views of one Cleat session share one
 // attachment, attachments on one daemon share one connection, and the
 // last-touched View drives (uishell_cleat_attachments.c).

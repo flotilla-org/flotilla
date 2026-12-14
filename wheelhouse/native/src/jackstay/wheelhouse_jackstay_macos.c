@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // Experimental native macOS consumer. Reuses the common mailbox and deferred
 // release path. The Mach service is explicitly supplied by the launch profile.
 #pragma push_macro("internal")

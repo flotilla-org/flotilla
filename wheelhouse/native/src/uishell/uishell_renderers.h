@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // Wheelhouse's Renderers (CONTEXT.md, "Renderer"): one entry each. Adding a
 // Renderer is one entry here and its UI function, `ui(WH_ViewContext *ctx)`
 // (shell_core.h, "Renderers"). Docking validity, rendering, the view lister,

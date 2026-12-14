@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // The tool strip (docs/design/subject-workspaces.md, "Tool strip"): a column
 // of icons at the Visible Workspace's left edge. Its sections, top to bottom:
 // the workspace's subject, its Workspace Layouts, its Views (every slot,

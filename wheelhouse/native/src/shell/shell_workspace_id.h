@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // Workspace IDs (CONTEXT.md, "Workspace ID"; ADR 0012): a UUIDv7 assigned
 // once, when a workspace is first saved, and kept on its config node as
 // `workspace_id "<uuid>"`. The core knows workspaces only by these IDs.

@@ -1,4 +1,5 @@
 // Copyright (c) Epic Games Tools
+// Copyright (c) 2026 Robert Wittams
 // Licensed under the MIT license (https://opensource.org/license/mit/)
 
 ////////////////////////////////
@@ -9,7 +10,6 @@
 @embed_file rd_default_main_font_bytes: "../data/AtkinsonHyperlegibleNext-Regular.ttf"
 @embed_file rd_default_main_semibold_font_bytes: "../data/AtkinsonHyperlegibleNext-SemiBold.ttf"
 
-//@embed_file rd_default_code_font_bytes: "../data/liberation-.ttf"
 //@embed_file rd_default_code_font_bytes: "../data/Inconsolata-Regular.ttf"
 @embed_file rd_default_code_font_bytes: "../data/JetBrainsMonoNerdFont-Regular.ttf"
 

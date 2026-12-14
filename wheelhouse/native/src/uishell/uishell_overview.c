@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // A window's overview (docs/design/overview-scene.md): every workspace the
 // sidebar shows live is a tile of one scene, and the workspace region is a
 // camera on it. The core holds the scene and flies the camera

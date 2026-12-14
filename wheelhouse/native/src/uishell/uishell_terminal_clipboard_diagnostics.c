@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // Provider acquisitions and native writes are the only faked process boundaries.
 // This diagnostic never opens, reads or overwrites a desktop clipboard.
 typedef struct UIShell_ClipboardFixture UIShell_ClipboardFixture;

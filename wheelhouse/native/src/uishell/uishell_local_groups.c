@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 //- Managing local sections and groups (drag-model.md, "Closing and deleting"
 // and "Titles"). These read the core's Dashboard (uishell_sidebar_locals)
 // and change its local entities at once (wheelhouse_local_set/remove).

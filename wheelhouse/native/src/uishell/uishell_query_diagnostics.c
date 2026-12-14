@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // The actual shared embedded query row is built on a Text view. No query state
 // or editing implementation is replaced; only physical input is synthesized.
 internal B32

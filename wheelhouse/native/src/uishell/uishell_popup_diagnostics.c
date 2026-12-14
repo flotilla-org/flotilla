@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // Popup windows (#851, #875), in the running application: a panel menu opened
 // at the window's right edge shows in a popup that reaches past the window.
 // On Windows a click on the popup, outside the window, picks the menu item

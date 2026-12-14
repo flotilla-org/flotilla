@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // Table View checks (#506): the core's canned tables driven through the
 // real binnacle Grid as the View drives it, then the View itself built and
 // painted. Prints TABLE_BENCH lines for each table's frame cost.

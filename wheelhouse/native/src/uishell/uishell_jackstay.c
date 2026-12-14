@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // Jackstay presentation: shell-owned focus/texture, independently owned workers.
 #if defined(WHEELHOUSE_JACKSTAY)
 #include "jackstay/wheelhouse_jackstay.c"

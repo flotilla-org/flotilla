@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 internal void uishell_sidebar_manual_sizing(CFG_Node *window, B32 manual);
 // Detached presentation belongs to the card controller. Pinned areas are
 // ordinary registered Views in the RAD-derived panel tree, never KDL edits.

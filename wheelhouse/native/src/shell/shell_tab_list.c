@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // The tab list renderer (#825, #857, #858, #859): one way to draw a list of tabs,
 // for every panel's strip, on whichever edge of the panel it sits.
 //

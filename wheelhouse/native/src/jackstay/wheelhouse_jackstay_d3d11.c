@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // Jackstay D3D11 frames (Windows, C ABI 0.10+), included by
 // wheelhouse_jackstay.c. Follows Jackstay's reference consumer
 // (tools/capture-viewer-d3d11): describe the producer's adapter, attach with a

@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // A test-only oracle (#516): the native shell's arrangement and docking
 // rules as they were when the core took them over, kept to prove the core
 // (crates/wheelhouse-core/src/arrangement.rs, dock.rs) gives the same

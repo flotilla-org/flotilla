@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 #if defined(WHEELHOUSE_JACKSTAY)
 internal B32
 uishell_jackstay_pixel_diagnostics(void)

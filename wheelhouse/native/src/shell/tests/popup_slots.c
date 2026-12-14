@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // Headless tests of the popup slot assignment rd_window_frame makes each
 // frame: the groups of popup parts, with their layers, against last frame's
 // pool. Frames are played by feeding each result's pool into the next call.

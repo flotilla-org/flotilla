@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // The overview (#450, uishell_overview.c) on the sidebar fixture window: a
 // workspace at rest draws as itself; a switch is a flight drawn through the
 // scene that settles on the new workspace, or a cut without motion; the

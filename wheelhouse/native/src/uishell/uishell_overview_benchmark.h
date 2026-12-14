@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
 // Isolated overview scenarios: synthetic replay or live terminal producers.
 #ifndef UISHELL_OVERVIEW_BENCHMARK_H
 #define UISHELL_OVERVIEW_BENCHMARK_H
