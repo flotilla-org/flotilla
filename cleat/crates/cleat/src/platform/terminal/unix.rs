@@ -45,7 +45,16 @@ impl ForegroundTerminal {
         if !revents.intersects(PollFlags::POLLIN | PollFlags::POLLHUP | PollFlags::POLLERR) {
             return Ok(None);
         }
-        std::io::Read::read(&mut std::io::stdin().lock(), buf).map(Some)
+        std::io::Read::read(&mut std::io::stdin().lock(), buf).or_else(hangup_is_eof).map(Some)
+    }
+}
+
+// A read from a terminal that hung up can fail with EIO (for example from an orphaned process group) instead of returning 0; that is EOF too.
+fn hangup_is_eof(err: std::io::Error) -> std::io::Result<usize> {
+    if err.raw_os_error() == Some(libc::EIO) {
+        Ok(0)
+    } else {
+        Err(err)
     }
 }
 
@@ -141,4 +150,33 @@ fn poll_fd(fd: RawFd, timeout: Duration) -> Result<PollFlags, String> {
         Err(err) => return Err(format!("poll readable fd: {err}")),
     }
     Ok(fds[0].revents().unwrap_or(PollFlags::empty()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{io::Read, os::fd::AsFd};
+
+    use super::*;
+
+    #[test]
+    fn a_pipe_is_not_a_tty() {
+        let (read, _write) = nix::unistd::pipe().expect("pipe");
+        assert_eq!(is_tty(read.as_fd()), Ok(false));
+    }
+
+    #[test]
+    fn a_terminal_whose_other_end_closed_reads_as_eof() {
+        let pty = nix::pty::openpty(None, None).expect("openpty");
+        drop(pty.master);
+        let mut terminal = std::fs::File::from(pty.slave);
+        let read = terminal.read(&mut [0u8; 16]).or_else(hangup_is_eof);
+        assert_eq!(read.expect("a closed terminal reads as EOF"), 0);
+    }
+
+    #[test]
+    fn eio_from_a_hung_up_terminal_is_eof_and_other_errors_stay_errors() {
+        assert_eq!(hangup_is_eof(std::io::Error::from_raw_os_error(libc::EIO)).expect("EIO is EOF"), 0);
+        let other = hangup_is_eof(std::io::Error::from_raw_os_error(libc::EBADF)).expect_err("EBADF stays an error");
+        assert_eq!(other.raw_os_error(), Some(libc::EBADF));
+    }
 }

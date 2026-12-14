@@ -4144,6 +4144,7 @@ fn wait_attach_exit(child: std::process::Child, what: &str) -> std::process::Exi
             status
         }
         Err(_) => {
+            // SAFETY: kill only signals the attach child this test spawned.
             unsafe { libc::kill(pid, libc::SIGKILL) };
             let _ = waiter.join();
             panic!("cleat attach did not exit after {what}");
