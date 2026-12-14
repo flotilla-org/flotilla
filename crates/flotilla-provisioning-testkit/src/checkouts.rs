@@ -190,6 +190,7 @@ impl CheckoutFixture {
             seats: vec![seat],
             priority: Priority(1),
             kinds: Frozen::new(PromiseKinds::default()).expect("freeze"),
+            features: Default::default(),
         };
         self.convoys.create(name, request, &convoy_world(), Self::now()).expect("convoy admitted").resource.name().to_owned()
     }

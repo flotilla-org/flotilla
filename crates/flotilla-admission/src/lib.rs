@@ -2,6 +2,7 @@
 pub mod account_access;
 pub mod admission;
 pub mod admission_actions;
+pub mod agent_draw;
 pub mod convoy_admission;
 pub mod convoy_ensure;
 pub mod dispatch_missions;
@@ -19,6 +20,9 @@ pub mod repository_inspection;
 pub mod standing;
 pub mod support;
 pub mod surfaces;
+pub mod weights_verbs;
 
+#[cfg(test)]
+mod draw_tests;
 #[cfg(test)]
 mod test_support;

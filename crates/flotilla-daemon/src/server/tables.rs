@@ -738,6 +738,9 @@ enum Subject {
 /// launch of its name, the newest launch when all have retired); any other address its record
 /// name.
 async fn subject_record(reads: &ResourceReads, namespace: &str, address: &Address) -> Result<Subject, String> {
+    if address.kind() == flotilla_address::Kind::Fleet {
+        return Ok(flotilla_store::fleet_subject_record(namespace, address).map_or(Subject::Nowhere, Subject::Named));
+    }
     if address.kind() != flotilla_address::Kind::Convoy {
         return Ok(flotilla_address::record_name(address).map_or(Subject::Nowhere, Subject::Named));
     }
