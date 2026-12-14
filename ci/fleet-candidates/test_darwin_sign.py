@@ -117,19 +117,30 @@ import json, os, pathlib, sys
 args = sys.argv[1:]
 with open(os.environ['SIGN_TEST_LOG'], 'a') as stream:
     stream.write(json.dumps(args) + '\\n')
+identifiers = pathlib.Path(os.environ['SIGN_TEST_IDENTIFIERS'])
+recorded = json.loads(identifiers.read_text()) if identifiers.exists() else {}
 if 'sign' in args:
     assert not any(k.startswith('RCODESIGN_') for k in os.environ)
     path = pathlib.Path(args[-1])
     path.write_bytes(path.read_bytes() + b'signed')
+    # Without --binary-identifier rcodesign keeps the linker's ad-hoc identifier.
+    linker = path.stem + '-267dea32f83f8347'
+    if '--binary-identifier' in args and 'SIGN_TEST_IGNORE_IDENTIFIER' not in os.environ:
+        recorded[str(path)] = args[args.index('--binary-identifier') + 1]
+    else:
+        recorded[str(path)] = linker
+    identifiers.write_text(json.dumps(recorded))
 elif '-d' in args:
-    print('TeamIdentifier=TESTTEAM\\nAuthority=Test Identity\\nCDHash=abcdef', file=sys.stderr)
+    identifier = recorded[args[-1]]
+    print(f'Identifier={identifier}\\nTeamIdentifier=TESTTEAM\\nAuthority=Test Identity\\nCDHash=abcdef', file=sys.stderr)
 elif '--display' in args:
     print(pathlib.Path(os.environ['SIGN_TEST_ENTITLEMENTS']).read_text())
 ''')
         tool.chmod(0o755)
         environment = dict(LAB_DARWIN_SIGN_TESTING='1', LAB_DARWIN_SIGN_RCODESIGN=str(tool),
                            LAB_DARWIN_SIGN_CODESIGN=str(tool), SIGN_TEST_LOG=str(log),
-                           SIGN_TEST_ENTITLEMENTS=str(entitlements), RCODESIGN_SIGN_SIGNER='keychain')
+                           SIGN_TEST_ENTITLEMENTS=str(entitlements), RCODESIGN_SIGN_SIGNER='keychain',
+                           SIGN_TEST_IDENTIFIERS=str(self.root / 'identifiers.json'))
         stage = self.root / 'stage'
         # A sibling (#4249) is signed like `flotilla`; a Linux guest tool sharing its prefix is not one.
         for relative in (*self.signer.REQUIRED_BINARIES, 'bin/flotilla-table', 'lib/test.dylib'):
@@ -143,10 +154,16 @@ elif '--display' in args:
         commands = [json.loads(line) for line in log.read_text().splitlines()]
         self.assertEqual(sorted(record['path'] for record in records),
                          sorted([*self.signer.REQUIRED_BINARIES, 'bin/flotilla-table', 'lib/test.dylib']))
+        # Identifiers are stable names, never the linker's per-build hash suffix (#4826).
+        identifiers = {'bin/flotilla': 'work.flotilla.flotilla', 'bin/flotillad': 'work.flotilla.flotillad',
+                       'bin/cleat': 'work.flotilla.cleat', 'bin/flotilla-table': 'work.flotilla.flotilla-table',
+                       'lib/test.dylib': 'work.flotilla.test'}
         for offset, record in enumerate(records):
             path = str(stage / record['path'])
+            self.assertEqual(record['identifier'], identifiers[record['path']])
             self.assertEqual(commands[offset * 4], [
-                '--config-file', '/dev/null', 'sign', '--pem-source', str(cert),
+                '--config-file', '/dev/null', 'sign', '--binary-identifier', identifiers[record['path']],
+                '--pem-source', str(cert),
                 '--pem-source', str(self.key), '--code-signature-flags', 'runtime',
                 '--timestamp-url', 'none', '--entitlements-xml-file', str(entitlements), path])
             self.assertEqual(commands[offset * 4 + 1], ['--verify', '--strict', '--verbose=2', path])
@@ -154,6 +171,16 @@ elif '--display' in args:
             self.assertEqual(commands[offset * 4 + 3], ['--display', '--entitlements', '-', '--xml', path])
             self.assertEqual((stage / record['path']).read_bytes(), b'unsignedsigned')
             self.assertTrue(all(record['verification'].values()))
+        # A signature that kept the linker's hash-suffixed identifier fails the build.
+        with patch.dict(os.environ, {**environment, 'SIGN_TEST_IGNORE_IDENTIFIER': '1'}):
+            with self.assertRaisesRegex(signer.SigningError, 'unexpected signing identifier'):
+                signer.sign_payloads(stage, 'Test Identity', 'TESTTEAM', entitlements, expected, cert, self.key)
+        # A payload name that cannot form an identifier is refused before signing.
+        (stage / 'lib/bad name.dylib').write_bytes(b'unsigned')
+        with patch.dict(os.environ, environment):
+            with self.assertRaisesRegex(signer.SigningError, 'cannot form a signing identifier'):
+                signer.sign_payloads(stage, 'Test Identity', 'TESTTEAM', entitlements, expected, cert, self.key)
+        (stage / 'lib/bad name.dylib').unlink()
         # Verification still refuses incorrect team, authority, or entitlements.
         for identity, team, wanted, error in (
             ('Test Identity', 'OTHER', expected, 'team identifier'),
