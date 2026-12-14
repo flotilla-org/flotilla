@@ -61,7 +61,7 @@ The fixes that need judgement are patches, so a fresh head that moved under one 
 ```sh
 python3 ci/monorepo/stage1/stage1.py --work "$work" --no-lock   # stops at a patch that no longer applies
 cd "$work/tree"                  # resolve it: edit, git add <paths>, git am --continue
-git format-patch -1 <commit> --stdout > ci/monorepo/stage1/patches/NN-<project>-<what>.patch
+git format-patch -1 <commit> --stdout > "$checkout/ci/monorepo/stage1/patches/NN-<project>-<what>.patch"   # $checkout: this repository
 ```
 
 A patch that its project has since merged upstream applies as empty. The run reports it, and it can be deleted. Fixes that work in both layouts belong in the project's own repository instead (see the tool's pull request for the list).
