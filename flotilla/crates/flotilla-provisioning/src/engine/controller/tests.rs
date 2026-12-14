@@ -1148,3 +1148,50 @@ async fn an_unreadable_start_set_ends_the_controller_with_the_error() {
     );
     assert!(world.actuator.script().released.is_empty(), "nothing is released without its start set");
 }
+
+/// A try that waits on record `awaited`, such as a request another role has not answered.
+fn awaiting(awaited: &str) -> ProviderFailure {
+    ProviderFailure::awaiting(Cause::new(CauseCategory::Transient, format!("waiting on {awaited}")), record(awaited))
+}
+
+// #4800: a try that waits on a record counts none and records what it waits on, so the resource
+// says so; its own commit does not try it again, and neither does time: the record's commit does.
+#[tokio::test(start_paused = true)]
+async fn a_try_waiting_on_a_record_says_so_and_is_tried_again_at_its_commit() {
+    let mut world = World::open();
+    world.actuator.script().realise.insert("a".into(), VecDeque::from([Err(awaiting("answer-a"))]));
+    world.start();
+    world.request("a");
+    world
+        .until("a says what it waits on", |world| {
+            matches!(world.state("a"), LifecycleState::Requested { failures: 0, last_failure: Some(last) } if last.cause.detail.contains("answer-a"))
+        })
+        .await;
+    tokio::time::sleep(Duration::from_secs(60 * 60)).await;
+    world.request("b");
+    world.until("b realised", |world| world.state("b").realised()).await;
+    assert_eq!(world.actuator.script().realised.iter().filter(|key| *key == "a").count(), 1, "a waits, untried, an hour on");
+
+    world.record("answer-a");
+    world.until("a realised once its record changed", |world| world.state("a").realised()).await;
+    assert_eq!(world.actuator.script().realised.iter().filter(|key| *key == "a").count(), 2);
+}
+
+// #4800: a record that changes while the try waiting on it is still out is not missed: the try
+// that lands after it is made again at once.
+#[tokio::test(start_paused = true)]
+async fn a_record_changed_while_its_waiting_try_was_out_tries_it_again_at_once() {
+    let mut world = World::open();
+    let (realising, permits) = (Arc::new(Notify::new()), Arc::new(tokio::sync::Semaphore::new(0)));
+    world.actuator.script().realise_gate = Some((Arc::clone(&realising), Arc::clone(&permits)));
+    world.actuator.script().realise.insert("a".into(), VecDeque::from([Err(awaiting("answer-a"))]));
+    let tried = realising.notified();
+    world.start();
+    world.request("a");
+    tried.await;
+    // Answered while the try that will wait on it is out.
+    world.record("answer-a");
+    permits.add_permits(2);
+    world.until("a realised", |world| world.state("a").realised()).await;
+    assert_eq!(world.actuator.script().realised.iter().filter(|key| *key == "a").count(), 2);
+}

@@ -4513,6 +4513,7 @@ mod tests {
             requested_at: chrono::DateTime::UNIX_EPOCH,
             reading: flotilla_protocol::LifecycleReading::Ready { identity: String::new() },
             degraded: None,
+            waiting: None,
             integration: (),
         }
     }
@@ -5417,6 +5418,7 @@ mod tests {
                         requested_at: chrono::DateTime::UNIX_EPOCH,
                         reading,
                         degraded: None,
+                        waiting: None,
                         integration: (),
                     });
                 }

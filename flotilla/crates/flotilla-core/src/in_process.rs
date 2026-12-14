@@ -3190,7 +3190,8 @@ impl InProcessDaemon {
     /// repository's change requests is asked to look the branch up and record what it finds, and
     /// only once it has answered are the records read, through their `by_branch` index. `asking`
     /// names the question, so asking it again is the request already admitted. A fork's branch of
-    /// the same name is another branch and never counts.
+    /// the same name is another branch and never counts. A lookup not answered yet is not waited
+    /// for (#4800): it is [`BranchLookupError::Waiting`], naming the request and the observer.
     #[tracing::instrument(name = "checkout_branch_validation", skip_all)]
     pub async fn validate_new_branch(
         &self,
@@ -3220,6 +3221,12 @@ impl InProcessDaemon {
             flotilla_engine_messages::Unanswered::Unreached { home, reason } => {
                 BranchLookupError::Unreached { home, host: owner_named.clone(), repository: format!("{service} {scope}"), reason }
             }
+            flotilla_engine_messages::Unanswered::Waiting(waiting) => BranchLookupError::Waiting {
+                host: owner_named.clone(),
+                message: waiting.message,
+                message_home: waiting.home,
+                reason: waiting.reason,
+            },
             flotilla_engine_messages::Unanswered::Dropped(reason) | flotilla_engine_messages::Unanswered::Failed(reason) => {
                 BranchLookupError::Failed(reason)
             }
