@@ -209,8 +209,14 @@ brew install openssl@3
 The script pins `$HOME/.local/bin/rcodesign` and
 `/opt/homebrew/opt/openssl@3/bin/openssl`; it never falls back to macOS's LibreSSL
 `/usr/bin/openssl` or searches PATH. `rcodesign` gets only the explicit PEM files,
-hardened runtime, the existing entitlements, and `--timestamp-url none`; default
-config files and `RCODESIGN_*` environment configuration are disabled. See the
+hardened runtime, the existing entitlements, `--timestamp-url none`, and an
+explicit `--binary-identifier` of `work.flotilla.<name>` (the file name, without
+`.dylib` for libraries, matching the launchd labels); default
+config files and `RCODESIGN_*` environment configuration are disabled. The
+identifier must stay stable across builds: macOS privacy grants (Local Network,
+Full Disk Access) are keyed on the designated requirement, which names it, and
+the linker's default `<name>-<hash>` identifier changes every build. The signer
+verifies each payload's identifier and fails the build otherwise. See the
 [upstream signing documentation](https://gregoryszorc.com/docs/apple-codesign/0.29.0/apple_codesign_rcodesign_signing.html).
 
 Verify this exact OpenSSL binary's CMS support on comte before enabling the
