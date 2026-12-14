@@ -310,9 +310,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
+name = "binnacle-chart"
+version = "0.1.0"
+source = "git+https://github.com/flotilla-org/binnacle?branch=main#e563909d78b3ec8a9406a821ae3d0f40bcea24b6"
+dependencies = [
+ "binnacle-core",
+ "binnacle-format",
+ "unicode-width",
+]
+
+[[package]]
 name = "binnacle-cli"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/binnacle?branch=main#0d9b90cb3bb4a6205e2a5ef55e4ecf06944b27d1"
+source = "git+https://github.com/flotilla-org/binnacle?branch=main#e563909d78b3ec8a9406a821ae3d0f40bcea24b6"
 dependencies = [
  "binnacle-core",
  "binnacle-described",
@@ -329,12 +339,12 @@ dependencies = [
 [[package]]
 name = "binnacle-core"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/binnacle?branch=main#0d9b90cb3bb4a6205e2a5ef55e4ecf06944b27d1"
+source = "git+https://github.com/flotilla-org/binnacle?branch=main#e563909d78b3ec8a9406a821ae3d0f40bcea24b6"
 
 [[package]]
 name = "binnacle-described"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/binnacle?branch=main#0d9b90cb3bb4a6205e2a5ef55e4ecf06944b27d1"
+source = "git+https://github.com/flotilla-org/binnacle?branch=main#e563909d78b3ec8a9406a821ae3d0f40bcea24b6"
 dependencies = [
  "binnacle-core",
  "binnacle-format",
@@ -343,6 +353,7 @@ dependencies = [
  "binnacle-memory",
  "ciborium",
  "rigging-condition",
+ "rigging-verbs",
  "serde",
  "serde_json",
 ]
@@ -350,7 +361,7 @@ dependencies = [
 [[package]]
 name = "binnacle-described-http"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/binnacle?branch=main#0d9b90cb3bb4a6205e2a5ef55e4ecf06944b27d1"
+source = "git+https://github.com/flotilla-org/binnacle?branch=main#e563909d78b3ec8a9406a821ae3d0f40bcea24b6"
 dependencies = [
  "binnacle-described",
  "bytes",
@@ -363,7 +374,7 @@ dependencies = [
 [[package]]
 name = "binnacle-format"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/binnacle?branch=main#0d9b90cb3bb4a6205e2a5ef55e4ecf06944b27d1"
+source = "git+https://github.com/flotilla-org/binnacle?branch=main#e563909d78b3ec8a9406a821ae3d0f40bcea24b6"
 dependencies = [
  "serde_json",
  "unicode-segmentation",
@@ -372,18 +383,21 @@ dependencies = [
 [[package]]
 name = "binnacle-group"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/binnacle?branch=main#0d9b90cb3bb4a6205e2a5ef55e4ecf06944b27d1"
+source = "git+https://github.com/flotilla-org/binnacle?branch=main#e563909d78b3ec8a9406a821ae3d0f40bcea24b6"
 dependencies = [
  "binnacle-core",
+ "binnacle-format",
  "binnacle-memory",
 ]
 
 [[package]]
 name = "binnacle-layout"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/binnacle?branch=main#0d9b90cb3bb4a6205e2a5ef55e4ecf06944b27d1"
+source = "git+https://github.com/flotilla-org/binnacle?branch=main#e563909d78b3ec8a9406a821ae3d0f40bcea24b6"
 dependencies = [
+ "binnacle-chart",
  "binnacle-core",
+ "binnacle-format",
  "ciborium",
  "schemars",
  "serde",
@@ -393,7 +407,7 @@ dependencies = [
 [[package]]
 name = "binnacle-memory"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/binnacle?branch=main#0d9b90cb3bb4a6205e2a5ef55e4ecf06944b27d1"
+source = "git+https://github.com/flotilla-org/binnacle?branch=main#e563909d78b3ec8a9406a821ae3d0f40bcea24b6"
 dependencies = [
  "binnacle-core",
  "regex",
@@ -402,8 +416,9 @@ dependencies = [
 [[package]]
 name = "binnacle-ratatui"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/binnacle?branch=main#0d9b90cb3bb4a6205e2a5ef55e4ecf06944b27d1"
+source = "git+https://github.com/flotilla-org/binnacle?branch=main#e563909d78b3ec8a9406a821ae3d0f40bcea24b6"
 dependencies = [
+ "binnacle-chart",
  "binnacle-cli",
  "binnacle-core",
  "binnacle-format",
@@ -832,6 +847,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "crc32c"
+version = "0.6.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f132a176423ee852e8f0a35d43088d1850966b50745be818a88b76f64b1c6cb"
+dependencies = [
+ "rustc_version",
+]
+
+[[package]]
 name = "crc32fast"
 version = "1.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1144,7 +1168,7 @@ dependencies = [
 [[package]]
 name = "drydock"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/drydock?branch=main#8cc6730f8d68fbf30dd971529cba2a69dc6958aa"
+source = "git+https://github.com/flotilla-org/drydock?branch=main#5fc4cab179a776460c9f0bd7562a5e43e617dce7"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -1182,12 +1206,13 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "drydock-agent"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/drydock?branch=main#8cc6730f8d68fbf30dd971529cba2a69dc6958aa"
+source = "git+https://github.com/flotilla-org/drydock?branch=main#5fc4cab179a776460c9f0bd7562a5e43e617dce7"
 dependencies = [
  "async-trait",
  "axum",
@@ -1232,7 +1257,7 @@ dependencies = [
 [[package]]
 name = "drydock-client"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/drydock?branch=main#8cc6730f8d68fbf30dd971529cba2a69dc6958aa"
+source = "git+https://github.com/flotilla-org/drydock?branch=main#5fc4cab179a776460c9f0bd7562a5e43e617dce7"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -1261,13 +1286,14 @@ dependencies = [
 [[package]]
 name = "drydock-host"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/drydock?branch=main#8cc6730f8d68fbf30dd971529cba2a69dc6958aa"
+source = "git+https://github.com/flotilla-org/drydock?branch=main#5fc4cab179a776460c9f0bd7562a5e43e617dce7"
 dependencies = [
  "async-trait",
  "axum",
  "base64 0.22.1",
  "bytes",
  "chrono",
+ "crc32c",
  "data-encoding",
  "drydock-client",
  "drydock-init",
@@ -1298,18 +1324,21 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-rustls",
+ "tokio-util",
  "tonic",
  "tonic-prost",
  "tracing",
  "tracing-subscriber",
  "url",
+ "uuid",
+ "windows-sys 0.61.2",
  "zbus",
 ]
 
 [[package]]
 name = "drydock-init"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/drydock?branch=main#8cc6730f8d68fbf30dd971529cba2a69dc6958aa"
+source = "git+https://github.com/flotilla-org/drydock?branch=main#5fc4cab179a776460c9f0bd7562a5e43e617dce7"
 dependencies = [
  "libc",
  "netlink-packet-core",
@@ -1321,7 +1350,7 @@ dependencies = [
 [[package]]
 name = "drydock-oci"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/drydock?branch=main#8cc6730f8d68fbf30dd971529cba2a69dc6958aa"
+source = "git+https://github.com/flotilla-org/drydock?branch=main#5fc4cab179a776460c9f0bd7562a5e43e617dce7"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -1337,7 +1366,7 @@ dependencies = [
 [[package]]
 name = "drydock-protocol"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/drydock?branch=main#8cc6730f8d68fbf30dd971529cba2a69dc6958aa"
+source = "git+https://github.com/flotilla-org/drydock?branch=main#5fc4cab179a776460c9f0bd7562a5e43e617dce7"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -1351,7 +1380,7 @@ dependencies = [
 [[package]]
 name = "drydock-provider"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/drydock?branch=main#8cc6730f8d68fbf30dd971529cba2a69dc6958aa"
+source = "git+https://github.com/flotilla-org/drydock?branch=main#5fc4cab179a776460c9f0bd7562a5e43e617dce7"
 dependencies = [
  "async-trait",
  "axum",
@@ -1372,7 +1401,7 @@ dependencies = [
 [[package]]
 name = "drydock-transport"
 version = "0.1.0"
-source = "git+https://github.com/flotilla-org/drydock?branch=main#8cc6730f8d68fbf30dd971529cba2a69dc6958aa"
+source = "git+https://github.com/flotilla-org/drydock?branch=main#5fc4cab179a776460c9f0bd7562a5e43e617dce7"
 dependencies = [
  "async-trait",
  "axum",
@@ -1517,7 +1546,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -6403,7 +6432,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b570b25f7617e43d59005d0990ccb79e950a423952cea19671b7a876da390adf"
 dependencies = [
  "anyhow",
- "itertools 0.14.0",
+ "itertools 0.12.1",
  "proc-macro2",
  "quote",
  "syn 2.0.117",
@@ -6519,7 +6548,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -7171,7 +7200,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -7230,7 +7259,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -7251,7 +7280,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -7894,7 +7923,7 @@ dependencies = [
  "getrandom 0.4.2",
  "once_cell",
  "rustix",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -9094,7 +9123,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
