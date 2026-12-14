@@ -241,12 +241,17 @@ async fn without_a_record_the_builtin_weights_choose_as_before() {
     );
 }
 
-// A role whose every candidate the weights exclude is refused at admission, naming the role.
+// A role whose every candidate the weights exclude is refused at admission, naming the role;
+// `--agent` draws nothing, so the same convoy pinned to a harness is admitted.
 #[tokio::test(start_paused = true)]
-async fn a_role_with_nothing_left_to_draw_is_refused() {
+async fn a_role_with_nothing_left_to_draw_is_refused_unless_agent_pins_it() {
     let mut zeroed = weights();
     zeroed.features.insert("ui".into(), BTreeMap::from([("strong".into(), Weight(0.0)), ("cheap".into(), Weight(0.0))]));
     let fixture = fixture(Some(zeroed), "code").await;
     let refused = admit(&fixture, 3, &intent(&["ui"], None)).await.err().expect("nothing to draw");
     assert!(refused.contains("role `coder`"), "{refused}");
+    let mut pinned = intent(&["ui"], None);
+    pinned.agent_overrides = vec![AgentOverride { capability: "code".into(), adapter: "codex".into(), model: None, shape: None }];
+    let prepared = admit(&fixture, 3, &pinned).await.expect("a pin draws nothing");
+    assert_eq!(selector(&prepared).adapter.as_deref(), Some("codex"));
 }
