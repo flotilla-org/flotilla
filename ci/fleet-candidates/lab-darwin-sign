@@ -41,6 +41,9 @@ INPUT_ROOT = "fleet-candidate-darwin-aarch64"
 OUTPUT_ROOT = "fleet-signed-darwin-aarch64"
 OUTPUT_ARCHIVE = f"{OUTPUT_ROOT}.tar.gz"
 REQUIRED_BINARIES = ("bin/flotilla", "bin/flotillad", "bin/cleat")
+# macOS keys Local Network and other TCC grants on the designated requirement,
+# which names the signing identifier; it must not change between builds.
+IDENTIFIER_PREFIX = "work.flotilla."
 TESTING = os.environ.get("LAB_DARWIN_SIGN_TESTING") == "1"
 CODESIGN = os.environ.get("LAB_DARWIN_SIGN_CODESIGN", "/usr/bin/codesign") if TESTING else "/usr/bin/codesign"
 RCODESIGN_PATH = str(Path.home() / ".local/bin/rcodesign")
@@ -484,6 +487,11 @@ def validate_signing_pair(certificate, private_key):
         raise SigningError("private key does not match the signing certificate")
 
 
+def signing_identifier(path):
+    # Stable per payload name, matching the launchd labels (work.flotilla.flotillad).
+    return IDENTIFIER_PREFIX + path.name.removesuffix(".dylib")
+
+
 def sign_payloads(stage, identity, expected_team_id, entitlements, expected_entitlements, certificate, private_key):
     siblings = validation.sibling_paths(path.relative_to(stage) for path in (stage / "bin").iterdir())
     binaries = (*REQUIRED_BINARIES, *sorted(validation.PRODUCED_PAYLOAD), *siblings)
@@ -492,12 +500,15 @@ def sign_payloads(stage, identity, expected_team_id, entitlements, expected_enti
     for path in paths:
         relative = str(path.relative_to(stage))
         before = sha256(path.read_bytes())
+        identifier = signing_identifier(path)
         run_command(
             [
                 RCODESIGN,
                 "--config-file",
                 "/dev/null",
                 "sign",
+                "--binary-identifier",
+                identifier,
                 "--pem-source",
                 str(certificate),
                 "--pem-source",
@@ -517,9 +528,12 @@ def sign_payloads(stage, identity, expected_team_id, entitlements, expected_enti
             [CODESIGN, "-d", "--verbose=4", str(path)], f"describe signature {relative}", capture=True
         )
         details = description.stderr + description.stdout
+        identifier_match = re.search(r"^Identifier=(.+)$", details, re.MULTILINE)
         team_match = re.search(r"^TeamIdentifier=(.+)$", details, re.MULTILINE)
         authority_match = re.search(r"^Authority=(.+)$", details, re.MULTILINE)
         cdhash_match = re.search(r"^CDHash=(.+)$", details, re.MULTILINE)
+        if identifier_match is None or identifier_match.group(1) != identifier:
+            raise SigningError(f"signed payload has unexpected signing identifier: {relative}")
         if team_match is None or team_match.group(1) != expected_team_id:
             raise SigningError(f"signed payload has unexpected team identifier: {relative}")
         if authority_match is None or authority_match.group(1) != identity:
