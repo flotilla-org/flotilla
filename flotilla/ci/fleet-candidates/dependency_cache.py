@@ -7,7 +7,11 @@ from pathlib import Path
 import shutil
 import subprocess
 
+from source_layout import is_tree
 
+
+# Relative to the directory holding the separate flotilla/ and cleat/ checkouts
+# (flotilla's own repository, with its paired Cleat).
 INPUTS = (
     'flotilla/Cargo.lock',
     'flotilla/rust-toolchain.toml',
@@ -15,14 +19,27 @@ INPUTS = (
     'cleat/rust-toolchain.toml',
     'cleat/tools/ghostty-toolchain.toml',
 )
+# Relative to a fetched tree (#4791): its one lock and compiler pin, plus
+# Cleat's Zig and Ghostty pins.
+TREE_INPUTS = (
+    'Cargo.lock',
+    'rust-toolchain.toml',
+    'cleat/tools/ghostty-toolchain.toml',
+)
 
 
 def cache_key(sources):
+    """`sources` holds flotilla/ and cleat/ checkouts, or is itself a tree checkout.
+
+    The tree's key has its own prefix (v4): its one target directory is cached
+    at other paths than the per-repository v3 caches.
+    """
+    inputs, prefix = (TREE_INPUTS, 'fleet-linux-v4-') if is_tree(sources) else (INPUTS, 'fleet-linux-v3-')
     digest = hashlib.sha256()
-    for name in INPUTS:
+    for name in inputs:
         data = (sources / name).read_bytes()
         digest.update(name.encode() + b'\0' + str(len(data)).encode() + b'\0' + data)
-    return 'fleet-linux-v3-' + digest.hexdigest()
+    return prefix + digest.hexdigest()
 
 
 def prune_workspace(root):
@@ -43,16 +60,21 @@ def prune_workspace(root):
             shutil.rmtree(incremental)
 
 
+def workspaces(sources):
+    """The Cargo workspaces to prune: the tree's one, or each repository checkout's."""
+    return [sources] if is_tree(sources) else [sources / name for name in ('flotilla', 'cleat')]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('operation', choices=('key', 'prune'))
-    parser.add_argument('sources', type=Path)
+    parser.add_argument('sources', type=Path, help='the directory holding flotilla/ and cleat/ checkouts, or a tree checkout')
     args = parser.parse_args()
     if args.operation == 'key':
         print(cache_key(args.sources))
     else:
-        for name in ('flotilla', 'cleat'):
-            prune_workspace(args.sources / name)
+        for workspace in workspaces(args.sources):
+            prune_workspace(workspace)
 
 
 if __name__ == '__main__':

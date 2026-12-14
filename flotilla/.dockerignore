@@ -1,10 +1,8 @@
+# Builds whose context is flotilla's directory: the integration role images,
+# which copy nothing from it. The integration base image, which copies the
+# prebuilt binaries from target/, is trimmed by its own Dockerfile.dockerignore
+# (tests/integration/docker/base/), in either source layout.
 target/
-!target/release/flotilla
-!target/release/flotillad
-!target/release/tender
-!target/debug/flotilla
-!target/debug/flotillad
-!target/debug/tender
 .git/
 docs/
 tests/

@@ -105,6 +105,11 @@ def validate_run(run, run_id):
         raise PromotionError(f"run {run_id} payload ref {payload.get('ref')!r} does not match its run ref {run['prettyref']!r}")
     inputs = payload.get("inputs", {})
     sources = {name: inputs.get(f"{name.replace(chr(45), chr(95))}_sha", "").lower() for name in ("flotilla", "cleat", "mattpocock-skills", "rjw-skills")}
+    # The tree's workflow (#4791) declares no cleat_sha input: one tree commit
+    # builds Flotilla and Cleat, so its Cleat source is the tree commit. A run of
+    # flotilla's own repository declares cleat_sha and keeps its paired Cleat.
+    if "cleat_sha" not in inputs:
+        sources["cleat"] = sources["flotilla"]
     for name, source_sha in sources.items():
         if not SHA_PATTERN.fullmatch(source_sha):
             raise PromotionError(f"run {run_id} has an invalid {name} source commit")

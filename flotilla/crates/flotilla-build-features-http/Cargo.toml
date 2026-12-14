@@ -17,6 +17,8 @@ futures-task = { version = "0.3", default-features = false, features = ["std"] }
 futures-util = { version = "0.3", features = ["channel", "io", "sink"] }
 getrandom = { version = "0.2", default-features = false, features = ["std"] }
 hashbrown = { version = "0.16", features = ["raw-entry"] }
+# indexmap 2.15 takes hashbrown 0.17 beside 0.16.
+hashbrown017 = { package = "hashbrown", version = "0.17", features = ["default", "raw-entry"] }
 hyper = { version = "1", features = ["client", "http1", "http2", "server"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "http2", "native-tokio", "ring", "tls12"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "client-proxy-system", "http1", "http2", "server", "server-auto", "service", "tokio"] }

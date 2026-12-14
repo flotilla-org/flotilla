@@ -20,6 +20,38 @@ struct Harness {
     daemon_pids: Mutex<Vec<i32>>,
 }
 
+/// The tree root (#4791) when `project`, flotilla's directory, sits in a tree: flotilla's code
+/// under `flotilla/` beside `cleat/` in one root workspace. A project with its own `.git` is
+/// flotilla's own repository, even beside a cleat clone. The rule of
+/// `ci/fleet-candidates/source_layout.py`.
+fn tree_root(project: &Path) -> Option<std::path::PathBuf> {
+    let tree = project.parent()?;
+    (project.file_name()? == "flotilla"
+        && !project.join(".git").exists()
+        && tree.join("Cargo.toml").is_file()
+        && tree.join("flotilla/Cargo.toml").is_file()
+        && tree.join("cleat").is_dir())
+    .then(|| tree.to_path_buf())
+}
+
+#[test]
+fn the_cleat_under_contract_follows_the_source_layout() {
+    let root = tempfile::tempdir().expect("layout root");
+    let project = root.path().join("flotilla");
+    std::fs::create_dir_all(project.join("crates")).expect("project");
+    std::fs::create_dir_all(root.path().join("cleat/crates/cleat")).expect("cleat");
+    for file in ["Cargo.toml", "flotilla/Cargo.toml"] {
+        std::fs::write(root.path().join(file), "").expect("manifest");
+    }
+    assert_eq!(tree_root(&project).as_deref(), Some(root.path()), "a tree pairs with its own cleat");
+    assert_eq!(tree_root(root.path()), None, "the tree root is not flotilla's directory");
+    std::fs::create_dir(project.join(".git")).expect("own repository");
+    assert_eq!(tree_root(&project), None, "flotilla's own repository pairs with its pinned cleat");
+    std::fs::remove_dir(project.join(".git")).expect("tree again");
+    std::fs::remove_file(root.path().join("Cargo.toml")).expect("no root workspace");
+    assert_eq!(tree_root(&project), None, "side-by-side checkouts are not a tree");
+}
+
 impl Harness {
     async fn new(scenario: Scenario, real: bool) -> Self {
         // SUN_LEN-safe private root, independent of the caller's TMPDIR.
@@ -58,9 +90,24 @@ impl Harness {
                 let harness = Self { runner, fake: None, binary, root, daemon_pids: Mutex::new(Vec::new()) };
                 let version = harness.raw(&["version", "--json"]).await.expect("real version");
                 let version: serde_json::Value = serde_json::from_str(&version).expect("version JSON");
-                let pins = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../ci/cleat-environment/revisions.sh"));
-                let revision = pins.lines().find_map(|line| line.strip_prefix("CLEAT_NEW_REVISION=")).expect("revision pin");
-                assert_eq!(version["client"]["git_sha"].as_str(), Some(revision), "wrong binary source revision");
+                let project = std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).expect("project directory");
+                let revision = match tree_root(&project) {
+                    // The tree's own cleat (#4791): ci/cleat-environment/build.sh records the
+                    // binary's path-scoped build identity beside it.
+                    Some(_) => {
+                        let recorded = Path::new(&harness.binary).with_file_name("revision");
+                        std::fs::read_to_string(&recorded)
+                            .unwrap_or_else(|error| panic!("{}: the tree's cleat revision: {error}", recorded.display()))
+                            .trim()
+                            .to_owned()
+                    }
+                    // Flotilla's own repository: the pinned flotilla-org/cleat commit.
+                    None => {
+                        let pins = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../ci/cleat-environment/revisions.sh"));
+                        pins.lines().find_map(|line| line.strip_prefix("CLEAT_NEW_REVISION=")).expect("revision pin").to_owned()
+                    }
+                };
+                assert_eq!(version["client"]["git_sha"].as_str(), Some(revision.as_str()), "wrong binary source revision");
                 if matches!(scenario, Scenario::PollutedDaemon) {
                     // Inventory does not start an idle daemon in real Cleat. Seed a
                     // live daemon with an additive launch before the controlled client.
