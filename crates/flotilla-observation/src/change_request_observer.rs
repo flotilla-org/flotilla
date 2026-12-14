@@ -1554,6 +1554,7 @@ mod tests {
                 requested_at: flotilla_resources::clock::now(),
                 reading,
                 degraded: None,
+                waiting: None,
                 integration: (),
             });
         }

@@ -129,6 +129,10 @@ pub enum BranchLookupError {
     /// `home` is heard again.
     /// `host` names `home` to a person.
     Unreached { home: String, host: String, repository: String, reason: String },
+    /// The lookup was asked and is not answered yet (#4800): request `message`, held at
+    /// `message_home`, waits for the forge observer at `host`, as `reason` says. Its record's next
+    /// change is when to ask again.
+    Waiting { host: String, message: String, message_home: String, reason: String },
     /// The lookup failed.
     Failed(String),
 }
@@ -136,7 +140,7 @@ pub enum BranchLookupError {
 impl std::fmt::Display for BranchLookupError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Unreached { reason, .. } | Self::Failed(reason) => f.write_str(reason),
+            Self::Unreached { reason, .. } | Self::Waiting { reason, .. } | Self::Failed(reason) => f.write_str(reason),
         }
     }
 }
@@ -214,6 +218,8 @@ impl HolderInputs for NamedHolderInputs {
 
 const ENVIRONMENT: KindCode = <Resource<Lifecycle<EnvironmentKind>> as Kind>::CODE;
 const CLONE: KindCode = <Resource<Lifecycle<CloneKind>> as Kind>::CODE;
+/// A branch lookup's request: a launch waiting on one is looked at again at its record's change.
+const MESSAGE: KindCode = <Resource<flotilla_state_machines::machines::message::Message> as Kind>::CODE;
 const CHECKOUT: KindCode = <Resource<Lifecycle<CheckoutKind>> as Kind>::CODE;
 const CONVOY: KindCode = <Resource<EngineConvoy> as Kind>::CODE;
 const TERMINAL_SESSION: KindCode = <Resource<Lifecycle<TerminalSessionKind>> as Kind>::CODE;
@@ -525,6 +531,15 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
                 )),
                 home,
             )),
+            // Not counted: asked again when the request's record changes, which its answer, or its
+            // drop by an observer that stopped, does.
+            Err(BranchLookupError::Waiting { host, message, message_home, reason }) => Err(ProviderFailure::awaiting(
+                transient_cause(format!(
+                    "validate checkout branch {}: waiting for the forge observer at {host}: {reason}; asked again when that request changes",
+                    request.branch
+                )),
+                Identity { kind: MESSAGE, name: message, home: message_home },
+            )),
             // Tried again on the kind's backoff, until its failure limit.
             Err(BranchLookupError::Failed(error)) => Err(ProviderFailure {
                 retry_at: Some(flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now())),
@@ -757,7 +772,7 @@ where
     }
 
     fn followed(&self) -> Vec<KindCode> {
-        vec![ENVIRONMENT, CLONE, CONVOY, TERMINAL_SESSION]
+        vec![ENVIRONMENT, CLONE, CONVOY, TERMINAL_SESSION, MESSAGE]
     }
 
     fn dependencies(&self, request: &CheckoutRequest) -> Vec<Identity> {
