@@ -8,6 +8,7 @@ repository.workspace = true
 publish = false
 
 [dev-dependencies]
+binnacle-chart.workspace = true
 binnacle-core.workspace = true
 binnacle-described.workspace = true
 binnacle-described-http.workspace = true

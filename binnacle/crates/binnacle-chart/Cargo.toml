@@ -12,8 +12,6 @@ binnacle-format.workspace = true
 unicode-width.workspace = true
 
 [dev-dependencies]
-binnacle-described.workspace = true
-binnacle-described-http.workspace = true
 binnacle-group.workspace = true
 binnacle-memory.workspace = true
 binnacle-testkit = { workspace = true, features = ["fake-tables"] }
