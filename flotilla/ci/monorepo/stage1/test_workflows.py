@@ -268,7 +268,7 @@ class StepTest(TreeCase):
 
     def test_ungated_windows_step_over_the_whole_workspace_stops_the_run(self):
         # Behaviour: an ungated step in pwsh (named, or a Windows runner's default) cannot ask
-        # Cargo through a POSIX substitution, so the run stops naming the workflow for a patch.
+        # Cargo through a POSIX substitution, so the run stops naming the workflow, to be fixed in its repository.
         for shell in ("  shell: pwsh\n", ""):
             runner = "windows-latest" if not shell else "ubuntu-latest"
             with self.subTest(shell=shell, runner=runner), tempfile.TemporaryDirectory() as directory:

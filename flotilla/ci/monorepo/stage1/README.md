@@ -24,7 +24,6 @@ Each step is a commit or a merge, so the history shows what the tool did and wha
 | Fold | `workspace.py` | Builds one root workspace (decision 1). See the list below. |
 | Root files | `root_files.py` | Writes one `rust-toolchain.toml` (one channel; components and targets unioned), one `.cargo/config.toml` (unioned, refusing conflicts), flotilla's nextest configuration, and `/target/` in a root `.gitignore`. |
 | Workflows | `workflows.py` | Moves every workflow to the root. See the list below. |
-| Patches | `patches/*.patch` | The hand fixes, applied in name order with `git am --3way`, one commit each. |
 | Lock | `stage1.py` | Runs `cargo update` (decision 5). The lock is generated, never patched. |
 
 The fold step:
@@ -54,17 +53,30 @@ The workflows step:
 
 flotilla's own Test and Clippy job selection (`select-job.sh`) is narrowed to flotilla's packages in the tree.
 
-## Patches
+## Fixes and the trial branch
 
-The fixes that need judgement are patches, so a fresh head that moved under one stops the run. Nothing is silently skipped. Name each patch `NN-<project>-<what>.patch`. Each comes from a commit on a tree made by this tool, and its message says why. To add or refresh one:
+The tool only does the mechanical steps. A fix that needs judgement is never part of it:
+
+- **A fix that works standalone** lands now as an ordinary pull request in its own repository. It is written to work both in that repository and in the tree. Examples: drydock's tools-image inputs (flotilla-org/drydock#445), rigging's `build-cleat.sh` (flotilla-org/rigging#108), and flotilla's own CI and candidate builds. Once merged, the next run of the tool picks it up from the head.
+- **A fix that only makes sense in the tree** is a commit on the trial branch `monorepo-stage1-trial` (flotilla-org/flotilla), on top of the tool's commits. For example, a moved workflow's tree paths. Each commit message says why it cannot land standalone.
+
+When heads move, rebuild the mechanical tree and carry the trial commits onto it:
 
 ```sh
-python3 ci/monorepo/stage1/stage1.py --work "$work" --no-lock   # stops at a patch that no longer applies
-cd "$work/tree"                  # resolve it: edit, git add <paths>, git am --continue
-git format-patch -1 <commit> --stdout > "$checkout/ci/monorepo/stage1/patches/NN-<project>-<what>.patch"   # $checkout: this repository
+work="$(mktemp -d)"
+python3 ci/monorepo/stage1/stage1.py --work "$work"   # the mechanical tree, ending at its lock commit
+cd "$work/tree"
+git fetch https://github.com/flotilla-org/flotilla monorepo-stage1-trial
+old=$(git log --format=%H -1 --grep='^monorepo: one Cargo.lock' FETCH_HEAD)   # the old mechanical tree's last commit
+git switch -c monorepo-stage1-trial FETCH_HEAD
+git rebase --onto monorepo-stage1 "$old"   # resolve, git add <paths>, git rebase --continue
+git push --force-with-lease=monorepo-stage1-trial:FETCH_HEAD https://github.com/flotilla-org/flotilla monorepo-stage1-trial
 ```
 
-A patch that its project has since merged upstream applies as empty. The run reports it, and it can be deleted. Fixes that work in both layouts belong in the project's own repository instead (see the tool's pull request for the list).
+During the rebase:
+- A trial commit whose fix has landed upstream applies as empty, and git drops it.
+- A conflict means a head moved under that fix. Resolve it in place, as with any rebase.
+- If the lock moved and a trial commit touched `Cargo.lock`, regenerate the lock with `cargo update`. Never hand-merge it.
 
 ## Tests
 

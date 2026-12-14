@@ -133,7 +133,7 @@ class Rewriter:
         if shell in POSIX_SHELLS:
             return PROJECT_PACKAGES.format(project=self.project)
         raise SystemExit(f"{self.workflow}: an ungated {shell} step runs cargo over the whole workspace; "
-                         "name the project's packages in a patch")
+                         "in its repository, run it in bash or name the project's packages")
 
     def run(self, script: str, shell: str = "bash") -> str:
         """Cargo invocations name the project's packages instead of the whole workspace."""
