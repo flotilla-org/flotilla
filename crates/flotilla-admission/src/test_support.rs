@@ -98,6 +98,10 @@ impl crate::project_ops::ProjectOperations for TestProjectOperations {
         self.identity_resolutions.fetch_add(1, Ordering::SeqCst);
         Ok(spec)
     }
+    async fn forge_identity_in(&self, _namespace: &str, spec: RepositorySpec) -> Result<RepositorySpec, String> {
+        self.identity_resolutions.fetch_add(1, Ordering::SeqCst);
+        Ok(spec)
+    }
     async fn reap_ensured_convoy(&self, _namespace: &str, _ensure_name: &str, _convoy_name: &str) -> Result<(), String> {
         Err("unexpected reap_ensured_convoy".into())
     }
@@ -136,5 +140,6 @@ pub(crate) fn kinds_of(engine: &flotilla_provisioning_testkit::EngineReads) -> c
         terminals: reads.listed(),
         change_requests: reads.listed(),
         vessels: reads.listed(),
+        dispatch_weights: reads.listed(),
     }
 }

@@ -1022,6 +1022,7 @@ pub(crate) fn verb_registry(
     flotilla_store::register_subjects(&mut registry)?;
     flotilla_engine_messages::register_subjects(&mut registry)?;
     if let Some(daemon) = daemon {
+        flotilla_admission::weights_verbs::register_verbs(&mut registry, daemon.dispatch_weights())?;
         flotilla_projections::register_verbs(&mut registry, daemon)?;
     }
     if let Some(commands) = commands {
@@ -1895,7 +1896,7 @@ impl DrydockComposition {
         let mut drydockds = Vec::new();
         for drydockd in &settings.drydockds {
             let client: Arc<dyn drydock::api::ProviderApi> = Arc::new(
-                drydock::client::Client::unix(&drydockd.socket).map_err(|error| format!("drydockd {}: {error}", drydockd.publication))?,
+                drydock::client::Client::local(&drydockd.socket).map_err(|error| format!("drydockd {}: {error}", drydockd.publication))?,
             );
             // A drydockd that does not answer registers nothing: kinds naming it stay unmet.
             match drydock::api::ProviderApi::providers(&*client).await {

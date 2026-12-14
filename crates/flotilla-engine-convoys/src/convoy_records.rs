@@ -645,6 +645,11 @@ fn entry(
         promises: map::old_promises(&convoy, &crews, None),
         subjects,
         unlinked,
+        features: spec
+            .features
+            .iter()
+            .map(|(name, source)| flotilla_resources::ConvoyFeature { name: name.to_string(), source: map::old_feature_source(*source) })
+            .collect(),
         admission,
         name: convoy.name().to_owned(),
     })))

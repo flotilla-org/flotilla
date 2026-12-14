@@ -1320,7 +1320,7 @@ async fn stand_in_built(
         drydock_host::Host::new(drydock_host::reference::registry()).serve_unix(serving, std::future::pending()).await.expect("host");
     });
     settled("reference host", || async {
-        ::drydock::api::ProviderApi::hello(&::drydock::client::Client::unix(&socket).expect("client")).await.is_ok()
+        ::drydock::api::ProviderApi::hello(&::drydock::client::Client::local(&socket).expect("client")).await.is_ok()
     })
     .await;
     fs::write(root.join("credential"), "stand-in-key").expect("credential");

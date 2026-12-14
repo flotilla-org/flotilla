@@ -58,6 +58,7 @@ fn convoy_spec(workflow_ref: &str, role: &str) -> ConvoySpec {
         change_request: None,
         instruction: None,
         promises: Vec::new(),
+        features: Default::default(),
     }
 }
 

@@ -39,8 +39,8 @@ use flotilla_schema::{Frozen, Timestamp};
 use flotilla_state_machines::{
     kinds::{stock, Catalog},
     machines::convoy::{
-        AdmissionBytes, AdmittedPromise, Convoy, ConvoyRequest, Duty, DutyId, DutyScope, HeldBranch, Priority, Progress, Promise,
-        PromiseId, PromiseSource, Seat, SeatName, Terms,
+        AdmissionBytes, AdmittedPromise, Convoy, ConvoyRequest, Duty, DutyId, DutyScope, FeatureSource as EngineFeatureSource, HeldBranch,
+        Priority, Progress, Promise, PromiseId, PromiseSource, Seat, SeatName, Terms,
     },
     Resource,
 };
@@ -364,6 +364,7 @@ pub fn request(convoy: &ResourceObject<OldConvoy>) -> Result<ConvoyRequest, Stri
         seats,
         priority: Priority(0),
         kinds,
+        features: convoy.spec.features.iter().map(|feature| (feature.name.clone(), feature_source(feature.source))).collect(),
     })
 }
 
@@ -374,6 +375,22 @@ pub fn held_branches(spec: &flotilla_resources::ConvoySpec) -> Vec<HeldBranch> {
         .iter()
         .map(|repository| HeldBranch { repository: repository.repo_ref.to_string().into(), branch: branch.as_str().into() })
         .collect()
+}
+
+/// A feature's source as the engine stores it.
+pub fn feature_source(source: flotilla_resources::FeatureSource) -> EngineFeatureSource {
+    match source {
+        flotilla_resources::FeatureSource::Label => EngineFeatureSource::Label,
+        flotilla_resources::FeatureSource::Dispatcher => EngineFeatureSource::Dispatcher,
+    }
+}
+
+/// A stored feature's source as the old shape spells it.
+pub fn old_feature_source(source: EngineFeatureSource) -> flotilla_resources::FeatureSource {
+    match source {
+        EngineFeatureSource::Label => flotilla_resources::FeatureSource::Label,
+        EngineFeatureSource::Dispatcher => flotilla_resources::FeatureSource::Dispatcher,
+    }
 }
 
 /// The annotations admission records in typed fields of the document, or as creation inputs of

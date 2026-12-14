@@ -734,6 +734,7 @@ fn convoy_request(id: i64, parts: &Value) -> ConvoyRequest {
         seats,
         priority: Priority(small(&parts["priority"])),
         kinds: flotilla_schema::Frozen::new(convoy::PromiseKinds::default()).expect("freeze"),
+        features: Default::default(),
     }
 }
 

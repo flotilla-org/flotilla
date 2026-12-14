@@ -68,6 +68,7 @@ async fn retired_seats_keep_their_names_and_replicas_follow_seat_edges() {
                         },
                     ),
                 ]),
+                features: Default::default(),
             },
             &world,
             Timestamp(0),

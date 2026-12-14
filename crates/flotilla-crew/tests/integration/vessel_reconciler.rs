@@ -316,6 +316,7 @@ async fn repositoryless_vessel_runs_tools_without_provisioning_a_checkout() {
         change_request: None,
         instruction: None,
         promises: Vec::new(),
+        features: Default::default(),
     };
     let status = ConvoyStatus {
         workflow_snapshot: Some(WorkflowSnapshot {
@@ -537,6 +538,7 @@ async fn multi_repository_vessel_provisions_every_checkout_and_runs_crew_at_work
         change_request: None,
         instruction: Some("Keep the public seam stable.".into()),
         promises: Vec::new(),
+        features: Default::default(),
     };
     let status = ConvoyStatus {
         workflow_snapshot: Some(WorkflowSnapshot {
@@ -672,6 +674,7 @@ async fn multi_repository_convoy(
         change_request: None,
         instruction: None,
         promises: Vec::new(),
+        features: Default::default(),
     };
     let status = ConvoyStatus {
         workflow_snapshot: Some(WorkflowSnapshot {
@@ -925,6 +928,7 @@ async fn vessel_repository_scope_narrows_a_multi_repository_convoy() {
             change_request: None,
             instruction: None,
             promises: Vec::new(),
+            features: Default::default(),
         };
         let status = ConvoyStatus {
             workflow_snapshot: Some(WorkflowSnapshot {
@@ -2089,6 +2093,7 @@ async fn issue_carrying_convoy_without_prompt_assigns_the_issue_in_the_brief() {
         change_request: None,
         instruction: None,
         promises: Vec::new(),
+        features: Default::default(),
     };
     let status = ConvoyStatus {
         workflow_snapshot: Some(WorkflowSnapshot {
@@ -2298,6 +2303,7 @@ async fn create_convoy_with_labeled_processes(home: &EngineHome, name: &str, rep
         change_request: None,
         instruction: None,
         promises: Vec::new(),
+        features: Default::default(),
     };
     let status = ConvoyStatus {
         workflow_snapshot: Some(WorkflowSnapshot {

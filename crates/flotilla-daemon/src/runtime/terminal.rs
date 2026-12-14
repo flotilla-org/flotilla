@@ -7,7 +7,7 @@ use chrono::Utc;
 use flotilla_agent::adapter::AgentAdapter;
 use flotilla_agent::adapter::AgentAdapterRegistry;
 use flotilla_agent::adapter::AgentLaunchRequest;
-use flotilla_agent::adapter::CapabilityTable;
+use flotilla_agent::adapter::AgentRequirement;
 use flotilla_agent::{CLAUDE_CODE_HOOK_TOKEN_ENV, CLAUDE_CODE_HOOK_URL_ENV};
 use flotilla_agent_connector::TUI_SHAPE;
 use flotilla_capability_contract::SessionCapabilitySource;
@@ -450,7 +450,7 @@ impl TerminalControllerRuntime {
                     materialized_brief.content =
                         String::from_utf8(body).map_err(|error| format!("brief artifact is not UTF-8: {error}"))?;
                 }
-                let requirement = CapabilityTable::seeded().resolve_selector(selector)?;
+                let requirement = AgentRequirement::of_selector(selector)?;
                 let vcs = self.state.daemon.vcs_for_env_ref(&spec.env_ref, cwd.as_path()).await?;
                 let account = AccountLaunch {
                     namespace: &context.namespace,
@@ -748,7 +748,7 @@ impl TerminalControllerRuntime {
         if let TerminalSessionSource::Agent { selector, .. } = &spec.source {
             let harness = match spec.harness {
                 Some(harness) => harness.to_owned(),
-                None => CapabilityTable::seeded().resolve_selector(selector)?.adapter,
+                None => AgentRequirement::of_selector(selector)?.adapter,
             };
             if matches!(harness.as_str(), "codex" | "claude-code") {
                 pool.ensure_recognizer(session_id, &harness)
@@ -775,7 +775,7 @@ impl TerminalControllerRuntime {
             return Ok(None);
         }
         let TerminalSessionSource::Agent { selector, .. } = &spec.source else { return Ok(None) };
-        let requirement = CapabilityTable::seeded().resolve_selector(selector)?;
+        let requirement = AgentRequirement::of_selector(selector)?;
         let adapter = self.session_adapter(spec, &requirement.adapter).await?;
         let screen = match self.pool_for_spec(spec).await {
             Ok(pool) => match pool.capture_screen(session_id).await {
@@ -795,7 +795,7 @@ impl TerminalControllerRuntime {
 
     pub(super) async fn observe_failure(&self, session_id: &str, spec: TerminalSessionTarget<'_>) -> Result<Option<String>, String> {
         let TerminalSessionSource::Agent { selector, .. } = &spec.source else { return Ok(None) };
-        let requirement = CapabilityTable::seeded().resolve_selector(selector)?;
+        let requirement = AgentRequirement::of_selector(selector)?;
         let adapter = self.session_adapter(spec, &requirement.adapter).await?;
         let pool = self.pool_for_spec(spec).await?;
         let stable = pool
@@ -874,7 +874,7 @@ impl TerminalControllerRuntime {
         let TerminalSessionSource::Agent { selector, brief, .. } = &spec.source else {
             return Ok(());
         };
-        let requirement = CapabilityTable::seeded().resolve_selector(selector)?;
+        let requirement = AgentRequirement::of_selector(selector)?;
         let adapter = self.session_adapter(spec, &requirement.adapter).await?;
 
         let mut roots = BTreeSet::from([spec.cwd.clone()]);
@@ -949,7 +949,7 @@ impl TerminalControllerRuntime {
 
     pub(super) async fn adapter_for_spec(&self, spec: TerminalSessionTarget<'_>) -> Result<Option<Arc<dyn AgentAdapter>>, String> {
         let TerminalSessionSource::Agent { selector, .. } = &spec.source else { return Ok(None) };
-        let requirement = CapabilityTable::seeded().resolve_selector(selector)?;
+        let requirement = AgentRequirement::of_selector(selector)?;
         self.session_adapter(spec, &requirement.adapter).await.map(Some)
     }
 

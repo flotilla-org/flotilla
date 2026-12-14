@@ -55,6 +55,10 @@ pub use image_layer::{
 pub mod delivery_hold;
 #[doc(hidden)]
 pub mod digest;
+pub mod dispatch_weights;
+pub use dispatch_weights::{
+    convoy_features, ConvoyFeature, DispatchSurface, DispatchWeights, DispatchWeightsSpec, FeatureSource, HarnessWeights, Weight,
+};
 pub mod discovered_checkouts;
 pub use digest::{digest_bucket, DIGEST_FANOUT};
 pub mod clone_records;
@@ -163,8 +167,8 @@ pub use convoy::{
     VESSEL_PLACEMENTS_ANNOTATION, WORKFLOW_SNAPSHOT_ANNOTATION,
 };
 pub use convoy_ensure::{
-    config_changes, ConvoyEnsure, ConvoyEnsureCondition, ConvoyEnsureConfigDrift, ConvoyEnsureHoldReason, ConvoyEnsureSpec,
-    ConvoyEnsureStatus,
+    generation_changes, standing_branch, ConvoyEnsure, ConvoyEnsureCondition, ConvoyEnsureConfigDrift, ConvoyEnsureHoldReason,
+    ConvoyEnsureSpec, ConvoyEnsureStatus,
 };
 pub use credential::{
     capped_github_app_permissions, permission_level_rank, validate_matching_grant_permissions, CloneCredentials, CredentialConsumer,

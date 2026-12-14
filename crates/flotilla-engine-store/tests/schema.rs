@@ -148,6 +148,7 @@ async fn an_earlier_stores_code_checks_are_dropped_at_open() {
                 }],
                 promises: BTreeMap::new(),
                 duties: BTreeMap::from([(DutyId(0), Duty { owner: by.clone(), scope: DutyScope::Lifetime, terms: Terms::default() })]),
+                features: Default::default(),
             },
             &world,
             Timestamp(0),

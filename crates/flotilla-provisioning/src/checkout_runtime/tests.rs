@@ -374,6 +374,7 @@ impl Launches {
             promises: Default::default(),
             subjects: Vec::new(),
             unlinked: Vec::new(),
+            features: Vec::new(),
         }
     }
 }

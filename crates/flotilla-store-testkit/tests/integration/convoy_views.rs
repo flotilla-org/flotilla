@@ -107,6 +107,7 @@ fn launch(name: &str, home: &str) -> ConvoyRecord {
         promises: BTreeMap::from([("work".into(), BTreeMap::from([("coder".into(), vec![promise])]))]),
         subjects: Vec::new(),
         unlinked: Vec::new(),
+        features: Vec::new(),
     }
 }
 
