@@ -11,15 +11,12 @@ Steps, each a commit (or merge) in <work>/tree:
   4. fold the per-project workspaces into the root workspace (workspace.py);
   5. root toolchain, Cargo configuration, nextest configuration and .gitignore;
   6. move the workflows to the root, gated on selection (workflows.py);
-  7. apply the hand fixes in patches/ in name order (`git am --3way`), one
-     commit each, as written by `git format-patch`;
-  8. resolve the one lock with `cargo update` (decision 5).
+  7. resolve the one lock with `cargo update` (decision 5).
 
-Nothing here names a commit: steps 4 to 6 read the cloned heads, and a patch
-that no longer applies stops the run with git's conflict report instead of
-being skipped. Refresh one by fixing the conflict, `git am --continue`, and
-re-exporting (README.md). A patch that a project has since merged upstream
-applies as empty and is reported, so it can be deleted.
+Every step is mechanical, and nothing here names a commit: steps 4 to 6 read
+the cloned heads. Fixes that need judgement are not the tool's: a fix that
+works standalone lands in its own repository, and a tree-only fix is a commit
+on the trial branch, rebased onto each rebuilt tree (README.md).
 Requires git, git-filter-repo, cargo and the packages in requirements.txt.
 """
 
@@ -149,19 +146,6 @@ def fold(tree: Path, repositories) -> list[str]:
     return result.inline
 
 
-def apply_patches(tree: Path, patches: list[Path]) -> None:
-    identity = ["-c", "user.name=monorepo stage 1", "-c", "user.email=stage1@flotilla.invalid"]
-    for patch in patches:
-        before = git(tree, "rev-parse", "HEAD", capture=True)
-        result = subprocess.run(["git", *identity, "-C", str(tree), "am", "--3way", "--quiet",
-                                 "--empty=drop", "--committer-date-is-author-date", str(patch)])
-        if result.returncode != 0:
-            raise SystemExit(f"{patch.name} no longer applies to these heads; resolve it in {tree} "
-                             "(`git am --continue`) and re-export it (README.md)")
-        if git(tree, "rev-parse", "HEAD", capture=True) == before:
-            print(f"{patch.name}: already upstream, nothing applied; delete it", file=sys.stderr)
-
-
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--work", type=Path, required=True, help="scratch directory; <work>/tree is the result")
@@ -193,8 +177,6 @@ def main(argv=None):
 
     workflows.move(tree, [r["name"] for r in repositories])
     commit(tree, "monorepo: move every workflow to the root, gated on the project's selection")
-
-    apply_patches(tree, sorted((HERE / "patches").glob("*.patch")))
 
     if not args.no_lock:
         run("cargo", "update", "--manifest-path", tree / "Cargo.toml")
