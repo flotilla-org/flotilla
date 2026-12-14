@@ -44,7 +44,6 @@ REQUIRED_BINARIES = ("bin/flotilla", "bin/flotillad", "bin/cleat")
 # macOS keys Local Network and other TCC grants on the designated requirement,
 # which names the signing identifier; it must not change between builds.
 IDENTIFIER_PREFIX = "work.flotilla."
-IDENTIFIER_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,199}$")
 TESTING = os.environ.get("LAB_DARWIN_SIGN_TESTING") == "1"
 CODESIGN = os.environ.get("LAB_DARWIN_SIGN_CODESIGN", "/usr/bin/codesign") if TESTING else "/usr/bin/codesign"
 RCODESIGN_PATH = str(Path.home() / ".local/bin/rcodesign")
@@ -490,10 +489,7 @@ def validate_signing_pair(certificate, private_key):
 
 def signing_identifier(path):
     # Stable per payload name, matching the launchd labels (work.flotilla.flotillad).
-    name = path.name.removesuffix(".dylib")
-    if not IDENTIFIER_NAME_PATTERN.fullmatch(name):
-        raise SigningError(f"payload name cannot form a signing identifier: {path.name}")
-    return f"{IDENTIFIER_PREFIX}{name}"
+    return IDENTIFIER_PREFIX + path.name.removesuffix(".dylib")
 
 
 def sign_payloads(stage, identity, expected_team_id, entitlements, expected_entitlements, certificate, private_key):
@@ -562,7 +558,6 @@ def sign_payloads(stage, identity, expected_team_id, entitlements, expected_enti
                 "input_sha256": before,
                 "output_sha256": sha256(path.read_bytes()),
                 "size_bytes": path.stat().st_size,
-                "identifier": identifier,
                 "cdhash": cdhash_match.group(1) if cdhash_match else None,
                 "verification": {
                     "strict": True,

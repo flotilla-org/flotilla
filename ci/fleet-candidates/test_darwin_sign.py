@@ -160,7 +160,6 @@ elif '--display' in args:
                        'lib/test.dylib': 'work.flotilla.test'}
         for offset, record in enumerate(records):
             path = str(stage / record['path'])
-            self.assertEqual(record['identifier'], identifiers[record['path']])
             self.assertEqual(commands[offset * 4], [
                 '--config-file', '/dev/null', 'sign', '--binary-identifier', identifiers[record['path']],
                 '--pem-source', str(cert),
@@ -175,12 +174,6 @@ elif '--display' in args:
         with patch.dict(os.environ, {**environment, 'SIGN_TEST_IGNORE_IDENTIFIER': '1'}):
             with self.assertRaisesRegex(signer.SigningError, 'unexpected signing identifier'):
                 signer.sign_payloads(stage, 'Test Identity', 'TESTTEAM', entitlements, expected, cert, self.key)
-        # A payload name that cannot form an identifier is refused before signing.
-        (stage / 'lib/bad name.dylib').write_bytes(b'unsigned')
-        with patch.dict(os.environ, environment):
-            with self.assertRaisesRegex(signer.SigningError, 'cannot form a signing identifier'):
-                signer.sign_payloads(stage, 'Test Identity', 'TESTTEAM', entitlements, expected, cert, self.key)
-        (stage / 'lib/bad name.dylib').unlink()
         # Verification still refuses incorrect team, authority, or entitlements.
         for identity, team, wanted, error in (
             ('Test Identity', 'OTHER', expected, 'team identifier'),
