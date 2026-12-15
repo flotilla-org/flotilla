@@ -45,8 +45,11 @@ PROJECT_PACKAGES = '$(python3 "$GITHUB_WORKSPACE/flotilla/ci/affected/selection.
 POSIX_SHELLS = {"bash", "sh"}
 # Action inputs that name repository-relative paths (one per line).
 PATH_INPUTS = ("path", "cache-dependency-path", "files", "package_json_file", "add-paths")
-# A root file named by a relative path in a run script: not inside a longer path or word.
-ROOT_FILE = re.compile(r"(?<![\w./$-])(?:\./)?(" + "|".join(re.escape(name) for name in sorted(SHARED_ROOT)) + r")(?![\w./-])")
+# A root file named by a relative path in a run script, as a whole shell word (an argument, a
+# quoted string, a redirection or an assignment's value). Inside a longer path, a regular
+# expression (`^(a|Cargo.lock)`) or a pattern it is a name, not a path, and is left alone.
+ROOT_FILE = re.compile(r"(?:(?<=^)|(?<=[\s=<>\"']))(?:\./)?(" + "|".join(re.escape(name) for name in sorted(SHARED_ROOT))
+                       + r")(?=$|[\s\"';)&|>])", re.MULTILINE)
 
 
 def yaml() -> YAML:
