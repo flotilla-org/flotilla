@@ -1,0 +1,8 @@
+# Cargo configuration for the whole tree, folded from the projects' own (#4791).
+
+[env]
+RUST_MIN_STACK = "8388608"
+LIBSQLITE3_FLAGS = "-DSQLITE_DEFAULT_MEMSTATUS=0"
+
+[alias]
+xtask = "run -p xtask --"
