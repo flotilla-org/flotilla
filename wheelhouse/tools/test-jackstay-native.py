@@ -16,6 +16,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import workspace_seed
+from cargo_target import target_directory
 
 # Shared state/snapshot field order emitted by jackstay-native-source.c.
 State = namedtuple('State', 'downs ups buttons held cleanup keys text')
@@ -26,7 +27,8 @@ def parse_state(line):
 
 ROOT = Path(__file__).resolve().parent.parent
 JACKSTAY = Path(os.environ.get('WHEELHOUSE_JACKSTAY_DIR', ROOT.parent / 'jackstay')).resolve()
-LIB = Path(os.environ.get('WHEELHOUSE_JACKSTAY_TARGET_DIR', JACKSTAY / 'target')) / 'debug'
+override = os.environ.get('WHEELHOUSE_JACKSTAY_TARGET_DIR')
+LIB = ((ROOT / override).resolve() if override else target_directory(JACKSTAY / 'crates/jackstay/Cargo.toml', cwd=ROOT)) / 'debug'
 BINARY = Path(os.environ.get('WHEELHOUSE_BIN', ROOT / 'build/wheelhouse')).resolve()
 if sys.platform != 'darwin':
     raise SystemExit('This native driver requires macOS; session checks are portable.')

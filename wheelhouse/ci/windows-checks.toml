@@ -9,7 +9,9 @@
 #   run       the command, run from the repository root. "python" is the
 #             Python running the runner; a .ps1 runs under pwsh (or Windows
 #             PowerShell when pwsh is missing); a first word with a / is a
-#             path from the root. {host} is rustc's host triple.
+#             path from the root. {host} is rustc's host triple; {target}
+#             is Cargo's target directory (CARGO_TARGET_DIR, else the
+#             workspace's target/ at the tree root).
 #   env       variables set for that one check.
 #   needs     checks that must pass first; if one fails, this is skipped.
 #             A check left out with --skip or --only counts as passed, so
@@ -131,7 +133,7 @@ needs = ["build"]
 [[check]]
 name = "ingress"
 group = "native"
-run = ["python", "tools/test-ingress.py", "target/{host}/debug"]
+run = ["python", "tools/test-ingress.py", "{target}/{host}/debug"]
 env = { WHEELHOUSE_TEST_BINARY = "build/wheelhouse" }
 needs = ["build"]
 

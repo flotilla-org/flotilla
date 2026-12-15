@@ -25,7 +25,9 @@ core_lib = args.core_lib
 if core_lib is None:
     host = subprocess.check_output(["rustc", "-vV"], text=True).split("host: ")[1].split()[0]
     subprocess.run(["cargo", "build", "-p", "wheelhouse-ffi", "--locked", "--target", host], cwd=ROOT, check=True)
-    core_lib = ROOT / "target" / host / "debug"
+    sys.path.insert(0, str(ROOT / "tools"))
+    from cargo_target import target_directory
+    core_lib = target_directory(ROOT / "crates/wheelhouse-ffi/Cargo.toml", cwd=ROOT) / host / "debug"
 core_lib = core_lib.resolve()
 core_include = args.core_include.resolve()
 env = dict(os.environ)

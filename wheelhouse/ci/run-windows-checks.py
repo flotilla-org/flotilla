@@ -104,9 +104,23 @@ def rust_host():
     return _host
 
 
+_target = None
+
+
+def cargo_target():
+    """Cargo's target directory for this workspace, as the native build uses it."""
+    global _target
+    if _target is None:
+        sys.path.insert(0, str(ROOT / "tools"))
+        from cargo_target import target_directory
+        _target = str(target_directory(ROOT / "crates" / "wheelhouse-ffi" / "Cargo.toml", cwd=ROOT))
+    return _target
+
+
 def argv(check):
-    """The check's command line, ready for subprocess, with {host} expanded."""
+    """The check's command line, ready for subprocess, with {host} and {target} expanded."""
     words = [word.replace("{host}", rust_host()) if "{host}" in word else word for word in check["run"]]
+    words = [word.replace("{target}", cargo_target()) if "{target}" in word else word for word in words]
     first, rest = words[0], words[1:]
     if first == "python":
         return [sys.executable, *rest]
