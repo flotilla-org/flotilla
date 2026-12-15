@@ -22,8 +22,9 @@ def output(command, cwd=None):
 def benchmark_toolchain(root, override):
     if override:
         return override
-    return output(['sh', '-c', '. "$1"; read_rust_pin "$2"', 'build-bench',
-                   str(root / 'ci/toolchain/pin.sh'), str(root / 'rust-toolchain.toml')])
+    # The nearest pin at or above the repository: its own, or the monorepo tree's (#4791).
+    return output(['sh', '-c', '. "$1"; read_rust_pin "$(find_rust_pin "$2")"', 'build-bench',
+                   str(root / 'ci/toolchain/pin.sh'), str(root)])
 
 
 def size(path):
