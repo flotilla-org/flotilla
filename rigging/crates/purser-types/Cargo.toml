@@ -1,0 +1,20 @@
+[package]
+name = "purser-types"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+# What a driver needs to talk to Purser: the control API's bodies and a client
+# for its socket, without the proxy itself.
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+time = { workspace = true, features = ["serde-well-known"] }
+reqwest = { workspace = true }
+http = { workspace = true }
+rigging-http-client = { path = "../rigging-http-client", default-features = false }
+
+[lints]
+workspace = true

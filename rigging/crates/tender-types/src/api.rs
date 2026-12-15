@@ -1,0 +1,270 @@
+//! Request and response bodies of the daemon's control API, served as JSON or
+//! CBOR under `/v1` on the account's control socket.
+
+use std::{
+    collections::BTreeSet,
+    path::{Path, PathBuf},
+};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{BindingState, Fingerprint, Label, PublicKey, Publication, PublicationId};
+
+pub const IDENTITY: &str = "/v1/identity";
+pub const PUBLICATIONS: &str = "/v1/publications";
+pub const PUBLISH: &str = "/v1/publish";
+pub const WITHDRAW: &str = "/v1/withdraw";
+pub const TRUSTED: &str = "/v1/trusted";
+pub const UNTRUST: &str = "/v1/trusted/remove";
+pub const DIAGNOSTICS: &str = "/v1/diagnostics";
+pub const BINDINGS: &str = "/v1/bindings";
+/// Followed by a client socket's path: see [`caller_path`].
+pub const CALLERS: &str = "/v1/callers";
+/// A JSON Lines or CBOR sequence of [`Event`]s.
+pub const EVENTS: &str = "/v1/events";
+
+#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
+pub struct Instance {
+    pub key: PublicKey,
+    pub fingerprint: Fingerprint,
+    /// Where other instances reach this one on its own machine.
+    pub peer_socket: PathBuf,
+}
+
+/// Publish an existing Unix socket on this machine. Tender never starts it.
+#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
+pub struct PublishEndpoint {
+    pub id: PublicationId,
+    pub label: Label,
+    #[serde(default)]
+    pub display: String,
+    pub endpoint: PathBuf,
+    /// `None` is this instance's Trusted Group.
+    #[serde(default)]
+    pub audience: Option<BTreeSet<Fingerprint>>,
+}
+
+/// `GET /v1/publications`. The epoch changes whenever the daemon starts, and
+/// a start withdraws every publication made through the API, so a publisher
+/// that sees a new epoch publishes again.
+#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
+pub struct PublicationList {
+    pub epoch: String,
+    pub publications: Vec<PublicationEntry>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
+pub struct PublicationEntry {
+    pub publication: Publication,
+    /// The local socket, for publications this instance publishes itself.
+    pub endpoint: Option<PathBuf>,
+}
+
+/// How this instance reaches a Trusted Group member: its peer socket, on this
+/// machine or, with `ssh`, on the far side of an SSH destination.
+#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
+pub struct PeerRoute {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh: Option<String>,
+    pub socket: PathBuf,
+}
+
+/// A member with no route is trusted but not followed: it may reach this
+/// instance, while this one has no way to reach it.
+#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
+pub struct TrustedInstance {
+    pub key: PublicKey,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<PeerRoute>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
+pub struct TrustedMember {
+    pub fingerprint: Fingerprint,
+    #[serde(flatten)]
+    pub instance: TrustedInstance,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
+pub struct Untrust {
+    pub fingerprint: Fingerprint,
+}
+
+/// One of this machine's Bindings. Its Local Endpoint is
+/// [`crate::paths::binding_path`] of its identity, whatever its state.
+#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
+pub struct BindingEntry {
+    pub publication: PublicationId,
+    pub label: Label,
+    pub display: String,
+    pub local_endpoint: PathBuf,
+    pub state: BindingState,
+}
+
+/// How this instance's following of one Trusted Group member stands.
+#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
+#[serde(rename_all = "snake_case", tag = "state")]
+pub enum PeerState {
+    /// The member has no route from here, so it is trusted but not followed.
+    NoRoute,
+    Connecting,
+    Following {
+        publications: usize,
+    },
+    Unreachable {
+        reason: String,
+    },
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
+pub struct PeerStatus {
+    pub fingerprint: Fingerprint,
+    pub name: String,
+    pub state: PeerState,
+}
+
+/// How this instance reaches another, learned from live links: the next hop
+/// of the primary route, which is the instance itself over a direct link, how
+/// many hops that route takes, and the other next hops it could fall back to,
+/// best first.
+#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
+pub struct RouteStatus {
+    pub instance: Fingerprint,
+    pub next_hop: Fingerprint,
+    pub hops: usize,
+    pub fallbacks: Vec<Fingerprint>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
+pub struct Diagnostics {
+    pub instance: Instance,
+    pub publications: usize,
+    pub trusted: usize,
+    pub bindings: usize,
+    pub peers: Vec<PeerStatus>,
+    #[serde(default)]
+    pub routes: Vec<RouteStatus>,
+}
+
+/// `GET /v1/callers/<client socket>`: who is behind one open connection the
+/// daemon made to a published endpoint. The service reads the client socket
+/// with `getpeername`; Tender adds nothing to the stream.
+#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
+pub struct Caller {
+    /// The calling instance, authenticated end to end.
+    pub instance: Fingerprint,
+    /// The relay that delivered the caller, if any.
+    pub via: Option<Fingerprint>,
+    /// The publication the caller connected to.
+    pub publication: PublicationId,
+}
+
+/// The control API path that asks who is behind `socket`, the peer address of
+/// a connection to a published endpoint: [`CALLERS`] then the socket's path,
+/// with every byte outside `[A-Za-z0-9._~/-]` written `%XX`.
+pub fn caller_path(socket: &Path) -> String {
+    let mut path = String::from(CALLERS);
+    if !socket.as_os_str().as_encoded_bytes().starts_with(b"/") {
+        path.push('/');
+    }
+    for &byte in socket.as_os_str().as_encoded_bytes() {
+        if byte.is_ascii_alphanumeric() || b"._~/-".contains(&byte) {
+            path.push(char::from(byte));
+        } else {
+            path.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    path
+}
+
+/// The client socket a [`caller_path`] names, or `None` for a path no
+/// [`caller_path`] gives.
+pub fn caller_socket(path: &str) -> Option<Vec<u8>> {
+    let encoded = path.strip_prefix(CALLERS)?;
+    if !encoded.starts_with('/') {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(encoded.len());
+    let mut rest = encoded.as_bytes();
+    while let Some((&byte, tail)) = rest.split_first() {
+        if byte == b'%' {
+            let hex = tail.get(..2).filter(|hex| hex.iter().all(u8::is_ascii_hexdigit))?;
+            bytes.push(u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?);
+            rest = &tail[2..];
+        } else {
+            bytes.push(byte);
+            rest = tail;
+        }
+    }
+    Some(bytes)
+}
+
+/// One item of `GET /v1/events`. The stream gives the current state first:
+/// the `Epoch`, then a `Peer` for each Trusted Group member, a `Publication`
+/// for each publication this instance hosts and a `Binding` for each of this
+/// machine's Bindings, then `Current`. After that it gives each change, as
+/// the same events, and ends when the daemon stops. Changes in quick
+/// succession may arrive as one, but the latest state of each thing always
+/// arrives.
+#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
+#[serde(rename_all = "snake_case", tag = "event")]
+pub enum Event {
+    /// Always first. A daemon that starts again has a new epoch, and has
+    /// withdrawn every publication made through the API.
+    Epoch { epoch: String },
+    /// A member's state, new or changed. It is reachable while
+    /// [`PeerState::Following`].
+    Peer { peer: PeerStatus },
+    /// A member no longer trusted.
+    PeerRemoved { fingerprint: Fingerprint },
+    /// A publication this instance hosts, new or changed: published,
+    /// unavailable, withdrawn or taken over at a new generation.
+    Publication { entry: PublicationEntry },
+    /// A hosted publication the authority has forgotten.
+    PublicationRemoved { id: PublicationId },
+    /// A Binding on this machine, new or changed, for a publication this
+    /// instance follows or hosts.
+    Binding { binding: BindingEntry },
+    /// A Binding removed, its grace over.
+    BindingRemoved { publication: PublicationId },
+    /// The state above is current; changes follow.
+    Current,
+}
+
+/// The `{"code", "message"}` shape of every error body.
+#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
+pub struct ErrorBody {
+    pub code: String,
+    pub message: String,
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    use hegel::{TestCase, generators as gs};
+
+    use super::*;
+
+    // Any absolute socket path, whatever its bytes, survives the trip
+    // through the URL path, and the URL path needs no further escaping.
+    #[hegel::test]
+    fn caller_paths_round_trip(tc: TestCase) {
+        let tail = tc.draw(gs::vecs(gs::integers::<u8>().min_value(1)).max_size(120));
+        let socket = [b"/".as_slice(), &tail].concat();
+        let path = caller_path(Path::new(OsStr::from_bytes(&socket)));
+        assert!(path.bytes().all(|byte| byte.is_ascii_graphic() && !b"?#".contains(&byte)), "{path}");
+        assert_eq!(caller_socket(&path), Some(socket));
+    }
+
+    #[test]
+    fn caller_paths_name_the_socket_below_callers() {
+        assert_eq!(caller_path(Path::new("/run/user/1000/tender/c/0a1b")), "/v1/callers/run/user/1000/tender/c/0a1b");
+        assert_eq!(caller_path(Path::new("/tmp/a b%")), "/v1/callers/tmp/a%20b%25");
+        for unknown in ["/v1/callers", "/v1/callersx", "/v1/callers/%2", "/v1/callers/%+1", "/v1/other/x"] {
+            assert_eq!(caller_socket(unknown), None, "{unknown}");
+        }
+    }
+}
