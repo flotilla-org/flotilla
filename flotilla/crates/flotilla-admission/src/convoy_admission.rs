@@ -1740,14 +1740,16 @@ impl AdmissionReadContext<'_> {
             }
         }
         // A checkout held for a convoy that has ended holds nothing, as its checkout's own check
-        // counts it; one held for a convoy not read here is counted.
-        let ended_holders = convoys
+        // counts it. One held for an open convoy is that convoy's hold: an explicit branch's is
+        // refused as the convoy is created, naming the convoy, and a guess has passed it over
+        // above. One held for a convoy not read here is counted.
+        let passed_over = convoys
             .iter()
-            .filter(|source| !open(&source.object))
+            .filter(|source| !open_convoys || !open(&source.object))
             .filter_map(|source| flotilla_resources::convoy::engine::checkout_holder(&source.object))
             .collect::<BTreeSet<_>>();
         if let Some((key, checkout)) =
-            live.iter().find(|(_, checkout)| checkout.holder.as_ref().is_none_or(|holder| !ended_holders.contains(holder)))
+            live.iter().find(|(_, checkout)| checkout.holder.as_ref().is_none_or(|holder| !passed_over.contains(holder)))
         {
             return Ok(Some(format!("Checkout {} of repository {key}", checkout.checkout_name())));
         }
@@ -1768,7 +1770,8 @@ impl AdmissionReadContext<'_> {
         if network.is_empty() {
             return Ok(None);
         }
-        // A repository whose change requests this host cannot look up is passed over: its
+        // A repository whose change requests this host cannot look up, or whose forge does not
+        // answer in time, is passed over: its
         // checkout's own check asks the home that observes them, and a convoy that fails there is
         // listed with why.
         let (candidates, failures) = self.repository_change_request_candidates(&network).await;
@@ -1776,12 +1779,14 @@ impl AdmissionReadContext<'_> {
             warn!(%branch, %failure, "convoy start could not check the branch against a repository's change requests");
         }
         for (key, repository, provider) in candidates {
-            match provider.find_change_request_by_branch_for_admission(branch).await {
-                Ok(Some((id, request))) => return Ok(Some(format!("{} change request #{id} of {repository}", request.status))),
-                Ok(None) => {}
-                Err(error) => {
+            let lookup = tokio::time::timeout(BRANCH_LOOKUP_BOUND, provider.find_change_request_by_branch_for_admission(branch));
+            match lookup.await {
+                Ok(Ok(Some((id, request)))) => return Ok(Some(format!("{} change request #{id} of {repository}", request.status))),
+                Ok(Ok(None)) => {}
+                Ok(Err(error)) => {
                     warn!(%branch, %repository, repository_key = %key, %error, "convoy start could not look the branch up on its forge")
                 }
+                Err(_) => warn!(%branch, %repository, repository_key = %key, "convoy start's branch lookup was not answered in time"),
             }
         }
         Ok(None)
@@ -4661,6 +4666,10 @@ pub fn convoy_fallback_slug(title: &str, id: &str) -> String {
     let base = slug.chars().take(max_base_len).collect::<String>().trim_matches('-').to_string();
     format!("{base}-{suffix}")
 }
+
+/// How long `convoy start` waits for one forge to answer whether a branch has change requests
+/// before passing that repository over to its checkout's own check (#4840).
+const BRANCH_LOOKUP_BOUND: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// How many branches a generated guess tries, counting the guess itself (#4840).
 const MAX_BRANCH_GUESSES: u32 = 50;
