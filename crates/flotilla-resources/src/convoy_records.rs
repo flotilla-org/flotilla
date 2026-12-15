@@ -347,7 +347,6 @@ impl ConvoyRecord {
         self.admission.ensure_admission.is_some()
     }
 
-    /// The role it was admitted for.
     /// Why it failed, when it ended failed and how is held here.
     pub fn failure(&self) -> Option<&str> {
         match self.ended.as_ref()?.held()? {
@@ -356,6 +355,7 @@ impl ConvoyRecord {
         }
     }
 
+    /// The role it was admitted for.
     pub fn role(&self) -> &str {
         self.admission.ensure_admission.as_ref().map_or(self.admission.role.as_str(), |ensure| ensure.role.as_str())
     }

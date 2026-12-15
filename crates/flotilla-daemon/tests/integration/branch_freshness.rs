@@ -173,17 +173,10 @@ async fn a_convoy_that_failed_after_admission_stays_listed_with_its_reason() {
     fleet.wait("the convoy failed", in_phase(&failed, ConvoyPhase::Failed)).await;
     // Its environment, refused, holds it until the vendor answers again; then it retires.
     fleet.vendor().refuse_provisioning(false);
-    // Retired, it leaves the convoys' listing, which `convoy list` is drawn from; a read by name
-    // still finds it.
-    let mut listed = true;
-    for _ in 0..600 {
-        listed = fleet.list::<Convoy>().await.iter().any(|convoy| convoy.metadata.name == failed);
-        if !listed {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    }
-    assert!(!listed, "the failed convoy retired");
+    // Retired, it leaves the convoys' listing, which `convoy list` is drawn from. A read by name
+    // still finds a retired launch, so `wait_gone` cannot tell; its log says it retired.
+    fleet.wait_logged("convoy", &failed, "Retired").await;
+    assert!(fleet.list::<Convoy>().await.iter().all(|convoy| convoy.metadata.name != failed), "retired, it is not listed");
     let CommandValue::FleetList(list) = fleet.execute(CommandAction::QueryFleetList { project: None, crew_id: None, convoy: None }).await
     else {
         panic!("a fleet list");
