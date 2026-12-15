@@ -1079,25 +1079,23 @@ impl ReadProjections<'_> {
             fleet.declaration_attention.retain(|row| &row.resource.name == selected_project);
             fleet.replicas.clear();
         }
-        self.append_failed_launches(namespace, selected_project.as_deref(), now, &mut fleet.rows).await?;
+        // The whole fleet's list, which reads every convoy already, tells the failed launches; a
+        // scoped list reads only its scope's.
+        if selected_project.is_none() {
+            self.append_failed_launches(namespace, now, &mut fleet.rows).await?;
+        }
         Ok(fleet)
     }
 
     /// A row for each launch admitted within [`FAILED_LAUNCH_SHOWN_FOR`] that ended failed and
-    /// that no other row shows, in `project` when one is selected (#4840): a convoy that failed
+    /// that no other row shows (#4840): a convoy that failed
     /// at launch retires as soon as nothing holds it, and would otherwise leave the list with no
     /// word of why.
-    async fn append_failed_launches(
-        &self,
-        namespace: &str,
-        project: Option<&str>,
-        now: DateTime<Utc>,
-        rows: &mut Vec<FleetListRow>,
-    ) -> Result<(), String> {
+    async fn append_failed_launches(&self, namespace: &str, now: DateTime<Utc>, rows: &mut Vec<FleetListRow>) -> Result<(), String> {
         let since = now - FAILED_LAUNCH_SHOWN_FOR;
         let shown = rows.iter().filter_map(|row| row.convoy_ref.clone()).collect::<BTreeSet<_>>();
         let mut failed = self.lifecycles.convoys()?.failed_since(since)?;
-        failed.retain(|record| !shown.contains(&record.name) && project.is_none_or(|project| record.project == project));
+        failed.retain(|record| !shown.contains(&record.name));
         failed.sort_by(|left, right| (&left.project, left.role(), &left.name).cmp(&(&right.project, right.role(), &right.name)));
         for record in failed {
             let host = if record.home == self.node_id.as_str() {
