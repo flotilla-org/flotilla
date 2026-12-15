@@ -32,7 +32,7 @@ Usage: $0 [--surface-id ID] [--frames N] [--skip-build]
   --surface-id ID  Use an existing porthole surface id instead of attaching
                    the current frontmost window.
   --frames N       Exit the viewer after N presented frames (default: $FRAMES).
-  --skip-build     Reuse an existing target/capture-viewer-sdl build.
+  --skip-build     Reuse an existing <cargo target dir>/capture-viewer-sdl build.
 EOF
 }
 
@@ -62,6 +62,9 @@ for cmd in porthole jq cmake; do
         exit 1
     fi
 done
+
+# Standalone: <repo>/target; in the monorepo: the workspace root's target (or CARGO_TARGET_DIR).
+TARGET_DIR="$(cargo metadata --format-version 1 --no-deps | jq -er .target_directory)"
 
 if ! porthole info | grep -q "system permission screen_recording: granted"; then
     echo "Screen Recording is not granted. Run: porthole onboard" >&2
@@ -99,7 +102,7 @@ if [[ -z "$mach_service" || -z "$attach_token" ]]; then
     exit 1
 fi
 
-target/capture-viewer-sdl/capture-viewer-sdl \
+"$TARGET_DIR/capture-viewer-sdl/capture-viewer-sdl" \
     --native \
     --mach-service "$mach_service" \
     --token "$attach_token" \

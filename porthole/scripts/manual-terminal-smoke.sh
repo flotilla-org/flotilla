@@ -18,7 +18,7 @@ OUT="${OUT:-/tmp/porthole-smoke}"
 
 if ! command -v porthole >/dev/null; then
     echo "porthole not on PATH. Either install via the .app bundle's symlink or run:" >&2
-    echo "    export PATH=\$PWD/target/debug/Porthole.app/Contents/MacOS:\$PATH" >&2
+    echo '    export PATH="$(cargo metadata --format-version 1 --no-deps | jq -r .target_directory)/debug/Porthole.app/Contents/MacOS:$PATH"' >&2
     exit 1
 fi
 if ! command -v jq >/dev/null; then
