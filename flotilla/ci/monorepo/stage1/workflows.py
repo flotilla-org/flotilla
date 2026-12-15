@@ -188,14 +188,15 @@ class Rewriter:
         return LiteralScalarString(result) if isinstance(value, LiteralScalarString) else result
 
     def concurrency(self, node) -> None:
-        """Give the `concurrency` of a workflow or job beneath `node` a project prefix."""
+        """Give the `concurrency` of a workflow or job beneath `node` a project prefix,
+        unless its group already starts with the project's name."""
         if self.project == OWN or "concurrency" not in node:
             return
         value = node["concurrency"]
         if isinstance(value, dict):
-            if "group" in value:
+            if "group" in value and not str(value["group"]).startswith(self.project):
                 value["group"] = f"{self.project}-{value['group']}"
-        else:
+        elif not str(value).startswith(self.project):
             node["concurrency"] = f"{self.project}-{value}"
 
     # -- structure -----------------------------------------------------------

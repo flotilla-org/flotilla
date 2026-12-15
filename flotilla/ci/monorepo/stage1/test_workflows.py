@@ -540,6 +540,22 @@ class ConcurrencyTest(TreeCase):
                 self.assertEqual(dict(document["concurrency"]), {"group": workflow, "cancel-in-progress": True})
                 self.assertEqual(document["jobs"]["j"]["concurrency"], job)
 
+    def test_group_already_named_for_the_project_is_kept(self):
+        # Behaviour: a group that already starts with the project's name (porthole's
+        # `porthole-fleet-...`) is unique to it and is not prefixed again.
+        document = self.moved("jackstay", """
+            on: push
+            concurrency:
+              group: jackstay-fleet-${{ github.ref }}
+            jobs:
+              j:
+                runs-on: ubuntu-latest
+                concurrency: jackstay
+                steps: [{run: "true"}]
+            """)
+        self.assertEqual((document["concurrency"]["group"], document["jobs"]["j"]["concurrency"]),
+                         ("jackstay-fleet-${{ github.ref }}", "jackstay"))
+
 
 class NamesTest(TreeCase):
     def test_names_prefixed_for_other_projects(self):
