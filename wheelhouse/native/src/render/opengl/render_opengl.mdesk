@@ -1,0 +1,48 @@
+// Copyright (c) Epic Games Tools
+// Licensed under the MIT license (https://opensource.org/license/mit/)
+
+////////////////////////////////
+//~ rjf: Shader Table
+//
+// The sources are generated from native/src/shaders/*.slang into
+// shaders/generated/core_shaders_glsl.h (tools/generate-shaders.py).
+
+@table(name   name_lower    input_atts                          output_atts)
+R_OGL_ShaderTable:
+{
+  {Rect        rect          r_ogl_rect_input_attributes         r_ogl_single_color_output_attributes}
+  {Blur        blur          0                                   r_ogl_single_color_output_attributes}
+  {Mesh        mesh          0                                   r_ogl_single_color_output_attributes}
+  {Composite   composite     0                                   r_ogl_single_color_output_attributes}
+}
+
+@enum R_OGL_ShaderKind:
+{
+  @expand(R_OGL_ShaderTable a) `$(a.name)`,
+  COUNT
+}
+
+@data(String8) r_ogl_shader_kind_name_table:
+{
+  @expand(R_OGL_ShaderTable a) `str8_lit_comp("$(a.name_lower)")`,
+}
+
+@data(`String8 *`) r_ogl_shader_kind_vshad_src_table:
+{
+  @expand(R_OGL_ShaderTable a) `&r_core_$(a.name_lower)_vs_glsl`,
+}
+
+@data(`String8 *`) r_ogl_shader_kind_pshad_src_table:
+{
+  @expand(R_OGL_ShaderTable a) `&r_core_$(a.name_lower)_fs_glsl`,
+}
+
+@data(R_OGL_AttributeArray) r_ogl_shader_kind_input_attributes_table:
+{
+  @expand(R_OGL_ShaderTable a) `{ $(a.input_atts), $(a.input_atts != 0 -> "ArrayCount(" .. a.input_atts .. ")") }`,
+}
+
+@data(R_OGL_AttributeArray) r_ogl_shader_kind_output_attributes_table:
+{
+  @expand(R_OGL_ShaderTable a) `{ $(a.output_atts), ArrayCount($(a.output_atts)) }`,
+}

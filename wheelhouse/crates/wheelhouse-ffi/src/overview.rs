@@ -1,0 +1,520 @@
+//! A window's overview (docs/design/overview-scene.md): one scene that every
+//! workspace the sidebar shows live sits in, and a camera on it that is the
+//! window's workspace region. A workspace is open when the camera fits its
+//! tile; opening the overview, picking a workspace and switching are camera
+//! flights. The host feeds the overview its current workspace and region
+//! shape each frame (wheelhouse_overview_update), passes on the user's
+//! moves, and draws what wheelhouse_overview_frame gives through its camera.
+//!
+//! Scene units: a tile is as wide as the region's width over its height
+//! times its height, so a camera that fits a tile shows its workspace whole.
+//! In rows every tile is 1 high; in a grid the largest are. A point
+//! (x, y) of the scene is at region.x0 + (x - view.x0) / (view.x1 - view.x0)
+//! * region width across, and likewise down.
+use super::*;
+use wheelhouse_core::overview::{entries, Camera, GridPacking, OverviewMode, SceneRect, ViewMode};
+
+/// The overview's mode: the current workspace is open.
+pub const WHEELHOUSE_OVERVIEW_WORKSPACE: u32 = 0;
+/// The overview's mode: the camera shows the overview.
+pub const WHEELHOUSE_OVERVIEW_OVERVIEW: u32 = 1;
+/// The overview's mode: the camera fits one group (the frame's `group`).
+pub const WHEELHOUSE_OVERVIEW_GROUP: u32 = 2;
+
+/// A view mode: a sliding row per group.
+pub const WHEELHOUSE_OVERVIEW_ROWS: u32 = 0;
+/// A view mode: groups as blocks of a grid.
+pub const WHEELHOUSE_OVERVIEW_GRID: u32 = 1;
+
+/// A grid packing: one tile size everywhere, blocks on shelves.
+pub const WHEELHOUSE_OVERVIEW_SHELVES: u32 = 0;
+/// A grid packing: a treemap, a rectangle per group by its tile count.
+pub const WHEELHOUSE_OVERVIEW_TREEMAP: u32 = 1;
+
+/// A rectangle of the scene.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct WheelhouseOverviewRect {
+    pub x0: f64,
+    pub y0: f64,
+    pub x1: f64,
+    pub y1: f64,
+}
+impl From<SceneRect> for WheelhouseOverviewRect {
+    fn from(r: SceneRect) -> Self {
+        Self { x0: r.x0, y0: r.y0, x1: r.x1, y1: r.y1 }
+    }
+}
+
+/// A workspace's tile.
+#[repr(C)]
+pub struct WheelhouseOverviewTile {
+    pub workspace_id: WorkspaceIdView,
+    /// Indexes into the frame's groups, and the group's clusters.
+    pub group: usize,
+    pub cluster: usize,
+    pub rect: WheelhouseOverviewRect,
+    /// Where its title goes, under it.
+    pub label: WheelhouseOverviewRect,
+    pub title: Text,
+    /// The kind of what it is the workspace of; empty for a plain one.
+    pub kind: Text,
+    /// What its sidebar row presents: status, attention and icon, as a
+    /// stream node's are; absent ones are empty.
+    pub status: Text,
+    pub attention: u32,
+    pub icon: Text,
+    /// The window's current workspace.
+    pub current: u32,
+}
+
+/// What a cluster (a convoy and its vessels, say) covers: one rectangle
+/// in rows, one per cell in the grid.
+#[repr(C)]
+pub struct WheelhouseOverviewRegion {
+    pub group: usize,
+    pub cluster: usize,
+    pub rect: WheelhouseOverviewRect,
+}
+
+#[repr(C)]
+pub struct WheelhouseOverviewGroup {
+    pub heading: Text,
+    /// Where the heading goes; clicking it fits the group.
+    pub heading_rect: WheelhouseOverviewRect,
+    pub bounds: WheelhouseOverviewRect,
+    /// Rows: how far the row is slid (0 to slide_min, which is negative or
+    /// 0 when the row fits).
+    pub slide: f64,
+    pub slide_min: f64,
+}
+
+/// What the region shows at one moment.
+#[repr(C)]
+pub struct WheelhouseOverviewFrame {
+    /// WHEELHOUSE_OVERVIEW_WORKSPACE, _OVERVIEW or _GROUP.
+    pub mode: u32,
+    /// The fitted group's index, for WHEELHOUSE_OVERVIEW_GROUP; else
+    /// WHEELHOUSE_NONE.
+    pub group: usize,
+    /// WHEELHOUSE_OVERVIEW_ROWS or _GRID.
+    pub view_mode: u32,
+    /// The camera is moving, the layout changing, or something gliding or
+    /// springing back: draw again next frame.
+    pub flying: u32,
+    /// The current workspace is open and still: draw it as itself, not
+    /// through the scene.
+    pub settled: u32,
+    /// Whether there is a camera yet (there is none until there is a current
+    /// workspace or something to show); without one, draw the workspace as
+    /// itself.
+    pub has_view: u32,
+    /// The part of the scene the region shows, with any stretch of the
+    /// whole overview past its end.
+    pub view: WheelhouseOverviewRect,
+    pub bounds: WheelhouseOverviewRect,
+    pub tiles: *const WheelhouseOverviewTile,
+    pub tile_count: usize,
+    pub groups: *const WheelhouseOverviewGroup,
+    pub group_count: usize,
+    pub regions: *const WheelhouseOverviewRegion,
+    pub region_count: usize,
+    /// A drag or glide past an end, already drawn into `view` (the whole
+    /// overview) or into one row's tiles, labels, regions and bounds
+    /// (`stretch_group`; WHEELHOUSE_NONE for the whole overview). In scene
+    /// units, as the row's slide or the camera's centre moves; 0 when
+    /// nothing is stretched.
+    pub stretch_group: usize,
+    pub stretch_x: f64,
+    pub stretch_y: f64,
+    /// A grid is open in the overview, so it zooms by hand
+    /// (wheelhouse_overview_zoom, _fit_all), and whether all of it is in
+    /// view (the Fit all toggle is on).
+    pub zoomable: u32,
+    pub fits_all: u32,
+}
+type FrameKeep = (Vec<WheelhouseOverviewTile>, Vec<WheelhouseOverviewGroup>, Vec<WheelhouseOverviewRegion>);
+
+fn current(id: WorkspaceIdView) -> Option<WorkspaceId> {
+    (id.bytes != [0; 16]).then(|| id.into())
+}
+
+/// Each frame, before reading it: the window's current workspace (zeroes for
+/// none), its workspace region's width over height, the time, and whether
+/// the camera moves (0 for a setting or the system's reduce motion: every
+/// move is then a cut). A new current workspace opens with a flight from
+/// wherever the camera is. It reads the sidebar's live workspaces when they
+/// change.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_overview_update(
+    h: *mut WheelhouseCore,
+    current_workspace: WorkspaceIdView,
+    aspect: f64,
+    now_ms: f64,
+    motion: u32,
+    error_out: *mut *mut c_char,
+) -> u32 {
+    run(h, error_out, |h| {
+        h.overview.set_motion(motion != 0);
+        let snapshot = h.sidebar.snapshot_shared();
+        if h.overview_revision == Some(snapshot.revision) {
+            h.overview.update_unchanged(current(current_workspace), aspect, now_ms);
+        } else {
+            h.overview_revision = Some(snapshot.revision);
+            h.overview.update(entries(&snapshot.surface), current(current_workspace), aspect, now_ms);
+        }
+        Ok(())
+    })
+    .is_some() as u32
+}
+
+/// Show the overview, with the current workspace's row slid into view.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_overview_open(h: *mut WheelhouseCore, now_ms: f64, error_out: *mut *mut c_char) -> u32 {
+    run(h, error_out, |h| {
+        h.overview.open(now_ms);
+        Ok(())
+    })
+    .is_some() as u32
+}
+
+/// Open the current workspace from wherever the camera is.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_overview_close(h: *mut WheelhouseCore, now_ms: f64, error_out: *mut *mut c_char) -> u32 {
+    run(h, error_out, |h| {
+        h.overview.close(now_ms);
+        Ok(())
+    })
+    .is_some() as u32
+}
+
+/// Go back one level (Escape): from a group to the overview, from the
+/// overview to the current workspace. 0 when the workspace was already open,
+/// and on an error.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_overview_back(h: *mut WheelhouseCore, now_ms: f64, error_out: *mut *mut c_char) -> u32 {
+    run(h, error_out, |h| Ok(h.overview.back(now_ms))).unwrap_or(false) as u32
+}
+
+/// Fit group `group` (an index into the frame's groups).
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_overview_zoom_group(
+    h: *mut WheelhouseCore,
+    group: usize,
+    now_ms: f64,
+    error_out: *mut *mut c_char,
+) -> u32 {
+    run(h, error_out, |h| {
+        h.overview.zoom_group(group, now_ms);
+        Ok(())
+    })
+    .is_some() as u32
+}
+
+/// Open a tile's workspace: the camera flies into it. The host also makes it
+/// the window's current workspace, which the next update confirms.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_overview_pick(
+    h: *mut WheelhouseCore,
+    workspace: WorkspaceIdView,
+    now_ms: f64,
+    error_out: *mut *mut c_char,
+) -> u32 {
+    run(h, error_out, |h| {
+        h.overview.pick(workspace.into(), now_ms);
+        Ok(())
+    })
+    .is_some() as u32
+}
+
+/// Rows: slide group `group`'s row by `by` scene units (negative shows what
+/// is further right), within its range.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_overview_slide(
+    h: *mut WheelhouseCore,
+    group: usize,
+    by: f64,
+    now_ms: f64,
+    error_out: *mut *mut c_char,
+) -> u32 {
+    run(h, error_out, |h| {
+        h.overview.slide(group, if by.is_finite() { by } else { 0.0 }, now_ms);
+        Ok(())
+    })
+    .is_some() as u32
+}
+
+/// Scroll the overview right and down (or left and up) by `dx` and `dy`
+/// scene units, as far as it goes: rows only scroll down, and a grid only
+/// when it is zoomed in on a tile too narrow to read whole.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_overview_pan(h: *mut WheelhouseCore, dx: f64, dy: f64, error_out: *mut *mut c_char) -> u32 {
+    run(h, error_out, |h| {
+        let finite = |v: f64| if v.is_finite() { v } else { 0.0 };
+        h.overview.pan(finite(dx), finite(dy));
+        Ok(())
+    })
+    .is_some() as u32
+}
+
+/// Zoom a grid in by `factor` (below 1 zooms out) about the point at `at_x`,
+/// `at_y`, shares of the region's width and height: a pinch or a Cmd+scroll
+/// at the pointer. From the whole grid in view to its narrowest tile
+/// filling the region. A cut, like a pan; nothing outside a grid.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_overview_zoom(
+    h: *mut WheelhouseCore,
+    factor: f64,
+    at_x: f64,
+    at_y: f64,
+    error_out: *mut *mut c_char,
+) -> u32 {
+    run(h, error_out, |h| {
+        h.overview.zoom_by(factor, at_x, at_y);
+        Ok(())
+    })
+    .is_some() as u32
+}
+
+/// The Fit all toggle: fly out to the whole grid, or, when it is all in
+/// view, back to where the grid starts.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_overview_fit_all(h: *mut WheelhouseCore, now_ms: f64, error_out: *mut *mut c_char) -> u32 {
+    run(h, error_out, |h| {
+        h.overview.fit_all(now_ms);
+        Ok(())
+    })
+    .is_some() as u32
+}
+
+/// Collapse or expand a cluster (indexes into the frame's groups and the
+/// group's clusters).
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_overview_toggle_cluster(
+    h: *mut WheelhouseCore,
+    group: usize,
+    cluster: usize,
+    now_ms: f64,
+    error_out: *mut *mut c_char,
+) -> u32 {
+    run(h, error_out, |h| {
+        h.overview.toggle_cluster(group, cluster, now_ms);
+        Ok(())
+    })
+    .is_some() as u32
+}
+
+/// WHEELHOUSE_OVERVIEW_ROWS or _GRID: each tile moves to its new place and
+/// the camera flies to the same place in the new scene (a cut without
+/// motion).
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_overview_set_view_mode(
+    h: *mut WheelhouseCore,
+    view_mode: u32,
+    now_ms: f64,
+    error_out: *mut *mut c_char,
+) -> u32 {
+    run(h, error_out, |h| {
+        let mode = match view_mode {
+            WHEELHOUSE_OVERVIEW_ROWS => ViewMode::Rows,
+            WHEELHOUSE_OVERVIEW_GRID => ViewMode::Grid,
+            other => return Err(format!("unknown overview view mode {other}")),
+        };
+        h.overview.set_view_mode(mode, now_ms);
+        Ok(())
+    })
+    .is_some() as u32
+}
+
+/// The grid's packing (WHEELHOUSE_OVERVIEW_SHELVES or _TREEMAP), the
+/// smallest width a tile is readable at (0 always fits the whole grid) and
+/// the region's width, in the same units. With the whole grid in view, a
+/// current tile narrower than that zooms the overview in on it. Each frame,
+/// before reading it. A new packing moves to the new layout as a new view
+/// mode does; a new readable width goes back to the current tile from
+/// wherever the overview was scrolled, and a resize keeps the scrolling.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_overview_set_grid(
+    h: *mut WheelhouseCore,
+    packing: u32,
+    readable_width: f64,
+    region_width: f64,
+    now_ms: f64,
+    error_out: *mut *mut c_char,
+) -> u32 {
+    run(h, error_out, |h| {
+        let packing = match packing {
+            WHEELHOUSE_OVERVIEW_SHELVES => GridPacking::Shelves,
+            WHEELHOUSE_OVERVIEW_TREEMAP => GridPacking::Treemap,
+            other => return Err(format!("unknown overview grid packing {other}")),
+        };
+        h.overview.set_grid(packing, readable_width, region_width, now_ms);
+        Ok(())
+    })
+    .is_some() as u32
+}
+
+/// A press on the overview: on row `group` (an index into the frame's
+/// groups), or WHEELHOUSE_NONE between rows. It catches whatever is gliding
+/// or springing back where it is drawn; `caught_out` (if not null) says
+/// whether it did, so the press shouldn't also count as a click. A press
+/// that moves is a drag (wheelhouse_overview_drag); every press ends with
+/// wheelhouse_overview_release.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_overview_grab(
+    h: *mut WheelhouseCore,
+    group: usize,
+    now_ms: f64,
+    caught_out: *mut u32,
+    error_out: *mut *mut c_char,
+) -> u32 {
+    run(h, error_out, |h| {
+        let caught = h.overview.grab((group != NONE).then_some(group), now_ms);
+        if !caught_out.is_null() {
+            *caught_out = caught as u32;
+        }
+        Ok(())
+    })
+    .is_some() as u32
+}
+
+/// The press has moved `dx` across and `dy` down since it began, as shares
+/// of the region's width and height. Its first call picks what it drags:
+/// mostly sideways over a row too long for the region slides the row, else
+/// pans a grid wider than the region; mostly up or down pans an overview
+/// taller than it. The host decides when a press has moved far enough to
+/// be a drag.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_overview_drag(
+    h: *mut WheelhouseCore,
+    dx: f64,
+    dy: f64,
+    now_ms: f64,
+    error_out: *mut *mut c_char,
+) -> u32 {
+    run(h, error_out, |h| {
+        h.overview.drag(dx, dy, now_ms);
+        Ok(())
+    })
+    .is_some() as u32
+}
+
+/// The press ends: what was dragged glides on, slowing, or springs back
+/// from past its end; the frame is `flying` until it stops.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_overview_release(h: *mut WheelhouseCore, now_ms: f64, error_out: *mut *mut c_char) -> u32 {
+    run(h, error_out, |h| {
+        h.overview.release(now_ms);
+        Ok(())
+    })
+    .is_some() as u32
+}
+
+/// The region at `now_ms`. Its text is borrowed from the overview: free
+/// it with wheelhouse_overview_frame_free before the next call that changes
+/// the overview.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_overview_frame(
+    h: *mut WheelhouseCore,
+    now_ms: f64,
+    error_out: *mut *mut c_char,
+) -> *mut WheelhouseOverviewFrame {
+    run(h, error_out, |h| {
+        let window = &h.overview;
+        // Drawn part way through a change of layout; the same tiles and
+        // groups, in the same order, as the scene the layout placed.
+        let drawn = window.drawn_scene(now_ms);
+        let scene = drawn.as_ref();
+        let layout = window.layout();
+        let text = |value: &Option<String>| Text::borrowed(value.as_deref().unwrap_or(""));
+        let tiles: Vec<WheelhouseOverviewTile> = scene
+            .tiles
+            .iter()
+            .filter_map(|t| {
+                let tile = layout
+                    .groups
+                    .get(t.group)
+                    .and_then(|g| g.clusters.get(t.cluster))
+                    .and_then(|c| c.tiles.iter().find(|x| x.workspace_id == t.workspace_id));
+                // The scene is placed from this layout, so every tile is in
+                // it; a release build drops a tile rather than crash if not.
+                debug_assert!(tile.is_some(), "scene tile {t:?} isn't in the layout it was placed from");
+                let tile = tile?;
+                Some(WheelhouseOverviewTile {
+                    workspace_id: t.workspace_id.into(),
+                    group: t.group,
+                    cluster: t.cluster,
+                    rect: t.rect.into(),
+                    label: t.label.into(),
+                    title: Text::borrowed(&tile.title),
+                    kind: Text::borrowed(&tile.kind),
+                    status: text(&tile.presented.status),
+                    attention: tile.presented.attention as u32,
+                    icon: text(&tile.presented.icon),
+                    current: tile.current as u32,
+                })
+            })
+            .collect();
+        let groups: Vec<WheelhouseOverviewGroup> = scene
+            .groups
+            .iter()
+            .enumerate()
+            .map(|(i, g)| WheelhouseOverviewGroup {
+                heading: Text::borrowed(layout.groups.get(i).map_or("", |l| l.heading.as_str())),
+                heading_rect: g.heading.into(),
+                bounds: g.bounds.into(),
+                slide: g.slide,
+                slide_min: g.slide_min,
+            })
+            .collect();
+        let regions: Vec<WheelhouseOverviewRegion> = scene
+            .groups
+            .iter()
+            .enumerate()
+            .flat_map(|(group, g)| {
+                g.regions.iter().enumerate().flat_map(move |(cluster, rects)| {
+                    rects.iter().map(move |r| WheelhouseOverviewRegion { group, cluster, rect: (*r).into() })
+                })
+            })
+            .collect();
+        let (mode, group) = match window.mode() {
+            OverviewMode::Workspace => (WHEELHOUSE_OVERVIEW_WORKSPACE, NONE),
+            OverviewMode::Overview => (WHEELHOUSE_OVERVIEW_OVERVIEW, NONE),
+            OverviewMode::Group(key) => (WHEELHOUSE_OVERVIEW_GROUP, scene.groups.iter().position(|g| &g.key == key).unwrap_or(NONE)),
+        };
+        let camera = window.drawn_camera(now_ms);
+        let stretch = window.stretch();
+        let view = camera.unwrap_or(Camera { cx: 0.0, cy: 0.0, w: 1.0 }).view(scene.options.aspect);
+        let value = WheelhouseOverviewFrame {
+            mode,
+            group,
+            view_mode: match scene.options.mode {
+                ViewMode::Rows => WHEELHOUSE_OVERVIEW_ROWS,
+                ViewMode::Grid => WHEELHOUSE_OVERVIEW_GRID,
+            },
+            flying: (window.flying(now_ms) || window.morphing(now_ms) || window.moving()) as u32,
+            settled: window.settled(now_ms) as u32,
+            has_view: camera.is_some() as u32,
+            view: view.into(),
+            bounds: scene.bounds.into(),
+            tiles: tiles.as_ptr(),
+            tile_count: tiles.len(),
+            groups: groups.as_ptr(),
+            group_count: groups.len(),
+            regions: regions.as_ptr(),
+            region_count: regions.len(),
+            stretch_group: stretch.and_then(|s| s.group).unwrap_or(NONE),
+            stretch_x: stretch.map_or(0.0, |s| s.x),
+            stretch_y: stretch.map_or(0.0, |s| s.y),
+            zoomable: window.zoomable() as u32,
+            fits_all: window.fits_all() as u32,
+        };
+        Ok(give(value, (tiles, groups, regions)))
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_overview_frame_free(frame: *mut WheelhouseOverviewFrame) {
+    take::<_, FrameKeep>(frame)
+}

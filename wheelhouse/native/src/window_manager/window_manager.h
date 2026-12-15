@@ -1,0 +1,468 @@
+// Copyright (c) Epic Games Tools
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/)
+
+#ifndef WINDOW_MANAGER_H
+#define WINDOW_MANAGER_H
+
+////////////////////////////////
+//~ rjf: Graphics System Info
+
+typedef struct WM_SystemInfo WM_SystemInfo;
+struct WM_SystemInfo
+{
+  F32 double_click_time;
+  F32 caret_blink_time;
+  F32 default_refresh_rate;
+  // The system wants scroll bars shown all the time (macOS: "Show scroll
+  // bars: Always", or "Automatically" with a mouse attached). Other
+  // platforms have no such preference and leave it 0.
+  B32 scroll_bars_always_shown;
+};
+
+////////////////////////////////
+//~ rjf: Window Types
+
+typedef U32 WM_WindowFlags;
+enum
+{
+  WM_WindowFlag_CustomBorder       = (1<<0),
+  WM_WindowFlag_UseDefaultPosition = (1<<1),
+};
+
+typedef struct WM_Window WM_Window;
+struct WM_Window
+{
+  U64 u64[1];
+};
+
+////////////////////////////////
+//~ rjf: External Window Types
+
+typedef struct WM_ExtWindow WM_ExtWindow;
+struct WM_ExtWindow
+{
+  U64 u64[1];
+};
+
+////////////////////////////////
+//~ Native Surface Types
+
+// What a render backend needs from a window to present into it: the
+// connection and the OS-level window or layer. Render backends read windows
+// only through this, never through a window manager's own state.
+typedef enum WM_NativeSurfaceKind
+{
+  WM_NativeSurfaceKind_Null,
+  WM_NativeSurfaceKind_X11,
+  WM_NativeSurfaceKind_Wayland,
+  WM_NativeSurfaceKind_Win32,
+  WM_NativeSurfaceKind_Cocoa,
+}
+WM_NativeSurfaceKind;
+
+typedef struct WM_NativeSurface WM_NativeSurface;
+struct WM_NativeSurface
+{
+  WM_NativeSurfaceKind kind;
+  union
+  {
+    // display is a Display *; window and visual_id are XIDs.
+    struct { void *display; U64 window; U64 visual_id; B32 transparent; } x11;
+    // display is a wl_display *, surface a wl_surface *.
+    struct { void *display; void *surface; B32 popup; } wayland;
+    struct { void *hwnd; } win32;
+    // view is an NSView *, layer its CAMetalLayer *.
+    struct { void *view; void *layer; } cocoa;
+  };
+};
+
+////////////////////////////////
+//~ rjf: Monitor Types
+
+typedef struct WM_Monitor WM_Monitor;
+struct WM_Monitor
+{
+  U64 u64[1];
+};
+
+typedef struct WM_MonitorArray WM_MonitorArray;
+struct WM_MonitorArray
+{
+  WM_Monitor *v;
+  U64 count;
+};
+
+////////////////////////////////
+//~ rjf: Cursor Types
+
+typedef enum WM_Cursor
+{
+  WM_Cursor_Pointer,
+  WM_Cursor_IBar,
+  WM_Cursor_LeftRight,
+  WM_Cursor_UpDown,
+  WM_Cursor_DownRight,
+  WM_Cursor_UpRight,
+  WM_Cursor_UpDownLeftRight,
+  WM_Cursor_HandPoint,
+  WM_Cursor_Disabled,
+  WM_Cursor_COUNT,
+}
+WM_Cursor;
+
+////////////////////////////////
+//~ rjf: Generated Code
+
+#include "window_manager/generated/window_manager.meta.h"
+
+////////////////////////////////
+//~ rjf: Event Types
+
+typedef enum WM_EventKind
+{
+  WM_EventKind_Null,
+  WM_EventKind_Press,
+  WM_EventKind_Release,
+  WM_EventKind_MouseMove,
+  WM_EventKind_Text,
+  WM_EventKind_Scroll,
+  WM_EventKind_WindowLoseFocus,
+  WM_EventKind_WindowClose,
+  WM_EventKind_FileDrop,
+  WM_EventKind_Wakeup,
+  WM_EventKind_MenuCommand,
+  WM_EventKind_MenuOpen,
+  // A pinch on a trackpad: `delta.x` is how much it grew (0.1 is a tenth
+  // bigger), at `pos`. macOS only for now.
+  WM_EventKind_Magnify,
+  WM_EventKind_PopupDismissed, // the compositor dismissed the owner's popup menu
+  WM_EventKind_COUNT
+}
+WM_EventKind;
+
+typedef U32 WM_Modifiers;
+enum
+{
+  WM_Modifier_Ctrl  = (1<<0),
+  WM_Modifier_Shift = (1<<1),
+  WM_Modifier_Alt   = (1<<2),
+  WM_Modifier_Super = (1<<3),
+};
+
+#if OS_MAC
+# define WM_Modifier_Accel WM_Modifier_Super
+#else
+# define WM_Modifier_Accel WM_Modifier_Ctrl
+#endif
+
+typedef enum WM_MenuItemKind
+{
+  WM_MenuItemKind_Null,
+  WM_MenuItemKind_Command,
+  WM_MenuItemKind_Separator,
+}
+WM_MenuItemKind;
+
+typedef struct WM_MenuItem WM_MenuItem;
+struct WM_MenuItem
+{
+  WM_MenuItemKind kind;
+  String8 label;
+  String8 command_name;
+  WM_Key shortcut_key;
+  WM_Modifiers shortcut_modifiers;
+  B32 disabled;
+};
+
+typedef struct WM_Menu WM_Menu;
+struct WM_Menu
+{
+  String8 label;
+  U64 item_count;
+  WM_MenuItem *items;
+};
+
+typedef struct WM_MenuArray WM_MenuArray;
+struct WM_MenuArray
+{
+  U64 count;
+  WM_Menu *menus;
+};
+
+typedef struct WM_Event WM_Event;
+struct WM_Event
+{
+  WM_Event *next;
+  WM_Event *prev;
+  U64 timestamp_us;
+  WM_Window window;
+  WM_EventKind kind;
+  WM_Modifiers modifiers;
+  WM_Key key;
+  B32 is_repeat;
+  B32 right_sided;
+  U32 character;
+  WM_Key source_key; // physical source of text; Null for composition/synthetic text
+  U32 repeat_count;
+  String8 string;
+  Vec2F32 pos;
+  Vec2F32 delta;
+  B32 scroll_is_precise;
+  String8List strings;
+};
+
+typedef struct WM_EventList WM_EventList;
+struct WM_EventList
+{
+  U64 count;
+  WM_Event *first;
+  WM_Event *last;
+  U64 wait_time_us; // blocking native event wait, where measured (currently macOS)
+  B32 frame_ready; // presentation wake only; does not dirty other windows
+};
+
+////////////////////////////////
+//~ rjf: Application-Defined Frame Hook Forward Declaration
+
+internal B32 frame(void);
+
+////////////////////////////////
+//~ rjf: Handle Type Helpers
+
+internal WM_Window wm_window_zero(void);
+internal B32 wm_window_match(WM_Window a, WM_Window b);
+internal B32 wm_monitor_match(WM_Monitor a, WM_Monitor b);
+
+////////////////////////////////
+//~ rjf: Event Functions (Helpers, Implemented Once)
+
+internal String8 wm_string_from_event_kind(WM_EventKind kind);
+internal void wm_set_wait_deadline(U64 until_us);
+internal U64 wm_take_wait_timeout_us(void);
+internal void wm_count_wakeup(void);
+internal U64 wm_wakeups_sent(void);
+internal String8List wm_string_list_from_modifiers(Arena *arena, WM_Modifiers flags);
+internal String8 wm_string_from_modifiers_key(Arena *arena, WM_Modifiers modifiers, WM_Key key);
+internal U32 wm_codepoint_from_modifiers_and_key(WM_Modifiers flags, WM_Key key);
+internal void wm_eat_event(WM_EventList *events, WM_Event *event);
+internal B32 wm_key_press(WM_EventList *events, WM_Window window, WM_Modifiers modifiers, WM_Key key);
+internal B32 wm_key_release(WM_EventList *events, WM_Window window, WM_Modifiers modifiers, WM_Key key);
+internal B32 wm_text(WM_EventList *events, WM_Window window, U32 character);
+internal WM_EventList wm_event_list_copy(Arena *arena, WM_EventList *src);
+internal void wm_event_list_concat_in_place(WM_EventList *dst, WM_EventList *to_push);
+internal WM_Event *wm_event_list_push_new(Arena *arena, WM_EventList *evts, WM_EventKind kind);
+
+////////////////////////////////
+//~ rjf: @os_hooks Main Initialization API (Implemented Per-OS)
+
+// Returns 0 if this window manager cannot start here (no display, no
+// compositor). Where several are built in, it chooses one: see
+// window_manager_inc.c.
+internal B32 wm_init(CmdLine *cmdln);
+
+////////////////////////////////
+//~ rjf: @os_hooks Graphics System Info (Implemented Per-OS)
+
+internal WM_SystemInfo *wm_get_system_info(void);
+
+////////////////////////////////
+//~ rjf: @os_hooks Clipboards (Implemented Per-OS)
+
+// Application effects: destination 0 = standard, 1 = selection; clear is explicit.
+// Return false for unsupported destinations or native write failures. No reads.
+internal B32     wm_apply_clipboard_write(U32 destination, B32 clear, String8 text);
+typedef struct WM_ClipboardIO WM_ClipboardIO;
+struct WM_ClipboardIO
+{
+  void *user;
+  void (*write)(void *user, String8 text);
+  String8 (*read)(void *user, Arena *arena);
+  // Optional: rich writes; without it, write gets their plain text.
+  void (*write_rich)(void *user, String8 text, String8 html);
+};
+global WM_ClipboardIO wm_clipboard_io; // optional OS-boundary override for diagnostics
+// html empty: plain text only.
+internal void wm_set_clipboard_text_impl(String8 string, String8 html);
+internal String8 wm_get_clipboard_text_impl(Arena *arena);
+internal void    wm_set_clipboard_text(String8 string);
+// Plain text, and HTML for apps that paste rich text.
+internal void    wm_set_clipboard_rich_text(String8 text, String8 html);
+// Windows' "HTML Format": an HTML fragment in the envelope whose header gives
+// its byte offsets.
+internal String8 wm_cf_html_from_fragment(Arena *arena, String8 fragment);
+internal String8 wm_get_clipboard_text(Arena *arena);
+// Selection ("primary") buffer, distinct from the standard clipboard: set on
+// text selection, pasted by middle-click. On macOS this is the shared named
+// pasteboard `com.mitchellh.ghostty.selection` so selections interoperate with
+// Ghostty and cmux.
+internal void    wm_set_selection_text(String8 string);
+internal String8 wm_get_selection_text(Arena *arena);
+
+////////////////////////////////
+//~ rjf: @os_hooks Windows (Implemented Per-OS)
+
+internal WM_Window      wm_window_open(Rng2F32 rect, WM_WindowFlags flags, String8 title);
+internal void           wm_window_close(WM_Window window);
+internal void           wm_window_set_title(WM_Window window, String8 title);
+// Window managers that take the icon from the window, rather than from a bundle or resource, get these RGBA8 pixels.
+internal void           wm_set_application_icon(Vec2S32 dim, U8 *rgba);
+internal void           wm_window_first_paint(WM_Window window);
+internal void           wm_window_focus(WM_Window window);
+internal B32            wm_window_is_focused(WM_Window window);
+internal B32            wm_window_is_fullscreen(WM_Window window);
+internal void           wm_window_set_fullscreen(WM_Window window, B32 fullscreen);
+internal B32            wm_window_is_maximized(WM_Window window);
+internal void           wm_window_set_maximized(WM_Window window, B32 maximized);
+internal B32            wm_window_is_minimized(WM_Window window);
+internal void           wm_window_set_minimized(WM_Window window, B32 minimized);
+internal void           wm_window_bring_to_front(WM_Window window);
+internal void           wm_window_set_monitor(WM_Window window, WM_Monitor monitor);
+internal void           wm_window_clear_custom_border_data(WM_Window handle);
+internal void           wm_window_push_custom_title_bar(WM_Window handle, F32 thickness);
+internal void           wm_window_push_custom_edges(WM_Window handle, F32 thickness);
+internal void           wm_window_push_custom_title_bar_client_area(WM_Window handle, Rng2F32 rect);
+internal B32            wm_window_should_draw_custom_title_bar_controls(WM_Window window);
+internal F32            wm_window_native_title_bar_left_padding(WM_Window window);
+internal Rng2F32        wm_rect_from_window(WM_Window window);
+internal Rng2F32        wm_client_rect_from_window(WM_Window window);
+internal F32            wm_dpi_from_window(WM_Window window);
+internal F32            wm_layout_scale_from_window(WM_Window window);
+internal F32            wm_backing_scale_from_window(WM_Window window);
+// For a zero window, the connection alone: kind and display, as a render
+// backend needs before the first window opens.
+internal WM_NativeSurface wm_native_surface(WM_Window window);
+#if OS_LINUX && !WM_STUB
+// Popups can only use an ARGB visual that the active renderer can present to.
+internal B32              wm_x11_has_argb_visual(U64 visual_id);
+internal void             wm_x11_set_popup_visual(U64 visual_id);
+#endif
+// The frame loop calls this after r_window_end_frame has handed a frame to
+// the window: the window manager may now tell the compositor the frame for
+// its last configure exists (X11: the _NET_WM_SYNC_REQUEST counter).
+internal void           wm_window_presented(WM_Window window);
+// Frame admission for render backends whose display opportunities come from
+// the surface rather than the swap chain (Wayland's frame callbacks), with
+// r_window_frame_ready's and r_window_frame_pending's meanings. Window
+// managers without such a signal are always ready and never pending.
+internal B32            wm_window_frame_ready(WM_Window window);
+internal B32            wm_window_frame_pending(WM_Window window);
+// A window's popups: ephemeral, borderless windows that show parts of the
+// owner's UI past the owner's edges (menus, tooltips, cards). They never take
+// focus; their input arrives as the owner's events, in owner coordinates. An
+// owner may have several; each closes with wm_window_close or with its owner.
+// Zero where the window manager has no popups.
+// Closing a popup or its owner invalidates the popup handle. Unequip the
+// renderer before closing the popup and discard the handle after close.
+// `layer` orders them and says how they behave (WM_PopupLayer).
+typedef enum WM_PopupLayer
+{
+  WM_PopupLayer_Card,    // above the owner only; stays while the app is inactive
+  WM_PopupLayer_Menu,    // above other windows; hides while the app is inactive
+  WM_PopupLayer_Tooltip, // above menus
+}
+WM_PopupLayer;
+internal WM_Window      wm_window_popup_open(WM_Window owner, U32 layer);
+// How a window manager that places popups itself may move one that would
+// not fit (xdg_positioner's constraint adjustments).
+typedef enum WM_PopupAdjust
+{
+  WM_PopupAdjust_SlideX = (1<<0),
+  WM_PopupAdjust_SlideY = (1<<1),
+  WM_PopupAdjust_FlipX  = (1<<2),
+  WM_PopupAdjust_FlipY  = (1<<3),
+}
+WM_PopupAdjust;
+// Shows a popup at `rect`, in its owner's client coordinates, or hides it.
+// `anchor` is what it belongs to (the button a menu opened from; empty: the
+// rect itself), which flips mirror around. Where wm_window_popup_bounds is
+// known the UI has already fitted the rect and it is used as is; elsewhere
+// the window manager fits it with `adjust` (WM_PopupAdjust).
+internal void           wm_window_popup_place(WM_Window popup, B32 shown, Rng2F32 rect, Rng2F32 anchor, U32 adjust);
+// Where the popup really is, in owner client coordinates. It may differ from
+// the rect asked for, and lag it, where the window manager fits popups
+// itself; the UI then moves what it shows to match. Empty while unknown.
+// Empty until the first configure on an asynchronous backend.
+internal Rng2F32        wm_window_popup_rect(WM_Window popup);
+// Blurs what lies behind `rect` (owner client coordinates, rounded by
+// `radius`), seen through the popup at `opacity`; an empty rect blurs nothing.
+internal void           wm_window_popup_blur(WM_Window popup, Rng2F32 rect, F32 radius, F32 opacity);
+// Where the popup takes the pointer: its parts' rects, in the coordinates of
+// the rect last placed. Elsewhere (the margin its parts' shadows draw in)
+// clicks go to whatever lies below. No rects: the whole popup. A tooltip
+// takes no input wherever its rects are. Window managers without input
+// regions keep the whole popup.
+internal void           wm_window_popup_input(WM_Window popup, Rng2F32 *rects, U64 count);
+// Where a popup may go, in the owner's client coordinates: the usable part of
+// the owner's screen, or the owner's client rect without popups. Where the
+// window manager won't say where the owner is (Wayland), a rect far past the
+// owner: the UI then places popups without fitting them, and the window
+// manager fits them with their adjustments (wm_window_popup_place).
+internal Rng2F32        wm_window_popup_bounds(WM_Window owner);
+
+////////////////////////////////
+//~ rjf: @os_hooks External Windows (Implemented Per-OS)
+
+internal WM_ExtWindow wm_focused_external_window(void);
+internal void         wm_focus_external_window(WM_ExtWindow ext_window);
+
+////////////////////////////////
+//~ rjf: @os_hooks Monitors (Implemented Per-OS)
+
+internal WM_MonitorArray wm_push_monitors_array(Arena *arena);
+internal WM_Monitor      wm_primary_monitor(void);
+internal WM_Monitor      wm_monitor_from_window(WM_Window window);
+internal String8         wm_name_from_monitor(Arena *arena, WM_Monitor monitor);
+internal Vec2F32         wm_dim_from_monitor(WM_Monitor monitor);
+internal F32             wm_dpi_from_monitor(WM_Monitor monitor);
+
+////////////////////////////////
+//~ rjf: @os_hooks Events (Implemented Per-OS)
+
+internal void           wm_send_wakeup_event(void);
+internal WM_EventList   wm_get_events(Arena *arena, B32 wait);
+internal WM_Modifiers   wm_get_modifiers(void);
+internal B32            wm_key_is_down(WM_Key key);
+internal Vec2F32        wm_mouse_from_window(WM_Window window);
+
+////////////////////////////////
+//~ Application menu policy (shared, also exercised without AppKit)
+
+internal U32 wm_menu_codepoint_from_key(WM_Key key);
+internal U64 wm_menu_hash(WM_MenuArray menus, B32 native);
+internal B32 wm_key_event_is_shell_owned(B32 native_menu_tracking);
+internal B32 wm_events_cancel_key_recording(WM_EventList *events);
+
+//~ @os_hooks Application Menu (Implemented Per-OS)
+
+internal void           wm_set_main_menu(WM_MenuArray menu_array);
+internal B32            wm_application_menu_bar_is_native(void);
+internal void           wm_set_preferred_window_decorations(B32 enabled);
+internal void           wm_set_preferred_native_menu_bar(B32 enabled);
+
+////////////////////////////////
+//~ rjf: @os_hooks Cursors (Implemented Per-OS)
+
+internal void           wm_set_cursor(WM_Cursor cursor);
+
+////////////////////////////////
+//~ rjf: @os_hooks Native User-Facing Graphical Messages (Implemented Per-OS)
+
+internal void           wm_graphical_message(B32 error, String8 title, String8 message);
+internal String8        wm_graphical_pick_file(Arena *arena, String8 initial_path);
+
+////////////////////////////////
+//~ rjf: @os_hooks Shell Operations
+
+internal void           wm_show_in_filesystem_ui(String8 path);
+internal void           wm_open_in_browser(String8 url);
+// The system asks for less motion (macOS Reduce Motion, Windows client
+// area animations off); animations that move things should cut instead.
+internal B32            wm_reduce_motion(void);
+// The system asks for less transparency (macOS Reduce Transparency, Windows
+// transparency effects off), or for more contrast (macOS Increase Contrast,
+// Windows high contrast); glass is capped for them (shell_glass.h).
+internal B32            wm_reduce_transparency(void);
+internal B32            wm_increase_contrast(void);
+
+#endif // WINDOW_MANAGER_H

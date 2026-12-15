@@ -1,0 +1,476 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
+// Exercise real native presentation admission in a running application. No
+// synthetic OS input: the existing mounted Jackstay diagnostics cover routing.
+#if OS_MAC
+internal B32
+uishell_presentation_wait(WM_Window window, R_Handle renderer)
+{
+  Temp scratch = scratch_begin(0, 0);
+  U64 end = now_time_us()+3000000;
+  while(!r_window_frame_ready(window, renderer) && now_time_us() < end)
+  {
+    wm_get_events(scratch.arena, 0);
+    r_window_request_frame(window, renderer, 1);
+    sleep_ms(1);
+  }
+  B32 ready = r_window_frame_ready(window, renderer);
+  scratch_end(scratch);
+  return ready;
+}
+
+internal void
+uishell_presentation_submit(WM_Window window, R_Handle renderer)
+{
+  R_PassList passes = {0};
+  r_begin_frame();
+  r_window_begin_frame(window, renderer);
+  r_window_submit(window, renderer, &passes);
+  r_window_end_frame(window, renderer);
+  wm_window_presented(window);
+  r_end_frame();
+}
+#endif
+
+// Exercise the nested tracking-loop path without synthesizing OS input. The
+// real AppKit window changes continuously, and the real resize/display clocks
+// must present before the tracking scope ends, not only after mouse release.
+internal B32
+uishell_live_resize_diagnostics(void)
+{
+#if OS_MAC
+  RD_WindowState *ws=rd_state->first_window_state;
+  if(ws == &rd_nil_window_state) { return 0; }
+  MAC_WM_Window *window=mac_wm_window_from_handle(ws->os);
+  R_MTL_Window *renderer=r_mtl_window_from_handle(ws->r);
+  if(!renderer->display_link) { return 0; }
+  if(r_mtl_state->presentation_log_fd<0)
+  { r_mtl_state->presentation_log_fd = open("/dev/null", O_WRONLY); }
+  U64 first=r_mtl_state->presentation_log_serial;
+  U64 depth=rd_state->frame_depth;
+  // AppKit normally enters tracking from inside wm_get_events in rd_frame.
+  rd_state->frame_depth=1;
+  rd_request_frame();
+  ws->render_pending = 1;
+  NSSize original=window->ns_window.contentView.frame.size;
+  __block U32 step=0;
+  NSTimer *timer=[NSTimer timerWithTimeInterval:.001 repeats:YES block:^(NSTimer *t) {
+    step++;
+    [window->ns_window setContentSize:NSMakeSize(700+step%180,500+step%100)];
+  }];
+  [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
+  [window->delegate windowWillStartLiveResize:0];
+  U64 end=now_time_us()+750000;
+  while(now_time_us()<end)
+    [[NSRunLoop mainRunLoop] runMode:NSEventTrackingRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:.01]];
+  U64 during=r_mtl_state->presentation_log_serial-first;
+  [timer invalidate];
+  [window->delegate macLiveResizeStopDisplayLink];
+  rd_state->frame_depth=depth;
+  [window->ns_window setContentSize:original];
+  fprintf(stderr,"live resize: %llu submissions during %u geometry changes: %s\n",during,step,during>=3?"passed":"FAILED");
+  return during>=3;
+#else
+  return 0;
+#endif
+}
+
+
+// A built frame is presented, or it leaves no trace. Drive the real loop with
+// the display link: a hover-like preview demand switches the visible workspace
+// to a new full-window surface, whose first build must not be marked drawn
+// unless it reached the screen.
+internal B32 update(void);
+internal R_Readback uishell_overview_benchmark_readback(Arena *arena, RD_WindowState *ws);
+global U64 uishell_skipped_frame_step;
+global U64 uishell_skipped_frame_demand_from;
+global U64 uishell_skipped_frame_forced;
+global U64 uishell_skipped_frame_unpresented;
+
+internal void
+uishell_skipped_frame_prepare(RD_WindowState *ws)
+{
+  uishell_skipped_frame_step += 1;
+  rd_request_frame();
+  if(uishell_skipped_frame_demand_from && uishell_skipped_frame_step >= uishell_skipped_frame_demand_from)
+  {
+    // Any recent demand makes every workspace build through a surface.
+    rd_workspace_preview_demand_push(ws, max_U64, 240.f);
+    // Input that arrived between display callbacks, before this fix.
+    if(uishell_skipped_frame_step == uishell_skipped_frame_demand_from && uishell_skipped_frame_forced)
+    { ws->render_ready = 0; }
+  }
+  if(!ws->render_ready) { uishell_skipped_frame_unpresented += 1; }
+}
+
+// Pixels brighter than the stage's clear colour.
+internal U64
+uishell_skipped_frame_lit_pixels(R_Readback image)
+{
+  U64 lit = 0;
+  for(U64 i = 0; i+3 < image.data.size; i += 4)
+  {
+    U8 *p = image.data.str+i;
+    if(p[0] > 8 || p[1] > 8 || p[2] > 8) { lit += 1; }
+  }
+  return lit;
+}
+
+internal B32
+uishell_skipped_frame_diagnostics(void)
+{
+#if OS_MAC
+  RD_WindowState *ws = rd_state->first_window_state;
+  if(ws == &rd_nil_window_state) { return 0; }
+  if(!r_mtl_window_from_handle(ws->r)->display_link)
+  { fprintf(stderr, "skipped frames: FAIL no display link\n"); return 0; }
+  Temp scratch = scratch_begin(0, 0);
+  B32 ok = 1;
+  rd_state->frame_replay.prepare_window = uishell_skipped_frame_prepare;
+  for(U64 i = 0; i < 30; i += 1) { update(); }
+  U64 baseline = uishell_skipped_frame_lit_pixels(uishell_overview_benchmark_readback(scratch.arena, ws));
+
+  // An unpresented build where the demand starts, then presented frames.
+  uishell_skipped_frame_forced = 1;
+  uishell_skipped_frame_demand_from = uishell_skipped_frame_step+1;
+  for(U64 i = 0; i < 10; i += 1) { update(); }
+  U64 after = uishell_skipped_frame_lit_pixels(uishell_overview_benchmark_readback(scratch.arena, ws));
+  B32 kept = baseline > 0 && after*10 >= baseline*9;
+  fprintf(stderr, "skipped frames: stage lit pixels %llu before demand, %llu after an unpresented first surface frame: %s\n",
+          baseline, after, kept ? "passed" : "FAILED");
+  ok = ok && kept;
+
+  // Wakes far faster than the display: every build must have a drawable.
+  uishell_skipped_frame_forced = 0;
+  uishell_skipped_frame_unpresented = 0;
+  NSTimer *timer = [NSTimer timerWithTimeInterval:.001 repeats:YES block:^(NSTimer *t) { wm_send_wakeup_event(); }];
+  [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
+  U64 steps = uishell_skipped_frame_step, end = now_time_us()+500000;
+  while(now_time_us() < end) { update(); }
+  [timer invalidate];
+  steps = uishell_skipped_frame_step-steps;
+  fprintf(stderr, "skipped frames: %llu of %llu builds under 1 kHz wakes had no drawable: %s\n",
+          uishell_skipped_frame_unpresented, steps, uishell_skipped_frame_unpresented == 0 ? "passed" : "FAILED");
+  ok = ok && uishell_skipped_frame_unpresented == 0 && steps > 0;
+
+  // A covered window may get no display callbacks; its frames must not wait
+  // for them, though with no drawable they come paced, as unseen frames do.
+  MAC_WM_Window *native = mac_wm_window_from_handle(ws->os);
+  NSWindow *cover = [[NSWindow alloc] initWithContentRect:[native->ns_window frame] styleMask:NSWindowStyleMaskBorderless
+                                                  backing:NSBackingStoreBuffered defer:NO];
+  [cover setReleasedWhenClosed:NO];
+  [cover setOpaque:YES];
+  [cover setBackgroundColor:[NSColor blackColor]];
+  [cover setLevel:NSFloatingWindowLevel];
+  [cover orderFrontRegardless];
+  U64 occlusion_deadline = now_time_us()+3000000;
+  while(([native->ns_window occlusionState] & NSWindowOcclusionStateVisible) && now_time_us() < occlusion_deadline)
+  { [[NSRunLoop mainRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:.01]]; }
+  if([native->ns_window occlusionState] & NSWindowOcclusionStateVisible)
+  { fprintf(stderr, "skipped frames: occlusion not reported here; covered-window check skipped\n"); }
+  else
+  {
+    // Shorter than the relink interval, so the link the later checks use
+    // isn't one made while the window was covered.
+    U64 begin = now_time_us(), builds = 0;
+    while(now_time_us()-begin < R_MTL_DISPLAY_RELINK_INTERVAL_US/2) { update(); builds += 1; }
+    U64 elapsed = now_time_us()-begin;
+    B32 prompt = builds >= (elapsed/RD_UNSEEN_FRAME_INTERVAL_US)/2;
+    fprintf(stderr, "skipped frames: a covered window built %llu times in %llu ms: %s\n", builds, elapsed/1000, prompt ? "passed" : "FAILED");
+    ok = ok && prompt;
+  }
+  [cover close];
+  [cover release];
+
+  // A display link that stops firing for a visible window: builds wait for
+  // it only up to the limit, so they neither stall nor spin.
+  R_MTL_Window *mtl_window = r_mtl_window_from_handle(ws->r);
+  U64 visible_deadline = now_time_us()+3000000;
+  while(!([native->ns_window occlusionState] & NSWindowOcclusionStateVisible) && now_time_us() < visible_deadline)
+  { [[NSRunLoop mainRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:.01]]; }
+  // One that stays stopped past the relink interval is replaced, and its
+  // window presents again once a link fires.
+  CAMetalDisplayLink *stopped_link = [mtl_window->display_link retain];
+  mtl_window->display_delegate->window = 0;
+  {
+    U64 begin = now_time_us();
+    for(U64 i = 0; i < 20; i += 1) { update(); }
+    U64 elapsed = now_time_us()-begin;
+    B32 paced = elapsed >= 1000000 && elapsed < 4000000;
+    fprintf(stderr, "skipped frames: 20 builds of a window whose display link stopped took %llu ms: %s\n", elapsed/1000, paced ? "passed" : "FAILED");
+    ok = ok && paced;
+  }
+  B32 relinked = mtl_window->display_link != stopped_link;
+  fprintf(stderr, "skipped frames: a display link stopped for over %llu ms is replaced: %s\n",
+          (U64)R_MTL_DISPLAY_RELINK_INTERVAL_US/1000, relinked ? "passed" : "FAILED");
+  ok = ok && relinked;
+  [stopped_link release];
+  mtl_window->display_delegate->window = mtl_window;
+  {
+    U64 steps_before = uishell_skipped_frame_step, unpresented_before = uishell_skipped_frame_unpresented;
+    for(U64 i = 0; i < 20; i += 1) { update(); }
+    B32 resumed = uishell_skipped_frame_step-steps_before > uishell_skipped_frame_unpresented-unpresented_before;
+    fprintf(stderr, "skipped frames: presentation resumes once the link fires: %s\n", resumed ? "passed" : "FAILED");
+    ok = ok && resumed;
+  }
+  // A link that keeps firing is kept.
+  {
+    CAMetalDisplayLink *firing_link = mtl_window->display_link;
+    U64 steps_before = uishell_skipped_frame_step, unpresented_before = uishell_skipped_frame_unpresented;
+    B32 visible = !!([native->ns_window occlusionState] & NSWindowOcclusionStateVisible);
+    U64 begin = now_time_us();
+    while(now_time_us()-begin < 2*R_MTL_DISPLAY_RELINK_INTERVAL_US) { update(); }
+    B32 kept = mtl_window->display_link == firing_link;
+    U64 steps = uishell_skipped_frame_step-steps_before, unpresented = uishell_skipped_frame_unpresented-unpresented_before;
+    fprintf(stderr, "skipped frames: a firing display link is kept (%llu of %llu builds unpresented, visible %d then %d): %s\n",
+            unpresented, steps, visible, !!([native->ns_window occlusionState] & NSWindowOcclusionStateVisible), kept ? "passed" : "FAILED");
+    ok = ok && kept;
+  }
+  rd_state->frame_replay.prepare_window = 0;
+  scratch_end(scratch);
+  return ok;
+#else
+  fprintf(stderr, "skipped frame diagnostics require macOS\n");
+  return 0;
+#endif
+}
+
+// Frames no window can present (each covered, or its display asleep, with no
+// drawable coming) build unseen, and an unseen build doesn't use up the
+// request. They must come paced, about every RD_UNSEEN_FRAME_INTERVAL_US, not
+// back to back; input still wakes the pump at once.
+global U64 uishell_unseen_frame_builds;
+
+internal void
+uishell_unseen_frame_prepare(RD_WindowState *ws)
+{
+  // Input, such as the pointer passing over the window, rightly wakes builds.
+  if(ws->ui_events.count == 0) { uishell_unseen_frame_builds += 1; }
+  // Something on screen keeps asking, as an animation does.
+  rd_request_frame();
+}
+
+internal B32
+uishell_unseen_frame_diagnostics(void)
+{
+  if(rd_state->first_window_state == &rd_nil_window_state) { return 0; }
+  B32 ok = 1;
+  rd_state->frame_replay.prepare_window = uishell_unseen_frame_prepare;
+  rd_state->frame_replay.no_presentation = 1;
+  update();
+  U64 expected = 1000000/RD_UNSEEN_FRAME_INTERVAL_US;
+  {
+    U64 builds_before = uishell_unseen_frame_builds;
+    U64 begin = now_time_us();
+    while(now_time_us()-begin < 1000000) { update(); }
+    U64 builds = uishell_unseen_frame_builds-builds_before;
+    B32 paced = builds >= expected/3 && builds <= expected*2;
+    fprintf(stderr, "unseen frames: %llu builds in 1 s with no window able to present, about %llu expected: %s\n",
+            (unsigned long long)builds, (unsigned long long)expected, paced ? "passed" : "FAILED");
+    ok = ok && paced;
+  }
+  {
+    wm_send_wakeup_event();
+    U64 begin = now_time_us();
+    update();
+    U64 elapsed = now_time_us()-begin;
+    B32 prompt = elapsed < RD_UNSEEN_FRAME_INTERVAL_US*3/4;
+    fprintf(stderr, "unseen frames: a wake builds after %llu ms: %s\n", (unsigned long long)elapsed/1000, prompt ? "passed" : "FAILED");
+    ok = ok && prompt;
+  }
+  rd_state->frame_replay.no_presentation = 0;
+  rd_state->frame_replay.prepare_window = 0;
+  return ok;
+}
+
+// An idle window builds no frames: nothing asks for one because time passed,
+// only because something changed or is due. Builds are counted, not
+// presentations, so the count doesn't depend on the display.
+global U64 uishell_idle_frame_builds;
+global U64 uishell_idle_frame_presented;
+global U64 uishell_idle_frame_most_requested;
+global U64 uishell_idle_frame_until_us;
+
+internal void
+uishell_idle_frame_prepare(RD_WindowState *ws)
+{
+  uishell_idle_frame_presented += ws->render_ready;
+  // The frame the run's own timed request builds at its end isn't counted.
+  if(now_time_us() < uishell_idle_frame_until_us)
+  {
+    uishell_idle_frame_builds += 1;
+    uishell_idle_frame_most_requested = Max(uishell_idle_frame_most_requested, rd_state->num_frames_requested);
+  }
+}
+
+// Frames built in the real loop over the next `duration_us`. A timed request
+// for its end lets the pump wait for nothing else.
+internal U64
+uishell_idle_frame_run(U64 duration_us)
+{
+  // A window that can't present (a CI runner's, with no display) never uses
+  // up a request, and builds it again paced (RD_UNSEEN_FRAME_INTERVAL_US) for
+  // as long as it waits. Requests left from before a run that presented
+  // nothing are dropped, so a run counts only what is asked for in it.
+  if(uishell_idle_frame_presented == 0)
+  {
+    rd_state->num_frames_requested = 0;
+    for(RD_WindowState *w = rd_state->first_window_state; w != &rd_nil_window_state; w = w->order_next) { w->render_pending = 0; }
+  }
+  uishell_idle_frame_presented = 0;
+  uishell_idle_frame_most_requested = 0;
+  U64 before = uishell_idle_frame_builds;
+  uishell_idle_frame_until_us = now_time_us()+duration_us;
+  while(now_time_us() < uishell_idle_frame_until_us)
+  {
+    rd_request_frame_at(uishell_idle_frame_until_us);
+    update();
+  }
+  return uishell_idle_frame_builds-before;
+}
+
+internal B32
+uishell_idle_frame_diagnostics(void)
+{
+  if(rd_state->first_window_state == &rd_nil_window_state) { return 0; }
+  B32 ok = 1;
+  rd_state->frame_replay.prepare_window = uishell_idle_frame_prepare;
+  // Startup settles: its loads, layout and animations finish, within 10 s.
+  U64 settle_begin = now_time_us(), settle_builds = 0;
+  for(;;)
+  {
+    U64 builds = uishell_idle_frame_run(500000);
+    if(builds == 0 || now_time_us()-settle_begin > 10000000) { break; }
+    settle_builds += builds;
+  }
+  fprintf(stderr, "idle frames: startup built %llu frames over %llu ms\n",
+          (unsigned long long)settle_builds, (unsigned long long)(now_time_us()-settle_begin)/1000);
+  // An idle window's polls (the sidebar's every 250 ms) and the OS's own
+  // periodic events find nothing changed. Two builds allow for one stray OS
+  // event, such as a focus change from the X server as the window settles.
+  {
+    U64 builds = uishell_idle_frame_run(3000000);
+    B32 idle = builds <= 2;
+    fprintf(stderr, "idle frames: %llu frames built in 3 s of idling, at most 2 allowed: %s\n",
+            (unsigned long long)builds, idle ? "passed" : "FAILED");
+    ok = ok && idle;
+  }
+  // A wake from another thread with nothing behind it builds the frame it
+  // woke, and asks for no more. (macOS delivers it as an event; X11 and
+  // Windows as a wait that returns none.) Requests are counted, not builds:
+  // a window that can't present builds a wake's frame again, paced.
+  {
+    wm_send_wakeup_event();
+    U64 builds = uishell_idle_frame_run(500000);
+    B32 quiet = builds >= 1 && uishell_idle_frame_most_requested == 0;
+    fprintf(stderr, "idle frames: a bare wake built %llu frames, asking for at most %llu more: %s\n",
+            (unsigned long long)builds, (unsigned long long)uishell_idle_frame_most_requested, quiet ? "passed" : "FAILED");
+    ok = ok && quiet;
+  }
+  // What the sidebar's poll watches changes: a fact lapses a second in, and
+  // the poll's tick finds it gone.
+  {
+    String8 patch = str8_lit("{\"target\":{\"kind\":\"root\"},\"source_id\":\"idle-frame\","
+                             "\"set\":{\"idle-frame.lapsing\":{\"value\":{\"type\":\"text\",\"value\":\"lapsing\"},\"ttl_ms\":1000}},\"unset\":[]}");
+    B32 applied = uishell_sidebar_apply_live(0, patch.str, patch.size) == 1;
+    U64 applied_builds = uishell_idle_frame_run(500000);
+    U64 builds = uishell_idle_frame_run(1500000);
+    B32 woke = applied && builds > 0;
+    fprintf(stderr, "idle frames: a fact applied (%s, %llu frames, automation endpoint %s) then lapsing builds %llu frames: %s\n",
+            applied ? "applied" : "NOT APPLIED", (unsigned long long)applied_builds, uishell_ingress ? "running" : "NOT RUNNING",
+            (unsigned long long)builds, woke ? "passed" : "FAILED");
+    ok = ok && woke;
+  }
+  rd_state->frame_replay.prepare_window = 0;
+  return ok;
+}
+
+internal B32
+uishell_presentation_diagnostics(void)
+{
+#if OS_MAC
+  B32 ok = 1;
+#define PresentationCheck(test, text) do { if(!(test)) { fprintf(stderr, "presentation: FAIL %s\n", text); ok = 0; } } while(0)
+  Temp scratch = scratch_begin(0, 0);
+  for(RD_WindowState *w = rd_state->first_window_state; w != &rd_nil_window_state; w = w->order_next)
+  { r_window_request_frame(w->os, w->r, 0); }
+  WM_Window windows[2] = {wm_window_open(r2f32p(60, 80, 400, 300), 0, str8_lit("Presentation A")),
+                          wm_window_open(r2f32p(500, 80, 400, 300), 0, str8_lit("Presentation B"))};
+  R_Handle renderers[2] = {r_window_equip(windows[0]), r_window_equip(windows[1])};
+  for(U64 i = 0; i < 2; i += 1)
+  {
+    PresentationCheck(!r_window_frame_ready(windows[i], renderers[i]), "first frame waits for display admission");
+    wm_window_first_paint(windows[i]);
+    R_MTL_Window *native = r_mtl_window_from_handle(renderers[i]);
+    PresentationCheck(native->display_link != 0, "native display link exists");
+    r_window_request_frame(windows[i], renderers[i], 0);
+    PresentationCheck(!r_window_frame_ready(windows[i], renderers[i]), "cancel leaves no drawable");
+    PresentationCheck(native->display_link.paused, "idle link is paused");
+    r_window_request_frame(windows[i], renderers[i], 1);
+  }
+  for(U64 i = 0; i < 2; i += 1)
+  {
+    PresentationCheck(uishell_presentation_wait(windows[i], renderers[i]), "both windows independently become ready");
+    uishell_presentation_submit(windows[i], renderers[i]);
+    PresentationCheck(!r_window_frame_ready(windows[i], renderers[i]), "submit consumes the opportunity");
+    r_window_request_frame(windows[i], renderers[i], 0);
+  }
+  // The same pump can return input/content wakes while no drawable is ready.
+  wm_get_events(scratch.arena, 0);
+  wm_send_wakeup_event();
+  WM_EventList events = wm_get_events(scratch.arena, 1);
+  PresentationCheck(events.count > 0, "ordinary wake does not wait for presentation");
+  PresentationCheck(!events.frame_ready, "paused links do not generate display wakes");
+
+  MAC_WM_Window *window = mac_wm_window_from_handle(windows[0]);
+  [window->ns_window setContentSize:NSMakeSize(460, 320)];
+  r_window_request_frame(windows[0], renderers[0], 1);
+  PresentationCheck(uishell_presentation_wait(windows[0], renderers[0]), "resize produces a new opportunity");
+  R_MTL_Window *native = r_mtl_window_from_handle(renderers[0]);
+  PresentationCheck(native->ready_drawable.texture.width == (NSUInteger)native->drawable_size.x &&
+                    native->ready_drawable.texture.height == (NSUInteger)native->drawable_size.y,
+                    "drawable geometry follows resize");
+  uishell_presentation_submit(windows[0], renderers[0]);
+
+  WM_MonitorArray monitors = wm_push_monitors_array(scratch.arena);
+  for(U64 i = 0; i < monitors.count; i += 1)
+  {
+    wm_window_set_monitor(windows[0], monitors.v[i]);
+    r_window_request_frame(windows[0], renderers[0], 1);
+    PresentationCheck(uishell_presentation_wait(windows[0], renderers[0]), "display move resumes presentation");
+    PresentationCheck(native->display_hz == [[window->ns_window screen] maximumFramesPerSecond], "display rate follows window");
+    PresentationCheck(native->ready_drawable.texture.width == (NSUInteger)native->drawable_size.x &&
+                      native->ready_drawable.texture.height == (NSUInteger)native->drawable_size.y,
+                      "drawable follows backing scale");
+    uishell_presentation_submit(windows[0], renderers[0]);
+  }
+  wm_window_set_minimized(windows[0], 1);
+  // Miniaturization is an asynchronous AppKit/Dock transition.
+  U64 minimize_deadline = now_time_us()+3000000;
+  while(!wm_window_is_minimized(windows[0]) && now_time_us() < minimize_deadline)
+  { wm_get_events(scratch.arena, 0); sleep_ms(1); }
+  PresentationCheck(wm_window_is_minimized(windows[0]), "native minimization completed");
+  r_window_request_frame(windows[0], renderers[0], 1);
+  PresentationCheck(!r_window_frame_ready(windows[0], renderers[0]) && native->display_link.paused,
+                    "minimized window pauses without admitting a frame");
+  wm_window_set_minimized(windows[0], 0);
+  r_window_request_frame(windows[0], renderers[0], 1);
+  PresentationCheck(uishell_presentation_wait(windows[0], renderers[0]), "restored window becomes ready");
+  for(U64 i = 0; i < 2; i += 1)
+  {
+    // Close with an outstanding request/drawable; callbacks must be invalidated
+    // before the native renderer's window allocation can be reused.
+    r_window_unequip(windows[i], renderers[i]);
+    wm_window_close(windows[i]);
+  }
+  wm_get_events(scratch.arena, 0);
+  scratch_end(scratch);
+#undef PresentationCheck
+  fprintf(stderr, "presentation diagnostics %s\n", ok ? "passed" : "failed");
+  return ok;
+#else
+  fprintf(stderr, "presentation diagnostics require macOS\n");
+  return 0;
+#endif
+}

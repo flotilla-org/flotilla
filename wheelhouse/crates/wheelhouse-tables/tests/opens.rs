@@ -1,0 +1,245 @@
+//! A subject's opens, from the Facets its row and its Facet rows describe,
+//! grouped by the presentation each opens: each is a Facet of the subject's
+//! own, which its primary opens on as Agent Opens As picks and switches
+//! among in place; none is a Slot of its own.
+
+mod support;
+
+use serde_json::json;
+use support::*;
+use wheelhouse_core::sidebar::{Action, HostEffect, Workspace};
+use wheelhouse_core::suggested_layout::{AgentOpensAs, CommandLine, LocalRecipe};
+use wheelhouse_core::{EntityRef, MetadataPatch, MetadataTarget, MetadataValue, WorkspaceId};
+
+/// Opens `subject`'s workspace as the host does.
+fn open(fleet: &mut Fleet, subject: &EntityRef) -> WorkspaceId {
+    let effects = fleet.sidebar.dispatch(Action::Activate { entity: subject.clone() }).unwrap();
+    let [HostEffect::Materialize { request_id, .. }] = effects[..] else { panic!("expected materialize: {effects:?}") };
+    let workspace = wheelhouse_core::tab_workspace_id(1);
+    fleet.sidebar.complete(request_id, Ok(Some(workspace)));
+    fleet.sidebar.observe(vec![Workspace { id: workspace, position: 0, name: subject.id.clone(), selected: true }], vec![]);
+    workspace
+}
+
+/// The workspace's slots, and what its primary opens now.
+fn opened(fleet: &mut Fleet, workspace: WorkspaceId) -> (Vec<String>, LocalRecipe) {
+    let slots = fleet.sidebar.slots(workspace).unwrap().into_iter().map(|slot| slot.key).collect();
+    let plan = fleet.sidebar.plan_slot(workspace, "primary", "").unwrap();
+    (slots, plan.update.expect("the primary opens").resolution.recipe)
+}
+
+fn attaching(address: &str) -> LocalRecipe {
+    LocalRecipe::Command { line: CommandLine::Shell(format!("flotilla attach {address}")), cwd: None }
+}
+
+/// The primary's Facets, and whether each is ready.
+fn facets(fleet: &Fleet, workspace: WorkspaceId) -> Vec<(String, bool)> {
+    fleet.sidebar.slot_facets(workspace, "primary").unwrap().into_iter().map(|facet| (facet.name, facet.ready)).collect()
+}
+
+/// The value `patches` set `key` to on `subject`.
+fn published(patches: &[MetadataPatch], subject: &EntityRef, key: &str) -> Option<MetadataValue> {
+    let of = |patch: &&MetadataPatch| matches!(&patch.target, MetadataTarget::Entity(entity) if entity.kind == subject.kind && entity.id == subject.id);
+    patches.iter().filter(of).find_map(|patch| patch.set.get(key)).map(|update| update.value.clone())
+}
+
+fn binding() -> LocalRecipe {
+    LocalRecipe::CleatBinding { scope: "vessel/v1".into(), name: "vessel/v1/cleat/default".into(), session: "cleat-t1".into() }
+}
+
+fn conversing() -> LocalRecipe {
+    LocalRecipe::AgentBinding { scope: "vessel/v1".into(), name: "vessel/v1/fearnought".into(), thread: "thread-1".into() }
+}
+
+fn ready(names: &[(&str, bool)]) -> Vec<(String, bool)> {
+    names.iter().map(|(name, ready)| (name.to_string(), *ready)).collect()
+}
+
+#[test]
+fn a_subject_opens_through_its_attach_command() {
+    let mut fleet = crewed();
+    let address = session_address("s1", "c1", "coder");
+    let subject = fleet.entity("session", &address);
+    assert_eq!(fleet.sidebar.detail_card(&subject).unwrap().primary_label, "Attach");
+    let workspace = open(&mut fleet, &subject);
+    assert_eq!(opened(&mut fleet, workspace), (vec!["primary".to_owned()], attaching(&address)));
+}
+
+/// A session's terminal has two routes, its Attach command and its Cleat
+/// session's Tender publication; it opens once, through whichever the
+/// Direct Cleat Attach setting prefers.
+#[test]
+fn a_sessions_terminal_opens_once_through_the_binding_or_the_command_as_direct_cleat_attach_says() {
+    let mut fleet = crewed();
+    fleet.rows("terminal_session", vec![terminal("t1", "s1", "Realised")]);
+    let address = session_address("s1", "c1", "coder");
+    let subject = fleet.entity("session", &address);
+    let workspace = open(&mut fleet, &subject);
+    let binding =
+        LocalRecipe::CleatBinding { scope: "vessel/v1".into(), name: "vessel/v1/cleat/default".into(), session: "cleat-t1".into() };
+    assert_eq!(opened(&mut fleet, workspace), (vec!["primary".to_owned()], binding));
+    fleet.sidebar.set_direct_attach(false);
+    assert_eq!(opened(&mut fleet, workspace), (vec!["primary".to_owned()], attaching(&address)));
+}
+
+/// A terminal in no vessel has no publication, only its host's paths,
+/// which open nothing from another machine.
+#[test]
+fn a_terminal_with_no_publication_leaves_its_session_opening_through_its_command() {
+    let mut fleet = crewed();
+    fleet.rows("terminal_session", vec![host_terminal("t1", "s1", "Realised")]);
+    let address = session_address("s1", "c1", "coder");
+    let subject = fleet.entity("session", &address);
+    let workspace = open(&mut fleet, &subject);
+    assert_eq!(opened(&mut fleet, workspace), (vec!["primary".to_owned()], attaching(&address)));
+}
+
+/// A presentation whose route Wheelhouse can't open is a Facet that isn't
+/// ready, and never the one the primary opens on.
+#[test]
+fn a_subject_opens_its_first_presentation_wheelhouse_can_open() {
+    let mut fleet = Fleet::new();
+    let mut schema = description("agent_session");
+    let conversation = json!({"recipe": "agent-session", "label": "Conversation", "presentation": "conversation",
+        "endpoint": {"thread": "resource.name"}});
+    schema["facets"] = json!([conversation, attach("terminal")]);
+    fleet.send("agent_session", json!({"type": "table", "schema": schema}));
+    fleet.rows("projects", vec![project("wheelhouse", "Wheelhouse")]);
+    fleet.rows("convoys", vec![convoy("c1", "wheelhouse", "coder", "Active")]);
+    fleet.rows("agent_session", vec![session("s1", "c1", "coder", "Live")]);
+    fleet.sidebar.set_agent_opens_as(AgentOpensAs::Conversation);
+    let address = session_address("s1", "c1", "coder");
+    let subject = fleet.entity("session", &address);
+    let workspace = open(&mut fleet, &subject);
+    assert_eq!(facets(&fleet, workspace), ready(&[("conversation", false), ("terminal", true)]));
+    assert_eq!(opened(&mut fleet, workspace), (vec!["primary".to_owned()], attaching(&address)));
+}
+
+/// An SDK crew's feeder is its conversation, which it opens on.
+#[test]
+fn an_sdk_crew_opens_on_its_conversation() {
+    let mut fleet = crewed();
+    fleet.rows("process", vec![feeder("p1", "s1", "Realised")]);
+    let subject = fleet.entity("session", &session_address("s1", "c1", "coder"));
+    let workspace = open(&mut fleet, &subject);
+    assert_eq!(facets(&fleet, workspace), ready(&[("terminal", true), ("conversation", true)]));
+    assert_eq!(opened(&mut fleet, workspace), (vec!["primary".to_owned()], conversing()));
+}
+
+/// A crew with a terminal and a conversation opens on the one Agent Opens
+/// As names, and switches to the other in place.
+#[test]
+fn a_crew_opens_on_the_facet_agent_opens_as_names_and_switches_in_place() {
+    let mut fleet = crewed();
+    fleet.rows("terminal_session", vec![terminal("t1", "s1", "Realised")]);
+    fleet.rows("process", vec![feeder("p1", "s1", "Realised")]);
+    let subject = fleet.entity("session", &session_address("s1", "c1", "coder"));
+    let workspace = open(&mut fleet, &subject);
+    assert_eq!(facets(&fleet, workspace), ready(&[("terminal", true), ("conversation", true)]));
+    fleet.sidebar.set_agent_opens_as(AgentOpensAs::Terminal);
+    assert_eq!(opened(&mut fleet, workspace), (vec!["primary".to_owned()], binding()));
+    fleet.sidebar.set_agent_opens_as(AgentOpensAs::Conversation);
+    assert_eq!(opened(&mut fleet, workspace), (vec!["primary".to_owned()], conversing()));
+    fleet.sidebar.set_agent_opens_as(AgentOpensAs::Terminal);
+    assert!(fleet.sidebar.set_slot_facet(workspace, "primary", "conversation").unwrap());
+    assert_eq!(opened(&mut fleet, workspace), (vec!["primary".to_owned()], conversing()));
+    // The terminal Facet opens through its Cleat publication before its command.
+    fleet.sidebar.set_agent_opens_as(AgentOpensAs::Conversation);
+    assert!(fleet.sidebar.set_slot_facet(workspace, "primary", "terminal").unwrap());
+    assert_eq!(opened(&mut fleet, workspace), (vec!["primary".to_owned()], binding()));
+}
+
+/// An ended feeder's conversation isn't ready, and says why; the primary
+/// opens on the terminal, else the command.
+#[test]
+fn an_ended_feeders_conversation_is_unavailable_and_the_primary_falls_back() {
+    let mut fleet = crewed();
+    let patches = fleet.rows("process", vec![feeder("p1", "s1", "Released")]);
+    let address = session_address("s1", "c1", "coder");
+    let subject = fleet.entity("session", &address);
+    let text = |value: &str| Some(MetadataValue::Text(value.into()));
+    assert_eq!(published(&patches, &subject, "layout.slot.conversation.state"), text("unavailable"));
+    assert_eq!(published(&patches, &subject, "layout.slot.conversation.reason"), text("the feeder has stopped"));
+    fleet.sidebar.set_agent_opens_as(AgentOpensAs::Conversation);
+    let workspace = open(&mut fleet, &subject);
+    assert_eq!(facets(&fleet, workspace), ready(&[("terminal", true), ("conversation", false)]));
+    assert_eq!(opened(&mut fleet, workspace), (vec!["primary".to_owned()], attaching(&address)));
+    fleet.rows("terminal_session", vec![terminal("t1", "s1", "Realised")]);
+    assert_eq!(opened(&mut fleet, workspace), (vec!["primary".to_owned()], binding()));
+}
+
+/// A convoy's slot of member `name`, the session in role `role`.
+fn member(name: &str, role: &str) -> String {
+    format!("host-feta-convoy-c1-role-{role}-session-{name}")
+}
+
+/// What `workspace`'s slot `key` opens now.
+fn opens(fleet: &mut Fleet, workspace: WorkspaceId, key: &str) -> LocalRecipe {
+    fleet.sidebar.plan_slot(workspace, key, "").unwrap().update.expect("the slot opens").resolution.recipe
+}
+
+/// A convoy has no route of its own: each of its sessions is a slot of
+/// its workspace, which opens as opening that session directly does.
+#[test]
+fn a_convoy_opens_each_member_as_opening_it_directly_does() {
+    let mut fleet = crewed();
+    fleet.rows("agent_session", vec![session("s2", "c1", "reviewer", "Live")]);
+    fleet.rows("terminal_session", vec![terminal("t1", "s1", "Realised")]);
+    fleet.rows("process", vec![feeder("p2", "s2", "Realised")]);
+    let convoy = fleet.entity("convoy", "project:wheelhouse/convoy:c1");
+    let workspace = open(&mut fleet, &convoy);
+    let slots: Vec<String> = fleet.sidebar.slots(workspace).unwrap().into_iter().map(|slot| slot.key).collect();
+    assert_eq!(slots, [member("s1", "coder"), member("s2", "reviewer")], "the members, and no primary of the convoy's");
+    assert_eq!(opens(&mut fleet, workspace, &member("s2", "reviewer")), conversing());
+    assert_eq!(opens(&mut fleet, workspace, &member("s1", "coder")), binding());
+    fleet.sidebar.set_direct_attach(false);
+    assert_eq!(opens(&mut fleet, workspace, &member("s1", "coder")), attaching(&session_address("s1", "c1", "coder")));
+    // Opened directly, each opens the same. The helper's workspace takes
+    // the convoy's place.
+    fleet.sidebar.set_direct_attach(true);
+    for (name, role, through_convoy) in [("s1", "coder", binding()), ("s2", "reviewer", conversing())] {
+        let session = fleet.entity("session", &session_address(name, "c1", role));
+        let direct = open(&mut fleet, &session);
+        assert_eq!(opened(&mut fleet, direct).1, through_convoy, "{name} opens as it does through its convoy");
+    }
+}
+
+/// A member opens on the Facet Agent Opens As names, and switches in place
+/// on the convoy's workspace; choosing the one it opens on follows Agent
+/// Opens As again.
+#[test]
+fn a_convoys_member_opens_as_agent_opens_as_says_and_switches_in_place() {
+    let mut fleet = crewed();
+    fleet.rows("terminal_session", vec![terminal("t1", "s1", "Realised")]);
+    fleet.rows("process", vec![feeder("p1", "s1", "Realised")]);
+    let convoy = fleet.entity("convoy", "project:wheelhouse/convoy:c1");
+    let workspace = open(&mut fleet, &convoy);
+    let coder = member("s1", "coder");
+    fleet.sidebar.set_agent_opens_as(AgentOpensAs::Terminal);
+    assert_eq!(opens(&mut fleet, workspace, &coder), binding());
+    fleet.sidebar.set_agent_opens_as(AgentOpensAs::Conversation);
+    assert_eq!(opens(&mut fleet, workspace, &coder), conversing());
+    let facets: Vec<(String, bool)> =
+        fleet.sidebar.slot_facets(workspace, &coder).unwrap().into_iter().map(|facet| (facet.name, facet.ready)).collect();
+    assert_eq!(facets, ready(&[("terminal", true), ("conversation", true)]));
+    assert!(fleet.sidebar.set_slot_facet(workspace, &coder, "terminal").unwrap());
+    assert_eq!(opens(&mut fleet, workspace, &coder), binding());
+    assert!(fleet.sidebar.set_slot_facet(workspace, &coder, "conversation").unwrap());
+    fleet.sidebar.set_agent_opens_as(AgentOpensAs::Terminal);
+    assert_eq!(opens(&mut fleet, workspace, &coder), binding(), "back on the Facet it opens on, it follows Agent Opens As");
+}
+
+/// A session that opens nothing yet is no member, and one that has gone
+/// takes its slot with it.
+#[test]
+fn a_convoys_members_come_and_go_with_their_sessions() {
+    let mut fleet = crewed();
+    let convoy = fleet.entity("convoy", "project:wheelhouse/convoy:c1");
+    let patches = fleet.rows("agent_session", vec![session("s2", "c1", "reviewer", "Live")]);
+    let slots = |patches: &[MetadataPatch]| published(patches, &convoy, "layout.slots");
+    assert_eq!(slots(&patches), Some(MetadataValue::StringList(vec![member("s1", "coder"), member("s2", "reviewer")])));
+    fleet.send("agent_session", json!({"type": "delete", "key": ["feta", "s2"]}));
+    let workspace = open(&mut fleet, &convoy);
+    let keys: Vec<String> = fleet.sidebar.slots(workspace).unwrap().into_iter().map(|slot| slot.key).collect();
+    assert_eq!(keys, [member("s1", "coder")]);
+}
