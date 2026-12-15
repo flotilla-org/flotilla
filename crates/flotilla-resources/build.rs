@@ -13,10 +13,12 @@
 //!   last commit that touched the package, anything it compiles, or the lock, and the
 //!   package's project directory (`fearnought/`).
 //!
-//! The tree's commit is read when those sources or the lock change, not on every commit:
-//! watching HEAD would rebuild this crate and its dependents after each commit. A fresh
-//! build (every release and candidate build) reads it exactly; an incremental build after
-//! a commit keeps the commit it read until those sources change again.
+//! In the tree the script also reruns whenever HEAD moves (a commit, checkout, reset or
+//! ref-only update), so an incremental build never embeds a stale commit (#4791, answer 6).
+//! On its own, flotilla's commit comes from the lock, which is already watched, so HEAD is not.
+#[path = "build/head_watch.rs"]
+mod head_watch;
+
 use std::{
     collections::BTreeMap,
     ffi::OsString,
@@ -166,6 +168,13 @@ impl Sources {
             paths.push(if relative.is_empty() { ".".to_owned() } else { relative });
         }
         let directory = directory.ok_or_else(|| format!("package `{package}` is not in this workspace"))?.unwrap_or_default();
+        // The commit read below moves with HEAD: rerun when HEAD moves, not only when these paths change.
+        let git = |args: &[&str]| {
+            run(&self.root, "git".into(), args).ok().map(|output| output.trim().to_owned()).filter(|output| !output.is_empty())
+        };
+        for path in head_watch::head_watch_paths(&self.root, git) {
+            println!("cargo::rerun-if-changed={}", path.display());
+        }
         paths.sort();
         paths.dedup();
         let mut log = vec!["log", "-1", "--format=%H", "--"];
