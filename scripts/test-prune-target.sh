@@ -2,6 +2,13 @@
 
 set -euo pipefail
 
+# Hermetic: every case names the target directory and caps it reads, so an
+# ambient value (a CI job's CARGO_TARGET_DIR, a desk's caps) never reaches a
+# case that relies on the default. Cargo reads CARGO_BUILD_TARGET_DIR too.
+unset CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR \
+  FLOTILLA_TARGET_MAX_SIZE FLOTILLA_TARGET_INCREMENTAL_MAX_SIZE \
+  FLOTILLA_SWEEP_TEST_FAIL FLOTILLA_SWEEP_TEST_LOG
+
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repo_root=$(cd -- "$script_dir/.." && pwd)
 test_root=$(mktemp -d "${TMPDIR:-/tmp}/flotilla-target-cap-test.XXXXXX")
