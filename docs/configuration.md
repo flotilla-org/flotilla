@@ -1124,8 +1124,17 @@ operator's live acceptance step. Historical golden fixtures remain unchanged.
 
 ## Continuing an existing branch or PR
 
-New convoys refuse occupied branch names by default. To deliberately continue
-existing work, opt in when starting its replacement convoy:
+New convoys refuse occupied branch names by default. `convoy start` checks the
+branch before it admits the convoy: a branch that a change request (in any
+state), a live Checkout or a live convoy already holds is occupied. An explicit
+`--branch` that is occupied is refused there, naming what holds it. A branch
+admission generates from the issue or name is suffixed (`-2`, `-3`, ...) until
+it is free, so a second convoy on the same issue never inherits the first's
+merged branch. A convoy that fails after admission stays in `convoy list` for
+24 hours after it was admitted, with its reason, after it has retired.
+
+To deliberately continue existing work, opt in when starting its replacement
+convoy:
 
 ```bash
 flotilla convoy start --project flotilla --continue-pr 2866 --workflow single-agent
