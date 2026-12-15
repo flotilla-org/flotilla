@@ -112,6 +112,10 @@ class RunTest(TreeCase):
         (True, "cargo nextest run --workspace", f"cargo nextest run {PACKAGES}"),
         (True, "cargo bench --workspace", f"cargo bench {PACKAGES}"),
         (True, "cargo llvm-cov --workspace --html", f"cargo llvm-cov {PACKAGES} --html"),
+        # A --config before the subcommand (flotilla's Clippy; #4836 generation d, defect 1).
+        (True, "cargo --config 'profile.dev.package.\"*\".debug=0' clippy --workspace --all-targets --locked -- -D warnings",
+         f"cargo --config 'profile.dev.package.\"*\".debug=0' clippy {PACKAGES} --all-targets --locked -- -D warnings"),
+        (True, "cargo --config 'a=1' run --workspace", "cargo --config 'a=1' run --workspace"),
         (True, "cargo run --workspace", "cargo run --workspace"),
         (True, "echo --workspace", "echo --workspace"),
         (True, "cargo fmt --all -- --check", f"cargo fmt {PACKAGES} -- --check"),
