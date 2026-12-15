@@ -4,12 +4,8 @@ on:
   workflow_dispatch:
     inputs:
       flotilla_sha:
-        description: Exact 40-character commit from flotilla-org/flotilla
+        description: Exact 40-character commit from flotilla-org/flotilla, the tree every program (Flotilla, Cleat, drydock, tender) is built from
         required: true
-        type: string
-      cleat_sha:
-        description: Exact 40-character commit from flotilla-org/cleat, equal to or a descendant of the flotilla revision's CLEAT_NEW_REVISION; empty selects CLEAT_NEW_REVISION
-        required: false
         type: string
       mattpocock_skills_sha:
         description: Exact 40-character commit from the lab mattpocock-skills fork
@@ -21,14 +17,13 @@ on:
         type: string
 
 concurrency:
-  group: fleet-candidates-${{ inputs.flotilla_sha }}-${{ inputs.cleat_sha }}-${{ inputs.mattpocock_skills_sha }}-${{ inputs.rjw_skills_sha }}
+  group: fleet-candidates-${{ inputs.flotilla_sha }}-${{ inputs.mattpocock_skills_sha }}-${{ inputs.rjw_skills_sha }}
   cancel-in-progress: false
 
 env:
   CARGO_INCREMENTAL: "0"
   FLEET_ORCHESTRATION_SHA: ${{ forgejo.sha }}
   FLEET_FLOTILLA_SHA: ${{ inputs.flotilla_sha }}
-  FLEET_CLEAT_SHA: ${{ inputs.cleat_sha }}
   FLEET_MATTPOCOCK_SKILLS_SHA: ${{ inputs.mattpocock_skills_sha }}
   FLEET_RJW_SKILLS_SHA: ${{ inputs.rjw_skills_sha }}
 
@@ -59,13 +54,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          source orchestration/ci/fleet-candidates/build-candidate.sh
-          fetch_exact https://github.com/flotilla-org/flotilla.git "$FLEET_FLOTILLA_SHA" "$PWD/sources/flotilla"
-          # Later steps and build-candidate.sh use the validated pin.
-          FLEET_CLEAT_SHA="$(python3 orchestration/ci/fleet-candidates/cleat_pairing.py sources/flotilla "$FLEET_CLEAT_SHA")"
-          echo "FLEET_CLEAT_SHA=$FLEET_CLEAT_SHA" >>"$GITHUB_ENV"
-          fetch_exact https://github.com/flotilla-org/cleat.git "$FLEET_CLEAT_SHA" "$PWD/sources/cleat"
-          key="$(python3 orchestration/ci/fleet-candidates/dependency_cache.py key sources)"
+          source orchestration/flotilla/ci/fleet-candidates/build-candidate.sh
+          # The one tree (#4791); build-candidate.sh refetches the same commit in place.
+          fetch_exact https://github.com/flotilla-org/flotilla.git "$FLEET_FLOTILLA_SHA" "$PWD/sources/tree"
+          key="$(python3 orchestration/flotilla/ci/fleet-candidates/dependency_cache.py key sources/tree)"
           echo "key=$key" >>"$GITHUB_OUTPUT"
 
       - name: Restore dependency and compiler caches
@@ -76,13 +68,11 @@ jobs:
             .fleet-cache/toolchains
             .fleet-cache/cargo
             .fleet-cache/zig
-            sources/flotilla/target
-            sources/cleat/target
-            sources/cleat/.tools/ghostty-src/.zig-cache
+            sources/tree/target
+            sources/tree/cleat/.tools/ghostty-src/.zig-cache
           key: ${{ steps.dependency-inputs.outputs.key }}
           restore-keys: |
-            fleet-linux-v3-
-            fleet-linux-v2-
+            fleet-linux-v4-
 
       - name: Build and verify the coordinated candidate
         env:
@@ -94,8 +84,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          source orchestration/ci/fleet-candidates/setup-linux-toolchain.sh
-          orchestration/ci/fleet-candidates/build-candidate.sh
+          source orchestration/flotilla/ci/fleet-candidates/setup-linux-toolchain.sh
+          orchestration/flotilla/ci/fleet-candidates/build-candidate.sh
 
       - name: Validate project-map manifests against the Linux candidate
         shell: bash
@@ -135,10 +125,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          source orchestration/ci/fleet-candidates/setup-linux-toolchain.sh
-          # Match build-candidate.sh: Cleat also builds with the Flotilla pin.
-          export RUSTUP_TOOLCHAIN="$(read_rust_pin "$PWD/sources/flotilla/rust-toolchain.toml")"
-          python3 orchestration/ci/fleet-candidates/dependency_cache.py prune sources
+          source orchestration/flotilla/ci/fleet-candidates/setup-linux-toolchain.sh
+          # Match build-candidate.sh: every program builds with the tree's one pin.
+          export RUSTUP_TOOLCHAIN="$(read_rust_pin "$PWD/sources/tree/rust-toolchain.toml")"
+          python3 orchestration/flotilla/ci/fleet-candidates/dependency_cache.py prune sources/tree
 
       - name: Save dependency and compiler caches
         if: success() && steps.dependency-cache.outputs.cache-hit != 'true'
@@ -148,9 +138,8 @@ jobs:
             .fleet-cache/toolchains
             .fleet-cache/cargo
             .fleet-cache/zig
-            sources/flotilla/target
-            sources/cleat/target
-            sources/cleat/.tools/ghostty-src/.zig-cache
+            sources/tree/target
+            sources/tree/cleat/.tools/ghostty-src/.zig-cache
           key: ${{ steps.dependency-inputs.outputs.key }}
 
   darwin:
@@ -186,7 +175,7 @@ jobs:
           # build-candidate.sh hands it only to Cleat's package fetch.
           FLEET_ZIG_PACKAGE_MIRROR_TOKEN: ${{ forgejo.token }}
         shell: /bin/bash -e {0}
-        run: orchestration/ci/fleet-candidates/build-candidate.sh
+        run: orchestration/flotilla/ci/fleet-candidates/build-candidate.sh
 
       - name: Upload seven-day Darwin candidate
         uses: https://code.forgejo.org/actions/upload-artifact@a8a3f3ad30e3422c9c7b888a15615d19a852ae32

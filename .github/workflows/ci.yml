@@ -141,7 +141,7 @@ jobs:
             echo "run=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if git diff --name-only "$BASE"...HEAD | grep -qE '^(scripts/|ci/|\.flotilla/|\.github/workflows/)'; then
+          if git diff --name-only "$BASE"...HEAD | grep -qE '^(flotilla/(scripts/|ci/|\.flotilla/)|\.github/workflows/)'; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
@@ -211,7 +211,7 @@ jobs:
         run: |
           if [ "$EVENT" = push ] || [ -z "$BASE" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
-          elif git diff --name-only "$BASE"...HEAD | grep -qE '^(crates/.*(terminal|cleat)|crates/flotilla-core/src/providers/discovery/|crates/flotilla-core/Cargo.toml|ci/cleat-environment/|ci/fork-actions/runtime/cleat/|ci/fleet-candidates/cleat-toolchain.sh|ci/toolchain/|rust-toolchain.toml|Cargo.toml|Cargo.lock|.github/workflows/ci.yml)'; then
+          elif git diff --name-only "$BASE"...HEAD | grep -qE '^(cleat/|flotilla/(crates/.*(terminal|cleat)|crates/flotilla-core/src/providers/discovery/|crates/flotilla-core/Cargo.toml|ci/cleat-environment/|ci/fork-actions/runtime/cleat/|ci/fleet-candidates/cleat-toolchain.sh|ci/toolchain/)|rust-toolchain.toml|Cargo.toml|Cargo.lock|\.github/workflows/ci.yml)'; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
@@ -229,7 +229,7 @@ jobs:
           shared-key: cleat-environment
           cache-workspace-crates: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Key pinned cleat binaries
+      - name: Key the tree's cleat binaries
         if: steps.filter.outputs.run == 'true'
         id: cleat-key
         run: echo "key=$(ci/cleat-environment/cache-key.sh)" >> "$GITHUB_OUTPUT"
@@ -239,11 +239,10 @@ jobs:
         with:
           path: ${{ runner.temp }}/cleat-environment
           key: ${{ steps.cleat-key.outputs.key }}
-      - name: Build pinned cleat
+      - name: Build the tree's cleat
         if: steps.filter.outputs.run == 'true' && steps.cleat-binaries.outputs.cache-hit != 'true'
-        run: |
-          git clone https://github.com/flotilla-org/cleat.git "$RUNNER_TEMP/cleat-source"
-          ci/cleat-environment/build.sh "$RUNNER_TEMP/cleat-source" "$RUNNER_TEMP/cleat-environment"
+        # Builds ../cleat of this checkout in place (#4791); no clone, no checkout.
+        run: ci/cleat-environment/build.sh "$RUNNER_TEMP/cleat-environment"
       - name: Run shared fake and real launch contracts
         if: steps.filter.outputs.run == 'true'
         env:
@@ -456,7 +455,9 @@ jobs:
             fi
           fi
           if [ -n "$BASE" ]; then
-            git diff --name-only "$BASE" HEAD > "$RUNNER_TEMP/changed-files"
+            # Tree paths as flotilla-relative ones: root files (the lock, toolchain, this
+            # workflow) keep their names and other projects keep their prefix (#4791).
+            git diff --name-only "$BASE" HEAD | sed 's#^flotilla/##' > "$RUNNER_TEMP/changed-files"
             git diff "$BASE" HEAD -- '*.rs' > "$RUNNER_TEMP/changes.diff"
           else
             : > "$RUNNER_TEMP/changed-files"

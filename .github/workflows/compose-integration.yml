@@ -115,8 +115,11 @@ jobs:
       - name: Build full integration base image
         uses: docker/build-push-action@v7
         with:
-          context: flotilla
+          # The tree root: the image builds from the root's lock, toolchain and target/.
+          context: .
           file: flotilla/tests/integration/docker/base/Dockerfile
+          # flotilla's files beneath the tree root (the Dockerfile's FLOTILLA_PROJECT_DIR).
+          build-args: FLOTILLA_PROJECT_DIR=flotilla
           target: full
           push: false
 
@@ -144,6 +147,8 @@ jobs:
           name: flotilla-binaries
           path: ${{ env.FLOTILLA_BIN_DIR }}
       - name: Restore executable bits
+        # The artifact lands at the root's target/debug, the image build context's.
+        working-directory: .
         run: chmod +x "$FLOTILLA_BIN_DIR/flotilla" "$FLOTILLA_BIN_DIR/flotillad" "$FLOTILLA_BIN_DIR/tender"
       - uses: docker/setup-docker-action@v4
         with:
@@ -163,8 +168,11 @@ jobs:
       - name: Build integration runtime layers
         uses: docker/build-push-action@v7
         with:
-          context: flotilla
+          # The tree root: the image builds from the root's lock, toolchain and target/.
+          context: .
           file: flotilla/tests/integration/docker/base/Dockerfile
+          # flotilla's files beneath the tree root (the Dockerfile's FLOTILLA_PROJECT_DIR).
+          build-args: FLOTILLA_PROJECT_DIR=flotilla
           target: runtime-base
           load: true
           cache-from: type=gha,scope=compose-integration-runtime-base
@@ -172,10 +180,13 @@ jobs:
       - name: Build integration base image
         uses: docker/build-push-action@v7
         with:
-          context: flotilla
+          # The tree root: the image builds from the root's lock, toolchain and target/.
+          context: .
           file: flotilla/tests/integration/docker/base/Dockerfile
           target: ${{ env.FLOTILLA_BASE_TARGET }}
-          build-args: FLOTILLA_BIN_DIR=${{ env.FLOTILLA_BIN_DIR }}
+          build-args: |
+            FLOTILLA_PROJECT_DIR=flotilla
+            FLOTILLA_BIN_DIR=${{ env.FLOTILLA_BIN_DIR }}
           tags: flotilla-base
           load: true
       - uses: actions/setup-python@v5
@@ -216,6 +227,8 @@ jobs:
           name: flotilla-binaries
           path: ${{ env.FLOTILLA_BIN_DIR }}
       - name: Restore executable bits
+        # The artifact lands at the root's target/debug, the image build context's.
+        working-directory: .
         run: chmod +x "$FLOTILLA_BIN_DIR/flotilla" "$FLOTILLA_BIN_DIR/flotillad" "$FLOTILLA_BIN_DIR/tender"
       - uses: docker/setup-docker-action@v4
         with:
@@ -237,8 +250,11 @@ jobs:
       - name: Build integration runtime layers
         uses: docker/build-push-action@v7
         with:
-          context: flotilla
+          # The tree root: the image builds from the root's lock, toolchain and target/.
+          context: .
           file: flotilla/tests/integration/docker/base/Dockerfile
+          # flotilla's files beneath the tree root (the Dockerfile's FLOTILLA_PROJECT_DIR).
+          build-args: FLOTILLA_PROJECT_DIR=flotilla
           target: runtime-base
           load: true
           cache-from: type=gha,scope=compose-integration-runtime-base
@@ -246,10 +262,13 @@ jobs:
       - name: Build integration base image
         uses: docker/build-push-action@v7
         with:
-          context: flotilla
+          # The tree root: the image builds from the root's lock, toolchain and target/.
+          context: .
           file: flotilla/tests/integration/docker/base/Dockerfile
           target: ${{ env.FLOTILLA_BASE_TARGET }}
-          build-args: FLOTILLA_BIN_DIR=${{ env.FLOTILLA_BIN_DIR }}
+          build-args: |
+            FLOTILLA_PROJECT_DIR=flotilla
+            FLOTILLA_BIN_DIR=${{ env.FLOTILLA_BIN_DIR }}
           tags: flotilla-base
           load: true
       - uses: actions/setup-python@v5
