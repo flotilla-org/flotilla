@@ -301,6 +301,27 @@ impl ConvoyRecords for EngineConvoyRecords {
         self.listing_of(read.homes().flat_map(|home| read.every::<Resource<Convoy>>(home)).collect())
     }
 
+    fn failed_since(&self, since: DateTime<Utc>) -> Result<Vec<ConvoyRecord>, String> {
+        let read = self.read()?;
+        let mut failed = Vec::new();
+        for home in read.homes() {
+            // Only an ended launch admitted since then is read whole, its end from its log once
+            // it has retired.
+            for launch in read.every::<Resource<Convoy>>(home) {
+                if launch.value.label() == ConvoyLabel::Open || launch.created_at.to_datetime() < since {
+                    continue;
+                }
+                let name = launch.name.clone();
+                let record =
+                    entry(&self.views, &self.stalls, launch, Retired::Read).map_err(|error| format!("engine convoys {name}: {error}"))?;
+                if let Some(Ok(record)) = record.filter(|record| record.as_ref().is_ok_and(|record| record.failure().is_some())) {
+                    failed.push(record);
+                }
+            }
+        }
+        Ok(failed)
+    }
+
     fn changes(&self) -> tokio::sync::broadcast::Receiver<ConvoyChange> {
         self.changes.subscribe()
     }
