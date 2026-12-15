@@ -182,6 +182,30 @@ class ToolsImage(unittest.TestCase):
             self.assertEqual(execute.call_count, 1)
             self.assertEqual(execute.call_args.args[0][:3], ["git", "merge-base", "--is-ancestor"])
 
+    # Real Git, both layouts: drydock's own repository, and the merged tree where
+    # drydock is a subdirectory and the toolchain file sits only at the root.
+    # The context is the whole work tree at the revision, never the drydock subtree
+    # and never uncommitted files.
+    def test_export_archives_the_top_level(self):
+        for prefix in ["", "drydock/"]:
+            with self.subTest(prefix=prefix), tempfile.TemporaryDirectory() as tmp:
+                repo = Path(tmp) / "repo"
+                drydock = repo / prefix
+                (drydock / "ci/tools-image").mkdir(parents=True)
+                (drydock / "ci/tools-image/Dockerfile").write_text("FROM scratch\n")
+                (repo / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.99.0"\n')
+                git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+                subprocess.run(["git", "init", "-q", str(repo)], check=True)
+                subprocess.run([*git, "add", "-A"], check=True)
+                subprocess.run([*git, "commit", "-q", "-m", "tree"], check=True)
+                (repo / "uncommitted").write_text("")
+                context = Path(tmp) / "context"
+                context.mkdir()
+                self.assertEqual(image.export("HEAD", context, root=drydock), prefix)
+                self.assertEqual(image.toolchain_version(context), "1.99.0")
+                self.assertTrue((context / prefix / "ci/tools-image/Dockerfile").is_file())
+                self.assertFalse((context / "uncommitted").exists())
+
     # Extraction failure must reap git archive before propagating the error.
     def test_extraction_failure_reaps_archive(self):
         archive = MagicMock()

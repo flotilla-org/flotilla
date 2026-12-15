@@ -49,16 +49,35 @@ def platform_file(platform):
     return "platform-" + platform.removeprefix("linux/") + ".txt"
 
 
-def git_layout():
+def git_layout(root=ROOT):
     """The Git work tree root, and drydock's directory relative to it.
 
     The prefix is "" in drydock's own repository and "drydock/" in the merged
-    tree. git archive exports the whole work tree, which is the Cargo workspace
-    root in both layouts, so that is the build context.
+    tree. The work tree root is the Cargo workspace root in both layouts, so its
+    archive is the build context.
     """
-    top = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], cwd=ROOT, text=True).strip()
-    prefix = subprocess.check_output(["git", "rev-parse", "--show-prefix"], cwd=ROOT, text=True).strip()
+    top = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], cwd=root, text=True).strip()
+    prefix = subprocess.check_output(["git", "rev-parse", "--show-prefix"], cwd=root, text=True).strip()
     return Path(top), prefix
+
+
+def export(revision, context, root=ROOT):
+    """Extract the whole work tree at `revision` into `context`; return drydock's prefix.
+
+    git archive run from a subdirectory exports only that subdirectory, so it
+    runs from the top level: in the merged tree that is the tree root, which
+    holds the toolchain file and the lock.
+    """
+    top, prefix = git_layout(root)
+    archive = subprocess.Popen(["git", "archive", revision], cwd=top, stdout=subprocess.PIPE)
+    try:
+        subprocess.run(["tar", "-x", "-C", str(context)], stdin=archive.stdout, check=True)
+    finally:
+        archive.stdout.close()
+        archive_status = archive.wait()
+    if archive_status != 0:
+        raise RuntimeError("git archive failed")
+    return prefix
 
 
 def target_dir():
@@ -145,15 +164,7 @@ def main():
     platforms = [args.platform] if args.platform else PLATFORMS
     with tempfile.TemporaryDirectory(prefix="drydock-tools-") as tmp:
         context = Path(tmp)
-        _, prefix = git_layout()
-        archive = subprocess.Popen(["git", "archive", revision], cwd=ROOT, stdout=subprocess.PIPE)
-        try:
-            subprocess.run(["tar", "-x", "-C", str(context)], stdin=archive.stdout, check=True)
-        finally:
-            archive.stdout.close()
-            archive_status = archive.wait()
-        if archive_status != 0:
-            raise RuntimeError("git archive failed")
+        prefix = export(revision, context)
         metadata = output / "metadata.json"
         # Never consume stale metadata after an unsuccessful builder invocation.
         metadata.unlink(missing_ok=True)
