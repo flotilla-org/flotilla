@@ -44,6 +44,11 @@ PACKAGES = "${{ needs.select.outputs.packages }}"
 # An ungated workflow has no select job: its step asks Cargo for the project's packages when it runs.
 PROJECT_PACKAGES = '$(python3 "$GITHUB_WORKSPACE/flotilla/ci/affected/selection.py" --all --project {project})'
 POSIX_SHELLS = {"bash", "sh"}
+# Cargo's own options, which may stand between `cargo` and its subcommand: a toolchain override,
+# `--config` (a quoted or bare value), `-Z`, `-C`, `--color` and the bare flags
+# (flotilla's Clippy runs `cargo --config '...' clippy --workspace`).
+CARGO = (r"\bcargo(?:\s+(?:\+\S+|--config(?:=|\s+)(?:'[^'\n]*'|\"[^\"\n]*\"|\S+)|-Z\s*\S+|-C\s+\S+"
+         r"|--color(?:=|\s+)\S+|--locked|--offline|--frozen|--verbose|--quiet|-v+|-q))*")
 # Action inputs that name repository-relative paths (one per line).
 PATH_INPUTS = ("path", "cache-dependency-path", "files", "package_json_file", "add-paths")
 # A root file named by a relative path in a run script, as a whole shell word (an argument, a
@@ -154,9 +159,9 @@ class Rewriter:
         def line(text: str) -> str:
             if not re.search(r"\bcargo\b", text):
                 return text
-            text = re.sub(r"(\bcargo(?:\s+\+\S+)?\s+(?:build|check|clippy|test|doc|nextest\s+run|llvm-cov|bench)\b[^\n]*?)\s--workspace\b",
+            text = re.sub("(" + CARGO + r"\s+(?:build|check|clippy|test|doc|nextest\s+run|llvm-cov|bench)\b[^\n]*?)\s--workspace\b",
                           lambda match: match.group(1) + " " + self.packages(shell), text)
-            fmt = re.search(r"\bcargo(?:\s+\+\S+)?\s+fmt\b", text)
+            fmt = re.search(CARGO + r"\s+fmt\b", text)
             if fmt:
                 rest = text[fmt.end():]
                 if " -p " not in rest and "--package" not in rest:
