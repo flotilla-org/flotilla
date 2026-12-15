@@ -1,40 +1,19 @@
 #!/usr/bin/env bash
 # Build the exact connect-only client/server used by the dedicated SSH proof.
 # Usage: build-cleat.sh <cleat source dir> <output dir>
-# The source is either a standalone cleat checkout at the pinned revision, or
-# the cleat/ directory of the merged flotilla tree, whose one Cargo workspace,
-# Cargo.lock and rust-toolchain.toml sit at the tree root; there the tree
-# commit is the pin.
+# The source is the cleat/ directory of the merged flotilla tree (#4791). The
+# tree's one Cargo workspace, Cargo.lock and rust-toolchain.toml sit at its root,
+# and the tree commit is the pin. Cleat's own build identity records whether
+# what it compiles is dirty, and the proof refuses a dirty one.
 set -euo pipefail
 source_dir=$(realpath "$1")
 output_dir=$(realpath -m "$2")
-cleat_revision=00c072b207dc943f6c93fe3b6b09abaa257695a6
 
 cd "$source_dir"
 git_root=$(git rev-parse --show-toplevel)
 cleat_path=$(git rev-parse --show-prefix)
-if [ -z "$cleat_path" ]; then
-  # Standalone cleat repository: only the pinned revision is accepted.
-  cleat_repository=https://github.com/flotilla-org/cleat
-  test "$(git rev-parse HEAD)" = "$cleat_revision"
-  cleat_path=./
-else
-  # The merged tree: its commit pins cleat and the shared workspace files.
-  cleat_repository=https://github.com/flotilla-org/flotilla
-  cleat_revision=$(git rev-parse HEAD)
-fi
-# The whole checkout is clean, so the recorded commit is what was built.
-test -z "$(git -C "$git_root" status --porcelain)"
-# The nearest rust-toolchain.toml upward is the one rustup and Cargo use here:
-# cleat's own standalone, the tree root's in the tree.
-toolchain_dir=$source_dir
-until [ -f "$toolchain_dir/rust-toolchain.toml" ]; do
-  if [ "$toolchain_dir" = "$git_root" ] || [ "$toolchain_dir" = / ]; then
-    echo "no rust-toolchain.toml at or above $source_dir" >&2
-    exit 1
-  fi
-  toolchain_dir=$(dirname "$toolchain_dir")
-done
+cleat_repository=https://github.com/flotilla-org/flotilla
+cleat_revision=$(git rev-parse HEAD)
 # Rust, Zig and Ghostty are pinned by this source revision. Cleat's preparation
 # script verifies the Zig archive checksum and checks out the exact Ghostty SHA.
 rust_version=$(awk '
@@ -42,7 +21,7 @@ rust_version=$(awk '
   in_section && /^\[/ { exit }
   in_section && $1 == "channel" && $2 == "=" { gsub(/"/, "", $3); print $3; found = 1; exit }
   END { if (!found) exit 1 }
-' "$toolchain_dir/rust-toolchain.toml")
+' "$git_root/rust-toolchain.toml")
 rustup toolchain install "$rust_version" --profile minimal
 # Ghostty's Linux build otherwise targets the build machine's CPU, so a cached
 # binary can die with SIGILL on an older runner. These flags are build-only.
@@ -58,8 +37,8 @@ find .tools/ghostty-install/lib -maxdepth 1 \( -name 'libghostty-vt.so' -o -name
 # static library is ready.
 git restore tools/ghostty-toolchain.toml
 cargo +"$rust_version" build -p cleat --release --locked --features ghostty-vt
-# Cargo's target directory, as it resolves it here: the workspace's (the tree
-# root's in the tree) or CARGO_TARGET_DIR relative to this directory.
+# Cargo's target directory, as it resolves it here: the tree root's, or
+# CARGO_TARGET_DIR.
 target_dir=$(cargo +"$rust_version" metadata --format-version 1 --no-deps --locked |
   python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
 mkdir -p "$output_dir"

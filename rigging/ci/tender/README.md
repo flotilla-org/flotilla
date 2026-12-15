@@ -4,9 +4,10 @@
 It runs on pull requests and pushes to `main` that touch Tender, `rigging-ssh`,
 `rigging-stream`, this directory, the toolchain pin or the workflow, and on
 manual dispatch. On Ubuntu 24.04 it installs OpenSSH, stops the system sshd and
-runs `build-cleat.sh`, which builds cleat `00c072b207dc943f6c93fe3b6b09abaa257695a6`
-with its pinned Rust, Zig (checksum verified) and Ghostty revisions and a static
-Ghostty VT library. It then runs clippy for Tender with `ssh-cleat-proof`, the
+runs `build-cleat.sh`, which builds the tree's own `cleat/` with the tree's Rust
+pin, cleat's pinned Zig (checksum verified) and Ghostty revisions and a static
+Ghostty VT library. The proof accepts only a clean cleat build from this
+checkout's history. It then runs clippy for Tender with `ssh-cleat-proof`, the
 real-sshd Forward test and the cleat proof below. The uploaded provenance
 artifact records source revisions, toolchain configuration, binary
 version/hash and installed OpenSSH package versions.
@@ -17,7 +18,7 @@ real-sshd Forward smoke test, which needs OpenSSH client and server as
 target behind `ssh-cleat-proof`; missing tools fail the provisioned job rather
 than silently skipping coverage.
 
-To reproduce with OpenSSH client/server and a functional pinned cleat:
+To reproduce with OpenSSH client/server and a functional cleat from `build-cleat.sh`:
 
 ```sh
 # Use default TMPDIR; do not point at a long checkout-local directory.

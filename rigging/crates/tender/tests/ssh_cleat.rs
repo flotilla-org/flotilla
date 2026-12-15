@@ -133,13 +133,23 @@ impl Drop for Cleat {
 #[tokio::test]
 async fn cleat_survives_ssh_loss_and_fresh_client_recovers() {
     let cleat = Cleat {
-        binary: env::var_os("TENDER_TEST_CLEAT").expect("provision pinned cleat with TENDER_TEST_CLEAT").into(),
+        binary: env::var_os("TENDER_TEST_CLEAT").expect("provision the tree's cleat with TENDER_TEST_CLEAT").into(),
         root: Builder::new().prefix("tc-").permissions(Permissions::from_mode(0o700)).tempdir().expect("private runtime"),
     };
     fs::create_dir(cleat.root.path().join("empty-client")).expect("empty client home");
     let version = cleat.output(&["version"]).await;
     eprintln!("cleat provenance: {}", version.trim());
-    assert!(version.contains("00c072b207dc") && version.contains("vt ghostty"), "proof requires pinned functional cleat");
+    // The tree's cleat (#4791), built from this checkout with the Ghostty VT. Its identity is the
+    // last commit touching what it compiles, so it names a clean commit of this checkout's history.
+    let revision = version.split(['(', ',']).nth(1).unwrap_or_default().trim();
+    let from_this_tree = !revision.is_empty()
+        && revision.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && std::process::Command::new("git")
+            .args(["merge-base", "--is-ancestor", revision, "HEAD"])
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .status()
+            .is_ok_and(|status| status.success());
+    assert!(from_this_tree && version.contains("vt ghostty"), "proof requires a functional cleat built from this tree, not {version}");
     // Disable terminal echo: evidence must come from the service's response,
     // and each input appends exactly one line to an independent no-replay log.
     let log = cleat.root.path().join("inputs");
