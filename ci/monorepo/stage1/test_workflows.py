@@ -126,7 +126,8 @@ class RunTest(TreeCase):
     ]
     # Behaviour: the step runs in the project's directory, so a root file (the lock, the toolchain
     # file, the Cargo and nextest configuration) named relative to it names the workspace's;
-    # longer paths that merely end in one, absolute paths and expressions are left alone.
+    # longer paths that merely end in one, absolute paths, expressions and names inside a regular
+    # expression or pattern (flotilla's cleat-environment filter) are left alone.
     # (cleat's toolchain check read a relative rust-toolchain.toml; #4791 trial triage, defect 1)
     W = "${{ github.workspace }}/"
     ROOT_FILE_CASES = [
@@ -139,6 +140,11 @@ class RunTest(TreeCase):
         ('cat "$GITHUB_WORKSPACE/rust-toolchain.toml"', 'cat "$GITHUB_WORKSPACE/rust-toolchain.toml"'),
         ("cat Cargo.lock.bak my-Cargo.lock", "cat Cargo.lock.bak my-Cargo.lock"),
         ("echo ${{ hashFiles('Cargo.lock') }}", "echo ${{ hashFiles('Cargo.lock') }}"),
+        ("cat <rust-toolchain.toml >out", f"cat <{W}rust-toolchain.toml >out"),
+        ("x\nsha256sum Cargo.lock|cut -c1-8", f"x\nsha256sum {W}Cargo.lock|cut -c1-8"),
+        ("git diff --name-only | grep -qE '^(src/|rust-toolchain.toml|Cargo.lock)'",
+         "git diff --name-only | grep -qE '^(src/|rust-toolchain.toml|Cargo.lock)'"),
+        ("grep -q '^Cargo.lock$'", "grep -q '^Cargo.lock$'"),
     ]
 
     def test_run(self):
