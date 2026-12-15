@@ -48,13 +48,16 @@ function Find-CMake {
 
 if (-not $SkipBuild) {
   # --lib: the cdylib the viewer links; --examples alone does not refresh it.
-  Invoke-Checked cargo @('build', '--workspace', '--locked', '--features', 'backend-windows', '--lib', '--examples')
+  # jackstay's packages by name: in the monorepo tree `--workspace` is every project.
+  Invoke-Checked cargo @('build', '-p', 'jackstay', '-p', 'jackstay-graph', '-p', 'jackstay-net', '-p', 'jackstay-producer', '--locked', '--features', 'jackstay/backend-windows', '--lib', '--examples')
   $cmake = Find-CMake
   Invoke-Checked $cmake @('-S', 'tools/capture-viewer-d3d11', '-B', 'build/viewer-d3d11')
   Invoke-Checked $cmake @('--build', 'build/viewer-d3d11', '--config', 'Debug')
 }
 $viewer = Join-Path $root 'build\viewer-d3d11\Debug\capture-viewer-d3d11.exe'
-$sourceExe = Join-Path $root 'target\debug\examples\d3d11_source.exe'
+# Cargo's target directory: the monorepo root's, or CARGO_TARGET_DIR.
+$targetDir = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).target_directory
+$sourceExe = Join-Path $targetDir 'debug\examples\d3d11_source.exe'
 
 $name = "jackstay-smoke-$PID-$(Get-Random)"
 $scratch = Join-Path ([IO.Path]::GetTempPath()) $name

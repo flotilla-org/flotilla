@@ -2,9 +2,11 @@
 set -euo pipefail
 jackstay_root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$jackstay_root"
+# jackstay's packages by name: in the monorepo tree `--workspace` is every project.
+packages=(-p jackstay -p jackstay-graph -p jackstay-net -p jackstay-producer)
 case "$(uname -s)" in
-  Darwin) cargo build --workspace --locked --features backend-macos ;;
-  Linux) cargo build --workspace --locked ;;
+  Darwin) cargo build "${packages[@]}" --locked --features jackstay/backend-macos ;;
+  Linux) cargo build "${packages[@]}" --locked ;;
   *) echo "SDL reference viewer supports macOS and Linux; on Windows run scripts/smoke-viewer.ps1" >&2; exit 1 ;;
 esac
 cmake -S tools/capture-viewer-sdl -B build/viewer

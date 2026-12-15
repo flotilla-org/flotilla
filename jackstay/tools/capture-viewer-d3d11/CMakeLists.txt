@@ -13,7 +13,10 @@ get_filename_component(JACKSTAY_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUT
 set(JACKSTAY_INCLUDE_DIR "${JACKSTAY_ROOT}/crates/jackstay/include" CACHE PATH "Jackstay public headers")
 # The import library of a backend-windows build: the D3D11 entry points exist
 # only there.
-set(JACKSTAY_LIB "${JACKSTAY_ROOT}/target/debug/jackstay.dll.lib" CACHE FILEPATH "Jackstay import library")
+if(NOT JACKSTAY_LIB)
+  include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/JackstayTargetDir.cmake")
+  set(JACKSTAY_LIB "${JACKSTAY_TARGET_DIR}/debug/jackstay.dll.lib" CACHE FILEPATH "Jackstay import library")
+endif()
 if(NOT EXISTS "${JACKSTAY_LIB}")
   message(FATAL_ERROR "Build Jackstay first with --features backend-windows, or set JACKSTAY_LIB to its jackstay.dll.lib")
 endif()
