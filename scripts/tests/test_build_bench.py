@@ -21,7 +21,8 @@ class BenchmarkContract(unittest.TestCase):
         # Glue: reuse the real shared pin reader; an explicit experimental
         # toolchain must win without requiring a repository pin.
         root = Path(__file__).resolve().parents[2]
-        expected = bench.output(['sh', '-c', '. ci/toolchain/pin.sh; read_rust_pin rust-toolchain.toml'], cwd=root)
+        # The pin rustup uses here: this repository's, or the monorepo tree root's (#4791).
+        expected = bench.output(['sh', '-c', '. ci/toolchain/pin.sh; read_rust_pin "$(find_rust_pin .)"'], cwd=root)
         self.assertEqual(bench.benchmark_toolchain(root, None), expected)
         self.assertEqual(bench.benchmark_toolchain(Path('/missing'), 'experimental'), 'experimental')
 

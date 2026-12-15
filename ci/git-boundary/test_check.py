@@ -1,5 +1,7 @@
 """Contract cases use the real ast-grep Rust parser; no compiler/network needed."""
 import importlib.util
+import json
+import subprocess
 from pathlib import Path
 import unittest
 import tomllib
@@ -136,14 +138,22 @@ class GitBoundaryTests(unittest.TestCase):
 
     # Every workspace member must opt into the shared lint or the Clippy gate
     # would silently stop enforcing the crate-relative path rule for that member.
+    # A member inherits the lint from the workspace manifest, or (in the monorepo tree, #4791,
+    # whose fold inlines inherited lints) declares it itself; either way it must be on.
     def test_workspace_lint_inheritance(self):
         root = Path(__file__).resolve().parents[2]
-        manifest = tomllib.loads((root / 'Cargo.toml').read_text())
-        self.assertEqual(manifest['workspace']['lints']['clippy']['absolute_paths'], 'warn')
-        for directory in ['.'] + manifest['workspace']['members']:
-            with self.subTest(directory=directory):
-                package = tomllib.loads((root / directory / 'Cargo.toml').read_text())
-                self.assertIs(package['lints']['workspace'], True)
+        metadata = json.loads(subprocess.run(['cargo', 'metadata', '--format-version', '1', '--no-deps', '--offline'],
+                                             cwd=root, check=True, capture_output=True, text=True).stdout)
+        workspace = tomllib.loads((Path(metadata['workspace_root']) / 'Cargo.toml').read_text())['workspace']
+        packages = [Path(package['manifest_path']) for package in metadata['packages']
+                    if root in Path(package['manifest_path']).parents]
+        self.assertIn(root / 'Cargo.toml', packages)
+        for manifest in packages:
+            with self.subTest(package=str(manifest.parent.relative_to(root))):
+                lints = tomllib.loads(manifest.read_text())['lints']
+                if lints.get('workspace') is True:
+                    lints = workspace['lints']
+                self.assertEqual(lints['clippy']['absolute_paths'], 'warn')
 
 
 class TestkitContract(unittest.TestCase):
