@@ -145,6 +145,11 @@ jobs:
           python3 -m pip install -r ci/platform-tests/requirements.txt
           ci/platform-tests/test-run.sh
           python3 -m unittest discover -s ci/toolchain -p test_action.py
+      - name: Test the monorepo stage-1 tool
+        if: steps.filter.outputs.run == 'true'
+        run: |
+          python3 -m pip install -r ci/monorepo/stage1/requirements.txt
+          python3 -m unittest discover -s ci/monorepo/stage1 -p 'test_*.py'
 
   cleat-environment:
     name: Cleat launch environment contracts
