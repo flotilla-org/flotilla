@@ -21,7 +21,11 @@ const CREWS = "../crates/binnacle-described/tests/fixtures/crews.ndjson";
 export const test = base.extend<{ fake: Fake }, { fakeBinary: string }>({
   fakeBinary: [
     async ({}, use) => {
-      const metadata = execFileSync("cargo", ["metadata", "--format-version", "1", "--no-deps"], { encoding: "utf8" });
+      // A large workspace (the monorepo tree's is over 1 MiB) outgrows execFileSync's default buffer.
+      const metadata = execFileSync("cargo", ["metadata", "--format-version", "1", "--no-deps"], {
+        encoding: "utf8",
+        maxBuffer: 64 * 1024 * 1024,
+      });
       await use(join((JSON.parse(metadata) as { target_directory: string }).target_directory, "debug", "fake-tables"));
     },
     { scope: "worker" },
