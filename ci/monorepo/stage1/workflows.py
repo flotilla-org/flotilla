@@ -44,11 +44,9 @@ PACKAGES = "${{ needs.select.outputs.packages }}"
 # An ungated workflow has no select job: its step asks Cargo for the project's packages when it runs.
 PROJECT_PACKAGES = '$(python3 "$GITHUB_WORKSPACE/flotilla/ci/affected/selection.py" --all --project {project})'
 POSIX_SHELLS = {"bash", "sh"}
-# Cargo's own options, which may stand between `cargo` and its subcommand: a toolchain override,
-# `--config` (a quoted or bare value), `-Z`, `-C`, `--color` and the bare flags
+# A toolchain override or a `--config` may stand between `cargo` and its subcommand
 # (flotilla's Clippy runs `cargo --config '...' clippy --workspace`).
-CARGO = (r"\bcargo(?:\s+(?:\+\S+|--config(?:=|\s+)(?:'[^'\n]*'|\"[^\"\n]*\"|\S+)|-Z\s*\S+|-C\s+\S+"
-         r"|--color(?:=|\s+)\S+|--locked|--offline|--frozen|--verbose|--quiet|-v+|-q))*")
+CARGO = r"\bcargo(?:\s+(?:\+\S+|--config\s+\S+))*"
 # Action inputs that name repository-relative paths (one per line).
 PATH_INPUTS = ("path", "cache-dependency-path", "files", "package_json_file", "add-paths")
 # A root file named by a relative path in a run script, as a whole shell word (an argument, a
