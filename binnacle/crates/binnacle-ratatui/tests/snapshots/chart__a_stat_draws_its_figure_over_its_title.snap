@@ -1,0 +1,14 @@
+---
+source: crates/binnacle-ratatui/tests/chart.rs
+assertion_line: 155
+expression: "drawn(StatSpec::new(AggregateValue::count()), 16, 4)"
+---
+                
+       20       
+      Count     
+                
+
+................
+................
+................
+................

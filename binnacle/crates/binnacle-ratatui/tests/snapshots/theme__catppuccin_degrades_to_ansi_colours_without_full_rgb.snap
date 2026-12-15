@@ -1,0 +1,34 @@
+---
+source: crates/binnacle-ratatui/tests/theme.rs
+expression: styled(&buf)
+---
+   l 0 │col 1▲│col 2~│col 3 │
+3  c0   r2c1   r2c2   r2c3   │
+4  c0   r3c1   r3c2   r3c3   █
+5  c0   r4c1   r4c2   r4c3   █
+6  c0   r5c1   r5c2   r5c3   │
+7  c0   r6c1   r6c2   r6c3   │
+8       …      …      …      │
+   ─█████████████████████────
+
+aaabbbbcbbbbbdceeeeeecffffffcb
+cccggggaggggggaggggggaggggggac
+ccchhhhhhhhhhhhhhhhhhhhhhhhhhc
+iiijjjjajjjjjjajjjjjjajjjjjjac
+ccchhhhhjjjjjjhjjjjjjhhhhhhhhc
+cccggggajjjjjjakkkkkkaggggggac
+ccchhhhhlhhhhhhlhhhhhhlhhhhhhc
+gggccccccccccccccccccccccccccg
+
+a: fg Reset bg Reset
+b: fg LightBlue bg Reset BOLD
+c: fg DarkGray bg Reset
+d: fg Gray bg Reset BOLD
+e: fg Gray bg Reset DIM
+f: fg LightBlue bg Reset BOLD | UNDERLINED
+g: fg Gray bg Reset
+h: fg Gray bg Black
+i: fg DarkGray bg DarkGray
+j: fg Gray bg DarkGray
+k: fg Black bg LightBlue
+l: fg DarkGray bg Black
