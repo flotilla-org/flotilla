@@ -1689,8 +1689,7 @@ impl AdmissionReadContext<'_> {
     /// What already holds `branch` in any of `repositories`, as a refusal names it: a change
     /// request from it in any state, looked up afresh on its forge; a checkout of it that has not
     /// ended, unless the convoy it was held for has; and, when `open_convoys`, an open convoy of
-    /// the project working on it. A lookup that cannot be made refuses, rather than admit a branch
-    /// that may be held.
+    /// the project working on it.
     async fn branch_holder(
         &self,
         namespace: &str,
@@ -1700,19 +1699,36 @@ impl AdmissionReadContext<'_> {
         open_convoys: bool,
     ) -> Result<Option<String>, String> {
         let keys = repositories.iter().map(|repository| &repository.repo_ref).collect::<BTreeSet<_>>();
-        let convoys = self
-            .runtime
-            .live_convoys
-            .query(
-                namespace,
-                &StoreQuery {
-                    fields: BTreeMap::from([("spec.project_ref".into(), project_ref.into())]),
-                    include_replicas: true,
-                    ..Default::default()
-                },
-            )
-            .await
-            .map_err(|error| format!("read the convoys of project {project_ref}: {error}"))?;
+        // Checkouts of it that have not ended, read before any convoy is.
+        let checkouts = self.runtime.lifecycle_reads.checkouts()?;
+        let mut live = Vec::new();
+        for key in &keys {
+            let launches = checkouts.of_repository(key)?;
+            live.extend(
+                flotilla_resources::checkout_records::latest_launches(launches)
+                    .into_values()
+                    .filter(|checkout| !checkout.ended() && checkout.branch() == branch)
+                    .map(|checkout| (*key, checkout)),
+            );
+        }
+        // The project's convoys are read only when a convoy's hold is in question: an explicit
+        // branch's open holder is refused as the convoy is created.
+        let convoys = if open_convoys || live.iter().any(|(_, checkout)| checkout.holder.is_some()) {
+            self.runtime
+                .live_convoys
+                .query(
+                    namespace,
+                    &StoreQuery {
+                        fields: BTreeMap::from([("spec.project_ref".into(), project_ref.into())]),
+                        include_replicas: true,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .map_err(|error| format!("read the convoys of project {project_ref}: {error}"))?
+        } else {
+            Vec::new()
+        };
         let open = |convoy: &ResourceObject<ResourceConvoy>| convoy.status.as_ref().is_none_or(|status| !status.phase.is_terminal());
         if open_convoys {
             if let Some(convoy) = convoys.iter().map(|source| &source.object).find(|convoy| {
@@ -1730,16 +1746,10 @@ impl AdmissionReadContext<'_> {
             .filter(|source| !open(&source.object))
             .filter_map(|source| flotilla_resources::convoy::engine::checkout_holder(&source.object))
             .collect::<BTreeSet<_>>();
-        let checkouts = self.runtime.lifecycle_reads.checkouts()?;
-        for key in &keys {
-            let launches = checkouts.of_repository(key)?;
-            if let Some(checkout) = flotilla_resources::checkout_records::latest_launches(launches).into_values().find(|checkout| {
-                !checkout.ended()
-                    && checkout.branch() == branch
-                    && checkout.holder.as_ref().is_none_or(|holder| !ended_holders.contains(holder))
-            }) {
-                return Ok(Some(format!("Checkout {} of repository {key}", checkout.checkout_name())));
-            }
+        if let Some((key, checkout)) =
+            live.iter().find(|(_, checkout)| checkout.holder.as_ref().is_none_or(|holder| !ended_holders.contains(holder)))
+        {
+            return Ok(Some(format!("Checkout {} of repository {key}", checkout.checkout_name())));
         }
         // Only a repository on a network forge has change requests to look up, as its checkout's
         // own check asks.
@@ -1758,16 +1768,20 @@ impl AdmissionReadContext<'_> {
         if network.is_empty() {
             return Ok(None);
         }
+        // A repository whose change requests this host cannot look up is passed over: its
+        // checkout's own check asks the home that observes them, and a convoy that fails there is
+        // listed with why.
         let (candidates, failures) = self.repository_change_request_candidates(&network).await;
-        if let Some(failure) = failures.into_iter().next() {
-            return Err(format!("could not check branch `{branch}` against existing change requests: {failure}"));
+        for failure in failures {
+            warn!(%branch, %failure, "convoy start could not check the branch against a repository's change requests");
         }
         for (key, repository, provider) in candidates {
-            let found = provider.find_change_request_by_branch_for_admission(branch).await.map_err(|error| {
-                format!("could not check branch `{branch}` against the change requests of {repository} ({key}): {error}")
-            })?;
-            if let Some((id, request)) = found {
-                return Ok(Some(format!("{} change request #{id} of {repository}", request.status)));
+            match provider.find_change_request_by_branch_for_admission(branch).await {
+                Ok(Some((id, request))) => return Ok(Some(format!("{} change request #{id} of {repository}", request.status))),
+                Ok(None) => {}
+                Err(error) => {
+                    warn!(%branch, %repository, repository_key = %key, %error, "convoy start could not look the branch up on its forge")
+                }
             }
         }
         Ok(None)
