@@ -65,6 +65,9 @@ pub struct Running {
 }
 
 impl Running {
+    // rustls 0.23.48 deprecates ring's provider for lacking post-quantum key exchange; the
+    // workspace selects ring and keeps aws-lc-rs out of the graph, so this use is deliberate.
+    #[allow(deprecated)]
     pub async fn start(config: &Config) -> io::Result<Self> {
         if config.listen.is_none() && config.proxy_socket.is_none() {
             return Err(io::Error::other("the proxy needs listen, proxy_socket or both"));

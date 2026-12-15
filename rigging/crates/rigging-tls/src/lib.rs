@@ -68,6 +68,9 @@ pub fn client() -> reqwest::Client {
     client_builder().build().expect("build Reqwest client with Rigging's TLS provider")
 }
 
+// rustls 0.23.48 deprecates ring's provider for lacking post-quantum key exchange; the
+// workspace selects ring and keeps aws-lc-rs out of the graph, so this use is deliberate.
+#[allow(deprecated)]
 fn crypto_provider() -> CryptoProvider {
     #[cfg(feature = "aws-lc-provider")]
     {
