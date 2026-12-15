@@ -2,30 +2,34 @@
 name = "flotilla-engine-messages-testkit"
 version = "0.1.0"
 edition = "2021"
-license.workspace = true
 publish = false
 description = "Dev-only: the engine Message path at a home over a temporary decided store, and the fleet its delivery reads"
+license = "Apache-2.0 OR MIT"
 
 [dependencies]
-flotilla-engine-messages = { path = "../flotilla-engine-messages" }
-flotilla-engine-store = { path = "../flotilla-engine-store" }
-flotilla-inbox = { path = "../flotilla-inbox" }
-flotilla-messaging = { path = "../flotilla-messaging" }
-flotilla-provisioning = { path = "../flotilla-provisioning" }
-flotilla-provisioning-testkit = { path = "../flotilla-provisioning-testkit" }
-flotilla-quint-testkit = { path = "../flotilla-quint-testkit" }
-flotilla-resources = { path = "../flotilla-resources" }
-flotilla-schema = { path = "../flotilla-schema" }
-flotilla-schema-sqlite = { path = "../flotilla-schema-sqlite" }
-flotilla-state-machines = { path = "../flotilla-state-machines" }
-flotilla-store = { path = "../flotilla-store" }
-flotilla-read-surface = { path = "../flotilla-read-surface" }
-flotilla-store-testkit = { path = "../flotilla-store-testkit" }
-tempfile = { workspace = true }
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+flotilla-engine-messages = {workspace = true}
+flotilla-engine-store = {workspace = true}
+flotilla-inbox = {workspace = true}
+flotilla-messaging = {workspace = true}
+flotilla-provisioning = {workspace = true}
+flotilla-provisioning-testkit = {workspace = true}
+flotilla-quint-testkit = {workspace = true}
+flotilla-resources = {workspace = true}
+flotilla-schema = {workspace = true}
+flotilla-schema-sqlite = {workspace = true}
+flotilla-state-machines = {workspace = true}
+flotilla-store = {workspace = true}
+flotilla-read-surface = {workspace = true}
+flotilla-store-testkit = {workspace = true}
+tempfile = {workspace = true}
+chrono = {workspace = true, features = ["clock"]}
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["test-util"] }
+tokio = {workspace = true, features = ["full", "test-util"]}
 
-[lints]
-workspace = true
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"

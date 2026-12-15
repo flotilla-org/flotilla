@@ -1,0 +1,539 @@
+# The one workspace of the merged tree, written by ci/monorepo/stage1.
+# Versions live here; each crate keeps its own features (decision 1 of #4791).
+
+[workspace]
+resolver = "3"
+members = [
+    "binnacle/crates/*",
+    "cleat/crates/cleat",
+    "cleat/crates/terminal-screen",
+    "drydock/crates/drydock",
+    "drydock/crates/drydock-agent",
+    "drydock/crates/drydock-client",
+    "drydock/crates/drydock-host",
+    "drydock/crates/drydock-init",
+    "drydock/crates/drydock-oci",
+    "drydock/crates/drydock-protocol",
+    "drydock/crates/drydock-provider",
+    "drydock/crates/drydock-transport",
+    "fearnought/crates/conversation-events",
+    "fearnought/crates/fearnought",
+    "fearnought/crates/fearnought-client",
+    "flotilla",
+    "flotilla/crates/flotilla-address",
+    "flotilla/crates/flotilla-admission",
+    "flotilla/crates/flotilla-agent",
+    "flotilla/crates/flotilla-agent-connector",
+    "flotilla/crates/flotilla-ai-utility",
+    "flotilla/crates/flotilla-build-features",
+    "flotilla/crates/flotilla-capability-contract",
+    "flotilla/crates/flotilla-change-request",
+    "flotilla/crates/flotilla-charter",
+    "flotilla/crates/flotilla-cli",
+    "flotilla/crates/flotilla-client",
+    "flotilla/crates/flotilla-cloud-agent",
+    "flotilla/crates/flotilla-commands",
+    "flotilla/crates/flotilla-config",
+    "flotilla/crates/flotilla-connector-claude-code",
+    "flotilla/crates/flotilla-connector-codex",
+    "flotilla/crates/flotilla-connector-dummy",
+    "flotilla/crates/flotilla-core",
+    "flotilla/crates/flotilla-credentials",
+    "flotilla/crates/flotilla-credentials-testkit",
+    "flotilla/crates/flotilla-crew",
+    "flotilla/crates/flotilla-daemon",
+    "flotilla/crates/flotilla-daemon-api",
+    "flotilla/crates/flotilla-daemon-testkit",
+    "flotilla/crates/flotilla-discovery",
+    "flotilla/crates/flotilla-discovery-api",
+    "flotilla/crates/flotilla-discovery-testkit",
+    "flotilla/crates/flotilla-drydock",
+    "flotilla/crates/flotilla-dummy-fleet",
+    "flotilla/crates/flotilla-engine-convoys",
+    "flotilla/crates/flotilla-engine-convoys-testkit",
+    "flotilla/crates/flotilla-engine-messages",
+    "flotilla/crates/flotilla-engine-messages-testkit",
+    "flotilla/crates/flotilla-engine-store",
+    "flotilla/crates/flotilla-environment",
+    "flotilla/crates/flotilla-executor",
+    "flotilla/crates/flotilla-fake-forge",
+    "flotilla/crates/flotilla-forge-forgejo",
+    "flotilla/crates/flotilla-forge-github",
+    "flotilla/crates/flotilla-forgejo-providers",
+    "flotilla/crates/flotilla-github-providers",
+    "flotilla/crates/flotilla-inbox",
+    "flotilla/crates/flotilla-inbox-testkit",
+    "flotilla/crates/flotilla-issue-tracker",
+    "flotilla/crates/flotilla-kind-records-testkit",
+    "flotilla/crates/flotilla-load-driver",
+    "flotilla/crates/flotilla-log-testkit",
+    "flotilla/crates/flotilla-manifest",
+    "flotilla/crates/flotilla-messaging",
+    "flotilla/crates/flotilla-observation",
+    "flotilla/crates/flotilla-orchestration-testkit",
+    "flotilla/crates/flotilla-paths",
+    "flotilla/crates/flotilla-presentation",
+    "flotilla/crates/flotilla-presentation-bake",
+    "flotilla/crates/flotilla-projections",
+    "flotilla/crates/flotilla-protocol",
+    "flotilla/crates/flotilla-protocol-testkit",
+    "flotilla/crates/flotilla-provider-runtime",
+    "flotilla/crates/flotilla-provisioning",
+    "flotilla/crates/flotilla-provisioning-testkit",
+    "flotilla/crates/flotilla-quint-testkit",
+    "flotilla/crates/flotilla-read-surface",
+    "flotilla/crates/flotilla-replay-testkit",
+    "flotilla/crates/flotilla-resources",
+    "flotilla/crates/flotilla-review-bundle-object-store",
+    "flotilla/crates/flotilla-schema",
+    "flotilla/crates/flotilla-schema-derive",
+    "flotilla/crates/flotilla-schema-sqlite",
+    "flotilla/crates/flotilla-schema-sqlite-testkit",
+    "flotilla/crates/flotilla-session-log-shipper",
+    "flotilla/crates/flotilla-session-log-testkit",
+    "flotilla/crates/flotilla-state-machines",
+    "flotilla/crates/flotilla-store",
+    "flotilla/crates/flotilla-store-testkit",
+    "flotilla/crates/flotilla-table",
+    "flotilla/crates/flotilla-terminal",
+    "flotilla/crates/flotilla-test-support",
+    "flotilla/crates/flotilla-tracing",
+    "flotilla/crates/flotilla-transport",
+    "flotilla/crates/flotilla-tui",
+    "flotilla/crates/flotilla-vcs",
+    "flotilla/crates/flotilla-verbs",
+    "flotilla/crates/flotilla-vessel-delivery",
+    "jackstay/crates/jackstay",
+    "jackstay/crates/jackstay-graph",
+    "jackstay/crates/jackstay-net",
+    "jackstay/crates/jackstay-producer",
+    "luchs/crates/luchs",
+    "porthole/crates/jackstay-bridge",
+    "porthole/crates/porthole",
+    "porthole/crates/porthole-adapter-kwin",
+    "porthole/crates/porthole-adapter-macos",
+    "porthole/crates/porthole-adapter-windows",
+    "porthole/crates/porthole-core",
+    "porthole/crates/porthole-protocol",
+    "porthole/crates/porthole-transport",
+    "porthole/crates/portholed",
+    "porthole/crates/xtask",
+    "rigging/crates/*",
+    "wheelhouse/crates/wheelhouse-accesskit",
+    "wheelhouse/crates/wheelhouse-arrangement-oracle",
+    "wheelhouse/crates/wheelhouse-core",
+    "wheelhouse/crates/wheelhouse-ffi",
+    "wheelhouse/crates/wheelhouse-git-watcher",
+    "wheelhouse/crates/wheelhouse-glyph-cache",
+    "wheelhouse/crates/wheelhouse-html",
+    "wheelhouse/crates/wheelhouse-ingress",
+    "wheelhouse/crates/wheelhouse-rich-text",
+    "wheelhouse/crates/wheelhouse-stream",
+    "wheelhouse/crates/wheelhouse-surface",
+    "wheelhouse/crates/wheelhouse-tables",
+    "wheelhouse/crates/wheelhouse-terminal",
+    "wheelhouse/crates/wheelhouse-testkit",
+    "wheelhouse/crates/wheelhouse-text",
+    "wheelhouse/crates/wheelhouse-tui",
+    "wheelhouse/crates/wheelhouse-wasm",
+]
+exclude = [
+    "flotilla/crates/flotilla-manifest/fixtures/generator",
+]
+
+[workspace.dependencies]
+accesskit = "0.25.2"
+accesskit_consumer = "0.39.3"
+accesskit_macos = "0.27.3"
+accesskit_unix = "0.24.2"
+accesskit_windows = "0.35.3"
+ansi_term = "0.12"
+async-stream = "0.3"
+async-trait = "0.1"
+axum = {version = "0.8", default-features = false}
+axum-core = "0.5"
+base64 = "0.22"
+binnacle-chart = {path = "binnacle/crates/binnacle-chart"}
+binnacle-cli = {path = "binnacle/crates/binnacle-cli"}
+binnacle-core = {path = "binnacle/crates/binnacle-core"}
+binnacle-described = {path = "binnacle/crates/binnacle-described"}
+binnacle-described-http = {path = "binnacle/crates/binnacle-described-http"}
+binnacle-ffi = {path = "binnacle/crates/binnacle-ffi"}
+binnacle-format = {path = "binnacle/crates/binnacle-format"}
+binnacle-group = {path = "binnacle/crates/binnacle-group"}
+binnacle-layout = {path = "binnacle/crates/binnacle-layout"}
+binnacle-memory = {path = "binnacle/crates/binnacle-memory"}
+binnacle-ratatui = {path = "binnacle/crates/binnacle-ratatui"}
+binnacle-testkit = {path = "binnacle/crates/binnacle-testkit"}
+bitflags = {version = "2", default-features = false}
+block2 = "0.5"
+bon = "3"
+bytes = "1"
+catppuccin = "2"
+cbor2 = {version = "=1.1.6", default-features = false}
+cc = "1"
+cel = {version = "=0.15.0", default-features = false}
+chrono = {version = "0.4", default-features = false}
+ciborium = "0.2"
+clap = "4"
+color-eyre = "0.6"
+comfy-table = {version = "7.2.2", default-features = false}
+console_error_panic_hook = "0.1.7"
+conversation-events = {path = "fearnought/crates/conversation-events"}
+core-foundation = "0.10"
+core-graphics = "0.24"
+crc32c = "0.6"
+crokey = "1.4"
+crossterm = "0.29"
+data-encoding = "2"
+der = {version = "0.7", default-features = false}
+digest = "0.10"
+dirs = "6"
+displaydoc = "0.2"
+drydock = {path = "drydock/crates/drydock"}
+drydock-agent = {path = "drydock/crates/drydock-agent"}
+drydock-client = {path = "drydock/crates/drydock-client"}
+drydock-host = {path = "drydock/crates/drydock-host"}
+drydock-init = {path = "drydock/crates/drydock-init"}
+drydock-oci = {path = "drydock/crates/drydock-oci"}
+drydock-protocol = {path = "drydock/crates/drydock-protocol"}
+drydock-provider = {path = "drydock/crates/drydock-provider"}
+drydock-transport = {path = "drydock/crates/drydock-transport"}
+ed25519 = {version = "2", default-features = false}
+ed25519-dalek = "2"
+errno = "0.3"
+fearnought = {path = "fearnought/crates/fearnought"}
+fearnought-client = {path = "fearnought/crates/fearnought-client"}
+flate2 = "1"
+flotilla-address = {path = "flotilla/crates/flotilla-address"}
+flotilla-admission = {path = "flotilla/crates/flotilla-admission"}
+flotilla-agent = {path = "flotilla/crates/flotilla-agent"}
+flotilla-agent-connector = {path = "flotilla/crates/flotilla-agent-connector"}
+flotilla-ai-utility = {path = "flotilla/crates/flotilla-ai-utility"}
+flotilla-build-features = {path = "flotilla/crates/flotilla-build-features"}
+flotilla-build-features-async = {path = "flotilla/crates/flotilla-build-features-async"}
+flotilla-build-features-base = {path = "flotilla/crates/flotilla-build-features-base"}
+flotilla-build-features-hmac = {path = "flotilla/crates/flotilla-build-features-hmac"}
+flotilla-build-features-http = {path = "flotilla/crates/flotilla-build-features-http"}
+flotilla-build-features-http-server = {path = "flotilla/crates/flotilla-build-features-http-server"}
+flotilla-build-features-logging = {path = "flotilla/crates/flotilla-build-features-logging"}
+flotilla-build-features-os = {path = "flotilla/crates/flotilla-build-features-os"}
+flotilla-build-features-signing = {path = "flotilla/crates/flotilla-build-features-signing"}
+flotilla-build-features-sqlite = {path = "flotilla/crates/flotilla-build-features-sqlite"}
+flotilla-build-features-time = {path = "flotilla/crates/flotilla-build-features-time"}
+flotilla-build-features-tracing = {path = "flotilla/crates/flotilla-build-features-tracing"}
+flotilla-build-features-types = {path = "flotilla/crates/flotilla-build-features-types"}
+flotilla-capability-contract = {path = "flotilla/crates/flotilla-capability-contract"}
+flotilla-cbor = {path = "rigging/crates/flotilla-cbor"}
+flotilla-change-request = {path = "flotilla/crates/flotilla-change-request"}
+flotilla-charter = {path = "flotilla/crates/flotilla-charter"}
+flotilla-cli = {path = "flotilla/crates/flotilla-cli"}
+flotilla-client = {path = "flotilla/crates/flotilla-client"}
+flotilla-cloud-agent = {path = "flotilla/crates/flotilla-cloud-agent"}
+flotilla-commands = {path = "flotilla/crates/flotilla-commands"}
+flotilla-config = {path = "flotilla/crates/flotilla-config"}
+flotilla-connector-claude-code = {path = "flotilla/crates/flotilla-connector-claude-code"}
+flotilla-connector-codex = {path = "flotilla/crates/flotilla-connector-codex"}
+flotilla-connector-dummy = {path = "flotilla/crates/flotilla-connector-dummy"}
+flotilla-core = {path = "flotilla/crates/flotilla-core"}
+flotilla-credentials = {path = "flotilla/crates/flotilla-credentials"}
+flotilla-credentials-testkit = {path = "flotilla/crates/flotilla-credentials-testkit"}
+flotilla-crew = {path = "flotilla/crates/flotilla-crew"}
+flotilla-daemon = {path = "flotilla/crates/flotilla-daemon"}
+flotilla-daemon-api = {path = "flotilla/crates/flotilla-daemon-api"}
+flotilla-daemon-testkit = {path = "flotilla/crates/flotilla-daemon-testkit"}
+flotilla-discovery = {path = "flotilla/crates/flotilla-discovery"}
+flotilla-discovery-api = {path = "flotilla/crates/flotilla-discovery-api"}
+flotilla-discovery-testkit = {path = "flotilla/crates/flotilla-discovery-testkit"}
+flotilla-drydock = {path = "flotilla/crates/flotilla-drydock"}
+flotilla-dummy-fleet = {path = "flotilla/crates/flotilla-dummy-fleet"}
+flotilla-engine-convoys = {path = "flotilla/crates/flotilla-engine-convoys"}
+flotilla-engine-convoys-testkit = {path = "flotilla/crates/flotilla-engine-convoys-testkit"}
+flotilla-engine-messages = {path = "flotilla/crates/flotilla-engine-messages"}
+flotilla-engine-messages-testkit = {path = "flotilla/crates/flotilla-engine-messages-testkit"}
+flotilla-engine-store = {path = "flotilla/crates/flotilla-engine-store"}
+flotilla-environment = {path = "flotilla/crates/flotilla-environment"}
+flotilla-executor = {path = "flotilla/crates/flotilla-executor"}
+flotilla-fake-forge = {path = "flotilla/crates/flotilla-fake-forge"}
+flotilla-forge-forgejo = {path = "flotilla/crates/flotilla-forge-forgejo"}
+flotilla-forge-github = {path = "flotilla/crates/flotilla-forge-github"}
+flotilla-forgejo-providers = {path = "flotilla/crates/flotilla-forgejo-providers"}
+flotilla-github-providers = {path = "flotilla/crates/flotilla-github-providers"}
+flotilla-inbox = {path = "flotilla/crates/flotilla-inbox"}
+flotilla-inbox-testkit = {path = "flotilla/crates/flotilla-inbox-testkit"}
+flotilla-issue-tracker = {path = "flotilla/crates/flotilla-issue-tracker"}
+flotilla-kind-records-testkit = {path = "flotilla/crates/flotilla-kind-records-testkit"}
+flotilla-load-driver = {path = "flotilla/crates/flotilla-load-driver"}
+flotilla-log-testkit = {path = "flotilla/crates/flotilla-log-testkit"}
+flotilla-manifest = {path = "flotilla/crates/flotilla-manifest"}
+flotilla-messaging = {path = "flotilla/crates/flotilla-messaging"}
+flotilla-observation = {path = "flotilla/crates/flotilla-observation"}
+flotilla-orchestration-testkit = {path = "flotilla/crates/flotilla-orchestration-testkit"}
+flotilla-paths = {path = "flotilla/crates/flotilla-paths"}
+flotilla-presentation = {path = "flotilla/crates/flotilla-presentation"}
+flotilla-presentation-bake = {path = "flotilla/crates/flotilla-presentation-bake"}
+flotilla-projections = {path = "flotilla/crates/flotilla-projections"}
+flotilla-protocol = {path = "flotilla/crates/flotilla-protocol"}
+flotilla-protocol-testkit = {path = "flotilla/crates/flotilla-protocol-testkit"}
+flotilla-provider-runtime = {path = "flotilla/crates/flotilla-provider-runtime"}
+flotilla-provisioning = {path = "flotilla/crates/flotilla-provisioning"}
+flotilla-provisioning-testkit = {path = "flotilla/crates/flotilla-provisioning-testkit"}
+flotilla-quint-testkit = {path = "flotilla/crates/flotilla-quint-testkit"}
+flotilla-read-surface = {path = "flotilla/crates/flotilla-read-surface"}
+flotilla-replay-testkit = {path = "flotilla/crates/flotilla-replay-testkit"}
+flotilla-resources = {path = "flotilla/crates/flotilla-resources"}
+flotilla-review-bundle-object-store = {path = "flotilla/crates/flotilla-review-bundle-object-store"}
+flotilla-schema = {path = "flotilla/crates/flotilla-schema"}
+flotilla-schema-derive = {path = "flotilla/crates/flotilla-schema-derive"}
+flotilla-schema-sqlite = {path = "flotilla/crates/flotilla-schema-sqlite"}
+flotilla-schema-sqlite-testkit = {path = "flotilla/crates/flotilla-schema-sqlite-testkit"}
+flotilla-session-log-shipper = {path = "flotilla/crates/flotilla-session-log-shipper"}
+flotilla-session-log-testkit = {path = "flotilla/crates/flotilla-session-log-testkit"}
+flotilla-state-machines = {path = "flotilla/crates/flotilla-state-machines"}
+flotilla-store = {path = "flotilla/crates/flotilla-store"}
+flotilla-store-testkit = {path = "flotilla/crates/flotilla-store-testkit"}
+flotilla-terminal = {path = "flotilla/crates/flotilla-terminal"}
+flotilla-test-support = {path = "flotilla/crates/flotilla-test-support"}
+flotilla-tracing = {path = "flotilla/crates/flotilla-tracing"}
+flotilla-transport = {path = "flotilla/crates/flotilla-transport"}
+flotilla-vcs = {path = "flotilla/crates/flotilla-vcs"}
+flotilla-verbs = {path = "flotilla/crates/flotilla-verbs"}
+flotilla-vessel-delivery = {path = "flotilla/crates/flotilla-vessel-delivery"}
+foldhash = "0.2"
+fontique = "=0.12.0"
+form_urlencoded = "1"
+futures = "0.3"
+futures-channel = "0.3"
+futures-core = "0.3"
+futures-executor = "0.3"
+futures-io = "0.3"
+futures-sink = "0.3"
+futures-task = {version = "0.3", default-features = false}
+futures-util = {version = "0.3", default-features = false}
+generic-array = {version = "0.14", default-features = false}
+gethostname = "1.1.0"
+getrandom = "0.3"
+getrandom04 = {package = "getrandom", version = "0.4"}
+hashbrown = "0.16"
+hashbrown017 = {package = "hashbrown", version = "0.17"}
+headers = "0.4"
+hegeltest = "=0.49.2"
+hex = "0.4"
+hickory-proto = {version = "0.25", default-features = false}
+hmac = {version = "0.12", default-features = false}
+http = "1"
+http-body = "1"
+http-body-util = "0.1"
+httparse = "1"
+humantime = "2"
+hyper = "1"
+hyper-rustls = {version = "0.27", default-features = false}
+hyper-util = "0.1"
+image = {version = "0.25", default-features = false}
+image-webp = "0.2.5"
+imbl = "7"
+indexmap = "2"
+insta = "1.49.0"
+ipnet = "2"
+itertools = "0.14"
+jackstay = {path = "jackstay/crates/jackstay"}
+jackstay-bridge = {path = "porthole/crates/jackstay-bridge"}
+jackstay-graph = {path = "jackstay/crates/jackstay-graph"}
+jackstay-net = {path = "jackstay/crates/jackstay-net"}
+jackstay-producer = {path = "jackstay/crates/jackstay-producer"}
+js-sys = "0.3"
+json-patch = "4.2.0"
+jsonschema = {version = "0.60.2", default-features = false}
+jsonwebtoken = "11"
+kdl = {version = "4.7.1", default-features = false}
+lazy_static = {version = "1", default-features = false}
+libc = "0.2"
+linux-raw-sys = {version = "0.12", default-features = false}
+log = {version = "0.4", default-features = false}
+memchr = "2"
+minijinja = "2"
+miniz_oxide = "0.9"
+mio = "1"
+netlink-packet-core = "0.9"
+netlink-packet-route = "0.34"
+netlink-sys = {version = "0.9", default-features = false}
+nix = "0.31.2"
+notify = {version = "8", default-features = false}
+num-bigint = "0.4"
+num-integer = "0.1"
+num-traits = "0.2"
+objc2 = "0.5"
+objc2-app-kit = "0.2"
+objc2-core-foundation = {version = "0.3.2", default-features = false}
+objc2-core-text = {version = "0.3.2", default-features = false}
+objc2-foundation = "0.2"
+object_store = "0.12"
+once_cell = "1"
+opentelemetry = {version = "0.33", default-features = false}
+opentelemetry-otlp = {version = "0.33", default-features = false}
+opentelemetry_sdk = {version = "0.33", default-features = false}
+parley = {version = "=0.12.0", default-features = false}
+percent-encoding = "2"
+pkcs8 = {version = "0.10", default-features = false}
+pkg-config = "0.3"
+png = "0.18.1"
+porthole = {path = "porthole/crates/porthole"}
+porthole-adapter-kwin = {path = "porthole/crates/porthole-adapter-kwin"}
+porthole-adapter-macos = {path = "porthole/crates/porthole-adapter-macos"}
+porthole-adapter-windows = {path = "porthole/crates/porthole-adapter-windows"}
+porthole-core = {path = "porthole/crates/porthole-core"}
+porthole-protocol = {path = "porthole/crates/porthole-protocol"}
+porthole-transport = {path = "porthole/crates/porthole-transport"}
+postcard = "1"
+proc-macro2 = "1"
+prometheus-parse = "0.2"
+prost = "0.14"
+pulldown-cmark = {version = "0.13.6", default-features = false}
+purser = {path = "rigging/crates/purser"}
+purser-types = {path = "rigging/crates/purser-types"}
+quote = "1"
+rand = "0.9"
+rand_core = {version = "0.6", default-features = false}
+ratatui = {version = "0.30", default-features = false}
+rcgen = {version = "0.14", default-features = false}
+read-fonts = "0.41"
+regex = {version = "1.13.1", default-features = false}
+regex-automata = {version = "0.4", default-features = false}
+regex-syntax = "0.8"
+reqwest = {version = "0.13.2", default-features = false}
+rigging-condition = {path = "rigging/crates/rigging-condition"}
+rigging-http-client = {path = "rigging/crates/rigging-http-client", default-features = false}
+rigging-http-serve = {path = "rigging/crates/rigging-http-serve"}
+rigging-http-wire = {path = "rigging/crates/rigging-http-wire"}
+rigging-paths = {path = "rigging/crates/rigging-paths"}
+rigging-process = {path = "rigging/crates/rigging-process"}
+rigging-relay-protocol = {path = "rigging/crates/rigging-relay-protocol"}
+rigging-replay-testkit = {path = "rigging/crates/rigging-replay-testkit"}
+rigging-ssh = {path = "rigging/crates/rigging-ssh"}
+rigging-stream = {path = "rigging/crates/rigging-stream"}
+rigging-tls = {path = "rigging/crates/rigging-tls"}
+rigging-verbs = {path = "rigging/crates/rigging-verbs"}
+ring = "0.17"
+rstest = "0.23"
+rusqlite = {version = "0.37", default-features = false}
+rustix = "1"
+rustls = {version = "0.23.37", default-features = false}
+rustls-native-certs = "0.8"
+rustls-platform-verifier = "0.7"
+rustls-webpki = {version = "0.103", default-features = false}
+schemars = "1"
+semver = "1"
+serde = "1"
+serde-wasm-bindgen = "0.6.5"
+serde_core = "1"
+serde_ignored = "0.1.14"
+serde_json = "1"
+serde_norway = "0.9.42"
+serde_path_to_error = "0.1.20"
+serde_urlencoded = "0.7"
+serde_yml = "0.0.12"
+sha2 = "0.10"
+signal-hook = "0.3"
+signature = {version = "2", default-features = false}
+slab = "0.4"
+smallvec = {version = "1", default-features = false}
+socket2 = "0.6"
+spki = {version = "0.7", default-features = false}
+strum = {version = "0.28", default-features = false}
+subtle = "2"
+syn = "2"
+syn3 = {package = "syn", version = "3"}
+sync_wrapper = "1"
+sysinfo = "0.38.4"
+tar = {version = "0.4", default-features = false}
+tempfile = "3"
+tender = {path = "rigging/crates/tender"}
+tender-types = {path = "rigging/crates/tender-types"}
+terminal-screen = {path = "cleat/crates/terminal-screen"}
+textwrap = "0.16"
+thiserror = "2"
+time = "0.3.47"
+tokio = "1"
+tokio-rustls = {version = "0.26", default-features = false}
+tokio-tungstenite = {version = "0.30", default-features = false}
+tokio-util = "0.7"
+tokio-vsock = "0.7"
+toml = "0.8"
+toml_edit = "0.22"
+tonic = {version = "0.14", default-features = false}
+tonic-prost = "0.14"
+tower = {version = "0.5", default-features = false}
+tower-http = "0.6"
+tracing = {version = "0.1.44", default-features = false}
+tracing-core = "0.1"
+tracing-opentelemetry = {version = "0.34", default-features = false}
+tracing-subscriber = "0.3.22"
+trybuild = "1"
+tsify = {version = "0.5.8", default-features = false}
+tui-input = "0.15"
+typenum = "1"
+unicode-segmentation = "1"
+unicode-width = "0.2.2"
+url = "2"
+urlencoding = "2"
+utoipa = "5.4"
+utoipa-axum = "0.2"
+uuid = "1"
+vhdx-reader = {package = "vhdx-core", version = "=0.4.1"}
+visibility = "0.1.1"
+wasm-bindgen = "0.2"
+wasm-bindgen-test = "0.3"
+webpki-root-certs = "1"
+webpki-roots = "1"
+wheelhouse-core = {path = "wheelhouse/crates/wheelhouse-core"}
+wheelhouse-ingress = {path = "wheelhouse/crates/wheelhouse-ingress"}
+wheelhouse-rich-text = {path = "wheelhouse/crates/wheelhouse-rich-text"}
+wheelhouse-stream = {path = "wheelhouse/crates/wheelhouse-stream"}
+wheelhouse-surface = {path = "wheelhouse/crates/wheelhouse-surface"}
+wheelhouse-tables = {path = "wheelhouse/crates/wheelhouse-tables"}
+wheelhouse-terminal = {path = "wheelhouse/crates/wheelhouse-terminal"}
+wheelhouse-testkit = {path = "wheelhouse/crates/wheelhouse-testkit"}
+wheelhouse-text = {path = "wheelhouse/crates/wheelhouse-text"}
+windows = "0.62.2"
+windows-core = "0.62.2"
+windows-sys = "0.61.2"
+winnow = "1"
+zbus = {version = "5.13.2", default-features = false}
+zerocopy = "0.8"
+zeroize = "1"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package.libsqlite3-sys]
+opt-level = 3
+
+[profile.dev.package.png]
+opt-level = 3
+
+[profile.dev.package.fdeflate]
+opt-level = 3
+
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+
+[profile.dev.package.crc32fast]
+opt-level = 3
+
+[profile.dev.package.adler2]
+opt-level = 3
+
+[profile.dev.package.simd-adler32]
+opt-level = 3
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.h2]
+opt-level = 3
+
+[profile.dev.package.hyper]
+opt-level = 3

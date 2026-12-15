@@ -2,68 +2,71 @@
 name = "flotilla-provisioning"
 version = "0.1.0"
 edition = "2021"
-license.workspace = true
+license = "Apache-2.0 OR MIT"
 
 [dependencies]
-flotilla-config = { path = "../flotilla-config" }
-flotilla-environment = { path = "../flotilla-environment" }
-flotilla-vcs = { path = "../flotilla-vcs" }
-flotilla-provider-runtime = { path = "../flotilla-provider-runtime" }
-flotilla-store = { path = "../flotilla-store" }
-flotilla-paths = { path = "../flotilla-paths" }
-flotilla-protocol = { path = "../flotilla-protocol" }
-flotilla-resources = { path = "../flotilla-resources" }
-flotilla-schema = { path = "../flotilla-schema" }
-flotilla-schema-sqlite = { path = "../flotilla-schema-sqlite" }
-flotilla-state-machines = { path = "../flotilla-state-machines" }
-tokio = { workspace = true }
-tokio-util = { workspace = true, features = ["rt"] }
-async-trait = { workspace = true }
-bon = { workspace = true }
-tracing = { workspace = true }
-chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
-serde = { workspace = true }
-serde_json = { workspace = true }
-flotilla-engine-store = { path = "../flotilla-engine-store" }
-futures = { workspace = true }
-strum = { workspace = true }
-uuid = { workspace = true, features = ["v4"] }
+flotilla-config = {workspace = true}
+flotilla-environment = {workspace = true}
+flotilla-vcs = {workspace = true}
+flotilla-provider-runtime = {workspace = true}
+flotilla-store = {workspace = true}
+flotilla-paths = {workspace = true}
+flotilla-protocol = {workspace = true}
+flotilla-resources = {workspace = true}
+flotilla-schema = {workspace = true}
+flotilla-schema-sqlite = {workspace = true}
+flotilla-state-machines = {workspace = true}
+tokio = {workspace = true, features = ["full"]}
+tokio-util = {workspace = true, features = ["rt"]}
+async-trait = {workspace = true}
+bon = {workspace = true}
+tracing = {workspace = true, default-features = true}
+chrono = {workspace = true, features = ["clock", "serde"]}
+serde = {workspace = true, features = ["derive", "rc"]}
+serde_json = {workspace = true}
+flotilla-engine-store = {workspace = true}
+futures = {workspace = true}
+strum = {workspace = true, features = ["derive", "std"]}
+uuid = {workspace = true, features = ["v4"]}
 
 [dev-dependencies]
-flotilla-provisioning-testkit = { path = "../flotilla-provisioning-testkit" }
-flotilla-kind-records-testkit = { path = "../flotilla-kind-records-testkit" }
-rusqlite = { version = "0.37", features = ["bundled"] }
-flotilla-quint-testkit = { path = "../flotilla-quint-testkit" }
-flotilla-log-testkit = { path = "../flotilla-log-testkit" }
-futures = { workspace = true }
-tracing-subscriber = { version = "0.3", features = ["fmt"] }
-rstest = { workspace = true }
-reqwest = { workspace = true, features = ["charset", "http2", "json", "system-proxy"] }
-flotilla-admission = { path = "../flotilla-admission" }
-flotilla-charter = { path = "../flotilla-charter" }
-flotilla-build-features-http-server = { path = "../flotilla-build-features-http-server" }
+flotilla-provisioning-testkit = {workspace = true}
+flotilla-kind-records-testkit = {workspace = true}
+rusqlite = {workspace = true, default-features = true, features = ["bundled"]}
+flotilla-quint-testkit = {workspace = true}
+flotilla-log-testkit = {workspace = true}
+futures = {workspace = true}
+tracing-subscriber = {workspace = true, features = ["fmt"]}
+rstest = {workspace = true}
+reqwest = {workspace = true, features = ["rustls-no-provider", "charset", "http2", "json", "system-proxy"]}
+flotilla-admission = {workspace = true}
+flotilla-charter = {workspace = true}
+flotilla-build-features-http-server = {workspace = true}
 
-flotilla-read-surface = { path = "../flotilla-read-surface" }
-flotilla-build-features-logging = { path = "../flotilla-build-features-logging" }
-flotilla-store-testkit = { path = "../flotilla-store-testkit" }
-flotilla-discovery-testkit = { path = "../flotilla-discovery-testkit" }
-tokio = { workspace = true, features = ["test-util"] }
-serde = { workspace = true }
-hegeltest = { workspace = true }
-tempfile = { workspace = true }
+flotilla-read-surface = {workspace = true}
+flotilla-build-features-logging = {workspace = true}
+flotilla-store-testkit = {workspace = true}
+flotilla-discovery-testkit = {workspace = true}
+tokio = {workspace = true, features = ["full", "test-util"]}
+serde = {workspace = true, features = ["derive", "rc"]}
+hegeltest = {workspace = true}
+tempfile = {workspace = true}
 
-[lints]
-workspace = true
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
 
-# Keep native library features stable across build and test commands.
+[lints.clippy]
+absolute_paths = "warn"
+
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-flotilla-build-features = { path = "../flotilla-build-features" }
-flotilla-build-features-async = { path = "../flotilla-build-features-async" }
-flotilla-build-features-base = { path = "../flotilla-build-features-base" }
-flotilla-build-features-hmac = { path = "../flotilla-build-features-hmac" }
-flotilla-build-features-http = { path = "../flotilla-build-features-http" }
-flotilla-build-features-os = { path = "../flotilla-build-features-os" }
-flotilla-build-features-signing = { path = "../flotilla-build-features-signing" }
-flotilla-build-features-sqlite = { path = "../flotilla-build-features-sqlite" }
-flotilla-build-features-tracing = { path = "../flotilla-build-features-tracing" }
-flotilla-build-features-types = { path = "../flotilla-build-features-types" }
+flotilla-build-features = {workspace = true}
+flotilla-build-features-async = {workspace = true}
+flotilla-build-features-base = {workspace = true}
+flotilla-build-features-hmac = {workspace = true}
+flotilla-build-features-http = {workspace = true}
+flotilla-build-features-os = {workspace = true}
+flotilla-build-features-signing = {workspace = true}
+flotilla-build-features-sqlite = {workspace = true}
+flotilla-build-features-tracing = {workspace = true}
+flotilla-build-features-types = {workspace = true}

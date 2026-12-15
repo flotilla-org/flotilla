@@ -3,43 +3,51 @@
 name = "flotilla-terminal"
 version = "0.1.0"
 edition = "2021"
-license.workspace = true
+license = "Apache-2.0 OR MIT"
 
 [features]
 cleat-environment-contract = []
 
 [dependencies]
-flotilla-paths = { path = "../flotilla-paths" }
-flotilla-protocol = { path = "../flotilla-protocol" }
-flotilla-provider-runtime = { path = "../flotilla-provider-runtime" }
-flotilla-discovery-api = { path = "../flotilla-discovery-api" }
+flotilla-paths = {workspace = true}
+flotilla-protocol = {workspace = true}
+flotilla-provider-runtime = {workspace = true}
+flotilla-discovery-api = {workspace = true}
 async-trait.workspace = true
 bon.workspace = true
 futures.workspace = true
 serde.workspace = true
+serde.features = ["derive", "rc"]
 serde_json.workspace = true
 sha2.workspace = true
 tokio.workspace = true
+tokio.features = ["full"]
 tracing.workspace = true
-uuid = { workspace = true, features = ["v4"] }
+tracing.default-features = true
+uuid = {workspace = true, features = ["v4"]}
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-flotilla-build-features = { path = "../flotilla-build-features" }
-flotilla-build-features-async = { path = "../flotilla-build-features-async" }
-flotilla-build-features-base = { path = "../flotilla-build-features-base" }
-flotilla-build-features-types = { path = "../flotilla-build-features-types" }
+flotilla-build-features = {workspace = true}
+flotilla-build-features-async = {workspace = true}
+flotilla-build-features-base = {workspace = true}
+flotilla-build-features-types = {workspace = true}
 
 [dev-dependencies]
-flotilla-build-features-logging = { path = "../flotilla-build-features-logging" }
-flotilla-discovery-testkit = { path = "../flotilla-discovery-testkit" }
-flotilla-environment = { path = "../flotilla-environment" }
-flotilla-replay-testkit = { path = "../flotilla-replay-testkit" }
+flotilla-build-features-logging = {workspace = true}
+flotilla-discovery-testkit = {workspace = true}
+flotilla-environment = {workspace = true}
+flotilla-replay-testkit = {workspace = true}
 tempfile.workspace = true
-hegeltest = { workspace = true }
-tokio = { workspace = true, features = ["test-util"] }
+hegeltest = {workspace = true}
+tokio = {workspace = true, features = ["full", "test-util"]}
 
 [target.'cfg(unix)'.dev-dependencies]
 libc.workspace = true
+libc.features = ["extra_traits"]
 
-[lints]
-workspace = true
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"

@@ -12,7 +12,7 @@ default = ["json"]
 json = ["dep:serde_json"]
 
 [dependencies]
-wheelhouse-core = { path = "../wheelhouse-core" }
+wheelhouse-core = {workspace = true}
 fearnought-client.workspace = true
 conversation-events.workspace = true
 wheelhouse-rich-text.workspace = true
@@ -22,13 +22,13 @@ binnacle-memory.workspace = true
 binnacle-ffi.workspace = true
 wheelhouse-text.workspace = true
 tender-types.workspace = true
-serde_json = { version = "1", optional = true }
+serde_json = {workspace = true, optional = true}
 
 [dev-dependencies]
 wheelhouse-testkit.workspace = true
-hegeltest = "0.49.2"
+hegeltest = {workspace = true}
 fearnought.workspace = true
-tokio = { version = "1", features = ["rt", "macros", "sync"] }
+tokio = {workspace = true, features = ["rt", "macros", "sync"]}
 
 [[bench]]
 name = "text"

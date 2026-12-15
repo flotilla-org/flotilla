@@ -2,7 +2,7 @@
 name = "flotilla-daemon"
 version = "0.1.0"
 edition = "2021"
-license.workspace = true
+license = "Apache-2.0 OR MIT"
 
 [features]
 default = []
@@ -10,167 +10,170 @@ aws-lc-provider = ["flotilla-core/aws-lc-provider", "rigging-tls/aws-lc-provider
 skip-no-sandbox-tests = ["flotilla-executor/skip-no-sandbox-tests", "flotilla-core/skip-no-sandbox-tests", "flotilla-store/skip-no-sandbox-tests", "flotilla-store-testkit/skip-no-sandbox-tests", "flotilla-credentials/skip-no-sandbox-tests", "flotilla-projections/skip-no-sandbox-tests"]
 
 [dependencies]
-opentelemetry-otlp = { version = "0.33", default-features = false, features = ["trace", "http-proto", "reqwest-blocking-client"] }
-flotilla-tracing = { path = "../flotilla-tracing" }
-flotilla-cbor = { workspace = true }
-flotilla-admission = { path = "../flotilla-admission" }
-flotilla-crew = { path = "../flotilla-crew" }
-flotilla-observation = { path = "../flotilla-observation" }
-flotilla-schema-sqlite = { path = "../flotilla-schema-sqlite" }
-flotilla-engine-store = { path = "../flotilla-engine-store" }
-flotilla-engine-convoys = { path = "../flotilla-engine-convoys" }
-flotilla-client = { path = "../flotilla-client" }
-flotilla-engine-messages = { path = "../flotilla-engine-messages" }
-flotilla-inbox = { path = "../flotilla-inbox" }
-flotilla-state-machines = { path = "../flotilla-state-machines" }
-flotilla-schema = { path = "../flotilla-schema" }
-flotilla-verbs = { path = "../flotilla-verbs" }
-rigging-condition = { workspace = true }
-flotilla-address = { path = "../flotilla-address" }
-flotilla-messaging = { path = "../flotilla-messaging" }
-flotilla-executor = { path = "../flotilla-executor" }
-flotilla-config = { path = "../flotilla-config" }
-flotilla-environment = { path = "../flotilla-environment" }
-flotilla-vessel-delivery = { path = "../flotilla-vessel-delivery" }
-flotilla-vcs = { path = "../flotilla-vcs" }
-flotilla-terminal = { path = "../flotilla-terminal" }
-flotilla-discovery = { path = "../flotilla-discovery" }
-flotilla-discovery-api = { path = "../flotilla-discovery-api" }
+opentelemetry-otlp = {workspace = true, features = ["trace", "http-proto", "reqwest-blocking-client"]}
+flotilla-tracing = {workspace = true}
+flotilla-cbor = {workspace = true}
+flotilla-admission = {workspace = true}
+flotilla-crew = {workspace = true}
+flotilla-observation = {workspace = true}
+flotilla-schema-sqlite = {workspace = true}
+flotilla-engine-store = {workspace = true}
+flotilla-engine-convoys = {workspace = true}
+flotilla-client = {workspace = true}
+flotilla-engine-messages = {workspace = true}
+flotilla-inbox = {workspace = true}
+flotilla-state-machines = {workspace = true}
+flotilla-schema = {workspace = true}
+flotilla-verbs = {workspace = true}
+rigging-condition = {workspace = true}
+flotilla-address = {workspace = true}
+flotilla-messaging = {workspace = true}
+flotilla-executor = {workspace = true}
+flotilla-config = {workspace = true}
+flotilla-environment = {workspace = true}
+flotilla-vessel-delivery = {workspace = true}
+flotilla-vcs = {workspace = true}
+flotilla-terminal = {workspace = true}
+flotilla-discovery = {workspace = true}
+flotilla-discovery-api = {workspace = true}
 # Deliberately a production dependency: the dummy fleet is a configured provider
 # set (#3206), run by load-test daemons and the shadow cluster, inert without
 # daemon.toml [dummy_fleet]; it is not test-support machinery.
-flotilla-dummy-fleet = { path = "../flotilla-dummy-fleet" }
-flotilla-provider-runtime = { path = "../flotilla-provider-runtime" }
-flotilla-provisioning = { path = "../flotilla-provisioning" }
-flotilla-review-bundle-object-store = { path = "../flotilla-review-bundle-object-store" }
-rigging-tls = { workspace = true }
-object_store = { version = "0.12", features = ["aws"] }
-flotilla-session-log-shipper = { path = "../flotilla-session-log-shipper" }
-rigging-http-serve = { workspace = true }
-rigging-http-wire = { workspace = true }
-tender-types = { workspace = true }
-purser-types = { workspace = true }
-flotilla-agent-connector = { path = "../flotilla-agent-connector" }
-fearnought-client = { workspace = true }
-conversation-events = { workspace = true }
-rigging-process = { workspace = true }
-notify = { version = "8", default-features = false, features = ["macos_kqueue"] }
-flotilla-store = { path = "../flotilla-store" }
-flotilla-read-surface = { path = "../flotilla-read-surface" }
-flotilla-paths = { path = "../flotilla-paths" }
-flotilla-daemon-api = { path = "../flotilla-daemon-api" }
-bon = { workspace = true }
-flotilla-projections = { path = "../flotilla-projections" }
-flotilla-agent = { path = "../flotilla-agent" }
-flotilla-core = { path = "../flotilla-core" }
-flotilla-charter = { path = "../flotilla-charter" }
-flotilla-credentials = { path = "../flotilla-credentials" }
-flotilla-capability-contract = { path = "../flotilla-capability-contract" }
-flotilla-protocol = { path = "../flotilla-protocol" }
-rigging-relay-protocol = { workspace = true }
-flotilla-resources = { path = "../flotilla-resources" }
-flotilla-transport = { path = "../flotilla-transport" }
-tokio = { workspace = true }
-tokio-util = { workspace = true, features = ["rt"] }
-serde = { workspace = true }
-serde_json = { workspace = true }
-serde_yml = { workspace = true }
-async-trait = { workspace = true }
-tracing = { workspace = true }
-base64 = "0.22"
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
-tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
-uuid = { workspace = true, features = ["v4"] }
-url = { workspace = true }
-percent-encoding = "2"
-reqwest = { workspace = true, features = ["json"] }
-futures = "0.3"
-hyper = { version = "1", features = ["client", "http1", "server"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
-http-body-util = "0.1"
-tokio-tungstenite = { version = "0.29", features = ["connect", "rustls-tls-webpki-roots"] }
-visibility = "0.1.1"
-tempfile = { workspace = true }
-sha2 = { workspace = true }
-hmac = "0.12"
-bytes = { workspace = true }
-http = { workspace = true }
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
-getrandom = { version = "0.2", default-features = false, features = ["std"] }
-subtle = "2"
+flotilla-dummy-fleet = {workspace = true}
+flotilla-provider-runtime = {workspace = true}
+flotilla-provisioning = {workspace = true}
+flotilla-review-bundle-object-store = {workspace = true}
+rigging-tls = {workspace = true}
+object_store = {workspace = true, features = ["aws"]}
+flotilla-session-log-shipper = {workspace = true}
+rigging-http-serve = {workspace = true}
+rigging-http-wire = {workspace = true}
+tender-types = {workspace = true}
+purser-types = {workspace = true}
+flotilla-agent-connector = {workspace = true}
+fearnought-client = {workspace = true}
+conversation-events = {workspace = true}
+rigging-process = {workspace = true}
+notify = {workspace = true, features = ["macos_kqueue"]}
+flotilla-store = {workspace = true}
+flotilla-read-surface = {workspace = true}
+flotilla-paths = {workspace = true}
+flotilla-daemon-api = {workspace = true}
+bon = {workspace = true}
+flotilla-projections = {workspace = true}
+flotilla-agent = {workspace = true}
+flotilla-core = {workspace = true}
+flotilla-charter = {workspace = true}
+flotilla-credentials = {workspace = true}
+flotilla-capability-contract = {workspace = true}
+flotilla-protocol = {workspace = true}
+rigging-relay-protocol = {workspace = true}
+flotilla-resources = {workspace = true}
+flotilla-transport = {workspace = true}
+tokio = {workspace = true, features = ["full"]}
+tokio-util = {workspace = true, features = ["rt"]}
+serde = {workspace = true, features = ["derive", "rc"]}
+serde_json = {workspace = true}
+serde_yml = {workspace = true}
+async-trait = {workspace = true}
+tracing = {workspace = true, default-features = true}
+base64 = {workspace = true}
+chrono = {workspace = true, features = ["clock"]}
+tracing-subscriber = {workspace = true, features = ["env-filter", "json"]}
+uuid = {workspace = true, features = ["v4"]}
+url = {workspace = true}
+percent-encoding = {workspace = true}
+reqwest = {workspace = true, features = ["rustls-no-provider", "json"]}
+futures = {workspace = true}
+hyper = {workspace = true, features = ["client", "http1", "server"]}
+hyper-util = {workspace = true, features = ["tokio"]}
+http-body-util = {workspace = true}
+tokio-tungstenite = {version = "0.29", features = ["connect", "rustls-tls-webpki-roots"]}
+visibility = {workspace = true}
+tempfile = {workspace = true}
+sha2 = {workspace = true}
+hmac = {workspace = true, default-features = true}
+bytes = {workspace = true}
+http = {workspace = true}
+axum = {workspace = true, features = ["http1", "tokio", "json"]}
+getrandom = {version = "0.2", default-features = false, features = ["std"]}
+subtle = {workspace = true}
 
 [target.'cfg(unix)'.dependencies]
 drydock.workspace = true
 drydock-protocol.workspace = true
-flotilla-drydock = { path = "../flotilla-drydock" }
+flotilla-drydock = {workspace = true}
 
-libc = { workspace = true }
+libc = {workspace = true, features = ["extra_traits"]}
 
 [dev-dependencies]
-binnacle-described = { workspace = true }
-flotilla-log-testkit = { path = "../flotilla-log-testkit" }
-flotilla-engine-convoys-testkit = { path = "../flotilla-engine-convoys-testkit" }
-flotilla-engine-messages-testkit = { path = "../flotilla-engine-messages-testkit" }
-flotilla-provisioning-testkit = { path = "../flotilla-provisioning-testkit" }
+binnacle-described = {workspace = true}
+flotilla-log-testkit = {workspace = true}
+flotilla-engine-convoys-testkit = {workspace = true}
+flotilla-engine-messages-testkit = {workspace = true}
+flotilla-provisioning-testkit = {workspace = true}
 drydock-agent.workspace = true
 drydock-transport.workspace = true
-flotilla-fake-forge = { path = "../flotilla-fake-forge" }
-flotilla-forge-github = { path = "../flotilla-forge-github" }
-flotilla-forgejo-providers = { path = "../flotilla-forgejo-providers" }
-flotilla-github-providers = { path = "../flotilla-github-providers" }
-opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace"] }
-rigging-replay-testkit = { workspace = true }
-rigging-verbs = { workspace = true }
-flotilla-load-driver = { path = "../flotilla-load-driver" }
-flotilla-change-request = { path = "../flotilla-change-request" }
-flotilla-issue-tracker = { path = "../flotilla-issue-tracker" }
-flotilla-build-features-http-server = { path = "../flotilla-build-features-http-server" }
-flotilla-daemon-testkit = { path = "../flotilla-daemon-testkit" }
-flotilla-protocol-testkit = { path = "../flotilla-protocol-testkit" }
-flotilla-credentials-testkit = { path = "../flotilla-credentials-testkit" }
-flotilla-store-testkit = { path = "../flotilla-store-testkit" }
-flotilla-schema-sqlite-testkit = { path = "../flotilla-schema-sqlite-testkit" }
-flotilla-discovery-testkit = { path = "../flotilla-discovery-testkit" }
-flotilla-orchestration-testkit = { path = "../flotilla-orchestration-testkit" }
-flotilla-replay-testkit = { path = "../flotilla-replay-testkit" }
-tokio = { workspace = true, features = ["test-util"] }
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
-tower = { version = "0.5", default-features = false, features = ["util"] }
-bytes = { workspace = true }
-flotilla-core = { path = "../flotilla-core" }
-flotilla-protocol = { path = "../flotilla-protocol" }
-flotilla-resources = { path = "../flotilla-resources" }
-flotilla-test-support = { path = "../flotilla-test-support" }
-flotilla-connector-codex = { path = "../flotilla-connector-codex" }
-hegeltest = { workspace = true }
-http = { workspace = true }
-rusqlite = { version = "0.37", features = ["bundled"] }
-prometheus-parse = "0.2"
+flotilla-fake-forge = {workspace = true}
+flotilla-forge-github = {workspace = true}
+flotilla-forgejo-providers = {workspace = true}
+flotilla-github-providers = {workspace = true}
+opentelemetry_sdk = {workspace = true, features = ["trace"]}
+rigging-replay-testkit = {workspace = true}
+rigging-verbs = {workspace = true}
+flotilla-load-driver = {workspace = true}
+flotilla-change-request = {workspace = true}
+flotilla-issue-tracker = {workspace = true}
+flotilla-build-features-http-server = {workspace = true}
+flotilla-daemon-testkit = {workspace = true}
+flotilla-protocol-testkit = {workspace = true}
+flotilla-credentials-testkit = {workspace = true}
+flotilla-store-testkit = {workspace = true}
+flotilla-schema-sqlite-testkit = {workspace = true}
+flotilla-discovery-testkit = {workspace = true}
+flotilla-orchestration-testkit = {workspace = true}
+flotilla-replay-testkit = {workspace = true}
+tokio = {workspace = true, features = ["full", "test-util"]}
+axum = {workspace = true, features = ["http1", "tokio", "json"]}
+tower = {workspace = true, features = ["util"]}
+bytes = {workspace = true}
+flotilla-core = {workspace = true}
+flotilla-protocol = {workspace = true}
+flotilla-resources = {workspace = true}
+flotilla-test-support = {workspace = true}
+flotilla-connector-codex = {workspace = true}
+hegeltest = {workspace = true}
+http = {workspace = true}
+rusqlite = {workspace = true, default-features = true, features = ["bundled"]}
+prometheus-parse = {workspace = true}
 # #3663: the content cache model lists a pushed skill archive's files.
-tar = { version = "0.4", default-features = false }
-toml = "0.8"
-flate2 = "1"
-rigging-process = { workspace = true }
+tar = {workspace = true}
+toml = {workspace = true}
+flate2 = {workspace = true}
+rigging-process = {workspace = true}
 
 [target.'cfg(unix)'.dev-dependencies]
 drydock-host.workspace = true
 tender.workspace = true
 purser.workspace = true
 
-[lints]
-workspace = true
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
 
-# Keep native library features stable across build and test commands.
+[lints.clippy]
+absolute_paths = "warn"
+
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-flotilla-build-features = { path = "../flotilla-build-features" }
-flotilla-build-features-async = { path = "../flotilla-build-features-async" }
-flotilla-build-features-base = { path = "../flotilla-build-features-base" }
-flotilla-build-features-hmac = { path = "../flotilla-build-features-hmac" }
-flotilla-build-features-http = { path = "../flotilla-build-features-http" }
-flotilla-build-features-logging = { path = "../flotilla-build-features-logging" }
-flotilla-build-features-os = { path = "../flotilla-build-features-os" }
-flotilla-build-features-signing = { path = "../flotilla-build-features-signing" }
-flotilla-build-features-sqlite = { path = "../flotilla-build-features-sqlite" }
-flotilla-build-features-time = { path = "../flotilla-build-features-time" }
-flotilla-build-features-tracing = { path = "../flotilla-build-features-tracing" }
-flotilla-build-features-types = { path = "../flotilla-build-features-types" }
+flotilla-build-features = {workspace = true}
+flotilla-build-features-async = {workspace = true}
+flotilla-build-features-base = {workspace = true}
+flotilla-build-features-hmac = {workspace = true}
+flotilla-build-features-http = {workspace = true}
+flotilla-build-features-logging = {workspace = true}
+flotilla-build-features-os = {workspace = true}
+flotilla-build-features-signing = {workspace = true}
+flotilla-build-features-sqlite = {workspace = true}
+flotilla-build-features-time = {workspace = true}
+flotilla-build-features-tracing = {workspace = true}
+flotilla-build-features-types = {workspace = true}

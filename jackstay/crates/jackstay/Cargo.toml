@@ -1,10 +1,10 @@
 [package]
 name = "jackstay"
 version = "0.1.0"
-edition.workspace = true
-rust-version.workspace = true
-license.workspace = true
-repository.workspace = true
+edition = "2024"
+rust-version = "1.99"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/flotilla-org/jackstay"
 
 [lib]
 crate-type = ["rlib", "cdylib"]
@@ -22,75 +22,43 @@ backend-linux = ["dep:cc", "dep:pkg-config"]
 backend-windows = ["dep:windows"]
 
 [build-dependencies]
-cc = { version = "1", optional = true }
-pkg-config = { version = "0.3", optional = true }
+cc = {workspace = true, optional = true}
+pkg-config = {workspace = true, optional = true}
 
 # Windows builds compile the public C header smoke with MSVC (see build.rs).
 [target.'cfg(windows)'.build-dependencies]
-cc = "1"
+cc = {workspace = true}
 
 [dependencies]
-libc = "0.2"
-serde = { workspace = true }
-serde_json = { workspace = true }
-flotilla-cbor = { git = "https://github.com/flotilla-org/flotilla", rev = "cc203c23b51d67af897b988254a809c5b63c99a6" }
-thiserror = { workspace = true }
+libc = {workspace = true}
+serde = {workspace = true, features = ["derive"]}
+serde_json = {workspace = true}
+flotilla-cbor = {workspace = true}
+thiserror = {workspace = true}
 
 [target.'cfg(windows)'.dependencies]
 # Already in the lockfile via tempfile. Pagefile-backed shared memory, the
 # acquisition arena's wake events, process watches, page size and random scope,
 # and the named-pipe Local Endpoint transport (Wheelhouse ADR 0011).
-windows-sys = { version = "0.61", features = [
-    "Win32_Foundation",
-    "Win32_Security",
-    "Win32_Security_Authorization",
-    "Win32_Security_Cryptography",
-    "Win32_Storage_FileSystem",
-    "Win32_System_IO",
-    "Win32_System_Memory",
-    "Win32_System_Performance",
-    "Win32_System_Pipes",
-    "Win32_System_SystemInformation",
-    "Win32_System_SystemServices",
-    "Win32_System_Threading",
-] }
+windows-sys = {workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Memory", "Win32_System_Performance", "Win32_System_Pipes", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading"]}
 # The D3D11 backend and Windows.Graphics.Capture. windows-sys has no COM or
 # WinRT projections; `windows` comes from the same windows-rs release and
 # shares windows-link with the windows-sys above.
-windows = { version = "0.62.2", optional = true, features = [
-    "Foundation",
-    "Graphics",
-    "Graphics_Capture",
-    "Graphics_DirectX",
-    "Graphics_DirectX_Direct3D11",
-    "Security_Authorization_AppCapabilityAccess",
-    "Win32_Foundation",
-    "Win32_Graphics_Direct3D",
-    "Win32_Graphics_Direct3D11",
-    "Win32_Graphics_Direct3D_Fxc",
-    "Win32_Graphics_Dwm",
-    "Win32_Graphics_Dxgi",
-    "Win32_Graphics_Dxgi_Common",
-    "Win32_Graphics_Gdi",
-    "Win32_Security",
-    "Win32_System_RemoteDesktop",
-    "Win32_System_Threading",
-    "Win32_System_WinRT",
-    "Win32_System_WinRT_Direct3D11",
-    "Win32_System_WinRT_Graphics_Capture",
-    "Win32_UI_HiDpi",
-    "Win32_UI_WindowsAndMessaging",
-] }
+windows = {workspace = true, features = ["Foundation", "Graphics", "Graphics_Capture", "Graphics_DirectX", "Graphics_DirectX_Direct3D11", "Security_Authorization_AppCapabilityAccess", "Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Direct3D_Fxc", "Win32_Graphics_Dwm", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Security", "Win32_System_RemoteDesktop", "Win32_System_Threading", "Win32_System_WinRT", "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"], optional = true}
 
 [dev-dependencies]
-tempfile = "3"
+tempfile = {workspace = true}
 
 [target.'cfg(windows)'.dev-dependencies]
 # Test-only handle transfer into spawned children and a pipe completion source.
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Pipes", "Win32_System_Threading"] }
+windows-sys = {workspace = true, features = ["Win32_Foundation", "Win32_System_Pipes", "Win32_System_Threading"]}
 
-[lints]
-workspace = true
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy.all]
+level = "warn"
+priority = -1
 
 [[example]]
 name = "wgc_session_watch"

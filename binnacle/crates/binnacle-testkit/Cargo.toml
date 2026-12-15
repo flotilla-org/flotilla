@@ -1,11 +1,11 @@
 [package]
 name = "binnacle-testkit"
 description = "Scenario harness and Snapshot text renderer for binnacle tests"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-repository.workspace = true
 publish = false
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/flotilla-org/binnacle"
 
 [features]
 # The fake described-table server, as a library module and a binary, and
@@ -20,18 +20,18 @@ fake-tables = [
 ]
 
 [dependencies]
-binnacle-chart = { workspace = true, optional = true }
+binnacle-chart = {workspace = true, optional = true}
 binnacle-core.workspace = true
-binnacle-described = { workspace = true, optional = true }
-binnacle-format = { workspace = true, optional = true }
-binnacle-group = { workspace = true, optional = true }
+binnacle-described = {workspace = true, optional = true}
+binnacle-format = {workspace = true, optional = true}
+binnacle-group = {workspace = true, optional = true}
 binnacle-memory.workspace = true
-rigging-condition = { workspace = true, optional = true }
-serde_json = { workspace = true, optional = true }
+rigging-condition = {workspace = true, optional = true}
+serde_json = {workspace = true, optional = true}
 
 [dev-dependencies]
 # Its own tests run the fake.
-binnacle-testkit = { path = ".", features = ["fake-tables"] }
+binnacle-testkit = {workspace = true, features = ["fake-tables"]}
 ciborium.workspace = true
 
 [[bin]]

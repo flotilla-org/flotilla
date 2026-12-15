@@ -1,26 +1,30 @@
 [package]
 name = "xtask"
 version = "0.0.0"
-edition.workspace = true
-rust-version.workspace = true
-license.workspace = true
-repository.workspace = true
+edition = "2024"
+rust-version = "1.99"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/flotilla-org/porthole"
 
 [dependencies]
-clap = { workspace = true }
-thiserror = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
+clap = {workspace = true, features = ["derive"]}
+thiserror = {workspace = true}
+serde = {workspace = true, features = ["derive"]}
+serde_json = {workspace = true}
 
 [dev-dependencies]
-tempfile = "3"
+tempfile = {workspace = true}
 # Drift guard only: the bundled daemon plist must declare the same MachService
 # name that portholed advertises via MACOS_NATIVE_ATTACH_MACH_SERVICE.
-porthole-protocol = { path = "../porthole-protocol" }
+porthole-protocol = {workspace = true}
 
 [lib]
 name = "xtask"
 path = "src/lib.rs"
 
-[lints]
-workspace = true
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy.all]
+level = "warn"
+priority = -1

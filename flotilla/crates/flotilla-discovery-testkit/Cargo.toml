@@ -2,35 +2,40 @@
 name = "flotilla-discovery-testkit"
 version = "0.1.0"
 edition = "2021"
-license.workspace = true
 publish = false
+license = "Apache-2.0 OR MIT"
 
 [dependencies]
-flotilla-config = { path = "../flotilla-config" }
-flotilla-change-request = { path = "../flotilla-change-request" }
-flotilla-issue-tracker = { path = "../flotilla-issue-tracker" }
-flotilla-environment = { path = "../flotilla-environment" }
-flotilla-vcs = { path = "../flotilla-vcs" }
-flotilla-terminal = { path = "../flotilla-terminal" }
-flotilla-discovery = { path = "../flotilla-discovery" }
-flotilla-discovery-api = { path = "../flotilla-discovery-api" }
-flotilla-provider-runtime = { path = "../flotilla-provider-runtime" }
-flotilla-paths = { path = "../flotilla-paths" }
-flotilla-resources = { path = "../flotilla-resources" }
-flotilla-protocol = { path = "../flotilla-protocol" }
-tokio = { workspace = true }
-async-trait = { workspace = true }
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+flotilla-config = {workspace = true}
+flotilla-change-request = {workspace = true}
+flotilla-issue-tracker = {workspace = true}
+flotilla-environment = {workspace = true}
+flotilla-vcs = {workspace = true}
+flotilla-terminal = {workspace = true}
+flotilla-discovery = {workspace = true}
+flotilla-discovery-api = {workspace = true}
+flotilla-provider-runtime = {workspace = true}
+flotilla-paths = {workspace = true}
+flotilla-resources = {workspace = true}
+flotilla-protocol = {workspace = true}
+tokio = {workspace = true, features = ["full"]}
+async-trait = {workspace = true}
+chrono = {workspace = true, features = ["clock"]}
 
 tempfile.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
+libc.features = ["extra_traits"]
 
-[lints]
-workspace = true
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"
 
 [dev-dependencies]
-flotilla-protocol-testkit = { path = "../flotilla-protocol-testkit" }
-tokio = { workspace = true, features = ["test-util"] }
+flotilla-protocol-testkit = {workspace = true}
+tokio = {workspace = true, features = ["full", "test-util"]}

@@ -2,85 +2,88 @@
 name = "flotilla-cli"
 version = "0.1.0"
 edition = "2021"
-license.workspace = true
+license = "Apache-2.0 OR MIT"
 
 [dependencies]
 serde_yml.workspace = true
-flotilla-charter = { path = "../flotilla-charter" }
-flotilla-agent = { path = "../flotilla-agent" }
-toml_edit = "0.22"
-flotilla-config = { path = "../flotilla-config" }
-flotilla-paths = { path = "../flotilla-paths" }
-flotilla-daemon-api = { path = "../flotilla-daemon-api" }
-humantime = "2"
-bon = { workspace = true }
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
-flotilla-client = { path = "../flotilla-client" }
+flotilla-charter = {workspace = true}
+flotilla-agent = {workspace = true}
+toml_edit = {workspace = true}
+flotilla-config = {workspace = true}
+flotilla-paths = {workspace = true}
+flotilla-daemon-api = {workspace = true}
+humantime = {workspace = true}
+bon = {workspace = true}
+chrono = {workspace = true, features = ["clock"]}
+flotilla-client = {workspace = true}
 # `frontend::attach`: facets read from the daemon's described tables, reached through Tender.
-binnacle-core = { workspace = true }
-binnacle-described = { workspace = true }
-binnacle-format = { workspace = true }
-tender-types = { workspace = true }
+binnacle-core = {workspace = true}
+binnacle-described = {workspace = true}
+binnacle-format = {workspace = true}
+tender-types = {workspace = true}
 # HTTP/1.1 over a local endpoint or an ssh bridge, with no timeout or retry of its own.
-bytes = "1"
-http-body-util = "0.1"
-hyper = { version = "1", features = ["client", "http1"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
-rigging-process = { workspace = true }
-rigging-stream = { workspace = true }
-flotilla-commands = { path = "../flotilla-commands" }
-flotilla-manifest = { path = "../flotilla-manifest" }
-flotilla-address = { path = "../flotilla-address" }
-flotilla-protocol = { path = "../flotilla-protocol" }
-flotilla-resources = { path = "../flotilla-resources" }
-tokio = { workspace = true }
-tracing = { workspace = true }
-color-eyre = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
-async-trait = { workspace = true }
-futures = "0.3"
+bytes = {workspace = true}
+http-body-util = {workspace = true}
+hyper = {workspace = true, features = ["client", "http1"]}
+hyper-util = {workspace = true, features = ["tokio"]}
+rigging-process = {workspace = true}
+rigging-stream = {workspace = true}
+flotilla-commands = {workspace = true}
+flotilla-manifest = {workspace = true}
+flotilla-address = {workspace = true}
+flotilla-protocol = {workspace = true}
+flotilla-resources = {workspace = true}
+tokio = {workspace = true, features = ["full"]}
+tracing = {workspace = true, default-features = true}
+color-eyre = {workspace = true}
+serde = {workspace = true, features = ["derive", "rc"]}
+serde_json = {workspace = true}
+async-trait = {workspace = true}
+futures = {workspace = true}
 # Plain preset tables need no terminal support; `tty` would pull crossterm into the CLI (#4263).
-comfy-table = { version = "7.2.2", default-features = false }
-clap = { version = "4", features = ["derive"] }
-uuid = { workspace = true, features = ["v4"] }
+comfy-table = {workspace = true}
+clap = {workspace = true, features = ["derive"]}
+uuid = {workspace = true, features = ["v4"]}
 # `frontend::daemon_http`: JSON requests to the daemon's HTTP router over its socket.
-reqwest = { workspace = true }
-rigging-tls = { workspace = true }
+reqwest = {workspace = true, features = ["rustls-no-provider"]}
+rigging-tls = {workspace = true}
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading"] }
+windows-sys = {workspace = true, features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading"]}
 
 [target.'cfg(unix)'.dependencies]
-libc = { workspace = true }
+libc = {workspace = true, features = ["extra_traits"]}
 
 [dev-dependencies]
-flotilla-discovery-testkit = { path = "../flotilla-discovery-testkit" }
-tokio = { workspace = true, features = ["test-util"] }
-async-trait = { workspace = true }
-flotilla-core = { path = "../flotilla-core" }
-flotilla-charter = { path = "../flotilla-charter" }
-flotilla-protocol = { path = "../flotilla-protocol" }
-insta = "1"
-tempfile = { workspace = true }
+flotilla-discovery-testkit = {workspace = true}
+tokio = {workspace = true, features = ["full", "test-util"]}
+async-trait = {workspace = true}
+flotilla-core = {workspace = true}
+flotilla-charter = {workspace = true}
+flotilla-protocol = {workspace = true}
+insta = {workspace = true}
+tempfile = {workspace = true}
 
 [target.'cfg(unix)'.dev-dependencies]
-flotilla-daemon-testkit = { path = "../flotilla-daemon-testkit" }
-flotilla-dummy-fleet = { path = "../flotilla-dummy-fleet" }
+flotilla-daemon-testkit = {workspace = true}
+flotilla-dummy-fleet = {workspace = true}
 
-[lints]
-workspace = true
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
 
-# Keep native library features stable across build and test commands.
+[lints.clippy]
+absolute_paths = "warn"
+
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-flotilla-build-features = { path = "../flotilla-build-features" }
-flotilla-build-features-async = { path = "../flotilla-build-features-async" }
-flotilla-build-features-base = { path = "../flotilla-build-features-base" }
-flotilla-build-features-hmac = { path = "../flotilla-build-features-hmac" }
-flotilla-build-features-http = { path = "../flotilla-build-features-http" }
-flotilla-build-features-logging = { path = "../flotilla-build-features-logging" }
-flotilla-build-features-os = { path = "../flotilla-build-features-os" }
-flotilla-build-features-signing = { path = "../flotilla-build-features-signing" }
-flotilla-build-features-time = { path = "../flotilla-build-features-time" }
-flotilla-build-features-tracing = { path = "../flotilla-build-features-tracing" }
-flotilla-build-features-types = { path = "../flotilla-build-features-types" }
+flotilla-build-features = {workspace = true}
+flotilla-build-features-async = {workspace = true}
+flotilla-build-features-base = {workspace = true}
+flotilla-build-features-hmac = {workspace = true}
+flotilla-build-features-http = {workspace = true}
+flotilla-build-features-logging = {workspace = true}
+flotilla-build-features-os = {workspace = true}
+flotilla-build-features-signing = {workspace = true}
+flotilla-build-features-time = {workspace = true}
+flotilla-build-features-tracing = {workspace = true}
+flotilla-build-features-types = {workspace = true}

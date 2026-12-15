@@ -2,36 +2,40 @@
 name = "flotilla-schema"
 version = "0.1.0"
 edition = "2021"
-license.workspace = true
 description = "Backend-neutral storage schema: descriptors, logical rows and the kind registry"
+license = "Apache-2.0 OR MIT"
 
 [dependencies]
-serde_json = { workspace = true }
-flotilla-address = { path = "../flotilla-address" }
-flotilla-cbor = { workspace = true }
-flotilla-schema-derive = { path = "../flotilla-schema-derive" }
-rigging-condition = { workspace = true }
-chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
-serde = { workspace = true }
-sha2 = { workspace = true }
-thiserror = "2"
+serde_json = {workspace = true}
+flotilla-address = {workspace = true}
+flotilla-cbor = {workspace = true}
+flotilla-schema-derive = {workspace = true}
+rigging-condition = {workspace = true}
+chrono = {workspace = true, features = ["clock", "serde"]}
+serde = {workspace = true, features = ["derive", "rc"]}
+sha2 = {workspace = true}
+thiserror = {workspace = true}
 
 [dev-dependencies]
-hegeltest = { workspace = true }
-trybuild = "1"
+hegeltest = {workspace = true}
+trybuild = {workspace = true}
 # Test-only feature anchor (docs/measurements/2747-build-graph.md): hegeltest reaches smallvec
 # through parking_lot; select the features the base layer already uses.
-smallvec = { version = "1", default-features = false, features = ["const_generics", "const_new"] }
+smallvec = {workspace = true, features = ["const_generics", "const_new"]}
 
-[lints]
-workspace = true
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
 
-# Keep native library features stable across build and test commands.
+[lints.clippy]
+absolute_paths = "warn"
+
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-flotilla-build-features = { path = "../flotilla-build-features" }
-flotilla-build-features-base = { path = "../flotilla-build-features-base" }
-flotilla-build-features-types = { path = "../flotilla-build-features-types" }
+flotilla-build-features = {workspace = true}
+flotilla-build-features-base = {workspace = true}
+flotilla-build-features-types = {workspace = true}
 
 # Hegel reaches libc in tests; match the workspace test feature context.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 libc.workspace = true
+libc.features = ["extra_traits"]

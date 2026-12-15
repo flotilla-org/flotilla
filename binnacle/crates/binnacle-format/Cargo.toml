@@ -1,10 +1,10 @@
 [package]
 name = "binnacle-format"
 description = "Typed values and the shared formatter every binnacle host draws them with"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-repository.workspace = true
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/flotilla-org/binnacle"
 
 [dependencies]
 serde_json.workspace = true

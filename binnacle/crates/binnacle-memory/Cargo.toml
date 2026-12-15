@@ -1,14 +1,15 @@
 [package]
 name = "binnacle-memory"
 description = "The In-Memory Table Source for binnacle"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-repository.workspace = true
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/flotilla-org/binnacle"
 
 [dependencies]
 binnacle-core.workspace = true
 regex.workspace = true
+regex.default-features = true
 
 [dev-dependencies]
 hegeltest.workspace = true

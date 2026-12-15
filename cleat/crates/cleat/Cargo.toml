@@ -2,8 +2,8 @@
 name = "cleat"
 version = "0.1.0"
 edition = "2021"
-license.workspace = true
 build = "build.rs"
+license = "Apache-2.0 OR MIT"
 
 [lib]
 crate-type = ["rlib", "cdylib"]
@@ -14,41 +14,32 @@ ghostty-vt = ["dep:png"]
 test-image-link-refusal = []
 
 [dependencies]
-bitflags = { version = "2", features = ["serde"] }
-clap = { version = "4", features = ["derive", "env"] }
-comfy-table = "7"
-http = "1"
-httparse = "1"
-humantime = "2"
-libc = "0.2"
-nix = { version = "0.31.2", features = ["event", "fs", "poll", "process", "signal", "socket", "uio", "term"] }
-png = { version = "0.17", optional = true }
-postcard = { version = "1", features = ["alloc"] }
-semver = "1"
-serde = { workspace = true }
-serde_json = { workspace = true }
-sysinfo = "0.38"
-terminal-screen = { path = "../terminal-screen" }
-toml = "0.8"
-unicode-width = "0.2"
-uuid = { version = "1", features = ["v4"] }
+bitflags = {workspace = true, default-features = true, features = ["serde"]}
+clap = {workspace = true, features = ["derive", "env"]}
+comfy-table = {workspace = true, default-features = true}
+http = {workspace = true}
+httparse = {workspace = true}
+humantime = {workspace = true}
+libc = {workspace = true}
+nix = {workspace = true, features = ["event", "fs", "poll", "process", "signal", "socket", "uio", "term"]}
+png = {version = "0.17", optional = true}
+postcard = {workspace = true, features = ["alloc"]}
+semver = {workspace = true}
+serde = {workspace = true, features = ["derive"]}
+serde_json = {workspace = true}
+sysinfo = {workspace = true}
+terminal-screen = {workspace = true}
+toml = {workspace = true}
+unicode-width = {workspace = true}
+uuid = {workspace = true, features = ["v4"]}
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = [
-    "Win32_Foundation",
-    "Win32_Security",
-    "Win32_Storage_FileSystem",
-    "Win32_System_Console",
-    "Win32_System_IO",
-    "Win32_System_LibraryLoader",
-    "Win32_System_Pipes",
-    "Win32_System_Threading",
-] }
+windows-sys = {workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Threading"]}
 
 [dev-dependencies]
-hegeltest = "=0.48.1"
-tempfile = "3"
+hegeltest = {version = "=0.48.1"}
+tempfile = {workspace = true}
 
 [target.'cfg(windows)'.dev-dependencies]
 # CommandLineToArgvW checks argv quoting against the Windows parser.
-windows-sys = { version = "0.61.2", features = ["Win32_UI_Shell"] }
+windows-sys = {workspace = true, features = ["Win32_UI_Shell"]}

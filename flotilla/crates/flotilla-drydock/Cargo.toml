@@ -3,11 +3,11 @@
 name = "flotilla-drydock"
 version = "0.1.0"
 edition = "2021"
-license.workspace = true
+license = "Apache-2.0 OR MIT"
 
 [target.'cfg(unix)'.dependencies]
-flotilla-environment = { path = "../flotilla-environment" }
-flotilla-provider-runtime = { path = "../flotilla-provider-runtime" }
+flotilla-environment = {workspace = true}
+flotilla-provider-runtime = {workspace = true}
 drydock.workspace = true
 drydock-protocol.workspace = true
 drydock-agent.workspace = true
@@ -15,24 +15,32 @@ drydock-transport.workspace = true
 async-trait.workspace = true
 futures.workspace = true
 serde.workspace = true
+serde.features = ["derive", "rc"]
 serde_json.workspace = true
 sha2.workspace = true
 tokio.workspace = true
+tokio.features = ["full"]
 tracing.workspace = true
-uuid = { workspace = true, features = ["v4"] }
+tracing.default-features = true
+uuid = {workspace = true, features = ["v4"]}
 
 [target.'cfg(unix)'.dev-dependencies]
 drydock-host.workspace = true
-flotilla-protocol = { path = "../flotilla-protocol" }
-flotilla-resources = { path = "../flotilla-resources" }
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
+flotilla-protocol = {workspace = true}
+flotilla-resources = {workspace = true}
+axum = {workspace = true, features = ["http1", "tokio", "json"]}
 http.workspace = true
-reqwest = { workspace = true }
-hegeltest = { workspace = true }
+reqwest = {workspace = true, features = ["rustls-no-provider"]}
+hegeltest = {workspace = true}
 libc.workspace = true
-flotilla-log-testkit = { path = "../flotilla-log-testkit" }
+libc.features = ["extra_traits"]
+flotilla-log-testkit = {workspace = true}
 tempfile.workspace = true
-tokio = { workspace = true, features = ["test-util"] }
+tokio = {workspace = true, features = ["full", "test-util"]}
 
-[lints]
-workspace = true
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"

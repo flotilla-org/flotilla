@@ -1,34 +1,38 @@
 [package]
 name = "jackstay-net"
 version = "0.1.0"
-edition.workspace = true
-rust-version.workspace = true
-license.workspace = true
-repository.workspace = true
 description = "Carries a Jackstay publication between hosts: link framing, clock mapping, input relay, and a VP9 sender and receiver"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/flotilla-org/jackstay"
 
 [features]
 # VP9 in software through the system libvpx (BSD), found with pkg-config.
 vp9 = ["dep:cc", "dep:pkg-config", "dep:jackstay-producer"]
 
 [build-dependencies]
-cc = { version = "1", optional = true }
-pkg-config = { version = "0.3", optional = true }
+cc = {workspace = true, optional = true}
+pkg-config = {workspace = true, optional = true}
 
 [dependencies]
-jackstay = { path = "../jackstay" }
-jackstay-graph = { path = "../jackstay-graph" }
-jackstay-producer = { path = "../jackstay-producer", optional = true }
-libc = "0.2"
-serde = { workspace = true }
-serde_json = { workspace = true }
-thiserror = { workspace = true }
+jackstay = {workspace = true}
+jackstay-graph = {workspace = true}
+jackstay-producer = {workspace = true, optional = true}
+libc = {workspace = true}
+serde = {workspace = true, features = ["derive"]}
+serde_json = {workspace = true}
+thiserror = {workspace = true}
 
 [dev-dependencies]
-jackstay-producer = { path = "../jackstay-producer" }
+jackstay-producer = {workspace = true}
 
-[lints]
-workspace = true
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy.all]
+level = "warn"
+priority = -1
 
 [[bin]]
 name = "jackstay-net-send"

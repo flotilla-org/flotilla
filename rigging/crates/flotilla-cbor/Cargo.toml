@@ -2,25 +2,25 @@
 name = "flotilla-cbor"
 version = "0.1.0"
 edition = "2021"
-repository.workspace = true
-license.workspace = true
 description = "The stack CBOR profile of ADR 0063: deterministic writers, safe readers, limits and framing"
 
 # Lives in rigging, so it depends on no project crate; projects take it as a git
 # dependency pinned once per workspace.
+repository = "https://github.com/flotilla-org/rigging"
+license = "Apache-2.0 OR MIT"
 [dependencies]
 # Pinned exactly: the conformance corpus pins its behaviour, and an upgrade is a
 # deliberate change that reruns the corpus.
-cbor2 = { version = "=1.1.6", default-features = false, features = ["std"] }
-serde = { version = "1", features = ["derive"] }
+cbor2 = {workspace = true, features = ["std"]}
+serde = {workspace = true, features = ["derive"]}
 # Declared directly rather than through the workspace, on purpose.
-thiserror = "2"
+thiserror = {workspace = true}
 
 [dev-dependencies]
 # The serde_json features and memchr match what flotilla's copy declared, so the
 # combined workspace unifies the same features. Not unused: do not prune.
-serde_json = { version = "1", features = ["alloc", "float_roundtrip", "raw_value"] }
-memchr = "2"
+serde_json = {workspace = true, features = ["alloc", "float_roundtrip", "raw_value"]}
+memchr = {workspace = true}
 
-[lints]
-workspace = true
+[lints.clippy]
+absolute_paths = "warn"

@@ -3,17 +3,21 @@
 name = "flotilla-build-features-sqlite"
 version = "0.1.0"
 edition = "2021"
-license.workspace = true
 publish = false
 
 # Static feature selections only; every consumer already uses these dependencies.
+license = "Apache-2.0 OR MIT"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-bitflags = { version = "2", default-features = false, features = ["std"] }
-rusqlite = { version = "0.37", default-features = false, features = ["bundled", "functions", "hooks"] }
-smallvec = { version = "1", default-features = false, features = ["const_generics", "const_new"] }
+bitflags = {workspace = true, features = ["std"]}
+rusqlite = {workspace = true, features = ["bundled", "functions", "hooks"]}
+smallvec = {workspace = true, features = ["const_generics", "const_new"]}
 
 [dependencies]
-flotilla-build-features = { path = "../flotilla-build-features" }
+flotilla-build-features = {workspace = true}
 
-[lints]
-workspace = true
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"

@@ -7,59 +7,67 @@
 name = "flotilla-dummy-fleet"
 version = "0.1.0"
 edition = "2021"
-license.workspace = true
 
 # Writes the catalog as documents for `flotilla resource apply --file`
 # (scripts/rehearsal/dummy-fleet-seed.sh).
+license = "Apache-2.0 OR MIT"
 [[bin]]
 name = "dummy-fleet-catalog"
 path = "src/bin/dummy-fleet-catalog.rs"
 
 [dependencies]
-flotilla-agent = { path = "../flotilla-agent" }
-flotilla-agent-connector = { path = "../flotilla-agent-connector" }
-flotilla-change-request = { path = "../flotilla-change-request" }
-flotilla-client = { path = "../flotilla-client" }
-flotilla-config = { path = "../flotilla-config" }
-flotilla-connector-dummy = { path = "../flotilla-connector-dummy" }
-flotilla-daemon-api = { path = "../flotilla-daemon-api" }
-flotilla-discovery = { path = "../flotilla-discovery" }
-flotilla-discovery-api = { path = "../flotilla-discovery-api" }
-flotilla-environment = { path = "../flotilla-environment" }
-flotilla-forge-forgejo = { path = "../flotilla-forge-forgejo" }
-flotilla-paths = { path = "../flotilla-paths" }
-flotilla-protocol = { path = "../flotilla-protocol" }
-flotilla-provider-runtime = { path = "../flotilla-provider-runtime" }
-flotilla-resources = { path = "../flotilla-resources" }
-flotilla-terminal = { path = "../flotilla-terminal" }
-flotilla-transport = { path = "../flotilla-transport" }
-flotilla-vcs = { path = "../flotilla-vcs" }
+flotilla-agent = {workspace = true}
+flotilla-agent-connector = {workspace = true}
+flotilla-change-request = {workspace = true}
+flotilla-client = {workspace = true}
+flotilla-config = {workspace = true}
+flotilla-connector-dummy = {workspace = true}
+flotilla-daemon-api = {workspace = true}
+flotilla-discovery = {workspace = true}
+flotilla-discovery-api = {workspace = true}
+flotilla-environment = {workspace = true}
+flotilla-forge-forgejo = {workspace = true}
+flotilla-paths = {workspace = true}
+flotilla-protocol = {workspace = true}
+flotilla-provider-runtime = {workspace = true}
+flotilla-resources = {workspace = true}
+flotilla-terminal = {workspace = true}
+flotilla-transport = {workspace = true}
+flotilla-vcs = {workspace = true}
 async-trait.workspace = true
 bytes.workspace = true
 http.workspace = true
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+chrono = {workspace = true, features = ["clock"]}
 reqwest.workspace = true
+reqwest.features = ["rustls-no-provider"]
 serde.workspace = true
+serde.features = ["derive", "rc"]
 serde_json.workspace = true
 tokio.workspace = true
+tokio.features = ["full"]
 tracing.workspace = true
-uuid = { workspace = true, features = ["v4"] }
+tracing.default-features = true
+uuid = {workspace = true, features = ["v4"]}
 
 [dev-dependencies]
-flotilla-discovery-testkit = { path = "../flotilla-discovery-testkit" }
-flotilla-fake-forge = { path = "../flotilla-fake-forge" }
-hegeltest = { workspace = true }
+flotilla-discovery-testkit = {workspace = true}
+flotilla-fake-forge = {workspace = true}
+hegeltest = {workspace = true}
 tempfile.workspace = true
-tokio = { workspace = true, features = ["test-util"] }
+tokio = {workspace = true, features = ["full", "test-util"]}
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-flotilla-build-features = { path = "../flotilla-build-features" }
-flotilla-build-features-async = { path = "../flotilla-build-features-async" }
-flotilla-build-features-base = { path = "../flotilla-build-features-base" }
-flotilla-build-features-http = { path = "../flotilla-build-features-http" }
-flotilla-build-features-os = { path = "../flotilla-build-features-os" }
-flotilla-build-features-tracing = { path = "../flotilla-build-features-tracing" }
-flotilla-build-features-types = { path = "../flotilla-build-features-types" }
+flotilla-build-features = {workspace = true}
+flotilla-build-features-async = {workspace = true}
+flotilla-build-features-base = {workspace = true}
+flotilla-build-features-http = {workspace = true}
+flotilla-build-features-os = {workspace = true}
+flotilla-build-features-tracing = {workspace = true}
+flotilla-build-features-types = {workspace = true}
 
-[lints]
-workspace = true
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"

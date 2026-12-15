@@ -1,38 +1,41 @@
 [package]
 name = "drydock-client"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
 
 [dependencies]
-drydock-provider = { path = "../drydock-provider" }
-drydock-protocol = { path = "../drydock-protocol" }
+drydock-provider = {workspace = true}
+drydock-protocol = {workspace = true}
 rigging-http-client.workspace = true
+rigging-http-client.default-features = true
 rigging-stream.workspace = true
 rigging-tls.workspace = true
 serde.workspace = true
+serde.features = ["derive"]
 serde_json.workspace = true
-async-trait = "0.1"
-async-stream = "0.3"
-reqwest = { workspace = true, features = ["json", "stream", "query"] }
+serde_json.features = ["raw_value"]
+async-trait = {workspace = true}
+async-stream = {workspace = true}
+reqwest = {workspace = true, features = ["json", "stream", "query"]}
 http.workspace = true
-bytes = "1"
-futures = "0.3"
-tokio = { version = "1", features = ["sync", "time", "io-util"] }
-thiserror = "2"
-json-patch = "4.2.0"
-axum = "0.8"
-tower-http = { version = "0.7.1", features = ["sensitive-headers"] }
-tracing = "0.1.44"
-serde_path_to_error = "0.1.20"
+bytes = {workspace = true}
+futures = {workspace = true}
+tokio = {workspace = true, features = ["sync", "time", "io-util"]}
+thiserror = {workspace = true}
+json-patch = {workspace = true}
+axum = {workspace = true, default-features = true}
+tower-http = {version = "0.7.1", features = ["sensitive-headers"]}
+tracing = {workspace = true, default-features = true}
+serde_path_to_error = {workspace = true}
 
 utoipa.workspace = true
-utoipa-axum = "0.2"
+utoipa-axum = {workspace = true}
 
 [dev-dependencies]
-tokio = { version = "1", features = ["macros", "rt", "net"] }
-tempfile = "3"
-hegeltest = "0.49.2"
-regex = "1"
-chrono = "0.4"
-jsonschema = { version = "0.60.2", default-features = false }
+tokio = {workspace = true, features = ["macros", "rt", "net"]}
+tempfile = {workspace = true}
+hegeltest = {workspace = true}
+regex = {workspace = true, default-features = true}
+chrono = {workspace = true, default-features = true}
+jsonschema = {workspace = true}

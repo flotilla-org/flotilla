@@ -3,32 +3,36 @@
 name = "flotilla-build-features-signing"
 version = "0.1.0"
 edition = "2021"
-license.workspace = true
 publish = false
 
 # Static feature selections only; every consumer already uses these dependencies.
+license = "Apache-2.0 OR MIT"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-der = { version = "0.7", default-features = false, features = ["alloc", "oid", "pem", "std", "zeroize"] }
-digest = { version = "0.10", features = ["mac", "oid", "std"] }
-ed25519 = { version = "2", default-features = false, features = ["alloc", "pkcs8", "std"] }
-ed25519-dalek = { version = "2", features = ["pkcs8", "rand_core"] }
-generic-array = { version = "0.14", default-features = false, features = ["more_lengths", "zeroize"] }
-typenum = { version = "1", features = ["const-generics"] }
-getrandom = { version = "0.2", default-features = false, features = ["std"] }
-libc = { workspace = true }
-num-bigint = { version = "0.4" }
-num-integer = { version = "0.1", features = ["i128"] }
-num-traits = { version = "0.2", features = ["i128", "libm"] }
-pkcs8 = { version = "0.10", default-features = false, features = ["pem", "std"] }
-rand_core = { version = "0.6", default-features = false, features = ["std"] }
-sha2 = { workspace = true, features = ["oid"] }
-signature = { version = "2", default-features = false, features = ["alloc", "digest", "rand_core", "std"] }
-spki = { version = "0.7", default-features = false, features = ["pem", "std"] }
-subtle = { version = "2" }
-zeroize = { version = "1", features = ["derive"] }
+der = {workspace = true, features = ["alloc", "oid", "pem", "std", "zeroize"]}
+digest = {workspace = true, features = ["mac", "oid", "std"]}
+ed25519 = {workspace = true, features = ["alloc", "pkcs8", "std"]}
+ed25519-dalek = {workspace = true, features = ["pkcs8", "rand_core"]}
+generic-array = {workspace = true, features = ["more_lengths", "zeroize"]}
+typenum = {workspace = true, features = ["const-generics"]}
+getrandom = {version = "0.2", default-features = false, features = ["std"]}
+libc = {workspace = true, features = ["extra_traits"]}
+num-bigint = {workspace = true}
+num-integer = {workspace = true, features = ["i128"]}
+num-traits = {workspace = true, features = ["i128", "libm"]}
+pkcs8 = {workspace = true, features = ["pem", "std"]}
+rand_core = {workspace = true, features = ["std"]}
+sha2 = {workspace = true, features = ["oid"]}
+signature = {workspace = true, features = ["alloc", "digest", "rand_core", "std"]}
+spki = {workspace = true, features = ["pem", "std"]}
+subtle = {workspace = true}
+zeroize = {workspace = true, features = ["derive"]}
 
 [dependencies]
-flotilla-build-features = { path = "../flotilla-build-features" }
+flotilla-build-features = {workspace = true}
 
-[lints]
-workspace = true
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"
