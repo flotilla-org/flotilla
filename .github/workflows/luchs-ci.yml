@@ -1,0 +1,87 @@
+name: 'luchs: CI'
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  select:
+    name: 'luchs: select'
+    runs-on: ubuntu-latest
+    outputs:
+      selected: ${{ steps.gate.outputs.selected }}
+      packages: ${{ steps.gate.outputs.packages }}
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: gate
+        env:
+          EVENT: ${{ github.event_name }}
+        run: bash flotilla/ci/affected/select-project.sh luchs
+
+  check:
+    name: 'luchs: check'
+    needs: select
+    if: needs.select.outputs.selected == 'true'
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: luchs
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/luchs/target  # <project>/target, from any directory (#4791)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.98.0'
+          components: rustfmt
+      - run: cargo +1.98.0 fmt ${{ needs.select.outputs.packages }} --check
+      - run: python3 scripts/test-cef-builder.py
+      - run: cargo +stable build ${{ needs.select.outputs.packages }} --locked
+      - run: cargo +stable test ${{ needs.select.outputs.packages }} --locked
+      - run: cargo +stable clippy ${{ needs.select.outputs.packages }} --all-targets --locked -- -D warnings
+      - if: runner.os == 'macOS'
+        run: scripts/build-helper.sh
+      - if: runner.os == 'macOS'
+        run: scripts/test-helper.sh
+
+  windows:
+    name: 'luchs: windows'
+    needs: select
+    if: needs.select.outputs.selected == 'true'
+    runs-on: windows-2022
+    defaults:
+      run:
+        working-directory: luchs
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/luchs/target  # <project>/target, from any directory (#4791)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.98.0'
+          components: rustfmt
+      # Fake helpers run under `python`; Windows has no `python3` executable.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: cargo +1.98.0 fmt ${{ needs.select.outputs.packages }} --check
+      - run: cargo +stable build ${{ needs.select.outputs.packages }} --locked
+      - run: cargo +stable test ${{ needs.select.outputs.packages }} --locked
+      - run: cargo +stable clippy ${{ needs.select.outputs.packages }} --all-targets --locked -- -D warnings
