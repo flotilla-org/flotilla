@@ -1,0 +1,35 @@
+[package]
+name = "porthole-adapter-macos"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+porthole-core = { path = "../porthole-core" }
+porthole-protocol = { path = "../porthole-protocol" }
+regex = "1"
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+image = { workspace = true }
+bytes = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+jackstay = { workspace = true, features = ["backend-macos"] }
+core-graphics = { version = "0.24", features = ["elcapitan", "highsierra"] }
+core-foundation = "0.10"
+libc = "0.2"
+objc2 = "0.5"
+block2 = "0.5"
+objc2-foundation = "0.2"
+objc2-app-kit = { version = "0.2", features = ["NSGraphics", "NSRunningApplication", "NSScreen", "NSWorkspace", "libc", "block2"] }
+
+[target.'cfg(target_os = "macos")'.build-dependencies]
+cc = "1"
+
+[lints]
+workspace = true
