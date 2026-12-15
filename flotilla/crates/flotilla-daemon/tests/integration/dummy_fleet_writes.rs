@@ -19,11 +19,11 @@ use flotilla_resources::{
     IssueSourceBindingSpec, Project, ProjectRepositorySpec, ProjectSpec, Repository, RepositoryKey, RepositorySpec,
 };
 
-const LAB_TOKEN: &str = "lab-daemon-token";
+pub(crate) const LAB_TOKEN: &str = "lab-daemon-token";
 
 /// Every request that reached a real forge, by transport.
 #[derive(Default)]
-struct Outbound {
+pub(crate) struct Outbound {
     reads: Mutex<Vec<String>>,
     writes: Mutex<Vec<String>>,
 }
@@ -40,9 +40,9 @@ impl Outbound {
 }
 
 /// The Forgejo forge, served by the strict fake behind an HTTP stand-in.
-struct ForgeHttp {
-    outbound: Arc<Outbound>,
-    forge: InProcessClient,
+pub(crate) struct ForgeHttp {
+    pub(crate) outbound: Arc<Outbound>,
+    pub(crate) forge: InProcessClient,
 }
 
 #[async_trait]
@@ -55,8 +55,8 @@ impl HttpClient for ForgeHttp {
 }
 
 /// The host's `gh` and `git`: reads answer, writes are recorded.
-struct ForgeCommands {
-    outbound: Arc<Outbound>,
+pub(crate) struct ForgeCommands {
+    pub(crate) outbound: Arc<Outbound>,
 }
 
 impl ForgeCommands {

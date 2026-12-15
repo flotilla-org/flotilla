@@ -176,6 +176,9 @@ struct AdmissionRuntime<'a> {
     builds: PlacementBuildJoiner<'a>,
     /// The draws admission makes: accounts, and each role's model and harness (#4783).
     random: Arc<dyn crate::random::RandomSource>,
+    /// The convoys as the store holds them now, which a request snapshot does not copy: a
+    /// generated branch is not one an open convoy works on (#4840).
+    live_convoys: &'a dyn KindListed<ResourceConvoy>,
 }
 
 /// The only store-writing action allowed during planning: get-or-creating the
@@ -227,6 +230,7 @@ impl ConvoyAdmission {
                 fulfilment_decider: self.fulfilment_decider.as_ref(),
                 builds: PlacementBuildJoiner { kinds: &self.kinds },
                 random: self.account_random(),
+                live_convoys: &*self.kinds.convoys,
             },
         }
     }
@@ -288,7 +292,7 @@ impl ConvoyAdmission {
         if let Err(error) = snapshot.insert::<Repository>(&namespace, ReadResourceList { items: repositories }) {
             return (Vec::new(), vec![error.to_string()]);
         }
-        self.reads(AdmissionKinds::of_snapshot(&snapshot)).repository_change_request_candidates(repository_keys).await
+        self.reads(AdmissionKinds::of_snapshot(&snapshot)).repository_change_request_candidates(repository_keys, false).await
     }
 
     pub async fn resolve_convoy_change_request(
@@ -627,7 +631,7 @@ impl ConvoyAdmission {
         dispatching_principal_ref: &PrincipalRef,
         repositories: Option<&[RepositoryKey]>,
     ) -> Result<PreparedConvoyAdmission, String> {
-        let reads = AdmissionReadContext::load(self, namespace, intent).await?;
+        let reads = AdmissionReadContext::load(self, namespace, intent, repositories).await?;
         reads.prepare_convoy_admission_with_preferences(namespace, intent, dispatching_principal_ref, repositories).await
     }
 
@@ -1659,10 +1663,129 @@ impl AdmissionRuntime<'_> {
 }
 
 impl AdmissionReadContext<'_> {
+    /// The first of `guess`, `guess-2`, `guess-3`, ... that nothing holds (#4840): admission's own
+    /// guess is a function of its issue or name, so another convoy may have worked on it already.
+    async fn fresh_branch(
+        &self,
+        namespace: &str,
+        project_ref: &str,
+        repositories: &[ConvoyRepositorySpec],
+        guess: &str,
+    ) -> Result<String, String> {
+        let mut held = Vec::new();
+        for attempt in 1..=MAX_BRANCH_GUESSES {
+            let candidate = if attempt == 1 { guess.to_owned() } else { format!("{guess}-{attempt}") };
+            let keys = repositories.iter().map(|repository| repository.repo_ref.clone()).collect::<Vec<_>>();
+            let holder = match self.local_branch_holder(namespace, project_ref, repositories, &candidate, true).await? {
+                Some(holder) => Some(holder),
+                None => self.forge_branch_holder(&keys, &candidate).await,
+            };
+            match holder {
+                None => return Ok(candidate),
+                Some(holder) => held.push(format!("`{candidate}` ({holder})")),
+            }
+        }
+        Err(format!(
+            "no fresh branch from `{guess}`: each of {MAX_BRANCH_GUESSES} guesses is held: {}; choose a branch with --branch",
+            held.join(", ")
+        ))
+    }
+
+    /// What this home holds `branch` with in any of `repositories`, as a refusal names it: a
+    /// checkout of it that has not ended, unless the convoy it was held for has; and, when
+    /// `open_convoys`, an open convoy of the project working on it.
+    async fn local_branch_holder(
+        &self,
+        namespace: &str,
+        project_ref: &str,
+        repositories: &[ConvoyRepositorySpec],
+        branch: &str,
+        open_convoys: bool,
+    ) -> Result<Option<String>, String> {
+        let keys = repositories.iter().map(|repository| &repository.repo_ref).collect::<BTreeSet<_>>();
+        // Checkouts of it that have not ended, read before any convoy is.
+        let checkouts = self.runtime.lifecycle_reads.checkouts()?;
+        let mut live = Vec::new();
+        for key in &keys {
+            let launches = checkouts.of_repository(key)?;
+            live.extend(
+                flotilla_resources::checkout_records::latest_launches(launches)
+                    .into_values()
+                    .filter(|checkout| !checkout.ended() && checkout.branch() == branch)
+                    .map(|checkout| (*key, checkout)),
+            );
+        }
+        // The project's convoys are read only when a convoy's hold is in question: an explicit
+        // branch's open holder is refused as the convoy is created.
+        let convoys = if open_convoys || live.iter().any(|(_, checkout)| checkout.holder.is_some()) {
+            self.runtime
+                .live_convoys
+                .query(
+                    namespace,
+                    &StoreQuery {
+                        fields: BTreeMap::from([("spec.project_ref".into(), project_ref.into())]),
+                        include_replicas: true,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .map_err(|error| format!("read the convoys of project {project_ref}: {error}"))?
+        } else {
+            Vec::new()
+        };
+        let open = |convoy: &ResourceObject<ResourceConvoy>| convoy.status.as_ref().is_none_or(|status| !status.phase.is_terminal());
+        if open_convoys {
+            if let Some(convoy) = convoys.iter().map(|source| &source.object).find(|convoy| {
+                open(convoy)
+                    && convoy.spec.r#ref.as_deref() == Some(branch)
+                    && convoy.spec.repositories.iter().any(|repository| keys.contains(&repository.repo_ref))
+            }) {
+                return Ok(Some(format!("live convoy {}", convoy_address(&convoy.spec.role, &convoy.spec.project_ref))));
+            }
+        }
+        // A checkout held for a convoy that has ended holds nothing, as its checkout's own check
+        // counts it. One held for an open convoy is that convoy's hold: an explicit branch's is
+        // refused as the convoy is created, naming the convoy, and a guess has passed it over
+        // above. One held for a convoy not read here is counted.
+        let passed_over = convoys
+            .iter()
+            .filter(|source| !open_convoys || !open(&source.object))
+            .filter_map(|source| flotilla_resources::convoy::engine::checkout_holder(&source.object))
+            .collect::<BTreeSet<_>>();
+        if let Some((key, checkout)) =
+            live.iter().find(|(_, checkout)| checkout.holder.as_ref().is_none_or(|holder| !passed_over.contains(holder)))
+        {
+            return Ok(Some(format!("Checkout {} of repository {key}", checkout.checkout_name())));
+        }
+        Ok(None)
+    }
+
+    /// The change request, in any state, made from `branch` of any of `keys`' repositories on a
+    /// network forge, looked up afresh on that forge (#4840). A repository whose change requests
+    /// this host cannot look up is passed over, warned of: its checkout's own check asks the home
+    /// that observes them, and a convoy that fails there is listed with why.
+    async fn forge_branch_holder(&self, keys: &[RepositoryKey], branch: &str) -> Option<String> {
+        let (candidates, failures) = self.repository_change_request_candidates(keys, true).await;
+        for failure in failures {
+            warn!(%branch, %failure, "convoy start could not check the branch against a repository's change requests");
+        }
+        for (key, repository, provider) in candidates {
+            match provider.find_change_request_by_branch_for_admission(branch).await {
+                Ok(Some((id, request))) => return Some(format!("{} change request #{id} of {repository}", request.status)),
+                Ok(None) => {}
+                Err(error) => {
+                    warn!(%branch, %repository, repository_key = %key, %error, "convoy start could not look the branch up on its forge")
+                }
+            }
+        }
+        None
+    }
+
     async fn load<'a>(
         owner: &'a ConvoyAdmission,
         namespace: &str,
         intent: &flotilla_protocol::ConvoyStartIntent,
+        selected: Option<&[RepositoryKey]>,
     ) -> Result<AdmissionReadContext<'a>, String> {
         use flotilla_resources::{CrewDefaults, FleetDesignation, ImageLayer};
         use flotilla_store::StoreQuery;
@@ -1738,6 +1861,25 @@ impl AdmissionReadContext<'_> {
             }
         }
         let workflows = named_definitions(&*kinds.workflow_templates, namespace, &workflow_names).await?;
+        // An explicit new branch is looked up on its forges here, before the hosts are read: a
+        // forge may be slow to answer, and placement judges the hosts' heartbeats by the time it
+        // places (#4840).
+        if let (Some(branch), None, None) = (intent.branch.as_deref(), &intent.continuation, &intent.change_request) {
+            let branch = required_admission_value(branch, "branch")?;
+            validate_convoy_branch(branch)?;
+            let keys = project
+                .spec
+                .repositories
+                .iter()
+                .map(|repository| repository.repo.clone())
+                .filter(|key| selected.is_none_or(|selected| selected.contains(key)))
+                .collect::<Vec<_>>();
+            let mut found = RequestSnapshot::new(owner.home.clone(), namespace);
+            found.insert::<Repository>(ReadResourceList { items: repository_sources.clone() })?;
+            if let Some(holder) = owner.reads(AdmissionKinds::of_snapshot(&found.finish())).forge_branch_holder(&keys, branch).await {
+                return Err(format!("branch `{branch}` is already held by {holder}; choose another branch"));
+            }
+        }
         // Every kind is a placement candidate or a reported refusal;
         // every host supplies model/fulfilment facts for those candidate decisions.
         // Reuse these complete candidate catalogs across roles and vessels.
@@ -1840,7 +1982,7 @@ impl AdmissionReadContext<'_> {
                     );
                 };
                 validate_convoy_branch(branch)?;
-                let (candidates, failures) = self.repository_change_request_candidates(&keys).await;
+                let (candidates, failures) = self.repository_change_request_candidates(&keys, false).await;
                 if !failures.is_empty() {
                     return Err(failures.join("; "));
                 }
@@ -1884,7 +2026,7 @@ impl AdmissionReadContext<'_> {
         requested_id: &str,
         require_open: bool,
     ) -> Result<ResolvedConvoyChangeRequestAdmission, String> {
-        let (candidates, setup_failures) = self.repository_change_request_candidates(repository_keys).await;
+        let (candidates, setup_failures) = self.repository_change_request_candidates(repository_keys, false).await;
         let mut failures = setup_failures
             .into_iter()
             .map(|error| AdmissionLookupFailure { context: None, error: ObservationError::Failed(error) })
@@ -1944,9 +2086,13 @@ impl AdmissionReadContext<'_> {
         }
     }
 
+    /// The change request providers of `repository_keys`' repositories, with why each other one
+    /// has none. With `network_only`, a repository on no network forge has no change requests to
+    /// look up and is passed over without a word.
     async fn repository_change_request_candidates(
         &self,
         repository_keys: &[RepositoryKey],
+        network_only: bool,
     ) -> (Vec<(RepositoryKey, String, Arc<dyn ChangeRequestTracker>)>, Vec<String>) {
         let namespace = self.runtime.namespace.clone();
         let mut candidates = Vec::new();
@@ -1959,6 +2105,13 @@ impl AdmissionReadContext<'_> {
                     continue;
                 }
             };
+            let networked = repository
+                .spec
+                .forge()
+                .is_some_and(|identity| identity.service_url.starts_with("https://") || identity.service_url.starts_with("http://"));
+            if network_only && !networked {
+                continue;
+            }
             let Some(identity) = repository.spec.forge() else {
                 failures.push(format!("repository {repository_key}: no forge identity"));
                 continue;
@@ -2983,8 +3136,22 @@ impl AdmissionReadContext<'_> {
         let branch = match (change_request.as_ref(), intent.branch.as_deref()) {
             (Some(change_request), None) => change_request.branch.clone(),
             (Some(_), Some(_)) => unreachable!("change request plus branch was rejected"),
-            (None, Some(branch)) => required_admission_value(branch, "branch")?.to_string(),
-            (None, None) => required_admission_value(&generated.branch, "generated branch")?.to_string(),
+            // A continued branch keeps its meaning: its change request and checkouts are its own.
+            (None, Some(branch)) if continuation.is_some() => required_admission_value(branch, "branch")?.to_string(),
+            // Its forges were asked before this request's snapshot was read; an open convoy's hold
+            // on it is refused, naming the convoy, as the convoy is created.
+            (None, Some(branch)) => {
+                let branch = required_admission_value(branch, "branch")?.to_string();
+                if let Some(holder) = self.local_branch_holder(namespace, project_ref, &repositories_snapshot, &branch, false).await? {
+                    return Err(format!("branch `{branch}` is already held by {holder}; choose another branch"));
+                }
+                branch
+            }
+            (None, None) => {
+                let guess = required_admission_value(&generated.branch, "generated branch")?.to_string();
+                validate_convoy_branch(&guess)?;
+                self.fresh_branch(namespace, project_ref, &repositories_snapshot, &guess).await?
+            }
         };
         validate_convoy_branch(&branch)?;
         let (placement, minimal_alternatives, vessel_placements, image_builds) = self
@@ -4519,6 +4686,9 @@ pub fn convoy_fallback_slug(title: &str, id: &str) -> String {
     let base = slug.chars().take(max_base_len).collect::<String>().trim_matches('-').to_string();
     format!("{base}-{suffix}")
 }
+
+/// How many branches a generated guess tries, counting the guess itself (#4840).
+const MAX_BRANCH_GUESSES: u32 = 50;
 
 pub fn convoy_issues_fallback_slug(issues: &[ConvoyIssue], project_display_name: &str, project_ref: &str) -> String {
     match issues {
