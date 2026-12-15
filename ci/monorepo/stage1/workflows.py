@@ -12,8 +12,9 @@ Each workflow keeps its jobs and steps. The rewrite is mechanical:
   path-valued action inputs, local actions, `github.workspace`) gain the project
   prefix, except the lock, the toolchain file and the Cargo and nextest
   configuration, which live at the root;
-- a run step that names one of those root files by a relative path names it
-  from the workspace instead, since the step runs in the project's directory;
+- a run step that names one of those root files by a relative path climbs back
+  to the root (`../rust-toolchain.toml`), since the step runs in the project's
+  directory;
 - a concurrency group gains a `<project>-` prefix, so two projects' workflows
   that used the same group name no longer cancel each other;
 - a checkout of another project of the tree is dropped (it is in the tree), and
@@ -76,6 +77,7 @@ class Rewriter:
         self.workflow = project
         self.document_shell = None
         self.job_shell = None
+        self.job_directory = None
 
     # -- paths ---------------------------------------------------------------
 
@@ -147,7 +149,7 @@ class Rewriter:
         raise SystemExit(f"{self.workflow}: an ungated {shell} step runs cargo over the whole workspace; "
                          "in its repository, run it in bash or name the project's packages")
 
-    def run(self, script: str, shell: str = "bash") -> str:
+    def run(self, script: str, shell: str = "bash", directory: str | None = None) -> str:
         """Cargo invocations name the project's packages instead of the whole workspace."""
         def line(text: str) -> str:
             if not re.search(r"\bcargo\b", text):
@@ -163,16 +165,22 @@ class Rewriter:
             return text
 
         result = "\n".join(line(part) for part in script.split("\n"))
-        result = self.root_files(result)
+        result = self.root_files(result, directory or self.project)
         if not (self.tree / self.project / "Cargo.toml").exists():
             # The project's workspace manifest is now the root's.
             result = re.sub(r"(-[fe]\s+)(\./)?Cargo\.toml\b", r"\1../Cargo.toml", result)
         return type(script)(result) if isinstance(script, LiteralScalarString) else result
 
-    def root_files(self, script: str) -> str:
-        """A root file the script names relative to its directory: the step now runs in the
-        project's directory, so it names the file from the workspace. Expressions are left alone."""
-        workspace = "${{ " + self.forge + ".workspace }}/"
+    def root_files(self, script: str, directory: str) -> str:
+        """A root file the script names relative to its directory: the step now runs in
+        `directory` beneath the project's, so the name climbs back to the root (a relative path
+        reads the same in every shell, quoting and OS). From a directory written as an expression
+        or an absolute path the name is the workspace's. Expressions are left alone."""
+        parts_of = [part for part in str(directory).split("/") if part not in ("", ".")]
+        if str(directory).startswith(("${{", "/", "~", "$")) or ".." in parts_of:
+            workspace = "${{ " + self.forge + ".workspace }}/"
+        else:
+            workspace = "../" * len(parts_of)
         parts = re.split(r"(\$\{\{.*?\}\})", script)
         return "".join(part if index % 2 else ROOT_FILE.sub(lambda match: workspace + match.group(1), part)
                        for index, part in enumerate(parts))
@@ -274,6 +282,7 @@ class Rewriter:
             position = list(job.keys()).index("steps")
             run_defaults = ((job.get("defaults") or {}).get("run") or {})
             directory = self.join(run_defaults.get("working-directory", self.workflow_directory))
+            self.job_directory = directory
             if "defaults" in job:
                 job["defaults"].setdefault("run", CommentedMap())["working-directory"] = directory
             else:
@@ -371,7 +380,7 @@ class Rewriter:
                     with_["file"] = self.path_lines(with_["file"])
         if "run" in step:
             shell = str(step.get("shell") or self.job_shell).split()[0]
-            step["run"] = self.run(step["run"], shell)
+            step["run"] = self.run(step["run"], shell, step.get("working-directory", self.job_directory))
         return True
 
     def add_select(self, document: CommentedMap) -> None:
