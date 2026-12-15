@@ -176,6 +176,9 @@ struct AdmissionRuntime<'a> {
     builds: PlacementBuildJoiner<'a>,
     /// The draws admission makes: accounts, and each role's model and harness (#4783).
     random: Arc<dyn crate::random::RandomSource>,
+    /// The convoys as the store holds them now, which a request snapshot does not copy: a
+    /// generated branch is not one an open convoy works on (#4840).
+    live_convoys: &'a dyn KindListed<ResourceConvoy>,
 }
 
 /// The only store-writing action allowed during planning: get-or-creating the
@@ -227,6 +230,7 @@ impl ConvoyAdmission {
                 fulfilment_decider: self.fulfilment_decider.as_ref(),
                 builds: PlacementBuildJoiner { kinds: &self.kinds },
                 random: self.account_random(),
+                live_convoys: &*self.kinds.convoys,
             },
         }
     }
@@ -1659,6 +1663,116 @@ impl AdmissionRuntime<'_> {
 }
 
 impl AdmissionReadContext<'_> {
+    /// The first of `guess`, `guess-2`, `guess-3`, ... that nothing holds (#4840): admission's own
+    /// guess is a function of its issue or name, so another convoy may have worked on it already.
+    async fn fresh_branch(
+        &self,
+        namespace: &str,
+        project_ref: &str,
+        repositories: &[ConvoyRepositorySpec],
+        guess: &str,
+    ) -> Result<String, String> {
+        let mut held = Vec::new();
+        for attempt in 1..=MAX_BRANCH_GUESSES {
+            let candidate = if attempt == 1 { guess.to_owned() } else { format!("{guess}-{attempt}") };
+            match self.branch_holder(namespace, project_ref, repositories, &candidate, true).await? {
+                None => return Ok(candidate),
+                Some(holder) => held.push(format!("`{candidate}` ({holder})")),
+            }
+        }
+        Err(format!(
+            "no fresh branch from `{guess}`: each of {MAX_BRANCH_GUESSES} guesses is held: {}; choose a branch with --branch",
+            held.join(", ")
+        ))
+    }
+
+    /// What already holds `branch` in any of `repositories`, as a refusal names it: a change
+    /// request from it in any state, looked up afresh on its forge; a checkout of it that has not
+    /// ended, unless the convoy it was held for has; and, when `open_convoys`, an open convoy of
+    /// the project working on it. A lookup that cannot be made refuses, rather than admit a branch
+    /// that may be held.
+    async fn branch_holder(
+        &self,
+        namespace: &str,
+        project_ref: &str,
+        repositories: &[ConvoyRepositorySpec],
+        branch: &str,
+        open_convoys: bool,
+    ) -> Result<Option<String>, String> {
+        let keys = repositories.iter().map(|repository| &repository.repo_ref).collect::<BTreeSet<_>>();
+        let convoys = self
+            .runtime
+            .live_convoys
+            .query(
+                namespace,
+                &StoreQuery {
+                    fields: BTreeMap::from([("spec.project_ref".into(), project_ref.into())]),
+                    include_replicas: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(|error| format!("read the convoys of project {project_ref}: {error}"))?;
+        let open = |convoy: &ResourceObject<ResourceConvoy>| convoy.status.as_ref().is_none_or(|status| !status.phase.is_terminal());
+        if open_convoys {
+            if let Some(convoy) = convoys.iter().map(|source| &source.object).find(|convoy| {
+                open(convoy)
+                    && convoy.spec.r#ref.as_deref() == Some(branch)
+                    && convoy.spec.repositories.iter().any(|repository| keys.contains(&repository.repo_ref))
+            }) {
+                return Ok(Some(format!("live convoy {}", convoy_address(&convoy.spec.role, &convoy.spec.project_ref))));
+            }
+        }
+        // A checkout held for a convoy that has ended holds nothing, as its checkout's own check
+        // counts it; one held for a convoy not read here is counted.
+        let ended_holders = convoys
+            .iter()
+            .filter(|source| !open(&source.object))
+            .filter_map(|source| flotilla_resources::convoy::engine::checkout_holder(&source.object))
+            .collect::<BTreeSet<_>>();
+        let checkouts = self.runtime.lifecycle_reads.checkouts()?;
+        for key in &keys {
+            let launches = checkouts.of_repository(key)?;
+            if let Some(checkout) = flotilla_resources::checkout_records::latest_launches(launches).into_values().find(|checkout| {
+                !checkout.ended()
+                    && checkout.branch() == branch
+                    && checkout.holder.as_ref().is_none_or(|holder| !ended_holders.contains(holder))
+            }) {
+                return Ok(Some(format!("Checkout {} of repository {key}", checkout.checkout_name())));
+            }
+        }
+        // Only a repository on a network forge has change requests to look up, as its checkout's
+        // own check asks.
+        let mut network = Vec::new();
+        for key in &keys {
+            let repository = self.kinds.repositories.get_read(namespace, &key.to_string()).await.map_err(|error| error.to_string())?;
+            if repository
+                .object
+                .spec
+                .forge()
+                .is_some_and(|forge| forge.service_url.starts_with("https://") || forge.service_url.starts_with("http://"))
+            {
+                network.push((*key).clone());
+            }
+        }
+        if network.is_empty() {
+            return Ok(None);
+        }
+        let (candidates, failures) = self.repository_change_request_candidates(&network).await;
+        if let Some(failure) = failures.into_iter().next() {
+            return Err(format!("could not check branch `{branch}` against existing change requests: {failure}"));
+        }
+        for (key, repository, provider) in candidates {
+            let found = provider.find_change_request_by_branch_for_admission(branch).await.map_err(|error| {
+                format!("could not check branch `{branch}` against the change requests of {repository} ({key}): {error}")
+            })?;
+            if let Some((id, request)) = found {
+                return Ok(Some(format!("{} change request #{id} of {repository}", request.status)));
+            }
+        }
+        Ok(None)
+    }
+
     async fn load<'a>(
         owner: &'a ConvoyAdmission,
         namespace: &str,
@@ -2983,8 +3097,22 @@ impl AdmissionReadContext<'_> {
         let branch = match (change_request.as_ref(), intent.branch.as_deref()) {
             (Some(change_request), None) => change_request.branch.clone(),
             (Some(_), Some(_)) => unreachable!("change request plus branch was rejected"),
-            (None, Some(branch)) => required_admission_value(branch, "branch")?.to_string(),
-            (None, None) => required_admission_value(&generated.branch, "generated branch")?.to_string(),
+            // A continued branch keeps its meaning: its change request and checkouts are its own.
+            (None, Some(branch)) if continuation.is_some() => required_admission_value(branch, "branch")?.to_string(),
+            (None, Some(branch)) => {
+                let branch = required_admission_value(branch, "branch")?.to_string();
+                validate_convoy_branch(&branch)?;
+                // An open convoy's hold on it is refused, naming the convoy, as the convoy is created.
+                if let Some(holder) = self.branch_holder(namespace, project_ref, &repositories_snapshot, &branch, false).await? {
+                    return Err(format!("branch `{branch}` is already held by {holder}; choose another branch"));
+                }
+                branch
+            }
+            (None, None) => {
+                let guess = required_admission_value(&generated.branch, "generated branch")?.to_string();
+                validate_convoy_branch(&guess)?;
+                self.fresh_branch(namespace, project_ref, &repositories_snapshot, &guess).await?
+            }
         };
         validate_convoy_branch(&branch)?;
         let (placement, minimal_alternatives, vessel_placements, image_builds) = self
@@ -4519,6 +4647,9 @@ pub fn convoy_fallback_slug(title: &str, id: &str) -> String {
     let base = slug.chars().take(max_base_len).collect::<String>().trim_matches('-').to_string();
     format!("{base}-{suffix}")
 }
+
+/// How many branches a generated guess tries, counting the guess itself (#4840).
+const MAX_BRANCH_GUESSES: u32 = 50;
 
 pub fn convoy_issues_fallback_slug(issues: &[ConvoyIssue], project_display_name: &str, project_ref: &str) -> String {
     match issues {

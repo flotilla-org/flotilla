@@ -197,6 +197,10 @@ async fn definition<R: flotilla_resources::Resource>(
     }
 }
 
+/// How long a launch that failed stays in the fleet list after it was admitted, once it has
+/// retired (#4840).
+const FAILED_LAUNCH_SHOWN_FOR: chrono::Duration = chrono::Duration::hours(24);
+
 /// Projects resource and fleet state supplied by the daemon and FleetService.
 /// Host refresh stays with the daemon; FleetService gathers local and replica rows.
 pub struct ReadProjections<'a> {
@@ -1068,13 +1072,56 @@ impl ReadProjections<'_> {
         let (snapshot, selected_project, matching) = self.fleet_inventory(namespace, project, crew_id, convoy).await?;
         let reads = ProjectionReads::snapshot(&snapshot);
         let rows = self.fleet.rows(&reads, namespace, self.host_registry, self.lifecycles).await?;
-        let mut fleet = self.with_reads(reads).fleet_list(namespace, rows, self.clock.now()).await?;
-        if let Some(selected_project) = selected_project {
+        let now = self.clock.now();
+        let mut fleet = self.with_reads(reads).fleet_list(namespace, rows, now).await?;
+        if let Some(selected_project) = &selected_project {
             fleet.rows.retain(|row| row.convoy_ref.as_ref().is_some_and(|reference| matching.contains(reference)));
-            fleet.declaration_attention.retain(|row| row.resource.name == selected_project);
+            fleet.declaration_attention.retain(|row| &row.resource.name == selected_project);
             fleet.replicas.clear();
         }
+        self.append_failed_launches(namespace, selected_project.as_deref(), now, &mut fleet.rows).await?;
         Ok(fleet)
+    }
+
+    /// A row for each launch admitted within [`FAILED_LAUNCH_SHOWN_FOR`] that ended failed and
+    /// that no other row shows, in `project` when one is selected (#4840): a convoy that failed
+    /// at launch retires as soon as nothing holds it, and would otherwise leave the list with no
+    /// word of why.
+    async fn append_failed_launches(
+        &self,
+        namespace: &str,
+        project: Option<&str>,
+        now: DateTime<Utc>,
+        rows: &mut Vec<FleetListRow>,
+    ) -> Result<(), String> {
+        let since = now - FAILED_LAUNCH_SHOWN_FOR;
+        let shown = rows.iter().filter_map(|row| row.convoy_ref.clone()).collect::<BTreeSet<_>>();
+        let mut failed = self.lifecycles.convoys()?.failed_since(since)?;
+        failed.retain(|record| !shown.contains(&record.name) && project.is_none_or(|project| record.project == project));
+        failed.sort_by(|left, right| (&left.project, left.role(), &left.name).cmp(&(&right.project, right.role(), &right.name)));
+        for record in failed {
+            let host = if record.home == self.node_id.as_str() {
+                self.host_name.clone()
+            } else {
+                self.host_registry
+                    .host_name_for_node(&NodeId::new(record.home.clone()))
+                    .await
+                    .unwrap_or_else(|| HostName::new(&record.home))
+            };
+            rows.push(
+                FleetListRow::builder()
+                    .convoy(format!("{} @ {}", record.role(), record.project))
+                    .convoy_ref(record.name.clone())
+                    .vessel("-")
+                    .crew("-")
+                    .crew_state(format!("failed: {}", record.failure().unwrap_or_default()))
+                    .host(host)
+                    .namespace(namespace)
+                    .staleness(FleetStaleness::Local)
+                    .build(),
+            );
+        }
+        Ok(())
     }
 
     /// These projections over `reads`, a request snapshot's.

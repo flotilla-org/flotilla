@@ -348,6 +348,14 @@ impl ConvoyRecord {
     }
 
     /// The role it was admitted for.
+    /// Why it failed, when it ended failed and how is held here.
+    pub fn failure(&self) -> Option<&str> {
+        match self.ended.as_ref()?.held()? {
+            (ConvoyEnd::Failed { reason }, _) => Some(reason),
+            _ => None,
+        }
+    }
+
     pub fn role(&self) -> &str {
         self.admission.ensure_admission.as_ref().map_or(self.admission.role.as_str(), |ensure| ensure.role.as_str())
     }
@@ -729,6 +737,13 @@ pub trait ConvoyRecords: Send + Sync {
         let mut listing = self.open_in(project)?;
         listing.records.retain(|record| record.role() == role);
         Ok(listing)
+    }
+    /// Every home's launches admitted at or after `since` that ended failed, retired ones
+    /// included with how they ended, so a launch that failed soon after it was admitted is still
+    /// told once it has retired (#4840). The default filters [`ConvoyRecords::every`], which a
+    /// port that keeps no retired launch lists whole.
+    fn failed_since(&self, since: DateTime<Utc>) -> Result<Vec<ConvoyRecord>, String> {
+        Ok(self.every()?.records.into_iter().filter(|record| record.admitted_at >= since && record.failure().is_some()).collect())
     }
     /// The launches whose records change, as they are written or replicated here, from now on.
     fn changes(&self) -> tokio::sync::broadcast::Receiver<ConvoyChange> {
