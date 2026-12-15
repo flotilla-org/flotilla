@@ -125,11 +125,11 @@ class RunTest(TreeCase):
         (False, "tool -f ./Cargo.toml", "tool -f ../Cargo.toml"),
     ]
     # Behaviour: the step runs in the project's directory, so a root file (the lock, the toolchain
-    # file, the Cargo and nextest configuration) named relative to it names the workspace's;
+    # file, the Cargo and nextest configuration) named relative to it climbs back to the root;
     # longer paths that merely end in one, absolute paths, expressions and names inside a regular
     # expression or pattern (flotilla's cleat-environment filter) are left alone.
     # (cleat's toolchain check read a relative rust-toolchain.toml; #4791 trial triage, defect 1)
-    W = "${{ github.workspace }}/"
+    W = "../"
     ROOT_FILE_CASES = [
         ("expected=$(sed -n 's/x/y/p' rust-toolchain.toml)", f"expected=$(sed -n 's/x/y/p' {W}rust-toolchain.toml)"),
         ("git diff --exit-code Cargo.lock", f"git diff --exit-code {W}Cargo.lock"),
@@ -162,19 +162,28 @@ class RunTest(TreeCase):
         for script, expected in self.ROOT_FILE_CASES:
             with self.subTest(script=script):
                 self.assertEqual(rewriter.run(script), expected)
-        self.assertEqual(Rewriter(self.tree, "cleat", PROJECTS, "forgejo").run("cat Cargo.lock"),
-                         "cat ${{ forgejo.workspace }}/Cargo.lock")
+        # From a deeper directory it climbs further; from one written as an expression or an
+        # absolute path it names the forge's workspace.
+        for directory, expected in (("cleat/tools/sub", "../../../"), ("./cleat/", "../"),
+                                    ("${{ runner.temp }}/x", "${{ forgejo.workspace }}/"), ("/opt", "${{ forgejo.workspace }}/"),
+                                    ("cleat/../x", "${{ forgejo.workspace }}/")):
+            with self.subTest(directory=directory):
+                self.assertEqual(Rewriter(self.tree, "cleat", PROJECTS, "forgejo").run("cat Cargo.lock", directory=directory),
+                                 f"cat {expected}Cargo.lock")
 
     def test_root_file_in_own_checkout_job_names_the_workspaces(self):
-        # Behaviour: the mapped root file is not then taken for one of the project's own files
-        # by the workspace mapping that follows, in run steps or anywhere else in the job.
+        # Behaviour: in a job, the climb starts from the step's working directory, else the job's
+        # (both mapped into the project); a root file named from the workspace is not then taken
+        # for one of the project's own files by the workspace mapping that follows.
         job = self.job("cleat", """
             - uses: actions/checkout@v4
             - run: sed -n p rust-toolchain.toml
             - run: cat ${{ github.workspace }}/Cargo.lock
-            """)
+            - run: cat Cargo.lock
+              working-directory: tools
+            """, extra="defaults:\n  run:\n    working-directory: sub/dir\n")
         self.assertEqual([step["run"] for step in job["steps"][1:]],
-                         ["sed -n p ${{ github.workspace }}/rust-toolchain.toml", "cat ${{ github.workspace }}/Cargo.lock"])
+                         ["sed -n p ../../../rust-toolchain.toml", "cat ${{ github.workspace }}/Cargo.lock", "cat ../../Cargo.lock"])
 
 
 class TextTest(TreeCase):
