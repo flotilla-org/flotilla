@@ -121,11 +121,8 @@ jobs:
           python3 scripts/katzensteg/test_vulkan_layer_windows_env.py
 
       - name: Prepare optional Jackstay dependency
-        env:
-          RUSTUP_TOOLCHAIN: 1.98.0
-        run: |
-          rustup toolchain install 1.98.0 --profile minimal
-          python3 scripts/katzensteg/prepare_jackstay.py --prefix /tmp/ks-jackstay
+        # The tree's rust-toolchain.toml pins Rust for jackstay/ too; rustup selects it.
+        run: python3 scripts/katzensteg/prepare_jackstay.py --prefix /tmp/ks-jackstay
 
       - name: Build and test Jackstay connectors
         run: |
@@ -145,7 +142,7 @@ jobs:
           python3 scripts/katzensteg/test_injected_io.py
 
       - name: Prepare optional cleat dependency
-        # cleat's own rust-toolchain.toml pins its Rust compiler; rustup selects it.
+        # The tree's rust-toolchain.toml pins Rust for cleat/ too; rustup selects it.
         run: python3 scripts/katzensteg/prepare_cleat.py --prefix /tmp/ks-cleat
 
       - name: Build and test cleat provider
