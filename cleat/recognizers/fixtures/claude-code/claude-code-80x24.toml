@@ -1,0 +1,66 @@
+# Executable expectations for every recorded marker.
+# Recorded harness: Claude Code 2.1.287
+
+[[marker]]
+# Screen 80x24; composer first row 22, rows 1; cursor row 22, col 3, offset 0 (1-indexed screen).
+name = "empty"
+state = "idle"
+[[marker.role]]
+role = "composer"
+value = ""
+
+[[marker]]
+# Screen 80x24; composer first row 22, rows 1; cursor row 22, col 22, offset 19 (1-indexed screen).
+name = "draft"
+state = "idle"
+[[marker.role]]
+role = "composer"
+value = "list the files here"
+
+[[marker]]
+# Screen 80x24; composer first row 22, rows 1; cursor row 22, col 54, offset 51 (1-indexed screen).
+name = "draft-placeholder-words"
+state = "idle"
+[[marker.role]]
+role = "composer"
+value = "Try \"create a util logging.py that...\" in this file"
+
+[[marker]]
+# Screen 80x24; composer first row 21, rows 2; cursor row 22, col 11, offset 8 (1-indexed screen).
+name = "draft-multiline"
+state = "idle"
+[[marker.role]]
+role = "composer"
+value = "line one\nline two"
+
+[[marker]]
+# Screen 80x24; composer first row 22, rows 1; cursor row 22, col 6, offset 3 (1-indexed screen).
+name = "draft-space"
+state = "idle"
+[[marker.role]]
+role = "composer"
+value = "   "
+
+[[marker]]
+# Screen 80x24; composer first row 22, rows 1; cursor row 22, col 7, offset 4 (1-indexed screen).
+name = "draft-cursor-left"
+state = "idle"
+[[marker.role]]
+role = "composer"
+value = "abc def"
+
+[[marker]]
+# Screen 50x15; composer first row 13, rows 1; cursor row 13, col 7, offset 4 (1-indexed screen).
+name = "resize-shrunk"
+state = "idle"
+[[marker.role]]
+role = "composer"
+value = "abc def"
+
+[[marker]]
+# Screen 80x24; composer first row 22, rows 1; cursor row 22, col 7, offset 4 (1-indexed screen).
+name = "resize"
+state = "idle"
+[[marker.role]]
+role = "composer"
+value = "abc def"
