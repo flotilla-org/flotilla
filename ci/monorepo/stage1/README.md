@@ -1,6 +1,6 @@
 # Monorepo stage 1
 
-`stage1.py` turns the twelve repositories' current heads into one tree: flotilla-org/flotilla with each repository's history beneath its own directory. It builds as one Cargo workspace, and CI runs each project's jobs only when that project is affected (#4791). It reads whatever the heads are when it runs. Nothing in it names a commit, so the same command makes the real tree on the day of the combine.
+`stage1.py` turns the twelve repositories' current heads into one tree: flotilla-org/flotilla's own history, moved beneath `flotilla/` by one rename commit, with each other repository's history merged in beneath its own directory. It builds as one Cargo workspace, and CI runs each project's jobs only when that project is affected (#4791). It reads whatever the heads are when it runs. Nothing in it names a commit, so the same command makes the real tree on the day of the combine.
 
 ```sh
 python3 -m venv /tmp/stage1-venv && /tmp/stage1-venv/bin/pip install -r ci/monorepo/stage1/requirements.txt
@@ -10,7 +10,7 @@ PATH=/tmp/stage1-venv/bin:$PATH python3 ci/monorepo/stage1/stage1.py --work "$(m
 #   --no-lock          skip `cargo update`
 ```
 
-The tree is `<work>/tree` on branch `monorepo-stage1`. `<work>/heads.json` records each repository's commit. The tool needs git, git-filter-repo, cargo and the Python packages in `requirements.txt`.
+The tree is `<work>/tree` on branch `monorepo-stage1`. Its first-parent line starts at flotilla's main, so it lands as an ordinary pull request against main, merged with a merge commit (the history decision of #4791 as revised on 2026-12-15: flotilla's history is not rewritten; the other repositories' histories are). `<work>/heads.json` records each repository's commit. The tool needs git, git-filter-repo, cargo and the Python packages in `requirements.txt`.
 
 ## Steps
 
@@ -19,8 +19,9 @@ Each step is a commit or a merge, so the history shows what the tool did and wha
 | Step | Module | What it does |
 |---|---|---|
 | Clone | `stage1.py`, `repos.toml` | Clones each repository at its ref. flotilla comes first and keeps first-parent history. |
-| Rewrite | `stage1.py` | `git filter-repo --to-subdirectory-filter <name>` moves each history beneath `<name>/`, flotilla's under `flotilla/`. |
-| Merge | `stage1.py` | Merges each in turn with `--no-ff --allow-unrelated-histories`. |
+| Move flotilla | `stage1.py` | Adds one commit on top of flotilla's head that renames every file to `flotilla/<path>`. flotilla's history is not rewritten, so main's commit ids stay as they are and `git blame` and `git log --follow` reach past the move. |
+| Rewrite | `stage1.py` | `git filter-repo --to-subdirectory-filter <name>` moves each other repository's history beneath `<name>/`. |
+| Merge | `stage1.py` | Merges each other repository in turn with `--no-ff --allow-unrelated-histories`. |
 | Fold | `workspace.py` | Builds one root workspace (decision 1). See the list below. |
 | Root files | `root_files.py` | Writes one `rust-toolchain.toml` (one channel; components and targets unioned), one `.cargo/config.toml` (unioned, refusing conflicts), flotilla's nextest configuration, and `/target/` in a root `.gitignore`. |
 | Workflows | `workflows.py` | Moves every workflow to the root. See the list below. |

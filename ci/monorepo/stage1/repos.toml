@@ -1,5 +1,6 @@
 # The twelve repositories of monorepo stage 1 (#4791), in merge order.
-# flotilla comes first: its history is the merged tree's first-parent line.
+# flotilla comes first: its history, kept as it is under one move commit, is the
+# merged tree's first-parent line.
 # `directory` is the repository's top-level directory in the tree.
 # `ref` is what is cloned; override it per run with `--ref name=<rev>`.
 

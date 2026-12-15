@@ -5,9 +5,12 @@
 
 Steps, each a commit (or merge) in <work>/tree:
   1. clone each repository at its ref (repos.toml, overridable) into <work>/src;
-  2. rewrite each history into its top-level directory (git filter-repo
-     --to-subdirectory-filter), flotilla's code under flotilla/;
-  3. merge each into flotilla's line with --allow-unrelated-histories;
+  2. move flotilla beneath flotilla/ with one rename commit on top of its head,
+     so its history and commit ids stay as they are; rewrite every other
+     history into its top-level directory (git filter-repo
+     --to-subdirectory-filter);
+  3. merge each other repository into flotilla's line with --no-ff
+     --allow-unrelated-histories;
   4. fold the per-project workspaces into the root workspace (workspace.py);
   5. root toolchain, Cargo configuration, nextest configuration and .gitignore;
   6. move the workflows to the root, gated on selection (workflows.py);
@@ -91,8 +94,33 @@ def clone(repositories, src: Path) -> dict[str, str]:
     return heads
 
 
+MOVE_MESSAGE = """monorepo: move flotilla beneath flotilla/
+
+Only renames: every file keeps its content and mode. flotilla's history is
+not rewritten (#4791), so `git blame` and `git log --follow` reach past this
+commit and main's commit ids stay valid.
+"""
+
+
+def move_beneath(destination: Path, directory: str) -> None:
+    """Add one commit on top of the head that renames every path to <directory>/<path>.
+
+    The commit's tree holds the head's tree as its only entry, so nothing but
+    the paths changes.
+    """
+    head_tree = git(destination, "rev-parse", "HEAD^{tree}", capture=True)
+    tree = subprocess.run(["git", "-C", str(destination), "mktree"], input=f"040000 tree {head_tree}\t{directory}\n",
+                          check=True, text=True, stdout=subprocess.PIPE).stdout.strip()
+    moved = subprocess.run(["git", "-C", str(destination), "commit-tree", tree, "-p", "HEAD", "-F", "-"],
+                           input=MOVE_MESSAGE, check=True, text=True, stdout=subprocess.PIPE).stdout.strip()
+    git(destination, "reset", "--quiet", "--hard", moved)
+
+
 def rewrite(repositories, src: Path) -> None:
-    for repository in repositories:
+    """flotilla (the first) gains a move commit; every other history is rewritten beneath its directory."""
+    first, *rest = repositories
+    move_beneath(src / first["name"], first["name"])
+    for repository in rest:
         run("git", "filter-repo", "--quiet", "--force", "--to-subdirectory-filter", repository["name"],
             cwd=src / repository["name"])
 
