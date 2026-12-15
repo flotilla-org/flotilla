@@ -18,7 +18,7 @@ on:
       - .github/workflows/rigging-tender-ssh-cleat.yml
       - cleat/**
   push:
-    branches: [main]
+    branches: [main, monorepo-stage1-trial]
     paths:
       - rust-toolchain.toml
       - rigging/crates/tender/**

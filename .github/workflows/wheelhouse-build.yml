@@ -3,7 +3,7 @@ name: 'wheelhouse: Native builds'
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, monorepo-stage1-trial]
   workflow_dispatch:
 
 permissions:

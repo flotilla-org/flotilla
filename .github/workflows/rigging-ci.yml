@@ -3,7 +3,7 @@ name: 'rigging: CI'
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, monorepo-stage1-trial]
 
 permissions:
   contents: read

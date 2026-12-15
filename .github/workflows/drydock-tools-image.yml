@@ -2,7 +2,7 @@ name: 'drydock: Vessel tools image'
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, monorepo-stage1-trial]
     paths-ignore:
       - drydock/crates/drydock/tools-image.txt
   # Rebuilds and publishes from main even when no input changed.

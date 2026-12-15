@@ -12,7 +12,7 @@ on:
       - wheelhouse/tools/check-shader-reflection.py
       - .github/workflows/wheelhouse-shaders.yml
   push:
-    branches: [main]
+    branches: [main, monorepo-stage1-trial]
     paths:
       - wheelhouse/native/src/shaders/**
       - wheelhouse/native/src/effects/**

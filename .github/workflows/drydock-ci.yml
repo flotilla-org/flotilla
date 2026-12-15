@@ -1,7 +1,7 @@
 name: 'drydock: CI'
 on:
   push:
-    branches: [main]
+    branches: [main, monorepo-stage1-trial]
   pull_request:
 permissions:
   contents: read

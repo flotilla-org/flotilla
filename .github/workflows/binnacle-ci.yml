@@ -9,7 +9,7 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, labeled]
   push:
-    branches: [main]
+    branches: [main, monorepo-stage1-trial]
   schedule:
     - cron: "0 3 * * *"
   workflow_dispatch:
