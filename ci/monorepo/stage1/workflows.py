@@ -5,12 +5,17 @@ Each workflow keeps its jobs and steps. The rewrite is mechanical:
 - the file becomes `.github/workflows/<project>-<name>` (flotilla keeps its
   names), and the workflow and job names gain a `<project>:` prefix;
 - run steps start in the project's directory (`defaults.run.working-directory`),
-  and Cargo writes to `<project>/target` (`CARGO_TARGET_DIR: target` is relative
-  to that directory), so every `target/...` path a project names still holds;
+  and Cargo writes to `<project>/target` (`CARGO_TARGET_DIR` names it from the
+  workspace, so a nested `cargo` run in a crate's directory writes there too),
+  so every `target/...` path a project names still holds;
 - repository-relative paths outside run steps (`paths:` filters, `hashFiles`,
-  `with.path`, `cache-dependency-path`, local actions, `github.workspace`) gain
-  the project prefix, except the lock, the toolchain file and the Cargo
+  path-valued action inputs, local actions, `github.workspace`) gain the project
+  prefix, except the lock, the toolchain file and the Cargo and nextest
   configuration, which live at the root;
+- a run step that names one of those root files by a relative path names it
+  from the workspace instead, since the step runs in the project's directory;
+- a concurrency group gains a `<project>-` prefix, so two projects' workflows
+  that used the same group name no longer cancel each other;
 - a checkout of another project of the tree is dropped (it is in the tree), and
   a checkout of the workflow's own project into its directory checks out the tree;
 - `cargo ... --workspace` and `cargo fmt [--all]` name the project's packages;
@@ -38,6 +43,10 @@ PACKAGES = "${{ needs.select.outputs.packages }}"
 # An ungated workflow has no select job: its step asks Cargo for the project's packages when it runs.
 PROJECT_PACKAGES = '$(python3 "$GITHUB_WORKSPACE/flotilla/ci/affected/selection.py" --all --project {project})'
 POSIX_SHELLS = {"bash", "sh"}
+# Action inputs that name repository-relative paths (one per line).
+PATH_INPUTS = ("path", "cache-dependency-path", "files", "package_json_file", "add-paths")
+# A root file named by a relative path in a run script: not inside a longer path or word.
+ROOT_FILE = re.compile(r"(?<![\w./$-])(?:\./)?(" + "|".join(re.escape(name) for name in sorted(SHARED_ROOT)) + r")(?![\w./-])")
 
 
 def yaml() -> YAML:
@@ -109,7 +118,7 @@ class Rewriter:
         text = self.relocate(text)
         if not mapping:
             return text
-        keep = sorted({*self.relocated.values(), self.project}, key=len, reverse=True)
+        keep = sorted({*self.relocated.values(), self.project, *SHARED_ROOT}, key=len, reverse=True)
         guard = "".join(rf"(?!{re.escape(name)}(?![\w.-]))" for name in keep)
         for context in ("github", "forgejo"):
             text = re.sub(r"(\$\{\{\s*" + context + r"\.workspace\s*\}\}/)" + guard, r"\g<1>" + self.project + "/", text)
@@ -151,10 +160,43 @@ class Rewriter:
             return text
 
         result = "\n".join(line(part) for part in script.split("\n"))
+        result = self.root_files(result)
         if not (self.tree / self.project / "Cargo.toml").exists():
             # The project's workspace manifest is now the root's.
             result = re.sub(r"(-[fe]\s+)(\./)?Cargo\.toml\b", r"\1../Cargo.toml", result)
         return type(script)(result) if isinstance(script, LiteralScalarString) else result
+
+    def root_files(self, script: str) -> str:
+        """A root file the script names relative to its directory: the step now runs in the
+        project's directory, so it names the file from the workspace. Expressions are left alone."""
+        workspace = "${{ " + self.forge + ".workspace }}/"
+        parts = re.split(r"(\$\{\{.*?\}\})", script)
+        return "".join(part if index % 2 else ROOT_FILE.sub(lambda match: workspace + match.group(1), part)
+                       for index, part in enumerate(parts))
+
+    def filters(self, value: str) -> str:
+        """dorny/paths-filter's `filters`: inline YAML whose list items are repository-relative
+        globs (optionally after a change type, `added|modified: glob`), or a path to such a file."""
+        if "\n" not in value.strip() and ":" not in value:
+            return self.path_lines(value)
+
+        def item(match):
+            quote, glob = match.group(3), match.group(4)
+            return match.group(1) + quote + self.path(glob) + quote + match.group(5)
+
+        result = re.sub(r"(?m)^(\s*-\s+((?:[a-z]+\|?)+:\s+)?)(['\"]?)([^'\"\n#]+?)\3(\s*(?:#.*)?)$", item, value)
+        return LiteralScalarString(result) if isinstance(value, LiteralScalarString) else result
+
+    def concurrency(self, node) -> None:
+        """Give the `concurrency` of a workflow or job beneath `node` a project prefix."""
+        if self.project == OWN or "concurrency" not in node:
+            return
+        value = node["concurrency"]
+        if isinstance(value, dict):
+            if "group" in value:
+                value["group"] = f"{self.project}-{value['group']}"
+        else:
+            node["concurrency"] = f"{self.project}-{value}"
 
     # -- structure -----------------------------------------------------------
 
@@ -173,6 +215,7 @@ class Rewriter:
         self.workflow_directory = ((document.get("defaults") or {}).get("run") or {}).get("working-directory")
         self.document_shell = ((document.get("defaults") or {}).get("run") or {}).get("shell")
         self.gated = gated
+        self.concurrency(document)
         jobs = document["jobs"]
         mapped = False
         for job_id, job in list(jobs.items()):
@@ -236,8 +279,9 @@ class Rewriter:
                 job.insert(position, "env", CommentedMap())
             if "CARGO_TARGET_DIR" in job["env"]:
                 raise SystemExit(f"{self.project}: job {job_id} already sets CARGO_TARGET_DIR")
-            job["env"]["CARGO_TARGET_DIR"] = "target"
-            job["env"].yaml_add_eol_comment("relative to the working directory: <project>/target (#4791)", "CARGO_TARGET_DIR")
+            job["env"]["CARGO_TARGET_DIR"] = "${{ " + self.forge + ".workspace }}/" + self.project + "/target"
+            job["env"].yaml_add_eol_comment("<project>/target, from any directory (#4791)", "CARGO_TARGET_DIR")
+        self.concurrency(job)
         steps = job.get("steps", [])
         kept = CommentedSeq()
         for step in steps:
@@ -309,10 +353,12 @@ class Rewriter:
         if "working-directory" in step:
             step["working-directory"] = self.join(step["working-directory"])
         if isinstance(with_, dict):
-            for key in ("path", "cache-dependency-path", "working-directory", "files"):
+            for key in (*PATH_INPUTS, "working-directory"):
                 if key in with_ and isinstance(with_[key], str):
                     value = with_[key]
                     with_[key] = self.join(value) if key == "working-directory" else self.path_lines(value)
+            if re.search(r"(^|/)dorny/paths-filter@", uses) and isinstance(with_.get("filters"), str):
+                with_["filters"] = self.filters(with_["filters"])
             if re.search(r"(^|/)docker/build-push-action@", uses):
                 # Both are paths from the workspace root, not the run directory.
                 if "context" in with_ and not str(with_["context"]).startswith(("http", "git@")):
