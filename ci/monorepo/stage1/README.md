@@ -38,8 +38,9 @@ The fold step:
 The workflows step:
 
 - Gives non-flotilla files a `<project>-` prefix and prefixes their names with `<project>:`.
-- Runs steps in the project's directory, with `CARGO_TARGET_DIR: target`, so each project's `target/...` paths still hold.
-- Maps paths and `hashFiles` to tree paths.
+- Runs steps in the project's directory, with `CARGO_TARGET_DIR: ${{ github.workspace }}/<project>/target`, so each project's `target/...` paths still hold, also for a `cargo` run in a crate's own directory.
+- Maps paths, `hashFiles` and path-valued action inputs (including `dorny/paths-filter` globs) to tree paths. A run step that names a root file (the lock, the toolchain file, `.cargo/config.toml`, `.config/nextest.toml`) by a relative path names it from the workspace.
+- Gives each moved workflow's and job's concurrency group a `<project>-` prefix, so projects that used the same group don't cancel each other.
 - Drops checkouts of other tree repositories, because the tree already has them.
 - Gates pull request jobs on a `select` job (`flotilla/ci/affected/select-project.sh`).
 

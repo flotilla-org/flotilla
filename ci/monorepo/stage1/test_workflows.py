@@ -19,6 +19,10 @@ PROJECTS = ["flotilla", "cleat", "rigging", "wheelhouse", "jackstay"]
 GATE = "needs.select.outputs.selected == 'true'"
 
 
+def target(project: str, forge: str = "github") -> str:
+    return "${{ " + forge + ".workspace }}/" + project + "/target"
+
+
 class TreeCase(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -120,6 +124,28 @@ class RunTest(TreeCase):
         (False, "taplo check -f Cargo.toml", "taplo check -f ../Cargo.toml"),
         (False, "tool -f ./Cargo.toml", "tool -f ../Cargo.toml"),
     ]
+    # Behaviour: the step runs in the project's directory, so a root file (the lock, the toolchain
+    # file, the Cargo and nextest configuration) named relative to it climbs back to the root;
+    # longer paths that merely end in one, absolute paths, expressions and names inside a regular
+    # expression or pattern (flotilla's cleat-environment filter) are left alone.
+    # (cleat's toolchain check read a relative rust-toolchain.toml; #4791 trial triage, defect 1)
+    W = "../"
+    ROOT_FILE_CASES = [
+        ("expected=$(sed -n 's/x/y/p' rust-toolchain.toml)", f"expected=$(sed -n 's/x/y/p' {W}rust-toolchain.toml)"),
+        ("git diff --exit-code Cargo.lock", f"git diff --exit-code {W}Cargo.lock"),
+        ('cat "./.cargo/config.toml"', f'cat "{W}.cargo/config.toml"'),
+        ("cp .config/nextest.toml out", f"cp {W}.config/nextest.toml out"),
+        ("cat ~/.cargo/config.toml", "cat ~/.cargo/config.toml"),
+        ("cat ../rust-toolchain.toml sub/Cargo.lock", "cat ../rust-toolchain.toml sub/Cargo.lock"),
+        ('cat "$GITHUB_WORKSPACE/rust-toolchain.toml"', 'cat "$GITHUB_WORKSPACE/rust-toolchain.toml"'),
+        ("cat Cargo.lock.bak my-Cargo.lock", "cat Cargo.lock.bak my-Cargo.lock"),
+        ("echo ${{ hashFiles('Cargo.lock') }}", "echo ${{ hashFiles('Cargo.lock') }}"),
+        ("cat <rust-toolchain.toml >out", f"cat <{W}rust-toolchain.toml >out"),
+        ("x\nsha256sum Cargo.lock|cut -c1-8", f"x\nsha256sum {W}Cargo.lock|cut -c1-8"),
+        ("git diff --name-only | grep -qE '^(src/|rust-toolchain.toml|Cargo.lock)'",
+         "git diff --name-only | grep -qE '^(src/|rust-toolchain.toml|Cargo.lock)'"),
+        ("grep -q '^Cargo.lock$'", "grep -q '^Cargo.lock$'"),
+    ]
 
     def test_run(self):
         for manifest, script, expected in self.CASES:
@@ -130,6 +156,34 @@ class RunTest(TreeCase):
                     if manifest:
                         (tree / "cleat" / "Cargo.toml").write_text("")
                     self.assertEqual(Rewriter(tree, "cleat", PROJECTS, "github").run(script), expected)
+
+    def test_root_files(self):
+        rewriter = Rewriter(self.tree, "cleat", PROJECTS, "github")
+        for script, expected in self.ROOT_FILE_CASES:
+            with self.subTest(script=script):
+                self.assertEqual(rewriter.run(script), expected)
+        # From a deeper directory it climbs further; from one written as an expression or an
+        # absolute path it names the forge's workspace.
+        for directory, expected in (("cleat/tools/sub", "../../../"), ("./cleat/", "../"),
+                                    ("${{ runner.temp }}/x", "${{ forgejo.workspace }}/"), ("/opt", "${{ forgejo.workspace }}/"),
+                                    ("cleat/../x", "${{ forgejo.workspace }}/")):
+            with self.subTest(directory=directory):
+                self.assertEqual(Rewriter(self.tree, "cleat", PROJECTS, "forgejo").run("cat Cargo.lock", directory=directory),
+                                 f"cat {expected}Cargo.lock")
+
+    def test_root_file_in_own_checkout_job_names_the_workspaces(self):
+        # Behaviour: in a job, the climb starts from the step's working directory, else the job's
+        # (both mapped into the project); a root file named from the workspace is not then taken
+        # for one of the project's own files by the workspace mapping that follows.
+        job = self.job("cleat", """
+            - uses: actions/checkout@v4
+            - run: sed -n p rust-toolchain.toml
+            - run: cat ${{ github.workspace }}/Cargo.lock
+            - run: cat Cargo.lock
+              working-directory: tools
+            """, extra="defaults:\n  run:\n    working-directory: sub/dir\n")
+        self.assertEqual([step["run"] for step in job["steps"][1:]],
+                         ["sed -n p ../../../rust-toolchain.toml", "cat ${{ github.workspace }}/Cargo.lock", "cat ../../Cargo.lock"])
 
 
 class TextTest(TreeCase):
@@ -147,6 +201,8 @@ class TextTest(TreeCase):
         ("${{ github.workspace }}/cleat/x", "${{ github.workspace }}/cleat/x"),
         ("${{ github.workspace }}/cleat-source", "${{ github.workspace }}/cleat/cleat-source"),
         ("${{ github.workspace }}", "${{ github.workspace }}"),
+        ("${{ github.workspace }}/rust-toolchain.toml", "${{ github.workspace }}/rust-toolchain.toml"),
+        ("${{ github.workspace }}/.cargo/config.toml", "${{ github.workspace }}/.cargo/config.toml"),
     ]
 
     def test_text(self):
@@ -185,8 +241,9 @@ class StepTest(TreeCase):
     def test_own_checkout_job_runs_in_its_project(self):
         # Behaviour: a job that checks out its own repository runs in the project's
         # directory (the workflow's or job's working-directory joined to it) and
-        # Cargo writes to `<project>/target` (CARGO_TARGET_DIR: target), keeping
-        # the job's other env; every with-path of its steps is mapped.
+        # Cargo writes to `<project>/target`, named from the workspace so that a
+        # cargo run in any directory beneath writes there (binnacle's c_smoke runs
+        # a nested cargo build in its crate's directory), keeping the job's other env.
         cases = [
             # job extra, workflow extra, expected working-directory
             ("", "", "cleat"),
@@ -199,7 +256,7 @@ class StepTest(TreeCase):
                 self.setUp()
                 job = self.job("cleat", "- uses: actions/checkout@v4\n- run: cargo build\n", extra, workflow)
                 self.assertEqual(job["defaults"]["run"]["working-directory"], directory)
-                self.assertEqual(job["env"]["CARGO_TARGET_DIR"], "target")
+                self.assertEqual(job["env"]["CARGO_TARGET_DIR"], target("cleat"))
                 if "A: b" in extra:
                     self.assertEqual((job["env"]["A"], job["defaults"]["run"]["shell"]), ("b", "bash"))
 
@@ -231,6 +288,12 @@ class StepTest(TreeCase):
             - uses: docker/build-push-action@v6
               with:
                 context: https://github.com/x/y.git
+            - uses: pnpm/action-setup@v4
+              with:
+                package_json_file: web/package.json
+            - uses: peter-evans/create-pull-request@v7
+              with:
+                add-paths: crates/x/pin.txt
             """)
         steps = job["steps"]
         self.assertEqual(steps[1]["uses"], "./cleat/.github/actions/setup")
@@ -240,6 +303,32 @@ class StepTest(TreeCase):
         self.assertEqual(steps[5]["working-directory"], "cleat/tools")
         self.assertEqual((steps[6]["with"]["context"], steps[6]["with"]["file"]), ("cleat", "cleat/docker/Dockerfile"))
         self.assertEqual(steps[7]["with"]["context"], "https://github.com/x/y.git")
+        self.assertEqual(steps[8]["with"]["package_json_file"], "cleat/web/package.json")
+        self.assertEqual(steps[9]["with"]["add-paths"], "cleat/crates/x/pin.txt")
+
+    def test_paths_filter_globs(self):
+        # Behaviour: dorny/paths-filter matches globs against repository paths, so each inline
+        # filter's globs (negated, quoted, after a change type) gain the project prefix and filter
+        # names and comments are kept; a filters file is mapped as a path. (binnacle's web filter)
+        job = self.job("cleat", """
+            - uses: actions/checkout@v4
+            - uses: dorny/paths-filter@v3
+              with:
+                filters: |
+                  web:
+                    - "**"
+                    - '!crates/cli/**'
+                    - "!**/*.md"  # docs
+                  added:
+                    - added|modified: src/**
+            - uses: dorny/paths-filter@v3
+              with:
+                filters: .github/filters.yml
+            """)
+        self.assertEqual(job["steps"][1]["with"]["filters"],
+                         'web:\n  - "cleat/**"\n  - \'!cleat/crates/cli/**\'\n  - "!cleat/**/*.md"  # docs\n'
+                         "added:\n  - added|modified: cleat/src/**\n")
+        self.assertEqual(job["steps"][2]["with"]["filters"], "cleat/.github/filters.yml")
 
     def test_ungated_workflow_asks_cargo_for_the_projects_packages(self):
         # Behaviour: a workflow with no select job (dispatch, schedule, Forgejo) never names the
@@ -321,7 +410,7 @@ class StepTest(TreeCase):
                 fetch-depth: 0
             """)
         self.assertEqual(dict(job["steps"][0]["with"]), {"fetch-depth": 0})
-        self.assertEqual(job["env"]["CARGO_TARGET_DIR"], "target")
+        self.assertEqual(job["env"]["CARGO_TARGET_DIR"], target("cleat"))
 
     def test_sibling_checkout_dropped_and_relocated(self):
         # Behaviour: a checkout of another tree project is dropped (it is in the
@@ -394,7 +483,7 @@ class StepTest(TreeCase):
         self.assertEqual(job["steps"][1]["with"]["path"], "wheelhouse/target")
         self.assertEqual(job["steps"][2]["working-directory"], "wheelhouse/native")
         self.assertEqual(job["steps"][2]["run"], "bash ../cleat/tools/prepare.sh")
-        self.assertEqual(job["env"]["CARGO_TARGET_DIR"], "target")
+        self.assertEqual(job["env"]["CARGO_TARGET_DIR"], target("wheelhouse"))
 
     TREE_SHAPED = """
         - uses: actions/checkout@v4
@@ -424,6 +513,63 @@ class StepTest(TreeCase):
                 self.setUp()
                 with self.assertRaises(SystemExit):
                     self.job("cleat", "- uses: actions/checkout@v4\n", extra, workflow)
+
+
+class TargetDirTest(TreeCase):
+    def test_forgejo_names_its_workspace(self):
+        # Behaviour: a Forgejo workflow's target directory names Forgejo's workspace context.
+        document = self.moved("cleat", """
+            on: push
+            jobs:
+              j:
+                runs-on: docker
+                steps:
+                  - uses: actions/checkout@v4
+            """, forge=".forgejo")
+        self.assertEqual(document["jobs"]["j"]["env"]["CARGO_TARGET_DIR"], target("cleat", "forgejo"))
+
+
+class ConcurrencyTest(TreeCase):
+    def test_groups_gain_the_project_prefix(self):
+        # Behaviour: workflow- and job-level concurrency groups, as a string or a mapping's
+        # group, gain `<project>-`, so two projects that both used `ci-${{ github.ref }}` no
+        # longer cancel each other; other keys are kept and flotilla's groups are unchanged.
+        # (binnacle, fearnought and jackstay CI cancelled each other; #4791 governor comment)
+        text = """
+            on: push
+            concurrency:
+              group: ci-${{ github.ref }}
+              cancel-in-progress: true
+            jobs:
+              j:
+                runs-on: ubuntu-latest
+                concurrency: deploy
+                steps: [{run: "true"}]
+            """
+        for project, workflow, job in (("cleat", "cleat-ci-${{ github.ref }}", "cleat-deploy"),
+                                       ("jackstay", "jackstay-ci-${{ github.ref }}", "jackstay-deploy"),
+                                       ("flotilla", "ci-${{ github.ref }}", "deploy")):
+            with self.subTest(project=project):
+                self.setUp()
+                document = self.moved(project, text)
+                self.assertEqual(dict(document["concurrency"]), {"group": workflow, "cancel-in-progress": True})
+                self.assertEqual(document["jobs"]["j"]["concurrency"], job)
+
+    def test_group_already_named_for_the_project_is_kept(self):
+        # Behaviour: a group that already starts with the project's name (porthole's
+        # `porthole-fleet-...`) is unique to it and is not prefixed again.
+        document = self.moved("jackstay", """
+            on: push
+            concurrency:
+              group: jackstay-fleet-${{ github.ref }}
+            jobs:
+              j:
+                runs-on: ubuntu-latest
+                concurrency: jackstay
+                steps: [{run: "true"}]
+            """)
+        self.assertEqual((document["concurrency"]["group"], document["jobs"]["j"]["concurrency"]),
+                         ("jackstay-fleet-${{ github.ref }}", "jackstay"))
 
 
 class NamesTest(TreeCase):
