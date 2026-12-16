@@ -1,0 +1,25 @@
+name: wheelhouse
+members:
+  # The one tree (#4847): wheelhouse, with cleat, binnacle, fearnought, each a subpath of it.
+  - alias: wheelhouse
+    url: https://github.com/flotilla-org/flotilla
+    roles: [code, knowledge]
+    subpaths: [wheelhouse, cleat, binnacle, fearnought]
+  - alias: ops
+    url: https://forgejo.lab.flotilla.work/robert/ops
+    roles: [ops, knowledge]
+image:
+  layers: [rust, zig, display-x11]
+# Issue transfer is deferred: this Project's issues stay in its old repositories, named here as
+# added issue sources. The tree's own issues belong to the flotilla Project, so it is excluded.
+issue_source_bindings:
+  - source: {service: 'https://github.com', scope: flotilla-org/flotilla}
+    exclude: true
+  - source: {service: 'https://github.com', scope: flotilla-org/wheelhouse}
+    alias: wheelhouse
+  - source: {service: 'https://github.com', scope: flotilla-org/cleat}
+    alias: cleat
+  - source: {service: 'https://github.com', scope: flotilla-org/binnacle}
+    alias: binnacle
+  - source: {service: 'https://github.com', scope: flotilla-org/fearnought}
+    alias: fearnought

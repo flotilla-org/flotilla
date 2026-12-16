@@ -1426,6 +1426,7 @@ mod tests {
                         alias: None,
                         roles: std::collections::BTreeSet::from([flotilla_resources::ProjectRepositoryRole::Ops]),
                         subpath: None,
+                        subpaths: Vec::new(),
                         default_branch: None,
                     }])
                     .build(),
@@ -1508,6 +1509,7 @@ mod tests {
                     alias: Some("ops".into()),
                     roles: std::collections::BTreeSet::from([ProjectRepositoryRole::Ops]),
                     subpath: None,
+                    subpaths: Vec::new(),
                     default_branch: None,
                 }])
                 .build(),
@@ -1584,6 +1586,7 @@ mod tests {
                     alias: Some("ops".into()),
                     roles: std::collections::BTreeSet::from([ProjectRepositoryRole::Ops]),
                     subpath: None,
+                    subpaths: Vec::new(),
                     default_branch: None,
                 }])
                 .build(),
@@ -1746,6 +1749,7 @@ mod tests {
                     alias: None,
                     roles: BTreeSet::from([ProjectRepositoryRole::Ops]),
                     subpath: None,
+                    subpaths: Vec::new(),
                     default_branch: None,
                 }])
                 .build(),

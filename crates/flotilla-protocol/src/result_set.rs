@@ -972,6 +972,10 @@ pub struct ProjectRepositoryMembership {
     pub slug: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subpath: Option<String>,
+    /// The member's subpaths when it has two or more (#4847); `subpath` holds a single one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[shape(child)]
+    pub subpaths: Vec<String>,
 }
 
 /// One row of the [`QueryId::StandingRoles`] result set: a standing

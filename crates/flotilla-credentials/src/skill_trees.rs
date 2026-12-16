@@ -414,6 +414,21 @@ pub(crate) struct SkillSource {
     pub(crate) credential: Option<String>,
     #[serde(default = "default_skill_source_paths")]
     pub(crate) paths: Vec<String>,
+    /// Shim `skill-source-moved-from`: where this source's skills lived before a
+    /// layout move (#4847). A convoy frozen before the move keeps its pin to the
+    /// old repository and path; a former location authorizes only such frozen
+    /// selections, which resolve against it. Never serialized into a resolved
+    /// source, so no crew's digest changes.
+    #[serde(default, skip_serializing)]
+    pub(crate) moved_from: Vec<FormerSkillLocation>,
+}
+
+/// A source's location before a layout move: its repository and path roots.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub(crate) struct FormerSkillLocation {
+    pub(crate) repository: String,
+    #[serde(default = "default_skill_source_paths")]
+    pub(crate) paths: Vec<String>,
 }
 
 /// A standing convoy retains its admission pin after a generation roll. The
@@ -435,20 +450,32 @@ pub(crate) fn resolve_frozen_sources(
             }
             flotilla_resources::validate_skill_ref(&entry.name).map_err(|error| format!("{context}: {error}"))?;
             flotilla_resources::crew_defaults::validate_skill_path(&entry.path).map_err(|error| format!("{context}: {error}"))?;
-            if entry.repository != source.repository
-                && flotilla_resources::crew_defaults::source_repository_path(&source.repository) != Some(entry.repository.as_str())
-            {
+            let repository_matches = |repository: &str| {
+                entry.repository == repository
+                    || flotilla_resources::crew_defaults::source_repository_path(repository) == Some(entry.repository.as_str())
+            };
+            let within =
+                |paths: &[String]| paths.iter().any(|path| flotilla_resources::crew_defaults::path_within_source(&entry.path, path));
+            let mut resolved = source.clone();
+            resolved.revision = entry.revision.clone();
+            resolved.moved_from = Vec::new();
+            if repository_matches(&source.repository) && within(&source.paths) {
+                return Ok(resolved);
+            }
+            // Shim `skill-source-moved-from`: a selection frozen before a layout
+            // move resolves at its former repository and path roots.
+            if let Some(former) = source.moved_from.iter().find(|former| repository_matches(&former.repository) && within(&former.paths)) {
+                resolved.repository = former.repository.clone();
+                resolved.paths = former.paths.clone();
+                return Ok(resolved);
+            }
+            if !repository_matches(&source.repository) {
                 return Err(format!(
                     "{context}: frozen repository {} differs from authorized source {}",
                     entry.repository, source.repository
                 ));
             }
-            if !source.paths.iter().any(|path| flotilla_resources::crew_defaults::path_within_source(&entry.path, path)) {
-                return Err(format!("{context}: frozen skill {} is outside the authorized source paths", entry.path));
-            }
-            let mut source = source.clone();
-            source.revision = entry.revision.clone();
-            Ok(source)
+            Err(format!("{context}: frozen skill {} is outside the authorized source paths", entry.path))
         };
         let source = resolve()?;
         if resolved.keys().any(|(name, revision)| name == &source.name && revision != &source.revision) {
@@ -501,25 +528,36 @@ pub(crate) struct SkillBundleInspection {
 /// embedded HTTP credentials, an optional single-component credential, and
 /// distinct relative path roots without globs or traversal.
 fn source_is_valid(source: &SkillSource) -> bool {
-    !(source.name.is_empty()
-        || source.name == "."
-        || source.name == ".."
-        || source.name.contains('/')
-        || source.name.contains('\\')
-        || source.name.chars().any(|character| matches!(character, '\r' | '\n'))
-        || source.repository.is_empty()
-        || (source.repository.contains("://")
-            && Url::parse(&source.repository)
-                .map_or(true, |url| url.password().is_some() || (matches!(url.scheme(), "http" | "https") && !url.username().is_empty())))
-        || source.credential.as_ref().is_some_and(|credential| {
-            credential.is_empty()
-                || credential.contains('/')
-                || credential.contains('\\')
-                || credential.chars().any(|character| matches!(character, '\r' | '\n'))
-        })
-        || source.paths.is_empty()
-        || source.paths.iter().collect::<BTreeSet<_>>().len() != source.paths.len()
-        || source.paths.iter().any(|path| {
+    source.moved_from.iter().all(|former| repository_is_valid(&former.repository) && paths_are_valid(&former.paths))
+        && !(source.name.is_empty()
+            || source.name == "."
+            || source.name == ".."
+            || source.name.contains('/')
+            || source.name.contains('\\')
+            || source.name.chars().any(|character| matches!(character, '\r' | '\n'))
+            || !repository_is_valid(&source.repository)
+            || source.credential.as_ref().is_some_and(|credential| {
+                credential.is_empty()
+                    || credential.contains('/')
+                    || credential.contains('\\')
+                    || credential.chars().any(|character| matches!(character, '\r' | '\n'))
+            })
+            || !paths_are_valid(&source.paths))
+}
+
+/// A repository without embedded HTTP credentials.
+fn repository_is_valid(repository: &str) -> bool {
+    !(repository.is_empty()
+        || (repository.contains("://")
+            && Url::parse(repository)
+                .map_or(true, |url| url.password().is_some() || (matches!(url.scheme(), "http" | "https") && !url.username().is_empty()))))
+}
+
+/// Distinct relative path roots without globs or traversal.
+fn paths_are_valid(paths: &[String]) -> bool {
+    !(paths.is_empty()
+        || paths.iter().collect::<BTreeSet<_>>().len() != paths.len()
+        || paths.iter().any(|path| {
             path.is_empty()
                 || path.starts_with('/')
                 || path.ends_with('/')
@@ -832,6 +870,80 @@ pub(crate) mod tests {
         assert!(same.is_empty());
     }
 
+    // #4847: a layout move puts a repository's skills beneath a project
+    // directory, and folds another repository's skills into it. A convoy frozen
+    // before the move still validates and resolves its skills at the former
+    // repository and path, a convoy frozen after resolves at the current one,
+    // and a former location authorizes nothing outside its own path roots.
+    #[tokio::test]
+    async fn selections_frozen_on_either_side_of_a_layout_move_resolve() {
+        let root = tempfile::tempdir().expect("root");
+        let (tree, cleat) = (Source::new(), Source::new());
+        write(tree.path(), "skills/alpha/SKILL.md", &skill_md("alpha", "before the move"));
+        write(tree.path(), "docs/gamma/SKILL.md", &skill_md("gamma", "never a skill source"));
+        let before = commit(tree.path(), "before");
+        write(cleat.path(), "skills/beta/SKILL.md", &skill_md("beta", "cleat before the move"));
+        let cleat_before = commit(cleat.path(), "cleat before");
+        git(tree.path(), &["mv", "skills", "flotilla-skills"]);
+        std::fs::create_dir_all(tree.path().join("flotilla")).expect("project directory");
+        git(tree.path(), &["mv", "flotilla-skills", "flotilla/skills"]);
+        write(tree.path(), "flotilla/skills/alpha/SKILL.md", &skill_md("alpha", "after the move"));
+        write(tree.path(), "cleat/skills/beta/SKILL.md", &skill_md("beta", "cleat after the move"));
+        let after = commit(tree.path(), "after");
+        let manifest = |moved: bool| {
+            let former = |repository: &Source| {
+                if moved {
+                    serde_json::json!([{"repository": repository.repository(), "paths": ["skills"]}])
+                } else {
+                    serde_json::json!([])
+                }
+            };
+            serde_json::json!({"schema_version": 5, "sources": [
+                {"name": "flotilla", "repository": tree.repository(), "revision": after, "paths": ["flotilla/skills"], "moved_from": former(&tree)},
+                {"name": "cleat", "repository": tree.repository(), "revision": after, "paths": ["cleat/skills"], "moved_from": former(&cleat)},
+            ]})
+        };
+        let supply = |moved: bool| {
+            let supply = root.path().join(if moved { "moved" } else { "unmoved" });
+            std::fs::create_dir_all(&supply).expect("supply");
+            std::fs::write(supply.join(SKILL_BUNDLE_MANIFEST), manifest(moved).to_string()).expect("manifest");
+            supply
+        };
+        let entry = |source: &str, repository: &Source, revision: &str, name: &str, path: &str| SkillCatalogEntry {
+            source: source.into(),
+            repository: repository.repository(),
+            revision: revision.into(),
+            name: name.into(),
+            path: path.into(),
+        };
+        let frozen_before =
+            vec![entry("flotilla", &tree, &before, "alpha", "skills/alpha"), entry("cleat", &cleat, &cleat_before, "beta", "skills/beta")];
+        let frozen_after = vec![
+            entry("flotilla", &tree, &after, "alpha", "flotilla/skills/alpha"),
+            entry("cleat", &tree, &after, "beta", "cleat/skills/beta"),
+        ];
+        let trees = trees(root.path());
+
+        let crews = BTreeMap::from([("before".to_string(), frozen_before.clone()), ("after".to_string(), frozen_after.clone())]);
+        validate_frozen_vessel_skills(&trees, &supply(true), &crews, &BTreeMap::new(), &BTreeMap::new())
+            .await
+            .expect("a fleet holding convoys from both sides of the move validates");
+        for (selection, alpha, beta) in
+            [(&frozen_before, "before the move", "cleat before the move"), (&frozen_after, "after the move", "cleat after the move")]
+        {
+            let archive = archive(&trees, Some(&supply(true)), selection, None).await.expect("archive");
+            let unpacked = unpack(&archive);
+            assert_eq!(std::fs::read(unpacked.path().join("alpha/SKILL.md")).expect("alpha"), skill_md("alpha", alpha));
+            assert_eq!(std::fs::read(unpacked.path().join("beta/SKILL.md")).expect("beta"), skill_md("beta", beta));
+        }
+
+        let unmoved = SkillTree::resolve(Some(&supply(false)), &frozen_before).await.expect_err("without the former location");
+        assert!(unmoved.permanent && unmoved.message.contains("outside the authorized source paths"), "{unmoved}");
+        let outside = [entry("flotilla", &tree, &before, "gamma", "docs/gamma")];
+        let outside = SkillTree::resolve(Some(&supply(true)), &outside).await.expect_err("outside every path root");
+        assert!(outside.message.contains("outside the authorized source paths"), "{outside}");
+    }
+
     fn write_skill_sources(root: &Path) -> PathBuf {
         let skills = root.join("generation/skills");
         std::fs::create_dir_all(&skills).expect("create skill bundle");
@@ -1000,6 +1112,7 @@ pub(crate) mod tests {
             revision: "2".repeat(40),
             credential: Some("private-skills".into()),
             paths: vec!["skills".into()],
+            moved_from: Vec::new(),
         };
         let mut entry = crew_skill("private-source", "skills/private-folder");
         match case {

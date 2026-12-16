@@ -670,6 +670,8 @@ fn parse_charter_file(path: &str, contents: &str, project: &str, spec: &ProjectS
                     .map(|member| member.repo.clone())
                     .collect(),
             };
+            // #4847: aliases bound at subpaths of one repository name it once.
+            let targets = flotilla_resources::distinct_repositories(targets);
             if targets.is_empty() {
                 return Err("operational entry has no code-role repositories".into());
             }

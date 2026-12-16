@@ -339,6 +339,7 @@ async fn standing_ensure_fixture_at(
                         alias: Some("app".to_string()),
                         roles: BTreeSet::from([ProjectRepositoryRole::Code]),
                         subpath: None,
+                        subpaths: Vec::new(),
                         default_branch: Some("main".to_string()),
                     }])
                     .build(),

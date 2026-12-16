@@ -123,6 +123,28 @@ impl RepositoryInspector for DeclarationInspector {
     }
 }
 
+/// A [`DeclarationInspector`] whose bootstrap repository holds each Project's `project.yaml` in
+/// a directory of its own, named as the target's last component (#4792), as robert/ops does.
+#[derive(Clone)]
+struct DirectoryDeclarationInspector(DeclarationInspector);
+
+#[async_trait]
+impl RepositoryInspector for DirectoryDeclarationInspector {
+    async fn inspect_path(&self, path: &Path, remote: Option<&str>) -> Result<RepositoryInspection, String> {
+        self.0.inspect_path(path, remote).await
+    }
+
+    async fn inspect_project_declaration(&self, path: &Path) -> Result<ProjectDeclarationInspection, String> {
+        let mut inspection = self.0.inspect_project_declaration(path).await?;
+        inspection.directory = path.file_name().map(|name| name.to_string_lossy().into_owned());
+        Ok(inspection)
+    }
+
+    async fn resolve_remote(&self, remote: &str) -> Result<RepositorySpec, String> {
+        self.0.resolve_remote(remote).await
+    }
+}
+
 #[async_trait]
 impl RepositoryInspector for MutableInspector {
     async fn inspect_path(&self, path: &Path, _remote: Option<&str>) -> Result<RepositoryInspection, String> {
@@ -1074,6 +1096,7 @@ async fn a_replica_project_is_refused_a_refresh_naming_its_home() {
                 alias: Some("app".to_string()),
                 roles: [ProjectRepositoryRole::Code].into_iter().collect(),
                 subpath: None,
+                subpaths: Vec::new(),
                 default_branch: None,
             },
             flotilla_resources::ProjectRepositorySpec {
@@ -1082,6 +1105,7 @@ async fn a_replica_project_is_refused_a_refresh_naming_its_home() {
                 alias: Some("operations".to_string()),
                 roles: [ProjectRepositoryRole::Ops].into_iter().collect(),
                 subpath: None,
+                subpaths: Vec::new(),
                 default_branch: None,
             },
         ])
@@ -1270,6 +1294,7 @@ async fn tracked_repo_labels_materialized_project_without_overwriting_user_field
             alias: None,
             roles: Default::default(),
             subpath: None,
+            subpaths: Vec::new(),
             default_branch: Some("release".to_string()),
         }])
         .build();
@@ -1407,6 +1432,7 @@ async fn tracked_repo_labels_matching_unlabelled_project_once() {
                     alias: None,
                     roles: Default::default(),
                     subpath: None,
+                    subpaths: Vec::new(),
                     default_branch: None,
                 }])
                 .build(),
@@ -1876,6 +1902,7 @@ async fn tracking_repo_does_not_widen_project_name_or_overwrite_custom_project()
             alias: None,
             roles: Default::default(),
             subpath: None,
+            subpaths: Vec::new(),
             default_branch: None,
         }],
     };
@@ -1918,6 +1945,7 @@ async fn tracking_repo_does_not_use_naming_cascade_when_slug_candidates_collide(
                         alias: None,
                         roles: Default::default(),
                         subpath: None,
+                        subpaths: Vec::new(),
                         default_branch: None,
                     }],
                 },
@@ -1959,6 +1987,7 @@ async fn project_add_untracked_path_ensures_repository_checkout_and_whole_repo_p
             alias: None,
             roles: Default::default(),
             subpath: None,
+            subpaths: Vec::new(),
             default_branch: None,
         }]
     );
@@ -2211,6 +2240,7 @@ async fn project_apply_preserves_existing_metadata() {
                     alias: None,
                     roles: Default::default(),
                     subpath: None,
+                    subpaths: Vec::new(),
                     default_branch: None,
                 }])
                 .build(),
@@ -2508,4 +2538,229 @@ async fn image_check_command_reads_the_ref_and_reports_its_build() {
     assert_eq!(defaulted.agents, ["codex"]);
     assert!(defaulted.reused);
     assert_eq!(defaulted.build.expect("build").name, build.name);
+}
+
+// #4847 D5: a Project moved onto another repository leaves its standing role's ensure and
+// workflow template on the old key until its operational entries are materialized again. The
+// role reports the drift, naming both; a roll refuses to admit onto the old key and says what to
+// do; once a refresh materializes the entries onto the new repository, the roll moves the role
+// onto it.
+#[tokio::test(start_paused = true)]
+async fn a_project_moved_onto_another_repository_drifts_its_standing_role_until_rolled_onto_it() {
+    tokio::time::timeout(Duration::from_secs(30), moved_project_scenario())
+        .await
+        .expect("the moved project's standing role must roll within thirty seconds");
+}
+
+async fn moved_project_scenario() {
+    const NAMESPACE: &str = "moved-project";
+    let (daemon, backend, _config, _runtime, tmp) = start_daemon_in(NAMESPACE).await;
+    let ops_spec = RepositorySpec::remote("https://github.com/example/moved-ops").expect("ops spec");
+    daemon
+        .set_repository_inspector(Arc::new(DeclarationInspector {
+            host_ref: daemon.local_host_id().expect("local host").to_string(),
+            bootstrap: ops_spec.clone(),
+            commit: Arc::new(RwLock::new("ops-commit".to_string())),
+        }))
+        .await;
+    let declaration = |url: &str| {
+        format!("name: demo\nmembers:\n  - alias: app\n    url: {url}\n    roles: [code]\n  - alias: operations\n    url: https://github.com/example/moved-ops\n    roles: [ops]\n")
+    };
+    std::fs::write(tmp.path().join("project.yaml"), declaration("https://github.com/example/app")).expect("write declaration");
+    std::fs::write(
+        tmp.path().join("govern.entry"),
+        "---\nkind: workflow_template\nname: govern\nrepos: [app]\n---\nvessels:\n  - name: work\n    crew:\n      - role: verify\n        command: cargo check\n        promises:\n          - kind: decision-ledger\n            owner: verify\n",
+    )
+    .expect("write workflow");
+    std::fs::write(tmp.path().join("governor.entry"), "---\nkind: ensure\nrole: governor\nrepos: [app]\n---\nworkflow: govern\n")
+        .expect("write ensure");
+    let mut rx = daemon.subscribe();
+    let registered =
+        execute_project_command(&daemon, &mut rx, CommandAction::ProjectRegister { target: tmp.path().to_string_lossy().into_owned() })
+            .await;
+    assert!(matches!(registered, CommandValue::ProjectRegistered { .. }), "{registered:?}");
+    let resolve_default_branches = || async {
+        let repositories = backend.listed::<Repository>();
+        for source in repositories.local(NAMESPACE).await.expect("list repositories") {
+            if source.status.as_ref().and_then(|status| status.default_branch.as_ref()).is_none() {
+                repositories
+                    .set_status(
+                        NAMESPACE,
+                        &source.metadata.name,
+                        &source.metadata.resource_version,
+                        &RepositoryStatus { default_branch: Some("main".to_string()), ..Default::default() },
+                    )
+                    .await
+                    .expect("resolve repository default branch");
+            }
+        }
+    };
+    resolve_default_branches().await;
+    backend
+        .keyed::<flotilla_resources::FleetDesignation>()
+        .create(
+            NAMESPACE,
+            &InputMeta::builder().name(flotilla_resources::FLEET_DESIGNATION_NAME.to_string()).build(),
+            flotilla_resources::FleetDesignationSpec { fleet: Some("lab".into()), project: "demo".into(), image_cache: None },
+        )
+        .await
+        .expect("designate the fleet");
+    daemon.reconcile_convoy_ensures_once(NAMESPACE).await.expect("admit the standing role");
+    let role = || async {
+        flotilla_projections::ports::StandingRoles::reading(&*daemon, NAMESPACE, "demo", "governor").await.expect("the standing role reads")
+    };
+    let first = role().await.convoy_ref.expect("the first generation");
+    assert!(role().await.last_failure.is_none(), "{:?}", role().await.last_failure);
+    let ensure_name =
+        backend.listed::<ConvoyEnsure>().definitions(NAMESPACE).await.expect("ensures").into_iter().next().expect("ensure").metadata.name;
+    let old_key = RepositorySpec::remote("https://github.com/example/app").expect("old").key();
+    let new_key = RepositorySpec::remote("https://github.com/example/tree").expect("new").key();
+
+    // The Project moves onto the tree, as a registration whose entries could not be read here leaves it.
+    let projects = backend.keyed::<Project>();
+    let project = projects.get(NAMESPACE, "demo").await.expect("project");
+    let mut moved = project.spec.clone();
+    moved.repositories.iter_mut().find(|member| member.repo == old_key).expect("app member").repo = new_key.clone();
+    backend
+        .keyed::<Repository>()
+        .create(
+            NAMESPACE,
+            &InputMeta::builder().name(new_key.to_string()).build(),
+            RepositorySpec::remote("https://github.com/example/tree").expect("tree"),
+        )
+        .await
+        .expect("the tree's repository");
+    resolve_default_branches().await;
+    backend
+        .listed::<Project>()
+        .apply(NAMESPACE, ApplyMeta::of(&InputMeta::from(&project.metadata)), moved)
+        .await
+        .expect("move the project");
+
+    let drift = role().await.last_failure.expect("the moved project's role drifts");
+    assert!(drift.starts_with("ConfigDrift: "), "{drift}");
+    assert!(drift.contains(&format!("repository {old_key} is no longer a member of project demo")), "{drift}");
+    assert!(drift.contains(&format!("workflow template demo--govern names repository {old_key}")), "{drift}");
+    let refused = daemon.roll_convoy_ensure(NAMESPACE, &ensure_name).await.expect_err("no roll onto the old key");
+    assert!(refused.contains("refresh project demo"), "{refused}");
+
+    std::fs::write(tmp.path().join("project.yaml"), declaration("https://github.com/example/tree")).expect("move the declaration");
+    let refreshed = execute_project_command(&daemon, &mut rx, CommandAction::ProjectRefresh { name: "demo".into() }).await;
+    assert!(matches!(refreshed, CommandValue::ProjectRefreshed { .. }), "{refreshed:?}");
+    let drift = role().await.last_failure.expect("the role still runs its old generation");
+    assert!(drift.contains(&format!("repository added: {new_key}")) && !drift.contains("no longer a member"), "{drift}");
+    let rolled = daemon.roll_convoy_ensure(NAMESPACE, &ensure_name).await.expect("roll onto the tree");
+    let second = role().await.convoy_ref.expect("the next generation");
+    assert_ne!(second, first, "{rolled}");
+    let convoy = backend.listed::<Convoy>().get(NAMESPACE, &second).await.expect("the next generation's convoy");
+    assert_eq!(convoy.spec.repositories.iter().map(|repository| &repository.repo_ref).collect::<Vec<_>>(), [&new_key]);
+    assert!(role().await.last_failure.is_none(), "{:?}", role().await.last_failure);
+}
+
+/// #4847 D1/D2: the stage-1 manifests (each Project binding the one tree once, at its subpaths,
+/// with its old repositories as added issue sources) register as written, after the Project's
+/// older manifest of one repository per member, and resolve their issue sources.
+#[tokio::test(start_paused = true)]
+async fn the_stage_one_manifests_register_on_the_tree_at_their_subpaths_with_their_old_issue_sources() {
+    let (daemon, backend, _config, _runtime, tmp) = start_daemon().await;
+    daemon
+        .set_repository_inspector(Arc::new(DirectoryDeclarationInspector(DeclarationInspector {
+            host_ref: daemon.local_host_id().expect("local host").to_string(),
+            bootstrap: RepositorySpec::remote("https://forgejo.lab.flotilla.work/robert/ops").expect("bootstrap spec"),
+            commit: Arc::new(RwLock::new("0123456789abcdef".to_string())),
+        })))
+        .await;
+    let mut rx = daemon.subscribe();
+    let register = |directory: &Path| CommandAction::ProjectRegister { target: directory.to_string_lossy().into_owned() };
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/stage1-manifests");
+
+    // Today's shape first: the flotilla Project's members each name their own repository.
+    let flotilla = tmp.path().join("flotilla");
+    std::fs::create_dir_all(&flotilla).expect("project directory");
+    std::fs::write(
+        flotilla.join("project.yaml"),
+        "name: flotilla\nmembers:\n  - alias: flotilla\n    url: https://github.com/flotilla-org/flotilla\n    roles: [code, knowledge]\n  - alias: drydock\n    url: https://github.com/flotilla-org/drydock\n    roles: [code]\n",
+    )
+    .expect("older declaration");
+    let registered = execute_project_command(&daemon, &mut rx, register(&flotilla)).await;
+    assert!(matches!(registered, CommandValue::ProjectRegistered { members: 2, .. }), "{registered:?}");
+
+    let tree = RepositorySpec::remote("https://github.com/flotilla-org/flotilla").expect("tree").key();
+    let github = |scope: &str| IssueSource { service: "https://github.com".into(), scope: scope.into() };
+    // Each Project: its subpaths of the tree, and the GitHub issue sources it resolves, by alias.
+    type Expected<'a> = (&'a str, &'a [&'a str], Vec<(IssueSource, &'a str)>);
+    let expected: [Expected; 4] = [
+        (
+            "flotilla",
+            &["drydock", "fearnought", "flotilla", "rigging"],
+            vec![
+                (github("flotilla-org/flotilla"), "flotilla"),
+                (github("flotilla-org/drydock"), "drydock"),
+                (github("flotilla-org/rigging"), "rigging"),
+                (github("flotilla-org/fearnought"), "fearnought"),
+            ],
+        ),
+        (
+            "porthole",
+            &["jackstay", "luchs", "porthole", "spyglass"],
+            vec![
+                (github("flotilla-org/porthole"), "porthole"),
+                (github("flotilla-org/jackstay"), "jackstay"),
+                (github("flotilla-org/luchs"), "luchs"),
+                (github("flotilla-org/spyglass"), "spyglass"),
+            ],
+        ),
+        (
+            "wheelhouse",
+            &["binnacle", "cleat", "fearnought", "wheelhouse"],
+            vec![
+                (github("flotilla-org/wheelhouse"), "wheelhouse"),
+                (github("flotilla-org/cleat"), "cleat"),
+                (github("flotilla-org/binnacle"), "binnacle"),
+                (github("flotilla-org/fearnought"), "fearnought"),
+            ],
+        ),
+        ("katzensteg", &["katzensteg"], vec![(github("flotilla-org/pi"), "pi"), (github("flotilla-org/katzensteg"), "katzensteg")]),
+    ];
+    for (name, subpaths, sources) in expected {
+        let directory = tmp.path().join(name);
+        std::fs::create_dir_all(&directory).expect("project directory");
+        std::fs::copy(fixtures.join(name).join("project.yaml"), directory.join("project.yaml")).expect("stage-1 manifest");
+        let registered = execute_project_command(&daemon, &mut rx, register(&directory)).await;
+        assert!(
+            matches!(&registered, CommandValue::ProjectRegistered { name: registered, .. } if registered == name),
+            "{name}: {registered:?}"
+        );
+
+        let project = backend.keyed::<Project>().get("flotilla", name).await.expect("registered project");
+        let on_tree = project.spec.repositories.iter().filter(|member| member.repo == tree).collect::<Vec<_>>();
+        assert_eq!(on_tree.len(), 1, "{name} lists the tree once");
+        assert_eq!(on_tree[0].alias.as_deref(), Some(name));
+        assert_eq!(on_tree[0].all_subpaths(), subpaths.iter().map(|subpath| subpath.to_string()).collect::<Vec<_>>(), "{name}");
+        // One subpath is written where an older build reads it; several where it does not.
+        assert_eq!(on_tree[0].subpath.is_some(), subpaths.len() == 1, "{name}");
+
+        let mut inventory = BTreeMap::new();
+        for member in &project.spec.repositories {
+            let repository = backend.keyed::<Repository>().get("flotilla", &member.repo.to_string()).await;
+            inventory.insert(member.repo.to_string(), repository);
+        }
+        let flotilla_resources::IssueSourceResolution::Available { bindings } =
+            flotilla_resources::resolve_project_issue_sources_from_inventory(&inventory, &project.spec)
+        else {
+            panic!("{name} resolves its issue sources")
+        };
+        let resolved = bindings
+            .iter()
+            .filter(|binding| binding.source.service == "https://github.com")
+            .map(|binding| (binding.source.clone(), binding.alias.as_str()))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(resolved, sources.into_iter().collect::<BTreeSet<_>>(), "{name}'s issue sources");
+    }
+    let flotilla = backend.keyed::<Project>().get("flotilla", "flotilla").await.expect("flotilla");
+    assert!(
+        flotilla.spec.repositories.iter().all(|member| member.alias.as_deref() != Some("drydock")),
+        "the flotilla Project moved onto the tree: {:?}",
+        flotilla.spec.repositories
+    );
 }

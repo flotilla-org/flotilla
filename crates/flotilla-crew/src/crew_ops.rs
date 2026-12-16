@@ -829,6 +829,7 @@ impl CrewService {
                     .maybe_alias(member.alias)
                     .roles(member.roles)
                     .maybe_subpath(member.subpath)
+                    .subpaths(member.subpaths)
                     .maybe_default_branch(member.default_branch)
                     .remotes(remotes)
                     .build(),

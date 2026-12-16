@@ -152,6 +152,7 @@ async fn large_dispatch_board_reads_projection_without_waiting_for_forge() {
         alias: None,
         roles: Default::default(),
         subpath: None,
+        subpaths: Vec::new(),
         default_branch: None,
     }];
     projects.create("flotilla", &test_meta("broken"), broken).await.expect("broken binding");

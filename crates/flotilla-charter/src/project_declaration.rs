@@ -34,6 +34,12 @@ pub struct ProjectDeclaration {
     #[serde(default)]
     pub image: Option<flotilla_resources::ImageSelection>,
     pub members: Vec<ProjectDeclarationMember>,
+    /// The Project's issue source bindings, authored as the Project spec holds them (#4847):
+    /// a member's own source excluded or refined, or an added source with its alias. Absent,
+    /// registration keeps the Project's current bindings; previous-generation declarations
+    /// omit it.
+    #[serde(default)]
+    pub issue_source_bindings: Option<Vec<flotilla_resources::IssueSourceBindingSpec>>,
     /// The fields the declaration holds that this build does not declare, by path: left out of
     /// what it registers, and logged.
     #[serde(skip)]
@@ -48,13 +54,30 @@ pub struct ProjectDeclarationMember {
     pub alias: String,
     pub url: String,
     pub roles: BTreeSet<ProjectRepositoryRole>,
+    /// The one part of the repository this member is (#4847). Previous-generation
+    /// declarations omit it and bind the whole repository.
+    #[serde(default)]
+    pub subpath: Option<String>,
+    /// The parts of the repository this member is, when it is several; a member names a
+    /// repository once (#4847). A member declares `subpath` or `subpaths`, not both.
+    #[serde(default)]
+    pub subpaths: Vec<String>,
+}
+
+impl ProjectDeclarationMember {
+    /// The member's subpaths as declared; empty binds the whole repository.
+    pub fn declared_subpaths(&self) -> Vec<String> {
+        self.subpath.iter().chain(&self.subpaths).cloned().collect()
+    }
 }
 
 pub fn parse_project_declaration(yaml: &str) -> Result<ProjectDeclaration, String> {
     let mut unknown_fields = Vec::new();
-    let mut declaration: ProjectDeclaration =
-        serde_ignored::deserialize(serde_yml::Deserializer::from_str(yaml), |path| unknown_fields.push(path.to_string()))
-            .map_err(|error| format!("invalid {DECLARATION_FILE}: {error}"))?;
+    let mut declaration: ProjectDeclaration = serde_ignored::deserialize(serde_yml::Deserializer::from_str(yaml), |path| {
+        // An optional section's path holds a `?` segment, which names no field.
+        unknown_fields.push(path.to_string().replace(".?", ""))
+    })
+    .map_err(|error| format!("invalid {DECLARATION_FILE}: {error}"))?;
     declaration.unknown_fields = unknown_fields;
     declaration.name = required(declaration.name, "name")?;
     declaration.default_workflow = declaration.default_workflow.map(|workflow| required(workflow, "default_workflow")).transpose()?;
@@ -78,6 +101,9 @@ pub fn parse_project_declaration(yaml: &str) -> Result<ProjectDeclaration, Strin
         }
         if member.roles.is_empty() {
             return Err(format!("project member `{}` must declare at least one role", member.alias));
+        }
+        if member.subpath.is_some() && !member.subpaths.is_empty() {
+            return Err(format!("project member `{}` declares both subpath and subpaths; name its subpaths in one of them", member.alias));
         }
         if aliases.insert(member.alias.clone(), ()).is_some() {
             return Err(format!("project declaration contains duplicate alias `{}`", member.alias));
@@ -175,5 +201,38 @@ mod tests {
         let declaration = parse_project_declaration(&format!("{base}skills:\n  coder: [research, '-testing']\n")).expect("skill layer");
         assert_eq!(declaration.skills["coder"], ["research", "-testing"]);
         assert!(parse_project_declaration(&format!("{base}skills:\n  coder: ['../bad']\n")).is_err());
+    }
+
+    // #4847: a member binds parts of its repository by `subpath` or `subpaths`, and the
+    // declaration authors issue source bindings as the Project spec holds them. Authoring stays
+    // strict (an undeclared field is named), and a declaration with neither still registers.
+    #[test]
+    fn members_name_subpaths_and_the_declaration_authors_issue_sources() {
+        let base = "name: tree\nmembers:\n  - alias: tree\n    url: https://github.com/o/tree\n    roles: [code]\n";
+        let whole = parse_project_declaration(base).expect("an older declaration");
+        assert!(whole.members[0].declared_subpaths().is_empty());
+        assert_eq!(whole.issue_source_bindings, None);
+
+        let one = parse_project_declaration(&format!("{base}    subpath: api\n")).expect("one subpath");
+        assert_eq!(one.members[0].declared_subpaths(), ["api"]);
+        let several = parse_project_declaration(&format!(
+            "{base}    subpaths: [api, web]\nissue_source_bindings:\n  - source: {{service: 'https://github.com', scope: o/old}}\n    alias: old\n    filter:\n      match_fields:\n        labels: [bug]\n  - source: {{service: 'https://github.com', scope: o/tree}}\n    exclude: true\n"
+        ))
+        .expect("several subpaths and issue sources");
+        assert_eq!(several.members[0].declared_subpaths(), ["api", "web"]);
+        assert!(several.unknown_fields.is_empty(), "{:?}", several.unknown_fields);
+        let bindings = several.issue_source_bindings.expect("bindings");
+        assert_eq!(bindings[0].alias.as_deref(), Some("old"));
+        assert_ne!(bindings[0].filter, flotilla_resources::IssueFilter::default());
+        assert!(bindings[1].exclude);
+
+        assert!(parse_project_declaration(&format!("{base}    subpath: api\n    subpaths: [web]\n"))
+            .unwrap_err()
+            .contains("both subpath and subpaths"));
+        let typo = parse_project_declaration(&format!(
+            "{base}issue_source_bindings:\n  - source: {{service: 'https://github.com', scope: o/old}}\n    alais: old\n"
+        ))
+        .expect("parsed past the typo");
+        assert_eq!(typo.unknown_fields, ["issue_source_bindings.0.alais"]);
     }
 }

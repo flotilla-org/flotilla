@@ -923,6 +923,38 @@ at the repository's root reads the whole repository, as before. One
 declaration backs one Project: registering a second Project from a file that
 already declares one is refused, naming the Project that holds it.
 
+#### Subpaths and issue sources
+
+A Project lists a repository once. A member that is part of its repository
+names that part as `subpath`, or names several parts as `subpaths`. It may
+use one of the two fields, not both. A member with neither is the whole
+repository. Crews start at the checkout root, which holds the whole
+repository, and their brief names the Project's subpaths in it.
+
+`issue_source_bindings` is authored as the Project spec holds it. Each binding
+has a `source` (`service` and `scope`), and may have `alias`, `filter`,
+`exclude`, `creatable` and `create_with`. A binding for a member's own
+repository refines that source, or excludes it with `exclude: true`. A binding
+for any other source adds it, and must have an `alias`. A declaration that
+omits `issue_source_bindings` keeps the Project's current bindings when it is
+registered or refreshed.
+
+```yaml
+name: porthole
+members:
+  - alias: porthole
+    url: https://github.com/example/tree
+    roles: [code]
+    subpaths: [porthole, jackstay]
+issue_source_bindings:
+  # The tree's own issues belong to another Project.
+  - source: {service: 'https://github.com', scope: example/tree}
+    exclude: true
+  # This Project's issues stay where they were.
+  - source: {service: 'https://github.com', scope: example/porthole}
+    alias: porthole
+```
+
 #### Following one clone
 
 A Project follows the clone it was registered from. The host records it in

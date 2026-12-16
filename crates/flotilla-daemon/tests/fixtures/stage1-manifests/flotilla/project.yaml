@@ -1,0 +1,82 @@
+name: flotilla
+# The workflow and image match the hand-registered Project's effective settings. Its retired
+# single-agent-contained alias resolves to single-agent (current_builtin_workflow_name).
+default_workflow: single-agent
+image:
+  layers: [rust, node]
+members:
+  # The one tree (#4847): flotilla, plus drydock (the environment substrate, ADR 0070, #3503),
+  # rigging (the shared leaf crates, ADR 0068, #3514) and fearnought (the agent conversation
+  # contract, wheelhouse#782), each now a subpath of it.
+  - alias: flotilla
+    url: https://github.com/flotilla-org/flotilla
+    roles: [code, knowledge]
+    subpaths: [flotilla, drydock, rigging, fearnought]
+  - alias: ops
+    url: https://forgejo.lab.flotilla.work/robert/ops
+    roles: [ops, knowledge]
+# Issue transfer is deferred: drydock, rigging and fearnought issues stay in their old
+# repositories, so the Project names them as added issue sources.
+issue_source_bindings:
+  - source: {service: 'https://github.com', scope: flotilla-org/drydock}
+    alias: drydock
+  - source: {service: 'https://github.com', scope: flotilla-org/rigging}
+    alias: rigging
+  - source: {service: 'https://github.com', scope: flotilla-org/fearnought}
+    alias: fearnought
+skills:
+  '*':
+    - flotilla-org/flotilla@flotilla-commands
+    - flotilla-org/flotilla@crew-review
+dispatch_policy:
+  # Lanes rank work outside missions; priority and weight come from each Lane issue's fields.
+  # Mission and Map issues are found by ancestry and need no entry here.
+  routine_lane: routine
+  missions:
+    - name: stability
+      issue:
+        source: {service: 'https://github.com', scope: flotilla-org/flotilla}
+        id: '3326'
+    - name: test-hygiene
+      issue:
+        source: {service: 'https://github.com', scope: flotilla-org/flotilla}
+        id: '3327'
+    - name: deps-toolchain
+      issue:
+        source: {service: 'https://github.com', scope: flotilla-org/flotilla}
+        id: '3328'
+    - name: ci-infra
+      issue:
+        source: {service: 'https://github.com', scope: flotilla-org/flotilla}
+        id: '3329'
+    - name: fleet-ops
+      issue:
+        source: {service: 'https://github.com', scope: flotilla-org/flotilla}
+        id: '3330'
+    - name: docs
+      issue:
+        source: {service: 'https://github.com', scope: flotilla-org/flotilla}
+        id: '3331'
+    - name: ux-polish
+      issue:
+        source: {service: 'https://github.com', scope: flotilla-org/flotilla}
+        id: '3332'
+    - name: routine
+      issue:
+        source: {service: 'https://github.com', scope: flotilla-org/flotilla}
+        id: '3333'
+  lanes:
+    - mission: stability
+      labels: [bug]
+    - mission: test-hygiene
+      labels: [testing]
+    - mission: deps-toolchain
+      labels: [deps]
+    - mission: ci-infra
+      labels: [infrastructure]
+    - mission: fleet-ops
+      labels: [fleet-ops]
+    - mission: docs
+      labels: [documentation]
+    - mission: ux-polish
+      labels: [ui]

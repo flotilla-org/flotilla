@@ -1431,6 +1431,7 @@ async fn acknowledging_a_standing_convoys_hold_admits_its_next_generation() {
             alias: Some("app".into()),
             roles: std::collections::BTreeSet::from([ProjectRepositoryRole::Code]),
             subpath: None,
+            subpaths: Vec::new(),
             default_branch: Some("main".into()),
         }])
         .build();
@@ -1519,6 +1520,7 @@ async fn stalling_convoy_in(fleet: &TestDaemon, project: &str, held: &[&str], na
             alias: Some("app".into()),
             roles: std::collections::BTreeSet::from([ProjectRepositoryRole::Code]),
             subpath: None,
+            subpaths: Vec::new(),
             default_branch: Some("main".into()),
         }])
         .role_definitions(
@@ -2034,5 +2036,54 @@ async fn an_ops_entry_with_a_field_this_build_does_not_declare_is_applied_and_th
         matches!(ignored.as_slice(), [line] if line.contains(r#"entry="observe.md""#) && line.contains(r#"field="colour""#)),
         "{}",
         logs.text()
+    );
+}
+
+// Behaviour (#4847 D4): a Project bound at a subpath of its repository starts its crews at
+// the checkout root, which holds the whole repository, and its convoy carries the subpath
+// the brief names (the rendering is covered in flotilla-agent; the dummy environment holds
+// the written brief out of reach).
+#[tokio::test(start_paused = true)]
+async fn a_crew_of_a_project_bound_at_a_subpath_starts_at_the_checkout_root_and_is_told_the_subpath() {
+    use flotilla_resources::{Convoy, Project, ProjectRepositoryRole, ProjectRepositorySpec, TerminalSessionSource};
+
+    let fleet = TestDaemon::builder().agent("turn_delay_ms = 600000").start().await;
+    let forge = catalog::forge(&catalog_forge_url(&fleet).await);
+    let repository = catalog::repository(&forge).expect("repository");
+    let declared = flotilla_resources::ProjectSpec::builder()
+        .display_name("Api".to_string())
+        .default_workflow_ref(CrewMix::Coder.workflow_name().to_string())
+        .repositories(vec![ProjectRepositorySpec {
+            charter_store: None,
+            repo: repository.key(),
+            alias: Some("api".into()),
+            roles: std::collections::BTreeSet::from([ProjectRepositoryRole::Code]),
+            subpath: Some("services/api".into()),
+            subpaths: Vec::new(),
+            default_branch: Some("main".into()),
+        }])
+        .build();
+    fleet.apply::<Project>("api", declared).await;
+    fleet.apply::<WorkflowTemplate>("in-the-subpath", CrewMix::Coder.workflow(LONG_RUNNER_TURNS)).await;
+    let mut start = catalog::dispatch("in-the-subpath", "in-the-subpath", DUMMY_FULFILMENT_KIND);
+    let CommandAction::ConvoyStart { intent } = &mut start else { unreachable!("a convoy start") };
+    intent.project_ref = "api".into();
+    let created = fleet.execute(start).await;
+    assert!(matches!(created, CommandValue::ConvoyStarted { .. }), "{created:?}");
+
+    let session = fleet.wait("the coder's session", |session: &ResourceObject<TerminalSession>| session.spec.role == "coder").await;
+    let TerminalSessionSource::Agent { brief, .. } = &session.spec.source else { panic!("an agent session") };
+    assert!(!brief.copies.is_empty(), "the brief is copied into the checkout");
+    assert!(
+        brief.copies.iter().all(|copy| copy.trim_end_matches('/') == session.spec.cwd.trim_end_matches('/')),
+        "the session starts at the checkout root {:?}, not in the subpath: {}",
+        brief.copies,
+        session.spec.cwd
+    );
+    let convoy = fleet.wait("the convoy", |convoy: &ResourceObject<Convoy>| convoy.spec.project_ref == "api").await;
+    assert_eq!(
+        convoy.spec.repositories.iter().map(|repository| repository.subpaths.clone()).collect::<Vec<_>>(),
+        vec![vec!["services/api".to_string()]],
+        "the convoy carries the subpath its brief names"
     );
 }

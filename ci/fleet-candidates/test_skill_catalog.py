@@ -78,6 +78,38 @@ class CatalogTests(unittest.TestCase):
             with self.subTest(content=content), self.assertRaises(validation.ValidationError):
                 self.discover(content)
 
+    def test_moved_from_names_former_locations_and_adds_no_catalog_entries(self):
+        # Issue #4847: a source's former repository and path roots are supply
+        # authority for selections frozen before a layout move. They are checked
+        # like current path roots, and never fetched into the catalog.
+        def manifest(moved_from):
+            return {"schema_version": 5, "sources": [
+                {"name": name, "repository": f"https://github.com/owner/{name}.git", "revision": "1" * 40,
+                 **({"paths": [f"{name}/skills"], "moved_from": moved_from} if name == "flotilla" else {})}
+                for name in validation.SOURCE_NAMES
+            ]}
+        pins = {name: "1" * 40 for name in validation.SOURCE_NAMES}
+        valid = [{"repository": "https://github.com/owner/flotilla.git", "paths": ["skills"]}, {"repository": "https://github.com/owner/old.git"}]
+        validation.validate_skill_bundle(manifest(valid), pins)
+        for moved_from in [{"repository": "x"}, [{"paths": ["skills"]}], [{"repository": ""}], [{"repository": "x", "paths": ["../up"]}],
+                           [{"repository": "x", "paths": []}], [{"repository": "x", "revision": "1" * 40}]]:
+            with self.subTest(moved_from=moved_from), self.assertRaises(validation.ValidationError):
+                validation.validate_skill_bundle(manifest(moved_from), pins)
+
+        def git_process(command, **kwargs):
+            checkout = Path(command[command.index("-C") + 1])
+            if "checkout" in command:
+                for root in ("skills", "flotilla/skills"):
+                    (checkout / root / "research").mkdir(parents=True)
+                    (checkout / root / "research" / "SKILL.md").write_text("---\nname: research\n---\n")
+            return subprocess.CompletedProcess(command, 0, "1" * 40 if "rev-parse" in command else "", "")
+
+        with tempfile.TemporaryDirectory() as temporary, patch.object(validation.subprocess, "run", git_process):
+            output = Path(temporary) / "catalog.json"
+            validation.validate_skill_source_paths(manifest(valid), output)
+            catalog = [entry for entry in json.loads(output.read_text()) if entry["source"] == "flotilla"]
+        self.assertEqual([entry["path"] for entry in catalog], ["flotilla/skills/research"])
+
 
 if __name__ == "__main__":
     unittest.main()

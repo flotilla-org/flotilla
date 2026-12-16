@@ -226,7 +226,9 @@ from pathlib import Path
 
 bundle = Path(os.environ["FLEET_SKILLS_BUNDLE"])
 # In the tree (#4791) Cleat's and Flotilla's skills both come from the tree
-# commit, each from its own project directory.
+# commit, each from its own project directory. `moved_from` keeps authorizing
+# the skills convoys froze before the move, at their old repository and path
+# (shim `skill-source-moved-from`, #4847).
 tree = os.environ["FLEET_SOURCE_LAYOUT"] == "tree"
 # Supply side only: the manifest pins sources. Per-crew skill requirements are
 # demand declarations (flotilla-org/flotilla#1790), never a list baked into a
@@ -250,6 +252,7 @@ manifest = {
             "repository": "https://github.com/flotilla-org/flotilla.git",
             "revision": os.environ["FLEET_CLEAT_SHA"],
             "paths": ["cleat/skills"],
+            "moved_from": [{"repository": "https://github.com/flotilla-org/cleat.git", "paths": ["skills"]}],
         } if tree else {
             "name": "cleat",
             "repository": "https://github.com/flotilla-org/cleat.git",
@@ -260,6 +263,7 @@ manifest = {
             "repository": "https://github.com/flotilla-org/flotilla.git",
             "revision": os.environ["FLEET_FLOTILLA_SHA"],
             "paths": ["flotilla/skills" if tree else "skills"],
+            **({"moved_from": [{"repository": "https://github.com/flotilla-org/flotilla.git", "paths": ["skills"]}]} if tree else {}),
         },
     ],
 }

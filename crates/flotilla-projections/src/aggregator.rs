@@ -1651,6 +1651,7 @@ impl Aggregator {
                         key: membership.repo.clone(),
                         slug: self.repositories.get(&membership.repo).map(|repo| repo.spec.catalog_slug()),
                         subpath: membership.subpath.clone(),
+                        subpaths: membership.subpaths.clone(),
                     })
                     .collect(),
             })

@@ -587,7 +587,7 @@ def validate_skill_bundle(document, sources):
         raise ValidationError("invalid v5 skill bundle")
     names = set()
     for source in entries:
-        if not isinstance(source, dict) or not {"name", "repository", "revision"}.issubset(source) or set(source) - {"name", "repository", "revision", "paths", "credential"}:
+        if not isinstance(source, dict) or not {"name", "repository", "revision"}.issubset(source) or set(source) - {"name", "repository", "revision", "paths", "credential", "moved_from"}:
             raise ValidationError("invalid skill source")
         name = source.get("name")
         repository = source.get("repository")
@@ -598,17 +598,30 @@ def validate_skill_bundle(document, sources):
         credential = source.get("credential")
         if credential is not None and (not isinstance(credential, str) or not credential or any(c in credential for c in "/\\\r\n")):
             raise ValidationError(f"skill source {name} has invalid credential")
-        paths = source.get("paths", ["skills"])
-        if (not isinstance(paths, list) or not paths or not all(isinstance(path, str) for path in paths)
-                or len(paths) != len(set(paths))):
-            raise ValidationError(f"skill source {name} has invalid or duplicate paths")
-        for path in paths:
-            pure = PurePosixPath(path) if isinstance(path, str) else None
-            if (pure is None or not path or pure.is_absolute() or path.endswith("/") or any(c in path for c in "\\\r\n*?[]")
-                    or any(part in {"", ".", ".."} for part in path.split("/"))):
-                raise ValidationError(f"skill source {name} has invalid path: {path}")
+        validate_skill_paths(name, source.get("paths", ["skills"]))
+        # Where the source lived before a layout move (#4847): it authorizes only
+        # selections frozen there, never a new catalog entry.
+        moved_from = source.get("moved_from", [])
+        if not isinstance(moved_from, list):
+            raise ValidationError(f"skill source {name} has invalid moved_from")
+        for former in moved_from:
+            if (not isinstance(former, dict) or "repository" not in former or set(former) - {"repository", "paths"}
+                    or not isinstance(former["repository"], str) or not former["repository"]):
+                raise ValidationError(f"skill source {name} has invalid moved_from")
+            validate_skill_paths(name, former.get("paths", ["skills"]))
         names.add(name)
     return entries
+
+
+def validate_skill_paths(name, paths):
+    if (not isinstance(paths, list) or not paths or not all(isinstance(path, str) for path in paths)
+            or len(paths) != len(set(paths))):
+        raise ValidationError(f"skill source {name} has invalid or duplicate paths")
+    for path in paths:
+        pure = PurePosixPath(path)
+        if (not path or pure.is_absolute() or path.endswith("/") or any(c in path for c in "\\\r\n*?[]")
+                or any(part in {"", ".", ".."} for part in path.split("/"))):
+            raise ValidationError(f"skill source {name} has invalid path: {path}")
 
 
 def validate_skill_source_paths(document, catalog_output=None):
