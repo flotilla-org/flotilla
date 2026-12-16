@@ -379,6 +379,14 @@ fn materialisation_failure(error: CheckoutMaterialisationError) -> ProviderFailu
     }
 }
 
+/// What holds the branch a checkout launch would make.
+enum BranchConflict {
+    /// A live checkout holds it: the launch is refused.
+    Held(String),
+    /// A worktree whose holder has ended still has it on disk: the launch waits for its removal.
+    Leaving(Identity),
+}
+
 /// The Checkout kind's [`Actuator`] over the host's checkout provider.
 pub struct CheckoutActuator<P> {
     provider: Arc<P>,
@@ -472,8 +480,9 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
     /// the same repository's branch in the same environment, or in any environment when the
     /// branch is continued. A requested one holds it only if it was requested first; local
     /// clones held for the same convoy share their branch; a launch whose holder has ended
-    /// holds nothing.
-    fn conflicting(&self, name: &str, request: &CheckoutRequest, continuing: bool) -> Result<Option<String>, ProviderFailure> {
+    /// holds nothing, but a worktree of it still on disk (#4851 O6: a rolled generation's,
+    /// being torn down) is waited out, since git keeps one worktree per branch.
+    fn conflicting(&self, name: &str, request: &CheckoutRequest, continuing: bool) -> Result<Option<BranchConflict>, ProviderFailure> {
         let local = |request: &CheckoutRequest| matches!(request.source, Source::FreshClone { .. }) && request.clone.is_some();
         let home = self.home.clone();
         self.reads
@@ -498,8 +507,21 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
                         LifecycleState::Requested { .. } => other.name.as_str() < name,
                         _ => false,
                     };
-                    if holds && !convoy_holding(read, &other.name, &other.home)?.ended {
-                        return Ok(Some(launched(&other.name).to_owned()));
+                    let on_disk = matches!(other.state, LifecycleState::Realised { .. } | LifecycleState::Releasing { .. });
+                    if !holds && !on_disk {
+                        continue;
+                    }
+                    if !convoy_holding(read, &other.name, &other.home)?.ended {
+                        if holds {
+                            return Ok(Some(BranchConflict::Held(launched(&other.name).to_owned())));
+                        }
+                    } else if on_disk
+                        && request.source == Source::Worktree
+                        && other.request.source == Source::Worktree
+                        && other.home == home
+                        && other.request.environment == request.environment
+                    {
+                        return Ok(Some(BranchConflict::Leaving(Identity { kind: CHECKOUT, name: other.name, home: other.home })));
                     }
                 }
                 Ok(None)
@@ -512,8 +534,24 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
     /// launch whose target already exists (a retry), is not asked about.
     async fn admit_branch(&self, name: &str, request: &CheckoutRequest, continuing: bool, sharing: bool) -> Result<(), ProviderFailure> {
         let refused = |message: String| ProviderFailure::new(Cause::new(CauseCategory::Misconfigured, message), false);
-        if let Some(other) = self.conflicting(name, request, continuing)? {
-            return Err(refused(format!("checkout branch {} conflicts with Checkout {other}; choose a fresh branch name", request.branch)));
+        match self.conflicting(name, request, continuing)? {
+            Some(BranchConflict::Held(other)) => {
+                return Err(refused(format!(
+                    "checkout branch {} conflicts with Checkout {other}; choose a fresh branch name",
+                    request.branch
+                )));
+            }
+            // Not counted: tried again once the leaving worktree's record changes, as its removal does.
+            Some(BranchConflict::Leaving(other)) => {
+                return Err(ProviderFailure::awaiting(
+                    transient_cause(format!(
+                        "checkout branch {} is still a worktree of Checkout {}, whose holder has ended; waiting for its removal",
+                        request.branch, other.name
+                    )),
+                    other,
+                ));
+            }
+            None => {}
         }
         if sharing || self.provider.path_exists(&request.environment.name, &request.path).await.ok().flatten() == Some(true) {
             return Ok(());

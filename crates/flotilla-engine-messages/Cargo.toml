@@ -29,6 +29,7 @@ tracing = { workspace = true }
 [dev-dependencies]
 flotilla-engine-convoys-testkit = { path = "../flotilla-engine-convoys-testkit" }
 flotilla-engine-messages-testkit = { path = "../flotilla-engine-messages-testkit" }
+flotilla-log-testkit = { path = "../flotilla-log-testkit" }
 flotilla-provisioning = { path = "../flotilla-provisioning" }
 flotilla-provisioning-testkit = { path = "../flotilla-provisioning-testkit" }
 flotilla-store-testkit = { path = "../flotilla-store-testkit" }

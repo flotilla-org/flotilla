@@ -143,3 +143,29 @@ async fn a_refused_admission_decides_nothing_for_the_next_message() {
     assert_eq!(next.spec().supersedes, None, "it names nothing, so it supersedes nothing");
     assert!(matches!(state(primitives, RECEIVER, "first").await, MessageState::Pending), "the first is not superseded");
 }
+
+// Behaviour (#4851): a successor's admission drops the message it supersedes, and the sweep that
+// follows the successor in the log may reach it second. A drop that finds it ended already is no
+// refused write: neither writer warns, and the sweep holds it open no longer.
+#[tokio::test]
+async fn a_supersession_that_finds_its_message_ended_warns_of_nothing() {
+    let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::WARN);
+    let _logs = tracing::dispatcher::set_default(&dispatch);
+    let home = home().await;
+    let primitives = home.messages.primitives();
+    let mut open = flotilla_engine_messages::sweep::OpenMessages::default();
+    primitives.admit("first", &spec(Some(change_request("head")), IntentExpectation::Nothing)).await.expect("first");
+    home.messages.sweep(&mut open).await.expect("the first open");
+    let mut second = spec(Some(change_request("head")), IntentExpectation::Nothing);
+    second.body = "replacement".into();
+    primitives.admit("second", &second).await.expect("second");
+    assert!(matches!(state(primitives, RECEIVER, "first").await, MessageState::Dropped { reason: DropReason::Superseded { .. }, .. }));
+
+    let inbox = primitives.inbox_for(NAMESPACE, RECEIVER).await.expect("inbox");
+    let (first, _) = primitives.locate_in(&inbox, "first").expect("locate").expect("admitted");
+    let (newer, _) = primitives.locate_in(&inbox, "second").expect("locate").expect("admitted");
+    primitives.supersede(&first, &newer, true).await;
+    home.messages.sweep(&mut open).await.expect("a sweep");
+    assert!(!open.open().any(|name| name == first), "the ended message is not held open");
+    assert!(logs.lines().is_empty(), "{}", logs.text());
+}

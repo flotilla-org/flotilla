@@ -185,13 +185,10 @@ async fn render_card(
         }
         None => None,
     };
-    let checkouts = flotilla_agent::adapter::multi_repository_checkouts(
-        &convoy.spec,
-        &repository_scope
-            .clone()
-            .unwrap_or_else(|| convoy.spec.repositories.iter().map(|repository| repository.repo_ref.clone()).collect::<Vec<_>>()),
-        spec.cwd,
-    );
+    let scoped_refs = repository_scope
+        .clone()
+        .unwrap_or_else(|| convoy.spec.repositories.iter().map(|repository| repository.repo_ref.clone()).collect::<Vec<_>>());
+    let checkouts = flotilla_agent::adapter::multi_repository_checkouts(&convoy.spec, &scoped_refs, spec.cwd);
     if let Some(scope) = repository_scope {
         text.push_str(&format!(
             "Your vessel's repository scope: {}.\n",
@@ -208,6 +205,24 @@ async fn render_card(
             let branch = convoy.spec.r#ref.as_deref().map(|branch| format!(", branch `{branch}`")).unwrap_or_default();
             text.push_str(&format!("- `{path}` — {}{branch}, remote {}\n", repository.repo_ref, repository.url));
         }
+    }
+    // #4851 D7: where in each checkout the Project lives, at this session's own paths.
+    let subpaths = convoy
+        .spec
+        .repositories
+        .iter()
+        .filter(|repository| scoped_refs.contains(&repository.repo_ref))
+        .flat_map(|repository| {
+            let root = checkouts
+                .iter()
+                .find(|(checked_out, _)| checked_out.repo_ref == repository.repo_ref)
+                .map_or(spec.cwd, |(_, path)| path.as_str())
+                .trim_end_matches('/');
+            repository.subpaths.iter().map(move |subpath| format!("`{root}/{}`", subpath.trim_matches('/')))
+        })
+        .collect::<Vec<_>>();
+    if !subpaths.is_empty() {
+        text.push_str(&format!("The Project lives at {} in its checkout, which holds the whole repository.\n", subpaths.join(", ")));
     }
     let environment = reads.environments()?.find(spec.env_ref)?.ok_or_else(|| format!("environment {} not found", spec.env_ref))?;
     // Backing host/image identities are not reachable capabilities; an equivalent

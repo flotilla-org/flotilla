@@ -76,6 +76,26 @@ impl DummyVcs {
         Ok(())
     }
 
+    /// Refuses a worktree of a host repository's branch another of its worktrees has, as git
+    /// does, until that one is removed (#4851 O6).
+    fn refuse_branch_in_use(&self, branch: &str, target: &str) -> Result<(), CheckoutMaterialisationError> {
+        if self.origin.is_none() {
+            return Ok(());
+        }
+        let drawn = format!("{branch}-merged");
+        let recorded = self.fleet.checkouts.lock();
+        let used = recorded.iter().find(|((environment, path), recorded)| {
+            *environment == self.environment && path != Path::new(target) && (*recorded == branch || **recorded == drawn)
+        });
+        match used {
+            Some(((_, path), _)) => Err(CheckoutMaterialisationError::Creation(format!(
+                "fatal: '{branch}' is already used by worktree at '{}'",
+                path.display()
+            ))),
+            None => Ok(()),
+        }
+    }
+
     /// Whether a checkout is recorded at `path` here.
     fn recorded(&self, path: &Path) -> bool {
         self.fleet.checkouts.lock().contains_key(&(self.environment.clone(), path.to_path_buf()))
@@ -190,6 +210,7 @@ impl Vcs for DummyVcs {
         target: &str,
         _registration_reason: &str,
     ) -> Result<CheckoutMaterialisation, CheckoutMaterialisationError> {
+        self.refuse_branch_in_use(branch, target)?;
         self.record(branch, target).await?;
         Ok(Self::materialised(target, CheckoutBranchProvenance::CreatedForConvoy))
     }
@@ -200,6 +221,7 @@ impl Vcs for DummyVcs {
         target: &str,
         _reason: &str,
     ) -> Result<CheckoutMaterialisation, CheckoutMaterialisationError> {
+        self.refuse_branch_in_use(branch, target)?;
         self.record(branch, target).await?;
         Ok(Self::materialised(target, CheckoutBranchProvenance::PreExisting))
     }

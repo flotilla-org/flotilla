@@ -732,6 +732,85 @@ async fn a_standing_ensure_readmits_after_abandon() {
     fleet.wait("the next generation admitted", convoy(&second, open)).await;
 }
 
+// Behaviour (#4851 O6): rolling a standing role admits its next generation on the same branch
+// while the old generation's worktree of it is still being removed. Git keeps one worktree per
+// branch (as the dummy VCS does), so the new checkout waits for the old one's removal: no
+// generation fails, and the next one runs.
+#[tokio::test(start_paused = true)]
+async fn rolling_a_standing_role_waits_for_the_old_generations_worktree_and_fails_no_generation() {
+    use flotilla_resources::{ConvoyEnsure, Project, ProjectRepositorySpec};
+
+    let fleet = TestDaemon::builder().start().await;
+    let mut standing = CrewMix::Coder.workflow(LONG_RUNNER_TURNS);
+    standing.exit = None;
+    fleet.apply::<WorkflowTemplate>("rolled-workflow", standing.clone()).await;
+    fleet.apply::<WorkflowTemplate>("rolled-workflow-next", standing).await;
+    let forge = catalog::forge(&catalog_forge_url(&fleet).await);
+    let repository = catalog::repository(&forge).expect("repository");
+    let mut project = fleet.get::<Project>("fleet").await.expect("project").spec;
+    project.repositories = vec![ProjectRepositorySpec::builder().repo(repository.key()).build()];
+    fleet.apply::<Project>("fleet", project).await;
+    let source = repository.key().to_string();
+    let declare = |workflow: &'static str| {
+        let ensure = flotilla_resources::ConvoyEnsureSpec::builder()
+            .project_ref("fleet".into())
+            .role("governor".into())
+            .workflow_ref(workflow.into())
+            .placement_policy(DUMMY_FULFILMENT_KIND.into())
+            .repositories(vec![repository.key()])
+            .build();
+        let source = source.clone();
+        let fleet = &fleet;
+        async move {
+            apply_annotated::<ConvoyEnsure>(
+                fleet,
+                "rolled-governor",
+                &[
+                    (flotilla_charter::ops_entry::MATERIALIZED_PROJECT_ANNOTATION, "fleet"),
+                    (flotilla_charter::ops_entry::SOURCE_REPOSITORY_ANNOTATION, source.as_str()),
+                    (flotilla_charter::ops_entry::SOURCE_COMMIT_ANNOTATION, "fixture"),
+                ],
+                ensure,
+            )
+            .await
+        }
+    };
+    declare("rolled-workflow").await;
+    let first = fleet.wait("the first generation", |convoy: &ResourceObject<Convoy>| ensured_from(convoy, "rolled-governor")).await;
+    let first = first.metadata.name;
+    fleet.wait("the first generation Active", in_phase(&first, ConvoyPhase::Active)).await;
+
+    declare("rolled-workflow-next").await;
+    let rolled = fleet.execute(CommandAction::ConvoyEnsureRoll { namespace: NAMESPACE.into(), name: "rolled-governor".into() }).await;
+    assert!(!matches!(rolled, CommandValue::Error { .. }), "{rolled:?}");
+    let second = fleet
+        .wait("the rolled generation", |next: &ResourceObject<Convoy>| ensured_from(next, "rolled-governor") && next.metadata.name != first)
+        .await
+        .metadata
+        .name;
+    fleet.wait("the rolled generation Active", in_phase(&second, ConvoyPhase::Active)).await;
+    let generation = second.split_once('#').map_or(second.as_str(), |(_, n)| n).to_owned();
+    fleet
+        .wait("the rolled generation's checkout settled", |checkout: &ResourceObject<flotilla_resources::Checkout>| {
+            checkout.metadata.name.contains(&format!("#{generation}-"))
+                && checkout.status.as_ref().is_some_and(|status| status.phase != flotilla_resources::CheckoutPhase::Pending)
+        })
+        .await;
+    let generations = generations_of(&fleet, "rolled-governor").await;
+    let failed = generations
+        .iter()
+        .filter(|convoy| convoy.status.as_ref().is_some_and(|status| status.phase == ConvoyPhase::Failed))
+        .map(|convoy| (convoy.metadata.name.clone(), convoy.status.as_ref().and_then(|status| status.message.clone())))
+        .collect::<Vec<_>>();
+    assert!(failed.is_empty(), "no generation fails on its checkout: {failed:?}");
+    assert_eq!(
+        generations.len(),
+        2,
+        "the roll admits one generation: {:?}",
+        generations.iter().map(|g| &g.metadata.name).collect::<Vec<_>>()
+    );
+}
+
 // Behaviour (#4818): a role is unique only within its project, while a repository may be a member
 // of several. Two projects whose governor ensures share a repository each admit their governor, and
 // both run, each on a branch naming its project.
