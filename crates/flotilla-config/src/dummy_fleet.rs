@@ -103,6 +103,10 @@ pub struct DummyVcsConfig {
     /// succeeds, as one whose deletion meets a file another user owns does.
     #[serde(default)]
     pub failed_removals: u32,
+    /// The error every clone fails with, as a clone of a repository its remote does not have
+    /// fails (`repository not found`); none when clones succeed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clone_error: Option<String>,
 }
 
 /// How dummy environments are realised.
