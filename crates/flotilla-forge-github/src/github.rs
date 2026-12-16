@@ -104,6 +104,38 @@ impl From<&str> for GhApiFailure {
 }
 
 /// Parse the combined headers+body output from `gh api --include`.
+/// What a failed `gh api --include` call tells the operator (#4853 D13): the HTTP status and the
+/// forge's own message from the response `--include` wrote to stdout, then whatever gh wrote to
+/// stderr. Either may be missing; neither is dropped.
+fn failure_message(status: u16, body: &str, stderr: &str) -> String {
+    let stderr = stderr.trim();
+    if status == 0 {
+        return if stderr.is_empty() { "gh api failed without a response or an error".into() } else { stderr.to_owned() };
+    }
+    let forge = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|document| document.get("message").and_then(|message| message.as_str()).map(str::to_owned))
+        .unwrap_or_else(|| {
+            const SHOWN: usize = 200;
+            let body = body.trim();
+            match body.char_indices().nth(SHOWN) {
+                Some((end, _)) => format!("{}…", &body[..end]),
+                None => body.to_owned(),
+            }
+        });
+    let mut message = format!("HTTP {status}");
+    if !forge.is_empty() {
+        message.push_str(": ");
+        message.push_str(&forge);
+    }
+    if !stderr.is_empty() && (forge.is_empty() || !stderr.contains(&forge)) {
+        message.push_str(" (");
+        message.push_str(stderr);
+        message.push(')');
+    }
+    message
+}
+
 pub fn parse_gh_api_response(raw: &str) -> GhApiResponse {
     parse_gh_api_response_with_headers(raw).0
 }
@@ -468,7 +500,8 @@ impl GhApiClient {
         }
 
         if !output.success() {
-            let legacy_error = rate_limit_error_from_response(&output.stdout, "REST core").unwrap_or_else(|| output.stderr.clone());
+            let failed = failure_message(parsed.status, &parsed.body, &output.stderr);
+            let legacy_error = rate_limit_error_from_response(&output.stdout, "REST core").unwrap_or_else(|| failed.clone());
             let error = if matches!(error_mode, RestErrorMode::Classified) {
                 github_rate_limit(&output.stdout, Utc::now())
                     .map(|limit| {
@@ -477,7 +510,7 @@ impl GhApiClient {
                             .unwrap_or_else(|| "REST core".into());
                         limit.observation_error(budget)
                     })
-                    .unwrap_or_else(|| ObservationError::Failed(output.stderr.clone()))
+                    .unwrap_or_else(|| ObservationError::Failed(failed.clone()))
             } else {
                 ObservationError::Failed(legacy_error.clone())
             };
@@ -522,6 +555,32 @@ pub fn classified_rate_error(error: String) -> ObservationError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // #4853 D13: a failed read tells the operator the HTTP status and the forge's message that
+    // `--include` put on stdout, whatever gh wrote to stderr: nothing, a line of its own, or the
+    // same message again. A failure with no response keeps gh's stderr.
+    #[tokio::test]
+    async fn a_failed_read_names_its_status_and_the_forges_message_whatever_gh_wrote_to_stderr() {
+        let response = "HTTP/2.0 502 Bad Gateway\r\nContent-Type: application/json\r\n\r\n{\"message\": \"upstream unavailable\"}";
+        let cases = [
+            (response, "", "HTTP 502: upstream unavailable"),
+            (response, "gh: upstream unavailable (HTTP 502)\n", "HTTP 502: upstream unavailable"),
+            (response, "gh: something else went wrong\n", "HTTP 502: upstream unavailable (gh: something else went wrong)"),
+            ("HTTP/2.0 502 Bad Gateway\r\n\r\n<html>bad gateway</html>", "", "HTTP 502: <html>bad gateway</html>"),
+            ("", "gh: could not connect\n", "gh: could not connect"),
+            ("", "", "gh api failed without a response or an error"),
+        ];
+        for (stdout, stderr, expected) in cases {
+            let runner = flotilla_replay_testkit::testing::MockRunner::with_outputs(vec![Ok(flotilla_provider_runtime::CommandOutput {
+                stdout: stdout.into(),
+                stderr: stderr.into(),
+                exit_code: Some(1),
+            })]);
+            let client = GhApiClient::new(Arc::new(runner));
+            let error = client.get("repos/org/repo/issues/8", Path::new("/"), &ChannelLabel::Default).await.expect_err("a failed read");
+            assert_eq!(error, expected, "stdout {stdout:?}, stderr {stderr:?}");
+        }
+    }
 
     // #3039: GitHub owns diagnostic provenance; every kind/source/deadline combination
     // must survive conversion through the neutral error, including untimed limits.

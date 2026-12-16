@@ -18,6 +18,7 @@ tracing.workspace = true
 dirs = "6"
 
 [dev-dependencies]
+flotilla-schema = { path = "../flotilla-schema" }
 flotilla-build-features-logging = { path = "../flotilla-build-features-logging" }
 async-trait.workspace = true
 bytes.workspace = true

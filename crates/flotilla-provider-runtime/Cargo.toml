@@ -9,6 +9,7 @@ rigging-process = { workspace = true }
 rigging-http-client = { workspace = true }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 flotilla-protocol = { path = "../flotilla-protocol" }
+flotilla-schema = { path = "../flotilla-schema" }
 rigging-tls = { workspace = true }
 tokio = { workspace = true }
 async-trait = { workspace = true }
