@@ -359,7 +359,7 @@ impl EnsureReconciler {
             _ => None,
         };
         let drift = match live {
-            Some(convoy) => ensure_drift(&*self.reads.projects, &*self.reads.workflows, namespace, ensure, convoy).await?,
+            Some(convoy) => ensure_drift(&self.reads, namespace, ensure, convoy).await?,
             None => Vec::new(),
         };
         let drift = (!drift.is_empty()).then(|| format!("ConfigDrift: {}", drift.join("; ")));
@@ -557,7 +557,7 @@ impl EnsurePass<'_> {
         self.observe_ensure_config_drift(namespace, &ensure, &convoy).await?;
         // A declaration still naming repositories its Project left would be admitted onto them
         // (#4847): its operational entries must be materialized again first.
-        let stale = membership_drift(&*self.reads.projects, &*self.reads.workflows, namespace, &ensure).await?;
+        let stale = membership_drift(self.reads, namespace, &ensure).await?;
         if !stale.is_empty() {
             return Err(format!(
                 "ConvoyEnsure/{name} {}; refresh project {} so its operational entries move onto its repositories, then roll",
@@ -634,11 +634,7 @@ impl EnsurePass<'_> {
             },
             Err(_) => None,
         };
-        let workflow_ref = if ensure.spec.workflow_ref.is_empty() {
-            cascade.as_ref().map(|cascade| cascade.workflow(Some(&ensure.spec.role)).value.as_str()).unwrap_or("")
-        } else {
-            &ensure.spec.workflow_ref
-        };
+        let workflow_ref = ensure_workflow_ref(ensure, cascade.as_ref());
         let mut workflow_names =
             BTreeSet::from([materialized_workflow_name(&ensure.spec.project_ref, workflow_ref), workflow_ref.to_string()]);
         if let Some(cascade) = &cascade {
@@ -909,7 +905,7 @@ impl EnsurePass<'_> {
         ensure: &ResourceObject<ConvoyEnsure>,
         convoy: &ResourceObject<ResourceConvoy>,
     ) -> Result<(), String> {
-        let changes = ensure_drift(&*self.reads.projects, &*self.reads.workflows, namespace, ensure, convoy).await?;
+        let changes = ensure_drift(self.reads, namespace, ensure, convoy).await?;
         // Only the convoy's authority host raises runtime attention.
         match self.reads.convoys.get(namespace, &convoy.metadata.name).await {
             Ok(_) => {}
@@ -1103,24 +1099,37 @@ async fn standing_reading(
     Ok((reading, attention, values))
 }
 
-/// The refusal `ensure`'s project declaration carries, if any: its ensures are refused with it.
+/// The workflow `ensure` runs: its own, or else the one its role's cascade gives it.
+fn ensure_workflow_ref<'a>(ensure: &'a ResourceObject<ConvoyEnsure>, cascade: Option<&'a flotilla_resources::ResolvedCascade>) -> &'a str {
+    if ensure.spec.workflow_ref.is_empty() {
+        cascade.map(|cascade| cascade.workflow(Some(&ensure.spec.role)).value.as_str()).unwrap_or("")
+    } else {
+        &ensure.spec.workflow_ref
+    }
+}
+
 /// How `ensure`'s declaration and the workflow template it runs name repositories its Project no
-/// longer lists (#4847); none when its Project is not found.
-async fn membership_drift(
-    projects: &dyn KindKeyed<Project>,
-    workflows: &dyn KindKeyed<WorkflowTemplate>,
-    namespace: &str,
-    ensure: &ResourceObject<ConvoyEnsure>,
-) -> Result<Vec<String>, String> {
-    let project = match projects.get(namespace, &ensure.spec.project_ref).await {
+/// longer lists (#4847); none when its Project is not found. The template is found as admission
+/// finds it: materialized by the innermost project of the chain, else by its own name.
+async fn membership_drift(reads: &EnsureReads, namespace: &str, ensure: &ResourceObject<ConvoyEnsure>) -> Result<Vec<String>, String> {
+    let project = match reads.projects.get(namespace, &ensure.spec.project_ref).await {
         Ok(project) => project,
         Err(ResourceError::NotFound { .. }) => return Ok(Vec::new()),
         Err(error) => return Err(error.to_string()),
     };
+    // A refused cascade leaves the ensure's own workflow and project to search.
+    let cascade = reads.cascade.cascade(namespace, &ensure.spec.project_ref, &project.spec).await.ok();
+    let workflow_ref = ensure_workflow_ref(ensure, cascade.as_ref());
     let mut workflow = None;
-    if !ensure.spec.workflow_ref.is_empty() {
-        for name in [materialized_workflow_name(&ensure.spec.project_ref, &ensure.spec.workflow_ref), ensure.spec.workflow_ref.clone()] {
-            match workflows.get(namespace, &name).await {
+    if !workflow_ref.is_empty() {
+        let owners = cascade.as_ref().map_or_else(|| vec![ensure.spec.project_ref.clone()], |cascade| cascade.project_chain.clone());
+        let names = owners
+            .iter()
+            .rev()
+            .map(|owner| materialized_workflow_name(owner, workflow_ref))
+            .chain([flotilla_resources::current_builtin_workflow_name(workflow_ref).to_string()]);
+        for name in names {
+            match reads.workflows.get(namespace, &name).await {
                 Ok(found) => {
                     workflow = Some((name, found.spec));
                     break;
@@ -1136,17 +1145,17 @@ async fn membership_drift(
 /// Every way `ensure` has drifted: from the configuration that admitted `convoy`, its current
 /// generation, and from its Project's repositories.
 async fn ensure_drift(
-    projects: &dyn KindKeyed<Project>,
-    workflows: &dyn KindKeyed<WorkflowTemplate>,
+    reads: &EnsureReads,
     namespace: &str,
     ensure: &ResourceObject<ConvoyEnsure>,
     convoy: &ResourceObject<ResourceConvoy>,
 ) -> Result<Vec<String>, String> {
     let mut changes = generation_changes(&ensure.spec, convoy);
-    changes.extend(membership_drift(projects, workflows, namespace, ensure).await?);
+    changes.extend(membership_drift(reads, namespace, ensure).await?);
     Ok(changes)
 }
 
+/// The refusal `ensure`'s project declaration carries, if any: its ensures are refused with it.
 async fn declaration_refused(
     projects: &dyn KindKeyed<Project>,
     namespace: &str,
