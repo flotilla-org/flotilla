@@ -130,7 +130,7 @@ async fn end(primitives: &MessagePrimitives, requests: &dyn RoleRequests, reason
         Ok(pending) => {
             for (_, message) in pending.into_iter().filter(|(held, _)| *held == home) {
                 if let Err(error) = primitives.fail_request(message.name(), &dropped).await {
-                    warn!(role, message = %message.name(), %error, "a stopped service role's request could not be dropped");
+                    warn!(role, message_name = %message.name(), %error, "a stopped service role's request could not be dropped");
                 }
             }
         }
@@ -173,11 +173,11 @@ async fn answer(primitives: &MessagePrimitives, item: &Pending, consumer: &Recei
         }
         .map_err(|error| error.to_string()),
         Handled::Failed(reason) => {
-            warn!(message = %item.message, %reason, "a service role could not do what a request asked; it is dropped");
+            warn!(message_name = %item.message, %reason, "a service role could not do what a request asked; it is dropped");
             primitives.fail_request(&item.message, &reason).await
         }
     };
     if let Err(error) = answered {
-        warn!(message = %item.message, %error, "a service role could not answer a request; it answers at the next request");
+        warn!(message_name = %item.message, %error, "a service role could not answer a request; it answers at the next request");
     }
 }

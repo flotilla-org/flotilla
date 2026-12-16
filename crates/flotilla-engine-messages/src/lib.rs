@@ -1495,8 +1495,8 @@ impl MessagePrimitives {
             match tokio::task::spawn_blocking(carry(move || awaiting.landed(&reply, &inbox_address, in_reply_to.as_ref(), now))).await {
                 Ok(Ok(Some(record))) => tracing::debug!(%record, "a reply answered its awaiting record"),
                 Ok(Ok(None)) => {}
-                Ok(Err(error)) => tracing::warn!(message = %name, %error, "answering the awaiting record failed"),
-                Err(error) => tracing::warn!(message = %name, %error, "answering the awaiting record did not run"),
+                Ok(Err(error)) => tracing::warn!(message_name = %name, %error, "answering the awaiting record failed"),
+                Err(error) => tracing::warn!(message_name = %name, %error, "answering the awaiting record did not run"),
             }
         }
         if let Some(older) = supersedes.filter(|older| older.home == self.home) {
@@ -1658,7 +1658,7 @@ impl MessagePrimitives {
         let home = snapshot.home.clone();
         let created = snapshot.created_at.ok_or_else(|| ResourceError::other(format!("message {id} at {home} has no creation time")))?;
         let resource = snapshot.into_value::<Resource<Message>>().map_err(|error| ResourceError::decode(error.to_string()))?;
-        tracing::info!(message = %id, %home, remote = read.remote, age_micros = read.age_micros, "replica miss read at the message's home");
+        tracing::info!(message_name = %id, %home, remote = read.remote, age_micros = read.age_micros, "replica miss read at the message's home");
         Ok(Some(StoredMessage { home, created, resource, age_micros: Some(read.age_micros) }))
     }
 
@@ -1681,7 +1681,7 @@ impl MessagePrimitives {
         let id = Address::message(&inbox, record).map_err(|error| error.to_string())?.as_str().to_owned();
         let read = reads.find(Resource::<Message>::CODE, &id).await?;
         Ok(read.and_then(|read| read.value.map(|value| (value, read.remote, read.age_micros))).map(|(value, remote, age_micros)| {
-            tracing::info!(message = %id, home = %value.home, remote, age_micros, "replica miss read at the message's home");
+            tracing::info!(message_name = %id, home = %value.home, remote, age_micros, "replica miss read at the message's home");
             MessageRead { id, home: value.home, version: value.version, remote, age_micros }
         }))
     }
@@ -2310,7 +2310,7 @@ impl MessagePrimitives {
                 }
                 Ok(_) => None,
                 Err(error) => {
-                    tracing::debug!(message = resource.name(), %error, "engine message has no old-shaped view");
+                    tracing::debug!(message_name = resource.name(), %error, "engine message has no old-shaped view");
                     None
                 }
             })
@@ -2498,7 +2498,7 @@ fn inbox_change(followed: Vec<flotilla_engine_store::follow::Followed>) -> Optio
 /// Where a message created at `created` stands, read as in `seat`'s inbox.
 fn standing(seat: String, home: &str, resource: &Resource<Message>, created: CreatedAt) -> Option<flotilla_messaging::SeatMessage> {
     let Some(name) = record_name(resource.name()) else {
-        tracing::debug!(message = resource.name(), "an engine message with no record name is not read at a seat");
+        tracing::debug!(message_name = resource.name(), "an engine message with no record name is not read at a seat");
         return None;
     };
     Some(flotilla_messaging::SeatMessage {

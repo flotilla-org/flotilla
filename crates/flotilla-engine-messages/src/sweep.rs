@@ -274,7 +274,7 @@ impl OpenMessages {
         let count = self.refusals.entry(name.to_owned()).or_default();
         *count += 1;
         if count.is_multiple_of(10) {
-            tracing::warn!(message = %name, %edge, refusals = *count, "an open message's edge is refused pass after pass");
+            tracing::warn!(message_name = %name, %edge, refusals = *count, "an open message's edge is refused pass after pass");
         }
     }
 
@@ -372,14 +372,21 @@ impl MessagePrimitives {
                             report.reconciled += 1;
                             continue;
                         }
-                        Err(error) => tracing::warn!(message = %name, %error, "a committed receipt's deliver is refused"),
+                        // #4853 D12: it ended after this pass read it (stage-1 rehearsal 3 saw this for
+                        // `role:forge-observer`); nothing is left to write.
+                        Err(error) if already_ended(&error) => {
+                            tracing::debug!(message_name = %name, "a message with a committed receipt had ended already");
+                            index.forget(&name);
+                            continue;
+                        }
+                        Err(error) => tracing::warn!(message_name = %name, %error, "a committed receipt's deliver is refused"),
                     }
                 }
             }
             if let Some(newer) = index.superseded.get(&name).cloned() {
                 let parsed = newer.parse::<flotilla_address::Address>();
                 if let Err(error) = &parsed {
-                    tracing::warn!(message = %name, %newer, %error, "a successor's name is not a message address");
+                    tracing::warn!(message_name = %name, %newer, %error, "a successor's name is not a message address");
                 }
                 if let Ok(by) = parsed {
                     self.world().update(|world| world.supersession.put(&Ref::new(newer.as_str()), Supersedes { older: name.clone() }));
@@ -390,11 +397,11 @@ impl MessagePrimitives {
                         }
                         // #4851: its successor's admission dropped it first; nothing is left to write.
                         Err(error) if already_ended(&error) => {
-                            tracing::debug!(message = %name, %newer, "a superseded message had ended already");
+                            tracing::debug!(message_name = %name, %newer, "a superseded message had ended already");
                             index.forget(&name);
                             continue;
                         }
-                        Err(error) => tracing::warn!(message = %name, %newer, %error, "a superseded message stays live; retrying"),
+                        Err(error) => tracing::warn!(message_name = %name, %newer, %error, "a superseded message stays live; retrying"),
                     }
                 }
             }
@@ -563,7 +570,7 @@ async fn settle(inbox: &flotilla_inbox::sqlite::SqliteInbox, message: &str, by: 
     match inbox.settle(message, Settle { by }).await {
         Ok(()) => true,
         Err(error) => {
-            tracing::debug!(%message, %error, "message did not settle");
+            tracing::debug!(message_name = %message, %error, "message did not settle");
             false
         }
     }
@@ -573,7 +580,7 @@ async fn drop_message(inbox: &flotilla_inbox::sqlite::SqliteInbox, message: &str
     match inbox.drop(message, reason).await {
         Ok(()) => true,
         Err(error) => {
-            tracing::debug!(%message, %error, "message did not drop");
+            tracing::debug!(message_name = %message, %error, "message did not drop");
             false
         }
     }
@@ -647,6 +654,23 @@ pub fn held_turns_superseded<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Behaviour (#4853 D12): a sweep event keeps its text. The Message's name is a field of its
+    // own; set as `message`, it would stand in for the text, and the log would show only a name.
+    #[test]
+    fn a_persistently_refused_edge_warns_in_words_naming_its_message() {
+        let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::WARN);
+        let _logs = tracing::dispatcher::set_default(&dispatch);
+        let name = "project:p/convoy:c/role:r/message:m";
+        let mut open = OpenMessages::default();
+        for _ in 0..10 {
+            open.refused(name, "settle(answered)");
+        }
+        let lines = logs.lines();
+        assert_eq!(lines.len(), 1, "{}", logs.text());
+        assert!(lines[0].contains(": an open message's edge is refused pass after pass"), "{}", lines[0]);
+        assert!(lines[0].contains(&format!("message_name={name}")), "{}", lines[0]);
+    }
 
     // Behaviour (#3455): only a due operator or supervisor turn supersedes,
     // and only the held turns flotilla itself sent. Generates empty through
