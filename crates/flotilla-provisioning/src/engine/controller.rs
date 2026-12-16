@@ -496,6 +496,9 @@ struct LifecyclePolicy<K: LifecycleKind, A: Actuator<K>> {
     /// Each resource's failed reads in a row, and its failed observations in a row.
     read_failures: BTreeMap<String, u32>,
     flight_failures: BTreeMap<String, u32>,
+    /// Each release under way, woken from its backoff when a record it depends on changes: a
+    /// release refused while its Clone is not yet realised tries again once it is (#4853 D10).
+    release_wakes: BTreeMap<String, Arc<tokio::sync::Notify>>,
 }
 
 /// What a finished flight leaves to decide for its resource at once.
@@ -581,6 +584,7 @@ where
                 requeued: BTreeMap::new(),
                 read_failures: BTreeMap::new(),
                 flight_failures: BTreeMap::new(),
+                release_wakes: BTreeMap::new(),
             },
         })
     }
@@ -666,6 +670,7 @@ where
         // have changed meanwhile: either way its holdings are read once more.
         self.holding.remove(&name);
         let stale = self.stale_holdings.remove(&name);
+        self.release_wakes.remove(&name);
         let unseen = match &done {
             Done::Held(Ok(holdings)) | Done::Observed(_, Some(holdings)) => {
                 let before = self.holdings.get(&name);
@@ -762,6 +767,13 @@ where
             let usable_now = found.usable();
             let usable_again = self.usable.insert(name.clone(), usable_now) == Some(false) && usable_now;
             if runner.flying(&name) {
+                if trigger == Trigger::Dependency {
+                    // A release waiting out its backoff tries again now; one trying now tries
+                    // again as soon as that try fails, since it may not have seen the change.
+                    if let Some(wake) = self.release_wakes.get(&name) {
+                        wake.notify_one();
+                    }
+                }
                 if self.holding.contains(&name) && trigger == Trigger::Dependency {
                     self.stale_holdings.insert(name);
                 }
@@ -857,7 +869,10 @@ where
 
     /// Tears `name` down until it is gone.
     fn release(&mut self, runner: &mut Runner<Done>, name: &str, request: K::Request, identity: Option<String>, told_before: bool) {
+        let wake = Arc::new(tokio::sync::Notify::new());
+        self.release_wakes.insert(name.to_owned(), Arc::clone(&wake));
         let teardown = Teardown {
+            wake,
             actuator: Arc::clone(&self.actuator),
             told: self.told.clone(),
             reads: self.reads.clone(),
@@ -1147,6 +1162,7 @@ where
         self.holdings.remove(name);
         self.stale_holdings.remove(name);
         self.rechecked_after_flight.remove(name);
+        self.release_wakes.remove(name);
         runner.forget(name);
     }
 }
@@ -1154,6 +1170,8 @@ where
 /// One release's teardown, tried until the thing is gone.
 struct Teardown<K: LifecycleKind, A: Actuator<K>> {
     actuator: Arc<A>,
+    /// Ends a backoff early: a record the release depends on changed.
+    wake: Arc<tokio::sync::Notify>,
     told: Option<Told>,
     reads: StoreReads,
     name: String,
@@ -1167,7 +1185,8 @@ where
     K::Request: Clone + Send + Sync + 'static,
     A: Actuator<K>,
 {
-    /// Tries the teardown on [`RELEASE_RETRY_BACKOFF`] until it succeeds. From
+    /// Tries the teardown on [`RELEASE_RETRY_BACKOFF`] until it succeeds, or sooner when a record
+    /// it depends on changes, as the Clone a worktree's removal waits on becomes Ready. From
     /// [`RELEASE_TOLD_AFTER`] failures in a row a person is told what could not be removed and
     /// why; once it is gone they are told no longer, as they are when `told_before` says a
     /// controller before this one may have told them.
@@ -1189,7 +1208,12 @@ where
                         let since = *failing_since.get_or_insert_with(flotilla_resources::clock::now);
                         self.tell(Some((&cause, since))).await;
                     }
-                    tokio::time::sleep(RELEASE_RETRY_BACKOFF.delay(failures)).await;
+                    tokio::select! {
+                        () = tokio::time::sleep(RELEASE_RETRY_BACKOFF.delay(failures)) => {}
+                        () = self.wake.notified() => {
+                            debug!(kind = K::NAME, name = self.name, failures, "release tried again: a record it depends on changed");
+                        }
+                    }
                 }
             }
         }
