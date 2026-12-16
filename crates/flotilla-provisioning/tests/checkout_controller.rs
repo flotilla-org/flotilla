@@ -540,6 +540,36 @@ async fn a_branch_another_live_checkout_holds_is_refused() {
     world.until("third ready", |world| world.ready(&third)).await;
 }
 
+// Behaviour (#4851 O6): a rolled standing role's next generation asks for its branch while the
+// old generation's worktree of it, its convoy ended, is still being removed. Git keeps one
+// worktree per branch, so the new worktree waits, uncounted, for the old one's removal and is made
+// once that is done: it neither fails nor races the removal.
+#[tokio::test(start_paused = true)]
+async fn a_worktree_of_a_branch_an_ended_convoys_worktree_still_has_waits_for_its_removal() {
+    let world = World::start(RecordingProvider {
+        asked: Mutex::new(Asked { inspection: Some(inspection(true, true, false)), refusals: 1, ..Asked::default() }),
+    });
+    world.checkouts.open_convoy("old");
+    world.checkouts.open_convoy("new");
+    let old = world.ready_worktree("old", "governor").await;
+    world.checkouts.abandon_convoy("old", "operator rolls changed ConvoyEnsure configuration");
+    let clone = world.clone(true);
+    let spec = CheckoutSpec::Worktree(CheckoutWorktreeSpec { target_path: "/work/c/next".into(), ..world_worktree(&clone, "governor") });
+    let new = world.checkouts.request("next", &spec, Some(&world.checkouts.holder("new")));
+    world.until("the old worktree's removal refused once", |world| world.provider.asked().removal_tries > 0).await;
+    assert_eq!(world.provider.asked().worktrees.len(), 1, "the new worktree is not made while the old one has the branch");
+    assert!(matches!(world.reading(&new), Some(LifecycleReading::InProgress)), "{:?}", world.reading(&new));
+
+    world.until("the new worktree ready", |world| world.ready(&new)).await;
+    assert!(world.released(&old), "{:?}", world.reading(&old));
+    let asked = world.provider.asked();
+    assert_eq!(asked.removals.len(), 1, "the old worktree was removed first");
+    assert_eq!(
+        asked.worktrees.iter().map(|(_, branch, target, _)| (branch.as_str(), target.as_str())).collect::<Vec<_>>(),
+        [("governor", "/work/c/governor"), ("governor", "/work/c/next")]
+    );
+}
+
 fn world_worktree(clone: &str, branch: &str) -> CheckoutWorktreeSpec {
     CheckoutWorktreeSpec {
         repo_ref: repository().key(),

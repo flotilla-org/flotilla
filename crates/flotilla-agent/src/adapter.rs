@@ -443,21 +443,26 @@ pub fn append_convoy_work_context(
                 content.push_str(&format!("    checkout `{path}`{branch}, remote {}\n", repository.url));
             }
             // #4847: the crew starts at the checkout root, which holds the whole repository;
-            // the brief names where in it the Project lives.
+            // the brief names where in it the Project lives. #4851 D7: a brief rendered without
+            // the work directory (admission's brief artifact, before placement chooses it) names
+            // each path from the work directory the crew starts in.
             if !repository.subpaths.is_empty() {
-                let root = checkout.map(String::as_str).or(work_dir.filter(|_| checkouts.is_empty()));
+                let root = match (checkout, work_dir) {
+                    (Some(checkout), _) => checkout.trim_end_matches('/').to_owned(),
+                    (None, Some(work_dir)) => work_dir.trim_end_matches('/').to_owned(),
+                    (None, None) if convoy.spec.repositories.len() > 1 => format!("./{}", repository.workspace_slug),
+                    (None, None) => ".".to_owned(),
+                };
                 let subpaths = repository
                     .subpaths
                     .iter()
-                    .map(|subpath| match root {
-                        Some(root) => format!("`{subpath}` (`{}/{subpath}`)", root.trim_end_matches('/')),
-                        None => format!("`{subpath}`"),
-                    })
+                    .map(|subpath| format!("`{subpath}` (`{root}/{}`)", subpath.trim_matches('/')))
                     .collect::<Vec<_>>()
                     .join(", ");
                 let label = if repository.subpaths.len() == 1 { "Project subpath" } else { "Project subpaths" };
+                let relative = if work_dir.is_none() { ", each path from the work directory you start in" } else { "" };
                 content.push_str(&format!(
-                    "    {label} {subpaths}: the checkout holds the whole repository, and the Project lives in this part of it.\n"
+                    "    {label} {subpaths}: the checkout holds the whole repository, and the Project lives in this part of it{relative}.\n"
                 ));
             }
         }
@@ -2338,7 +2343,30 @@ mod tests {
             "{multi}"
         );
 
+        // #4851 D7: admission renders the brief artifact before placement chooses the work
+        // directory; each path is named from the work directory the crew starts in.
+        let mut admitted = String::new();
+        append_convoy_work_context(
+            &mut admitted,
+            &convoy,
+            &[convoy.spec.repositories[0].repo_ref.clone(), convoy.spec.repositories[1].repo_ref.clone()],
+            &BTreeMap::new(),
+            None,
+        );
+        assert!(admitted.contains("    Project subpath `flotilla` (`./widgets/flotilla`)"), "{admitted}");
+        assert!(
+            admitted.contains(
+                "    Project subpaths `cleat` (`./gadgets/cleat`), `rigging` (`./gadgets/rigging`): the checkout holds the whole repository, and the Project lives in this part of it, each path from the work directory you start in."
+            ),
+            "{admitted}"
+        );
+
         convoy.spec.repositories.truncate(1);
+        convoy.spec.repositories[0].subpaths = vec!["flotilla".into(), "drydock".into()];
+        let mut admitted_single = String::new();
+        append_convoy_work_context(&mut admitted_single, &convoy, &[convoy.spec.repositories[0].repo_ref.clone()], &BTreeMap::new(), None);
+        assert!(admitted_single.contains("    Project subpaths `flotilla` (`./flotilla`), `drydock` (`./drydock`)"), "{admitted_single}");
+
         convoy.spec.repositories[0].subpaths = Vec::new();
         let mut whole = String::new();
         append_convoy_work_context(&mut whole, &convoy, &[convoy.spec.repositories[0].repo_ref.clone()], &BTreeMap::new(), Some("/work"));

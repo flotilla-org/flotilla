@@ -3134,6 +3134,7 @@ dependencies = [
  "flotilla-engine-messages-testkit",
  "flotilla-engine-store",
  "flotilla-inbox",
+ "flotilla-log-testkit",
  "flotilla-messaging",
  "flotilla-protocol",
  "flotilla-provisioning",

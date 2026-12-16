@@ -929,7 +929,9 @@ A Project lists a repository once. A member that is part of its repository
 names that part as `subpath`, or names several parts as `subpaths`. It may
 use one of the two fields, not both. A member with neither is the whole
 repository. Crews start at the checkout root, which holds the whole
-repository, and their brief names the Project's subpaths in it.
+repository, and their brief names each of the Project's subpaths with its
+path from the work directory they start in (`./porthole`, or
+`./<checkout>/porthole` in a vessel of several checkouts).
 
 `issue_source_bindings` is authored as the Project spec holds it. Each binding
 has a `source` (`service` and `scope`), and may have `alias`, `filter`,

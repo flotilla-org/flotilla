@@ -388,6 +388,12 @@ impl MessagePrimitives {
                             report.superseded += 1;
                             continue;
                         }
+                        // #4851: its successor's admission dropped it first; nothing is left to write.
+                        Err(error) if already_ended(&error) => {
+                            tracing::debug!(message = %name, %newer, "a superseded message had ended already");
+                            index.forget(&name);
+                            continue;
+                        }
                         Err(error) => tracing::warn!(message = %name, %newer, %error, "a superseded message stays live; retrying"),
                     }
                 }
@@ -540,6 +546,17 @@ impl MessagePrimitives {
         }
         Ok(ended)
     }
+}
+
+/// Whether a write was refused because its Message had already ended: an end another writer
+/// reached first, which leaves nothing to write and nothing to warn of (#4851).
+pub(crate) fn already_ended(error: &flotilla_inbox::Error) -> bool {
+    matches!(
+        error,
+        flotilla_inbox::Error::Message(flotilla_state_machines::WriteError::Refused(
+            flotilla_state_machines::machines::message::MessageRefusal::Ended
+        ))
+    )
 }
 
 async fn settle(inbox: &flotilla_inbox::sqlite::SqliteInbox, message: &str, by: Settlement) -> bool {

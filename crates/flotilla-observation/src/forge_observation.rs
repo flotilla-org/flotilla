@@ -338,8 +338,12 @@ impl ForgeReads {
         let mut last = lock.lock().await;
         let now = self.clock.now();
         let changed = self.changed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&source).copied();
+        // #4851: a failed read is no answer to hold: the next read asks the forge again, unless
+        // the forge said when to retry, or a stale value stands in for it (a board).
         let fresh = last.as_ref().is_some_and(|last| {
-            (now.signed_duration_since(last.attempted_at) < READ_FRESHNESS && changed.is_none_or(|changed| last.started_at >= changed))
+            (now.signed_duration_since(last.attempted_at) < READ_FRESHNESS
+                && changed.is_none_or(|changed| last.started_at >= changed)
+                && (last.error.is_none() || self.allow_stale))
                 || last.error.as_ref().and_then(ObservationError::retry_at).is_some_and(|at| at > now)
         });
         if !fresh {
@@ -603,6 +607,31 @@ mod tests {
                 assert_eq!(result.unwrap_err().to_string(), "outage");
             }
             assert_eq!(reads.last_error(&source(), &ForgeReadRequest::Board).await.as_deref(), Some("outage"));
+        });
+    }
+
+    // #4851: a read that failed with no retry time is not held as an answer: however soon the next
+    // read comes, it calls the forge again and takes its answer. Where a stale value is allowed
+    // (a board), the failure is held for the freshness window as a success is.
+    #[hegel::test]
+    fn a_failed_read_is_asked_again_at_the_next_read(tc: hegel::TestCase) {
+        let elapsed = tc.draw(hegel::generators::integers::<i64>().min_value(0).max_value(READ_FRESHNESS.num_seconds() - 1));
+        let allow_stale = tc.draw(hegel::generators::booleans());
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+            let (mut reads, clock, _engine) = clocked_reads("host");
+            reads.allow_stale = allow_stale;
+            let forge = CountingForge::new(Err("issue not served yet".into()));
+            assert!(forge.board(&reads).await.is_err());
+            forge.respond(Ok(1));
+            clock.advance(Duration::seconds(elapsed));
+            let result = forge.board(&reads).await;
+            if allow_stale {
+                assert_eq!(forge.calls(), 1, "a board holds its failure as it holds a value");
+                assert!(result.is_err());
+            } else {
+                assert_eq!(forge.calls(), 2, "the failure is not replayed");
+                assert_eq!(result.unwrap(), 1);
+            }
         });
     }
 

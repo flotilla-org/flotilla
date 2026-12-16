@@ -139,6 +139,69 @@ async fn a_freshly_started_feeder_takes_its_brief_as_its_first_run() {
     );
 }
 
+// Behaviour (#4851 D7): a crew of a Project bound at subpaths of its repository is started with a
+// brief naming each subpath with its path in the checkout. The brief read here is the one its
+// feeder's conversation opens with: admission's brief artifact, as the launch delivers it.
+#[tokio::test(start_paused = true)]
+async fn a_crew_of_a_project_bound_at_subpaths_is_briefed_with_each_subpaths_path() {
+    use flotilla_resources::{Forge, Project, ProjectRepositoryRole, ProjectRepositorySpec};
+
+    let daemon = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).start().await;
+    let forge_url = daemon.get::<Forge>(flotilla_dummy_fleet::catalog::DUMMY_FORGE_ID).await.expect("dummy forge").spec.https_url;
+    let repository = flotilla_dummy_fleet::catalog::repository(&flotilla_dummy_fleet::catalog::forge(&forge_url)).expect("repository");
+    let declared = flotilla_resources::ProjectSpec::builder()
+        .display_name("Monorepo".to_string())
+        .default_workflow_ref(CrewMix::Coder.workflow_name().to_string())
+        .repositories(vec![ProjectRepositorySpec {
+            charter_store: None,
+            repo: repository.key(),
+            alias: Some("mono".into()),
+            roles: std::collections::BTreeSet::from([ProjectRepositoryRole::Code]),
+            subpath: None,
+            subpaths: vec!["drydock".into(), "services/api".into()],
+            default_branch: Some("main".into()),
+        }])
+        .build();
+    daemon.apply::<Project>("mono", declared).await;
+    let kind = host_direct_kind(&daemon).await;
+    let mut start = flotilla_dummy_fleet::catalog::dispatch("subpaths", CrewMix::Coder.workflow_name(), &kind);
+    let CommandAction::ConvoyStart { intent } = &mut start else { unreachable!("a convoy start") };
+    intent.project_ref = "mono".into();
+    intent.agent_overrides = vec!["coding=dummy:feeder".parse().expect("the dummy harness declares it")];
+    let started = daemon.execute(start).await;
+    assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
+    let running = daemon.wait_row("the coder's feeder running", "process", "", |row| text(row, "state") == "Realised").await;
+    let session = text(&running, "resource.name").to_owned();
+    let identified = daemon
+        .wait_row("the coder's AgentSession identified", "agent_session", "", |row| {
+            text(row, "resource.name") == session && !text(row, "thread_id").is_empty()
+        })
+        .await;
+    let thread = text(&identified, "thread_id").to_owned();
+    let socket =
+        servers_until(&daemon, "the vessel's server published", |listed| !listed.is_empty()).await[0].endpoint.clone().expect("a socket");
+
+    let page = ask(&socket, reqwest::Method::GET, &format!("/threads/{thread}/events?before={}&limit=500", u64::MAX), None).await;
+    let events = page["events"].as_array().expect("events");
+    let brief_id = events
+        .iter()
+        .find(|event| event["type"] == "TextMessageStart" && event["role"] == "user")
+        .and_then(|event| event["messageId"].as_str())
+        .expect("the brief opens the thread")
+        .to_owned();
+    let brief = events
+        .iter()
+        .filter(|event| event["type"] == "TextMessageContent" && event["messageId"] == brief_id.as_str())
+        .filter_map(|event| event["delta"].as_str())
+        .collect::<String>();
+    assert!(
+        brief.contains(
+            "Project subpaths `drydock` (`./drydock`), `services/api` (`./services/api`): the checkout holds the whole repository"
+        ),
+        "the delivered brief names each subpath's path: {brief}"
+    );
+}
+
 // A feeder that exits before it declares its thread fails its launch with its exit and what it
 // wrote last, which its Process and its convoy carry.
 #[tokio::test(start_paused = true)]

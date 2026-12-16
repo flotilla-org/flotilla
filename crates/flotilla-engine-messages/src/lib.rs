@@ -1704,10 +1704,18 @@ impl MessagePrimitives {
         let Ok(by) = newer.parse::<Address>() else { return };
         self.world
             .update(|world| world.supersession.put(&flotilla_state_machines::Ref::new(newer), Supersedes { older: older.to_owned() }));
-        if let Err(error) = self.inbox.drop(older, DropReason::Superseded { by: by.clone() }).await {
-            // The sweep follows the successor in the log and retries.
-            tracing::warn!(%older, %newer, %error, "superseded message did not drop yet");
-            return;
+        match self.inbox.drop(older, DropReason::Superseded { by: by.clone() }).await {
+            Ok(()) => {}
+            // #4851: ended already, as by the sweep that follows the successor in the log.
+            Err(error) if sweep::already_ended(&error) => {
+                tracing::debug!(%older, %newer, "a superseded message had ended already");
+                return;
+            }
+            Err(error) => {
+                // The sweep follows the successor in the log and retries.
+                tracing::warn!(%older, %newer, %error, "superseded message did not drop yet");
+                return;
+            }
         }
         // Its sender's record here, if it awaited a reply, waits no longer (#3587 layer 7).
         if withdraw {
