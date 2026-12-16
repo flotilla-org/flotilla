@@ -769,17 +769,6 @@ impl VesselPlanning {
             convoy_repositories.push(repository);
         }
         let multi_repository = convoy.spec.repositories.len() > 1;
-        // #4847: a Project bound at one subpath of its repository starts its crews
-        // there. Only a single-repository vessel's work directory is that checkout;
-        // a multi-repository vessel starts at the common parent, and the brief names
-        // each checkout's subpaths, as it does several subpaths of one checkout.
-        let project_subpath = match (multi_repository, convoy_repositories.as_slice()) {
-            (false, [repository]) => match repository.subpaths.as_slice() {
-                [subpath] => Some(subpath.clone()),
-                _ => None,
-            },
-            _ => None,
-        };
         let workspace_slugs = convoy_repositories
             .iter()
             .map(|repository| (repository.repo_ref.clone(), repository.workspace_slug.clone()))
@@ -1284,12 +1273,7 @@ impl VesselPlanning {
             }
             PlacementStrategy::CloneInVessel { .. } => precreated_environment.expect("a cloning strategy resolves its environment first"),
         };
-        let terminal_cwd = match &project_subpath {
-            Some(subpath) if has_repositories => {
-                format!("{}/{subpath}", strategy.terminal_cwd(&workspace_root, has_repositories).trim_end_matches('/'))
-            }
-            _ => strategy.terminal_cwd(&workspace_root, has_repositories),
-        };
+        let terminal_cwd = strategy.terminal_cwd(&workspace_root, has_repositories);
         let issue_repository_refs = convoy.spec.issues.iter().map(|issue| issue.repository_ref.as_ref()).collect::<Vec<_>>();
         let copy_to_all_repositories = issue_repository_refs.iter().any(|repository_ref| repository_ref.is_none());
         let brief_copies = checkout_paths

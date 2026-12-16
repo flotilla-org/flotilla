@@ -78,6 +78,7 @@ async fn declared_issue_source_does_not_hide_an_unavailable_member_repository() 
             alias: None,
             roles: Default::default(),
             subpath: None,
+            subpaths: Vec::new(),
             default_branch: None,
         }],
     };
@@ -228,6 +229,7 @@ async fn project_issue_sources_are_the_deduplicated_union_of_repository_forges()
                 alias: Some("core".into()),
                 roles: [ProjectRepositoryRole::Code].into(),
                 subpath: None,
+                subpaths: Vec::new(),
                 default_branch: None,
             },
             ProjectRepositorySpec {
@@ -236,6 +238,7 @@ async fn project_issue_sources_are_the_deduplicated_union_of_repository_forges()
                 alias: Some("api".into()),
                 roles: [ProjectRepositoryRole::Code].into(),
                 subpath: None,
+                subpaths: Vec::new(),
                 default_branch: None,
             },
             ProjectRepositorySpec {
@@ -244,6 +247,7 @@ async fn project_issue_sources_are_the_deduplicated_union_of_repository_forges()
                 alias: None,
                 roles: Default::default(),
                 subpath: Some("duplicate-source".into()),
+                subpaths: Vec::new(),
                 default_branch: None,
             },
         ],
@@ -331,6 +335,7 @@ async fn project_issue_source_resolution_reports_typed_unavailability() {
             alias: None,
             roles: Default::default(),
             subpath: None,
+            subpaths: Vec::new(),
             default_branch: None,
         }],
     };
@@ -352,6 +357,7 @@ async fn project_issue_source_resolution_reports_typed_unavailability() {
             alias: None,
             roles: Default::default(),
             subpath: None,
+            subpaths: Vec::new(),
             default_branch: None,
         }],
         ..local_only
@@ -514,7 +520,7 @@ fn default_branch_resolution_preserves_provenance_and_authority_order() {
 }
 
 #[test]
-fn project_normalization_sorts_entries_omits_whole_repo_subpath_and_rejects_duplicates() {
+fn project_normalization_sorts_entries_and_omits_whole_repo_subpath() {
     let repo_a = RepositoryKey("a".to_string());
     let repo_b = RepositoryKey("b".to_string());
     let normalized = normalize_project_spec(ProjectSpec {
@@ -538,6 +544,7 @@ fn project_normalization_sorts_entries_omits_whole_repo_subpath_and_rejects_dupl
                 alias: None,
                 roles: Default::default(),
                 subpath: Some("./apps/api".to_string()),
+                subpaths: Vec::new(),
                 default_branch: None,
             },
             ProjectRepositorySpec {
@@ -546,6 +553,7 @@ fn project_normalization_sorts_entries_omits_whole_repo_subpath_and_rejects_dupl
                 alias: None,
                 roles: Default::default(),
                 subpath: None,
+                subpaths: Vec::new(),
                 default_branch: None,
             },
         ],
@@ -557,41 +565,6 @@ fn project_normalization_sorts_entries_omits_whole_repo_subpath_and_rejects_dupl
     assert_eq!(normalized.repositories[0].repo, repo_a);
     assert_eq!(normalized.repositories[0].subpath, None);
     assert_eq!(normalized.repositories[1].subpath.as_deref(), Some("apps/api"));
-
-    let duplicate = ProjectSpec {
-        image: None,
-        charter: None,
-        role_definitions: BTreeMap::new(),
-        charter_prose: BTreeMap::new(),
-        parent: None,
-        platform_matrix: Vec::new(),
-        role_needs: Default::default(),
-        skills: BTreeMap::new(),
-        display_name: "Example".to_string(),
-        default_workflow_ref: "single-agent".to_string(),
-        supervision: None,
-        issue_source_bindings: Vec::new(),
-        dispatch_policy: None,
-        repositories: vec![
-            ProjectRepositorySpec {
-                charter_store: None,
-                repo: repo_b.clone(),
-                alias: None,
-                roles: Default::default(),
-                subpath: None,
-                default_branch: None,
-            },
-            ProjectRepositorySpec {
-                charter_store: None,
-                repo: repo_b,
-                alias: None,
-                roles: Default::default(),
-                subpath: None,
-                default_branch: None,
-            },
-        ],
-    };
-    assert!(normalize_project_spec(duplicate).expect_err("duplicates should fail").contains("duplicate"));
 
     let serialized = serde_json::to_value(&normalized).expect("project should serialize");
     assert!(serialized["repositories"][0].get("subpath").is_none(), "whole-repo subpath should be omitted");
@@ -621,9 +594,41 @@ fn project_subpaths_reject_absolute_and_parent_traversal() {
                 alias: None,
                 roles: Default::default(),
                 subpath: Some(subpath.to_string()),
+                subpaths: Vec::new(),
                 default_branch: None,
             }],
         };
         assert!(normalize_project_spec(spec).is_err(), "{subpath} should be rejected");
     }
+}
+
+// #4847: a Project lists a repository once, with several subpaths. One subpath is written in
+// `subpath`, where an older build reads it; several are written sorted in `subpaths`. A
+// repository listed twice, or a subpath named twice, is refused.
+#[test]
+fn project_normalization_lists_a_repository_once_with_its_subpaths() {
+    let repo = RepositoryKey("tree".to_string());
+    let member = |subpath: Option<&str>, subpaths: &[&str]| ProjectRepositorySpec {
+        charter_store: None,
+        repo: repo.clone(),
+        alias: None,
+        roles: Default::default(),
+        subpath: subpath.map(str::to_string),
+        subpaths: subpaths.iter().map(|subpath| subpath.to_string()).collect(),
+        default_branch: None,
+    };
+    let spec = |repositories| ProjectSpec::builder().display_name("Tree".to_string()).repositories(repositories).build();
+
+    let several = normalize_project_spec(spec(vec![member(None, &["./rigging", "flotilla", "drydock/"])])).expect("several subpaths");
+    assert_eq!(several.repositories[0].subpath, None);
+    assert_eq!(several.repositories[0].subpaths, ["drydock", "flotilla", "rigging"]);
+    let one = normalize_project_spec(spec(vec![member(None, &["./flotilla"])])).expect("one subpath");
+    assert_eq!((one.repositories[0].subpath.as_deref(), one.repositories[0].subpaths.is_empty()), (Some("flotilla"), true));
+    let both = normalize_project_spec(spec(vec![member(Some("flotilla"), &["drydock"])])).expect("the union of both fields");
+    assert_eq!(both.repositories[0].all_subpaths(), ["drydock", "flotilla"]);
+
+    let twice = normalize_project_spec(spec(vec![member(Some("flotilla"), &[]), member(Some("drydock"), &[])])).unwrap_err();
+    assert!(twice.contains("lists repository tree twice"), "{twice}");
+    let repeated = normalize_project_spec(spec(vec![member(Some("flotilla"), &["./flotilla"])])).unwrap_err();
+    assert!(repeated.contains("names subpath `flotilla` twice"), "{repeated}");
 }

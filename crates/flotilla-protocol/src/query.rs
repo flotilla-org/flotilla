@@ -187,6 +187,10 @@ pub struct CrewProjectRepository {
     pub alias: Option<String>,
     pub roles: BTreeSet<ProjectRepositoryRole>,
     pub subpath: Option<String>,
+    /// The member's subpaths when it has two or more (#4847); `subpath` holds a single one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[builder(default)]
+    pub subpaths: Vec<String>,
     pub default_branch: Option<String>,
     /// Live repository remotes; empty when the Repository is unavailable.
     pub remotes: Vec<String>,

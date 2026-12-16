@@ -442,21 +442,22 @@ pub fn append_convoy_work_context(
                 let branch = convoy.spec.r#ref.as_deref().map(|branch| format!(", branch `{branch}`")).unwrap_or_default();
                 content.push_str(&format!("    checkout `{path}`{branch}, remote {}\n", repository.url));
             }
-            // #4847: the checkout holds the whole repository; the Project is its subpaths.
+            // #4847: the crew starts at the checkout root, which holds the whole repository;
+            // the brief names where in it the Project lives.
             if !repository.subpaths.is_empty() {
+                let root = checkout.map(String::as_str).or(work_dir.filter(|_| checkouts.is_empty()));
                 let subpaths = repository
                     .subpaths
                     .iter()
-                    .map(|subpath| match (checkout, work_dir) {
-                        (Some(path), _) => format!("`{subpath}` (`{path}/{subpath}`)"),
-                        (None, Some(dir)) if repository.subpaths.len() == 1 && checkouts.is_empty() => format!("`{subpath}` (`{dir}`)"),
-                        _ => format!("`{subpath}`"),
+                    .map(|subpath| match root {
+                        Some(root) => format!("`{subpath}` (`{}/{subpath}`)", root.trim_end_matches('/')),
+                        None => format!("`{subpath}`"),
                     })
                     .collect::<Vec<_>>()
                     .join(", ");
                 let label = if repository.subpaths.len() == 1 { "Project subpath" } else { "Project subpaths" };
                 content.push_str(&format!(
-                    "    {label} {subpaths}: the checkout holds the whole repository, and the Project is this part of it. Start and keep your work there.\n"
+                    "    {label} {subpaths}: the checkout holds the whole repository, and the Project lives in this part of it.\n"
                 ));
             }
         }
@@ -2305,19 +2306,22 @@ mod tests {
         assert!(content.contains("`/work/convoy/feature` is the common parent of these checkouts"));
     }
 
-    // #4847: a Project bound at a subpath has its checkout hold the whole repository; the brief
-    // names the subpath and where it is, at the session's work directory for a single
-    // repository and beneath each checkout for several.
+    // #4847: a Project bound at subpaths has its checkout hold the whole repository; the brief
+    // names each subpath and where it is, beneath the session's work directory (the checkout
+    // root) for a single repository and beneath each checkout for several.
     #[test]
     fn work_context_names_the_projects_subpaths() {
         let (mut convoy, first) = convoy_brief_fixture();
-        convoy.spec.repositories[0].subpaths = vec!["flotilla".into()];
+        convoy.spec.repositories[0].subpaths = vec!["flotilla".into(), "drydock".into()];
         let mut single = String::new();
-        append_convoy_work_context(&mut single, &convoy, std::slice::from_ref(&first), &BTreeMap::new(), Some("/work/batch/flotilla"));
+        append_convoy_work_context(&mut single, &convoy, std::slice::from_ref(&first), &BTreeMap::new(), Some("/work/batch"));
         assert!(
-            single.contains("    Project subpath `flotilla` (`/work/batch/flotilla`): the checkout holds the whole repository"),
+            single.contains(
+                "    Project subpaths `flotilla` (`/work/batch/flotilla`), `drydock` (`/work/batch/drydock`): the checkout holds the whole repository"
+            ),
             "{single}"
         );
+        convoy.spec.repositories[0].subpaths = vec!["flotilla".into()];
 
         let mut second_repository = convoy.spec.repositories[0].clone();
         let second = RepositoryKey("repo_gadgets".to_string());

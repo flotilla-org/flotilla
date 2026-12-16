@@ -883,6 +883,7 @@ mod tests {
                         alias: None,
                         roles: Default::default(),
                         subpath: None,
+                        subpaths: Vec::new(),
                         default_branch: None,
                     }],
                     dispatch_policy: Some(policy),

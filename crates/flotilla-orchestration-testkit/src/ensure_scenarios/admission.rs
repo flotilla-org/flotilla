@@ -409,6 +409,7 @@ pub async fn project_snapshot_refuses_conflicting_observed_default_branches(fact
                     alias: None,
                     roles: BTreeSet::from([ProjectRepositoryRole::Code]),
                     subpath: None,
+                    subpaths: Vec::new(),
                     default_branch: None,
                 }])
                 .build(),

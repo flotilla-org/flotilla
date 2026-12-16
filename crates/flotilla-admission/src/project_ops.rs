@@ -144,6 +144,7 @@ fn whole_repository_project_spec(repository_key: RepositoryKey, display_name: St
             alias: None,
             roles: Default::default(),
             subpath: None,
+            subpaths: Vec::new(),
             default_branch: None,
         }],
         dispatch_policy: None,
@@ -216,7 +217,7 @@ pub fn charter_directory(project: &ResourceObject<Project>, repository: &Reposit
 fn is_whole_repository_project(spec: &ProjectSpec, repository_key: &RepositoryKey) -> bool {
     matches!(
         spec.repositories.as_slice(),
-        [entry] if &entry.repo == repository_key && entry.subpath.is_none()
+        [entry] if &entry.repo == repository_key && entry.all_subpaths().is_empty()
     )
 }
 
@@ -698,6 +699,7 @@ impl ProjectService<'_> {
             // The declaration's own repository, as an ops member, holds its charter beside the
             // declaration (#4792): a binding naming no path of that repository reads the
             // declaration's directory. One unbound reads it from the checkout, by the same rule.
+            let subpaths = member.declared_subpaths();
             let mut charter_store = member.charter_store;
             if let (Some(directory), true) = (&inspection.directory, key == bootstrap_key) {
                 if let Some(flotilla_resources::CharterStoreBinding {
@@ -715,8 +717,10 @@ impl ProjectService<'_> {
                 charter_store,
                 repo: key,
                 alias: Some(member.alias),
-                roles: member.roles,
+                // #4847: the member's subpaths; normalization writes one in `subpath`.
                 subpath: None,
+                subpaths,
+                roles: member.roles,
                 default_branch: None,
             });
         }
@@ -731,7 +735,10 @@ impl ProjectService<'_> {
             skills: declaration.skills,
             platform_matrix: declaration.platform_matrix,
             supervision: existing_project.as_ref().and_then(|project| project.spec.supervision.clone()),
-            issue_source_bindings: Vec::new(),
+            issue_source_bindings: declaration
+                .issue_source_bindings
+                .or_else(|| existing_project.as_ref().map(|project| project.spec.issue_source_bindings.clone()))
+                .unwrap_or_default(),
             repositories: members,
             dispatch_policy: declaration
                 .dispatch_policy
@@ -1840,9 +1847,7 @@ pub async fn snapshot_project_repositories_from_project(
                 if snapshot.2 != default_ref {
                     unresolved.push(format!("repository {} has conflicting project default branches", entry.repo));
                 }
-                if let Some(subpath) = &entry.subpath {
-                    snapshot.3.insert(subpath.clone());
-                }
+                snapshot.3.extend(entry.all_subpaths());
             }
             None => unresolved.push(format!("repository {}: unavailable", entry.repo)),
         }

@@ -31,6 +31,7 @@ fn spec(name: &str, parent: Option<&str>) -> ProjectSpec {
             alias: None,
             roles: Default::default(),
             subpath: None,
+            subpaths: Vec::new(),
             default_branch: None,
         }])
         .build()

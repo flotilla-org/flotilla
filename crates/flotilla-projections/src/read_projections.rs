@@ -834,11 +834,8 @@ impl ReadProjections<'_> {
             let conflicts = project.metadata.merge.as_ref().map(|merge| merge.conflicts.keys().cloned().collect()).unwrap_or_default();
             let mut project_repositories = BTreeMap::<RepositoryKey, BTreeSet<String>>::new();
             for repository in project.spec.repositories {
-                if let Some(subpath) = repository.subpath {
-                    project_repositories.entry(repository.repo).or_default().insert(subpath);
-                } else {
-                    project_repositories.entry(repository.repo).or_default();
-                }
+                let subpaths = repository.all_subpaths();
+                project_repositories.entry(repository.repo).or_default().extend(subpaths);
             }
             let repositories = project_repositories
                 .into_iter()

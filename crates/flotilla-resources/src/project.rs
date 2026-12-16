@@ -314,10 +314,31 @@ pub struct ProjectRepositorySpec {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     #[builder(default)]
     pub roles: BTreeSet<ProjectRepositoryRole>,
+    /// The member's one subpath. Normalization writes a single subpath here, so a build
+    /// older than `subpaths` reads the member as it always has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subpath: Option<String>,
+    /// The member's subpaths when it has two or more (#4847: a Project lists a repository
+    /// once, with several subpaths). Readers take the union with `subpath`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[builder(default)]
+    pub subpaths: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_branch: Option<String>,
+}
+
+impl ProjectRepositorySpec {
+    /// Every subpath the member names, `subpath` and `subpaths` together, in order and
+    /// distinct. Empty means the whole repository.
+    pub fn all_subpaths(&self) -> Vec<String> {
+        let mut all = Vec::new();
+        for subpath in self.subpath.iter().chain(&self.subpaths) {
+            if !all.contains(subpath) {
+                all.push(subpath.clone());
+            }
+        }
+        all
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -511,7 +532,20 @@ pub fn normalize_project_spec(mut spec: ProjectSpec) -> Result<ProjectSpec, Stri
                 return Err("charter store requires the ops role".into());
             }
         }
-        repository.subpath = repository.subpath.take().map(normalize_subpath).transpose()?;
+        let mut subpaths = Vec::new();
+        for subpath in repository.subpath.take().into_iter().chain(std::mem::take(&mut repository.subpaths)) {
+            let subpath = normalize_subpath(subpath)?;
+            if subpaths.contains(&subpath) {
+                return Err(format!("project repository {} names subpath `{subpath}` twice", repository.repo));
+            }
+            subpaths.push(subpath);
+        }
+        subpaths.sort();
+        if subpaths.len() == 1 {
+            repository.subpath = subpaths.pop();
+        } else {
+            repository.subpaths = subpaths;
+        }
         repository.default_branch =
             repository.default_branch.take().map(|branch| required_value(branch, "repositories[].default_branch")).transpose()?;
         repository.alias = repository.alias.take().map(|alias| required_value(alias, "repositories[].alias")).transpose()?;
@@ -539,10 +573,10 @@ pub fn normalize_project_spec(mut spec: ProjectSpec) -> Result<ProjectSpec, Stri
     if spec.issue_source_bindings.windows(2).any(|pair| pair[0].source == pair[1].source) {
         return Err("project contains duplicate issue source declarations".to_string());
     }
-    spec.repositories.sort_by(|left, right| (&left.repo, &left.subpath).cmp(&(&right.repo, &right.subpath)));
-    if let Some(pair) = spec.repositories.windows(2).find(|pair| pair[0].repo == pair[1].repo && pair[0].subpath == pair[1].subpath) {
+    spec.repositories.sort_by(|left, right| left.repo.cmp(&right.repo));
+    if let Some(pair) = spec.repositories.windows(2).find(|pair| pair[0].repo == pair[1].repo) {
         return Err(format!(
-            "project contains duplicate repository and subpath entries: aliases `{}` and `{}` both resolve to repository {}",
+            "project lists repository {2} twice (aliases `{0}` and `{1}`); give it one entry with several subpaths",
             pair[0].alias.as_deref().unwrap_or("<none>"),
             pair[1].alias.as_deref().unwrap_or("<none>"),
             pair[0].repo
@@ -699,6 +733,7 @@ mod tests {
                 alias: None,
                 roles: BTreeSet::new(),
                 subpath: None,
+                subpaths: Vec::new(),
                 default_branch: None,
             }],
             dispatch_policy: Some(DispatchPolicy::builder().stale_after_seconds(0).build()),
@@ -720,6 +755,7 @@ mod tests {
             alias: Some(alias.to_string()),
             roles: BTreeSet::from([ProjectRepositoryRole::Code]),
             subpath: None,
+            subpaths: Vec::new(),
             default_branch: None,
         };
         let spec = ProjectSpec {

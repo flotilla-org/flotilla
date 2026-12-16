@@ -723,7 +723,11 @@ fn format_crew_list_human(response: &CrewListResponse) -> String {
                 repository.key,
                 repository.alias.as_deref().unwrap_or("-"),
                 roles,
-                repository.subpath.as_deref().unwrap_or("-"),
+                if repository.subpaths.is_empty() {
+                    repository.subpath.clone().unwrap_or_else(|| "-".to_string())
+                } else {
+                    repository.subpaths.join(",")
+                },
                 repository.default_branch.as_deref().unwrap_or("-"),
                 repository.remotes.join(", ")
             );

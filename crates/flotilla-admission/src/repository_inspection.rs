@@ -353,6 +353,7 @@ mod tests {
                 alias: Some("ops".into()),
                 roles: BTreeSet::from([ProjectRepositoryRole::Ops]),
                 subpath: None,
+                subpaths: Vec::new(),
                 default_branch: None,
             }])
             .build();

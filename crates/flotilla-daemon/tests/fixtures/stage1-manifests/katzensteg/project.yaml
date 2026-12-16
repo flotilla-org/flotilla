@@ -1,0 +1,20 @@
+name: katzensteg
+members:
+  # The one tree (#4847): katzensteg is its subpath katzensteg.
+  - alias: katzensteg
+    url: https://github.com/flotilla-org/flotilla
+    roles: [code]
+    subpath: katzensteg
+  - alias: pi
+    url: https://github.com/flotilla-org/pi
+    roles: [code]
+  - alias: ops
+    url: https://forgejo.lab.flotilla.work/robert/ops
+    roles: [ops, knowledge]
+# Issue transfer is deferred: this Project's issues stay in its old repositories, named here as
+# added issue sources. The tree's own issues belong to the flotilla Project, so it is excluded.
+issue_source_bindings:
+  - source: {service: 'https://github.com', scope: flotilla-org/flotilla}
+    exclude: true
+  - source: {service: 'https://github.com', scope: flotilla-org/katzensteg}
+    alias: katzensteg
