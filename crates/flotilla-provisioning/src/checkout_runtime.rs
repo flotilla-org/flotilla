@@ -291,21 +291,14 @@ async fn cleanup_convoy_checkout_parents(runner: &dyn CommandRunner, target: &Pa
     }
 }
 
-/// The names `path` holds, at most a few of them, read through `runner`; `None` when unreadable.
+/// The names `path` holds, read through `runner`; `None` when unreadable.
 async fn remaining_entries(runner: &dyn CommandRunner, path: &Path) -> Option<Vec<String>> {
-    const SHOWN: usize = 8;
     let listed = path.to_string_lossy();
     let output = runner.run_output("ls", &["-A", "--", &listed], Path::new("/"), &ChannelLabel::Default).await.ok()?;
     if !output.success() {
         return None;
     }
-    let names = output.stdout.lines().filter(|name| !name.is_empty()).map(str::to_owned).collect::<Vec<_>>();
-    let more = names.len().saturating_sub(SHOWN);
-    let mut shown = names.into_iter().take(SHOWN).collect::<Vec<_>>();
-    if more > 0 {
-        shown.push(format!("{more} more"));
-    }
-    Some(shown)
+    Some(output.stdout.lines().filter(|name| !name.is_empty()).map(str::to_owned).collect())
 }
 
 pub async fn sweep_host_empty_convoy_directories(

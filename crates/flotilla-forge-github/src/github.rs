@@ -115,14 +115,7 @@ fn failure_message(status: u16, body: &str, stderr: &str) -> String {
     let forge = serde_json::from_str::<serde_json::Value>(body)
         .ok()
         .and_then(|document| document.get("message").and_then(|message| message.as_str()).map(str::to_owned))
-        .unwrap_or_else(|| {
-            const SHOWN: usize = 200;
-            let body = body.trim();
-            match body.char_indices().nth(SHOWN) {
-                Some((end, _)) => format!("{}…", &body[..end]),
-                None => body.to_owned(),
-            }
-        });
+        .unwrap_or_else(|| body.trim().to_owned());
     let mut message = format!("HTTP {status}");
     if !forge.is_empty() {
         message.push_str(": ");
