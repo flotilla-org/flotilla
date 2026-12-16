@@ -437,9 +437,27 @@ pub fn append_convoy_work_context(
         let checkouts = work_dir.map(|dir| multi_repository_checkouts(&convoy.spec, repository_refs, dir)).unwrap_or_default();
         for repository in convoy.spec.repositories.iter().filter(|repository| repository_refs.contains(&repository.repo_ref)) {
             content.push_str(&format!("  - `{}` — {} (target `{}`)\n", repository.repo_ref, repository.url, repository.target_ref));
-            if let Some((_, path)) = checkouts.iter().find(|(checked_out, _)| checked_out.repo_ref == repository.repo_ref) {
+            let checkout = checkouts.iter().find(|(checked_out, _)| checked_out.repo_ref == repository.repo_ref).map(|(_, path)| path);
+            if let Some(path) = checkout {
                 let branch = convoy.spec.r#ref.as_deref().map(|branch| format!(", branch `{branch}`")).unwrap_or_default();
                 content.push_str(&format!("    checkout `{path}`{branch}, remote {}\n", repository.url));
+            }
+            // #4847: the checkout holds the whole repository; the Project is its subpaths.
+            if !repository.subpaths.is_empty() {
+                let subpaths = repository
+                    .subpaths
+                    .iter()
+                    .map(|subpath| match (checkout, work_dir) {
+                        (Some(path), _) => format!("`{subpath}` (`{path}/{subpath}`)"),
+                        (None, Some(dir)) if repository.subpaths.len() == 1 && checkouts.is_empty() => format!("`{subpath}` (`{dir}`)"),
+                        _ => format!("`{subpath}`"),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let label = if repository.subpaths.len() == 1 { "Project subpath" } else { "Project subpaths" };
+                content.push_str(&format!(
+                    "    {label} {subpaths}: the checkout holds the whole repository, and the Project is this part of it. Start and keep your work there.\n"
+                ));
             }
         }
         if let Some(dir) = work_dir.filter(|_| !checkouts.is_empty()) {
@@ -2285,6 +2303,42 @@ mod tests {
             content.contains("checkout `/work/convoy/feature/gadgets`, branch `feature`, remote https://github.com/flotilla-org/gadgets")
         );
         assert!(content.contains("`/work/convoy/feature` is the common parent of these checkouts"));
+    }
+
+    // #4847: a Project bound at a subpath has its checkout hold the whole repository; the brief
+    // names the subpath and where it is, at the session's work directory for a single
+    // repository and beneath each checkout for several.
+    #[test]
+    fn work_context_names_the_projects_subpaths() {
+        let (mut convoy, first) = convoy_brief_fixture();
+        convoy.spec.repositories[0].subpaths = vec!["flotilla".into()];
+        let mut single = String::new();
+        append_convoy_work_context(&mut single, &convoy, std::slice::from_ref(&first), &BTreeMap::new(), Some("/work/batch/flotilla"));
+        assert!(
+            single.contains("    Project subpath `flotilla` (`/work/batch/flotilla`): the checkout holds the whole repository"),
+            "{single}"
+        );
+
+        let mut second_repository = convoy.spec.repositories[0].clone();
+        let second = RepositoryKey("repo_gadgets".to_string());
+        second_repository.repo_ref = second.clone();
+        second_repository.workspace_slug = "gadgets".into();
+        second_repository.subpaths = vec!["cleat".into(), "rigging".into()];
+        convoy.spec.repositories[0].workspace_slug = "widgets".into();
+        convoy.spec.repositories.push(second_repository);
+        let mut multi = String::new();
+        append_convoy_work_context(&mut multi, &convoy, &[first, second], &BTreeMap::new(), Some("/work/batch"));
+        assert!(multi.contains("    Project subpath `flotilla` (`/work/batch/widgets/flotilla`)"), "{multi}");
+        assert!(
+            multi.contains("    Project subpaths `cleat` (`/work/batch/gadgets/cleat`), `rigging` (`/work/batch/gadgets/rigging`)"),
+            "{multi}"
+        );
+
+        convoy.spec.repositories.truncate(1);
+        convoy.spec.repositories[0].subpaths = Vec::new();
+        let mut whole = String::new();
+        append_convoy_work_context(&mut whole, &convoy, &[convoy.spec.repositories[0].repo_ref.clone()], &BTreeMap::new(), Some("/work"));
+        assert!(!whole.contains("Project subpath"), "a whole-repository Project names none: {whole}");
     }
 
     #[test]

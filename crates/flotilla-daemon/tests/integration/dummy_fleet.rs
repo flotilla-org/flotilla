@@ -2036,3 +2036,45 @@ async fn an_ops_entry_with_a_field_this_build_does_not_declare_is_applied_and_th
         logs.text()
     );
 }
+
+// Behaviour (#4847 D4): a Project bound at a subpath of its repository starts its crews
+// in that subpath, and their brief names it. The checkout is the whole repository at its
+// root; the crew's session works in the Project's part of it.
+#[tokio::test(start_paused = true)]
+async fn a_crew_of_a_project_bound_at_a_subpath_starts_there() {
+    use flotilla_resources::{Project, ProjectRepositoryRole, ProjectRepositorySpec, TerminalSessionSource};
+
+    let fleet = TestDaemon::builder().agent("turn_delay_ms = 600000").start().await;
+    let forge = catalog::forge(&catalog_forge_url(&fleet).await);
+    let repository = catalog::repository(&forge).expect("repository");
+    let declared = flotilla_resources::ProjectSpec::builder()
+        .display_name("Api".to_string())
+        .default_workflow_ref(CrewMix::Coder.workflow_name().to_string())
+        .repositories(vec![ProjectRepositorySpec {
+            charter_store: None,
+            repo: repository.key(),
+            alias: Some("api".into()),
+            roles: std::collections::BTreeSet::from([ProjectRepositoryRole::Code]),
+            subpath: Some("services/api".into()),
+            default_branch: Some("main".into()),
+        }])
+        .build();
+    fleet.apply::<Project>("api", declared).await;
+    fleet.apply::<WorkflowTemplate>("in-the-subpath", CrewMix::Coder.workflow(LONG_RUNNER_TURNS)).await;
+    let mut start = catalog::dispatch("in-the-subpath", "in-the-subpath", DUMMY_FULFILMENT_KIND);
+    let CommandAction::ConvoyStart { intent } = &mut start else { unreachable!("a convoy start") };
+    intent.project_ref = "api".into();
+    let created = fleet.execute(start).await;
+    assert!(matches!(created, CommandValue::ConvoyStarted { .. }), "{created:?}");
+
+    let session = fleet.wait("the coder's session", |session: &ResourceObject<TerminalSession>| session.spec.role == "coder").await;
+    assert!(session.spec.cwd.ends_with("/services/api"), "the session starts in the subpath: {}", session.spec.cwd);
+    let TerminalSessionSource::Agent { brief, .. } = &session.spec.source else { panic!("an agent session") };
+    // The brief rendered for this cwd names the subpath (covered in flotilla-agent; the dummy
+    // environment holds the written brief out of reach). Its copy sits at the checkout's root.
+    assert!(
+        brief.copies.iter().all(|copy| format!("{}/services/api", copy.trim_end_matches('/')) == session.spec.cwd),
+        "the checkout is the whole repository: {:?}",
+        brief.copies
+    );
+}

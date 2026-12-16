@@ -454,9 +454,8 @@ pub(crate) fn resolve_frozen_sources(
                 entry.repository == repository
                     || flotilla_resources::crew_defaults::source_repository_path(repository) == Some(entry.repository.as_str())
             };
-            let within = |paths: &[String]| {
-                paths.iter().any(|path| flotilla_resources::crew_defaults::path_within_source(&entry.path, path))
-            };
+            let within =
+                |paths: &[String]| paths.iter().any(|path| flotilla_resources::crew_defaults::path_within_source(&entry.path, path));
             let mut resolved = source.clone();
             resolved.revision = entry.revision.clone();
             resolved.moved_from = Vec::new();
@@ -531,19 +530,19 @@ pub(crate) struct SkillBundleInspection {
 fn source_is_valid(source: &SkillSource) -> bool {
     source.moved_from.iter().all(|former| repository_is_valid(&former.repository) && paths_are_valid(&former.paths))
         && !(source.name.is_empty()
-        || source.name == "."
-        || source.name == ".."
-        || source.name.contains('/')
-        || source.name.contains('\\')
-        || source.name.chars().any(|character| matches!(character, '\r' | '\n'))
-        || !repository_is_valid(&source.repository)
-        || source.credential.as_ref().is_some_and(|credential| {
-            credential.is_empty()
-                || credential.contains('/')
-                || credential.contains('\\')
-                || credential.chars().any(|character| matches!(character, '\r' | '\n'))
-        })
-        || !paths_are_valid(&source.paths))
+            || source.name == "."
+            || source.name == ".."
+            || source.name.contains('/')
+            || source.name.contains('\\')
+            || source.name.chars().any(|character| matches!(character, '\r' | '\n'))
+            || !repository_is_valid(&source.repository)
+            || source.credential.as_ref().is_some_and(|credential| {
+                credential.is_empty()
+                    || credential.contains('/')
+                    || credential.contains('\\')
+                    || credential.chars().any(|character| matches!(character, '\r' | '\n'))
+            })
+            || !paths_are_valid(&source.paths))
 }
 
 /// A repository without embedded HTTP credentials.
@@ -892,7 +891,13 @@ pub(crate) mod tests {
         write(tree.path(), "cleat/skills/beta/SKILL.md", &skill_md("beta", "cleat after the move"));
         let after = commit(tree.path(), "after");
         let manifest = |moved: bool| {
-            let former = |repository: &Source| if moved { serde_json::json!([{"repository": repository.repository(), "paths": ["skills"]}]) } else { serde_json::json!([]) };
+            let former = |repository: &Source| {
+                if moved {
+                    serde_json::json!([{"repository": repository.repository(), "paths": ["skills"]}])
+                } else {
+                    serde_json::json!([])
+                }
+            };
             serde_json::json!({"schema_version": 5, "sources": [
                 {"name": "flotilla", "repository": tree.repository(), "revision": after, "paths": ["flotilla/skills"], "moved_from": former(&tree)},
                 {"name": "cleat", "repository": tree.repository(), "revision": after, "paths": ["cleat/skills"], "moved_from": former(&cleat)},
@@ -911,10 +916,8 @@ pub(crate) mod tests {
             name: name.into(),
             path: path.into(),
         };
-        let frozen_before = vec![
-            entry("flotilla", &tree, &before, "alpha", "skills/alpha"),
-            entry("cleat", &cleat, &cleat_before, "beta", "skills/beta"),
-        ];
+        let frozen_before =
+            vec![entry("flotilla", &tree, &before, "alpha", "skills/alpha"), entry("cleat", &cleat, &cleat_before, "beta", "skills/beta")];
         let frozen_after = vec![
             entry("flotilla", &tree, &after, "alpha", "flotilla/skills/alpha"),
             entry("cleat", &tree, &after, "beta", "cleat/skills/beta"),
