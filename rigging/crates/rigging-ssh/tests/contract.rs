@@ -449,8 +449,7 @@ async fn ambient_operator_configuration() {
     isolated_child(&f, "ambient_operator_configuration", "").await;
 }
 
-async fn isolated_child(f: &Fixture, test: &str, shim: &str) {
-    use std::os::unix::fs::PermissionsExt;
+async fn isolated_child(f: &Fixture, test: &str, shim_mode: &str) {
     let Target::Pinned { host, port, user, host_key, identity_file } = &f.target else { unreachable!() };
     let known_hosts = f.path("operator_known_hosts");
     std::fs::write(&known_hosts, format!("[{host}]:{port} {host_key}\n")).unwrap();
@@ -460,9 +459,10 @@ async fn isolated_child(f: &Fixture, test: &str, shim: &str) {
     std::fs::create_dir(&bin).unwrap();
     // Process boundary shim supplies an isolated operator config to the real
     // OpenSSH executable; all authentication, multiplexing and exec remain real.
-    let ssh = bin.join("ssh");
-    std::fs::write(&ssh, format!("#!/bin/sh\n{shim}\nexec /usr/bin/ssh -F \"$RIGGING_TEST_OPERATOR_CONFIG\" \"$@\"\n")).unwrap();
-    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o700)).unwrap();
+    // Symlink to a checked-in script: nothing is written then exec'd in this
+    // multithreaded process, so no inherited write fd can cause ETXTBSY.
+    let shim_script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/shims/ssh");
+    std::os::unix::fs::symlink(shim_script, bin.join("ssh")).unwrap();
     let mut paths = vec![bin];
     paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
     let output = tokio::process::Command::new(std::env::current_exe().unwrap())
@@ -470,6 +470,7 @@ async fn isolated_child(f: &Fixture, test: &str, shim: &str) {
         .env("RIGGING_AMBIENT_CHILD", "1")
         .env("RIGGING_TEST_FIXTURE", f.dir.path())
         .env("RIGGING_TEST_OPERATOR_CONFIG", &config)
+        .env("RIGGING_TEST_SHIM_MODE", shim_mode)
         .env("PATH", std::env::join_paths(paths).unwrap())
         .kill_on_drop(true)
         .output()
@@ -518,25 +519,7 @@ async fn concurrent_first_opens_are_independent() {
         return;
     }
     let f = Fixture::new().await;
-    isolated_child(
-        &f,
-        "concurrent_first_opens_are_independent",
-        r#"
-for argument do
-    case "$argument" in
-        *slow-target*)
-            touch "$RIGGING_TEST_FIXTURE/entered"
-            count=0
-            while [ ! -f "$RIGGING_TEST_FIXTURE/release" ] && [ "$count" -lt 100 ]; do
-                sleep 0.05
-                count=$((count + 1))
-            done
-            ;;
-    esac
-done
-"#,
-    )
-    .await;
+    isolated_child(&f, "concurrent_first_opens_are_independent", "stall-slow-target").await;
 }
 
 // Public session/listener values may outlive the runtime. Dropping them then
