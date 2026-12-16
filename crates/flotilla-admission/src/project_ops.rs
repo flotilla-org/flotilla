@@ -1427,6 +1427,8 @@ impl ProjectService<'_> {
                     .collect::<Result<Vec<_>, _>>()?,
                 None => all_code.to_vec(),
             };
+            // #4847: aliases bound at subpaths of one repository name it once.
+            let targets = flotilla_resources::distinct_repositories(targets);
             if targets.is_empty() {
                 return Err(format!("{} has no code-role repositories to target", file.path));
             }

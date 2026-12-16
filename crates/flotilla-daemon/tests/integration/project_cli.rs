@@ -2509,3 +2509,120 @@ async fn image_check_command_reads_the_ref_and_reports_its_build() {
     assert!(defaulted.reused);
     assert_eq!(defaulted.build.expect("build").name, build.name);
 }
+
+// #4847 D5: a Project moved onto another repository leaves its standing role's ensure and
+// workflow template on the old key until its operational entries are materialized again. The
+// role reports the drift, naming both; a roll refuses to admit onto the old key and says what to
+// do; once a refresh materializes the entries onto the new repository, the roll moves the role
+// onto it.
+#[tokio::test(start_paused = true)]
+async fn a_project_moved_onto_another_repository_drifts_its_standing_role_until_rolled_onto_it() {
+    tokio::time::timeout(Duration::from_secs(30), moved_project_scenario())
+        .await
+        .expect("the moved project's standing role must roll within thirty seconds");
+}
+
+async fn moved_project_scenario() {
+    const NAMESPACE: &str = "moved-project";
+    let (daemon, backend, _config, _runtime, tmp) = start_daemon_in(NAMESPACE).await;
+    let ops_spec = RepositorySpec::remote("https://github.com/example/moved-ops").expect("ops spec");
+    daemon
+        .set_repository_inspector(Arc::new(DeclarationInspector {
+            host_ref: daemon.local_host_id().expect("local host").to_string(),
+            bootstrap: ops_spec.clone(),
+            commit: Arc::new(RwLock::new("ops-commit".to_string())),
+        }))
+        .await;
+    let declaration = |url: &str| {
+        format!("name: demo\nmembers:\n  - alias: app\n    url: {url}\n    roles: [code]\n  - alias: operations\n    url: https://github.com/example/moved-ops\n    roles: [ops]\n")
+    };
+    std::fs::write(tmp.path().join("project.yaml"), declaration("https://github.com/example/app")).expect("write declaration");
+    std::fs::write(
+        tmp.path().join("govern.entry"),
+        "---\nkind: workflow_template\nname: govern\nrepos: [app]\n---\nvessels:\n  - name: work\n    crew:\n      - role: verify\n        command: cargo check\n        promises:\n          - kind: decision-ledger\n            owner: verify\n",
+    )
+    .expect("write workflow");
+    std::fs::write(tmp.path().join("governor.entry"), "---\nkind: ensure\nrole: governor\nrepos: [app]\n---\nworkflow: govern\n")
+        .expect("write ensure");
+    let mut rx = daemon.subscribe();
+    let registered =
+        execute_project_command(&daemon, &mut rx, CommandAction::ProjectRegister { target: tmp.path().to_string_lossy().into_owned() })
+            .await;
+    assert!(matches!(registered, CommandValue::ProjectRegistered { .. }), "{registered:?}");
+    let resolve_default_branches = || async {
+        let repositories = backend.listed::<Repository>();
+        for source in repositories.local(NAMESPACE).await.expect("list repositories") {
+            if source.status.as_ref().and_then(|status| status.default_branch.as_ref()).is_none() {
+                repositories
+                    .set_status(
+                        NAMESPACE,
+                        &source.metadata.name,
+                        &source.metadata.resource_version,
+                        &RepositoryStatus { default_branch: Some("main".to_string()), ..Default::default() },
+                    )
+                    .await
+                    .expect("resolve repository default branch");
+            }
+        }
+    };
+    resolve_default_branches().await;
+    backend
+        .keyed::<flotilla_resources::FleetDesignation>()
+        .create(
+            NAMESPACE,
+            &InputMeta::builder().name(flotilla_resources::FLEET_DESIGNATION_NAME.to_string()).build(),
+            flotilla_resources::FleetDesignationSpec { fleet: Some("lab".into()), project: "demo".into(), image_cache: None },
+        )
+        .await
+        .expect("designate the fleet");
+    daemon.reconcile_convoy_ensures_once(NAMESPACE).await.expect("admit the standing role");
+    let role = || async {
+        flotilla_projections::ports::StandingRoles::reading(&*daemon, NAMESPACE, "demo", "governor").await.expect("the standing role reads")
+    };
+    let first = role().await.convoy_ref.expect("the first generation");
+    assert!(role().await.last_failure.is_none(), "{:?}", role().await.last_failure);
+    let ensure_name =
+        backend.listed::<ConvoyEnsure>().definitions(NAMESPACE).await.expect("ensures").into_iter().next().expect("ensure").metadata.name;
+    let old_key = RepositorySpec::remote("https://github.com/example/app").expect("old").key();
+    let new_key = RepositorySpec::remote("https://github.com/example/tree").expect("new").key();
+
+    // The Project moves onto the tree, as a registration whose entries could not be read here leaves it.
+    let projects = backend.keyed::<Project>();
+    let project = projects.get(NAMESPACE, "demo").await.expect("project");
+    let mut moved = project.spec.clone();
+    moved.repositories.iter_mut().find(|member| member.repo == old_key).expect("app member").repo = new_key.clone();
+    backend
+        .keyed::<Repository>()
+        .create(
+            NAMESPACE,
+            &InputMeta::builder().name(new_key.to_string()).build(),
+            RepositorySpec::remote("https://github.com/example/tree").expect("tree"),
+        )
+        .await
+        .expect("the tree's repository");
+    resolve_default_branches().await;
+    backend
+        .listed::<Project>()
+        .apply(NAMESPACE, ApplyMeta::of(&InputMeta::from(&project.metadata)), moved)
+        .await
+        .expect("move the project");
+
+    let drift = role().await.last_failure.expect("the moved project's role drifts");
+    assert!(drift.starts_with("ConfigDrift: "), "{drift}");
+    assert!(drift.contains(&format!("repository {old_key} is no longer a member of project demo")), "{drift}");
+    assert!(drift.contains(&format!("workflow template demo--govern names repository {old_key}")), "{drift}");
+    let refused = daemon.roll_convoy_ensure(NAMESPACE, &ensure_name).await.expect_err("no roll onto the old key");
+    assert!(refused.contains("refresh project demo"), "{refused}");
+
+    std::fs::write(tmp.path().join("project.yaml"), declaration("https://github.com/example/tree")).expect("move the declaration");
+    let refreshed = execute_project_command(&daemon, &mut rx, CommandAction::ProjectRefresh { name: "demo".into() }).await;
+    assert!(matches!(refreshed, CommandValue::ProjectRefreshed { .. }), "{refreshed:?}");
+    let drift = role().await.last_failure.expect("the role still runs its old generation");
+    assert!(drift.contains(&format!("repository added: {new_key}")) && !drift.contains("no longer a member"), "{drift}");
+    let rolled = daemon.roll_convoy_ensure(NAMESPACE, &ensure_name).await.expect("roll onto the tree");
+    let second = role().await.convoy_ref.expect("the next generation");
+    assert_ne!(second, first, "{rolled}");
+    let convoy = backend.listed::<Convoy>().get(NAMESPACE, &second).await.expect("the next generation's convoy");
+    assert_eq!(convoy.spec.repositories.iter().map(|repository| &repository.repo_ref).collect::<Vec<_>>(), [&new_key]);
+    assert!(role().await.last_failure.is_none(), "{:?}", role().await.last_failure);
+}

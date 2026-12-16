@@ -358,10 +358,11 @@ impl EnsureReconciler {
                 .map(|open| open.reason),
             _ => None,
         };
-        let drift = live
-            .map(|convoy| generation_changes(&ensure.spec, convoy))
-            .filter(|changes| !changes.is_empty())
-            .map(|changes| format!("ConfigDrift: {}", changes.join("; ")));
+        let drift = match live {
+            Some(convoy) => ensure_drift(&*self.reads.projects, &*self.reads.workflows, namespace, ensure, convoy).await?,
+            None => Vec::new(),
+        };
+        let drift = (!drift.is_empty()).then(|| format!("ConfigDrift: {}", drift.join("; ")));
         let last_failure = declaration_refused(&*self.reads.projects, namespace, ensure)
             .await?
             .map(|refused| format!("DeclarationRefused: {refused}"))
@@ -554,6 +555,16 @@ impl EnsurePass<'_> {
             .max_by_key(|convoy| convoy.spec.generation)
             .ok_or_else(|| format!("ConvoyEnsure/{name} has no running convoy on this host"))?;
         self.observe_ensure_config_drift(namespace, &ensure, &convoy).await?;
+        // A declaration still naming repositories its Project left would be admitted onto them
+        // (#4847): its operational entries must be materialized again first.
+        let stale = membership_drift(&*self.reads.projects, &*self.reads.workflows, namespace, &ensure).await?;
+        if !stale.is_empty() {
+            return Err(format!(
+                "ConvoyEnsure/{name} {}; refresh project {} so its operational entries move onto its repositories, then roll",
+                stale.join("; "),
+                ensure.spec.project_ref
+            ));
+        }
         if generation_changes(&ensure.spec, &convoy).is_empty() {
             return Ok(format!("ConvoyEnsure/{name} has no configuration drift"));
         }
@@ -898,7 +909,7 @@ impl EnsurePass<'_> {
         ensure: &ResourceObject<ConvoyEnsure>,
         convoy: &ResourceObject<ResourceConvoy>,
     ) -> Result<(), String> {
-        let changes = generation_changes(&ensure.spec, convoy);
+        let changes = ensure_drift(&*self.reads.projects, &*self.reads.workflows, namespace, ensure, convoy).await?;
         // Only the convoy's authority host raises runtime attention.
         match self.reads.convoys.get(namespace, &convoy.metadata.name).await {
             Ok(_) => {}
@@ -1093,6 +1104,49 @@ async fn standing_reading(
 }
 
 /// The refusal `ensure`'s project declaration carries, if any: its ensures are refused with it.
+/// How `ensure`'s declaration and the workflow template it runs name repositories its Project no
+/// longer lists (#4847); none when its Project is not found.
+async fn membership_drift(
+    projects: &dyn KindKeyed<Project>,
+    workflows: &dyn KindKeyed<WorkflowTemplate>,
+    namespace: &str,
+    ensure: &ResourceObject<ConvoyEnsure>,
+) -> Result<Vec<String>, String> {
+    let project = match projects.get(namespace, &ensure.spec.project_ref).await {
+        Ok(project) => project,
+        Err(ResourceError::NotFound { .. }) => return Ok(Vec::new()),
+        Err(error) => return Err(error.to_string()),
+    };
+    let mut workflow = None;
+    if !ensure.spec.workflow_ref.is_empty() {
+        for name in [materialized_workflow_name(&ensure.spec.project_ref, &ensure.spec.workflow_ref), ensure.spec.workflow_ref.clone()] {
+            match workflows.get(namespace, &name).await {
+                Ok(found) => {
+                    workflow = Some((name, found.spec));
+                    break;
+                }
+                Err(ResourceError::NotFound { .. }) => {}
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+    }
+    Ok(flotilla_resources::membership_changes(&ensure.spec, &project.spec, workflow.as_ref().map(|(name, spec)| (name.as_str(), spec))))
+}
+
+/// Every way `ensure` has drifted: from the configuration that admitted `convoy`, its current
+/// generation, and from its Project's repositories.
+async fn ensure_drift(
+    projects: &dyn KindKeyed<Project>,
+    workflows: &dyn KindKeyed<WorkflowTemplate>,
+    namespace: &str,
+    ensure: &ResourceObject<ConvoyEnsure>,
+    convoy: &ResourceObject<ResourceConvoy>,
+) -> Result<Vec<String>, String> {
+    let mut changes = generation_changes(&ensure.spec, convoy);
+    changes.extend(membership_drift(projects, workflows, namespace, ensure).await?);
+    Ok(changes)
+}
+
 async fn declaration_refused(
     projects: &dyn KindKeyed<Project>,
     namespace: &str,

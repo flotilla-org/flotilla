@@ -56,6 +56,44 @@ pub fn standing_branch(project: &str, role: &str) -> String {
     format!("{project}/{role}")
 }
 
+/// `repositories` in order, each named once: aliases bound at subpaths of one repository resolve
+/// to it once (#4847).
+pub fn distinct_repositories(repositories: Vec<RepositoryKey>) -> Vec<RepositoryKey> {
+    let mut seen = std::collections::BTreeSet::new();
+    repositories.into_iter().filter(|repository| seen.insert(repository.clone())).collect()
+}
+
+/// The repositories a standing role's declaration, or the workflow template it runs, names that its
+/// Project no longer lists, one line each: a Project moved onto another repository leaves them on
+/// the old key until its operational entries are materialized again (#4847). Empty when every
+/// repository is a member.
+pub fn membership_changes(
+    declared: &ConvoyEnsureSpec,
+    project: &crate::ProjectSpec,
+    workflow: Option<(&str, &crate::WorkflowTemplateSpec)>,
+) -> Vec<String> {
+    let members = project.repositories.iter().map(|member| &member.repo).collect::<std::collections::BTreeSet<_>>();
+    let mut changes = declared
+        .repositories
+        .iter()
+        .filter(|repository| !members.contains(repository))
+        .map(|repository| format!("repository {repository} is no longer a member of project {}", declared.project_ref))
+        .collect::<Vec<_>>();
+    if let Some((name, workflow)) = workflow {
+        let named = workflow
+            .repository_refs
+            .iter()
+            .flatten()
+            .chain(workflow.vessels.iter().flat_map(|vessel| vessel.repository_refs.iter().flatten()))
+            .filter(|repository| !members.contains(repository))
+            .collect::<std::collections::BTreeSet<_>>();
+        changes.extend(named.into_iter().map(|repository| {
+            format!("workflow template {name} names repository {repository}, no longer a member of project {}", declared.project_ref)
+        }));
+    }
+    changes
+}
+
 /// How the standing role `declared` differs from its current generation, `convoy`: the
 /// configuration that admitted it, and the branch it works on. Empty when nothing has drifted.
 pub fn generation_changes(declared: &ConvoyEnsureSpec, convoy: &crate::ResourceObject<crate::Convoy>) -> Vec<String> {
