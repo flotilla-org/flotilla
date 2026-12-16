@@ -276,6 +276,9 @@ impl Vcs for DummyVcs {
     }
 
     async fn clone_repository(&self, _url: &str, target: &Path) -> Result<(), String> {
+        if let Some(error) = &self.fleet.config.vcs.clone_error {
+            return Err(error.clone());
+        }
         self.run(&["mkdir", "-p", &target.to_string_lossy()]).await
     }
 

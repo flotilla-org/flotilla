@@ -719,7 +719,7 @@ impl ReconcilerWake {
                     .iter()
                     .filter(|record| record.name == spec.clone_ref || record.clone_name() == spec.clone_ref)
                     .max_by_key(|record| launch_number(&record.name))
-                    .and_then(|record| clone_retry(&record.reading, self.subscriptions.inner.clock.now()))
+                    .and_then(|record| clone_retry(&record.reading, record.requested_at))
                 else {
                     continue;
                 };
@@ -1468,7 +1468,13 @@ fn launch_number(name: &str) -> u32 {
 /// reads as retrying without progress until it does. A reading carries no first failure time, so
 /// its next try stands for it: a retrying clone stalls once it has not tried again within the
 /// ceiling's duration (it waits on a fact that has not come).
-fn clone_retry(reading: &LifecycleReading, now: DateTime<Utc>) -> Option<ControllerRetry> {
+///
+/// A launch whose attempts are spent, or that gave up, has no next try: its launch's request time
+/// (`requested`) stands for its first failure. The retry is read from the launch alone, never from
+/// the pass's clock, so every pass over an unchanged launch reads the same row and the stall noted
+/// from it is noted once (#4848): a time read afresh made each pass's note a new one, whose write
+/// woke the next pass.
+fn clone_retry(reading: &LifecycleReading, requested: DateTime<Utc>) -> Option<ControllerRetry> {
     match reading {
         LifecycleReading::Retrying { failures, next, .. } => Some(ControllerRetry {
             attempts: *failures,
@@ -1477,10 +1483,10 @@ fn clone_retry(reading: &LifecycleReading, now: DateTime<Utc>) -> Option<Control
         }),
         LifecycleReading::Exhausted { .. } => Some(ControllerRetry {
             attempts: RetryCeiling::default().attempts,
-            first_failure_at: now,
-            disposition: ControllerRetryDisposition::Retryable { next_attempt_at: now },
+            first_failure_at: requested,
+            disposition: ControllerRetryDisposition::Retryable { next_attempt_at: requested },
         }),
-        LifecycleReading::GaveUp { cause } => Some(ControllerRetry::terminal(None, now, cause.clone())),
+        LifecycleReading::GaveUp { cause } => Some(ControllerRetry::terminal(None, requested, cause.clone())),
         _ => None,
     }
 }
@@ -1568,8 +1574,9 @@ mod clone_retry_tests {
     #[test]
     fn clone_readings_judge_as_controller_retries() {
         let now = "2026-08-23T14:00:00Z".parse::<chrono::DateTime<Utc>>().expect("instant");
+        let requested = now - chrono::Duration::minutes(5);
         let ceiling = RetryCeiling::default();
-        let stall = |reading: LifecycleReading| clone_retry(&reading, now).map(|retry| retry.stall_reason(now, ceiling));
+        let stall = |reading: LifecycleReading| clone_retry(&reading, requested).map(|retry| retry.stall_reason(now, ceiling));
         assert_eq!(stall(LifecycleReading::Retrying { failures: 1, next: now, cause: "network".into() }), Some(None));
         let long_ago = now - chrono::Duration::from_std(ceiling.total_duration).expect("duration");
         assert_eq!(
