@@ -931,8 +931,7 @@ use one of the two fields, not both. A member with neither is the whole
 repository. Crews start at the checkout root, which holds the whole
 repository, and their brief names each of the Project's subpaths with its
 path from the work directory they start in (`./porthole`, or
-`./<checkout>/porthole` in a vessel of several checkouts); their capabilities
-card names the same paths in full.
+`./<checkout>/porthole` in a vessel of several checkouts).
 
 `issue_source_bindings` is authored as the Project spec holds it. Each binding
 has a `source` (`service` and `scope`), and may have `alias`, `filter`,

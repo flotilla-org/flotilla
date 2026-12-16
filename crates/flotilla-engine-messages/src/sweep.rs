@@ -372,11 +372,6 @@ impl MessagePrimitives {
                             report.reconciled += 1;
                             continue;
                         }
-                        // #4851: it ended after this pass read it; nothing is left to write.
-                        Err(error) if already_ended(&error) => {
-                            index.forget(&name);
-                            continue;
-                        }
                         Err(error) => tracing::warn!(message = %name, %error, "a committed receipt's deliver is refused"),
                     }
                 }
