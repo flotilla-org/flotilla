@@ -215,6 +215,44 @@ mod tests {
         assert!(logs.text().contains("INFO") && logs.text().contains("Forgejo authentication available"), "{}", logs.text());
     }
 
+    // #4853 D9: one factory serves every forge. A forge it holds no credential for fails each
+    // lookup while one it holds a credential for succeeds: the failure is that forge's, told once,
+    // and the other's success neither withdraws it nor is told as authentication come back.
+    #[tokio::test]
+    async fn one_forges_missing_credential_is_told_once_beside_anothers_success() {
+        let dir = tempfile::tempdir().expect("failed to create tempdir");
+        write_token(dir.path(), "daemon-token");
+        let config = TestConfig::new(&dir.path().join("flotilla"));
+        let factory = ForgejoIssueProviderFactory::default();
+        let (logging, logs) = flotilla_log_testkit::capture(tracing::Level::INFO);
+        let _logging = tracing::dispatcher::set_default(&logging);
+        let forge = |id: &str| {
+            flotilla_resources::ForgeSpec::builder()
+                .forge_id(id.into())
+                .kind(flotilla_resources::ForgeKind::Forgejo)
+                .hosts(std::collections::BTreeSet::from([format!("{id}.example")]))
+                .https_url(format!("https://{id}.example"))
+                .git_ssh_host(format!("{id}.example"))
+                .build()
+        };
+        let signed_in = EnvironmentBag::new()
+            .with(flotilla_discovery_api::EnvironmentAssertion::origin_forge(forge("lab")))
+            .with(flotilla_discovery_api::EnvironmentAssertion::auth_file("forgejo", dir.path().join("daemon-token")));
+        let unmapped = EnvironmentBag::new().with(flotilla_discovery_api::EnvironmentAssertion::origin_forge(forge("other")));
+        let probe = |bag: &EnvironmentBag| {
+            let bag = bag.clone();
+            let (factory, config) = (&factory, &config);
+            async move { factory.probe(&bag, config, &ExecutionEnvironmentPath::new("/repo"), Arc::new(MockRunner::new(vec![]))).await }
+        };
+        for _ in 0..3 {
+            assert!(probe(&signed_in).await.is_ok(), "the forge it signs in to");
+            assert!(probe(&unmapped).await.is_err(), "a forge it holds no credential for");
+        }
+        let told = logs.lines().into_iter().filter(|line| line.contains("Forgejo authentication")).collect::<Vec<_>>();
+        assert_eq!(told.len(), 1, "{}", logs.text());
+        assert!(told[0].contains("unavailable") && told[0].contains("forge=https://other.example"), "{}", told[0]);
+    }
+
     #[tokio::test]
     async fn forgejo_issue_provider_factory_descriptor() {
         let desc = ForgejoIssueProviderFactory::default().descriptor();

@@ -1,6 +1,7 @@
 //! Discovery-time Forgejo connection and credential resolution shared by
 //! the change-request and issue-tracker factories.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -15,26 +16,42 @@ use flotilla_resources::ForgeKind;
 
 use crate::{ForgejoAuth, ForgejoIssueProviderConfig, FORGEJO_AUTH_PROVIDER};
 
-/// The last Forgejo authentication failure one factory told: a standing failure is probed again
-/// by every lookup, and is told once, again only when it changes, and once more when it ends.
+/// The last Forgejo authentication failure one factory told, per forge: a standing failure is
+/// probed again by every lookup, and is told once, again only when it changes, and once more when
+/// it ends. A factory serves every forge, so each forge's failure is its own (#4853 D9): one
+/// forge's success says nothing of another's failure, and the two do not take turns being told.
 /// Held in memory by the factory; a restart tells it afresh.
 #[derive(Clone, Debug, Default)]
-pub struct AuthReport(Arc<Mutex<Option<String>>>);
+pub struct AuthReport(Arc<Mutex<BTreeMap<String, String>>>);
 
 impl AuthReport {
-    fn failed(&self, error: &str) {
+    fn failed(&self, forge: &str, error: &str) {
         let mut last = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if last.as_deref() != Some(error) {
-            tracing::warn!(%error, "Forgejo authentication unavailable");
-            *last = Some(error.to_owned());
+        if last.get(forge).map(String::as_str) != Some(error) {
+            tracing::warn!(%forge, %error, "Forgejo authentication unavailable");
+            last.insert(forge.to_owned(), error.to_owned());
         }
     }
 
-    fn resolved(&self) {
-        if self.0.lock().unwrap_or_else(PoisonError::into_inner).take().is_some() {
-            tracing::info!("Forgejo authentication available");
+    fn resolved(&self, forge: &str) {
+        if self.0.lock().unwrap_or_else(PoisonError::into_inner).remove(forge).is_some() {
+            tracing::info!(%forge, "Forgejo authentication available");
         }
     }
+}
+
+/// The forge a lookup is for, as its authentication is told: the Forge it names, else the
+/// configured Forgejo service.
+fn reported_forge(env: &EnvironmentBag, settings: &ProviderConfig) -> String {
+    if let Some(flotilla_config::forge_override::ForgeOverride::Forgejo { endpoint_url, .. }) = env.forge_override() {
+        return endpoint_url.trim_end_matches('/').to_owned();
+    }
+    env.find_origin_forge()
+        .map(|forge| forge.https_url.trim_end_matches('/').to_owned())
+        .or_else(|| {
+            settings.issue_tracker.forgejo.as_ref().and_then(|forgejo| forgejo.service_url.as_deref()).map(|url| url.trim().to_owned())
+        })
+        .unwrap_or_else(|| "Forgejo".to_owned())
 }
 
 /// Resolve the Forgejo connection and its transport off the async runtime,
@@ -47,6 +64,7 @@ pub async fn bounded_forgejo_provider_config(
     http: Arc<dyn HttpClient>,
     report: &AuthReport,
 ) -> Result<(ForgejoIssueProviderConfig, Arc<dyn HttpClient>), Vec<UnmetRequirement>> {
+    let forge = reported_forge(env, settings);
     let env = env.clone();
     let settings = settings.clone();
     let config = config.base_path().clone();
@@ -60,12 +78,12 @@ pub async fn bounded_forgejo_provider_config(
     // Told here, on the caller's task, rather than on the blocking thread that read the files.
     match resolved {
         Ok(resolved) => {
-            report.resolved();
+            report.resolved(&forge);
             Ok(resolved)
         }
         Err(Refused { unmet, auth }) => {
             if let Some(error) = auth {
-                report.failed(&error);
+                report.failed(&forge, &error);
             }
             Err(unmet)
         }

@@ -61,6 +61,48 @@ impl<T: ?Sized + Send + Sync + 'static> Factory for GuardedFactory<T> {
     }
 }
 
+/// Keeps a real forge factory off the dummy fleet's own forge, which the dummy change-request
+/// tracker claims (#4853 D9). The daemon holds no identity there, so a real Forgejo provider probed
+/// for it could only report its authentication unavailable, beside the real forges it does sign in
+/// to. Where execution is overridden the dummy tracker steps aside, and so does this refusal.
+pub(crate) struct OffDummyForge<T: ?Sized> {
+    inner: Box<ProviderFactory<T>>,
+    host: String,
+}
+
+impl<T: ?Sized + Send + Sync + 'static> OffDummyForge<T> {
+    pub(crate) fn wrap(inner: Box<ProviderFactory<T>>, host: &str) -> Box<ProviderFactory<T>> {
+        Box::new(Self { inner, host: host.to_owned() })
+    }
+}
+
+#[async_trait]
+impl<T: ?Sized + Send + Sync + 'static> Factory for OffDummyForge<T> {
+    type Descriptor = ProviderDescriptor;
+    type Output = T;
+
+    fn descriptor(&self) -> ProviderDescriptor {
+        self.inner.descriptor()
+    }
+
+    fn account_state(&self) -> Option<AccountState> {
+        self.inner.account_state()
+    }
+
+    async fn probe(
+        &self,
+        env: &EnvironmentBag,
+        config: &dyn ProviderConfigView,
+        repo_root: &ExecutionEnvironmentPath,
+        runner: Arc<dyn CommandRunner>,
+    ) -> Result<Arc<T>, Vec<UnmetRequirement>> {
+        if env.forge_override().is_none() && env.find_remote_host(&self.host).is_some() {
+            return Err(vec![UnmetRequirement::MissingRemoteHost(format!("{} (the dummy fleet's forge)", self.host))]);
+        }
+        self.inner.probe(env, config, repo_root, runner).await
+    }
+}
+
 pub(crate) struct ReadOnlyChangeRequests(Arc<dyn ChangeRequestTracker>);
 
 impl ReadOnlyChangeRequests {
