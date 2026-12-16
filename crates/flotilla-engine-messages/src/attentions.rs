@@ -48,7 +48,7 @@ impl Held {
     /// When it was raised; an unreadable time reads as now, so it never counts as long open.
     fn raised_at(&self) -> DateTime<Utc> {
         self.message.since().to_datetime().unwrap_or_else(|| {
-            tracing::debug!(message = self.message.name(), "an attention's time is unreadable; it reads as raised now");
+            tracing::debug!(message_name = self.message.name(), "an attention's time is unreadable; it reads as raised now");
             flotilla_resources::clock::now()
         })
     }
@@ -315,7 +315,7 @@ impl MessagePrimitives {
     async fn withdraw_open(&self, held: Vec<Held>) -> Result<(), String> {
         for held in held.into_iter().filter(Held::pending) {
             if held.home != self.home {
-                tracing::debug!(message = held.message.name(), home = %held.home, "an attention homed elsewhere is cleared there");
+                tracing::debug!(message_name = held.message.name(), home = %held.home, "an attention homed elsewhere is cleared there");
                 continue;
             }
             // The withdraw gate asks that the sender holds authority over the subject; the writer of

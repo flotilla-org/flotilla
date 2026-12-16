@@ -85,5 +85,8 @@ fn every_call_traces_caller_and_unspanned_calls_are_unattributed() {
     ] {
         assert!(logs.contains(field), "missing {field}: {logs}");
     }
+    // #4853 D11: every call names its HTTP method; GraphQL is POST.
+    assert_eq!(logs.matches("method=\"POST\"").count(), 1, "{logs}");
+    assert_eq!(logs.matches("method=\"GET\"").count(), 2, "{logs}");
     assert!(!logs.contains("secret-token"));
 }

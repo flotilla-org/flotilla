@@ -61,10 +61,13 @@ impl DummyFleet {
     pub fn install(self: &Arc<Self>, discovery: &mut DiscoveryRuntime) {
         discovery.http = Arc::new(guard::ReadOnlyHttp(Arc::clone(&discovery.http)));
         let factories = &mut discovery.factories;
+        let host = self.forge.host();
         factories.change_requests = std::mem::take(&mut factories.change_requests)
             .into_iter()
-            .map(|factory| guard::GuardedFactory::wrap(factory, guard::ReadOnlyChangeRequests::guard))
+            .map(|factory| guard::OffDummyForge::wrap(guard::GuardedFactory::wrap(factory, guard::ReadOnlyChangeRequests::guard), host))
             .collect();
+        factories.issue_trackers =
+            std::mem::take(&mut factories.issue_trackers).into_iter().map(|factory| guard::OffDummyForge::wrap(factory, host)).collect();
         factories.vcs = std::mem::take(&mut factories.vcs)
             .into_iter()
             .map(|factory| guard::GuardedFactory::wrap(factory, guard::NoPushVcs::guard))
@@ -118,6 +121,54 @@ mod factory_identity_tests {
                 for errors in [terminal_result.err().expect("terminal refusal"), vcs_result.err().expect("VCS refusal")] {
                     assert!(matches!(errors.as_slice(), [UnmetRequirement::MissingEnvVar(name)] if name == "FLOTILLA_ENVIRONMENT_ID"));
                 }
+            }
+        }
+    }
+
+    // Behaviour (#4853 D9): the dummy fleet's forge is the dummy change-request tracker's alone.
+    // The real forge providers are never probed for it, so a Forgejo provider, which holds no
+    // daemon identity there, reports no authentication failure for it. They still serve the
+    // forge where its execution is overridden, and every other forge.
+    #[tokio::test]
+    async fn the_real_forge_providers_are_not_probed_for_the_dummy_forge() {
+        let fleet = DummyFleet::new(DummyFleetConfig::default());
+        let mut discovery = flotilla_discovery::DiscoveryRuntime::for_process();
+        fleet.install(&mut discovery);
+        let forge = catalog::forge(&fleet.config.forge_service_url);
+        let (owner, name) = catalog::DUMMY_REPOSITORY.split_once('/').expect("owner/name");
+        let dummy = EnvironmentBag::new()
+            .with(EnvironmentAssertion::remote_host(forge.git_ssh_host.clone(), owner, name, "origin"))
+            .with(EnvironmentAssertion::origin_forge(forge.clone()));
+        let directory = tempfile::tempdir().expect("configuration");
+        let config = ConfigStore::with_base(directory.path().to_path_buf());
+        let root = ExecutionEnvironmentPath::new("/workspace");
+        let runner: Arc<dyn CommandRunner> = Arc::new(DummyCommandRunner::default());
+        let refused = |result: Result<(), Vec<UnmetRequirement>>| matches!(result.as_ref().map_err(Vec::as_slice), Err([UnmetRequirement::MissingRemoteHost(host)]) if host.contains("the dummy fleet's forge"));
+
+        let mut change_requests = discovery.factories.change_requests.iter();
+        let first = change_requests.next().expect("the dummy tracker");
+        assert!(first.probe(&dummy, &config, &root, Arc::clone(&runner)).await.is_ok(), "the dummy tracker claims its forge");
+        for factory in change_requests {
+            let result = factory.probe(&dummy, &config, &root, Arc::clone(&runner)).await.map(drop);
+            assert!(refused(result), "{} is kept off the dummy forge", factory.descriptor().implementation);
+        }
+        for factory in &discovery.factories.issue_trackers {
+            let result = factory.probe(&dummy, &config, &root, Arc::clone(&runner)).await.map(drop);
+            assert!(refused(result), "{} is kept off the dummy forge", factory.descriptor().implementation);
+        }
+
+        let overridden = dummy.clone().with(EnvironmentAssertion::ForgeOverride {
+            binding: flotilla_config::forge_override::ForgeOverride::Forgejo {
+                endpoint_url: "https://rehearsal.invalid/dummy".into(),
+                token_path: "/nonexistent/token".into(),
+                ca_path: None,
+            },
+        });
+        let elsewhere = EnvironmentBag::new().with(EnvironmentAssertion::remote_host("forgejo.example", "team", "app", "origin"));
+        for bag in [&overridden, &elsewhere] {
+            for factory in &discovery.factories.issue_trackers {
+                let result = factory.probe(bag, &config, &root, Arc::clone(&runner)).await.map(drop);
+                assert!(!refused(result), "{} serves other forges", factory.descriptor().implementation);
             }
         }
     }

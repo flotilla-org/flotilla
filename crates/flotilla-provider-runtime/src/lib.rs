@@ -173,3 +173,13 @@ mod guarded_process_tests {
         assert_eq!(std::fs::metadata(&path).expect("secret metadata").permissions().mode() & 0o777, 0o600);
     }
 }
+
+/// The caller a forge call is made for, as its `forge_call` trace names it (#3710, #4853 D11): the
+/// span current where the call is made, else the read caller current there (which spawned work
+/// inherits where a span does not follow it), else `unattributed`.
+pub fn forge_caller() -> std::sync::Arc<str> {
+    match tracing::Span::current().metadata() {
+        Some(metadata) => std::sync::Arc::from(metadata.name()),
+        None => flotilla_schema::reads::current_name(),
+    }
+}

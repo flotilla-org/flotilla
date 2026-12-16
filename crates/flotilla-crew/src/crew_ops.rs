@@ -1427,7 +1427,7 @@ impl CrewService {
             // The stall recorded the escalation it sent; a real daemon always holds or reaches it.
             let linked = self.reply_link(parties, &reference.name).await;
             if linked.is_none() {
-                tracing::warn!(message = %reference.name, "a stall's recorded escalation did not resolve; its ruling goes unlinked");
+                tracing::warn!(message_name = %reference.name, "a stall's recorded escalation did not resolve; its ruling goes unlinked");
             }
             return Ok(linked);
         }
@@ -1463,7 +1463,7 @@ impl CrewService {
             flotilla_messaging::MessageResolution::Found => Some(escalation.to_owned()),
             flotilla_messaging::MessageResolution::Absent => None,
             flotilla_messaging::MessageResolution::Unknown(error) => {
-                tracing::warn!(message = %escalation, %error, "supervision ruling sent unlinked: its escalation could not be read");
+                tracing::warn!(message_name = %escalation, %error, "supervision ruling sent unlinked: its escalation could not be read");
                 None
             }
         }
@@ -1837,7 +1837,7 @@ impl CrewService {
                 flotilla_resources::convoy::engine::set_notes(&self.convoy_engine, &context.convoy, &previous_status);
                 if let Err(error) = self.message_primitives().withdraw(&context.namespace, &receiver, &message_name, &context.convoy).await
                 {
-                    tracing::warn!(convoy = %context.convoy, message = %message_name, %error, "a failed handoff's admitted turn was not withdrawn");
+                    tracing::warn!(convoy = %context.convoy, message_name = %message_name, %error, "a failed handoff's admitted turn was not withdrawn");
                 }
             }
             return handed_off;
@@ -2036,7 +2036,7 @@ impl CrewService {
         .await;
         if handed_off.is_err() {
             if let Err(error) = self.message_primitives().withdraw(&context.namespace, &receiver, &message_name, &context.convoy).await {
-                tracing::warn!(convoy = %context.convoy, message = %message_name, %error, "a failed handoff's admitted turn was not withdrawn");
+                tracing::warn!(convoy = %context.convoy, message_name = %message_name, %error, "a failed handoff's admitted turn was not withdrawn");
             }
         }
         handed_off
@@ -3151,7 +3151,7 @@ impl CrewService {
         let Some(kind) = awaiting_kind(&intent.expectation, stall_of) else { return Ok(()) };
         let Some(home) = home else {
             // A receiver home off the engine path answers without it, on every repeat.
-            tracing::debug!(message = %name, "the receiver home reported no admitting home; no awaiting-reply record");
+            tracing::debug!(message_name = %name, "the receiver home reported no admitting home; no awaiting-reply record");
             return Ok(());
         };
         self.await_reply(namespace, name, intent, &home, kind, stall_of)

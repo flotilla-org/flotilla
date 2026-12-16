@@ -15,7 +15,7 @@ use flotilla_vcs::checkout_integration::{inspect_recorded_checkout_integration, 
 use flotilla_vcs::providers::vessel_owned::VesselOwnedCheckout;
 use flotilla_vcs::vcs as core_vcs;
 use flotilla_vcs::vcs::Vcs;
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 use crate::reconcilers::clone::runtime::{clone_staging_path, controller_vcs};
 
@@ -264,11 +264,23 @@ async fn cleanup_convoy_checkout_parents(runner: &dyn CommandRunner, target: &Pa
                 // If the existence probe fails, keep the parent and stop:
                 // uncertainty must never authorize further pruning.
                 if runner.path_exists(parent).await.unwrap_or(true) {
-                    let error = match result {
-                        Ok(output) => output.stderr,
-                        Err(error) => error,
-                    };
-                    warn!(%convoy_ref, path = %parent.display(), %error, "keeping convoy checkout parent after cleanup refusal");
+                    // #4853: a multi-repository convoy's parent holds one checkout per repository,
+                    // each released on its own; every removal but the last finds the others still
+                    // there, and the last removes the parent. Name what is left, so a parent that
+                    // outlives its convoy says why.
+                    match remaining_entries(runner, parent).await {
+                        Some(entries) if !entries.is_empty() => {
+                            info!(%convoy_ref, path = %parent.display(), entries = %entries.join(", "),
+                                "keeping convoy checkout parent while it holds other entries");
+                        }
+                        _ => {
+                            let error = match result {
+                                Ok(output) => output.stderr,
+                                Err(error) => error,
+                            };
+                            warn!(%convoy_ref, path = %parent.display(), %error, "keeping convoy checkout parent after cleanup refusal");
+                        }
+                    }
                     break;
                 }
             }
@@ -277,6 +289,16 @@ async fn cleanup_convoy_checkout_parents(runner: &dyn CommandRunner, target: &Pa
             break;
         }
     }
+}
+
+/// The names `path` holds, read through `runner`; `None` when unreadable.
+async fn remaining_entries(runner: &dyn CommandRunner, path: &Path) -> Option<Vec<String>> {
+    let listed = path.to_string_lossy();
+    let output = runner.run_output("ls", &["-A", "--", &listed], Path::new("/"), &ChannelLabel::Default).await.ok()?;
+    if !output.success() {
+        return None;
+    }
+    Some(output.stdout.lines().filter(|name| !name.is_empty()).map(str::to_owned).collect())
 }
 
 pub async fn sweep_host_empty_convoy_directories(

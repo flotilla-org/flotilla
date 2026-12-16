@@ -408,6 +408,29 @@ async fn an_ended_convoys_worktree_is_removed_from_its_clone() {
     assert!(world.ready(&other), "another convoy's checkout is still held");
 }
 
+// Behaviour (#4853 D10): a worktree whose convoy ended while its clone was still being made is
+// released from that clone once it is realised, and waits out its backoff no longer: the clone's
+// change tries the release again.
+#[tokio::test(start_paused = true)]
+async fn a_release_waiting_on_its_clone_is_tried_again_when_the_clone_is_realised() {
+    let world = World::start(RecordingProvider::default());
+    world.checkouts.open_convoy("c1");
+    let clone = world.clone(false);
+    let launch = world.checkouts.request("feature", &world.worktree(&clone, "feature"), Some(&world.checkouts.holder("c1")));
+    world.checkouts.deliver_convoy("c1");
+    // Refused at 0, 2, 6, 14, 30, 62 and 126 seconds: the next try is not due for two minutes more.
+    tokio::time::sleep(Duration::from_secs(130)).await;
+    assert!(!world.released(&launch), "a release cannot judge a worktree of a clone not yet realised");
+    let since = tokio::time::Instant::now();
+    world.clones.ready(&clone, Some("main"));
+    world.until("released", |world| world.released(&launch)).await;
+    assert!(since.elapsed() < Duration::from_secs(10), "tried again {:?} after its clone was realised", since.elapsed());
+    assert_eq!(
+        world.provider.asked().removals,
+        vec![CheckoutRemoval::Worktree { clone_path: CLONE_PATH.into(), branch: "feature".into(), target_path: "/work/c/feature".into() }]
+    );
+}
+
 // Behaviour: a checkout adopted where it was found is realised once it is seen there, and is left
 // on disk when its convoy ends.
 #[tokio::test(start_paused = true)]

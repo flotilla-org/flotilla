@@ -13,7 +13,7 @@ use flotilla_provider_runtime::HttpClient;
 macro_rules! forge_http_execute {
     ($forge:expr, $request:expr) => {{
         let request = $request;
-        let trace = $crate::ForgejoCallTrace::new(request.url().path());
+        let trace = $crate::ForgejoCallTrace::new(request.method().as_str(), request.url().path());
         let result = $crate::untraced_http_execute!($forge.http, request);
         trace.finish(result.as_ref().map(|response| response.status().as_u16()).ok());
         result
@@ -22,25 +22,22 @@ macro_rules! forge_http_execute {
 
 #[doc(hidden)]
 pub struct ForgejoCallTrace {
-    caller: &'static str,
+    caller: Arc<str>,
+    method: String,
     endpoint: String,
     pending: bool,
 }
 impl ForgejoCallTrace {
-    pub fn new(endpoint: &str) -> Self {
-        Self {
-            caller: tracing::Span::current().metadata().map_or("unattributed", |metadata| metadata.name()),
-            endpoint: endpoint.into(),
-            pending: true,
-        }
+    pub fn new(method: &str, endpoint: &str) -> Self {
+        Self { caller: flotilla_provider_runtime::forge_caller(), method: method.into(), endpoint: endpoint.into(), pending: true }
     }
     pub fn finish(mut self, status: Option<u16>) {
         self.emit(status, "transport_error");
         self.pending = false;
     }
     fn emit(&self, status: Option<u16>, fallback: &str) {
-        tracing::info!(target: "flotilla::forge_call", caller = self.caller, identity = "configured Forgejo credential", budget = "REST",
-            endpoint = %self.endpoint, status = %status.map(|code| code.to_string()).unwrap_or_else(|| fallback.to_string()),
+        tracing::info!(target: "flotilla::forge_call", caller = &*self.caller, identity = "configured Forgejo credential", budget = "REST",
+            method = %self.method, endpoint = %self.endpoint, status = %status.map(|code| code.to_string()).unwrap_or_else(|| fallback.to_string()),
             charged_cost = %status.map(|code| u64::from(code != 304).to_string()).unwrap_or_else(|| "unknown".into()),
             not_modified = status == Some(304), "forge call");
     }
@@ -226,23 +223,32 @@ mod trace_tests {
         let subscriber = tracing_subscriber::fmt().without_time().with_ansi(false).with_writer(move || writer.clone()).finish();
         tracing::subscriber::with_default(subscriber, || {
             let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
-            let _span = tracing::info_span!("forgejo_caller").entered();
-            runtime.block_on(async {
-                let client = ForgejoClient::new(
-                    Arc::new(ContractHttp),
-                    ForgejoIssueProviderConfig::new(
-                        "https://forgejo.example".into(),
-                        None,
-                        ForgejoAuth { token: "private-auth".into(), token_path: "token-file".into() },
-                    ),
-                );
-                client.get_json("repos/team/app/issues", &[("secret", "query-secret".into())]).await.expect("request");
-            });
+            let client = ForgejoClient::new(
+                Arc::new(ContractHttp),
+                ForgejoIssueProviderConfig::new(
+                    "https://forgejo.example".into(),
+                    None,
+                    ForgejoAuth { token: "private-auth".into(), token_path: "token-file".into() },
+                ),
+            );
+            let call = || async { client.get_json("repos/team/app/issues", &[("secret", "query-secret".into())]).await };
+            {
+                let _span = tracing::info_span!("forgejo_caller").entered();
+                runtime.block_on(async { call().await.expect("request") });
+            }
+            // #4853 D11: work no span follows is attributed to the read caller it runs for, as
+            // a daemon task spawned for a named caller is; with neither it is unattributed.
+            let attributed = flotilla_schema::reads::attributed(flotilla_schema::reads::caller("forgejo read caller"), call());
+            runtime.block_on(attributed).expect("request");
+            runtime.block_on(call()).expect("request");
         });
         let logs = String::from_utf8(logs.lock().expect("logs").clone()).expect("UTF-8");
-        assert_eq!(logs.matches("forge call").count(), 1, "{logs}");
+        assert_eq!(logs.matches("forge call").count(), 3, "{logs}");
+        assert_eq!(logs.matches("method=GET").count(), 3, "{logs}");
         for field in [
             "caller=\"forgejo_caller\"",
+            "caller=\"forgejo read caller\"",
+            "caller=\"unattributed\"",
             "endpoint=/api/v1/repos/team/app/issues",
             "budget=\"REST\"",
             "status=200",

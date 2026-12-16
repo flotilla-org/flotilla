@@ -249,9 +249,27 @@ async fn convoy_parent_cleanup_contract() {
         assert!(Path::new(&archive_path).join("worktree.tar.gz").exists());
         assert!(!target.exists());
         assert_eq!(parent.exists(), extra.is_some());
-        if extra.is_some() {
+        if let Some(extra) = extra {
+            // #4853: the refusal names what the parent still holds.
             let logs = fs::read_to_string(log.path()).expect("test fixture operation succeeds");
-            assert!(logs.contains("convoy-contract") && logs.contains("keeping convoy checkout parent"), "{logs}");
+            assert!(
+                logs.contains("convoy-contract") && logs.contains("keeping convoy checkout parent while it holds other entries"),
+                "{logs}"
+            );
+            assert!(logs.contains(&format!("entries={extra}")), "{logs}");
+            assert!(!logs.contains("cleanup refusal"), "a parent its siblings still hold is no refusal: {logs}");
+        }
+        if extra == Some("another-checkout") {
+            // The last sibling's removal removes the parent the first one kept.
+            runtime
+                .remove_checkout(&CheckoutRemoval::Worktree {
+                    clone_path: clone.path().to_str().expect("clone path").into(),
+                    branch: "feature/sibling".into(),
+                    target_path: parent.join("another-checkout").to_str().expect("sibling path").into(),
+                })
+                .await
+                .expect("remove the sibling checkout");
+            assert!(!parent.exists(), "the last checkout's removal removes the convoy parent");
         }
     }
 }

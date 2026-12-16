@@ -338,16 +338,16 @@ impl RoleRequests for CheckoutInspector {
             None => Ok(None),
         };
         match &inspected {
-            Ok(Some(launch)) => debug!(message = %item.message, %launch, "checkout inspected for a gate"),
+            Ok(Some(launch)) => debug!(message_name = %item.message, %launch, "checkout inspected for a gate"),
             Ok(None) => info!(
                 target: "flotilla::checkout",
                 event = "CheckoutInspectionUnheld",
-                message = %item.message,
+                message_name = %item.message,
                 host = home,
                 subject = ?subject.map(Address::as_str),
                 "an inspection request names no checkout realised here; it is answered with nothing recorded"
             ),
-            Err(error) => warn!(message = %item.message, %error, "a gate's checkout inspection failed"),
+            Err(error) => warn!(message_name = %item.message, %error, "a gate's checkout inspection failed"),
         }
         Handled::Answered
     }
@@ -380,7 +380,7 @@ impl RoleRequests for ForgeObserver {
         };
         match self.daemon.observe_change_request_branch(repository, branch).await {
             Ok(()) => {
-                debug!(message = %item.message, %repository, %branch, "branch looked up for validation");
+                debug!(message_name = %item.message, %repository, %branch, "branch looked up for validation");
                 Handled::Answered
             }
             Err(error) => Handled::Failed(error),

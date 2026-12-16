@@ -124,19 +124,58 @@ impl ForgeBudgets {
             .collect()
     }
 }
+/// The HTTP method a `gh` invocation sends (#4853 D11), from its arguments alone: `gh api`'s
+/// `-X`/`--method`, else POST when it sends fields or a body and GET when it does not, as gh
+/// chooses. GraphQL, and gh's other commands, which speak GraphQL, are POST.
+fn gh_method(args: &[&str]) -> &'static str {
+    if args.first() != Some(&"api") || args.contains(&"graphql") {
+        return "POST";
+    }
+    let mut sends_body = false;
+    let mut arguments = args.iter().skip(1);
+    while let Some(argument) = arguments.next() {
+        let explicit = match *argument {
+            "-X" | "--method" => arguments.next().copied(),
+            other => other.strip_prefix("--method=").or_else(|| other.strip_prefix("-X").filter(|method| !method.is_empty())),
+        };
+        if let Some(method) = explicit {
+            return match method.to_ascii_uppercase().as_str() {
+                "GET" => "GET",
+                "POST" => "POST",
+                "PUT" => "PUT",
+                "PATCH" => "PATCH",
+                "DELETE" => "DELETE",
+                "HEAD" => "HEAD",
+                _ => "OTHER",
+            };
+        }
+        let short = ["-f", "-F"].iter().any(|flag| argument.starts_with(flag));
+        let long = ["--field", "--raw-field", "--input"].iter().any(|flag| *argument == *flag || argument.starts_with(&format!("{flag}=")));
+        if short || long {
+            sends_body = true;
+        }
+    }
+    if sends_body {
+        "POST"
+    } else {
+        "GET"
+    }
+}
+
 /// An interrupted subprocess may already have reached GitHub. Record the
 /// attempt without inventing a received response or GraphQL cost.
 #[derive(bon::Builder)]
 struct BudgetAttempt<'a> {
     budgets: &'a ForgeBudgets,
     key: Option<(&'static str, &'static str)>,
-    caller: &'static str,
+    caller: Arc<str>,
     command_kind: String,
+    method: &'static str,
     trace_pending: bool,
 }
 impl BudgetAttempt<'_> {
     fn new<'a>(budgets: &'a ForgeBudgets, cmd: &str, args: &[&str]) -> BudgetAttempt<'a> {
-        let caller = tracing::Span::current().metadata().map_or("unattributed", |metadata| metadata.name());
+        let caller = flotilla_provider_runtime::forge_caller();
         // Only static command categories are logged; arguments may contain secrets.
         let command_kind = match args.first().copied() {
             Some("api") if args.contains(&"graphql") => "api graphql",
@@ -151,6 +190,7 @@ impl BudgetAttempt<'_> {
             .maybe_key(ForgeBudgets::key(cmd, args))
             .caller(caller)
             .command_kind(command_kind)
+            .method(gh_method(args))
             .trace_pending(cmd == "gh")
             .build()
     }
@@ -176,8 +216,8 @@ impl BudgetAttempt<'_> {
             ("GraphQL", _, Some(_)) => "reported",
             _ => "unreported",
         };
-        tracing::info!(target: "flotilla::forge_call", caller = self.caller, identity, budget,
-            command_kind = %self.command_kind, status = %if response.status == 0 { outcome.to_string() } else { response.status.to_string() },
+        tracing::info!(target: "flotilla::forge_call", caller = &*self.caller, identity, budget,
+            method = self.method, command_kind = %self.command_kind, status = %if response.status == 0 { outcome.to_string() } else { response.status.to_string() },
             charged_cost = %charged_cost.map(|cost| cost.to_string()).unwrap_or_else(|| "unknown".into()), cost_basis, not_modified = response.status == 304, "forge call");
     }
     fn finish(mut self, raw: &str, outcome: &str) {
@@ -327,6 +367,27 @@ impl CommandRunner for BudgetedRunner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // #4853 D11: the method a gh invocation sends, read as gh reads its arguments.
+    #[test]
+    fn a_gh_invocation_names_the_method_it_sends() {
+        for (args, method) in [
+            (&["api", "repos/o/r/issues/1"][..], "GET"),
+            (&["api", "--include", "repos/o/r/issues"], "GET"),
+            (&["api", "repos/o/r/issues", "-f", "title=x"], "POST"),
+            (&["api", "repos/o/r/issues", "-ftitle=x"], "POST"),
+            (&["api", "repos/o/r/issues", "--raw-field=title=x"], "POST"),
+            (&["api", "repos/o/r/issues", "--input", "-"], "POST"),
+            (&["api", "-X", "PATCH", "repos/o/r/issues/1", "-f", "state=closed"], "PATCH"),
+            (&["api", "repos/o/r/issues", "-f", "q=x", "-X", "GET"], "GET"),
+            (&["api", "--method=delete", "repos/o/r/labels/x"], "DELETE"),
+            (&["api", "-XPUT", "repos/o/r/topics"], "PUT"),
+            (&["api", "graphql", "-f", "query=q"], "POST"),
+            (&["pr", "view", "1"], "POST"),
+        ] {
+            assert_eq!(gh_method(args), method, "{args:?}");
+        }
+    }
     // The response comes from the gh/network boundary. A budget row reports the retry time GitHub
     // gave for its latest limited response, invents none for a limit without one, and gates no
     // later call: the next response replaces what the row says.

@@ -420,7 +420,7 @@ async fn reconcile_cloud_environment(state: &Arc<ControllerRuntimeState>, enviro
                     flotilla_environment::environment::ProviderReadiness::Ready => handle.health_message(),
                 };
                 if !ready {
-                    warn!(environment = %environment.name, message = message.as_deref().unwrap_or_default(), "cloud sandbox is unhealthy");
+                    warn!(environment = %environment.name, detail = message.as_deref().unwrap_or_default(), "cloud sandbox is unhealthy");
                 }
                 Ok(())
             }

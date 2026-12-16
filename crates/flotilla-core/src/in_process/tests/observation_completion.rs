@@ -24,7 +24,7 @@ use crate::testkits::discovery::fake_discovery_with_runner;
 // preserves ordinary diagnostics, and retains successful/ambiguous repo selection.
 // This finite matrix exhausts ordinary, absent, primary (with/without deadline),
 // secondary, missing-base and successful reads; multiple limits retain all ID
-// diagnostics. A branch lookup no longer reaches the forge here: the forge
+// diagnostics, each with its HTTP status and the forge's message (#4853 D13). A branch lookup no longer reaches the forge here: the forge
 // observer's branch probe does, and resolution reads its records (#3108).
 #[tokio::test(start_paused = true)]
 async fn rest_admission_lookup_selection_matrix() {
@@ -75,7 +75,7 @@ async fn rest_admission_lookup_selection_matrix() {
                             assert!(error.contains(&format!("repository team/repo{index}:")), "{error}");
                             if *outcome == Ordinary {
                                 assert!(
-                                    error.contains(&format!("repository team/repo{index}: rate limited diagnostics unavailable")),
+                                    error.contains(&format!("repository team/repo{index}: HTTP 403: Resource not accessible by integration (rate limited diagnostics unavailable)")),
                                     "{error}"
                                 );
                             }
@@ -86,7 +86,11 @@ async fn rest_admission_lookup_selection_matrix() {
                             .iter()
                             .enumerate()
                             .map(|(index, outcome)| {
-                                let message = if *outcome == Absent { "gh: Not Found" } else { "rate limited diagnostics unavailable" };
+                                let message = if *outcome == Absent {
+                                    "HTTP 404: Not Found"
+                                } else {
+                                    "HTTP 403: Resource not accessible by integration (rate limited diagnostics unavailable)"
+                                };
                                 format!("repository team/repo{index}: {message}")
                             })
                             .collect::<Vec<_>>()
@@ -99,7 +103,7 @@ async fn rest_admission_lookup_selection_matrix() {
                     MissingBase => {
                         assert!(error.contains("repository team/repo0: change request 7 did not report a base ref"), "{error}")
                     }
-                    Absent => assert!(error.contains("repository team/repo0: gh: Not Found"), "{error}"),
+                    Absent => assert!(error.contains("repository team/repo0: HTTP 404: Not Found"), "{error}"),
                     Success => panic!("success is not a refusal"),
                 }
             }
