@@ -93,7 +93,11 @@ async fn run(door: &Path, call: &CommandCall, progress: &mut (dyn FnMut(CallEven
         .header(HEADER, Interface::Hosts.range().to_string())
         .body(http_body_util::Full::new(Bytes::from(body)))
         .map_err(|error| error.to_string())?;
-    let response = sender.send_request(request).await.map_err(|error| error.to_string())?;
+    let response = {
+        // The home answers through another process (Tender): its answer is the runtime's own work.
+        let _busy = rigging_process::busy::busy();
+        sender.send_request(request).await.map_err(|error| error.to_string())?
+    };
     let status = response.status();
     let mut body = response.into_body();
     if !status.is_success() {

@@ -187,6 +187,10 @@ impl TenderControl {
     }
 
     async fn call<R: DeserializeOwned>(&self, method: Method, path: &str, body: Option<&impl Serialize>) -> Result<R, ControlError> {
+        // Tender is another process: the runtime waits on it as its own work, so a paused test
+        // clock does not run past a deadline set around the call, such as a front-door call's
+        // while it finds the home's Binding (#4861).
+        let _busy = rigging_process::busy::busy();
         let encoding = Encoding::Json;
         let url = Url::parse(&format!("http://tender{path}")).map_err(|error| ControlError::Unreachable(error.to_string()))?;
         let mut request = Request::new(method.clone(), url);
