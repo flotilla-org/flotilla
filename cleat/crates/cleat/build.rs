@@ -58,14 +58,35 @@ fn main() {
 
 // Watch both repository state and tracked files so incremental builds refresh
 // the identity after commits, checkouts and edits, including in Git worktrees.
+//
+// In cleat's own repository the identity is HEAD and the whole work tree. In the
+// monorepo tree (flotilla-org/flotilla#4791, decision 3) cleat sits beneath the Git
+// top level beside other projects, and the identity is scoped to what cleat builds
+// from: the last commit touching the root Cargo.toml, the root Cargo.lock or
+// cleat's crates, and whether any of them is dirty. Other projects' commits and
+// edits leave it alone. flotilla's ci/cleat-environment/build.sh records the same
+// `git log -1 --format=%H -- Cargo.toml Cargo.lock cleat/crates` for its launch
+// contract, so the two must name the same paths.
 fn emit_build_info() {
     let root = repo_root().expect("repository layout");
     let git = |args: &[&str]| -> Option<String> {
         let output = Command::new("git").current_dir(&root).args(args).output().ok()?;
         output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim_end().to_owned())
     };
-    let sha = git(&["rev-parse", "--verify", "HEAD"]);
-    let dirty = git(&["status", "--porcelain", "--untracked-files=no"]).map(|status| !status.is_empty());
+    let scope = tree_scope(&root, &git);
+    let scoped = |args: &[&str]| -> Option<String> {
+        let mut args: Vec<&str> = args.to_vec();
+        if let Some(scope) = &scope {
+            args.push("--");
+            args.extend(scope.iter().map(String::as_str));
+        }
+        git(&args)
+    };
+    let sha = match &scope {
+        Some(_) => scoped(&["log", "-1", "--format=%H"]).filter(|sha| !sha.is_empty()),
+        None => git(&["rev-parse", "--verify", "HEAD"]),
+    };
+    let dirty = scoped(&["status", "--porcelain", "--untracked-files=no"]).map(|status| !status.is_empty());
     // Reftable stores ref updates in its table directory instead of loose refs.
     for name in ["HEAD", "index", "packed-refs", "reftable"].into_iter().map(str::to_owned).chain(git(&["symbolic-ref", "-q", "HEAD"])) {
         if let Some(path) = git(&["rev-parse", "--git-path", &name]) {
@@ -81,7 +102,7 @@ fn emit_build_info() {
             }
         }
     }
-    if let Some(files) = git(&["ls-files", "-z"]) {
+    if let Some(files) = scoped(&["ls-files", "-z"]) {
         for file in files.split('\0').filter(|file| !file.is_empty() && !file.contains(['\n', '\r'])) {
             println!("cargo:rerun-if-changed={}", root.join(file).display());
         }
@@ -254,6 +275,25 @@ fn ghostty_prefix(repo_root: &Path) -> Result<PathBuf, String> {
     }
 
     Ok(repo_root.join(".tools/ghostty-install"))
+}
+
+/// The monorepo tree's identity pathspecs, or `None` in cleat's own repository.
+///
+/// Cleat is in the tree when its directory is not the Git top level (a non-empty
+/// `--show-prefix`, the rule the tree's CI uses) and that top level is the Cargo
+/// workspace root, holding Cargo.toml and Cargo.lock. The pathspecs are top-level
+/// (`:/`), naming the root manifest, the root lock and cleat's crates.
+fn tree_scope(root: &Path, git: &dyn Fn(&[&str]) -> Option<String>) -> Option<Vec<String>> {
+    let prefix = git(&["rev-parse", "--show-prefix"])?;
+    let prefix = prefix.trim_end_matches('/');
+    if prefix.is_empty() {
+        return None;
+    }
+    let top = PathBuf::from(git(&["rev-parse", "--show-toplevel"])?);
+    if !top.join("Cargo.toml").is_file() || !top.join("Cargo.lock").is_file() || !root.join("crates").is_dir() {
+        return None;
+    }
+    Some(vec![":/Cargo.toml".to_owned(), ":/Cargo.lock".to_owned(), format!(":/{prefix}/crates")])
 }
 
 fn repo_root() -> Result<PathBuf, String> {
