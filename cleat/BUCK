@@ -1,0 +1,73 @@
+# Kill-check 2: cleat built by Buck2 for darwin-arm64, all through remote
+# execution. Kept in cleat/ so the include_str! paths into recognizers/ hold.
+
+TP = "root//buck/third-party:"
+
+rust_library(
+    name = "terminal-screen",
+    srcs = glob(["crates/terminal-screen/src/**/*.rs"]),
+    crate = "terminal_screen",
+    crate_root = "crates/terminal-screen/src/lib.rs",
+    edition = "2021",
+    deps = [TP + "regex"],
+    visibility = ["PUBLIC"],
+)
+
+# cleat's build.rs reads Git and tools/conpty.toml from a Cargo checkout. Under
+# Buck the same values are given here; ghostty-vt stays off, as in Cargo's default.
+CLEAT_ENV = {
+    "CARGO_MANIFEST_DIR": "crates/cleat",
+    "CARGO_PKG_NAME": "cleat",
+    "CARGO_PKG_VERSION": "0.1.0",
+    "CLEAT_BUILD_OPT_LEVEL": "0",
+    "CLEAT_BUILD_PROFILE": "debug",
+    "CLEAT_BUILD_TARGET": "aarch64-apple-darwin",
+    "CLEAT_CONPTY_VERSION": "1.24.260710001",
+    "CLEAT_FUNCTIONAL_VT_AVAILABLE": "0",
+    "CLEAT_GIT_DIRTY": "unknown",
+    "CLEAT_GIT_SHA": "unknown",
+}
+
+CLEAT_DEPS = [
+    ":terminal-screen",
+    TP + "bitflags",
+    TP + "clap",
+    TP + "comfy-table",
+    TP + "http",
+    TP + "httparse",
+    TP + "humantime",
+    TP + "libc",
+    TP + "nix",
+    TP + "postcard",
+    TP + "semver",
+    TP + "serde",
+    TP + "serde_json",
+    TP + "sysinfo",
+    TP + "toml",
+    TP + "unicode-width",
+    TP + "uuid",
+]
+
+CLEAT_SRCS = glob(["crates/cleat/src/**/*.rs", "recognizers/*.toml"])
+
+rust_library(
+    name = "cleat-lib",
+    srcs = CLEAT_SRCS,
+    crate = "cleat",
+    crate_root = "crates/cleat/src/lib.rs",
+    edition = "2021",
+    env = CLEAT_ENV,
+    deps = CLEAT_DEPS,
+    visibility = ["PUBLIC"],
+)
+
+rust_binary(
+    name = "cleat",
+    srcs = CLEAT_SRCS,
+    crate = "cleat",
+    crate_root = "crates/cleat/src/main.rs",
+    edition = "2021",
+    env = CLEAT_ENV,
+    deps = [":cleat-lib"] + CLEAT_DEPS,
+    visibility = ["PUBLIC"],
+)
