@@ -106,7 +106,9 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: flotilla-binaries
-          path: ${{ env.FLOTILLA_BIN_DIR }}
+          # FLOTILLA_BIN_DIR, written out: the stage-1 tool maps a literal path into the project's
+          # directory in the monorepo tree (#4791), but leaves an expression as it is.
+          path: target/debug
       - name: Restore executable bits
         run: chmod +x "$FLOTILLA_BIN_DIR/flotilla" "$FLOTILLA_BIN_DIR/flotillad" "$FLOTILLA_BIN_DIR/tender"
       - uses: docker/setup-docker-action@v4
@@ -174,7 +176,9 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: flotilla-binaries
-          path: ${{ env.FLOTILLA_BIN_DIR }}
+          # FLOTILLA_BIN_DIR, written out: the stage-1 tool maps a literal path into the project's
+          # directory in the monorepo tree (#4791), but leaves an expression as it is.
+          path: target/debug
       - name: Restore executable bits
         run: chmod +x "$FLOTILLA_BIN_DIR/flotilla" "$FLOTILLA_BIN_DIR/flotillad" "$FLOTILLA_BIN_DIR/tender"
       - uses: docker/setup-docker-action@v4
