@@ -95,7 +95,8 @@ async fn stalled_coder(fleet: &TestDaemon) -> String {
 // over ten virtual minutes it is attempted a bounded number of times, and still attempted.
 #[tokio::test(start_paused = true)]
 async fn a_session_that_keeps_refusing_its_turn_is_offered_it_at_a_backoff() {
-    let fleet = TestDaemon::builder().agent("stall_rate = 1.0").terminal("refusal_rate = 1.0").resync(RESYNC).start().await;
+    let fleet =
+        std::sync::Arc::new(TestDaemon::builder().agent("stall_rate = 1.0").terminal("refusal_rate = 1.0").resync(RESYNC).start().await);
     let name = stalled_coder(&fleet).await;
     let project = flotilla_address::Address::project("fleet").expect("the fleet project");
     let inbox = flotilla_resources::convoy::engine::seat_address(&project, &name, "coder").expect("the coder's seat");
@@ -106,12 +107,35 @@ async fn a_session_that_keeps_refusing_its_turn_is_offered_it_at_a_backoff() {
     assert!(!matches!(applied, CommandValue::Error { .. }), "the message is admitted: {applied:?}");
 
     let window = Duration::from_secs(10 * 60);
-    tokio::time::sleep(window).await;
-    let counts = fleet.counts();
-    let attempts = counts.submissions_refused - before;
     // Doubling from a second to the cap, then once per cap: a handful more than the window holds
     // caps, whatever else the crew is sent meanwhile.
     let bound = window.as_secs() / REFUSED_BACKOFF_CAP.as_secs() + 8;
+    // A delivery that spins keeps the runtime busy, so virtual time would stand still and the
+    // window never close. The attempts are watched off the runtime, where watching keeps nothing
+    // runnable, and passing the bound ends the window at once.
+    let watching = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (spun, past) = tokio::sync::oneshot::channel();
+    let watcher = {
+        let (fleet, watching) = (std::sync::Arc::clone(&fleet), std::sync::Arc::clone(&watching));
+        std::thread::spawn(move || {
+            while watching.load(std::sync::atomic::Ordering::SeqCst) {
+                if fleet.counts().submissions_refused - before > bound {
+                    let _ = spun.send(());
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        })
+    };
+    let spun = tokio::select! {
+        () = tokio::time::sleep(window) => false,
+        Ok(()) = past => true,
+    };
+    watching.store(false, std::sync::atomic::Ordering::SeqCst);
+    watcher.join().expect("the watcher");
+    assert!(!spun, "past {bound} attempts before {window:?} passed: {:?}", fleet.counts());
+    let counts = fleet.counts();
+    let attempts = counts.submissions_refused - before;
     assert!(attempts >= 2, "a refused turn is offered again: {counts:?}");
     assert!(attempts <= bound, "{attempts} attempts in {window:?}, past {bound}: {counts:?}");
     assert_eq!(counts.turns_received, 0, "nothing was typed: {counts:?}");
