@@ -40,28 +40,56 @@ def digest(path):
     return hasher.hexdigest()
 
 
-def resolved_jackstay(metadata):
+def resolved_jackstay(metadata, tree=None):
+    """Jackstay's commit and directory.
+
+    In Porthole's own repository Jackstay is a git dependency at its exact
+    canonical pin. In the monorepo tree (`tree` is its top level and the clean
+    commit being built) Jackstay is the tree's own path dependency, so that
+    commit pins it. Any other path source is refused.
+    """
     packages = [p for p in metadata["packages"] if p["name"] in ("jackstay", "jackstay-graph")]
     if sorted(p["name"] for p in packages) != ["jackstay", "jackstay-graph"]:
         raise ValueError("expected exactly one jackstay and jackstay-graph package")
     sources = {p["source"] for p in packages}
     if len(sources) != 1:
         raise ValueError("jackstay and jackstay-graph must resolve to the same source")
+    source = sources.pop()
+    package = next(p for p in packages if p["name"] == "jackstay")
+    directory = Path(package["manifest_path"]).parents[2]
+    if source is None and tree is not None:
+        top, revision = tree
+        if not directory.resolve().is_relative_to(Path(top).resolve()):
+            raise ValueError(f"Jackstay must be the tree's own checkout, not {directory}")
+        return revision, directory
     match = re.fullmatch(
         r"git\+https://github.com/flotilla-org/jackstay\?rev=([0-9a-f]{40})#([0-9a-f]{40})",
-        sources.pop() or "",
+        source or "",
     )
     if not match or match[1] != match[2]:
         raise ValueError("Jackstay must resolve to its exact canonical 40-character pin")
-    package = next(p for p in packages if p["name"] == "jackstay")
-    return match[1], Path(package["manifest_path"]).parents[2]
+    return match[1], directory
 
 
-def compatibility(jackstay, porthole):
-    # The C ABI belongs to the pinned Jackstay library; the bridge and its wire
-    # protocol are owned by this workspace (crates/jackstay-bridge).
+def sources(source_sha, revision, jackstay, tree=None):
+    """The manifest's sources: each project's commit, and in the monorepo tree
+    the repository the one commit is from and each project's directory in it."""
+    recorded = {"porthole": source_sha, "jackstay": revision}
+    if tree is not None:
+        top = Path(tree[0]).resolve()
+        recorded["repository"] = "flotilla-org/flotilla"
+        recorded["paths"] = {
+            "porthole": ROOT.resolve().relative_to(top).as_posix(),
+            "jackstay": Path(jackstay).resolve().relative_to(top).as_posix(),
+        }
+    return recorded
+
+
+def compatibility(jackstay):
+    # Both belong to the pinned Jackstay: the C ABI to its library, and the
+    # bridge's wire framing to jackstay-net, which crates/jackstay-bridge re-exports.
     header = (jackstay / "crates/jackstay/include/capture_transfer.h").read_text()
-    wire = (porthole / "crates/jackstay-bridge/src/wire.rs").read_text()
+    wire = (jackstay / "crates/jackstay-net/src/wire.rs").read_text()
     def number(pattern, text):
         match = re.search(pattern, text)
         if not match:
@@ -143,6 +171,8 @@ def main():
         parser.error("--source-sha must be a full lowercase commit")
     if (platform.system(), platform.machine()) != ("Darwin", "arm64"):
         parser.error("requires Darwin arm64")
+    # git status covers the whole work tree: in the monorepo tree that includes the
+    # sibling Jackstay this builds against.
     if output("git", "rev-parse", "HEAD") != args.source_sha or output("git", "status", "--porcelain"):
         parser.error("requires a clean checkout at --source-sha")
     identities = output("/usr/bin/security", "find-identity", "-v", "-p", "codesigning")
@@ -157,8 +187,11 @@ def main():
     env["CARGO_INCREMENTAL"] = "0"
     metadata = json.loads(output("cargo", "metadata", "--format-version", "1", "--locked", env=env))
     target_dir = Path(json.loads(output("cargo", "metadata", "--format-version", "1", "--no-deps", env=env))["target_directory"])
-    revision, jackstay = resolved_jackstay(metadata)
-    versions = compatibility(jackstay, ROOT)
+    # In the monorepo tree Porthole sits beneath the Git top level, beside Jackstay.
+    top = Path(output("git", "rev-parse", "--show-toplevel"))
+    tree = (top, args.source_sha) if top.resolve() != ROOT.resolve() else None
+    revision, jackstay = resolved_jackstay(metadata, tree)
+    versions = compatibility(jackstay)
     # A fresh module cache prevents serialized Swift/Clang modules referring
     # to a previous VM's checkout. Only Cargo outputs are shared between runs.
     with tempfile.TemporaryDirectory(prefix="porthole-swift-") as cache:
@@ -182,7 +215,7 @@ def main():
             (bundle / relative).chmod(int(entry["mode"], 8))
         manifest = {
             "schema_version": 1, "kind": "porthole-fleet-candidate", "state": "requires-central-signing",
-            "platform": "darwin-aarch64", "sources": {"porthole": args.source_sha, "jackstay": revision},
+            "platform": "darwin-aarch64", "sources": sources(args.source_sha, revision, jackstay, tree),
             "compatibility": versions, "files": files,
             "toolchain": {"rustc": output("rustc", "--version"), "xcode": output("xcodebuild", "-version")},
         }

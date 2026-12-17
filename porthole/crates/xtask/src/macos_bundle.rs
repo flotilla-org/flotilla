@@ -50,12 +50,19 @@ pub enum BundleError {
     Io { context: String, source: io::Error },
 }
 
-fn cargo_target_dir() -> Result<PathBuf, BundleError> {
-    #[derive(serde::Deserialize)]
-    struct Metadata {
-        target_directory: PathBuf,
-    }
+#[derive(serde::Deserialize)]
+struct Metadata {
+    target_directory: PathBuf,
+    packages: Vec<MetadataPackage>,
+}
 
+#[derive(serde::Deserialize)]
+pub struct MetadataPackage {
+    pub name: String,
+    pub manifest_path: PathBuf,
+}
+
+fn cargo_metadata() -> Result<Metadata, BundleError> {
     let args = ["metadata", "--format-version", "1", "--no-deps"];
     let command = format_command("cargo", &args);
     let output = Command::new("cargo").args(args).output().map_err(|source| BundleError::CommandIo {
@@ -69,20 +76,46 @@ fn cargo_target_dir() -> Result<PathBuf, BundleError> {
             status: output.status.to_string(),
         });
     }
-    let metadata: Metadata = serde_json::from_slice(&output.stdout).map_err(BundleError::CargoMetadata)?;
-    Ok(metadata.target_directory)
+    serde_json::from_slice(&output.stdout).map_err(BundleError::CargoMetadata)
+}
+
+/// Porthole's own packages: the workspace members whose manifests lie beneath
+/// `root`, Porthole's directory. In Porthole's repository that is the whole
+/// workspace; in the monorepo tree, whose one workspace holds every project, it
+/// is Porthole's part of it, so the bundle never builds the other projects.
+pub fn own_packages(packages: &[MetadataPackage], root: &Path) -> Vec<String> {
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let mut names: Vec<String> = packages
+        .iter()
+        .filter(|package| {
+            package
+                .manifest_path
+                .canonicalize()
+                .unwrap_or_else(|_| package.manifest_path.clone())
+                .starts_with(&root)
+        })
+        .map(|package| package.name.clone())
+        .collect();
+    names.sort();
+    names
 }
 
 pub fn profile_name(release: bool) -> &'static str {
     if release { "release" } else { "debug" }
 }
 
-pub fn build_command_args(release: bool) -> Vec<&'static str> {
-    if release {
-        vec!["build", "--workspace", "--locked", "--release"]
-    } else {
-        vec!["build", "--workspace", "--locked"]
+/// `cargo build` of Porthole's packages (`own_packages`), named one by one
+/// rather than `--workspace`, which in the monorepo tree is every project.
+pub fn build_command_args(release: bool, packages: &[String]) -> Vec<String> {
+    let mut args = vec!["build".to_owned()];
+    for package in packages {
+        args.extend(["-p".to_owned(), package.clone()]);
     }
+    args.push("--locked".to_owned());
+    if release {
+        args.push("--release".to_owned());
+    }
+    args
 }
 
 pub fn parse_apple_development_identity(output: &str) -> Option<String> {
@@ -129,10 +162,19 @@ pub fn run(options: BundleOptions) -> Result<(), BundleError> {
         Some(choose_sign_identity(options.sign.as_deref())?)
     };
 
-    let target_dir = cargo_target_dir()?;
+    let metadata = cargo_metadata()?;
+    let target_dir = metadata.target_directory;
     let profile_dir = target_dir.join(profile);
     if !options.refresh {
-        run_status("cargo", &build_command_args(options.release))?;
+        let porthole = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let packages = own_packages(&metadata.packages, &porthole);
+        if packages.is_empty() {
+            return Err(BundleError::Io {
+                context: format!("no workspace package lies beneath {}", porthole.display()),
+                source: io::Error::new(io::ErrorKind::NotFound, "Porthole's packages not found"),
+            });
+        }
+        run_status_owned("cargo", &build_command_args(options.release, &packages))?;
         run_status_owned("swift", &macos_helper::swift_build_args(&target_dir, options.release))?;
     }
 
