@@ -26,7 +26,6 @@ parser.add_argument("--mkdir", action="append", default=[], help="tree-relative 
 parser.add_argument("--cwd", default=".")
 parser.add_argument("--collect", action="append", default=[], help="tree-relative path copied to $OUT under the same name")
 parser.add_argument("--collect-root", default=".", help="tree-relative dir the --collect paths are relative to")
-parser.add_argument("--collect-into", default=None, help="tree-relative dir whose contents become $OUT")
 parser.add_argument("--env", action="append", default=[], help="NAME=VALUE for the command")
 parser.add_argument("cmd", nargs=argparse.REMAINDER)
 args = parser.parse_args()
@@ -47,8 +46,6 @@ result = subprocess.run(cmd, cwd=tree / args.cwd, env=env, stdout=subprocess.PIP
 if result.returncode != 0:
     sys.stderr.write(result.stdout)
     sys.exit(result.returncode)
-if args.collect_into:
-    shutil.copytree(tree / args.collect_into, out, dirs_exist_ok=True)
 for path in args.collect:
     (out / path).parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(tree / args.collect_root / path, out / path)

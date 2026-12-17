@@ -284,8 +284,8 @@ genrule(
 )
 
 # `tsc && vite build` over web/, with the core from :wasm_bindgen. The npm
-# packages come from pnpm-lock.yaml over the network; nix/web-deps.nix pins
-# them as one fixed-output path for an offline install (see the report).
+# packages come from pnpm-lock.yaml over the network; pinning them offline (nixpkgs
+# fetchPnpmDeps as one fixed-output path) is caveat 2 in the report (#4872).
 genrule(
     name = "web",
     srcs = glob(["web/**"], exclude = ["web/node_modules/**", "web/dist/**", "web/src/core/**"]) + glob(["data/sidebar/**"]),
