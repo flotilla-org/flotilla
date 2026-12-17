@@ -293,6 +293,7 @@ load_follow_config() {
 # A follower configured with `source_dir` reads its channel and generations from that local
 # directory, laid out as `--from` reads them, instead of Forgejo.
 use_follow_source() {
+  require_generation_validator
   load_follow_config
   [[ -z "${FOLLOW_SOURCE_DIR:-}" ]] || SOURCE_DIR="$FOLLOW_SOURCE_DIR/packages"
 }
