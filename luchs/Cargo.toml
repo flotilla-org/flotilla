@@ -1,0 +1,20 @@
+[workspace]
+resolver = "3"
+members = ["crates/luchs"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.99"
+repository = "https://github.com/flotilla-org/luchs"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+# Keep Jackstay and its producer toolkit at the same revision.
+jackstay = { git = "https://github.com/flotilla-org/jackstay", rev = "3a84f7d852f5f6ac5eec2a6c2a8d197d1de27cfd" }
+jackstay-producer = { git = "https://github.com/flotilla-org/jackstay", rev = "3a84f7d852f5f6ac5eec2a6c2a8d197d1de27cfd" }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
