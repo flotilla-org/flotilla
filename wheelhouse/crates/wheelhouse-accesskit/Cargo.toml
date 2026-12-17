@@ -1,0 +1,29 @@
+[package]
+name = "wheelhouse-accesskit"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Wheelhouse's AccessKit shim: the Placement Tree's records as each window's accessibility tree, and its actions queued for the UI thread (include/accesskit.h)."
+
+[lib]
+name = "wheelhouse_accesskit"
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+accesskit = "0.25.2"
+wheelhouse-core.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+accesskit_unix = "0.24.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+accesskit_macos = "0.27.3"
+
+[target.'cfg(windows)'.dependencies]
+accesskit_windows = "0.35.3"
+
+[dev-dependencies]
+accesskit_consumer = "0.39.3"
+hegeltest = "0.49.2"
+wheelhouse-ingress = { path = "../wheelhouse-ingress" }

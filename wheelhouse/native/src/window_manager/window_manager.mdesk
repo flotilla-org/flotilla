@@ -1,0 +1,276 @@
+// Copyright (c) Epic Games Tools
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/)
+
+////////////////////////////////
+//~ rjf: Tables
+
+@table(name, display_string, cfg_string)
+WM_KeyTable:
+{
+  {Null                 "Invalid Key"            "null"                                }
+  {Esc                  "Escape"                 "esc"                                 }
+  {F1                   "F1"                     "f1"                                  }
+  {F2                   "F2"                     "f2"                                  }
+  {F3                   "F3"                     "f3"                                  }
+  {F4                   "F4"                     "f4"                                  }
+  {F5                   "F5"                     "f5"                                  }
+  {F6                   "F6"                     "f6"                                  }
+  {F7                   "F7"                     "f7"                                  }
+  {F8                   "F8"                     "f8"                                  }
+  {F9                   "F9"                     "f9"                                  }
+  {F10                  "F10"                    "f10"                                 }
+  {F11                  "F11"                    "f11"                                 }
+  {F12                  "F12"                    "f12"                                 }
+  {F13                  "F13"                    "f13"                                 }
+  {F14                  "F14"                    "f14"                                 }
+  {F15                  "F15"                    "f15"                                 }
+  {F16                  "F16"                    "f16"                                 }
+  {F17                  "F17"                    "f17"                                 }
+  {F18                  "F18"                    "f18"                                 }
+  {F19                  "F19"                    "f19"                                 }
+  {F20                  "F20"                    "f20"                                 }
+  {F21                  "F21"                    "f21"                                 }
+  {F22                  "F22"                    "f22"                                 }
+  {F23                  "F23"                    "f23"                                 }
+  {F24                  "F24"                    "f24"                                 }
+  {Tick                 "Tick"                   "tick"                                }
+  {0                    "0"                      "0"                                   }
+  {1                    "1"                      "1"                                   }
+  {2                    "2"                      "2"                                   }
+  {3                    "3"                      "3"                                   }
+  {4                    "4"                      "4"                                   }
+  {5                    "5"                      "5"                                   }
+  {6                    "6"                      "6"                                   }
+  {7                    "7"                      "7"                                   }
+  {8                    "8"                      "8"                                   }
+  {9                    "9"                      "9"                                   }
+  {Minus                "Minus"                  "minus"                               }
+  {Equal                "Equal"                  "equal"                               }
+  {Backspace            "Backspace"              "backspace"                           }
+  {Tab                  "Tab"                    "tab"                                 }
+  {Q                    "Q"                      "q"                                   }
+  {W                    "W"                      "w"                                   }
+  {E                    "E"                      "e"                                   }
+  {R                    "R"                      "r"                                   }
+  {T                    "T"                      "t"                                   }
+  {Y                    "Y"                      "y"                                   }
+  {U                    "U"                      "u"                                   }
+  {I                    "I"                      "i"                                   }
+  {O                    "O"                      "o"                                   }
+  {P                    "P"                      "p"                                   }
+  {LeftBracket          "Left Bracket"           "left_bracket"                        }
+  {RightBracket         "Right Bracket"          "right_bracket"                       }
+  {BackSlash            "Back Slash"             "backslash"                           }
+  {CapsLock             "Caps Lock"              "caps_lock"                           }
+  {A                    "A"                      "a"                                   }
+  {S                    "S"                      "s"                                   }
+  {D                    "D"                      "d"                                   }
+  {F                    "F"                      "f"                                   }
+  {G                    "G"                      "g"                                   }
+  {H                    "H"                      "h"                                   }
+  {J                    "J"                      "j"                                   }
+  {K                    "K"                      "k"                                   }
+  {L                    "L"                      "l"                                   }
+  {Semicolon            "Semicolon"              "semicolon"                           }
+  {Quote                "Quote"                  "quote"                               }
+  {Return               "Return"                 "return"                              }
+  {Shift                "Shift"                  "shift"                               }
+  {Z                    "Z"                      "z"                                   }
+  {X                    "X"                      "x"                                   }
+  {C                    "C"                      "c"                                   }
+  {V                    "V"                      "v"                                   }
+  {B                    "B"                      "b"                                   }
+  {N                    "N"                      "n"                                   }
+  {M                    "M"                      "m"                                   }
+  {Comma                "Comma"                  "comma"                               }
+  {Period               "Period"                 "period"                              }
+  {Slash                "Slash"                  "slash"                               }
+  {Ctrl                 "Ctrl"                   "ctrl"                                }
+  {Alt                  "Alt"                    "alt"                                 }
+  {Space                "Space"                  "space"                               }
+  {Menu                 "Menu"                   "menu"                                }
+  {ScrollLock           "Scroll Lock"            "scroll_lock"                         }
+  {Pause                "Pause"                  "pause"                               }
+  {Insert               "Insert"                 "insert"                              }
+  {Home                 "Home"                   "home"                                }
+  {PageUp               "Page Up"                "page_up"                             }
+  {Delete               "Delete"                 "delete"                              }
+  {End                  "End"                    "end"                                 }
+  {PageDown             "Page Down"              "page_down"                           }
+  {Up                   "Up"                     "up"                                  }
+  {Left                 "Left"                   "left"                                }
+  {Down                 "Down"                   "down"                                }
+  {Right                "Right"                  "right"                               }
+  {Ex0                  "Ex0"                    "ex0"                                 }
+  {Ex1                  "Ex1"                    "ex1"                                 }
+  {Ex2                  "Ex2"                    "ex2"                                 }
+  {Ex3                  "Ex3"                    "ex3"                                 }
+  {Ex4                  "Ex4"                    "ex4"                                 }
+  {Ex5                  "Ex5"                    "ex5"                                 }
+  {Ex6                  "Ex6"                    "ex6"                                 }
+  {Ex7                  "Ex7"                    "ex7"                                 }
+  {Ex8                  "Ex8"                    "ex8"                                 }
+  {Ex9                  "Ex9"                    "ex9"                                 }
+  {Ex10                 "Ex10"                   "ex10"                                }
+  {Ex11                 "Ex11"                   "ex11"                                }
+  {Ex12                 "Ex12"                   "ex12"                                }
+  {Ex13                 "Ex13"                   "ex13"                                }
+  {Ex14                 "Ex14"                   "ex14"                                }
+  {Ex15                 "Ex15"                   "ex15"                                }
+  {Ex16                 "Ex16"                   "ex16"                                }
+  {Ex17                 "Ex17"                   "ex17"                                }
+  {Ex18                 "Ex18"                   "ex18"                                }
+  {Ex19                 "Ex19"                   "ex19"                                }
+  {Ex20                 "Ex20"                   "ex20"                                }
+  {Ex21                 "Ex21"                   "ex21"                                }
+  {Ex22                 "Ex22"                   "ex22"                                }
+  {Ex23                 "Ex23"                   "ex23"                                }
+  {Ex24                 "Ex24"                   "ex24"                                }
+  {Ex25                 "Ex25"                   "ex25"                                }
+  {Ex26                 "Ex26"                   "ex26"                                }
+  {Ex27                 "Ex27"                   "ex27"                                }
+  {Ex28                 "Ex28"                   "ex28"                                }
+  {Ex29                 "Ex29"                   "ex29"                                }
+  {NumLock              "Num Lock"               "num_lock"                            }
+  {NumSlash             "Numpad Slash"           "numpad_slash"                        }
+  {NumStar              "Numpad Star"            "numpad_star"                         }
+  {NumMinus             "Numpad Minus"           "numpad_minus"                        }
+  {NumPlus              "Numpad Plus"            "numpad_plus"                         }
+  {NumPeriod            "Numpad Period"          "numpad_period"                       }
+  {Num0                 "Numpad 0"               "numpad_0"                            }
+  {Num1                 "Numpad 1"               "numpad_1"                            }
+  {Num2                 "Numpad 2"               "numpad_2"                            }
+  {Num3                 "Numpad 3"               "numpad_3"                            }
+  {Num4                 "Numpad 4"               "numpad_4"                            }
+  {Num5                 "Numpad 5"               "numpad_5"                            }
+  {Num6                 "Numpad 6"               "numpad_6"                            }
+  {Num7                 "Numpad 7"               "numpad_7"                            }
+  {Num8                 "Numpad 8"               "numpad_8"                            }
+  {Num9                 "Numpad 9"               "numpad_9"                            }
+  {LeftMouseButton      "Left Mouse Button"      "left_mouse"                          }
+  {MiddleMouseButton    "Middle Mouse Button"    "middle_mouse"                        }
+  {RightMouseButton     "Right Mouse Button"     "right_mouse"                         }
+}
+
+// The functions each window-manager backend implements. A build with one
+// backend calls its functions directly. With several (Linux: X11 and
+// Wayland), each backend's functions are renamed to wm_<backend>_<name> as
+// it is compiled, and wm_<name> calls the one wm_init chose (ADR 0015).
+// wm_init itself is not listed: it chooses the backend.
+@table(name, ret, params, args)
+WM_HookTable:
+{
+  {get_system_info                              `WM_SystemInfo *` `void` ` `}
+  {apply_clipboard_write                        `B32` `U32 destination, B32 clear, String8 text` `destination, clear, text`}
+  {set_clipboard_text_impl                      `void` `String8 string, String8 html` `string, html`}
+  {get_clipboard_text_impl                      `String8` `Arena *arena` `arena`}
+  {set_selection_text                           `void` `String8 string` `string`}
+  {get_selection_text                           `String8` `Arena *arena` `arena`}
+  {window_open                                  `WM_Window` `Rng2F32 rect, WM_WindowFlags flags, String8 title` `rect, flags, title`}
+  {window_close                                 `void` `WM_Window window` `window`}
+  {window_set_title                             `void` `WM_Window window, String8 title` `window, title`}
+  {set_application_icon                         `void` `Vec2S32 dim, U8 *rgba` `dim, rgba`}
+  {window_first_paint                           `void` `WM_Window window` `window`}
+  {window_focus                                 `void` `WM_Window window` `window`}
+  {window_is_focused                            `B32` `WM_Window window` `window`}
+  {window_is_fullscreen                         `B32` `WM_Window window` `window`}
+  {window_set_fullscreen                        `void` `WM_Window window, B32 fullscreen` `window, fullscreen`}
+  {window_is_maximized                          `B32` `WM_Window window` `window`}
+  {window_set_maximized                         `void` `WM_Window window, B32 maximized` `window, maximized`}
+  {window_is_minimized                          `B32` `WM_Window window` `window`}
+  {window_set_minimized                         `void` `WM_Window window, B32 minimized` `window, minimized`}
+  {window_bring_to_front                        `void` `WM_Window window` `window`}
+  {window_set_monitor                           `void` `WM_Window window, WM_Monitor monitor` `window, monitor`}
+  {window_clear_custom_border_data              `void` `WM_Window handle` `handle`}
+  {window_push_custom_title_bar                 `void` `WM_Window handle, F32 thickness` `handle, thickness`}
+  {window_push_custom_edges                     `void` `WM_Window handle, F32 thickness` `handle, thickness`}
+  {window_push_custom_title_bar_client_area     `void` `WM_Window handle, Rng2F32 rect` `handle, rect`}
+  {window_should_draw_custom_title_bar_controls `B32` `WM_Window window` `window`}
+  {window_native_title_bar_left_padding         `F32` `WM_Window window` `window`}
+  {rect_from_window                             `Rng2F32` `WM_Window window` `window`}
+  {client_rect_from_window                      `Rng2F32` `WM_Window window` `window`}
+  {dpi_from_window                              `F32` `WM_Window window` `window`}
+  {layout_scale_from_window                     `F32` `WM_Window window` `window`}
+  {backing_scale_from_window                    `F32` `WM_Window window` `window`}
+  {native_surface                               `WM_NativeSurface` `WM_Window window` `window`}
+  {window_presented                             `void` `WM_Window window` `window`}
+  {window_frame_ready                           `B32` `WM_Window window` `window`}
+  {window_frame_pending                         `B32` `WM_Window window` `window`}
+  {window_popup_open                            `WM_Window` `WM_Window owner, U32 layer` `owner, layer`}
+  {window_popup_place                           `void` `WM_Window popup, B32 shown, Rng2F32 rect, Rng2F32 anchor, U32 adjust` `popup, shown, rect, anchor, adjust`}
+  {window_popup_rect                            `Rng2F32` `WM_Window popup` `popup`}
+  {window_popup_blur                            `void` `WM_Window popup, Rng2F32 rect, F32 radius, F32 opacity` `popup, rect, radius, opacity`}
+  {window_popup_input                           `void` `WM_Window popup, Rng2F32 *rects, U64 count` `popup, rects, count`}
+  {window_popup_bounds                          `Rng2F32` `WM_Window owner` `owner`}
+  {focused_external_window                      `WM_ExtWindow` `void` ` `}
+  {focus_external_window                        `void` `WM_ExtWindow ext_window` `ext_window`}
+  {push_monitors_array                          `WM_MonitorArray` `Arena *arena` `arena`}
+  {primary_monitor                              `WM_Monitor` `void` ` `}
+  {monitor_from_window                          `WM_Monitor` `WM_Window window` `window`}
+  {name_from_monitor                            `String8` `Arena *arena, WM_Monitor monitor` `arena, monitor`}
+  {dim_from_monitor                             `Vec2F32` `WM_Monitor monitor` `monitor`}
+  {dpi_from_monitor                             `F32` `WM_Monitor monitor` `monitor`}
+  {send_wakeup_event                            `void` `void` ` `}
+  {get_events                                   `WM_EventList` `Arena *arena, B32 wait` `arena, wait`}
+  {get_modifiers                                `WM_Modifiers` `void` ` `}
+  {key_is_down                                  `B32` `WM_Key key` `key`}
+  {mouse_from_window                            `Vec2F32` `WM_Window window` `window`}
+  {set_main_menu                                `void` `WM_MenuArray menu_array` `menu_array`}
+  {application_menu_bar_is_native               `B32` `void` ` `}
+  {set_preferred_window_decorations             `void` `B32 enabled` `enabled`}
+  {set_preferred_native_menu_bar                `void` `B32 enabled` `enabled`}
+  {set_cursor                                   `void` `WM_Cursor cursor` `cursor`}
+  {graphical_message                            `void` `B32 error, String8 title, String8 message` `error, title, message`}
+  {graphical_pick_file                          `String8` `Arena *arena, String8 initial_path` `arena, initial_path`}
+  {show_in_filesystem_ui                        `void` `String8 path` `path`}
+  {open_in_browser                              `void` `String8 url` `url`}
+  {reduce_motion                                `B32` `void` ` `}
+  {reduce_transparency                          `B32` `void` ` `}
+  {increase_contrast                            `B32` `void` ` `}
+}
+
+////////////////////////////////
+//~ rjf: Generators
+
+@enum WM_Key:
+{
+  @expand(WM_KeyTable a) `$(a.name)`,
+  COUNT,
+}
+
+@data(String8) wm_key_display_name_table:
+{
+  @expand(WM_KeyTable a) `str8_lit_comp("$(a.display_string)")`;
+}
+
+@data(String8) wm_key_cfg_name_table:
+{
+  @expand(WM_KeyTable a) `str8_lit_comp("$(a.cfg_string)")`;
+}
+
+@gen
+{
+  `#if WM_BACKEND_MULTI`;
+  `#define WM_HOOK_NAME(name) wm_##name`;
+  `#define wm_init WM_HOOK_NAME(init)`;
+  @expand(WM_HookTable a) `#define wm_$(a.name) WM_HOOK_NAME($(a.name))`;
+  `#define WM_HookDecls \\`;
+  `internal B32 wm_init(CmdLine *cmdln);\\`;
+  @expand(WM_HookTable a) `internal $(a.ret) wm_$(a.name)($(a.params));\\`;
+  `/* WM_HookDecls */`;
+  `#define WM_HookFields \\`;
+  @expand(WM_HookTable a) `$(a.ret) (*$(a.name))($(a.params));\\`;
+  `/* WM_HookFields */`;
+  `#define WM_HookTableInit(prefix) \\`;
+  @expand(WM_HookTable a) `wm_##prefix##_$(a.name),\\`;
+  `/* WM_HookTableInit */`;
+  `#endif`;
+}
+
+@gen @c_file
+{
+  `#if WM_BACKEND_MULTI`;
+  @expand(WM_HookTable a) `internal $(a.ret) wm_$(a.name)($(a.params)) { return wm_backend->$(a.name)($(a.args)); }`;
+  `#endif`;
+}

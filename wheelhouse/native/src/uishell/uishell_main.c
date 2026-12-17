@@ -1,0 +1,619 @@
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
+
+////////////////////////////////
+//~ rjf: Build Options
+
+#define BUILD_TITLE "Wheelhouse"
+#define BUILD_VERSION_MAJOR 0
+#define BUILD_VERSION_MINOR 1
+#define BUILD_VERSION_PATCH 0
+#define BUILD_RELEASE_PHASE_STRING_LITERAL "EXPERIMENTAL"
+#define BUILD_ISSUES_LINK_STRING_LITERAL "the Wheelhouse project issue tracker"
+#define BUILD_IPC_NAME_PREFIX "uishell"
+#define BUILD_CRASH_DUMP_FILE_NAME_WIDE L"uishell_crash_dump.dmp"
+#define RD_APP_STORAGE_DIR "uishell"
+#define RD_APP_CONFIG_MAGIC "// uishell "
+#define RD_APP_USER_FILE_NAME "default.uishell_user"
+#define RD_APP_PROJECT_FILE_NAME "default.uishell_project"
+#define RD_APP_LAST_USER_FILE_NAME "last_user"
+#define RD_APP_LOG_FILE_NAME "ui_thread.uishell_log"
+#define OS_FEATURE_GRAPHICAL 1
+
+// Keep shell layers under explicit startup control.
+#define D_INIT_MANUAL 1
+#define WM_INIT_MANUAL 1
+#define FP_INIT_MANUAL 1
+#define R_INIT_MANUAL 1
+#define FNT_INIT_MANUAL 1
+#define RD_INIT_MANUAL 1
+
+#define ARENA_TABLE_DEBUG BUILD_DEBUG
+
+////////////////////////////////
+//~ rjf: Includes
+
+//- rjf: [h]
+#include "base/base_inc.h"
+#include "win32/win32_inc.h"
+#include "artifact_cache/artifact_cache.h"
+#include "mdesk/mdesk.h"
+#include "window_manager/window_manager_inc.h"
+#include "config/config_inc.h"
+#include "content/content.h"
+#include "file_stream/file_stream.h"
+#include "text/text.h"
+#include "mutable_text/mutable_text.h"
+#include "eval/eval_inc.h"
+#include "eval_visualization/eval_visualization_inc.h"
+#include "font_provider/font_provider_inc.h"
+#include "render/render_inc.h"
+#include "font_cache/font_cache.h"
+#include "draw/draw.h"
+#include "ui/ui_inc.h"
+#include "shell/shell_inc.h"
+#include "uishell/uishell_commands.h"
+#include "uishell/uishell_meta.h"
+#include "uishell/uishell_eval.h"
+#include "uishell/uishell_dashboard.h"
+#include "ingress.h"
+#if defined(WHEELHOUSE_ACCESSKIT)
+# include "accesskit.h"
+#endif
+#include "uishell/uishell_subscriptions.h"
+#include "uishell/uishell_workspace_store.h"
+#include "uishell/uishell_dispatch.h"
+#include "uishell/uishell_terminal_provider.h"
+#include "uishell/uishell_terminal_environment.h"
+#include "uishell/uishell_terminal_glyph.h"
+#include "uishell/uishell_views.h"
+#include "uishell/uishell_overview_benchmark.h"
+#include "uishell/uishell_logical_state.h"
+
+//- rjf: [c]
+#include "base/base_inc.c"
+#include "win32/win32_inc.c"
+#include "artifact_cache/artifact_cache.c"
+#include "mdesk/mdesk.c"
+#include "window_manager/window_manager_inc.c"
+#include "config/config_inc.c"
+#include "content/content.c"
+#include "file_stream/file_stream.c"
+#include "text/text.c"
+#include "mutable_text/mutable_text.c"
+#include "eval/eval_inc.c"
+#include "eval_visualization/eval_visualization_inc.c"
+#include "font_provider/font_provider_inc.c"
+#include "render/render_inc.c"
+#include "font_cache/font_cache.c"
+#include "draw/draw.c"
+#include "ui/ui_inc.c"
+// From here on (shell, uishell, and the harnesses appended after this file's
+// includes), brace elision is an error: a scalar given to a struct-typed field,
+// such as `.panel = cfg_id` for an RD_PanelAddress, otherwise compiles into the
+// struct's first member (#368, #369). The layers above keep RAD's `{x, y}`
+// initialisers for the Vec/Rng unions, which the build flags let through.
+// Spell those as v2f32()/r2f32p() or designators (.x0 = ...) here. MSVC has no
+// equivalent warning; the clang builds (Linux, macOS CI) enforce it.
+#if defined(__clang__)
+# pragma clang diagnostic error "-Wmissing-braces"
+#endif
+#include "uishell/uishell_eval.c"
+// stb_image is needed by the terminal glyph layer (Kitty PNG images). Pull the
+// implementation in here, before that layer; shell_core.c's identical guarded
+// block then becomes a no-op so there is still exactly one implementation.
+#if !defined(STBI_INCLUDE_STB_IMAGE_H)
+# define STB_IMAGE_IMPLEMENTATION
+# define STBI_ONLY_PNG
+# define STBI_ONLY_BMP
+# include "third_party/stb/stb_image.h"
+#endif
+#include "uishell/uishell_terminal_glyph.c"
+#include "uishell/uishell_cleat_attachments.c"
+// Before the views: their lists name the items of the overlay they're in.
+#include "uishell/uishell_placement.c"
+#include "uishell/uishell_views.c"
+#include "uishell/uishell_table.c"
+#include "uishell/uishell_rich_text.c"
+#include "uishell/uishell_agent_documents.c"
+#include "uishell/uishell_jackstay.c"
+#include "shell/shell_inc.c"
+#include "uishell/uishell_capture.c"
+#include "uishell/uishell_automation.c"
+#include "uishell/uishell_accesskit.c"
+#include "uishell/uishell_jackstay_diagnostics.c"
+#include "uishell/uishell_presentation_diagnostics.c"
+#include "uishell/uishell_popup_diagnostics.c"
+#include "uishell/uishell_glass_diagnostics.c"
+#include "uishell/uishell_dashboard.c"
+#include "uishell/uishell_subscriptions.c"
+#include "uishell/uishell_logical_state.c"
+#include "uishell/uishell_terminal_clipboard.c"
+#include "uishell/uishell_terminal_clipboard_diagnostics.c"
+#include "uishell/uishell_glyph_raster_diagnostics.c"
+#include "uishell/uishell_terminal_selection_diagnostics.c"
+#include "uishell/uishell_edit_diagnostics.c"
+#include "uishell/uishell_query_diagnostics.c"
+#include "uishell/uishell_scroll_diagnostics.c"
+#include "uishell/uishell_tooltip_diagnostics.c"
+#include "uishell/uishell_hover_card_diagnostics.c"
+#include "uishell/uishell_terminal_link_diagnostics.c"
+#include "uishell/uishell_preview_diagnostics.c"
+#include "uishell/uishell_sidebar_docking_diagnostics.c"
+#include "uishell/uishell_sidebar_benchmark.c"
+#include "uishell/uishell_border_diagnostics.c"
+#include "uishell/uishell_panel_diagnostics.c"
+#include "uishell/uishell_hosting_diagnostics.c"
+#include "uishell/uishell_remote_terminal_diagnostics.c"
+#include "uishell/uishell_shared_terminal_diagnostics.c"
+#include "uishell/uishell_shared_ui_diagnostics.c"
+#include "uishell/uishell_managed_content_diagnostics.c"
+#include "uishell/uishell_workspace_lifecycle_diagnostics.c"
+#include "uishell/uishell_local_groups_diagnostics.c"
+#include "uishell/uishell_overview_diagnostics.c"
+#include "uishell/uishell_placement_diagnostics.c"
+#include "uishell/uishell_automation_diagnostics.c"
+#include "uishell/uishell_overview_benchmark.c"
+#include "uishell/uishell_table_diagnostics.c"
+#include "uishell/uishell_rich_text_diagnostics.c"
+#include "uishell/uishell_text_view_diagnostics.c"
+
+////////////////////////////////
+//~ rjf: Top-Level Execution Types
+
+typedef enum ExecMode
+{
+  ExecMode_Normal,
+  ExecMode_Help,
+}
+ExecMode;
+
+////////////////////////////////
+//~ rjf: Per-Frame Entry Point
+
+internal B32
+frame(void)
+{
+  // rd_frame destroys window/UI state on quit. Keep pumping asynchronous
+  // session cleanup without building another frame from that retired state.
+  // SIGTERM, SIGINT or SIGHUP quit as Exit does, so the Dashboard's
+  // connectors are stopped below entry_point's loop (quit.rs).
+  local_persist B32 quit_signalled = 0;
+  if(!rd_state->quit && !quit_signalled && wheelhouse_quit_signalled())
+  {
+    quit_signalled = 1;
+    uishell_cmd("exit");
+    // An idle Wheelhouse waits for an event: the frame that runs it is one.
+    rd_request_frame();
+  }
+  if(!rd_state->quit)
+  {
+    uishell_sidebar_poll_live();
+    uishell_jackstay_tick(1,0);
+    uishell_overview_benchmark_begin();
+    uishell_terminal_retire_gestures(0);
+    // Boxes are annotated for the Placement Tree only while a client, or an
+    // assistive tool, wants it.
+    B32 accessible = uishell_accesskit_frame_begin();
+    uishell_placement_annotating = (accessible || (uishell_ingress != 0 && wheelhouse_ingress_automation_placement_wanted(uishell_ingress)));
+    // Forgotten at frame end too; here as well, so no path that skipped
+    // that end leaves walks into an arena since cleared.
+    uishell_placement_walks = 0;
+    // A read is answered by a built frame, and a bare wake builds none.
+    if(uishell_ingress != 0 && wheelhouse_ingress_automation_read_pending(uishell_ingress)) { rd_request_frame(); }
+    uishell_capture_frame_begin();
+    rd_frame();
+    uishell_terminal_retire_gestures(1);
+    uishell_cleat_attachments_end_frame();
+    uishell_automation_frame_end();
+    uishell_accesskit_frame_end(uishell_placement_annotating);
+    // The walks point into this frame's arena: none outlives the frame.
+    uishell_placement_walks = 0;
+    uishell_overview_benchmark_end();
+  }
+  uishell_jackstay_tick(0,rd_state->quit);
+  return rd_state->quit && !uishell_jackstay_pending();
+}
+
+// The user's automation setting (`automation: off | observe | full`),
+// read from the user file itself: it loads in the first frame, and the
+// Automation Endpoint and WHEELHOUSE_SOCKET are settled before any terminal
+// opens. Only a missing value, observe or full turns it on: a mistyped off
+// stays off.
+internal B32
+uishell_automation_enabled(void)
+{
+  Temp scratch = scratch_begin(0, 0);
+  String8 text = uishell_launch_user_path.size ? data_from_file_path(scratch.arena, uishell_launch_user_path) : str8_zero();
+  MD_Node *root = md_tree_from_string(scratch.arena, text);
+  String8 value = raw_from_escaped_str8(scratch.arena, md_child_from_string(root, str8_lit("automation"), 0)->first->string);
+  B32 enabled = (value.size == 0 || str8_match(value, str8_lit("observe"), StringMatchFlag_CaseInsensitive) ||
+                 str8_match(value, str8_lit("full"), StringMatchFlag_CaseInsensitive));
+  if(value.size && !enabled && !str8_match(value, str8_lit("off"), StringMatchFlag_CaseInsensitive))
+  { fprintf(stderr, "Unknown automation setting \"%.*s\" (off, observe or full); taking it as off\n", str8_varg(value)); }
+  scratch_end(scratch);
+  return enabled;
+}
+
+////////////////////////////////
+//~ rjf: Entry Point
+
+internal void
+entry_point(CmdLine *cmd_line)
+{
+  if(!uishell_prepare_terminal_environment()) { abort_self(1); }
+  // Headless diagnostics read panels' focus before rd_init.
+  rd_panel_presentation_hook = rd_panel_presentation;
+#if defined(WHEELHOUSE_JACKSTAY)
+  if(cmd_line_has_flag(cmd_line, str8_lit("jackstay_geometry_diagnostics")))
+  { abort_self(uishell_jackstay_geometry_diagnostics() ? 0 : 1); }
+#endif
+  if(cmd_line_has_flag(cmd_line, str8_lit("terminal_clipboard_diagnostics")))
+  { abort_self(uishell_terminal_clipboard_diagnostics() ? 0 : 1); }
+  if(cmd_line_has_flag(cmd_line, str8_lit("glyph_raster_diagnostics")))
+  { abort_self(uishell_glyph_raster_diagnostics() ? 0 : 1); }
+  // Pure terminal model checks also run in headless build environments.
+  if(cmd_line_has_flag(cmd_line, str8_lit("terminal_link_diagnostics")))
+  { abort_self(uishell_terminal_link_diagnostics() ? 0 : 1); }
+  // Cell selection diagnostics need only the base layer, so run headlessly.
+  if(cmd_line_has_flag(cmd_line, str8_lit("terminal_selection_diagnostics")))
+  {
+    B32 ok = uishell_terminal_selection_diagnostics();
+    ok = uishell_terminal_selection_lifetime_diagnostics() && ok;
+    ok = uishell_terminal_override_diagnostics() && ok;
+    ok = uishell_edit_command_diagnostics(0) && ok;
+    fprintf(stderr, "terminal selection diagnostics %s\n", ok ? "passed" : "failed");
+    abort_self(ok ? 0 : 1);
+  }
+  if(cmd_line_has_flag(cmd_line, str8_lit("edit_command_diagnostics")))
+  { abort_self(uishell_edit_command_diagnostics(0) ? 0 : 1); }
+  if(cmd_line_has_flag(cmd_line, str8_lit("section_placement_diagnostics")))
+  { abort_self(uishell_section_placement_diagnostics(cmd_line_string(cmd_line, str8_lit("andamento_config"))) ? 0 : 1); }
+  ExecMode exec_mode = ExecMode_Normal;
+  if(cmd_line_has_flag(cmd_line, str8_lit("?")) ||
+     cmd_line_has_flag(cmd_line, str8_lit("help")))
+  {
+    exec_mode = ExecMode_Help;
+  }
+
+  switch(exec_mode)
+  {
+    default:
+    case ExecMode_Normal:
+    {
+      wm_init(cmd_line);
+      if(!wheelhouse_quit_signals_install(wm_send_wakeup_event))
+      { fprintf(stderr, "Quit signals could not be handled; they end Wheelhouse without stopping its connectors\n"); }
+      fp_init();
+      r_init(cmd_line);
+      fnt_init();
+      rd_init(cmd_line);
+      rd_state->idle_poll = uishell_sidebar_poll_live;
+      uishell_overview_benchmark_init(cmd_line);
+      rd_state->preview_render_budget = !cmd_line_has_flag(cmd_line, str8_lit("no_preview_render_budget"));
+      rd_state->preview_surface_budget = !cmd_line_has_flag(cmd_line, str8_lit("no_preview_surface_budget"));
+      rd_state->preview_refresh_budget = !cmd_line_has_flag(cmd_line, str8_lit("no_preview_refresh_budget"));
+      uishell_hover_cards_outside = cmd_line_has_flag(cmd_line, str8_lit("hover_cards_outside"));
+      uishell_sidebar_fixture = cmd_line_has_flag(cmd_line, str8_lit("sidebar_fixture")) ||
+        cmd_line_has_flag(cmd_line, str8_lit("sidebar_diagnostics"));
+
+      // The Local Endpoint, which is also the Automation Endpoint (#554):
+      // --automation_socket or --andamento_socket name it, else each instance
+      // listens at its own default address. With automation off there is no
+      // default listener, and terminals are told of none.
+      String8 socket_path = cmd_line_string(cmd_line, str8_lit("andamento_socket"));
+      String8 endpoint = cmd_line_string(cmd_line, str8_lit("automation_socket"));
+      String8 endpoint_file = cmd_line_string(cmd_line, str8_lit("automation_socket_file"));
+      B32 automation = uishell_automation_enabled();
+      B32 default_endpoint = 0;
+      if(socket_path.size != 0 && endpoint.size != 0 && !str8_match(socket_path, endpoint, 0))
+      {
+        fprintf(stderr, "--andamento_socket and --automation_socket name different endpoints\n");
+        abort_self(1);
+      }
+      if(endpoint.size == 0) { endpoint = socket_path; }
+      if(endpoint.size == 0 && automation)
+      {
+        U8 address[512] = {0};
+        if(wheelhouse_ingress_default_address(address, sizeof(address)))
+        {
+          endpoint = push_str8_copy(rd_state->arena, str8_cstring((char *)address));
+          default_endpoint = 1;
+        }
+        else
+        { fprintf(stderr, "Automation Endpoint: %s; continuing without one\n", address); }
+      }
+      if(socket_path.size != 0)
+      {
+        String8 config_path = cmd_line_string(cmd_line, str8_lit("andamento_config"));
+        uishell_sidebar_live_config = data_from_file_path(rd_state->arena, config_path);
+        uishell_sidebar_live = 1;
+        if(uishell_sidebar_live_config.size == 0)
+        {
+          fprintf(stderr, "Live sidebar requires --andamento_config:<KDL file>\n");
+          abort_self(1);
+        }
+        // Validate configuration before accepting producers, even before a window opens.
+        char *config_error = 0;
+        WheelhouseCore *probe = wheelhouse_create(uishell_sidebar_live_config.str, uishell_sidebar_live_config.size, &config_error);
+        if(probe == 0)
+        {
+          fprintf(stderr, "Invalid live sidebar configuration: %s\n", config_error ? config_error : "unknown error");
+          wheelhouse_string_free(config_error);
+          abort_self(1);
+        }
+        wheelhouse_destroy(probe);
+      }
+      // Before the listener's thread and any terminal: a terminal's shell
+      // inherits this instance's endpoint, never an enclosing one's.
+      if(!uishell_advertise_automation_endpoint(automation ? (char *)push_str8_copy(rd_state->arena, endpoint).str : 0)) { abort_self(1); }
+      if(endpoint.size != 0)
+      {
+        U8 error[512] = {0};
+        String8 recording_path = str8_zero();
+        U64 recording_bytes = 4*1024*1024, recording_files = 4;
+        if(cmd_line_has_flag(cmd_line, str8_lit("ingress_record")))
+        {
+          recording_path = push_str8f(rd_state->arena, "%S/ingress.jsonl", str8_chop_last_slash(rd_state->log_path));
+          String8 bytes = cmd_line_string(cmd_line, str8_lit("ingress_record_bytes"));
+          String8 files = cmd_line_string(cmd_line, str8_lit("ingress_record_files"));
+          if(bytes.size) { recording_bytes = str8_is_integer(bytes, 10) ? u64_from_str8(bytes, 10) : 0; }
+          if(files.size) { recording_files = str8_is_integer(files, 10) ? u64_from_str8(files, 10) : 0; }
+        }
+        uishell_ingress = wheelhouse_ingress_start_recorded(endpoint.str, endpoint.size, wm_send_wakeup_event,
+          recording_path.str, recording_path.size, recording_bytes, recording_files, error, sizeof(error));
+        // A launcher that named the endpoint relies on it; the default one is
+        // a convenience.
+        if(uishell_ingress == 0 && !default_endpoint) { fprintf(stderr, "Sidebar ingress: %s\n", error); abort_self(1); }
+        if(uishell_ingress == 0)
+        {
+          fprintf(stderr, "Automation Endpoint: %s; continuing without one\n", error);
+          endpoint = str8_zero();
+          if(!uishell_advertise_automation_endpoint(0)) { abort_self(1); }
+        }
+      }
+      // A launcher reads where this instance listens from the file it named:
+      // empty for nowhere.
+      if(endpoint_file.size != 0)
+      {
+        U8 error[512] = {0};
+        if(!wheelhouse_ingress_write_address_file((WheelhouseIngressText){endpoint_file.str, endpoint_file.size},
+                                                  (WheelhouseIngressText){endpoint.str, endpoint.size}, error, sizeof(error)))
+        { fprintf(stderr, "--automation_socket_file: %s\n", error); abort_self(1); }
+        endpoint_file = push_str8_copy(rd_state->arena, endpoint_file);
+      }
+      // The Dashboard gains the Flotilla subscription a launcher asks for
+      // (for its daemon, or Flotilla's default) unless it has one already.
+      if(cmd_line_has_flag(cmd_line, str8_lit("flotilla_subscription")))
+      { uishell_subscription_ensure(str8_lit("flotilla"), cmd_line_string(cmd_line, str8_lit("flotilla_subscription"))); }
+      if(socket_path.size != 0) { uishell_subscriptions_go_live(); }
+#if OS_MAC || OS_LINUX
+      if(cmd_line_has_flag(cmd_line, str8_lit("managed_content_diagnostics")))
+      { rd_state->frame_diagnostic = uishell_managed_content_diagnostics; }
+#endif
+      if(cmd_line_has_flag(cmd_line, str8_lit("shared_ui_diagnostics")))
+      {
+        uishell_import_fixture_dir = cmd_line_string(cmd_line, str8_lit("shared_ui_fixture_dir"));
+        if(uishell_import_fixture_dir.size == 0)
+        { fprintf(stderr, "shared UI diagnostics require --shared_ui_fixture_dir:DIR\n"); abort_self(1); }
+        rd_state->frame_diagnostic = uishell_shared_ui_diagnostics;
+      }
+      if(cmd_line_has_flag(cmd_line, str8_lit("hosting_diagnostics")))
+      { rd_state->frame_diagnostic = uishell_hosting_diagnostics; }
+      if(cmd_line_has_flag(cmd_line, str8_lit("remote_terminal_diagnostics")))
+      { rd_state->frame_diagnostic = uishell_remote_terminal_diagnostics; }
+      if(cmd_line_has_flag(cmd_line, str8_lit("shared_terminal_diagnostics")))
+      { rd_state->frame_diagnostic = uishell_shared_terminal_diagnostics; }
+#if defined(WHEELHOUSE_JACKSTAY)
+      if(cmd_line_has_flag(cmd_line, str8_lit("jackstay_input_diagnostics")))
+      { rd_state->frame_diagnostic = uishell_jackstay_input_diagnostics; }
+#endif
+      if(cmd_line_has_flag(cmd_line, str8_lit("panel_diagnostics")))
+      { rd_state->frame_diagnostic = uishell_panel_diagnostics; }
+      // In a frame, as rd_panel_area_ui needs the frame's eval context.
+      if(cmd_line_has_flag(cmd_line, str8_lit("placement_diagnostics")))
+      { rd_state->frame_diagnostic = uishell_placement_diagnostics; }
+      if(cmd_line_has_flag(cmd_line, str8_lit("automation_diagnostics")))
+      { rd_state->frame_diagnostic = uishell_automation_diagnostics; }
+      if(cmd_line_has_flag(cmd_line, str8_lit("tab_edge_diagnostics")))
+      {
+        rd_state->frame_diagnostic = uishell_tab_edge_diagnostics;
+        uishell_tab_edge_phase = cmd_line_string(cmd_line, str8_lit("tab_edge_phase"));
+      }
+      if(cmd_line_has_flag(cmd_line, str8_lit("preview_diagnostics")))
+      { rd_state->frame_diagnostic = uishell_preview_diagnostics; }
+      if(cmd_line_has_flag(cmd_line, str8_lit("table_diagnostics")))
+      { rd_state->frame_diagnostic = uishell_table_diagnostics; }
+      if(cmd_line_has_flag(cmd_line, str8_lit("rich_text_diagnostics")))
+      { rd_state->frame_diagnostic = uishell_rich_text_diagnostics; }
+      if(cmd_line_has_flag(cmd_line, str8_lit("rich_text_queue_diagnostics")))
+      {
+        rd_state->frame_diagnostic = uishell_rich_text_queue_diagnostics;
+        uishell_rt_diag_screenshot_path = cmd_line_string(cmd_line, str8_lit("rich_text_screenshot"));
+      }
+      if(cmd_line_has_flag(cmd_line, str8_lit("text_view_diagnostics")))
+      { rd_state->frame_diagnostic = uishell_text_view_diagnostics; }
+      uishell_table_screenshot_path = cmd_line_string(cmd_line, str8_lit("table_screenshot"));
+      if(uishell_table_screenshot_path.size != 0) { uishell_table_screenshot_hook = uishell_table_screenshot; }
+      String8 table_menu = cmd_line_string(cmd_line, str8_lit("table_menu"));
+      if(table_menu.size != 0) { uishell_table_screenshot_menu = u64_from_str8(table_menu, 10) + 1; }
+      B32 run_scroll_diagnostics = cmd_line_has_flag(cmd_line, str8_lit("scroll_region_diagnostics"));
+      if(cmd_line_has_flag(cmd_line, str8_lit("tooltip_diagnostics")))
+      { rd_state->frame_diagnostic = uishell_tooltip_and_card_diagnostics; }
+      B32 run_sidebar_diagnostics = cmd_line_has_flag(cmd_line, str8_lit("sidebar_diagnostics"));
+      B32 run_terminal_glyph_diagnostics = cmd_line_has_flag(cmd_line, str8_lit("terminal_glyph_diagnostics"));
+      String8 terminal_glyph_fixture_ppm_path = cmd_line_string(cmd_line, str8_lit("terminal_glyph_fixture_ppm"));
+      if(cmd_line_has_flag(cmd_line, str8_lit("sidebar_benchmark")))
+      {
+        String8 issues = cmd_line_string(cmd_line, str8_lit("sidebar_benchmark_issues"));
+        if(issues.size && (!try_u64_from_str8_c_rules(issues, &uishell_sidebar_benchmark_issues) ||
+                          uishell_sidebar_benchmark_issues > 1000))
+        { fprintf(stderr, "sidebar benchmark issue count must be 0..1000\n"); abort_self(1); }
+        uishell_sidebar_benchmark_uncached = cmd_line_has_flag(cmd_line, str8_lit("sidebar_benchmark_uncached"));
+        rd_state->frame_diagnostic = uishell_sidebar_benchmark;
+      }
+      for(B32 quit = 0; !quit;)
+      {
+        quit = update();
+        if(cmd_line_has_flag(cmd_line, str8_lit("live_resize_diagnostics")))
+        { abort_self(uishell_live_resize_diagnostics() ? 0 : 1); }
+        if(cmd_line_has_flag(cmd_line, str8_lit("presentation_diagnostics")))
+        { abort_self(uishell_presentation_diagnostics() ? 0 : 1); }
+        if(cmd_line_has_flag(cmd_line, str8_lit("skipped_frame_diagnostics")))
+        { abort_self(uishell_skipped_frame_diagnostics() ? 0 : 1); }
+        if(cmd_line_has_flag(cmd_line, str8_lit("unseen_frame_diagnostics")))
+        { abort_self(uishell_unseen_frame_diagnostics() ? 0 : 1); }
+        if(cmd_line_has_flag(cmd_line, str8_lit("idle_frame_diagnostics")))
+        { abort_self(uishell_idle_frame_diagnostics() ? 0 : 1); }
+        if(cmd_line_has_flag(cmd_line, str8_lit("popup_windows_diagnostics")))
+        { abort_self(uishell_popup_windows_diagnostics() ? 0 : 1); }
+        if(cmd_line_has_flag(cmd_line, str8_lit("glass_diagnostics")))
+        { abort_self(uishell_glass_diagnostics(cmd_line) ? 0 : 1); }
+        if(run_scroll_diagnostics)
+        {
+          RD_WindowState *ws = rd_state->first_window_state;
+          B32 ok = ws != &rd_nil_window_state && uishell_scroll_region_diagnostics(ws);
+          abort_self(ok ? 0 : 1);
+        }
+        if(run_sidebar_diagnostics)
+        {
+          RD_WindowState *ws = rd_state->first_window_state;
+          B32 ok = ws != &rd_nil_window_state && uishell_sidebar_diagnostics(cfg_node_from_id(ws->cfg_id));
+          ok = ws != &rd_nil_window_state && uishell_workspace_lifecycle_diagnostics(cfg_node_from_id(ws->cfg_id)) && ok;
+          ok = ws != &rd_nil_window_state && uishell_local_groups_diagnostics(cfg_node_from_id(ws->cfg_id)) && ok;
+          ok = ws != &rd_nil_window_state && uishell_overview_diagnostics(cfg_node_from_id(ws->cfg_id)) && ok;
+          abort_self(ok ? 0 : 1);
+        }
+        if(run_terminal_glyph_diagnostics || terminal_glyph_fixture_ppm_path.size != 0)
+        {
+          FNT_Tag primary_font = fnt_tag_from_static_data_string(&rd_default_code_font_bytes);
+          FNT_Tag main_fallback_font = fnt_tag_from_static_data_string(&rd_default_main_font_bytes);
+          String8 *embedded_terminal_color_emoji_fallbacks[] =
+          {
+            &rd_terminal_noto_color_emoji_font_bytes,
+          };
+          String8 *embedded_terminal_fallbacks[] =
+          {
+            &rd_terminal_noto_emoji_font_bytes,
+            &rd_terminal_noto_symbols_font_bytes,
+            &rd_terminal_noto_symbols_2_font_bytes,
+            &rd_terminal_noto_math_font_bytes,
+          };
+          B32 ok = 1;
+          log_scope_begin();
+          if(run_terminal_glyph_diagnostics)
+          {
+            ok = ok && uishell_terminal_glyph_diagnostics(primary_font,
+                                                          main_fallback_font,
+                                                          16.f,
+                                                          FNT_RasterFlag_Smooth|FNT_RasterFlag_Hinted,
+                                                          embedded_terminal_color_emoji_fallbacks,
+                                                          ArrayCount(embedded_terminal_color_emoji_fallbacks),
+                                                          embedded_terminal_fallbacks,
+                                                          ArrayCount(embedded_terminal_fallbacks));
+          }
+          if(terminal_glyph_fixture_ppm_path.size != 0)
+          {
+            ok = ok && uishell_terminal_write_fixture_ppm(terminal_glyph_fixture_ppm_path,
+                                                          primary_font,
+                                                          main_fallback_font,
+                                                          16.f,
+                                                          FNT_RasterFlag_Smooth|FNT_RasterFlag_Hinted,
+                                                          embedded_terminal_color_emoji_fallbacks,
+                                                          ArrayCount(embedded_terminal_color_emoji_fallbacks),
+                                                          embedded_terminal_fallbacks,
+                                                          ArrayCount(embedded_terminal_fallbacks));
+          }
+          {
+            Temp log_scratch = scratch_begin(0, 0);
+            LogScopeResult log = log_scope_end(log_scratch.arena);
+            fprintf(stderr, "%.*s\n%.*s\n", (int)log.strings[LogMsgKind_Info].size, log.strings[LogMsgKind_Info].str,
+                    (int)log.strings[LogMsgKind_UserError].size, log.strings[LogMsgKind_UserError].str);
+            fflush(stderr);
+            scratch_end(log_scratch);
+          }
+          abort_self(ok ? 0 : 1);
+        }
+      }
+      // Every way out of the loop (Exit, the last window closed, Quit on
+      // macOS, a quit signal) comes here: connectors stop before Wheelhouse
+      // exits. Should it end otherwise, they end with it (connector.rs).
+      uishell_subscriptions_close();
+      wheelhouse_ingress_stop(uishell_ingress);
+      uishell_ingress = 0;
+      // The address is good only while Wheelhouse runs.
+      if(endpoint_file.size != 0) { remove((char *)endpoint_file.str); }
+#if OS_MAC
+      // A logout or shutdown that asked Wheelhouse to quit waits for this.
+      mac_wm_quit_finished();
+#endif
+    }break;
+
+    case ExecMode_Help:
+    {
+      wm_graphical_message(0,
+                           str8_lit("Wheelhouse - Help"),
+                           str8_lit("Wheelhouse composes workspaces from tabbed panels and embedded views.\n\n"
+                                    "--dashboard:<name|path>\n"
+                                    "Open this Dashboard: its workspaces, sidebar and windows. A name is a directory under dashboards/ in the "
+                                    "platform's config folder (beside an explicit --user file). Without it, the Dashboard opened last, else \"default\".\n\n"
+                                    "--user:<path>\n"
+                                    "Use to specify the location of a user file for this device's keybinding, theme, font, and visual settings.\n\n"
+                                    "--project:<path>\n"
+                                    "Use to specify the location of a project file for app-specific settings.\n\n"
+                                    "--andamento_socket:<path> --andamento_config:<KDL path>\n"
+                                    "Accept live metadata over HTTP/UDS using the specified sidebar template, and read each of the Dashboard's "
+                                    "subscriptions: Flotilla's own daemon's described tables.\n\n"
+                                    "--automation_socket:<path> --automation_socket_file:<path>\n"
+                                    "Listen at this Automation Endpoint (by default each instance has its own, under the runtime directory), "
+                                    "and write where it listens to the file, empty for nowhere. Terminals get it as WHEELHOUSE_SOCKET.\n\n"
+                                    "--flotilla_subscription[:<daemon>]\n"
+                                    "Add a Flotilla subscription for this daemon (default: Flotilla's own) to the Dashboard unless it has one. "
+                                    "Only Flotilla's own daemon's tables are read from here.\n\n"
+                                    "--scroll_region_fixture\nOpen the two-axis scrollbar fixture.\n\n"
+                                    "--palette\nOpen the command palette on startup.\n\n"
+                                    "--table[:<name>]\nOpen a table tab over a canned table (records, huge or live), or a described table by its link (http://host:port/tables/<table>?namespace=<ns>).\n\n"
+                                    "--managed_content_diagnostics\nRun managed terminal reconciliation checks and exit (Unix).\n\n"
+                                    "--shared_ui_diagnostics --shared_ui_fixture_dir:DIR\nRun config, file-picker and blur regressions using an empty temporary directory.\n\n"
+                                    "--panel_diagnostics\nRun panel drop and layout checks and exit.\n\n"
+                                    "--jackstay_geometry_diagnostics\nCheck logical viewport and backing-pixel sizes and exit.\n\n"
+                                    "--live_resize_diagnostics\nCheck Metal presentation during the native resize tracking loop and exit.\n\n"
+                                    "--skipped_frame_diagnostics\nCheck that every built frame is presented, or leaves no surface marked drawn, and exit (macOS).\n\n"
+                                    "--unseen_frame_diagnostics\nCheck that frames no window can present build paced, not back to back, and exit.\n\n"
+                                    "--idle_frame_diagnostics\nCheck that an idle window builds no frames until something changes, and exit.\n\n"
+                                    "--glass_diagnostics [--glass_expect_software:0|1]\nCheck that a menu draws as each glass level and cap says, that the renderer's cap is the expected one, and that old background keys load as glass, and exit.\n\n"
+                                    "--popup_windows_diagnostics\nCheck that a menu past the window's edge shows in a popup window and takes clicks there (Windows), or is see-through and passes clicks on its shadow to what lies below (macOS), and exit.\n\n"
+                                    "--jackstay_input_diagnostics\nCheck web address focus and global shortcut routing and exit.\n\n"
+                                    "--scroll_region_diagnostics\nRun scroll layout and interaction checks and exit.\n\n"
+                                    "--preview_diagnostics\nCheck workspace preview isolation and dimming and exit.\n\n"
+                                    "--placement_diagnostics\nCheck the Placement Tree's box annotations and walk on a seeded workspace and the overview, and exit.\n\n"
+                                    "--automation_diagnostics\nCheck that idle frames with an event stream open build no Semantic Tree and that each edit sends one event, print the idle frame_end cost over 20 workspaces, and exit (Linux, macOS).\n\n"
+                                    "--table_diagnostics\nCheck the table View over the canned tables, print TABLE_BENCH frame costs, and exit.\n\n"
+                                    "--rich_text_diagnostics\nCheck the Rich Text View over synthetic markdown and a conversation, print RICH_TEXT_BENCH layout costs for the 10k-line document and RICH_TEXT_CONVERSATION_BENCH for the 35 MB transcript, and exit.\n\n"
+                                    "--rich_text_queue_diagnostics [--rich_text_screenshot:PATH]\nCheck prompts steering a running turn and queued behind it (#864), write the View to a PPM at PATH, and exit.\n\n"
+                                    "--text_view_diagnostics\nCheck the text view's token lookup, print TEXT_VIEW_BENCH frame costs scrolling a 10k-line file, and exit.\n\n"
+                                    "--table:<name> --table_screenshot:PATH [--table_menu:KEY]\nWrite the window to a PPM once the table has painted, and exit (macOS); with --table_menu, the column with that Key has its menu open.\n\n"
+                                    "--overview_benchmark:DIR --overview_benchmark_count:1|16|48\nRun isolated macOS overview replay (use tools/benchmark-overview.py).\n\n"
+                                    "--no_preview_render_budget\nDisable background provider and workspace render admission limits.\n\n"
+                                    "--no_preview_surface_budget\nDisable demand-sized workspace preview surfaces.\n\n"
+                                    "--no_preview_refresh_budget\nRebuild terminal previews on every content change, not at render admission's rate.\n\n"
+                                    "--tooltip_diagnostics\nCheck tooltip sizing and window-edge placement and exit.\n\n"
+                                    "--sidebar_fixture\nOpen the daily-driver sidebar with the fixture's subjects instead of the local workspace sidebar.\n\n"
+                                    "--sidebar_diagnostics\n"
+                                    "Check the fixture sidebar workspace bridge and exit (use temporary user/project files).\n\n"
+                                    "--terminal_fixture\n"
+                                    "Open the deterministic terminal glyph fixture on startup.\n\n"
+                                    "--terminal_clipboard_diagnostics\nCheck live clipboard effect policy, ownership, bounds and consumption with fake sinks and exit.\n\n"
+                                    "--glyph_raster_diagnostics\nRasterize glyphs by id into CPU buffers through this OS's font provider, check them and exit.\n\n"
+                                    "--terminal_selection_diagnostics\nCheck terminal selection bounds, lifetime, Copy and gesture traces and exit.\n\n"
+                                    "--terminal_glyph_diagnostics\n"
+                                    "Run terminal glyph placement diagnostics and exit.\n\n"
+                                    "--terminal_glyph_fixture_ppm:<path>\n"
+                                    "Render the deterministic terminal glyph fixture through backend readback and write a PPM image.\n\n"
+                                    "--terminal_glyph_trace\n"
+                                    "Log live terminal glyph placement when terminal render generations update. Defaults to all rows.\n\n"
+                                    "--terminal_glyph_trace_row:<n|all>\n"
+                                    "Limit --terminal_glyph_trace to one visible row, or use all rows.\n\n"));
+    }break;
+  }
+}

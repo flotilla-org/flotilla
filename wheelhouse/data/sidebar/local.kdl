@@ -1,0 +1,55 @@
+// No producer catalog: the core supplies coverage for observed local workspaces.
+// The sidebar is one tree, drawn by rules (docs/design/sidebar-rules.md).
+region "tree" root-template="tree/title" form="compact" roots="tree"
+template "tree/title" slot="compact" node-kind="entity" {
+  field "label" source="literal" value="Projects"
+}
+roots "tree" {
+  kind "project"
+}
+rule "project" kind="project" {
+  apply-template "project/line"
+}
+template "project/line" {
+  field "label" key="display.label"
+}
+
+// Sections and groups people make (drag-model.md, "Sections and groups as
+// data"). Wheelhouse publishes them; each .section is its own sidebar section.
+// A group's workspaces and references share one entry, so one order.
+region "local" root-template="local/title" form="compact" roots="local"
+template "local/title" slot="compact" node-kind="entity" {
+  field "label" source="literal" value="Local"
+}
+roots "local" {
+  kind ".section" order=".position" natural=true
+}
+rule "section" kind=".section" {
+  role "section"
+  apply-template "section/local"
+  children {
+    kind ".group" order=".position" natural=true
+  }
+}
+rule "group" kind=".group" {
+  role "card"
+  apply-template "group/local"
+  children {
+    any order=".position" natural=true
+  }
+}
+// Anything no rule names: a local workspace, a reference.
+default {
+  role "row"
+  apply-template "local/item"
+}
+template "section/local" {
+  field "label" key="display.label"
+}
+template "group/local" {
+  field "label" key="display.label"
+}
+template "local/item" {
+  field "label" key="display.label"
+  field "status" key="status.state"
+}

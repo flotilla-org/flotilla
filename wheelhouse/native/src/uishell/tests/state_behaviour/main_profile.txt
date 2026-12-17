@@ -1,0 +1,117 @@
+# The logical state (native/src/uishell/uishell_logical_state.c) main (f17979d) opens main_profile/ with,
+# written by main's build of tools/test-state-behaviour.py (its migrate phase), not by --update-goldens.
+# Since #810 the fixture is flotillad's tables' and its sidebar the daily driver's, which main's build
+# can't open the profile with: the sidebar's rows below are this build's, the rest still main's. The
+# profile's role has no row, so its workspace is local, and its Attention region is flagged, as the
+# template no longer has it. Since #834 the sidebar is one tree drawn by rules: the open vessels, whose
+# parents aren't shown, sit at the top of Projects, a local workspace with a project is under it, the
+# session is under its convoy (hidden, as the convoy has landed), and the Sessions region is flagged.
+# Since #834's re-keying, rows are kept by subject, not by their path through the loops: the profile's
+# collapsed project and its order under Workspaces were saved under path keys, and are dropped.
+subscriptions none
+window 1
+  workspaces
+    workspace "Workspace" local
+      panel split=x
+        panel weight=0.72
+          tab text view=workspace:"u:1" selected
+        panel weight=0.28
+          tab text view=workspace:"u:2" expression="query:output" selected
+    workspace "Workspace 1" local with=project/q
+      panel split=y
+        panel weight=0.50
+          tab text view=workspace:"u:1" selected
+        panel weight=0.50
+          tab terminal view=workspace:"u:3" command="make test" cwd="/src/wheelhouse"
+          tab text view=workspace:"u:2" expression="query:output" selected
+    workspace "Notes" local with=project/p
+      panel split=x
+        panel weight=0.72
+          tab text view=workspace:"u:1"
+          tab jackstay view=workspace:"u:3" source_endpoint="porthole-demo" selected
+        panel weight=0.28
+          tab text view=workspace:"u:2" expression="query:output" selected
+    workspace "Example workspace" subject=vessel/multi
+      panel split=x
+        panel weight=0.60
+          tab terminal "Primary" view=workspace:"primary" command="printf 'Wheelhouse sidebar fixture\\n'; exec /bin/sh" selected
+        panel weight=0.40
+          tab terminal "Shell" view=workspace:"u:shell" command="printf 'Wheelhouse Shell terminal\\n'; exec /bin/sh"
+          tab terminal "Tools" view=workspace:"u:tools" command="printf 'Wheelhouse Tools terminal\\n'; exec /bin/sh" selected
+    workspace "Example terminal" subject=vessel/v kept
+      panel split=x
+        panel weight=1.00
+          tab terminal "Terminal" view=workspace:"primary" command="printf 'Wheelhouse sidebar fixture\\n'; exec /bin/sh" selected
+        panel weight=0.00
+    workspace "Subject workspace" subject=vessel/chip-v
+      panel split=x
+        panel weight=1.00
+          tab terminal "Terminal" view=workspace:"primary" command="printf 'Subject workspace fixture\\n'; exec /bin/sh" selected
+        panel weight=0.00
+    workspace "Build logs" local group="Builds"
+      panel split=x
+        panel weight=0.72
+          tab text view=workspace:"u:1" selected
+        panel weight=0.28
+          tab text view=workspace:"u:2" expression="query:output" selected
+  sidebar
+    rows
+      region "Projects"
+        row project/p "Example project" openable
+          row .workspace "Notes" live
+        row project/project:p "Example project" openable
+          row convoy/project:p/convoy:readiness "Readiness chips" openable collapsed
+            row cr/forge:fixture/repo:flotilla-org%2Ffearnought/cr:1 "flotilla-org/fearnought!1" layout=inline
+            row cr/forge:fixture/repo:flotilla-org%2Ffearnought/cr:2 "flotilla-org/fearnought!2" layout=inline
+            row cr/forge:fixture/repo:flotilla-org%2Ffearnought/cr:3 "flotilla-org/fearnought!3" layout=inline
+            row cr/forge:fixture/repo:flotilla-org%2Ffearnought/cr:4 "flotilla-org/fearnought!4" layout=inline
+            row cr/forge:fixture/repo:flotilla-org%2Ffearnought/cr:5 "flotilla-org/fearnought!5" layout=inline
+            row cr/forge:fixture/repo:flotilla-org%2Ffearnought/cr:6 "flotilla-org/fearnought!6" layout=inline
+            row cr/forge:fixture/repo:flotilla-org%2Ffearnought/cr:7 "flotilla-org/fearnought!7" layout=inline
+            row cr/forge:fixture/repo:flotilla-org%2Ffearnought/cr:8 "flotilla-org/fearnought!8" layout=inline
+          row convoy/project:p/convoy:build "Ship sidebar subjects" openable collapsed
+            row cr/forge:fixture/repo:flotilla-org%2Fcleat/cr:1000 "flotilla-org/cleat!1000" layout=inline
+            row cr/forge:fixture/repo:flotilla-org%2Fwheelhouse/cr:2508 "flotilla-org/wheelhouse!2508" layout=inline
+            row cr/forge:fixture/repo:flotilla-org%2Fwheelhouse/cr:281 "flotilla-org/wheelhouse!281" layout=inline
+            row issue/forge:fixture/repo:flotilla-org%2Fwheelhouse/issue:137 "flotilla-org/wheelhouse#137" layout=inline
+          row .summary "3 finished" layout=summary openable
+        row vessel/chip-v "Subject workspace" live
+        row vessel/multi "Example workspace" live status="ended"
+      region "Git"
+      region "Local"
+        section "Workspaces"
+          row .group "Workspaces" untitled
+            row .workspace "Workspace" live
+            row .workspace "Workspace 1" live
+        section "Builds"
+          row .group "Builds" untitled
+            row .workspace "Build logs" live
+            row .ref "Example project"
+    orders
+    local
+      section "Workspaces"
+        group "Workspaces" default
+      section "Builds"
+        group "Builds"
+          pin project/p "Example project" card
+  sidebar arrangement
+    docked
+      panel split=y
+        panel weight=0.23
+          section "Projects" view=dashboard:"tree" selected
+        panel weight=0.32
+          section "sessions" view=dashboard:"sessions" selected flagged
+        panel weight=0.04
+          section "attention" view=dashboard:"attention" selected collapsed flagged
+        panel weight=0.25
+          section "Workspaces" view=dashboard:".section" selected
+        panel weight=0.19
+          section "Other workspaces" view=dashboard:".unplaced" selected hidden
+        panel weight=0.16
+          section "Builds" view=dashboard:".section" selected
+    closed "Git"
+presentation
+  window 1
+    visible workspace "Workspace 1"
+    focused panel 2: tab text view=workspace:"u:2" expression="query:output"
+    input workspace
