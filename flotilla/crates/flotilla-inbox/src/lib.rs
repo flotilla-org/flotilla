@@ -754,6 +754,20 @@ impl<L: InboxLog + 'static> EngineInbox<L> {
         .await
     }
 
+    /// [`Self::get_async`], with the binding its inbox has now while the message is open: what an
+    /// Undeliverable drop's gate reads, so a caller tries that drop only when it can pass.
+    pub async fn get_with_binding_async(&self, message: &str) -> Result<Option<(Resource<Message>, Option<InboxBinding>)>, Error> {
+        let message = message.to_owned();
+        self.access(move |_, state| {
+            Self::load(state, &message)?;
+            Ok(state.resident.get(&message).map(|resource| {
+                let binding = state.bindings.get(&resource.spec().inbox).map(|value| value.binding.clone());
+                (resource.clone(), binding)
+            }))
+        })
+        .await
+    }
+
     // MESSAGE_READ_SET: the Message declaration's lookup keys come from this
     // resource/spec, admission references and the explicit Drop payload below.
     // Extend this set with any new gate read; GateWorld asserts membership in

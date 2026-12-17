@@ -72,6 +72,11 @@ const RETRY: flotilla_resources::RetryBackoff =
 /// Consecutive failures retried at [`RETRY`]; past it, the next event retries a pass, and a watch
 /// stays closed.
 const RETRY_LIMIT: u32 = 10;
+/// The wait before a session whose turn was refused untyped, or failed, is offered a turn again:
+/// a refusal says only that the session cannot take one now, so its retries back off rather than
+/// spin (#4869). A turn that goes through resets it.
+const REFUSED: flotilla_resources::RetryBackoff =
+    flotilla_resources::RetryBackoff { initial: Duration::from_secs(1), maximum: Duration::from_secs(30) };
 
 /// The mode rules the delivery adapter passes: none, so every message is a
 /// turn; dead letters are Notify by the backend's own rule.
@@ -84,6 +89,22 @@ struct Holder {
     launch: HeldLaunch,
     consumer: Receiver,
     inboxes: BTreeSet<Address>,
+}
+
+/// A session whose last turns were refused untyped, or failed: how many in a row, and until when
+/// no turn is started there; `None` once that time has passed, and its retry is due.
+struct Deferral {
+    attempts: u32,
+    until: Option<tokio::time::Instant>,
+}
+
+/// What collecting finished turns found.
+#[derive(Clone, Copy, Default)]
+struct Collected {
+    /// A turn was confirmed or held: its receipts, holds or messages changed.
+    settled: bool,
+    /// A finished turn's session holds nothing now: it may wait on that turn to end.
+    unheld: bool,
 }
 
 /// A turn being typed, or typed and held: the messages it carries, for the receipts, and when
@@ -120,6 +141,8 @@ pub(super) struct MessageDelivery {
     /// ones: a record created since, by a hook or a screen read, is looked at by the next rebind.
     sessions_seen: Option<u64>,
     inflight: BTreeMap<String, InFlight>,
+    /// The sessions, by delivery key, whose turns were refused untyped or failed, backing off.
+    deferred: BTreeMap<String, Deferral>,
     /// Messages typed without confirmation, held so a pass never retypes them
     /// before the delivery hold runs out.
     held: TurnHolds,
@@ -282,6 +305,7 @@ impl MessageDelivery {
             bound: BTreeSet::new(),
             sessions_seen: None,
             inflight: BTreeMap::new(),
+            deferred: BTreeMap::new(),
             held: TurnHolds::default(),
             held_turns: Vec::new(),
             written: flotilla_schema::reads::Written::new(),
@@ -414,7 +438,35 @@ impl MessageDelivery {
             Ok(next) => self.deadline = next.map(|wait| tokio::time::Instant::now() + wait),
             Err(_) => self.causes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).all = true,
         }
-        result
+        // A deferred session's retry wakes a pass of its own, which starts turns and nothing else
+        // that waits on time.
+        let retry = self.deferred.values().filter_map(|deferral| deferral.until).min();
+        result.map(|next| {
+            let retry = retry.map(|at| at.saturating_duration_since(tokio::time::Instant::now()));
+            [next, retry].into_iter().flatten().min()
+        })
+    }
+
+    /// Marks each deferred session whose wait has passed as due its retry: whether any is.
+    fn retries_due(&mut self) -> bool {
+        let now = tokio::time::Instant::now();
+        let mut due = false;
+        for deferral in self.deferred.values_mut() {
+            if deferral.until.is_some_and(|until| until <= now) {
+                deferral.until = None;
+                due = true;
+            }
+        }
+        due
+    }
+
+    /// Defers session `key`'s next turn: its turn was refused untyped, or failed.
+    fn defer(&mut self, key: &str, why: &str) {
+        let deferral = self.deferred.entry(key.to_owned()).or_insert(Deferral { attempts: 0, until: None });
+        deferral.attempts = deferral.attempts.saturating_add(1);
+        let wait = REFUSED.delay(deferral.attempts);
+        deferral.until = Some(tokio::time::Instant::now() + wait);
+        debug!(session = %key, attempts = deferral.attempts, ?wait, %why, "a session's turn was not typed; it is offered again after a wait");
     }
 
     /// The steps `causes` and a passed deadline (`timed`) give work to.
@@ -434,7 +486,9 @@ impl MessageDelivery {
         let now = Timestamp::from_datetime(&flotilla_resources::clock::now());
         // Receipts first: a turn confirmed before its session's teardown records
         // its receipt before rebind unbinds and ends that session (#3894).
-        let collected = self.collect_turns(false).instrument(info_span!("message_delivery.collect_turns")).await;
+        let Collected { settled: collected, unheld } =
+            self.collect_turns(false).instrument(info_span!("message_delivery.collect_turns")).await;
+        let retry = self.retries_due();
         if !self.held_turns.is_empty()
             && (all || timed || collected || causes.evidence || touched(&self.kinds.agents) || touched(&self.kinds.terminals))
         {
@@ -446,8 +500,9 @@ impl MessageDelivery {
         if admitted {
             self.open.refresh_off_thread(&self.primitives).instrument(info_span!("message_delivery.follow_open")).await?;
         }
-        // A turn is due on an admission, a settled turn, or a hold that ran out.
-        let due = admitted || collected || timed;
+        // A turn is due on an admission, a settled turn, a hold that ran out, or a deferred
+        // session's retry.
+        let due = admitted || collected || timed || retry;
         if due {
             self.start_turns().await?;
         }
@@ -473,7 +528,7 @@ impl MessageDelivery {
         // settled (its session may wait on it to end), a session record created since the last
         // rebind (its terminal may already have ended), or a bind or end left for a later pass.
         let created = Some(self.primitives.sessions().created());
-        let rebinding = changed || collected || self.rebind_due || consumers != self.consumers || created != self.sessions_seen;
+        let rebinding = changed || collected || unheld || self.rebind_due || consumers != self.consumers || created != self.sessions_seen;
         if rebinding {
             let span = info_span!("message_delivery.rebind", holders = self.holders.len());
             self.rebind(consumers, now).instrument(span).await?;
@@ -704,8 +759,8 @@ impl MessageDelivery {
 
     /// Settles finished turns, or with `settle` every turn once it finishes: a confirmed one
     /// records its receipts, then each message's deliver; an unconfirmed one stays pending, held.
-    /// Whether any turn was settled.
-    async fn collect_turns(&mut self, settle: bool) -> bool {
+    /// A turn refused untyped, or failed, defers its session's next. What it found.
+    async fn collect_turns(&mut self, settle: bool) -> Collected {
         let finished: Vec<_> = {
             let mut deliveries = self.state.terminal_deliveries.lock().expect("terminal deliveries lock poisoned");
             self.inflight
@@ -720,13 +775,22 @@ impl MessageDelivery {
                 })
                 .collect()
         };
-        let settled = !finished.is_empty();
+        let mut collected = Collected::default();
         for (session, delivery) in finished {
             let Some(turn) = self.inflight.remove(&session) else { continue };
             let outcome = match delivery {
                 Some(delivery) => delivery.task.await.unwrap_or_else(|error| Err(error.to_string())),
                 None => Err("terminal delivery reservation was taken".into()),
             };
+            collected.unheld |= !self.holders.values().any(|holder| holder.consumer.id == turn.consumer.id);
+            match &outcome {
+                Ok(TerminalDeliveryOutcome::Deferred(why)) => self.defer(&session, why),
+                Err(error) => self.defer(&session, error),
+                Ok(_) => {
+                    self.deferred.remove(&session);
+                    collected.settled = true;
+                }
+            }
             match outcome {
                 // Turn first, then receipt (ADR 0064): the receipt is written only once the
                 // transport confirms the turn, then the deliver. A receipt whose deliver is
@@ -754,7 +818,7 @@ impl MessageDelivery {
                     self.held.hold(turn.members.iter().cloned(), until);
                     self.held_turns.push(turn);
                 }
-                // Never typed (cleat refused it): nothing to hold; the next pass retries.
+                // Never typed (cleat refused it): nothing to hold; its session's retry waits.
                 Ok(TerminalDeliveryOutcome::Deferred(_)) => {}
                 Err(error) => debug!(%session, %error, "engine turn delivery did not complete"),
             }
@@ -762,7 +826,7 @@ impl MessageDelivery {
         for message in self.held.expire(tokio::time::Instant::now()) {
             warn!(message_id = %message, "a held turn's hold ran out unconfirmed; it may be typed again");
         }
-        settled
+        collected
     }
 
     /// A graceful stop (d8): waits for each turn being typed to settle, then records the receipts
@@ -782,12 +846,16 @@ impl MessageDelivery {
         use futures::StreamExt;
         let span = info_span!("message_delivery.start_turns", due = tracing::field::Empty, started = tracing::field::Empty);
         self.state.daemon.reached().at_least(&self.written.tokens()).await;
+        // A session no longer held has no turn to retry.
+        let held: BTreeSet<&str> = self.holders.values().map(|holder| holder.launch.delivery_key()).collect();
+        self.deferred.retain(|key, _| held.contains(key.as_str()));
         async {
             let due: BTreeSet<&String> = self.open.pending_inboxes().filter_map(|inbox| self.inbox_holders.get(inbox)).flatten().collect();
             let due: Vec<&Holder> = due
                 .into_iter()
                 .filter_map(|name| self.holders.get(name))
                 .filter(|holder| !self.inflight.contains_key(holder.launch.delivery_key()))
+                .filter(|holder| self.deferred.get(holder.launch.delivery_key()).is_none_or(|deferral| deferral.until.is_none()))
                 .collect();
             tracing::Span::current().record("due", due.len());
             let this = &*self;
