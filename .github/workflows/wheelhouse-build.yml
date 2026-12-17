@@ -1,0 +1,226 @@
+name: 'wheelhouse: Native builds'
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wheelhouse-native-builds-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  select:
+    name: 'wheelhouse: select'
+    runs-on: ubuntu-latest
+    outputs:
+      selected: ${{ steps.gate.outputs.selected }}
+      packages: ${{ steps.gate.outputs.packages }}
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: gate
+        env:
+          EVENT: ${{ github.event_name }}
+        run: bash flotilla/ci/affected/select-project.sh wheelhouse
+
+  daily-driver:
+    name: 'wheelhouse: Daily-driver lifecycle / ${{ matrix.os }}'
+    needs: select
+    if: needs.select.outputs.selected == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    defaults:
+      run:
+        working-directory: wheelhouse
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/wheelhouse/target  # <project>/target, from any directory (#4791)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      # Windows runs the "unit" group of ci/windows-checks.toml, which
+      # native\check_windows.bat runs locally too.
+      - name: Windows unit checks
+        if: runner.os == 'Windows'
+        run: python ci/run-windows-checks.py --group unit
+      - run: python3 tools/test-daily-driver.py
+        if: runner.os != 'Windows'
+      - run: python3 tools/test-daily-driver-windows.py
+        if: runner.os != 'Windows'
+      - run: python3 tools/test-build-failures.py
+        if: runner.os != 'Windows'
+      - run: python3 tools/test-windows-terminal-input-readiness.py
+        if: runner.os != 'Windows'
+      - run: python3 tools/test-embed-sidebar-fixture.py
+        if: runner.os != 'Windows'
+      - run: python3 tools/test-claude-to-events.py
+        if: runner.os != 'Windows'
+      # The Codex bridge uses Node's own WebSocket client, so it needs Node 22 or later.
+      - uses: actions/setup-node@v4
+        if: runner.os != 'Windows'
+        with:
+          node-version: 24
+      - run: node tools/test-codex-agent-host.mjs
+        if: runner.os != 'Windows'
+      - run: python3 tools/test-check-shader-reflection.py
+        if: runner.os != 'Windows'
+      - run: python3 ci/test_pins.py
+        if: runner.os != 'Windows'
+      - run: python3 ci/test_run_ui_diagnostics.py
+        if: runner.os != 'Windows'
+      - run: python3 ci/test_run_windows_checks.py
+        if: runner.os != 'Windows'
+      - run: bash -n scripts/run-daily-driver.sh
+        if: runner.os != 'Windows'
+
+  native:
+    name: 'wheelhouse: ${{ matrix.os }} / ${{ matrix.vt }}'
+    needs: select
+    if: needs.select.outputs.selected == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            vt: none
+          - os: windows-2022
+            vt: ghostty-vt
+          - os: macos-15
+            vt: ghostty-vt
+    env:
+      WHEELHOUSE_CLEAT_FEATURES: ${{ matrix.vt }}
+      CARGO_TARGET_DIR: ${{ github.workspace }}/wheelhouse/target  # <project>/target, from any directory (#4791)
+    defaults:
+      run:
+        working-directory: wheelhouse
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Read dependency pins from ci/pins.toml
+        shell: bash
+        run: python ci/pins.py github-env >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux build and display dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang pkg-config libx11-dev libxext-dev libxrandr-dev libgl1-mesa-dev libegl1-mesa-dev libwayland-dev wayland-protocols libfreetype6-dev xvfb xauth
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - name: Pin the MSVC linker for Cargo launched from Bash
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $taskMsvcCompiler = (Get-Command cl.exe -ErrorAction Stop).Source
+          $taskMsvcLinker = Join-Path (Split-Path $taskMsvcCompiler) 'link.exe'
+          "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$taskMsvcLinker" >> $env:GITHUB_ENV
+      - uses: mlugg/setup-zig@v2
+        if: matrix.vt == 'ghostty-vt'
+        with:
+          version: 0.16.0
+      - name: Prepare Ghostty
+        if: matrix.vt == 'ghostty-vt' && runner.os != 'Windows'
+        run: bash ../cleat/tools/prepare-ghostty-vt.sh
+      - name: Prepare Ghostty on Windows
+        if: matrix.vt == 'ghostty-vt' && runner.os == 'Windows'
+        shell: pwsh
+        run: ../cleat/tools/prepare-ghostty-vt.ps1
+      - name: Windows build and checks
+        if: runner.os == 'Windows'
+        shell: cmd
+        # The "native" group of ci/windows-checks.toml: `native\build.bat
+        # wheelhouse meta`, then generated sources, the UI diagnostics, ConPTY
+        # packaging, Jackstay, ingress and the other harnesses, keeping going
+        # after a failure. The same script runs them locally.
+        run: call native\check_windows.bat --group native
+      - name: Build on Linux
+        if: runner.os == 'Linux'
+        # With CI set, native/build.sh also runs the headless harnesses against the
+        # real core (crates/wheelhouse-ffi) and Cleat libraries: docking validity and integration,
+        # and restart behaviour against golden logical-state snapshots
+        # (tools/test-state-behaviour.py; goldens in native/src/uishell/tests/).
+        run: bash native/build.sh wheelhouse
+      - name: Build and verify macOS bundle
+        if: runner.os == 'macOS'
+        run: |
+          bash native/build.sh bundle
+          codesign --verify --deep --strict build/Wheelhouse.app
+      - name: Verify generated sources
+        if: runner.os != 'Windows'
+        run: python tools/check-generated.py
+      - name: Headless Jackstay viewport geometry
+        if: runner.os != 'Windows'
+        run: ./build/wheelhouse --jackstay_geometry_diagnostics
+      - name: Headless terminal clipboard effects
+        if: runner.os != 'Windows'
+        run: ./build/wheelhouse --terminal_clipboard_diagnostics
+      - name: Linux UI diagnostics
+        if: runner.os == 'Linux'
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: python3 ci/run-ui-diagnostics.py --os linux
+      - name: Terminal launch environment
+        if: runner.os != 'Windows'
+        run: python tools/test-terminal-environment.py
+      - name: macOS text positions
+        if: runner.os == 'macOS'
+        run: bash native/src/mac/font_provider/tests/run_text_positions.sh
+      - name: macOS keyboard event regression
+        if: runner.os == 'macOS'
+        run: bash native/src/mac/window_manager/tests/run_key_events.sh
+      - name: macOS scroll event regression
+        if: runner.os == 'macOS'
+        run: bash native/src/mac/window_manager/tests/run_scroll_events.sh
+      - name: macOS UI diagnostics
+        if: runner.os == 'macOS'
+        run: python3 ci/run-ui-diagnostics.py --os macos
+      - name: Headless section placement lifecycle
+        if: runner.os != 'Windows'
+        run: python tools/test-section-placement.py
+      - name: Jackstay media and input acceptance
+        if: runner.os != 'Windows'
+        # Local Endpoints: Unix sockets here, named pipes on Windows.
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            xvfb-run -a python3 tools/test-jackstay.py --ui-binary build/wheelhouse
+          else
+            python3 tools/test-jackstay.py --ui-binary build/wheelhouse
+          fi
+      - name: HTTP ingress and native producer checks
+        if: runner.os != 'Windows'
+        env:
+          WHEELHOUSE_TEST_BINARY: build/wheelhouse
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          host=$(rustc -vV | sed -n 's/^host: //p')
+          if [ "$RUNNER_OS" = Linux ]; then
+            python3 tools/test-native-sidebar.py "target/$host/debug/libwheelhouse_ffi.so"
+            xvfb-run -a python3 tools/test-ingress.py "target/$host/debug"
+            xvfb-run -a python3 tools/test-table-startup.py
+            xvfb-run -a python3 tools/test-fresh-sidebar.py
+          else
+            python3 tools/test-native-sidebar.py "target/$host/debug/libwheelhouse_ffi.dylib"
+            python3 tools/test-ingress.py "target/$host/debug"
+            python3 tools/test-table-startup.py
+            python3 tools/test-fresh-sidebar.py
+          fi

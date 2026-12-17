@@ -1,0 +1,78 @@
+name: 'wheelhouse: Sidebar memory regression'
+
+# Native sidebar benchmark with an RSS ceiling and growth gate (#195, #199):
+# a scheduled and on-demand regression check, not a required gate. Pins come from ci/pins.toml, as in
+# build.yml, so the two workflows cannot drift.
+on:
+  schedule:
+    - cron: '23 4 * * 1'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/wheelhouse-sidebar-memory.yml
+      - wheelhouse/tools/benchmark-sidebar.py
+      - wheelhouse/native/src/uishell/uishell_sidebar_benchmark.c
+      - cleat/**
+      - jackstay/**
+permissions:
+  contents: read
+
+concurrency:
+  group: wheelhouse-sidebar-memory-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  select:
+    name: 'wheelhouse: select'
+    runs-on: ubuntu-latest
+    outputs:
+      selected: ${{ steps.gate.outputs.selected }}
+      packages: ${{ steps.gate.outputs.packages }}
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: gate
+        env:
+          EVENT: ${{ github.event_name }}
+        run: bash flotilla/ci/affected/select-project.sh wheelhouse
+
+  sidebar-memory:
+    name: 'wheelhouse: Scheduled sidebar memory regression'
+    needs: select
+    if: needs.select.outputs.selected == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      WHEELHOUSE_CLEAT_FEATURES: none
+      LIBGL_ALWAYS_SOFTWARE: '1'
+      CARGO_TARGET_DIR: ${{ github.workspace }}/wheelhouse/target  # <project>/target, from any directory (#4791)
+    defaults:
+      run:
+        working-directory: wheelhouse
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Read dependency pins from ci/pins.toml
+        run: python ci/pins.py github-env >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install build, display and measurement dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang pkg-config libx11-dev libxext-dev libxrandr-dev libgl1-mesa-dev libegl1-mesa-dev libwayland-dev wayland-protocols libfreetype6-dev xvfb xauth time
+      - name: Build release binary
+        run: bash native/build.sh wheelhouse release
+      - name: Sidebar memory regression
+        run: xvfb-run -a python3 tools/benchmark-sidebar.py --sizes 100 300 1000 --output build/sidebar-benchmark
+      - name: Retain complete and partial benchmark logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sidebar-memory-${{ github.run_id }}-${{ github.run_attempt }}
+          path: wheelhouse/build/sidebar-benchmark/*.log
+          if-no-files-found: warn

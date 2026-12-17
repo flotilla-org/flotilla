@@ -1,0 +1,172 @@
+name: 'jackstay: CI'
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: jackstay-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+jobs:
+  select:
+    name: 'jackstay: select'
+    runs-on: ubuntu-latest
+    outputs:
+      selected: ${{ steps.gate.outputs.selected }}
+      packages: ${{ steps.gate.outputs.packages }}
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: gate
+        env:
+          EVENT: ${{ github.event_name }}
+        run: bash flotilla/ci/affected/select-project.sh jackstay
+
+  fmt:
+    name: 'jackstay: fmt'
+    needs: select
+    if: needs.select.outputs.selected == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: jackstay
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/jackstay/target  # <project>/target, from any directory (#4791)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: nightly-2026-03-12
+          components: rustfmt
+      - run: cargo +nightly-2026-03-12 fmt ${{ needs.select.outputs.packages }} --check
+  unix:
+    name: 'jackstay: unix'
+    needs: select
+    if: needs.select.outputs.selected == 'true'
+    strategy:
+      matrix:
+        include:
+          - os: macos-latest
+            feature: backend-macos
+            sdl: sdl2
+          - os: macos-latest
+            feature: backend-macos
+            sdl: sdl2-compat
+          - os: ubuntu-latest
+            feature: backend-linux
+            sdl: sdl2
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: jackstay
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/jackstay/target  # <project>/target, from any directory (#4791)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libpipewire-0.3-dev libsdl2-dev libvpx-dev cmake pkg-config
+      - if: runner.os == 'macOS'
+        run: brew install ${{ matrix.sdl }} libvpx pkg-config cmake
+      - run: cargo build ${{ needs.select.outputs.packages }} --locked
+      - run: cargo test ${{ needs.select.outputs.packages }} --locked
+      - run: cargo clippy ${{ needs.select.outputs.packages }} --all-targets --locked -- -D warnings
+      - run: cargo build ${{ needs.select.outputs.packages }} --locked --features ${{ matrix.feature }}
+      - run: cargo test ${{ needs.select.outputs.packages }} --locked --features ${{ matrix.feature }}
+      - run: cargo clippy ${{ needs.select.outputs.packages }} --all-targets --locked --features ${{ matrix.feature }} -- -D warnings
+      # jackstay-net's VP9 codec, sender and receiver against the system libvpx.
+      - run: cargo test -p jackstay-net --locked --features vp9
+      - run: cargo clippy -p jackstay-net --all-targets --locked --features vp9 -- -D warnings
+      - run: scripts/smoke-viewer.sh
+        env:
+          SDL_VIDEODRIVER: dummy
+      - run: ctest --test-dir build/viewer --output-on-failure
+  windows:
+    name: 'jackstay: windows'
+    needs: select
+    if: needs.select.outputs.selected == 'true'
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: jackstay
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/jackstay/target  # <project>/target, from any directory (#4791)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      # Without backend-windows: setup runs over named pipes, and the build
+      # compiles the public C header smoke with MSVC. The D3D11 backend has
+      # its own job below.
+      - run: cargo build ${{ needs.select.outputs.packages }} --locked
+      - run: cargo test ${{ needs.select.outputs.packages }} --locked
+      - run: cargo clippy ${{ needs.select.outputs.packages }} --all-targets --locked -- -D warnings
+  windows-backend:
+    name: 'jackstay: windows-backend'
+    needs: select
+    if: needs.select.outputs.selected == 'true'
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: jackstay
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/jackstay/target  # <project>/target, from any directory (#4791)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      # The D3D11 backend on the runner's adapters (typically only the Basic
+      # Render Driver), including the cross-process scenarios. Window capture
+      # tests need an interactive desktop and stay ignored here.
+      - run: cargo build ${{ needs.select.outputs.packages }} --locked --features backend-windows
+      - run: cargo test ${{ needs.select.outputs.packages }} --locked --features backend-windows
+      - run: cargo clippy ${{ needs.select.outputs.packages }} --all-targets --locked --features backend-windows -- -D warnings
+      # The D3D11 reference viewer (MSVC) against the synthetic d3d11_source,
+      # through the ABI 0.10 C calls, on the runner's default adapter.
+      - run: powershell -ExecutionPolicy Bypass -File scripts/smoke-viewer.ps1 -Frames 30
+  abi:
+    name: 'jackstay: abi'
+    needs: select
+    if: needs.select.outputs.selected == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: jackstay
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/jackstay/target  # <project>/target, from any directory (#4791)
+    steps:
+      - uses: actions/checkout@v4
+      - run: cc -std=c11 -fsyntax-only crates/jackstay/include/capture_transfer.h
+      - run: cc -std=c11 -fsyntax-only crates/jackstay/include/jackstay_ring.h
+      - run: cc -std=c11 -fsyntax-only crates/jackstay/include/jackstay_input.h
+      - run: cc -std=c11 -fsyntax-only crates/jackstay/include/jackstay_handshake.h
+      - run: cc -std=c11 -fsyntax-only crates/jackstay/include/jackstay_audio.h
+      - run: cc -std=c11 -I crates/jackstay/include -fsyntax-only crates/jackstay/src/native/c_abi_header_smoke.c
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.15.2
+      # The Windows declarations (HANDLE setup objects, Local Endpoint setup).
+      - run: zig cc -target x86_64-windows-gnu -std=c11 -Wall -Werror -I crates/jackstay/include -c crates/jackstay/src/native/c_abi_header_smoke.c -o /dev/null
+      # ...including the ABI 0.10 D3D11 entry points of a backend-windows build.
+      - run: zig cc -target x86_64-windows-gnu -std=c11 -Wall -Werror -DJACKSTAY_BACKEND_WINDOWS -I crates/jackstay/include -c crates/jackstay/src/native/c_abi_header_smoke.c -o /dev/null
+      - run: zig cc -target x86_64-windows-gnu -std=c11 -Wall -Wextra -Werror -I crates/jackstay/include -c tools/capture-viewer-d3d11/src/main.c -o /dev/null
+      # The reference source's Local Endpoint mode builds for Windows too.
+      - run: zig cc -target x86_64-windows-gnu -std=c11 -Wall -Wextra -Werror -I crates/jackstay/include -c tools/capture-viewer-sdl/src/input_source.c -o /dev/null
+      - run: zig translate-c -lc crates/jackstay/include/capture_transfer.h > /dev/null
+      - run: zig translate-c -lc crates/jackstay/include/jackstay_ring.h > /dev/null
+      - run: zig translate-c -lc crates/jackstay/include/jackstay_input.h > /dev/null
+      - run: zig translate-c -lc crates/jackstay/include/jackstay_handshake.h > /dev/null
+      - run: zig translate-c -lc crates/jackstay/include/jackstay_audio.h > /dev/null
+      # The playback contract test builds for Windows too; tests/playback_ffi.rs runs it.
+      - run: zig cc -target x86_64-windows-gnu -std=c11 -Wall -Wextra -Werror -I crates/jackstay/include -c crates/jackstay/src/native/c_playback_contract.c -o /dev/null

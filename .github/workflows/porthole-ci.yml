@@ -1,0 +1,180 @@
+name: 'porthole: CI'
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  select:
+    name: 'porthole: select'
+    runs-on: ubuntu-latest
+    outputs:
+      selected: ${{ steps.gate.outputs.selected }}
+      packages: ${{ steps.gate.outputs.packages }}
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: gate
+        env:
+          EVENT: ${{ github.event_name }}
+        run: bash flotilla/ci/affected/select-project.sh porthole
+
+  review-scripts:
+    name: 'porthole: Review script tests'
+    needs: select
+    if: needs.select.outputs.selected == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: porthole
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/porthole/target  # <project>/target, from any directory (#4791)
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s scripts/ci -p 'test_*.py'
+      - run: python3 -m unittest discover -s scripts/fleet -p 'test_*.py'
+
+  fmt:
+    name: 'porthole: Format'
+    needs: select
+    if: needs.select.outputs.selected == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: porthole
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/porthole/target  # <project>/target, from any directory (#4791)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: nightly-2026-03-12
+          components: rustfmt
+      - run: cargo +nightly-2026-03-12 fmt ${{ needs.select.outputs.packages }} --check
+
+  clippy:
+    name: 'porthole: Clippy'
+    runs-on: macos-latest
+    needs:
+      - select
+      - fmt
+    if: needs.select.outputs.selected == 'true'
+    defaults:
+      run:
+        working-directory: porthole
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/porthole/target  # <project>/target, from any directory (#4791)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            porthole/target/
+          key: ${{ runner.os }}-cargo-clippy-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-clippy-
+      - run: cargo clippy ${{ needs.select.outputs.packages }} --all-targets --locked -- -D warnings
+
+  test:
+    name: 'porthole: Test'
+    runs-on: macos-latest
+    needs:
+      - select
+      - fmt
+    if: needs.select.outputs.selected == 'true'
+    defaults:
+      run:
+        working-directory: porthole
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/porthole/target  # <project>/target, from any directory (#4791)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            porthole/target/
+          key: ${{ runner.os }}-cargo-test-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-test-
+      - run: cargo build -p porthole --locked
+      - run: cargo test ${{ needs.select.outputs.packages }} --locked
+
+  test-linux:
+    name: 'porthole: Test (Linux)'
+    runs-on: ubuntu-latest
+    needs:
+      - select
+      - fmt
+    if: needs.select.outputs.selected == 'true'
+    defaults:
+      run:
+        working-directory: porthole
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/porthole/target  # <project>/target, from any directory (#4791)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            porthole/target/
+          key: ${{ runner.os }}-cargo-test-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-test-
+      - run: sudo apt-get update && sudo apt-get install -y libpipewire-0.3-dev
+      - run: cargo test ${{ needs.select.outputs.packages }} --locked
+      # Compile gate only: the runners have no DRM render node or PipeWire
+      # session, so the backend's hardware-touching tests can't run here.
+      - run: cargo build -p portholed --locked
+
+  test-windows:
+    name: 'porthole: Test (Windows)'
+    runs-on: windows-latest
+    needs:
+      - select
+      - fmt
+    if: needs.select.outputs.selected == 'true'
+    defaults:
+      run:
+        working-directory: porthole
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/porthole/target  # <project>/target, from any directory (#4791)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            porthole/target/
+          key: ${{ runner.os }}-cargo-test-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-test-
+      - run: cargo build ${{ needs.select.outputs.packages }} --locked
+      - run: cargo clippy ${{ needs.select.outputs.packages }} --all-targets --locked -- -D warnings
+      - run: cargo test ${{ needs.select.outputs.packages }} --locked
+      - run: cargo build -p porthole-adapter-windows --example desktop_fixture --locked

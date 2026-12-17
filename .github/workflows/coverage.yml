@@ -1,0 +1,173 @@
+name: Nightly
+
+on:
+  schedule:
+    - cron: "0 6 * * *" # daily at 06:00 UTC
+  workflow_dispatch: # allow manual runs
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: nightly
+  cancel-in-progress: true
+
+env:
+  # These targets are cached, but no CI checkout has a long-lived edit-build loop.
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  check-changes:
+    name: Check for changes
+    runs-on: ubuntu-latest
+    outputs:
+      should_run: ${{ steps.check.outputs.should_run }}
+    defaults:
+      run:
+        working-directory: flotilla
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/flotilla/target  # <project>/target, from any directory (#4791)
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - id: check
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+          # Root files by top-level pathspecs (`:/`): the work tree's root is this repository's,
+          # or the monorepo tree's, whose lock, toolchain and workflows sit there (#4791).
+          elif git diff --quiet HEAD~1 -- '**/*.rs' '**/Cargo.toml' 'hegel.toml' 'ci/toolchain/**' ':/Cargo.*' ':/rust-toolchain.toml' ':/.github/workflows/coverage.yml'; then
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  coverage:
+    name: Coverage
+    needs: check-changes
+    if: needs.check-changes.outputs.should_run == 'true'
+    runs-on: ubuntu-latest
+    env:
+      HEGEL_DEFAULT_PROFILE: nightly
+      CARGO_TARGET_DIR: ${{ github.workspace }}/flotilla/target  # <project>/target, from any directory (#4791)
+    defaults:
+      run:
+        working-directory: flotilla
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up pinned Rust
+        id: rust-pin
+        uses: ./flotilla/ci/toolchain/action
+      - uses: taiki-e/install-action@cargo-llvm-cov
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            flotilla/target/
+          key: ${{ runner.os }}-cargo-coverage-v3-${{ steps.rust-pin.outputs.version }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-coverage-v3-${{ steps.rust-pin.outputs.version }}-
+      - name: Generate coverage report
+        run: |
+          # Line coverage only; branch coverage is intentionally disabled.
+          cargo llvm-cov $(python3 "$GITHUB_WORKSPACE/flotilla/ci/affected/selection.py" --all --project flotilla) --html --locked --remap-path-prefix
+          cargo llvm-cov $(python3 "$GITHUB_WORKSPACE/flotilla/ci/affected/selection.py" --all --project flotilla) --json --no-run --locked --output-path target/llvm-cov/html/coverage.json
+      - name: Add badge JSON
+        run: |
+          PERCENT=$(jq -r '.data[0].totals.lines.percent | floor' target/llvm-cov/html/coverage.json)
+          if [ -z "$PERCENT" ]; then PERCENT="0"; fi
+          COLOR="red"
+          if awk "BEGIN{exit!($PERCENT>=80)}"; then COLOR="brightgreen"
+          elif awk "BEGIN{exit!($PERCENT>=60)}"; then COLOR="yellow"
+          fi
+          printf '{"schemaVersion":1,"label":"coverage","message":"%s%%","color":"%s"}\n' "$PERCENT" "$COLOR" \
+            > target/llvm-cov/html/badge.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-site
+          path: flotilla/target/llvm-cov/html/
+      - name: Remove incremental state before caching
+        if: always()
+        run: |
+          if [ -d target ]; then
+            find target -type d -name incremental -prune -exec rm -rf {} +
+          fi
+
+  benchmarks:
+    name: Load benchmarks
+    needs: check-changes
+    if: needs.check-changes.outputs.should_run == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: flotilla
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/flotilla/target  # <project>/target, from any directory (#4791)
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up pinned Rust
+        id: rust-pin
+        uses: ./flotilla/ci/toolchain/action
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            flotilla/target/
+          key: ${{ runner.os }}-cargo-bench-v1-${{ steps.rust-pin.outputs.version }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-bench-v1-${{ steps.rust-pin.outputs.version }}-
+      # Reduced loads; docs/development.md#load-benchmarks has the full-load invocations.
+      - name: Store and engine benchmarks
+        env:
+          CONVOY_BENCH_CONVOYS: "500"
+          PROVISIONING_BENCH_CONVOYS: "500"
+          MESSAGE_BENCH_MESSAGES: "1000"
+          FLOTILLA_AWAITING_BENCH_N: "500"
+          CREW_BENCH_CONVOYS: "500"
+          FLOTILLA_CONVOY_BENCH_N: "500"
+        run: |
+          cargo test -p flotilla-engine-store --release --locked --test convoy_bench -- --ignored --nocapture
+          cargo test -p flotilla-provisioning --release --locked --test provisioning_bench -- --ignored --nocapture
+          cargo test -p flotilla-schema-sqlite --release --locked --test integration bench_message_events -- --ignored --nocapture
+          cargo test -p flotilla-schema-sqlite --release --locked --test integration workload_ceiling_resource_frames -- --ignored --nocapture
+          cargo test -p flotilla-core --release --locked --test awaiting_bench --test crew_bench -- --ignored --nocapture
+          cargo test -p flotilla-engine-convoys --release --locked --test convoy_write_bench -- --ignored --nocapture
+      - name: Dummy fleet load
+        env:
+          FLOTILLA_LOAD_RUNNING: "10"
+          FLOTILLA_LOAD_WINDOW_SECS: "30"
+          FLOTILLA_LOAD_DRAIN_SECS: "60"
+          FLOTILLA_LOAD_MAX_RAMP_SECS: "120"
+        run: cargo test -p flotilla-daemon --release --locked --test dummy_fleet_load -- --ignored --nocapture --test-threads=1
+      - name: Remove incremental state before caching
+        if: always()
+        run: |
+          if [ -d target ]; then
+            find target -type d -name incremental -prune -exec rm -rf {} +
+          fi
+
+  deploy:
+    name: Deploy to Pages
+    needs: coverage
+    if: always() && needs.coverage.result == 'success'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: coverage-site
+          path: _site/coverage/
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site/
+      - id: deployment
+        uses: actions/deploy-pages@v4

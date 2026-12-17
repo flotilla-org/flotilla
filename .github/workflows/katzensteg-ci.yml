@@ -1,0 +1,195 @@
+name: 'katzensteg: CI'
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+
+jobs:
+  select:
+    name: 'katzensteg: select'
+    runs-on: ubuntu-latest
+    outputs:
+      selected: ${{ steps.gate.outputs.selected }}
+      packages: ${{ steps.gate.outputs.packages }}
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: gate
+        env:
+          EVENT: ${{ github.event_name }}
+        run: bash flotilla/ci/affected/select-project.sh katzensteg
+
+  linux:
+    name: 'katzensteg: Linux build and tests'
+    needs: select
+    if: needs.select.outputs.selected == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    defaults:
+      run:
+        working-directory: katzensteg
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/katzensteg/target  # <project>/target, from any directory (#4791)
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            binutils \
+            build-essential \
+            ca-certificates \
+            cmake \
+            git \
+            libvulkan-dev \
+            libyuv-dev \
+            libsdl2-dev \
+            ninja-build \
+            pkg-config \
+            python3
+
+      - name: Build SDL3
+        run: |
+          git clone --depth 1 --branch release-3.2.30 https://github.com/libsdl-org/SDL.git /tmp/SDL3
+          cmake -S /tmp/SDL3 -B /tmp/SDL3-build -GNinja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DSDL_TESTS=OFF \
+            -DSDL_EXAMPLES=OFF
+          cmake --build /tmp/SDL3-build
+          sudo cmake --install /tmp/SDL3-build
+          sudo ldconfig
+
+      - name: Verify Linux headers
+        run: |
+          test -f /usr/include/vulkan/vulkan.h
+          test -f /usr/local/include/SDL3/SDL.h
+
+      - name: Install Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+
+      - name: Cache Zig build artifacts
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/zig
+          key: zig-${{ runner.os }}-${{ hashFiles('katzensteg/build.zig', 'katzensteg/**/*.zig') }}
+          restore-keys: |
+            zig-${{ runner.os }}-
+
+      - name: Build
+        run: zig build
+
+      - name: Zig tests
+        run: zig build test
+
+      - name: Python tests
+        run: |
+          python3 scripts/katzensteg/test_audio_probes.py
+          python3 scripts/katzensteg/test_sdl2_audio_model.py
+          python3 scripts/katzensteg/test_sdl3_audio_model.py
+          python3 scripts/katzensteg/test_bootstrap_external_projects.py
+          python3 scripts/katzensteg/test_prepare_dependencies.py
+          python3 scripts/katzensteg/test_dynapi_slots.py
+          python3 scripts/katzensteg/test_env_scrub.py
+          python3 scripts/katzensteg/test_image_fastpath_portable.py
+          python3 scripts/katzensteg/test_katzensteg_banner.py
+          python3 scripts/katzensteg/test_launcher_target.py
+          python3 scripts/katzensteg/test_launcher_output.py
+          python3 scripts/katzensteg/test_injected_io.py
+          python3 scripts/katzensteg/test_command_mode.py
+          python3 scripts/katzensteg/test_embed_render_batches.py
+          python3 scripts/katzensteg/test_headless_wm.py
+          python3 scripts/katzensteg/test_wm_wrap.py
+          python3 scripts/katzensteg/test_wm_placeholder_host.py
+          python3 scripts/katzensteg/test_linux_preload_exports.py
+          python3 scripts/katzensteg/test_no_preload_stderr.py
+          python3 scripts/katzensteg/test_summarize_review_permissions.py
+          python3 scripts/katzensteg/test_verify_review_posted.py
+          python3 scripts/katzensteg/test_vulkan_linux_wiring.py
+          python3 scripts/katzensteg/test_vulkan_layer_windows_env.py
+
+      - name: Find the dependency sources
+        # In the monorepo tree katzensteg/ is a subdirectory of the Git work
+        # tree, beside cleat/ and jackstay/: build and test against those
+        # (--in-tree) rather than the pinned clones.
+        run: |
+          if [ -n "$(git rev-parse --show-prefix)" ]; then
+            echo "KATZENSTEG_IN_TREE=1" >> "$GITHUB_ENV"
+          fi
+
+      - name: Prepare optional Jackstay dependency
+        # The pinned clone builds on Rust 1.98.0; the in-tree sibling builds on
+        # the tree's own rust-toolchain.toml.
+        run: |
+          if [ -n "${KATZENSTEG_IN_TREE:-}" ]; then
+            python3 scripts/katzensteg/prepare_jackstay.py --in-tree --prefix /tmp/ks-jackstay
+          else
+            rustup toolchain install 1.98.0 --profile minimal
+            RUSTUP_TOOLCHAIN=1.98.0 python3 scripts/katzensteg/prepare_jackstay.py --prefix /tmp/ks-jackstay
+          fi
+
+      - name: Build and test Jackstay connectors
+        run: |
+          zig build -Djackstay=true -Djackstay-prefix=/tmp/ks-jackstay
+          zig build test -Djackstay=true -Djackstay-prefix=/tmp/ks-jackstay
+          python3 scripts/katzensteg/test_jackstay.py
+          if [ -n "${KATZENSTEG_IN_TREE:-}" ]; then
+            jackstay_reference="$(cd ../jackstay && pwd)"
+          else
+            jackstay_reference=/tmp/ks-jackstay-reference
+            git clone --no-checkout https://github.com/flotilla-org/jackstay.git "$jackstay_reference"
+            git -C "$jackstay_reference" checkout --detach "$(python3 -c 'import json; print(json.load(open("profiles/jackstay-dependency.json"))["revision"])')"
+          fi
+          cmake -S "$jackstay_reference/tools/capture-viewer-sdl" -B /tmp/ks-reference-viewer \
+            -DJACKSTAY_LIB=/tmp/ks-jackstay/lib/libjackstay.so \
+            -DJACKSTAY_INCLUDE_DIR=/tmp/ks-jackstay/include
+          cmake --build /tmp/ks-reference-viewer --target capture-viewer-sdl
+          KATZENSTEG_JACKSTAY_PREFIX=/tmp/ks-jackstay \
+            JACKSTAY_REFERENCE_VIEWER=/tmp/ks-reference-viewer/capture-viewer-sdl \
+            python3 scripts/katzensteg/test_jackstay_input.py
+          KATZENSTEG_JACKSTAY_PREFIX=/tmp/ks-jackstay python3 scripts/katzensteg/test_jackstay_audio.py
+          python3 scripts/katzensteg/test_injected_io.py
+
+      - name: Prepare optional cleat dependency
+        # cleat's own rust-toolchain.toml (the tree's, in the tree) pins its Rust
+        # compiler; rustup selects it.
+        run: python3 scripts/katzensteg/prepare_cleat.py ${KATZENSTEG_IN_TREE:+--in-tree} --prefix /tmp/ks-cleat
+
+      - name: Build and test cleat provider
+        # --summary all records in the log that test-cleat and its daemon scenario ran.
+        run: |
+          zig build -Dcleat=true -Dcleat-prefix=/tmp/ks-cleat
+          zig build test -Dcleat=true -Dcleat-prefix=/tmp/ks-cleat --summary all
+
+  claude-plugin:
+    name: 'katzensteg: Claude plugin unit tests'
+    needs: select
+    if: needs.select.outputs.selected == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: katzensteg
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/katzensteg/target  # <project>/target, from any directory (#4791)
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Install Node
+        uses: actions/setup-node@v4
+        with:
+          # TS tests require 22.18+ for type stripping enabled by default.
+          node-version: 22
+      - name: Test host parsing, layout and placeholders
+        run: node --test tools/claude-code-plugin/hooks/*.test.ts
