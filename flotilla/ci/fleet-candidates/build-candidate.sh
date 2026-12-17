@@ -467,9 +467,9 @@ export FLEET_RJW_SKILLS_SHA="$rjw_skills_sha"
 export FLEET_PROTOCOL_VERSION="$protocol_version"
 # The built source's guest composition declaration (#3874), embedded in the catalog.
 export FLEET_GUEST_LAYERS="$flotilla_root/stdlib/guest-layers"
-# The release tools at the built commit, which promote, sign and finalize check their host's
-# copies against before they process this candidate (#4862).
-FLEET_RELEASE_TOOLS="$(python3 "$(dirname "$0")/generation_validation.py" release-tools "$flotilla_root/ci/fleet-candidates")"
+# The release tools at the orchestration commit (these scripts' own), which lab-release-bootstrap
+# runs promote and sign from and they check the installed copies against (#4862).
+FLEET_RELEASE_TOOLS="$(python3 "$(dirname "$0")/generation_validation.py" release-tools "$(dirname "$0")")"
 export FLEET_RELEASE_TOOLS
 python3 - <<'PY'
 import hashlib

@@ -582,16 +582,22 @@ The manifest itself carries no layout field: generation manifests keep their
 four-source shape in both layouts, so older readers and the Darwin
 finalization, which rewrites `generation.json`, need no change.
 
-The release tools also check themselves on every chain, without this gate
-(#4862). `build-candidate.sh` records the digest of each release tool
-(`generation_validation.py` and every `lab-*` script in
-`ci/fleet-candidates/`) at the built commit in the candidate's `manifest.json`
-as `release_tools`. `lab-fleet-promote` refuses a candidate whose record its
-own copy, its `generation_validation.py`, or the `lab-fleet-promote-follow` and
-`lab-fleet-finalize-darwin` installed beside it do not match, before it
-publishes anything; `lab-darwin-sign` checks itself and its validator the same
-way before it signs. The refusal names each stale file, both digests and the
-commit to reinstall from. Candidates built before the record are not checked.
+The release tools no longer depend on hand-installed copies (#4862). Raclette
+and comte keep only `lab-release-bootstrap`, which runs promote, finalize and
+sign from each run's own orchestration commit (see "Provisioning the release
+hosts" in `ci/fleet-candidates/README.md`). `build-candidate.sh` also records
+the digest of each release tool (`generation_validation.py` and every `lab-*`
+script) at that commit in the candidate's `manifest.json` as `release_tools`.
+`lab-fleet-promote` refuses a candidate whose record does not match:
+- its own bytes;
+- its `generation_validation.py`;
+- the bootstrap beside it;
+- the `lab-fleet-promote-follow` and `lab-fleet-finalize-darwin` installed beside it.
+
+It refuses before it publishes anything. `lab-darwin-sign` checks itself, its
+validator and the bootstrap the same way before it signs. A refusal names each
+stale file, both digests and the commit to reinstall from. Candidates built
+before the record are not checked.
 
 The read-only gate hashes raclette's `/usr/local/sbin/lab-fleet-promote`,
 `lab-fleet-finalize-darwin`, and `generation_validation.py` via

@@ -1120,13 +1120,14 @@ def require_payload_file(root, relative):
         raise ValidationError(f"release file mismatch: {relative}")
 
 
-# The release tools hand-installed beside this module on the release hosts
-# (README.md, "Provisioning the release validators"). A candidate records their
-# digests at the commit it was built from (`release_tools` in its manifest.json),
-# and each tool refuses to process a candidate whose digests its host's copies do
-# not match, before it publishes anything (#4862).
+# The release tools (README.md, "Provisioning the release hosts"). A candidate
+# records their digests at its orchestration commit (`release_tools` in its
+# manifest.json). `lab-release-bootstrap` runs each tool from that commit and
+# copies itself beside it; a tool refuses a candidate whose record its own
+# bytes, this module, or the installed tools beside it do not match, before it
+# publishes or signs anything (#4862).
 RELEASE_TOOLS = ("generation_validation.py", "lab-fleet-promote", "lab-fleet-promote-follow",
-                 "lab-fleet-finalize-darwin", "lab-darwin-sign")
+                 "lab-fleet-finalize-darwin", "lab-darwin-sign", "lab-release-bootstrap")
 
 
 def release_tool_digests(directory):

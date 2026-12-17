@@ -80,8 +80,8 @@ class ReleaseToolTests(unittest.TestCase):
     # to reinstall from; promote also checks the raclette tools beside it.
     def test_a_stale_tool_refuses_naming_it_and_the_commit(self):
         checked = {'promote': ('lab-fleet-promote', 'generation_validation.py', 'lab-fleet-promote-follow',
-                               'lab-fleet-finalize-darwin'),
-                   'sign': ('lab-darwin-sign', 'generation_validation.py')}
+                               'lab-fleet-finalize-darwin', 'lab-release-bootstrap'),
+                   'sign': ('lab-darwin-sign', 'generation_validation.py', 'lab-release-bootstrap')}
         for door, names in checked.items():
             for name in names:
                 with self.subTest(door=door, tool=name):
