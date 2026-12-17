@@ -71,3 +71,26 @@ rust_binary(
     deps = [":cleat-lib"] + CLEAT_DEPS,
     visibility = ["PUBLIC"],
 )
+
+# libghostty-vt, built by cleat's own prepare script inside one remote action
+# on the Darwin worker, with the Zig bundle baked into the worker image. The
+# action fetches the pinned Ghostty commit and its Zig packages itself: they
+# are pinned by commit and hash, but not yet declared as Buck inputs.
+genrule(
+    name = "ghostty-vt",
+    srcs = [
+        "tools/emit-ghostty-terminfo.zig",
+        "tools/ghostty-toolchain.toml",
+        "tools/prepare-ghostty-vt.sh",
+    ],
+    out = "ghostty-install",
+    cmd = " && ".join([
+        "export PATH=/Users/runner/.local/bin:$PATH ZIG_GLOBAL_CACHE_DIR=$TMP/zig-global HOME=$TMP",
+        "mkdir -p $TMP/cleat/tools",
+        "cp $SRCDIR/tools/* $TMP/cleat/tools/",
+        "bash $TMP/cleat/tools/prepare-ghostty-vt.sh >&2",
+        "mkdir -p $OUT",
+        "cp -R $TMP/cleat/.tools/ghostty-install/. $OUT/",
+    ]),
+    visibility = ["PUBLIC"],
+)
