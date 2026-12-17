@@ -291,9 +291,11 @@ class Scenario:
                   for submission in promise.get("submissions") or [] if (submission.get("verdict") or {}).get("accepted")]
         if not merged:
             raise StepFailed(f"convoy {self.launch} Landed with no kept pr promise")
-        # And the forge's own observation says so.
+        # And the forge's own observation says so, read where the forge is observed: the crews'
+        # host. Elsewhere no change-request record is held and a `cr/` wait does not resolve.
+        observer = self.here if self.lane.get("seed") else self.there
         for reference in merged:
-            self.here.wait(f"{reference} .state == merged", self.deadline, f"{reference} merged")
+            observer.wait(f"{reference} .state == merged", self.deadline, f"{reference} merged")
         return f"{self.launch} Landed, merged {', '.join(merged)}"
 
     def peer_replica(self):
