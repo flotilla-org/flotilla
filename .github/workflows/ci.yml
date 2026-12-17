@@ -200,9 +200,16 @@ jobs:
           key: ${{ steps.cleat-key.outputs.key }}
       - name: Build pinned cleat
         if: steps.filter.outputs.run == 'true' && steps.cleat-binaries.outputs.cache-hit != 'true'
+        # build.sh takes the source layout's arguments (ci/fleet-candidates/source_layout.py):
+        # flotilla's own repository builds a scratch clone of cleat at its pin; the monorepo
+        # tree (#4791) builds the tree's own cleat.
         run: |
-          git clone https://github.com/flotilla-org/cleat.git "$RUNNER_TEMP/cleat-source"
-          ci/cleat-environment/build.sh "$RUNNER_TEMP/cleat-source" "$RUNNER_TEMP/cleat-environment"
+          if python3 ci/fleet-candidates/source_layout.py tree-of . >/dev/null; then
+            ci/cleat-environment/build.sh "$RUNNER_TEMP/cleat-environment"
+          else
+            git clone https://github.com/flotilla-org/cleat.git "$RUNNER_TEMP/cleat-source"
+            ci/cleat-environment/build.sh "$RUNNER_TEMP/cleat-source" "$RUNNER_TEMP/cleat-environment"
+          fi
       - name: Run shared fake and real launch contracts
         if: steps.filter.outputs.run == 'true'
         env:
