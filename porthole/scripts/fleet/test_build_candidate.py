@@ -33,22 +33,45 @@ class CandidateTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             candidate.resolved_jackstay(metadata)
 
-    def test_compatibility_reads_abi_from_jackstay_and_wire_from_porthole(self):
+    def test_tree_path_source_is_pinned_by_the_tree_commit(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            top = Path(temporary)
+            metadata = {"packages": [
+                {"name": name, "source": None, "manifest_path": str(top / "jackstay/crates" / name / "Cargo.toml")}
+                for name in ("jackstay", "jackstay-graph")
+            ]}
+            self.assertEqual(candidate.resolved_jackstay(metadata, (top, "b" * 40)), ("b" * 40, top / "jackstay"))
+            # Outside a tree, or outside the tree's own checkout, a path source is refused.
+            with self.assertRaises(ValueError):
+                candidate.resolved_jackstay(metadata)
+            with tempfile.TemporaryDirectory() as other, self.assertRaises(ValueError):
+                candidate.resolved_jackstay(metadata, (Path(other), "b" * 40))
+            # A git source in the tree is still held to its canonical pin.
+            self.assertEqual(candidate.resolved_jackstay(self.metadata(), (top, "b" * 40)), ("a" * 40, Path("/checkout")))
+
+    def test_sources_name_the_tree_and_each_projects_directory(self):
+        self.assertEqual(candidate.sources("a" * 40, "b" * 40, Path("/checkout")), {"porthole": "a" * 40, "jackstay": "b" * 40})
+        top = candidate.ROOT.parent
+        self.assertEqual(candidate.sources("c" * 40, "c" * 40, top / "jackstay", (top, "c" * 40)), {
+            "porthole": "c" * 40, "jackstay": "c" * 40, "repository": "flotilla-org/flotilla",
+            "paths": {"porthole": candidate.ROOT.name, "jackstay": "jackstay"},
+        })
+
+    def test_compatibility_reads_abi_and_wire_from_jackstay(self):
         with tempfile.TemporaryDirectory() as temporary:
             jackstay = Path(temporary) / "jackstay"
-            porthole = Path(temporary) / "porthole"
             header = jackstay / "crates/jackstay/include/capture_transfer.h"
-            wire = porthole / "crates/jackstay-bridge/src/wire.rs"
+            wire = jackstay / "crates/jackstay-net/src/wire.rs"
             header.parent.mkdir(parents=True)
             wire.parent.mkdir(parents=True)
             header.write_text("#define FT_ABI_VERSION_MAJOR 2\n#define FT_ABI_VERSION_MINOR 5\n")
             wire.write_text("pub const VERSION: u8 = 7;\n")
-            self.assertEqual(candidate.compatibility(jackstay, porthole), {
+            self.assertEqual(candidate.compatibility(jackstay), {
                 "jackstay_c_abi": {"major": 2, "minor": 5}, "jackstay_bridge_wire": 7,
             })
             wire.write_text("// no version\n")
             with self.assertRaises(ValueError):
-                candidate.compatibility(jackstay, porthole)
+                candidate.compatibility(jackstay)
 
     def app(self, root):
         app = root / "Porthole.app"

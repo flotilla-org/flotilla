@@ -5,7 +5,9 @@ use std::{
 };
 
 use xtask::{
-    macos_bundle::{build_command_args, parse_apple_development_identity, profile_name, validate_sign_identity},
+    macos_bundle::{
+        MetadataPackage, build_command_args, own_packages, parse_apple_development_identity, profile_name, validate_sign_identity,
+    },
     macos_helper::{swift_build_args, swift_build_configuration},
 };
 
@@ -71,13 +73,67 @@ fn profile_name_defaults_to_debug() {
 }
 
 #[test]
-fn build_command_for_debug_workspace() {
-    assert_eq!(build_command_args(false), vec!["build", "--workspace", "--locked"]);
+fn build_command_for_debug_packages() {
+    let packages = ["porthole".to_owned(), "portholed".to_owned()];
+    assert_eq!(
+        build_command_args(false, &packages),
+        vec!["build", "-p", "porthole", "-p", "portholed", "--locked"]
+    );
 }
 
 #[test]
-fn build_command_for_release_workspace() {
-    assert_eq!(build_command_args(true), vec!["build", "--workspace", "--locked", "--release"]);
+fn build_command_for_release_packages() {
+    let packages = ["porthole".to_owned()];
+    assert_eq!(
+        build_command_args(true, &packages),
+        vec!["build", "-p", "porthole", "--locked", "--release"]
+    );
+}
+
+// In the monorepo tree the workspace holds every project; only Porthole's are built.
+#[test]
+fn own_packages_are_those_beneath_porthole() {
+    let tree = PathBuf::from("/tree");
+    let package = |name: &str, path: &str| MetadataPackage {
+        name: name.to_owned(),
+        manifest_path: tree.join(path),
+    };
+    let packages = [
+        package("portholed", "porthole/crates/portholed/Cargo.toml"),
+        package("jackstay", "jackstay/crates/jackstay/Cargo.toml"),
+        package("porthole", "porthole/crates/porthole/Cargo.toml"),
+        package("porthole-extra", "porthole-extra/crates/porthole-extra/Cargo.toml"),
+    ];
+    assert_eq!(own_packages(&packages, &tree.join("porthole")), vec!["porthole", "portholed"]);
+}
+
+// This checkout's own workspace: every package of Porthole's, and nothing else.
+#[test]
+fn own_packages_of_this_checkout() {
+    let output = Command::new(env!("CARGO"))
+        .args(["metadata", "--format-version", "1", "--no-deps"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let metadata: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let packages: Vec<MetadataPackage> = metadata["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|package| MetadataPackage {
+            name: package["name"].as_str().unwrap().to_owned(),
+            manifest_path: PathBuf::from(package["manifest_path"].as_str().unwrap()),
+        })
+        .collect();
+    let own = own_packages(&packages, &workspace_root());
+    for name in ["jackstay-bridge", "porthole", "portholed", "xtask"] {
+        assert!(own.iter().any(|package| package == name), "{name} missing from {own:?}");
+    }
+    assert!(
+        !own.iter()
+            .any(|package| package.starts_with("jackstay") && package != "jackstay-bridge"),
+        "{own:?}"
+    );
 }
 
 #[test]

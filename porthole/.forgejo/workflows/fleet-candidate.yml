@@ -4,15 +4,22 @@ on:
   workflow_dispatch:
     inputs:
       porthole_sha:
-        description: Exact 40-character commit from flotilla-org/porthole
+        description: Exact 40-character commit from the source repository
         required: true
+        type: string
+      # Porthole's own repository, or the monorepo tree that holds it under porthole/.
+      # Empty follows the repository this workflow runs from, so the same file needs no
+      # per-layout default: porthole's own, or the tree's (flotilla).
+      source_repository:
+        description: flotilla-org/porthole, or flotilla-org/flotilla for the monorepo tree; empty follows this workflow's repository
+        required: false
         type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: porthole-fleet-${{ inputs.porthole_sha }}
+  group: porthole-fleet-${{ inputs.source_repository }}-${{ inputs.porthole_sha }}
   cancel-in-progress: false
 
 jobs:
@@ -21,17 +28,35 @@ jobs:
     timeout-minutes: 120
     env:
       PORTHOLE_SHA: ${{ inputs.porthole_sha }}
+      SOURCE_REPOSITORY: ${{ inputs.source_repository }}
     steps:
       - name: Fetch exact public source
         shell: /bin/bash -e {0}
         run: |
           set -euo pipefail
           [[ "$PORTHOLE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          if [[ -z "$SOURCE_REPOSITORY" ]]; then
+            case "${GITHUB_REPOSITORY##*/}" in
+              porthole) SOURCE_REPOSITORY=flotilla-org/porthole ;;
+              flotilla) SOURCE_REPOSITORY=flotilla-org/flotilla ;;
+              *) echo "name source_repository: cannot infer it from $GITHUB_REPOSITORY" >&2; exit 1 ;;
+            esac
+          fi
+          case "$SOURCE_REPOSITORY" in
+            flotilla-org/porthole|flotilla-org/flotilla) ;;
+            *) echo "unknown source repository: $SOURCE_REPOSITORY" >&2; exit 1 ;;
+          esac
           git init source
-          git -C source remote add origin https://github.com/flotilla-org/porthole.git
+          git -C source remote add origin "https://github.com/$SOURCE_REPOSITORY.git"
           git -C source fetch --depth=1 origin "$PORTHOLE_SHA"
           test "$(git -C source rev-parse FETCH_HEAD)" = "$PORTHOLE_SHA"
           git -C source checkout --detach FETCH_HEAD
+          # The monorepo tree holds Porthole under porthole/; its target/ stays at source/target.
+          if [[ -f source/porthole/scripts/fleet/build_candidate.py ]]; then
+            echo "PORTHOLE_DIR=source/porthole" >> "$GITHUB_ENV"
+          else
+            echo "PORTHOLE_DIR=source" >> "$GITHUB_ENV"
+          fi
 
       - name: Restore Cargo caches
         uses: https://code.forgejo.org/actions/cache/restore@6f8efc29b200d32929f49075959781ed54ec270c
@@ -47,7 +72,7 @@ jobs:
 
       - name: Build unsigned candidate
         shell: /bin/bash -e {0}
-        run: python3 source/scripts/fleet/build_candidate.py --source-sha "$PORTHOLE_SHA" --output "$PWD/dist"
+        run: python3 "$PORTHOLE_DIR/scripts/fleet/build_candidate.py" --source-sha "$PORTHOLE_SHA" --output "$PWD/dist"
 
       - name: Save Cargo caches
         uses: https://code.forgejo.org/actions/cache/save@6f8efc29b200d32929f49075959781ed54ec270c
