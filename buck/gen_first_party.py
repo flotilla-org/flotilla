@@ -32,8 +32,21 @@ import os
 import re
 import subprocess
 import sys
+import tomllib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# The tree's `[env]` from .cargo/config.toml. Cargo sets it for build scripts
+# and for the processes `cargo test` runs; tests get it here through run_env.
+# LIBSQLITE3_FLAGS is read by libsqlite3-sys's build script, which Buck
+# replaces with a fixup: check the fixup carries the same flags.
+CARGO_ENV = tomllib.load(open(os.path.join(ROOT, ".cargo", "config.toml"), "rb")).get("env", {})
+SQLITE_FIXUP = os.path.join(ROOT, "third-party", "fixups", "libsqlite3-sys", "fixups.toml")
+for flag in CARGO_ENV.get("LIBSQLITE3_FLAGS", "").split():
+    flag = flag if flag.startswith(("-D", "-U")) else "-D" + flag
+    if '"%s"' % flag not in open(SQLITE_FIXUP).read():
+        sys.exit("%s: LIBSQLITE3_FLAGS in .cargo/config.toml has %s; add it to the fixup's preprocessor_flags" % (SQLITE_FIXUP, flag))
+TEST_ENV = {name: value for name, value in CARGO_ENV.items() if isinstance(value, str) and name != "LIBSQLITE3_FLAGS"}
 meta = json.load(open(sys.argv[1]))
 renames = json.load(open(sys.argv[2]))
 everything = json.load(open(sys.argv[3]))["packages"]
@@ -64,6 +77,7 @@ BUILDSCRIPT_INPUTS = {
 # Files a crate's tests read at run time through paths the generator cannot
 # see (computed rather than literal), project-relative.
 TEST_INPUTS = {
+    "drydock-host": ["tools/**"],  # `python3 -m unittest discover -s tools`
     "flotilla-fake-forge": ["crates/flotilla-forgejo-providers/src/fixtures/**"],
     "xtask": ["apps/macos/bundle/**"],
 }
@@ -81,7 +95,7 @@ BUILD_ID_ENV = {
 BUILDSCRIPT_ENV = {
     "cleat": {
         "CLEAT_GHOSTTY_PREFIX": '"$(location //cleat/ghostty:ghostty-vt-install)"',
-        "CLEAT_GIT_SHA": 'read_config("flotilla", "tree_commit", "") or "unknown"',
+        "CLEAT_GIT_SHA": TREE_COMMIT,
         "CLEAT_GIT_DIRTY": '"unknown"',
     },
     "flotilla": BUILD_ID_ENV,
@@ -408,7 +422,19 @@ buildscript_run(
     # A test runs from the tree's root. Cargo also sets CARGO_MANIFEST_DIR when
     # it runs one; insta finds its snapshots from INSTA_WORKSPACE_ROOT instead
     # of running `cargo metadata`.
-    test_run_env = "\n    run_env = " + fmt_dict({"CARGO_MANIFEST_DIR": rel(crate_dir), "INSTA_WORKSPACE_ROOT": "."}) + ","
+    # hegel finds its hegel.toml from the working directory up, as Cargo's
+    # crate directory would find the project's; name it instead.
+    # Cargo leaves the package's binaries beside every test executable, and
+    # code that looks for its own binary there (cleat's daemon) finds it; a
+    # Buck test has no such sibling, so its run gets CARGO_BIN_EXE_<bin>.
+    run_env = dict(TEST_ENV, CARGO_MANIFEST_DIR=rel(crate_dir), INSTA_WORKSPACE_ROOT=".", **bin_env)
+    probe = crate_dir
+    while probe.startswith(ROOT) and probe != ROOT:
+        if os.path.isfile(os.path.join(probe, "hegel.toml")):
+            run_env["HEGEL_CONFIG"] = rel(os.path.join(probe, "hegel.toml"))
+            break
+        probe = os.path.dirname(probe)
+    test_run_env = "\n    run_env = " + fmt_dict(run_env) + ","
     if lt:
         summary["libraries"] += 1
         proc = "proc-macro" in lt["kind"]

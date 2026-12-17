@@ -217,8 +217,12 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_flotilla": "$(location :flotilla-bin-flotilla)",
+        "CARGO_BIN_EXE_flotillad": "$(location :flotilla-bin-flotillad)",
         "CARGO_MANIFEST_DIR": "flotilla",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -373,8 +377,12 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_flotilla": "$(location :flotilla-bin-flotilla)",
+        "CARGO_BIN_EXE_flotillad": "$(location :flotilla-bin-flotillad)",
         "CARGO_MANIFEST_DIR": "flotilla",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -458,8 +466,12 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_flotilla": "$(location :flotilla-bin-flotilla)",
+        "CARGO_BIN_EXE_flotillad": "$(location :flotilla-bin-flotillad)",
         "CARGO_MANIFEST_DIR": "flotilla",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -543,8 +555,12 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_flotilla": "$(location :flotilla-bin-flotilla)",
+        "CARGO_BIN_EXE_flotillad": "$(location :flotilla-bin-flotillad)",
         "CARGO_MANIFEST_DIR": "flotilla",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -635,7 +651,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-address",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -876,7 +894,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-admission",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -976,7 +996,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-admission",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1093,7 +1115,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-agent",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1176,7 +1200,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-agent-connector",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1223,7 +1249,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-agent-connector",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1270,7 +1298,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-agent-connector",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1317,7 +1347,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-agent-connector",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1430,7 +1462,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-ai-utility",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1582,7 +1616,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-build-features",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1623,7 +1659,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-build-features",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1703,7 +1741,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-build-features-async",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1815,7 +1855,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-build-features-base",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1897,7 +1939,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-build-features-hmac",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2049,7 +2093,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-build-features-http",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2173,7 +2219,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-build-features-http-server",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2271,7 +2319,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-build-features-logging",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2355,7 +2405,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-build-features-os",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2461,7 +2513,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-build-features-signing",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2537,7 +2591,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-build-features-sqlite",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2619,7 +2675,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-build-features-time",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2697,7 +2755,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-build-features-tracing",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2787,7 +2847,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-build-features-types",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2867,7 +2929,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-capability-contract",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2967,7 +3031,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-change-request",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -3073,7 +3139,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-charter",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -3246,8 +3314,11 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_flotilla-vessel": "$(location :flotilla-cli-bin-flotilla-vessel)",
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-cli",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -3425,8 +3496,11 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_flotilla-vessel": "$(location :flotilla-cli-bin-flotilla-vessel)",
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-cli",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -3520,8 +3594,11 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_flotilla-vessel": "$(location :flotilla-cli-bin-flotilla-vessel)",
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-cli",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -3615,8 +3692,11 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_flotilla-vessel": "$(location :flotilla-cli-bin-flotilla-vessel)",
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-cli",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -3728,7 +3808,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-client",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -3847,7 +3929,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-cloud-agent",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -3940,7 +4024,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-commands",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -4046,7 +4132,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-config",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -4125,7 +4213,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-connector-claude-code",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -4170,7 +4260,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-connector-claude-code",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -4250,7 +4342,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-connector-codex",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -4295,7 +4389,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-connector-codex",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -4373,7 +4469,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-connector-dummy",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -4605,7 +4703,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-core",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -4734,7 +4834,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-core",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -4863,7 +4965,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-core",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -4992,7 +5096,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-core",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -5121,7 +5227,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-core",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -5250,7 +5358,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-core",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -5379,7 +5489,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-core",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -5508,7 +5620,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-core",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -5637,7 +5751,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-core",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -5795,7 +5911,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-credentials",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -5865,7 +5983,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-credentials-testkit",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -6103,7 +6223,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-crew",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -6204,7 +6326,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-crew",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -6516,7 +6640,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-daemon",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -6695,7 +6821,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-daemon",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -6874,7 +7002,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-daemon",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -7053,7 +7183,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-daemon",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -7232,7 +7364,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-daemon",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -7411,7 +7545,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-daemon",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -7590,7 +7726,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-daemon",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -7678,7 +7816,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-daemon-api",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -7826,7 +7966,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-daemon-testkit",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -7962,7 +8104,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-discovery",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -8037,7 +8181,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-discovery",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -8137,7 +8283,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-discovery-api",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -8242,7 +8390,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-discovery-testkit",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -8348,7 +8498,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-drydock",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -8489,8 +8641,11 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_dummy-fleet-catalog": "$(location :flotilla-dummy-fleet-bin-dummy-fleet-catalog)",
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-dummy-fleet",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -8636,8 +8791,11 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_dummy-fleet-catalog": "$(location :flotilla-dummy-fleet-bin-dummy-fleet-catalog)",
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-dummy-fleet",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -8761,7 +8919,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-convoys",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -8830,7 +8990,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-convoys",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -8899,7 +9061,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-convoys",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -8968,7 +9132,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-convoys",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -9037,7 +9203,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-convoys",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -9106,7 +9274,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-convoys",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -9204,7 +9374,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-convoys-testkit",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -9257,7 +9429,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-convoys-testkit",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -9370,7 +9544,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-messages",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -9434,7 +9610,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-messages",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -9498,7 +9676,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-messages",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -9562,7 +9742,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-messages",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -9626,7 +9808,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-messages",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -9690,7 +9874,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-messages",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -9754,7 +9940,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-messages",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -9818,7 +10006,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-messages",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -9882,7 +10072,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-messages",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -9946,7 +10138,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-messages",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -10010,7 +10204,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-messages",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -10074,7 +10270,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-messages",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -10138,7 +10336,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-messages",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -10202,7 +10402,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-messages",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -10303,7 +10505,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-messages-testkit",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -10413,7 +10617,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-store",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -10474,7 +10680,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-store",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -10535,7 +10743,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-store",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -10596,7 +10806,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-store",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -10657,7 +10869,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-store",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -10718,7 +10932,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-store",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -10779,7 +10995,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-store",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -10840,7 +11058,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-store",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -10901,7 +11121,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-store",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -10962,7 +11184,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-store",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -11023,7 +11247,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-engine-store",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -11164,7 +11390,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-environment",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -11309,7 +11537,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-executor",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -11444,8 +11674,11 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_flotilla-fake-forge": "$(location :flotilla-fake-forge-bin-flotilla-fake-forge)",
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-fake-forge",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -11585,8 +11818,11 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_flotilla-fake-forge": "$(location :flotilla-fake-forge-bin-flotilla-fake-forge)",
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-fake-forge",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -11660,8 +11896,11 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_flotilla-fake-forge": "$(location :flotilla-fake-forge-bin-flotilla-fake-forge)",
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-fake-forge",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -11735,8 +11974,11 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_flotilla-fake-forge": "$(location :flotilla-fake-forge-bin-flotilla-fake-forge)",
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-fake-forge",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -11810,8 +12052,11 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_flotilla-fake-forge": "$(location :flotilla-fake-forge-bin-flotilla-fake-forge)",
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-fake-forge",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -11923,7 +12168,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-forge-forgejo",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -12036,7 +12283,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-forge-github",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -12099,7 +12348,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-forge-github",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -12162,7 +12413,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-forge-github",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -12282,7 +12535,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-forgejo-providers",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -12402,7 +12657,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-github-providers",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -12499,7 +12756,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-inbox",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -12553,7 +12812,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-inbox",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -12607,7 +12868,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-inbox",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -12661,7 +12924,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-inbox",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -12715,7 +12980,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-inbox",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -12803,7 +13070,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-inbox-testkit",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -12903,7 +13172,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-issue-tracker",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -12987,7 +13258,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-kind-records-testkit",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -13033,7 +13306,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-kind-records-testkit",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -13130,7 +13405,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-load-driver",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -13204,7 +13481,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-log-testkit",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -13311,7 +13590,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-manifest",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -13425,7 +13706,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-messaging",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -13487,7 +13770,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-messaging",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -13624,7 +13909,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-observation",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -13756,7 +14043,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-orchestration-testkit",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -13841,7 +14130,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-paths",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -13921,7 +14212,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-presentation",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -14011,7 +14304,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-presentation-bake",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -14239,7 +14534,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-projections",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -14362,7 +14659,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-protocol",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -14429,7 +14728,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-protocol",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -14504,7 +14805,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-protocol-testkit",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -14621,7 +14924,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provider-runtime",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -14686,7 +14991,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provider-runtime",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -14837,7 +15144,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -14925,7 +15234,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -15013,7 +15324,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -15101,7 +15414,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -15189,7 +15504,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -15277,7 +15594,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -15365,7 +15684,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -15453,7 +15774,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -15541,7 +15864,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -15629,7 +15954,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -15717,7 +16044,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -15805,7 +16134,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -15893,7 +16224,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -15981,7 +16314,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -16069,7 +16404,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -16157,7 +16494,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -16245,7 +16584,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -16333,7 +16674,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -16421,7 +16764,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -16509,7 +16854,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -16597,7 +16944,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -16685,7 +17034,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -16773,7 +17124,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -16861,7 +17214,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -16949,7 +17304,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -17037,7 +17394,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -17125,7 +17484,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -17213,7 +17574,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -17301,7 +17664,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -17389,7 +17754,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -17477,7 +17844,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -17565,7 +17934,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -17653,7 +18024,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -17741,7 +18114,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -17829,7 +18204,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -17917,7 +18294,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -18005,7 +18384,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -18093,7 +18474,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -18181,7 +18564,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -18269,7 +18654,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -18357,7 +18744,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -18467,7 +18856,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-provisioning-testkit",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -18543,7 +18934,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-quint-testkit",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -18647,7 +19040,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-read-surface",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -18759,7 +19154,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-replay-testkit",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -18955,7 +19352,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-resources",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -19025,7 +19424,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-resources",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -19095,7 +19496,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-resources",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -19180,7 +19583,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-review-bundle-object-store",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -19228,7 +19633,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-review-bundle-object-store",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -19324,7 +19731,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-schema",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -19378,7 +19787,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-schema",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -19457,7 +19868,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-schema-derive",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -19563,7 +19976,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-schema-sqlite",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -19625,7 +20040,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-schema-sqlite",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -19687,7 +20104,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-schema-sqlite",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -19749,7 +20168,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-schema-sqlite",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -19849,7 +20270,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-schema-sqlite-testkit",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -19958,7 +20381,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-session-log-shipper",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -20020,7 +20445,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-session-log-shipper",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -20082,7 +20509,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-session-log-shipper",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -20167,7 +20596,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-session-log-testkit",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -20249,7 +20680,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-state-machines",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -20297,7 +20730,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-state-machines",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -20345,7 +20780,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-state-machines",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -20393,7 +20830,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-state-machines",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -20441,7 +20880,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-state-machines",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -20559,7 +21000,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-store",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -20660,7 +21103,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-store-testkit",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -20719,7 +21164,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-store-testkit",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -20778,7 +21225,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-store-testkit",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -20971,8 +21420,11 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_flotilla-table": "$(location :flotilla-table-bin-flotilla-table)",
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-table",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -21103,8 +21555,11 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_flotilla-table": "$(location :flotilla-table-bin-flotilla-table)",
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-table",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -21213,7 +21668,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-terminal",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -21289,7 +21746,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-test-support",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -21387,7 +21846,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-tracing",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -21474,7 +21935,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-transport",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -21522,7 +21985,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-transport",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -21570,7 +22035,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-transport",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -21812,8 +22279,11 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_flotilla-tui": "$(location :flotilla-tui-bin-flotilla-tui)",
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-tui",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -21995,8 +22465,11 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_flotilla-tui": "$(location :flotilla-tui-bin-flotilla-tui)",
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-tui",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -22094,8 +22567,11 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_flotilla-tui": "$(location :flotilla-tui-bin-flotilla-tui)",
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-tui",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -22193,8 +22669,11 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_flotilla-tui": "$(location :flotilla-tui-bin-flotilla-tui)",
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-tui",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -22292,8 +22771,11 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_flotilla-tui": "$(location :flotilla-tui-bin-flotilla-tui)",
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-tui",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -22405,7 +22887,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-vcs",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -22502,7 +22986,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-verbs",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -22583,56 +23069,16 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-vessel-delivery",
+        "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
 
 filegroup(
-    name = "flotilla-review-bundle-object-store-srcs",
-    srcs = glob(["crates/flotilla-review-bundle-object-store/Cargo.toml", "crates/flotilla-review-bundle-object-store/build.rs", "crates/flotilla-review-bundle-object-store/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-cloud-agent-srcs",
-    srcs = glob(["crates/flotilla-cloud-agent/Cargo.toml", "crates/flotilla-cloud-agent/build.rs", "crates/flotilla-cloud-agent/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-engine-convoys-srcs",
-    srcs = glob(["crates/flotilla-engine-convoys/Cargo.toml", "crates/flotilla-engine-convoys/build.rs", "crates/flotilla-engine-convoys/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-client-srcs",
-    srcs = glob(["crates/flotilla-client/Cargo.toml", "crates/flotilla-client/build.rs", "crates/flotilla-client/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-resources-srcs",
-    srcs = glob(["crates/flotilla-resources/Cargo.toml", "crates/flotilla-resources/build.rs", "crates/flotilla-resources/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-schema-srcs",
-    srcs = glob(["crates/flotilla-schema/Cargo.toml", "crates/flotilla-schema/build.rs", "crates/flotilla-schema/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-presentation-bake-srcs",
-    srcs = glob(["crates/flotilla-presentation-bake/Cargo.toml", "crates/flotilla-presentation-bake/build.rs", "crates/flotilla-presentation-bake/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-inbox-srcs",
-    srcs = glob(["crates/flotilla-inbox/Cargo.toml", "crates/flotilla-inbox/build.rs", "crates/flotilla-inbox/src/**"]),
+    name = "flotilla-build-features-async-srcs",
+    srcs = glob(["crates/flotilla-build-features-async/Cargo.toml", "crates/flotilla-build-features-async/build.rs", "crates/flotilla-build-features-async/src/**"]),
     visibility = ["//flotilla/..."],
 )
 
@@ -22643,320 +23089,8 @@ filegroup(
 )
 
 filegroup(
-    name = "flotilla-state-machines-srcs",
-    srcs = glob(["crates/flotilla-state-machines/Cargo.toml", "crates/flotilla-state-machines/build.rs", "crates/flotilla-state-machines/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-store-srcs",
-    srcs = glob(["crates/flotilla-store/Cargo.toml", "crates/flotilla-store/build.rs", "crates/flotilla-store/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-provisioning-srcs",
-    srcs = glob(["crates/flotilla-provisioning/Cargo.toml", "crates/flotilla-provisioning/build.rs", "crates/flotilla-provisioning/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-tracing-srcs",
-    srcs = glob(["crates/flotilla-tracing/Cargo.toml", "crates/flotilla-tracing/build.rs", "crates/flotilla-tracing/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-manifest-srcs",
-    srcs = glob(["crates/flotilla-manifest/Cargo.toml", "crates/flotilla-manifest/build.rs", "crates/flotilla-manifest/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-daemon-api-srcs",
-    srcs = glob(["crates/flotilla-daemon-api/Cargo.toml", "crates/flotilla-daemon-api/build.rs", "crates/flotilla-daemon-api/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-tui-srcs",
-    srcs = glob(["crates/flotilla-tui/Cargo.toml", "crates/flotilla-tui/build.rs", "crates/flotilla-tui/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-observation-srcs",
-    srcs = glob(["crates/flotilla-observation/Cargo.toml", "crates/flotilla-observation/build.rs", "crates/flotilla-observation/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-environment-srcs",
-    srcs = glob(["crates/flotilla-environment/Cargo.toml", "crates/flotilla-environment/build.rs", "crates/flotilla-environment/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-agent-srcs",
-    srcs = glob(["crates/flotilla-agent/Cargo.toml", "crates/flotilla-agent/build.rs", "crates/flotilla-agent/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-capability-contract-srcs",
-    srcs = glob(["crates/flotilla-capability-contract/Cargo.toml", "crates/flotilla-capability-contract/build.rs", "crates/flotilla-capability-contract/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-projections-srcs",
-    srcs = glob(["crates/flotilla-projections/Cargo.toml", "crates/flotilla-projections/build.rs", "crates/flotilla-projections/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-connector-codex-srcs",
-    srcs = glob(["crates/flotilla-connector-codex/Cargo.toml", "crates/flotilla-connector-codex/build.rs", "crates/flotilla-connector-codex/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-engine-messages-srcs",
-    srcs = glob(["crates/flotilla-engine-messages/Cargo.toml", "crates/flotilla-engine-messages/build.rs", "crates/flotilla-engine-messages/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-forgejo-providers-srcs",
-    srcs = glob(["crates/flotilla-forgejo-providers/Cargo.toml", "crates/flotilla-forgejo-providers/build.rs", "crates/flotilla-forgejo-providers/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-build-features-types-srcs",
-    srcs = glob(["crates/flotilla-build-features-types/Cargo.toml", "crates/flotilla-build-features-types/build.rs", "crates/flotilla-build-features-types/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-change-request-srcs",
-    srcs = glob(["crates/flotilla-change-request/Cargo.toml", "crates/flotilla-change-request/build.rs", "crates/flotilla-change-request/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-vcs-srcs",
-    srcs = glob(["crates/flotilla-vcs/Cargo.toml", "crates/flotilla-vcs/build.rs", "crates/flotilla-vcs/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-transport-srcs",
-    srcs = glob(["crates/flotilla-transport/Cargo.toml", "crates/flotilla-transport/build.rs", "crates/flotilla-transport/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-cli-srcs",
-    srcs = glob(["crates/flotilla-cli/Cargo.toml", "crates/flotilla-cli/build.rs", "crates/flotilla-cli/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-build-features-http-srcs",
-    srcs = glob(["crates/flotilla-build-features-http/Cargo.toml", "crates/flotilla-build-features-http/build.rs", "crates/flotilla-build-features-http/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-discovery-srcs",
-    srcs = glob(["crates/flotilla-discovery/Cargo.toml", "crates/flotilla-discovery/build.rs", "crates/flotilla-discovery/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-vessel-delivery-srcs",
-    srcs = glob(["crates/flotilla-vessel-delivery/Cargo.toml", "crates/flotilla-vessel-delivery/build.rs", "crates/flotilla-vessel-delivery/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-schema-sqlite-srcs",
-    srcs = glob(["crates/flotilla-schema-sqlite/Cargo.toml", "crates/flotilla-schema-sqlite/build.rs", "crates/flotilla-schema-sqlite/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-engine-store-srcs",
-    srcs = glob(["crates/flotilla-engine-store/Cargo.toml", "crates/flotilla-engine-store/build.rs", "crates/flotilla-engine-store/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-read-surface-srcs",
-    srcs = glob(["crates/flotilla-read-surface/Cargo.toml", "crates/flotilla-read-surface/build.rs", "crates/flotilla-read-surface/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-terminal-srcs",
-    srcs = glob(["crates/flotilla-terminal/Cargo.toml", "crates/flotilla-terminal/build.rs", "crates/flotilla-terminal/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-build-features-sqlite-srcs",
-    srcs = glob(["crates/flotilla-build-features-sqlite/Cargo.toml", "crates/flotilla-build-features-sqlite/build.rs", "crates/flotilla-build-features-sqlite/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-agent-connector-srcs",
-    srcs = glob(["crates/flotilla-agent-connector/Cargo.toml", "crates/flotilla-agent-connector/build.rs", "crates/flotilla-agent-connector/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-build-features-signing-srcs",
-    srcs = glob(["crates/flotilla-build-features-signing/Cargo.toml", "crates/flotilla-build-features-signing/build.rs", "crates/flotilla-build-features-signing/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-commands-srcs",
-    srcs = glob(["crates/flotilla-commands/Cargo.toml", "crates/flotilla-commands/build.rs", "crates/flotilla-commands/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-config-srcs",
-    srcs = glob(["crates/flotilla-config/Cargo.toml", "crates/flotilla-config/build.rs", "crates/flotilla-config/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-crew-srcs",
-    srcs = glob(["crates/flotilla-crew/Cargo.toml", "crates/flotilla-crew/build.rs", "crates/flotilla-crew/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-github-providers-srcs",
-    srcs = glob(["crates/flotilla-github-providers/Cargo.toml", "crates/flotilla-github-providers/build.rs", "crates/flotilla-github-providers/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-admission-srcs",
-    srcs = glob(["crates/flotilla-admission/Cargo.toml", "crates/flotilla-admission/build.rs", "crates/flotilla-admission/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-build-features-hmac-srcs",
-    srcs = glob(["crates/flotilla-build-features-hmac/Cargo.toml", "crates/flotilla-build-features-hmac/build.rs", "crates/flotilla-build-features-hmac/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-credentials-srcs",
-    srcs = glob(["crates/flotilla-credentials/Cargo.toml", "crates/flotilla-credentials/build.rs", "crates/flotilla-credentials/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-charter-srcs",
-    srcs = glob(["crates/flotilla-charter/Cargo.toml", "crates/flotilla-charter/build.rs", "crates/flotilla-charter/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-dummy-fleet-srcs",
-    srcs = glob(["crates/flotilla-dummy-fleet/Cargo.toml", "crates/flotilla-dummy-fleet/build.rs", "crates/flotilla-dummy-fleet/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-build-features-base-srcs",
-    srcs = glob(["crates/flotilla-build-features-base/Cargo.toml", "crates/flotilla-build-features-base/build.rs", "crates/flotilla-build-features-base/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-messaging-srcs",
-    srcs = glob(["crates/flotilla-messaging/Cargo.toml", "crates/flotilla-messaging/build.rs", "crates/flotilla-messaging/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-build-features-logging-srcs",
-    srcs = glob(["crates/flotilla-build-features-logging/Cargo.toml", "crates/flotilla-build-features-logging/build.rs", "crates/flotilla-build-features-logging/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-table-srcs",
-    srcs = glob(["crates/flotilla-table/Cargo.toml", "crates/flotilla-table/build.rs", "crates/flotilla-table/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-connector-dummy-srcs",
-    srcs = glob(["crates/flotilla-connector-dummy/Cargo.toml", "crates/flotilla-connector-dummy/build.rs", "crates/flotilla-connector-dummy/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-session-log-shipper-srcs",
-    srcs = glob(["crates/flotilla-session-log-shipper/Cargo.toml", "crates/flotilla-session-log-shipper/build.rs", "crates/flotilla-session-log-shipper/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-forge-forgejo-srcs",
-    srcs = glob(["crates/flotilla-forge-forgejo/Cargo.toml", "crates/flotilla-forge-forgejo/build.rs", "crates/flotilla-forge-forgejo/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
     name = "flotilla-connector-claude-code-srcs",
     srcs = glob(["crates/flotilla-connector-claude-code/Cargo.toml", "crates/flotilla-connector-claude-code/build.rs", "crates/flotilla-connector-claude-code/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-build-features-srcs",
-    srcs = glob(["crates/flotilla-build-features/Cargo.toml", "crates/flotilla-build-features/build.rs", "crates/flotilla-build-features/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-build-features-tracing-srcs",
-    srcs = glob(["crates/flotilla-build-features-tracing/Cargo.toml", "crates/flotilla-build-features-tracing/build.rs", "crates/flotilla-build-features-tracing/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-protocol-srcs",
-    srcs = glob(["crates/flotilla-protocol/Cargo.toml", "crates/flotilla-protocol/build.rs", "crates/flotilla-protocol/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-provider-runtime-srcs",
-    srcs = glob(["crates/flotilla-provider-runtime/Cargo.toml", "crates/flotilla-provider-runtime/build.rs", "crates/flotilla-provider-runtime/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-build-features-async-srcs",
-    srcs = glob(["crates/flotilla-build-features-async/Cargo.toml", "crates/flotilla-build-features-async/build.rs", "crates/flotilla-build-features-async/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-daemon-srcs",
-    srcs = glob(["crates/flotilla-daemon/Cargo.toml", "crates/flotilla-daemon/build.rs", "crates/flotilla-daemon/src/**"]),
     visibility = ["//flotilla/..."],
 )
 
@@ -22967,44 +23101,56 @@ filegroup(
 )
 
 filegroup(
-    name = "flotilla-build-features-os-srcs",
-    srcs = glob(["crates/flotilla-build-features-os/Cargo.toml", "crates/flotilla-build-features-os/build.rs", "crates/flotilla-build-features-os/src/**"]),
+    name = "flotilla-protocol-srcs",
+    srcs = glob(["crates/flotilla-protocol/Cargo.toml", "crates/flotilla-protocol/build.rs", "crates/flotilla-protocol/src/**"]),
     visibility = ["//flotilla/..."],
 )
 
 filegroup(
-    name = "flotilla-executor-srcs",
-    srcs = glob(["crates/flotilla-executor/Cargo.toml", "crates/flotilla-executor/build.rs", "crates/flotilla-executor/src/**"]),
+    name = "flotilla-manifest-srcs",
+    srcs = glob(["crates/flotilla-manifest/Cargo.toml", "crates/flotilla-manifest/build.rs", "crates/flotilla-manifest/src/**"]),
     visibility = ["//flotilla/..."],
 )
 
 filegroup(
-    name = "flotilla-core-srcs",
-    srcs = glob(["crates/flotilla-core/Cargo.toml", "crates/flotilla-core/build.rs", "crates/flotilla-core/src/**"]),
+    name = "flotilla-cloud-agent-srcs",
+    srcs = glob(["crates/flotilla-cloud-agent/Cargo.toml", "crates/flotilla-cloud-agent/build.rs", "crates/flotilla-cloud-agent/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-observation-srcs",
+    srcs = glob(["crates/flotilla-observation/Cargo.toml", "crates/flotilla-observation/build.rs", "crates/flotilla-observation/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-crew-srcs",
+    srcs = glob(["crates/flotilla-crew/Cargo.toml", "crates/flotilla-crew/build.rs", "crates/flotilla-crew/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-vcs-srcs",
+    srcs = glob(["crates/flotilla-vcs/Cargo.toml", "crates/flotilla-vcs/build.rs", "crates/flotilla-vcs/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-dummy-fleet-srcs",
+    srcs = glob(["crates/flotilla-dummy-fleet/Cargo.toml", "crates/flotilla-dummy-fleet/build.rs", "crates/flotilla-dummy-fleet/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-forgejo-providers-srcs",
+    srcs = glob(["crates/flotilla-forgejo-providers/Cargo.toml", "crates/flotilla-forgejo-providers/build.rs", "crates/flotilla-forgejo-providers/src/**"]),
     visibility = ["//flotilla/..."],
 )
 
 filegroup(
     name = "flotilla-discovery-api-srcs",
     srcs = glob(["crates/flotilla-discovery-api/Cargo.toml", "crates/flotilla-discovery-api/build.rs", "crates/flotilla-discovery-api/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-ai-utility-srcs",
-    srcs = glob(["crates/flotilla-ai-utility/Cargo.toml", "crates/flotilla-ai-utility/build.rs", "crates/flotilla-ai-utility/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-address-srcs",
-    srcs = glob(["crates/flotilla-address/Cargo.toml", "crates/flotilla-address/build.rs", "crates/flotilla-address/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-paths-srcs",
-    srcs = glob(["crates/flotilla-paths/Cargo.toml", "crates/flotilla-paths/build.rs", "crates/flotilla-paths/src/**"]),
     visibility = ["//flotilla/..."],
 )
 
@@ -23021,8 +23167,140 @@ filegroup(
 )
 
 filegroup(
-    name = "flotilla-verbs-srcs",
-    srcs = glob(["crates/flotilla-verbs/Cargo.toml", "crates/flotilla-verbs/build.rs", "crates/flotilla-verbs/src/**"]),
+    name = "flotilla-commands-srcs",
+    srcs = glob(["crates/flotilla-commands/Cargo.toml", "crates/flotilla-commands/build.rs", "crates/flotilla-commands/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-build-features-sqlite-srcs",
+    srcs = glob(["crates/flotilla-build-features-sqlite/Cargo.toml", "crates/flotilla-build-features-sqlite/build.rs", "crates/flotilla-build-features-sqlite/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-connector-codex-srcs",
+    srcs = glob(["crates/flotilla-connector-codex/Cargo.toml", "crates/flotilla-connector-codex/build.rs", "crates/flotilla-connector-codex/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-discovery-srcs",
+    srcs = glob(["crates/flotilla-discovery/Cargo.toml", "crates/flotilla-discovery/build.rs", "crates/flotilla-discovery/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-paths-srcs",
+    srcs = glob(["crates/flotilla-paths/Cargo.toml", "crates/flotilla-paths/build.rs", "crates/flotilla-paths/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-provisioning-srcs",
+    srcs = glob(["crates/flotilla-provisioning/Cargo.toml", "crates/flotilla-provisioning/build.rs", "crates/flotilla-provisioning/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-session-log-shipper-srcs",
+    srcs = glob(["crates/flotilla-session-log-shipper/Cargo.toml", "crates/flotilla-session-log-shipper/build.rs", "crates/flotilla-session-log-shipper/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-ai-utility-srcs",
+    srcs = glob(["crates/flotilla-ai-utility/Cargo.toml", "crates/flotilla-ai-utility/build.rs", "crates/flotilla-ai-utility/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-config-srcs",
+    srcs = glob(["crates/flotilla-config/Cargo.toml", "crates/flotilla-config/build.rs", "crates/flotilla-config/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-engine-messages-srcs",
+    srcs = glob(["crates/flotilla-engine-messages/Cargo.toml", "crates/flotilla-engine-messages/build.rs", "crates/flotilla-engine-messages/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-review-bundle-object-store-srcs",
+    srcs = glob(["crates/flotilla-review-bundle-object-store/Cargo.toml", "crates/flotilla-review-bundle-object-store/build.rs", "crates/flotilla-review-bundle-object-store/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-build-features-http-srcs",
+    srcs = glob(["crates/flotilla-build-features-http/Cargo.toml", "crates/flotilla-build-features-http/build.rs", "crates/flotilla-build-features-http/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-schema-derive-srcs",
+    srcs = glob(["crates/flotilla-schema-derive/Cargo.toml", "crates/flotilla-schema-derive/build.rs", "crates/flotilla-schema-derive/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-build-features-os-srcs",
+    srcs = glob(["crates/flotilla-build-features-os/Cargo.toml", "crates/flotilla-build-features-os/build.rs", "crates/flotilla-build-features-os/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-messaging-srcs",
+    srcs = glob(["crates/flotilla-messaging/Cargo.toml", "crates/flotilla-messaging/build.rs", "crates/flotilla-messaging/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-address-srcs",
+    srcs = glob(["crates/flotilla-address/Cargo.toml", "crates/flotilla-address/build.rs", "crates/flotilla-address/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-github-providers-srcs",
+    srcs = glob(["crates/flotilla-github-providers/Cargo.toml", "crates/flotilla-github-providers/build.rs", "crates/flotilla-github-providers/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-admission-srcs",
+    srcs = glob(["crates/flotilla-admission/Cargo.toml", "crates/flotilla-admission/build.rs", "crates/flotilla-admission/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-forge-forgejo-srcs",
+    srcs = glob(["crates/flotilla-forge-forgejo/Cargo.toml", "crates/flotilla-forge-forgejo/build.rs", "crates/flotilla-forge-forgejo/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-build-features-signing-srcs",
+    srcs = glob(["crates/flotilla-build-features-signing/Cargo.toml", "crates/flotilla-build-features-signing/build.rs", "crates/flotilla-build-features-signing/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-credentials-srcs",
+    srcs = glob(["crates/flotilla-credentials/Cargo.toml", "crates/flotilla-credentials/build.rs", "crates/flotilla-credentials/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-provider-runtime-srcs",
+    srcs = glob(["crates/flotilla-provider-runtime/Cargo.toml", "crates/flotilla-provider-runtime/build.rs", "crates/flotilla-provider-runtime/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-engine-store-srcs",
+    srcs = glob(["crates/flotilla-engine-store/Cargo.toml", "crates/flotilla-engine-store/build.rs", "crates/flotilla-engine-store/src/**"]),
     visibility = ["//flotilla/..."],
 )
 
@@ -23033,14 +23311,224 @@ filegroup(
 )
 
 filegroup(
+    name = "flotilla-tracing-srcs",
+    srcs = glob(["crates/flotilla-tracing/Cargo.toml", "crates/flotilla-tracing/build.rs", "crates/flotilla-tracing/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-engine-convoys-srcs",
+    srcs = glob(["crates/flotilla-engine-convoys/Cargo.toml", "crates/flotilla-engine-convoys/build.rs", "crates/flotilla-engine-convoys/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-capability-contract-srcs",
+    srcs = glob(["crates/flotilla-capability-contract/Cargo.toml", "crates/flotilla-capability-contract/build.rs", "crates/flotilla-capability-contract/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-agent-connector-srcs",
+    srcs = glob(["crates/flotilla-agent-connector/Cargo.toml", "crates/flotilla-agent-connector/build.rs", "crates/flotilla-agent-connector/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-build-features-types-srcs",
+    srcs = glob(["crates/flotilla-build-features-types/Cargo.toml", "crates/flotilla-build-features-types/build.rs", "crates/flotilla-build-features-types/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-environment-srcs",
+    srcs = glob(["crates/flotilla-environment/Cargo.toml", "crates/flotilla-environment/build.rs", "crates/flotilla-environment/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-daemon-srcs",
+    srcs = glob(["crates/flotilla-daemon/Cargo.toml", "crates/flotilla-daemon/build.rs", "crates/flotilla-daemon/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
     name = "flotilla-forge-github-srcs",
     srcs = glob(["crates/flotilla-forge-github/Cargo.toml", "crates/flotilla-forge-github/build.rs", "crates/flotilla-forge-github/src/**"]),
     visibility = ["//flotilla/..."],
 )
 
 filegroup(
-    name = "flotilla-schema-derive-srcs",
-    srcs = glob(["crates/flotilla-schema-derive/Cargo.toml", "crates/flotilla-schema-derive/build.rs", "crates/flotilla-schema-derive/src/**"]),
+    name = "flotilla-vessel-delivery-srcs",
+    srcs = glob(["crates/flotilla-vessel-delivery/Cargo.toml", "crates/flotilla-vessel-delivery/build.rs", "crates/flotilla-vessel-delivery/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-executor-srcs",
+    srcs = glob(["crates/flotilla-executor/Cargo.toml", "crates/flotilla-executor/build.rs", "crates/flotilla-executor/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-connector-dummy-srcs",
+    srcs = glob(["crates/flotilla-connector-dummy/Cargo.toml", "crates/flotilla-connector-dummy/build.rs", "crates/flotilla-connector-dummy/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-schema-sqlite-srcs",
+    srcs = glob(["crates/flotilla-schema-sqlite/Cargo.toml", "crates/flotilla-schema-sqlite/build.rs", "crates/flotilla-schema-sqlite/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-build-features-tracing-srcs",
+    srcs = glob(["crates/flotilla-build-features-tracing/Cargo.toml", "crates/flotilla-build-features-tracing/build.rs", "crates/flotilla-build-features-tracing/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-store-srcs",
+    srcs = glob(["crates/flotilla-store/Cargo.toml", "crates/flotilla-store/build.rs", "crates/flotilla-store/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-projections-srcs",
+    srcs = glob(["crates/flotilla-projections/Cargo.toml", "crates/flotilla-projections/build.rs", "crates/flotilla-projections/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-presentation-bake-srcs",
+    srcs = glob(["crates/flotilla-presentation-bake/Cargo.toml", "crates/flotilla-presentation-bake/build.rs", "crates/flotilla-presentation-bake/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-agent-srcs",
+    srcs = glob(["crates/flotilla-agent/Cargo.toml", "crates/flotilla-agent/build.rs", "crates/flotilla-agent/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-schema-srcs",
+    srcs = glob(["crates/flotilla-schema/Cargo.toml", "crates/flotilla-schema/build.rs", "crates/flotilla-schema/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-state-machines-srcs",
+    srcs = glob(["crates/flotilla-state-machines/Cargo.toml", "crates/flotilla-state-machines/build.rs", "crates/flotilla-state-machines/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-charter-srcs",
+    srcs = glob(["crates/flotilla-charter/Cargo.toml", "crates/flotilla-charter/build.rs", "crates/flotilla-charter/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-cli-srcs",
+    srcs = glob(["crates/flotilla-cli/Cargo.toml", "crates/flotilla-cli/build.rs", "crates/flotilla-cli/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-read-surface-srcs",
+    srcs = glob(["crates/flotilla-read-surface/Cargo.toml", "crates/flotilla-read-surface/build.rs", "crates/flotilla-read-surface/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-daemon-api-srcs",
+    srcs = glob(["crates/flotilla-daemon-api/Cargo.toml", "crates/flotilla-daemon-api/build.rs", "crates/flotilla-daemon-api/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-tui-srcs",
+    srcs = glob(["crates/flotilla-tui/Cargo.toml", "crates/flotilla-tui/build.rs", "crates/flotilla-tui/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-verbs-srcs",
+    srcs = glob(["crates/flotilla-verbs/Cargo.toml", "crates/flotilla-verbs/build.rs", "crates/flotilla-verbs/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-build-features-hmac-srcs",
+    srcs = glob(["crates/flotilla-build-features-hmac/Cargo.toml", "crates/flotilla-build-features-hmac/build.rs", "crates/flotilla-build-features-hmac/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-resources-srcs",
+    srcs = glob(["crates/flotilla-resources/Cargo.toml", "crates/flotilla-resources/build.rs", "crates/flotilla-resources/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-change-request-srcs",
+    srcs = glob(["crates/flotilla-change-request/Cargo.toml", "crates/flotilla-change-request/build.rs", "crates/flotilla-change-request/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-core-srcs",
+    srcs = glob(["crates/flotilla-core/Cargo.toml", "crates/flotilla-core/build.rs", "crates/flotilla-core/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-table-srcs",
+    srcs = glob(["crates/flotilla-table/Cargo.toml", "crates/flotilla-table/build.rs", "crates/flotilla-table/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-client-srcs",
+    srcs = glob(["crates/flotilla-client/Cargo.toml", "crates/flotilla-client/build.rs", "crates/flotilla-client/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-build-features-base-srcs",
+    srcs = glob(["crates/flotilla-build-features-base/Cargo.toml", "crates/flotilla-build-features-base/build.rs", "crates/flotilla-build-features-base/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-transport-srcs",
+    srcs = glob(["crates/flotilla-transport/Cargo.toml", "crates/flotilla-transport/build.rs", "crates/flotilla-transport/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-terminal-srcs",
+    srcs = glob(["crates/flotilla-terminal/Cargo.toml", "crates/flotilla-terminal/build.rs", "crates/flotilla-terminal/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-inbox-srcs",
+    srcs = glob(["crates/flotilla-inbox/Cargo.toml", "crates/flotilla-inbox/build.rs", "crates/flotilla-inbox/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-build-features-srcs",
+    srcs = glob(["crates/flotilla-build-features/Cargo.toml", "crates/flotilla-build-features/build.rs", "crates/flotilla-build-features/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-build-features-logging-srcs",
+    srcs = glob(["crates/flotilla-build-features-logging/Cargo.toml", "crates/flotilla-build-features-logging/build.rs", "crates/flotilla-build-features-logging/src/**"]),
     visibility = ["//flotilla/..."],
 )
 

@@ -1,7 +1,7 @@
-# Kill-check 3 (#4864): rusqlite's bundled SQLite, compiled by Buck as a
+# rusqlite's bundled SQLite, compiled by Buck as a
 # cxx_library instead of by the build script's `cc` call. The flags are the
 # ones libsqlite3-sys 0.35.0's build.rs passes for the `bundled` feature on
-# a non-Windows, non-WASI target.
+# a non-Windows, non-WASI target, plus the tree's LIBSQLITE3_FLAGS.
 buildscript.run = false
 
 [env]
@@ -12,7 +12,8 @@ name = "sqlite3"
 srcs = ["sqlite3/sqlite3.c"]
 headers = ["sqlite3/*.h"]
 preferred_linkage = "static"
-compiler_flags = ["-w"]
+# Cargo builds it at the dev profile's opt-level 3 for libsqlite3-sys (root Cargo.toml).
+compiler_flags = ["-w", "-O3"]
 preprocessor_flags = [
     "-DSQLITE_CORE",
     "-DSQLITE_DEFAULT_FOREIGN_KEYS=1",
@@ -34,4 +35,6 @@ preprocessor_flags = [
     "-DHAVE_ISNAN",
     "-D_POSIX_THREAD_SAFE_FUNCTIONS",
     "-DHAVE_LOCALTIME_R",
+    # LIBSQLITE3_FLAGS from .cargo/config.toml (buck/gen_first_party.py checks it).
+    "-DSQLITE_DEFAULT_MEMSTATUS=0",
 ]

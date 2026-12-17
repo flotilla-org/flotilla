@@ -74,6 +74,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/flotilla-cbor",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -117,6 +118,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/flotilla-cbor",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -238,8 +240,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_purser": "$(location :purser-bin-purser)",
         "CARGO_MANIFEST_DIR": "rigging/crates/purser",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -366,8 +370,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_purser": "$(location :purser-bin-purser)",
         "CARGO_MANIFEST_DIR": "rigging/crates/purser",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -433,8 +439,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_purser": "$(location :purser-bin-purser)",
         "CARGO_MANIFEST_DIR": "rigging/crates/purser",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -500,8 +508,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_purser": "$(location :purser-bin-purser)",
         "CARGO_MANIFEST_DIR": "rigging/crates/purser",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -567,8 +577,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_purser": "$(location :purser-bin-purser)",
         "CARGO_MANIFEST_DIR": "rigging/crates/purser",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -634,8 +646,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_purser": "$(location :purser-bin-purser)",
         "CARGO_MANIFEST_DIR": "rigging/crates/purser",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -701,8 +715,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_purser": "$(location :purser-bin-purser)",
         "CARGO_MANIFEST_DIR": "rigging/crates/purser",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -768,8 +784,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_purser": "$(location :purser-bin-purser)",
         "CARGO_MANIFEST_DIR": "rigging/crates/purser",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -850,6 +868,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/purser-types",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -927,6 +946,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-condition",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -972,6 +992,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-condition",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1061,6 +1082,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-http-client",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1110,6 +1132,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-http-client",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1159,6 +1182,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-http-client",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1208,6 +1232,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-http-client",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1295,6 +1320,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-http-serve",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1343,6 +1369,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-http-serve",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1391,6 +1418,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-http-serve",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1439,6 +1467,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-http-serve",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1519,6 +1548,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-http-wire",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1565,6 +1595,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-http-wire",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1636,6 +1667,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-paths",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1716,6 +1748,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-process",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1788,6 +1821,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-relay-protocol",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1887,6 +1921,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-replay-testkit",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1966,6 +2001,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-ssh",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2010,6 +2046,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-ssh",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2081,6 +2118,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-stream",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2121,6 +2159,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-stream",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2198,6 +2237,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-tls",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2274,6 +2314,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-verbs",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2316,6 +2357,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-verbs",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2358,6 +2400,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-verbs",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2400,6 +2443,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-verbs",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2442,6 +2486,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-verbs",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2559,8 +2604,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_MANIFEST_DIR": "rigging/crates/tender",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2683,8 +2730,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_MANIFEST_DIR": "rigging/crates/tender",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2749,8 +2798,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_MANIFEST_DIR": "rigging/crates/tender",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2815,8 +2866,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_MANIFEST_DIR": "rigging/crates/tender",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2881,8 +2934,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_MANIFEST_DIR": "rigging/crates/tender",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2947,8 +3002,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_MANIFEST_DIR": "rigging/crates/tender",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -3013,8 +3070,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_MANIFEST_DIR": "rigging/crates/tender",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -3079,8 +3138,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_MANIFEST_DIR": "rigging/crates/tender",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -3145,8 +3206,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_MANIFEST_DIR": "rigging/crates/tender",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -3211,8 +3274,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_MANIFEST_DIR": "rigging/crates/tender",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -3277,8 +3342,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_MANIFEST_DIR": "rigging/crates/tender",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -3359,38 +3426,9 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/tender-types",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
-)
-
-filegroup(
-    name = "tender-types-srcs",
-    srcs = glob(["crates/tender-types/Cargo.toml", "crates/tender-types/build.rs", "crates/tender-types/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "rigging-paths-srcs",
-    srcs = glob(["crates/rigging-paths/Cargo.toml", "crates/rigging-paths/build.rs", "crates/rigging-paths/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "rigging-http-client-srcs",
-    srcs = glob(["crates/rigging-http-client/Cargo.toml", "crates/rigging-http-client/build.rs", "crates/rigging-http-client/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-cbor-srcs",
-    srcs = glob(["crates/flotilla-cbor/Cargo.toml", "crates/flotilla-cbor/build.rs", "crates/flotilla-cbor/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "rigging-http-wire-srcs",
-    srcs = glob(["crates/rigging-http-wire/Cargo.toml", "crates/rigging-http-wire/build.rs", "crates/rigging-http-wire/src/**"]),
-    visibility = ["//flotilla/..."],
 )
 
 filegroup(
@@ -3400,8 +3438,20 @@ filegroup(
 )
 
 filegroup(
-    name = "rigging-relay-protocol-srcs",
-    srcs = glob(["crates/rigging-relay-protocol/Cargo.toml", "crates/rigging-relay-protocol/build.rs", "crates/rigging-relay-protocol/src/**"]),
+    name = "rigging-tls-srcs",
+    srcs = glob(["crates/rigging-tls/Cargo.toml", "crates/rigging-tls/build.rs", "crates/rigging-tls/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "rigging-process-srcs",
+    srcs = glob(["crates/rigging-process/Cargo.toml", "crates/rigging-process/build.rs", "crates/rigging-process/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-cbor-srcs",
+    srcs = glob(["crates/flotilla-cbor/Cargo.toml", "crates/flotilla-cbor/build.rs", "crates/flotilla-cbor/src/**"]),
     visibility = ["//flotilla/..."],
 )
 
@@ -3418,8 +3468,14 @@ filegroup(
 )
 
 filegroup(
-    name = "rigging-tls-srcs",
-    srcs = glob(["crates/rigging-tls/Cargo.toml", "crates/rigging-tls/build.rs", "crates/rigging-tls/src/**"]),
+    name = "rigging-http-client-srcs",
+    srcs = glob(["crates/rigging-http-client/Cargo.toml", "crates/rigging-http-client/build.rs", "crates/rigging-http-client/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "rigging-relay-protocol-srcs",
+    srcs = glob(["crates/rigging-relay-protocol/Cargo.toml", "crates/rigging-relay-protocol/build.rs", "crates/rigging-relay-protocol/src/**"]),
     visibility = ["//flotilla/..."],
 )
 
@@ -3430,13 +3486,25 @@ filegroup(
 )
 
 filegroup(
+    name = "rigging-paths-srcs",
+    srcs = glob(["crates/rigging-paths/Cargo.toml", "crates/rigging-paths/build.rs", "crates/rigging-paths/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
     name = "rigging-http-serve-srcs",
     srcs = glob(["crates/rigging-http-serve/Cargo.toml", "crates/rigging-http-serve/build.rs", "crates/rigging-http-serve/src/**"]),
     visibility = ["//flotilla/..."],
 )
 
 filegroup(
-    name = "rigging-process-srcs",
-    srcs = glob(["crates/rigging-process/Cargo.toml", "crates/rigging-process/build.rs", "crates/rigging-process/src/**"]),
+    name = "tender-types-srcs",
+    srcs = glob(["crates/tender-types/Cargo.toml", "crates/tender-types/build.rs", "crates/tender-types/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "rigging-http-wire-srcs",
+    srcs = glob(["crates/rigging-http-wire/Cargo.toml", "crates/rigging-http-wire/build.rs", "crates/rigging-http-wire/src/**"]),
     visibility = ["//flotilla/..."],
 )

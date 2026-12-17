@@ -71,6 +71,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "fearnought/crates/conversation-events",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -161,8 +162,11 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_fearnought": "$(location :fearnought-bin-fearnought)",
+        "CARGO_BIN_EXE_fearnought-test-feeder": "$(location :fearnought-bin-fearnought-test-feeder)",
         "CARGO_MANIFEST_DIR": "fearnought/crates/fearnought",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -259,8 +263,11 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_fearnought": "$(location :fearnought-bin-fearnought)",
+        "CARGO_BIN_EXE_fearnought-test-feeder": "$(location :fearnought-bin-fearnought-test-feeder)",
         "CARGO_MANIFEST_DIR": "fearnought/crates/fearnought",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -357,8 +364,11 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_fearnought": "$(location :fearnought-bin-fearnought)",
+        "CARGO_BIN_EXE_fearnought-test-feeder": "$(location :fearnought-bin-fearnought-test-feeder)",
         "CARGO_MANIFEST_DIR": "fearnought/crates/fearnought",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -411,8 +421,11 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_fearnought": "$(location :fearnought-bin-fearnought)",
+        "CARGO_BIN_EXE_fearnought-test-feeder": "$(location :fearnought-bin-fearnought-test-feeder)",
         "CARGO_MANIFEST_DIR": "fearnought/crates/fearnought",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -465,8 +478,11 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_fearnought": "$(location :fearnought-bin-fearnought)",
+        "CARGO_BIN_EXE_fearnought-test-feeder": "$(location :fearnought-bin-fearnought-test-feeder)",
         "CARGO_MANIFEST_DIR": "fearnought/crates/fearnought",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -554,6 +570,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "fearnought/crates/fearnought-client",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -603,6 +620,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "fearnought/crates/fearnought-client",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -652,6 +670,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "fearnought/crates/fearnought-client",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )

@@ -209,8 +209,12 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
+        "CARGO_BIN_EXE_drydockd": "$(location :drydock-bin-drydockd)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -365,8 +369,12 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
+        "CARGO_BIN_EXE_drydockd": "$(location :drydock-bin-drydockd)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -521,8 +529,12 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
+        "CARGO_BIN_EXE_drydockd": "$(location :drydock-bin-drydockd)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -604,8 +616,12 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
+        "CARGO_BIN_EXE_drydockd": "$(location :drydock-bin-drydockd)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -687,8 +703,12 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
+        "CARGO_BIN_EXE_drydockd": "$(location :drydock-bin-drydockd)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -770,8 +790,12 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
+        "CARGO_BIN_EXE_drydockd": "$(location :drydock-bin-drydockd)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -853,8 +877,12 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
+        "CARGO_BIN_EXE_drydockd": "$(location :drydock-bin-drydockd)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -936,8 +964,12 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
+        "CARGO_BIN_EXE_drydockd": "$(location :drydock-bin-drydockd)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1019,8 +1051,12 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
+        "CARGO_BIN_EXE_drydockd": "$(location :drydock-bin-drydockd)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1102,8 +1138,12 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
+        "CARGO_BIN_EXE_drydockd": "$(location :drydock-bin-drydockd)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1185,8 +1225,12 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
+        "CARGO_BIN_EXE_drydockd": "$(location :drydock-bin-drydockd)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1268,8 +1312,12 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
+        "CARGO_BIN_EXE_drydockd": "$(location :drydock-bin-drydockd)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1351,8 +1399,12 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
+        "CARGO_BIN_EXE_drydockd": "$(location :drydock-bin-drydockd)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1434,8 +1486,12 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
+        "CARGO_BIN_EXE_drydockd": "$(location :drydock-bin-drydockd)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1517,8 +1573,12 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
+        "CARGO_BIN_EXE_drydockd": "$(location :drydock-bin-drydockd)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1600,8 +1660,12 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
+        "CARGO_BIN_EXE_drydockd": "$(location :drydock-bin-drydockd)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1683,8 +1747,12 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
+        "CARGO_BIN_EXE_drydockd": "$(location :drydock-bin-drydockd)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1766,8 +1834,12 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
+        "CARGO_BIN_EXE_drydockd": "$(location :drydock-bin-drydockd)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1911,8 +1983,11 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2061,8 +2136,11 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2139,8 +2217,11 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2217,8 +2298,11 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2295,8 +2379,11 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2373,8 +2460,11 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2451,8 +2541,11 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2529,8 +2622,11 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2607,8 +2703,11 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2685,8 +2784,11 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2763,8 +2865,11 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2841,8 +2946,11 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2919,8 +3027,11 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2997,8 +3108,11 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -3075,8 +3189,11 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -3153,8 +3270,11 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -3231,8 +3351,11 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -3309,8 +3432,11 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -3426,8 +3552,11 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_generate-openapi": "$(location :drydock-client-bin-generate-openapi)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-client",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -3548,8 +3677,11 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_generate-openapi": "$(location :drydock-client-bin-generate-openapi)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-client",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -3614,8 +3746,11 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_generate-openapi": "$(location :drydock-client-bin-generate-openapi)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-client",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -3680,8 +3815,11 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_generate-openapi": "$(location :drydock-client-bin-generate-openapi)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-client",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -3764,7 +3902,7 @@ rust_library(
 
 rust_test(
     name = "drydock-host-unittest",
-    srcs = glob(["crates/drydock-host/**", "tools/auth-audit.py", "tools/recipe-probe.py"], exclude = ["crates/drydock-host/target/**", "crates/drydock-host/**/node_modules/**"]),
+    srcs = glob(["crates/drydock-host/**", "tools/auth-audit.py", "tools/recipe-probe.py", "tools/**"], exclude = ["crates/drydock-host/target/**", "crates/drydock-host/**/node_modules/**"]),
     crate = "drydock_host",
     crate_root = "crates/drydock-host/src/lib.rs",
     edition = "2024",
@@ -3843,8 +3981,11 @@ rust_test(
     },
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock-host": "$(location :drydock-host-bin-drydock-host)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-host",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -3929,7 +4070,7 @@ rust_binary(
 
 rust_test(
     name = "drydock-host-bin-drydock-host-unittest",
-    srcs = glob(["crates/drydock-host/**", "tools/auth-audit.py", "tools/recipe-probe.py"], exclude = ["crates/drydock-host/target/**", "crates/drydock-host/**/node_modules/**"]),
+    srcs = glob(["crates/drydock-host/**", "tools/auth-audit.py", "tools/recipe-probe.py", "tools/**"], exclude = ["crates/drydock-host/target/**", "crates/drydock-host/**/node_modules/**"]),
     crate = "drydock_host",
     crate_root = "crates/drydock-host/src/main.rs",
     edition = "2024",
@@ -4011,15 +4152,18 @@ rust_test(
     },
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock-host": "$(location :drydock-host-bin-drydock-host)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-host",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
 
 rust_test(
     name = "drydock-host-test-client",
-    srcs = glob(["crates/drydock-host/**", "tools/auth-audit.py", "tools/recipe-probe.py"], exclude = ["crates/drydock-host/target/**", "crates/drydock-host/**/node_modules/**"]),
+    srcs = glob(["crates/drydock-host/**", "tools/auth-audit.py", "tools/recipe-probe.py", "tools/**"], exclude = ["crates/drydock-host/target/**", "crates/drydock-host/**/node_modules/**"]),
     crate = "client",
     crate_root = "crates/drydock-host/tests/client.rs",
     edition = "2024",
@@ -4101,15 +4245,18 @@ rust_test(
     },
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock-host": "$(location :drydock-host-bin-drydock-host)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-host",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
 
 rust_test(
     name = "drydock-host-test-conformance",
-    srcs = glob(["crates/drydock-host/**", "tools/auth-audit.py", "tools/recipe-probe.py"], exclude = ["crates/drydock-host/target/**", "crates/drydock-host/**/node_modules/**"]),
+    srcs = glob(["crates/drydock-host/**", "tools/auth-audit.py", "tools/recipe-probe.py", "tools/**"], exclude = ["crates/drydock-host/target/**", "crates/drydock-host/**/node_modules/**"]),
     crate = "conformance",
     crate_root = "crates/drydock-host/tests/conformance.rs",
     edition = "2024",
@@ -4191,15 +4338,18 @@ rust_test(
     },
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock-host": "$(location :drydock-host-bin-drydock-host)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-host",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
 
 rust_test(
     name = "drydock-host-test-host",
-    srcs = glob(["crates/drydock-host/**", "tools/auth-audit.py", "tools/recipe-probe.py"], exclude = ["crates/drydock-host/target/**", "crates/drydock-host/**/node_modules/**"]),
+    srcs = glob(["crates/drydock-host/**", "tools/auth-audit.py", "tools/recipe-probe.py", "tools/**"], exclude = ["crates/drydock-host/target/**", "crates/drydock-host/**/node_modules/**"]),
     crate = "host",
     crate_root = "crates/drydock-host/tests/host.rs",
     edition = "2024",
@@ -4281,15 +4431,18 @@ rust_test(
     },
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock-host": "$(location :drydock-host-bin-drydock-host)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-host",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
 
 rust_test(
     name = "drydock-host-test-local",
-    srcs = glob(["crates/drydock-host/**", "tools/auth-audit.py", "tools/recipe-probe.py"], exclude = ["crates/drydock-host/target/**", "crates/drydock-host/**/node_modules/**"]),
+    srcs = glob(["crates/drydock-host/**", "tools/auth-audit.py", "tools/recipe-probe.py", "tools/**"], exclude = ["crates/drydock-host/target/**", "crates/drydock-host/**/node_modules/**"]),
     crate = "local",
     crate_root = "crates/drydock-host/tests/local.rs",
     edition = "2024",
@@ -4371,15 +4524,18 @@ rust_test(
     },
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock-host": "$(location :drydock-host-bin-drydock-host)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-host",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
 
 rust_test(
     name = "drydock-host-test-ssh_host",
-    srcs = glob(["crates/drydock-host/**", "tools/auth-audit.py", "tools/recipe-probe.py"], exclude = ["crates/drydock-host/target/**", "crates/drydock-host/**/node_modules/**"]),
+    srcs = glob(["crates/drydock-host/**", "tools/auth-audit.py", "tools/recipe-probe.py", "tools/**"], exclude = ["crates/drydock-host/target/**", "crates/drydock-host/**/node_modules/**"]),
     crate = "ssh_host",
     crate_root = "crates/drydock-host/tests/ssh_host.rs",
     edition = "2024",
@@ -4461,15 +4617,18 @@ rust_test(
     },
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock-host": "$(location :drydock-host-bin-drydock-host)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-host",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
 
 rust_test(
     name = "drydock-host-test-transport",
-    srcs = glob(["crates/drydock-host/**", "tools/auth-audit.py", "tools/recipe-probe.py"], exclude = ["crates/drydock-host/target/**", "crates/drydock-host/**/node_modules/**"]),
+    srcs = glob(["crates/drydock-host/**", "tools/auth-audit.py", "tools/recipe-probe.py", "tools/**"], exclude = ["crates/drydock-host/target/**", "crates/drydock-host/**/node_modules/**"]),
     crate = "transport",
     crate_root = "crates/drydock-host/tests/transport.rs",
     edition = "2024",
@@ -4551,8 +4710,11 @@ rust_test(
     },
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock-host": "$(location :drydock-host-bin-drydock-host)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-host",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -4631,8 +4793,12 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock-builder": "$(location :drydock-init-bin-drydock-builder)",
+        "CARGO_BIN_EXE_drydock-init": "$(location :drydock-init-bin-drydock-init)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-init",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -4717,8 +4883,12 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock-builder": "$(location :drydock-init-bin-drydock-builder)",
+        "CARGO_BIN_EXE_drydock-init": "$(location :drydock-init-bin-drydock-init)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-init",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -4803,8 +4973,12 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_drydock-builder": "$(location :drydock-init-bin-drydock-builder)",
+        "CARGO_BIN_EXE_drydock-init": "$(location :drydock-init-bin-drydock-init)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-init",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -4893,7 +5067,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-oci",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -4977,7 +5153,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-protocol",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -5024,7 +5202,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-protocol",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -5071,7 +5251,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-protocol",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -5168,7 +5350,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-provider",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -5276,7 +5460,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-transport",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -5335,7 +5521,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-transport",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -5394,7 +5582,9 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-transport",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -5453,14 +5643,16 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-transport",
+        "HEGEL_CONFIG": "drydock/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
 
 filegroup(
-    name = "drydock-protocol-srcs",
-    srcs = glob(["crates/drydock-protocol/Cargo.toml", "crates/drydock-protocol/build.rs", "crates/drydock-protocol/src/**"]),
+    name = "drydock-client-srcs",
+    srcs = glob(["crates/drydock-client/Cargo.toml", "crates/drydock-client/build.rs", "crates/drydock-client/src/**"]),
     visibility = ["//flotilla/..."],
 )
 
@@ -5477,8 +5669,8 @@ filegroup(
 )
 
 filegroup(
-    name = "drydock-client-srcs",
-    srcs = glob(["crates/drydock-client/Cargo.toml", "crates/drydock-client/build.rs", "crates/drydock-client/src/**"]),
+    name = "drydock-provider-srcs",
+    srcs = glob(["crates/drydock-provider/Cargo.toml", "crates/drydock-provider/build.rs", "crates/drydock-provider/src/**"]),
     visibility = ["//flotilla/..."],
 )
 
@@ -5489,8 +5681,8 @@ filegroup(
 )
 
 filegroup(
-    name = "drydock-provider-srcs",
-    srcs = glob(["crates/drydock-provider/Cargo.toml", "crates/drydock-provider/build.rs", "crates/drydock-provider/src/**"]),
+    name = "drydock-protocol-srcs",
+    srcs = glob(["crates/drydock-protocol/Cargo.toml", "crates/drydock-protocol/build.rs", "crates/drydock-protocol/src/**"]),
     visibility = ["//flotilla/..."],
 )
 

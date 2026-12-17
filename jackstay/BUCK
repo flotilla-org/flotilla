@@ -165,6 +165,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -216,6 +217,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -267,6 +269,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -318,6 +321,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -369,6 +373,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -420,6 +425,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -471,6 +477,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -522,6 +529,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -573,6 +581,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -624,6 +633,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -675,6 +685,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -726,6 +737,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -777,6 +789,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -828,6 +841,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -879,6 +893,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -930,6 +945,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -981,6 +997,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1032,6 +1049,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1083,6 +1101,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1134,6 +1153,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1185,6 +1205,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1236,6 +1257,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1287,6 +1309,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1338,6 +1361,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1389,6 +1413,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1440,6 +1465,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1491,6 +1517,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1542,6 +1569,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1593,6 +1621,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1644,6 +1673,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1695,6 +1725,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1746,6 +1777,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1797,6 +1829,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1872,6 +1905,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay-graph",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2022,6 +2056,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay-net",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2070,6 +2105,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay-net",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2118,6 +2154,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay-net",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2166,6 +2203,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay-net",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2236,6 +2274,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay-producer",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2275,6 +2314,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay-producer",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )

@@ -153,8 +153,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_luchs": "$(location :luchs-bin-luchs)",
         "CARGO_MANIFEST_DIR": "luchs/crates/luchs",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -252,8 +254,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_luchs": "$(location :luchs-bin-luchs)",
         "CARGO_MANIFEST_DIR": "luchs/crates/luchs",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -304,8 +308,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_luchs": "$(location :luchs-bin-luchs)",
         "CARGO_MANIFEST_DIR": "luchs/crates/luchs",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -356,8 +362,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_luchs": "$(location :luchs-bin-luchs)",
         "CARGO_MANIFEST_DIR": "luchs/crates/luchs",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -408,8 +416,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_luchs": "$(location :luchs-bin-luchs)",
         "CARGO_MANIFEST_DIR": "luchs/crates/luchs",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -460,8 +470,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_luchs": "$(location :luchs-bin-luchs)",
         "CARGO_MANIFEST_DIR": "luchs/crates/luchs",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -512,8 +524,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_luchs": "$(location :luchs-bin-luchs)",
         "CARGO_MANIFEST_DIR": "luchs/crates/luchs",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -564,8 +578,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_luchs": "$(location :luchs-bin-luchs)",
         "CARGO_MANIFEST_DIR": "luchs/crates/luchs",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -616,8 +632,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_luchs": "$(location :luchs-bin-luchs)",
         "CARGO_MANIFEST_DIR": "luchs/crates/luchs",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -668,8 +686,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_luchs": "$(location :luchs-bin-luchs)",
         "CARGO_MANIFEST_DIR": "luchs/crates/luchs",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -720,8 +740,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_luchs": "$(location :luchs-bin-luchs)",
         "CARGO_MANIFEST_DIR": "luchs/crates/luchs",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -772,8 +794,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_luchs": "$(location :luchs-bin-luchs)",
         "CARGO_MANIFEST_DIR": "luchs/crates/luchs",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )

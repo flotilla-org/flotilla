@@ -162,8 +162,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_jackstay-bridge": "$(location :jackstay-bridge-bin-jackstay-bridge)",
         "CARGO_MANIFEST_DIR": "porthole/crates/jackstay-bridge",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -262,8 +264,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_jackstay-bridge": "$(location :jackstay-bridge-bin-jackstay-bridge)",
         "CARGO_MANIFEST_DIR": "porthole/crates/jackstay-bridge",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -444,8 +448,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_porthole": "$(location :porthole-bin-porthole)",
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -566,8 +572,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_porthole": "$(location :porthole-bin-porthole)",
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -630,8 +638,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_porthole": "$(location :porthole-bin-porthole)",
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -694,8 +704,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_porthole": "$(location :porthole-bin-porthole)",
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -758,8 +770,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_porthole": "$(location :porthole-bin-porthole)",
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -822,8 +836,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_porthole": "$(location :porthole-bin-porthole)",
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -916,6 +932,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole-adapter-kwin",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1073,6 +1090,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole-adapter-macos",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1124,6 +1142,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole-adapter-macos",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1175,6 +1194,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole-adapter-macos",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1226,6 +1246,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole-adapter-macos",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1277,6 +1298,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole-adapter-macos",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1328,6 +1350,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole-adapter-macos",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1408,6 +1431,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole-adapter-windows",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1494,6 +1518,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole-core",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1572,6 +1597,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole-protocol",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1656,6 +1682,7 @@ rust_test(
     run_env = {
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole-transport",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1780,8 +1807,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_portholed": "$(location :portholed-bin-portholed)",
         "CARGO_MANIFEST_DIR": "porthole/crates/portholed",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1911,8 +1940,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_portholed": "$(location :portholed-bin-portholed)",
         "CARGO_MANIFEST_DIR": "porthole/crates/portholed",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -1980,8 +2011,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_portholed": "$(location :portholed-bin-portholed)",
         "CARGO_MANIFEST_DIR": "porthole/crates/portholed",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2049,8 +2082,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_portholed": "$(location :portholed-bin-portholed)",
         "CARGO_MANIFEST_DIR": "porthole/crates/portholed",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2118,8 +2153,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_portholed": "$(location :portholed-bin-portholed)",
         "CARGO_MANIFEST_DIR": "porthole/crates/portholed",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2187,8 +2224,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_portholed": "$(location :portholed-bin-portholed)",
         "CARGO_MANIFEST_DIR": "porthole/crates/portholed",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2256,8 +2295,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_portholed": "$(location :portholed-bin-portholed)",
         "CARGO_MANIFEST_DIR": "porthole/crates/portholed",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2325,8 +2366,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_portholed": "$(location :portholed-bin-portholed)",
         "CARGO_MANIFEST_DIR": "porthole/crates/portholed",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2394,8 +2437,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_portholed": "$(location :portholed-bin-portholed)",
         "CARGO_MANIFEST_DIR": "porthole/crates/portholed",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2472,8 +2517,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_xtask": "$(location :xtask-bin-xtask)",
         "CARGO_MANIFEST_DIR": "porthole/crates/xtask",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2555,8 +2602,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_xtask": "$(location :xtask-bin-xtask)",
         "CARGO_MANIFEST_DIR": "porthole/crates/xtask",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
@@ -2600,8 +2649,10 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
+        "CARGO_BIN_EXE_xtask": "$(location :xtask-bin-xtask)",
         "CARGO_MANIFEST_DIR": "porthole/crates/xtask",
         "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
     },
     visibility = ["PUBLIC"],
 )
