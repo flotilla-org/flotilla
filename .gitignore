@@ -1,3 +1,6 @@
 # The tree's one Cargo target directory. Each project's own .gitignore still
 # covers its other build outputs.
 /target/
+
+# Buck2 output (kill-check 2)
+/buck-out/

@@ -1,0 +1,52 @@
+// Kill-check 2: Darwin worker inside a tart VM on comte. It reaches b5's
+// worker endpoint (worker API, CAS, AC) through an SSH tunnel on 127.0.0.1:50061.
+{
+  stores: [
+    {
+      name: "REMOTE_CAS",
+      grpc: { instance_name: "", endpoints: [{ address: "grpc://127.0.0.1:50061" }], store_type: "cas" },
+    },
+    {
+      name: "REMOTE_AC",
+      grpc: { instance_name: "", endpoints: [{ address: "grpc://127.0.0.1:50061" }], store_type: "ac" },
+    },
+    {
+      name: "WORKER_CAS",
+      fast_slow: {
+        fast: {
+          filesystem: {
+            content_path: "/Users/runner/kc2/data/cas",
+            temp_path: "/Users/runner/kc2/data/cas-tmp",
+            eviction_policy: { max_bytes: 20000000000 },
+          },
+        },
+        slow: { ref_store: { name: "REMOTE_CAS" } },
+      },
+    },
+  ],
+  workers: [
+    {
+      local: {
+        worker_api_endpoint: { uri: "grpc://127.0.0.1:50061" },
+        cas_fast_slow_store: "WORKER_CAS",
+        upload_action_result: { ac_store: "REMOTE_AC" },
+        work_directory: "/Users/runner/kc2/work",
+        max_action_timeout: 1800,
+        // The image pins Xcode; actions see it only through DEVELOPER_DIR.
+        additional_environment: {
+          DEVELOPER_DIR: { value: "/Volumes/My Shared Files/Xcode.app/Contents/Developer" },
+          // Base system tools only (prelude wrappers use /usr/bin/env bash).
+          PATH: { value: "/usr/bin:/bin:/usr/sbin:/sbin" },
+        },
+        platform_properties: {
+          OSFamily: { values: ["Darwin"] },
+          cpu_arch: { values: ["arm64"] },
+          xcode_version: { values: ["17F113"] },
+          macos_sdk: { values: ["26.5"] },
+          cpu_count: { values: ["4"] },
+        },
+      },
+    },
+  ],
+  servers: [],
+}
