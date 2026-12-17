@@ -1,7 +1,7 @@
 id = "claude-code"
-revision = 2
+revision = 3
 min_engine = "0.1.0"
-verified = ["claude-code =2.1.287", "claude-code =2.1.303"]
+verified = ["claude-code =2.1.287", "claude-code =2.1.303", "claude-code =2.1.337"]
 
 # Original rules derived from the adjacent recordings, not a herdr translation.
 # A composer is the cursor-bearing region between horizontal rules. The footer's

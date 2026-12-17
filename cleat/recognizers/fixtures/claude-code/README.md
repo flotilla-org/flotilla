@@ -1,5 +1,51 @@
 # Claude Code recognizer fixtures
 
+## Flotilla crew settings at 200×50 with the diff panel (#4868)
+
+Recorded 2026-12-17 on Linux with **Claude Code 2.1.337** and cleat 0.1.0
+(`23992e1ebfeb`, Ghostty VT built from the tree), at the 200×50 size flotilla
+gives crew sessions. The launch follows the [crew-settings reproduction
+below](#reproduction), with the model and settings the crew uses, except that
+the scratch `work/` is a git repository with one commit.
+
+| Cast | Terminal size | Expectations |
+| --- | --- | --- |
+| `crew-200x50.cast` | 200 columns × 50 rows | `crew-200x50.toml` |
+
+Once Claude Code has written a file in a git repository and the terminal is wide
+enough, 2.1.337 opens a diff panel on the right. Its `│` divider runs from the
+top row down to the row above the composer's top rule and ends there with no
+junction glyph. Before #4868 the segmenter joined every pair of adjacent wall
+cells, so the divider and the rule became one frame that enclosed the whole
+transcript and panel. The composer then had no rule-only region before it.
+Every composer rule failed, and `send --if composer[value='']` was refused with
+`role-absent` (reproduced live against this session before the fix). Wall
+cells now join only where their glyphs' lines meet, so the rule stays its own
+frame.
+
+| Marker | Screen at marker |
+| --- | --- |
+| `empty` | Banner, empty composer, footer `⏵⏵ bypass permissions on (shift+tab to cycle) · ← for agents`. No panel. |
+| `done` | The sleep/printf turn completed (`✻ Brewed for 22s · done 1:41 PM`). No panel. |
+| `done-panel` | A Write turn created `throwaway.txt`; the diff panel shows `1 file changed` and the untracked file. |
+| `draft-panel` | `❯ Describe the throwaway file.` with the panel open. |
+| `cleared-panel` | The draft cleared with `C-u`; panel open. |
+| `done-no-changes` | A Bash `rm` turn deleted the file; the panel reads `No changes this session`, as in the fleet report. |
+
+The `done`, `done-panel` and `done-no-changes` markers also assert that the
+guard `composer[value='']` admits a send (the marker `guards` field). Prompts
+were the sleep/printf prompt below, `use the Write tool to create
+throwaway.txt containing the single line "fixture", then reply Done.` and
+`delete throwaway.txt with Bash rm, then reply Done.`, each prefixed `For a
+terminal fixture,`.
+
+Privacy: every event was decoded and reviewed. Only throwaway text was typed.
+The banner shows the model and `Claude API`. The only path is the throwaway
+`/tmp/cc4868.EwYY94/work/throwaway.txt` in the `rm` tool call. The OAuth token
+does not occur in the cast (checked by searching for a fragment of it), and the
+`grep` check under the no-login privacy pass finds only that path. The cast
+ends at the `done-no-changes` marker.
+
 ## Flotilla crew settings (#376, #393)
 
 Recorded 2026-10-27 on Linux with **Claude Code 2.1.287** and cleat 0.1.0
@@ -300,8 +346,8 @@ Both casts were read in full (every output and input event, decoded) before comm
 ## Executable recognizer coverage (#353)
 
 Run `cargo test -p cleat --lib claude_code_cast_fixtures` with the prepared
-Ghostty VT backend. All 48 markers are checked, including the 20 crew-settings markers. The rule file declares only the
-two exact recorded versions; the 2.1.287 claim covers composer scenarios, not
+Ghostty VT backend. All 54 markers are checked, including the 26 crew-settings markers. The rule file declares only the
+three exact recorded versions; the 2.1.287 claim covers composer scenarios, not
 unrecorded authenticated states.
 
 The empty rule uses the shortcut hint in the adjacent footer, not faint styling

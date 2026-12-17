@@ -710,6 +710,9 @@ pub struct MarkerExpectation {
     pub agree_osc: bool,
     #[serde(default)]
     pub contains: Vec<String>,
+    /// `send --if` selectors that must admit a send at this marker.
+    #[serde(default)]
+    pub guards: Vec<String>,
 }
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -810,6 +813,17 @@ pub fn check_fixture(
                     recognizer.state,
                     recognizer.inspect.observation.source
                 ));
+            }
+            // Guards see the tree a guarded send sees: the frame with its roles
+            // attached. Every referenced role must be present, as when the guard
+            // is the evidence that clears an open controller fence.
+            let mut guarded = tree.as_ref().unwrap().clone();
+            attach_roles(&mut guarded, &recognizer.inspect.observation.roles)?;
+            for guard in &expected.guards {
+                let selector =
+                    terminal_screen::Selector::parse(guard).map_err(|e| format!("{}: guard {guard}: {e}", expectations.display()))?;
+                crate::host::submission::evaluate_selector(&selector, &guarded, true)
+                    .map_err(|e| format!("{} marker {}: guard {guard} refused: {} ({})", cast.display(), event.data, e.reason, e.error))?;
             }
         }
     }
@@ -1139,7 +1153,7 @@ state='idle'"#,
     #[test]
     fn claude_code_cast_fixtures() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../recognizers");
-        for stem in ["claude-code-80x24", "claude-code-120x40", "auth-80x24", "auth-120x40", "crew-80x24", "crew-120x40"] {
+        for stem in ["claude-code-80x24", "claude-code-120x40", "auth-80x24", "auth-120x40", "crew-80x24", "crew-120x40", "crew-200x50"] {
             let mut vt = crate::vt::ghostty::GhosttyVtEngine::new(80, 24);
             check_fixture(
                 &root.join(format!("fixtures/claude-code/{stem}.cast")),

@@ -37,9 +37,11 @@ Bundled sources live in `recognizers/<id>.toml`. They are embedded in the binary
 so installation does not depend on the build checkout. The shipped `synthetic`
 recognizer is an engine demonstration. `claude-code` covers the recorded
 Claude Code 2.1.287 composer scenarios and 2.1.303 composer, working, completed,
-approval and question scenarios. It also covers 2.1.287 under flotilla crew
-settings, whose bypass-permissions footer has no `? for shortcuts` hint: an
-empty composer there is the marker alone with the cursor at the value start.
+approval and question scenarios. It also covers 2.1.287 and 2.1.337 under
+flotilla crew settings, whose bypass-permissions footer has no `? for shortcuts`
+hint: an empty composer there is the marker alone with the cursor at the value
+start. The 2.1.337 recording at 200×50 includes the diff panel, whose divider
+ends on the composer's top rule.
 Select it explicitly with `--recognizer claude-code`.
 
 `codex` is verified against the recorded 0.160.0 and 0.162.1 harnesses;
@@ -194,7 +196,9 @@ recognizer's own result. The report never supplies the inferred answer.
 Role lists are exact, ordered observations; omitted `role` means empty. Optional
 state and source constrain those fields. Optional role `state` constrains that
 attribute; marker `contains` requires recorded screen text such as the completed
-`Worked for` footer. State assertions compare the last
+`Worked for` footer. Marker `guards` lists `send --if` selectors, such as
+`"composer[value='']"`, that must admit a send at that marker: each is evaluated
+on the frame with its roles attached, and every role it names must be present. State assertions compare the last
 confirmed, debounced engine state rather than the current candidate. Duplicate
 expectations, unexpected or missing markers, evaluation errors and mismatches
 fail the harness. See the synthetic
