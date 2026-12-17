@@ -7,9 +7,9 @@ followed by a watch from its cursor, and each has a deadline. Steps:
 
 1. this daemon answers and names its local Host;
 2. the peer's Host is replicated here, and this Host there (replication both ways);
-3. the dummy fleet is seeded: on the seed host the dummy catalog (without its standing governor),
-   on every host a `dummy-crews-<host>` FulfilmentKind placing dummy vessels on itself;
-4. a `dummy-coder` convoy is dispatched on the Fleet project onto this host's FulfilmentKind;
+3. the dummy fleet is seeded once, by the seed host: the dummy catalog without its standing
+   governor, its plain FulfilmentKind as `dummy-crews-<seed host>`;
+4. a `dummy-coder` convoy is dispatched on the Fleet project onto that FulfilmentKind;
 5. its crew opens a change request on the dummy forge and the convoy lands (phase Landed,
    disposition merged, its `pr` promise kept by an accepted change request);
 6. the peer holds a replica of the convoy, Landed.
@@ -44,6 +44,10 @@ class StepFailed(Exception):
     pass
 
 
+# A watch's answer when its cursor is no longer served.
+Expired = object()
+
+
 class Daemon:
     """The `flotilla` CLI against one host's daemon: this one, or the peer's over ssh."""
 
@@ -72,37 +76,22 @@ class Daemon:
         return [record["object"] for record in document.get("records", []) if record.get("object")], document["cursor"]
 
     def await_record(self, kind, matches, deadline, what):
-        """The first record of `kind` for which `matches` holds: listed now, or seen by a watch from the list's cursor."""
-        objects, cursor = self.listed(kind)
-        for item in objects:
-            if matches(item):
-                return item
-        return self.watch(kind, cursor, matches, deadline, what)
+        """The first record of `kind` (its own or a replica) for which `matches` holds: listed now,
+        or seen by a watch from the list's cursor. A watch whose cursor expires lists again."""
+        while True:
+            objects, cursor = self.listed(kind)
+            for item in objects:
+                if matches(item):
+                    return item
+            found = self.watch(kind, cursor, matches, deadline, what, replicas=True)
+            if found is not Expired:
+                return found
 
-    def watch(self, kind, cursor, matches, deadline, what):
-        limit = deadline - time.monotonic()
-        if limit <= 0:
-            raise StepFailed(f"{what}{self.where()}: not by the deadline")
-        process = subprocess.Popen(self.argv(["resource", "watch", kind, "--include-replicas", "--from-cursor", cursor], limit),
-                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, text=True, env=ENV)
-        selector = selectors.DefaultSelector()
-        selector.register(process.stdout, selectors.EVENT_READ)
-        try:
-            while (remaining := deadline - time.monotonic()) > 0:
-                if not selector.select(remaining):
-                    break
-                line = process.stdout.readline()
-                if not line:
-                    break
-                for record in json.loads(line).get("records", []):
-                    item = record.get("object")
-                    if item and record.get("type") != "DELETED" and matches(item):
-                        return item
-            raise StepFailed(f"{what}{self.where()}: not by the deadline")
-        finally:
-            selector.close()
-            process.kill()
-            process.wait()
+    def watch(self, kind, cursor, matches, deadline, what, replicas=False):
+        """The first record of `kind` after `cursor` for which `matches` holds, or Expired when the
+        daemon no longer serves that cursor (a replica's views reloaded from a checkpoint)."""
+        with Watch(self, kind, deadline, what, cursor=cursor, replicas=replicas) as watch:
+            return watch.find(matches)
 
     def wait(self, leaf, deadline, what):
         limit = deadline - time.monotonic()
@@ -114,6 +103,61 @@ class Daemon:
 
     def where(self):
         return f" on {self.peer}" if self.peer else ""
+
+
+class Watch:
+    """`flotilla resource watch` as a stream of records, read until a deadline and ended on exit."""
+
+    def __init__(self, daemon, kind, deadline, what, cursor=None, replicas=False):
+        limit = deadline - time.monotonic()
+        if limit <= 0:
+            raise StepFailed(f"{what}{daemon.where()}: not by the deadline")
+        args = ["resource", "watch", kind] + (["--from-cursor", cursor] if cursor else []) + (["--include-replicas"] if replicas else [])
+        self.where, self.deadline, self.what = daemon.where(), deadline, what
+        self.process = subprocess.Popen(daemon.argv(args, limit), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                        stdin=subprocess.DEVNULL, text=True, env=ENV)
+        self.selector = selectors.DefaultSelector()
+        self.selector.register(self.process.stdout, selectors.EVENT_READ)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.selector.close()
+        self.process.kill()
+        self.process.wait()
+
+    def envelopes(self):
+        """Each envelope the watch sends; Expired once if the daemon no longer serves its cursor."""
+        while (remaining := self.deadline - time.monotonic()) > 0:
+            if not self.selector.select(remaining):
+                break
+            line = self.process.stdout.readline()
+            if not line:
+                self.process.wait()
+                error = self.process.stderr.read()
+                if "expired" in error:
+                    yield Expired
+                    return
+                raise StepFailed(f"{self.what}{self.where}: the watch ended: {error.strip()[-400:]}")
+            yield json.loads(line)
+        raise StepFailed(f"{self.what}{self.where}: not by the deadline")
+
+    def established(self):
+        """Returns once the watch has answered, so a change made after this is seen."""
+        for envelope in self.envelopes():
+            if envelope is Expired:
+                raise StepFailed(f"{self.what}{self.where}: the watch expired before it began")
+            return
+
+    def find(self, matches):
+        for envelope in self.envelopes():
+            if envelope is Expired:
+                return Expired
+            for record in envelope.get("records", []):
+                item = record.get("object")
+                if item and record.get("type") != "DELETED" and matches(item):
+                    return item
 
 
 def named(name):
@@ -163,13 +207,16 @@ class Scenario:
         return f"{self.host} <-> {self.peer_host}"
 
     def seed(self):
-        self.kind = f"dummy-crews-{self.lane['name']}"
+        # Crews run on the seed host only. Each daemon of a dummy fleet has its own in-process dummy
+        # forge, and the Forge record's home observes its own: a crew elsewhere would open its change
+        # request in a forge nobody observes, and its convoy would be judged by another's.
+        self.kind = f"dummy-crews-{self.lane['crews']}"
         kinds, _ = self.here.listed("FulfilmentKind")
         projects, _ = self.here.listed("Project")
         have_kind = any(item["metadata"]["name"] == self.kind for item in kinds)
         seeding = self.lane.get("seed") and not any(item["metadata"]["name"] == FLEET_PROJECT for item in projects)
         applied = []
-        if seeding or not have_kind:
+        if self.lane.get("seed") and (seeding or not have_kind):
             with tempfile.TemporaryDirectory(prefix="lane-catalog.") as directory:
                 result = subprocess.run([self.catalog_emitter(), "--host-ref", self.host, "--out-dir", directory],
                                         capture_output=True, text=True, timeout=60)
@@ -194,6 +241,7 @@ class Scenario:
                         raise StepFailed(f"applying {kind} {document['metadata']['name']} failed: {err.strip()}")
                     applied.append(f"{kind}/{document['metadata']['name']}")
         # A host that does not seed waits for the seed host's catalog to replicate here.
+        self.here.await_record("FulfilmentKind", named(self.kind), self.deadline, f"the {self.kind} FulfilmentKind")
         self.here.await_record("Project", named(FLEET_PROJECT), self.deadline, f"the {FLEET_PROJECT} Project")
         self.here.await_record("WorkflowTemplate", named(TEMPLATE), self.deadline, f"the {TEMPLATE} WorkflowTemplate")
         return f"applied {', '.join(applied) or 'nothing (already seeded)'}"
@@ -211,14 +259,20 @@ class Scenario:
     def dispatch(self):
         stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d%H%M%S")
         self.convoy = f"lane-{self.lane['name']}-{stamp}"
-        # The launch is named by admission, not by its role: watch for it from a cursor taken first.
-        _, cursor = self.here.listed("Convoy")
-        code, out, err = self.here.run("convoy", self.convoy, "create", "--template", TEMPLATE, "--project", FLEET_PROJECT,
-                                       "--ref", f"dummy/{self.convoy}", "--fulfilment", self.kind, limit=120)
-        if code:
-            raise StepFailed(f"convoy create refused: {(err or out).strip()[-600:]}")
-        launch = self.here.watch("Convoy", cursor, lambda item: item["metadata"].get("labels", {}).get(ROLE_LABEL) == self.convoy,
-                                 min(self.deadline, time.monotonic() + 60), f"the launch of {self.convoy}")
+        # The launch is named by admission, not by its role, and a landed launch leaves the list:
+        # a watch of Convoys, established before the create, sees it added. It includes replicas,
+        # since admission may run the create at the Project's home. (A cursor from a list does not
+        # serve: it expires when a peer home's replica reloads from a checkpoint.)
+        with Watch(self.here, "Convoy", min(self.deadline, time.monotonic() + 120), f"the launch of {self.convoy}",
+                   replicas=True) as watch:
+            watch.established()
+            code, out, err = self.here.run("convoy", self.convoy, "create", "--template", TEMPLATE, "--project", FLEET_PROJECT,
+                                           "--ref", f"dummy/{self.convoy}", "--fulfilment", self.kind, limit=120)
+            if code:
+                raise StepFailed(f"convoy create refused: {(err or out).strip()[-600:]}")
+            launch = watch.find(lambda item: item["metadata"].get("labels", {}).get(ROLE_LABEL) == self.convoy)
+        if launch is Expired:
+            raise StepFailed(f"the watch for the launch of {self.convoy} expired")
         self.launch = launch["metadata"]["name"]
         return f"{self.convoy} as {self.launch}"
 
@@ -237,6 +291,9 @@ class Scenario:
                   for submission in promise.get("submissions") or [] if (submission.get("verdict") or {}).get("accepted")]
         if not merged:
             raise StepFailed(f"convoy {self.launch} Landed with no kept pr promise")
+        # And the forge's own observation says so.
+        for reference in merged:
+            self.here.wait(f"{reference} .state == merged", self.deadline, f"{reference} merged")
         return f"{self.launch} Landed, merged {', '.join(merged)}"
 
     def peer_replica(self):

@@ -5,30 +5,35 @@
 # Installs nothing: run the first install afterwards, as the report or docs/fleet-install.md says.
 #
 # Usage:
-#   setup-host --name NAME --peer SSH_HOST [--seed]
+#   setup-host --name NAME --peer SSH_HOST [--seed] [--crews-on NAME]
 #
 # --name is this daemon's host name and machine id (staging-b3). --peer is the other lane host,
 # reached over ssh, whose replica of this host's convoy the scenario checks. --seed makes this
 # the host that applies the dummy catalog (the Fleet project, its forge and repository, the
-# workflows); exactly one lane host seeds. Rerunning rewrites the lane's files only, and refuses
+# workflows); exactly one lane host seeds. Crews run on the seed host (each daemon's dummy forge
+# is its own, and the Forge's home observes it): --crews-on names it on the other hosts, and
+# defaults to --name on the seed host. Rerunning rewrites the lane's files only, and refuses
 # a daemon.toml the lane did not write.
 set -euo pipefail
 
 usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit "${1:-2}"; }
 die() { echo "setup-host: $*" >&2; exit 1; }
 
-name="" peer="" seed=false
+name="" peer="" seed=false crews=""
 while (($#)); do
   case "$1" in
     --name) name=${2:?}; shift 2 ;;
     --peer) peer=${2:?}; shift 2 ;;
     --seed) seed=true; shift ;;
+    --crews-on) crews=${2:?}; shift 2 ;;
     -h|--help) usage 0 ;;
     *) echo "setup-host: unknown argument $1" >&2; usage ;;
   esac
 done
 [[ $name =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || die "--name must be lowercase letters, digits and '-'"
 [[ -n $peer ]] || die "--peer is required"
+if [[ $seed == true ]]; then crews=${crews:-$name}; fi
+[[ -n $crews ]] || die "--crews-on names the seed host on a host that does not seed"
 
 config="${XDG_CONFIG_HOME:-$HOME/.config}/flotilla"
 lane="$HOME/staging-lane"
@@ -53,5 +58,5 @@ runtime_root = "$lane/cleat-rt"
 TOML
 mv "$config/daemon.toml.new" "$config/daemon.toml"
 printf '{"source_dir": "%s", "after_install": "%s"}\n' "$lane/source" "$lane/bin/after-install" >"$config/fleet-follow.json"
-printf '{"name": "%s", "peer": "%s", "seed": %s}\n' "$name" "$peer" "$seed" >"$lane/lane.json"
-echo "setup-host: $name configured (peer $peer, seed $seed)"
+printf '{"name": "%s", "peer": "%s", "seed": %s, "crews": "%s"}\n' "$name" "$peer" "$seed" "$crews" >"$lane/lane.json"
+echo "setup-host: $name configured (peer $peer, seed $seed, crews on $crews)"
