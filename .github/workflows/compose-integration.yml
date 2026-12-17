@@ -152,10 +152,16 @@ jobs:
       - name: Install integration test dependencies
         run: python -m pip install ./tests/integration
       - name: Run real-boundary topology and wedge regressions
-        run: >-
-          python -m pytest -v --timeout=1800
-          tests/integration/test_minimal_topology.py
-          tests/integration/test_wedge_regressions.py
+        run: |
+          # FLOTILLA_BIN_DIR names the binaries relative to the compose build context. In the
+          # monorepo tree (#4791) that context is the tree's root and CARGO_TARGET_DIR is
+          # flotilla/target, so the binaries are under flotilla/.
+          if python3 ci/fleet-candidates/source_layout.py tree-of . >/dev/null; then
+            export FLOTILLA_BIN_DIR="flotilla/$FLOTILLA_BIN_DIR"
+          fi
+          python -m pytest -v --timeout=1800 \
+            tests/integration/test_minimal_topology.py \
+            tests/integration/test_wedge_regressions.py
       - name: Print compose logs
         if: failure()
         run: docker compose -f tests/integration/docker-compose.yml logs --no-color
@@ -224,7 +230,14 @@ jobs:
       - name: Install integration test dependencies
         run: python -m pip install ./tests/integration
       - name: Run hub-spoke topology regressions
-        run: python -m pytest -v tests/integration/test_hub_spoke_topology.py
+        run: |
+          # FLOTILLA_BIN_DIR names the binaries relative to the compose build context. In the
+          # monorepo tree (#4791) that context is the tree's root and CARGO_TARGET_DIR is
+          # flotilla/target, so the binaries are under flotilla/.
+          if python3 ci/fleet-candidates/source_layout.py tree-of . >/dev/null; then
+            export FLOTILLA_BIN_DIR="flotilla/$FLOTILLA_BIN_DIR"
+          fi
+          python -m pytest -v tests/integration/test_hub_spoke_topology.py
       - name: Print compose logs
         if: failure()
         run: >-

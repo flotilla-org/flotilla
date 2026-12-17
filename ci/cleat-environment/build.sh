@@ -60,11 +60,10 @@ cargo +"$rust_version" build -p cleat --release --locked --features ghostty-vt
 mkdir -p "$output_dir/$version"
 install -m 0755 "$CARGO_TARGET_DIR/release/cleat" "$output_dir/$version/cleat"
 if [[ -n "${tree_root:-}" ]]; then
-  # The tree's cleat reports its path-scoped build identity: the last commit touching
-  # what it compiles from the tree (the root manifest and lock, and cleat/crates; cleat's
-  # build.rs scopes it with cargo tree). The launch contract checks the binary against
-  # this file, so it needs no Git of its own (ci/git-boundary).
-  git -C "$tree_root" log -1 --format=%H -- Cargo.toml Cargo.lock cleat/crates > "$output_dir/$version/revision"
+  # The tree's cleat reports the commit it was built at: cleat's build.rs reads Git's HEAD,
+  # which is the tree's HEAD (a pull request's merge commit in a PR run). The launch contract
+  # checks the binary against this file, so it needs no Git of its own (ci/git-boundary).
+  git -C "$tree_root" rev-parse HEAD > "$output_dir/$version/revision"
 fi
 readelf -d "$output_dir/$version/cleat" > "$output_dir/$version-dynamic-section.txt"
 if grep -q ghostty-vt "$output_dir/$version-dynamic-section.txt"; then
