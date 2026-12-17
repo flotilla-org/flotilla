@@ -1,0 +1,574 @@
+//! Convenience scaffolding over Jackstay's Rust API. No rendering or desktop authority.
+use std::{
+    io,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::{self, JoinHandle},
+    time::Duration,
+};
+
+use jackstay::{
+    acquisition::{
+        arena::{ArenaConfig, ArenaProducer, FrameDescriptor, ReconfigurationStatus},
+        socket::serve_cpu,
+    },
+    affordances::{Event, Snapshot},
+    handshake::{self, Direction, Kind, Offer, Track},
+    input::{Config, Geometry, Outcome, Target, Work},
+    local::{Endpoint, Listener, ShutdownHandle},
+    model::ClockDomain,
+};
+
+/// The offered track IDs: one video, input and affordances track each.
+pub const VIDEO: u64 = 1;
+pub const INPUT: u64 = 2;
+pub const AFFORDANCES: u64 = 3;
+
+/// One owned CPU frame. The callback may return None while content is unchanged.
+pub struct Frame {
+    pub descriptor: FrameDescriptor,
+    pub bytes: Vec<u8>,
+}
+/// Callbacks are serialized on the source thread. Input completion must reflect
+/// actual execution; Cleanup work must release held input before Executed.
+/// Verbs are gated by published capabilities. URL policy belongs to the callback.
+pub trait Producer: Send + 'static {
+    fn frame(&mut self) -> Option<Frame>;
+    fn execute(&mut self, work: Work) -> Outcome;
+    /// Return consumed storage after publication or a capacity-paused discard.
+    /// The toolkit no longer borrows these bytes when this callback runs.
+    fn recycle(&mut self, _frame: Frame) {}
+    /// Logical input dimensions for a replacement pixel buffer. Scaled renderers
+    /// can keep input coordinates independent of the capture's device pixels.
+    fn input_size(&mut self, width: u32, height: u32) -> (f64, f64) {
+        (f64::from(width), f64::from(height))
+    }
+    /// Current logical viewport for producers publishing directly into the arena.
+    /// Called before input execution, independently of `frame`. A dimension change
+    /// advances the geometry revision and uses the normal pointer cleanup barrier.
+    /// When Some, this overrides `input_size` for copied frames too.
+    /// Return None to retain geometry until a copied frame calls `input_size`.
+    fn input_geometry(&mut self) -> Option<(f64, f64)> {
+        None
+    }
+    /// Return only changed domains; an empty Vec requires no allocation.
+    fn snapshots(&mut self) -> Vec<Snapshot> {
+        Vec::new()
+    }
+    fn affordance(&mut self, _event: Event) {}
+}
+/// One builder, one running owner. Callbacks must return promptly; stop joins
+/// them and will wait for live media leases to retire rather than reuse storage.
+pub struct Builder<P> {
+    endpoint: Endpoint,
+    arena: ArenaConfig,
+    input: Config,
+    producer: P,
+    max_connections: usize,
+    input_track: InputTrack,
+}
+/// Takes the raw channel of each admitted input track, for a source that
+/// relays input rather than executing it.
+pub type RelayInput = Arc<dyn Fn(jackstay::local::Stream) + Send + Sync>;
+/// What the input track does, if the source offers one.
+#[derive(Clone)]
+enum InputTrack {
+    Execute,
+    Relay(RelayInput),
+    Off,
+}
+impl<P: Producer> Builder<P> {
+    pub fn new(endpoint: Endpoint, arena: ArenaConfig, input: Config, producer: P) -> Self {
+        Self {
+            endpoint,
+            arena,
+            input,
+            producer,
+            max_connections: 8,
+            input_track: InputTrack::Execute,
+        }
+    }
+    /// Relays input instead of executing it: each controller admitted on the
+    /// input track has its channel handed to `relay` untouched
+    /// ([`handshake::accept_relaying_input`]), and `Producer::execute` sees
+    /// only what the source itself queues.
+    pub fn relay_input(mut self, relay: RelayInput) -> Self {
+        self.input_track = InputTrack::Relay(relay);
+        self
+    }
+    /// Offers no input track, for a source that accepts no input: the offer
+    /// says so rather than admitting controllers it would refuse.
+    pub fn without_input(mut self) -> Self {
+        self.input_track = InputTrack::Off;
+        self
+    }
+    /// Bounds simultaneous handshake/media workers, including stalled peers.
+    pub fn max_connections(mut self, n: usize) -> Self {
+        self.max_connections = n;
+        self
+    }
+    pub fn start(self) -> io::Result<Source> {
+        if self.max_connections == 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "zero connection limit"));
+        }
+        let initial_capacity = self.arena.payload_capacity;
+        let arena = Arc::new(Mutex::new(ArenaProducer::new(self.arena).map_err(io::Error::other)?));
+        let target = Target::new(self.input).map_err(|e| io::Error::other(format!("{e:?}")))?;
+        let listener = Arc::new(Listener::bind(&self.endpoint).map_err(io::Error::other)?);
+        let stop = Arc::new(AtomicBool::new(false));
+        let workers = Arc::new(Mutex::new(Vec::<Peer>::new()));
+        let peers = workers.clone();
+        let flag = stop.clone();
+        let accept_listener = listener.clone();
+        let a = arena.clone();
+        let t = target.clone();
+        let limit = self.max_connections;
+        let input_track = self.input_track.clone();
+        let track = |id, kind, direction, label: &str| Track {
+            id,
+            kind,
+            direction,
+            label: label.into(),
+            descriptor: Default::default(),
+        };
+        let offer = Arc::new(Offer {
+            source: self.endpoint.name().into(),
+            clock: ClockDomain::HostTime,
+            tracks: [
+                Some(track(VIDEO, Kind::Video, Direction::FromSource, "default")),
+                (!matches!(input_track, InputTrack::Off)).then(|| track(INPUT, Kind::Input, Direction::ToSource, "default")),
+                Some(track(AFFORDANCES, Kind::Affordances, Direction::Both, "default")),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+        });
+        let accept = thread::Builder::new().name("jackstay-source-accept".into()).spawn(move || {
+            while !flag.load(Ordering::Acquire) {
+                let c = match accept_listener.accept() {
+                    Ok(c) => c,
+                    Err(jackstay::local::Error::Cancelled) => break,
+                    Err(_) => {
+                        // Retry persistent accept errors at a fixed, bounded pace.
+                        thread::sleep(Duration::from_millis(5));
+                        continue;
+                    }
+                };
+                // Internal owner poisoning needs the recovery policy tracked in #58.
+                let mut peers = peers.lock().unwrap();
+                peers.retain_mut(Peer::alive);
+                if flag.load(Ordering::Acquire) {
+                    break;
+                }
+                if peers.len() >= limit {
+                    // Silently disconnect rather than admit another worker.
+                    continue;
+                }
+                let stream = c.into_stream();
+                let shutdown = match jackstay::local::shutdown_handle(&stream) {
+                    Ok(s) => s,
+                    Err(_) => continue,
+                };
+                let a = a.clone();
+                let t = t.clone();
+                let offer = offer.clone();
+                let channels = Arc::new(Mutex::new(None));
+                let shared = channels.clone();
+                let input_track = input_track.clone();
+                if let Ok(worker) = thread::Builder::new().name("jackstay-source-peer".into()).spawn(move || {
+                    let accepted = match &input_track {
+                        InputTrack::Execute => handshake::accept(stream, &offer, Some(t), &[]),
+                        InputTrack::Relay(_) => handshake::accept_relaying_input(stream, &offer, &[]),
+                        InputTrack::Off => handshake::accept(stream, &offer, None, &[]),
+                    };
+                    if let Ok(mut accepted) = accepted {
+                        if let (InputTrack::Relay(relay), Some(channel)) = (&input_track, accepted.input_channel.take()) {
+                            relay(channel);
+                        }
+                        let video = accepted.admissions.iter().any(|x| x.id == VIDEO && x.refusal.is_none());
+                        *shared.lock().unwrap() = Some(Channels {
+                            input: accepted.input,
+                            affordances: accepted.affordances,
+                            sent: std::collections::BTreeMap::new(),
+                        });
+                        if video {
+                            let _ = serve_cpu(accepted.media, a);
+                        }
+                    }
+                }) {
+                    peers.push(Peer {
+                        shutdown,
+                        worker: Some(worker),
+                        channels,
+                    });
+                }
+            }
+        })?;
+        let source_arena = arena.clone();
+        let flag = stop.clone();
+        let peers = workers.clone();
+        let pump_listener = listener.clone();
+        let worker = match thread::Builder::new()
+            .name("jackstay-source-pump".into())
+            .spawn(move || pump(self.producer, arena, target, peers, flag, pump_listener, initial_capacity))
+        {
+            Ok(w) => w,
+            Err(e) => {
+                stop.store(true, Ordering::Release);
+                listener.cancel();
+                let _ = accept.join();
+                return Err(e);
+            }
+        };
+        Ok(Source {
+            arena: source_arena,
+            listener,
+            stop,
+            accept: Some(accept),
+            worker: Some(worker),
+        })
+    }
+}
+struct Channels {
+    input: Option<jackstay::input::transport::Server>,
+    affordances: Option<jackstay::affordances::Producer>,
+    sent: std::collections::BTreeMap<jackstay::affordances::Domain, Snapshot>,
+}
+struct Peer {
+    shutdown: ShutdownHandle,
+    worker: Option<JoinHandle<()>>,
+    channels: Arc<Mutex<Option<Channels>>>,
+}
+impl Peer {
+    fn alive(&mut self) -> bool {
+        if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
+            let _ = self.worker.take().unwrap().join();
+        }
+        if self.worker.is_some() {
+            return true;
+        }
+        // Media EOF leaves independent channel owners alive and counted.
+        self.channels
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|c| c.input.as_ref().is_some_and(|i| !i.finished()) || c.affordances.as_ref().is_some_and(|a| !a.finished()))
+    }
+}
+fn callback<T>(f: impl FnOnce() -> T) -> io::Result<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|_| io::Error::other("producer callback panicked"))
+}
+/// Running source. Drop performs the same ordered shutdown as stop.
+pub struct Source {
+    arena: Arc<Mutex<ArenaProducer>>,
+    listener: Arc<Listener>,
+    stop: Arc<AtomicBool>,
+    accept: Option<JoinHandle<()>>,
+    worker: Option<JoinHandle<io::Result<()>>>,
+}
+impl Source {
+    /// Serialize in-place reserve/commit/reconfigure and trusted writer exports
+    /// with the source pump. Do not hold this lock while waiting for peers.
+    pub fn with_arena<T>(&self, f: impl FnOnce(&mut ArenaProducer) -> T) -> T {
+        f(&mut self.arena.lock().unwrap())
+    }
+
+    /// Whether the pump has ended, after its ordered teardown. Call stop to
+    /// retrieve completion/failure; this accessor grants no cleanup authority.
+    pub fn is_finished(&self) -> bool {
+        self.worker.as_ref().is_none_or(JoinHandle::is_finished)
+    }
+    pub fn stop(mut self) -> io::Result<()> {
+        self.shutdown()
+    }
+    fn shutdown(&mut self) -> io::Result<()> {
+        self.stop.store(true, Ordering::Release);
+        self.listener.cancel();
+        // Evaluate both joins before reporting either error, including in Drop.
+        let accept = if let Some(w) = self.accept.take() {
+            w.join().map_err(|_| io::Error::other("accept worker panicked"))
+        } else {
+            Ok(())
+        };
+        let pump = if let Some(w) = self.worker.take() {
+            w.join().unwrap_or_else(|_| Err(io::Error::other("producer callback panicked")))
+        } else {
+            Ok(())
+        };
+        accept.and(pump)
+    }
+}
+impl Drop for Source {
+    fn drop(&mut self) {
+        let _ = self.shutdown();
+    }
+}
+// Only the pump changes geometry. Cache it here rather than taking the target
+// mutex every turn, and share revision/error handling with copied frames.
+fn apply_logical(target: &Target, current: &mut Geometry, width: f64, height: f64) -> io::Result<()> {
+    if current.width == width && current.height == height {
+        return Ok(());
+    }
+    let revision = current
+        .revision
+        .checked_add(1)
+        .ok_or_else(|| io::Error::other("geometry revision exhausted"))?;
+    let next = Geometry { revision, width, height };
+    target
+        .set_geometry(next)
+        .map_err(|e| io::Error::other(format!("geometry: {e:?}")))?;
+    *current = next;
+    Ok(())
+}
+
+fn pump<P: Producer>(
+    mut p: P,
+    arena: Arc<Mutex<ArenaProducer>>,
+    target: Target,
+    peers: Arc<Mutex<Vec<Peer>>>,
+    stop: Arc<AtomicBool>,
+    listener: Arc<Listener>,
+    mut capacity: usize,
+) -> io::Result<()> {
+    let mut snapshots = std::collections::BTreeMap::new();
+    let mut size = None;
+    let mut pending = None;
+    let mut error = None;
+    let mut geometry = target.config().geometry;
+    while !stop.load(Ordering::Acquire) {
+        let reported_geometry = match callback(|| p.input_geometry()) {
+            Ok(logical) => logical,
+            Err(e) => {
+                error = Some(e);
+                break;
+            }
+        };
+        if let Some((width, height)) = reported_geometry
+            && let Err(e) = apply_logical(&target, &mut geometry, width, height)
+        {
+            error = Some(e);
+            break;
+        }
+        target.tick();
+        while let Some(work) = target.next() {
+            let id = work.id;
+            let outcome = callback(|| p.execute(work)).unwrap_or_else(|e| {
+                error = Some(e);
+                Outcome::Uncertain
+            });
+            if let Err(e) = target.complete(id, outcome) {
+                error = Some(io::Error::other(format!("input completion: {e:?}")));
+                break;
+            }
+        }
+        if error.is_some() {
+            break;
+        }
+        let changed = match callback(|| p.snapshots()) {
+            Ok(v) => v,
+            Err(e) => {
+                error = Some(e);
+                break;
+            }
+        };
+        for snapshot in changed {
+            snapshots.insert(snapshot.domain(), snapshot);
+        }
+        let mut events = Vec::new();
+        {
+            let peers = peers.lock().unwrap();
+            for peer in peers.iter() {
+                let mut channels = peer.channels.lock().unwrap();
+                if let Some(c) = channels.as_mut()
+                    && let Some(a) = c.affordances.as_ref()
+                {
+                    for (domain, snapshot) in &snapshots {
+                        if c.sent.get(domain) != Some(snapshot) && a.publish(snapshot.clone()).is_ok() {
+                            c.sent.insert(*domain, snapshot.clone());
+                        }
+                    }
+                    while let Some(e) = a.poll() {
+                        events.push(e)
+                    }
+                }
+            }
+        }
+        for event in events {
+            if let Err(e) = callback(|| p.affordance(event)) {
+                error = Some(e);
+                break;
+            }
+        }
+        if error.is_some() {
+            break;
+        }
+        let frame = match callback(|| p.frame()) {
+            Ok(v) => v,
+            Err(e) => {
+                error = Some(e);
+                break;
+            }
+        };
+        if let Some(frame) = frame {
+            let result = (|| {
+                let dims = (frame.descriptor.width, frame.descriptor.height, frame.descriptor.stride);
+                let replacing = pending.map_or(dims, |(dims, _)| dims);
+                // User callbacks run before taking the arena mutex. Catching a
+                // callback panic must not poison an internal ownership lock.
+                let logical = if pending.is_some() || size.is_some_and(|old| old != dims) || frame.bytes.len() > capacity {
+                    Some(match reported_geometry {
+                        Some(logical) => logical,
+                        None => callback(|| p.input_size(replacing.0, replacing.1))?,
+                    })
+                } else {
+                    None
+                };
+                let mut a = arena.lock().unwrap();
+                // Avoid replacing the caller's correctly sized initial arena: a
+                // consumer may attach before the first callback supplies its frame.
+                if size.is_none() && pending.is_none() && frame.bytes.len() <= capacity {
+                    size = Some(dims);
+                }
+                if pending.is_some() || size != Some(dims) || frame.bytes.len() > capacity {
+                    let status = if pending.is_some() {
+                        a.advance_reconfiguration()
+                    } else {
+                        pending = Some((dims, frame.bytes.len()));
+                        a.reconfigure_cpu(frame.bytes.len())
+                    };
+                    match status {
+                        Ok(ReconfigurationStatus::Ready { .. }) => {
+                            let (installed, bytes) = pending.take().unwrap();
+                            if let Some((width, height)) = logical {
+                                apply_logical(&target, &mut geometry, width, height)?;
+                            }
+                            size = Some(installed);
+                            capacity = bytes;
+                            if installed != dims || frame.bytes.len() > capacity {
+                                drop(a);
+                                thread::sleep(Duration::from_millis(5));
+                                return Ok(());
+                            }
+                        }
+                        Ok(ReconfigurationStatus::PausedCapacity { .. }) => {
+                            drop(a);
+                            thread::sleep(Duration::from_millis(5));
+                            return Ok(());
+                        }
+                        Err(e) => {
+                            return Err(io::Error::other(e));
+                        }
+                    }
+                }
+                a.publish(frame.descriptor, &frame.bytes).map(|_| ()).map_err(io::Error::other)
+            })();
+            let recycled = callback(|| p.recycle(frame));
+            // Always recycle, retaining a publication error as the root cause
+            // if recycling also fails during shutdown.
+            if let Err(e) = result.and(recycled) {
+                error = Some(e);
+                break;
+            }
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    // Caller callback panics are isolated above. Recovery from a library-internal
+    // invariant panic/poisoned owner needs a separate ownership policy (#58):
+    // unlocking inconsistent arena/Target state is not proof of clean release.
+    // Cancel accepts, interrupt setup/media, join workers, then drop input
+    // servers before draining the executor and freeing its target.
+    stop.store(true, Ordering::Release);
+    listener.cancel();
+    let mut peers = peers.lock().unwrap();
+    for peer in peers.iter() {
+        peer.shutdown.shutdown();
+    }
+    for peer in peers.iter_mut() {
+        if let Some(w) = peer.worker.take() {
+            let _ = w.join();
+        }
+        if let Some(mut c) = peer.channels.lock().unwrap().take() {
+            drop(c.input.take());
+            drop(c.affordances.take());
+        }
+    }
+    drop(peers);
+    while let Some(work) = target.next() {
+        let id = work.id;
+        let outcome = callback(|| p.execute(work)).unwrap_or_else(|e| {
+            error = Some(e);
+            Outcome::Uncertain
+        });
+        let _ = target.complete(id, outcome);
+    }
+    if target.failed() {
+        error = Some(io::Error::other("input cleanup failed"));
+    }
+    arena.lock().unwrap().stop();
+    loop {
+        let ready = arena.lock().unwrap().poll_shutdown_ready();
+        match ready {
+            Ok(true) => break,
+            Ok(false) => thread::sleep(Duration::from_millis(5)),
+            Err(e) => {
+                error = Some(io::Error::other(e));
+                break;
+            }
+        }
+    }
+    error.map_or(Ok(()), Err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    // Review #57: an accept-thread panic cannot bypass joining the pump,
+    // including the private shutdown path used by Drop. Use real thread owners.
+    #[test]
+    fn shutdown_joins_the_pump_after_accept_panics() {
+        let endpoint = Endpoint::new(
+            jackstay::local::Scope::User,
+            &format!("toolkit-join-{}", std::process::id()),
+            jackstay::local::Transport::LocalStream,
+        )
+        .unwrap();
+        let listener = Arc::new(Listener::bind(&endpoint).unwrap());
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let finished = Arc::new(AtomicBool::new(false));
+        let done = finished.clone();
+        let accept = thread::spawn(|| panic!("accept failure"));
+        let worker = thread::spawn(move || {
+            while !flag.load(Ordering::Acquire) {
+                thread::yield_now()
+            }
+            thread::sleep(Duration::from_millis(50));
+            done.store(true, Ordering::Release);
+            Ok(())
+        });
+        let mut source = Source {
+            arena: Arc::new(Mutex::new(
+                ArenaProducer::new(ArenaConfig {
+                    resource_capacity: 3,
+                    retained_history: 1,
+                    producer_reserve: 1,
+                    payload_capacity: 4,
+                    memory_budget: 1 << 20,
+                    max_incarnations: 1,
+                    drain_timeout: Duration::from_secs(5),
+                })
+                .unwrap(),
+            )),
+            listener,
+            stop,
+            accept: Some(accept),
+            worker: Some(worker),
+        };
+        let error = source.shutdown().unwrap_err();
+        assert!(error.to_string().contains("accept worker panicked"));
+        assert!(finished.load(Ordering::Acquire), "shutdown returned before the pump joined");
+        assert!(source.is_finished());
+    }
+}

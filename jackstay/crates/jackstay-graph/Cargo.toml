@@ -1,0 +1,19 @@
+[package]
+name = "jackstay-graph"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Graph-manager vocabulary for Jackstay publications: export requests, chroma policy, codec decisions, tokens"
+
+[dependencies]
+getrandom = "0.4"
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+serde_json = { workspace = true }
