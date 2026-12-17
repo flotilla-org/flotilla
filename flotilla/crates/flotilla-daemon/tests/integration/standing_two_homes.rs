@@ -1,0 +1,297 @@
+//! #4861: a standing role holds at most one live generation, whichever hosts admit it. kiwi and
+//! udder each register wheelhouse, whose ops repository declares its standing governor, while
+//! neither has heard of the other, so each is the project's home as it reads it and admits a
+//! governor. Once linked they keep one, and a registration at one host while the role is rolled
+//! at the other leaves one too. Every name the daemon prints of a generation names it back.
+
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+use async_trait::async_trait;
+use flotilla_client::address_context::convoy_reference;
+use flotilla_daemon_testkit::daemon::{ForgeTransport, TestDaemon, NAMESPACE};
+use flotilla_discovery_testkit::init_git_repo_with_remote;
+use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FULFILMENT_KIND};
+use flotilla_protocol::{commands::CommandValue, CommandAction};
+use flotilla_provider_runtime::{ChannelLabel, CommandOutput, CommandRunner, HttpClient, ProcessCommandRunner};
+use flotilla_resources::{Convoy, ConvoyEnsure, ResourceObject, WorkflowTemplate, ENSURED_FROM_ANNOTATION, ORIGIN_ROOT_ANNOTATION};
+
+const OPS: &str = "https://github.com/robert/ops";
+
+/// The host's commands: Git runs, and `gh` answers only a repository's default branch, `main`.
+struct GitAndBranches(ProcessCommandRunner);
+
+impl GitAndBranches {
+    fn default_branch(args: &[&str]) -> Result<String, String> {
+        match args {
+            ["api", endpoint, "--jq", ".default_branch"] if endpoint.starts_with("repos/") => Ok("main\n".into()),
+            _ => Err(format!("gh {} is not answered here", args.join(" "))),
+        }
+    }
+}
+
+#[async_trait]
+impl CommandRunner for GitAndBranches {
+    async fn run(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<String, String> {
+        match cmd {
+            "git" => self.0.run(cmd, args, cwd, label).await,
+            "gh" => Self::default_branch(args),
+            _ => Err(format!("{cmd} is not installed")),
+        }
+    }
+
+    async fn run_output(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<CommandOutput, String> {
+        match cmd {
+            "git" => self.0.run_output(cmd, args, cwd, label).await,
+            "gh" => Ok(match Self::default_branch(args) {
+                Ok(stdout) => CommandOutput { stdout, stderr: String::new(), exit_code: Some(0) },
+                Err(stderr) => CommandOutput { stdout: String::new(), stderr, exit_code: Some(1) },
+            }),
+            _ => Err(format!("{cmd} is not installed")),
+        }
+    }
+
+    async fn exists(&self, cmd: &str, _args: &[&str]) -> bool {
+        matches!(cmd, "git" | "gh")
+    }
+}
+
+/// No forge answers over HTTP.
+struct NoHttp;
+
+#[async_trait]
+impl HttpClient for NoHttp {
+    async fn execute(&self, request: reqwest::Request, _label: &ChannelLabel) -> Result<http::Response<bytes::Bytes>, String> {
+        Err(format!("{} {} is not available", request.method(), request.url()))
+    }
+}
+
+async fn host(name: &str) -> TestDaemon {
+    let commands = Arc::new(GitAndBranches(ProcessCommandRunner));
+    let daemon = TestDaemon::builder()
+        .settings(&format!("host_name = \"{name}\"\n"))
+        .tender(true)
+        .forges(ForgeTransport { http: Arc::new(NoHttp), commands })
+        .start()
+        .await;
+    let mut standing = CrewMix::Coder.workflow(2);
+    standing.exit = None;
+    daemon.apply::<WorkflowTemplate>("wheelhouse-standing", standing.clone()).await;
+    daemon.apply::<WorkflowTemplate>("wheelhouse-standing-next", standing).await;
+    daemon
+}
+
+fn git(path: &Path, args: &[&str]) {
+    let output = std::process::Command::new("git").arg("-C").arg(path).args(args).output().expect("git");
+    assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+}
+
+/// A host's clone of the ops repository, declaring wheelhouse and its standing governor.
+struct Ops(PathBuf);
+
+impl Ops {
+    fn new(path: PathBuf) -> Self {
+        init_git_repo_with_remote(&path, OPS);
+        let ops = Self(path);
+        ops.commit(&[
+            ("wheelhouse/project.yaml", &format!("name: wheelhouse\nmembers:\n  - alias: ops\n    url: {OPS}\n    roles: [code, ops]\n")),
+            ("wheelhouse/governor.md", &governor("wheelhouse-standing")),
+        ]);
+        ops
+    }
+
+    fn commit(&self, files: &[(&str, &str)]) {
+        for (file, contents) in files {
+            let path = self.0.join(file);
+            std::fs::create_dir_all(path.parent().expect("a file has a directory")).expect("directory");
+            std::fs::write(path, contents).expect("file");
+        }
+        git(&self.0, &["add", "--all"]);
+        git(&self.0, &["commit", "--quiet", "-m", "declare"]);
+    }
+
+    fn target(&self) -> String {
+        self.0.join("wheelhouse").to_string_lossy().into_owned()
+    }
+}
+
+/// wheelhouse's standing governor, running `workflow`.
+fn governor(workflow: &str) -> String {
+    format!("---\nkind: ensure\nrole: governor\n---\nworkflow: {workflow}\nplacement: {DUMMY_FULFILMENT_KIND}\n")
+}
+
+async fn register(daemon: &TestDaemon, ops: &Ops) -> CommandValue {
+    daemon.execute(CommandAction::ProjectRegister { target: ops.target() }).await
+}
+
+/// The ConvoyEnsure registering wheelhouse materialised for its governor.
+async fn governor_ensure(daemon: &TestDaemon) -> String {
+    let ensures = daemon.list::<ConvoyEnsure>().await;
+    let ensure = ensures.iter().find(|ensure| ensure.spec.project_ref == "wheelhouse" && ensure.spec.role == "governor");
+    ensure.unwrap_or_else(|| panic!("wheelhouse's governor ensure: {ensures:?}")).metadata.name.clone()
+}
+
+fn ensured_from(convoy: &ResourceObject<Convoy>, ensure: &str) -> bool {
+    convoy.metadata.annotations.get(ENSURED_FROM_ANNOTATION).map(String::as_str) == Some(ensure)
+}
+
+fn live(convoy: &ResourceObject<Convoy>) -> bool {
+    !convoy.status.as_ref().is_some_and(|status| status.phase.is_terminal())
+}
+
+/// A generation: its record name and its home. Two homes number their launches apart, so their
+/// generations may share a name.
+type Generation = (String, String);
+
+/// The live generations of `ensure` `daemon` holds, every home's.
+async fn live_generations(daemon: &TestDaemon, ensure: &str) -> Vec<Generation> {
+    let mut names: Vec<Generation> = daemon
+        .list::<Convoy>()
+        .await
+        .into_iter()
+        .filter(|convoy| ensured_from(convoy, ensure) && live(convoy))
+        .map(|convoy| {
+            let home = convoy.metadata.annotations.get(ORIGIN_ROOT_ANNOTATION).cloned().unwrap_or_else(|| daemon.home());
+            (convoy.metadata.name, home)
+        })
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// Waits, in virtual time, until both hosts hold the same one live generation of `ensure`, and
+/// returns it.
+async fn one_generation(a: &TestDaemon, b: &TestDaemon, ensure: &str) -> Generation {
+    let mut seen = (Vec::new(), Vec::new());
+    for _ in 0..600 {
+        seen = (live_generations(a, ensure).await, live_generations(b, ensure).await);
+        if seen.0.len() == 1 && seen.0 == seen.1 {
+            return seen.0.remove(0);
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    panic!("one live generation at both hosts: {seen:?}");
+}
+
+/// `flotilla convoy <name> explain` at `daemon`. An explanation can outrun the interactive request
+/// deadline on virtual time while the daemons are busy, whatever it names; it is asked again then.
+async fn explain(daemon: &TestDaemon, name: &str) -> CommandValue {
+    let mut explained = CommandValue::Error { message: String::new() };
+    for _ in 0..5 {
+        explained = daemon.execute(CommandAction::QueryExplainConvoy { namespace: None, name: name.into() }).await;
+        match &explained {
+            CommandValue::Error { message } if message.contains("interactive request deadline exceeded") => {}
+            _ => break,
+        }
+    }
+    explained
+}
+
+async fn settle(a: &TestDaemon, b: &TestDaemon) {
+    a.at_least(&b.written()).await;
+    b.at_least(&a.written()).await;
+}
+
+// Behaviour (#4861): kiwi and udder each register wheelhouse and admit its governor before they
+// are linked. Linked, they keep the earlier generation and retire the later one. Then kiwi
+// registers a changed governor while the role is rolled: one live generation remains, and stays
+// one. That generation is explained and abandoned by each name the daemon prints of it, the
+// record a refusal lists and its canonical address, and abandoning it admits exactly one more.
+#[tokio::test(start_paused = true)]
+async fn a_standing_role_registered_and_rolled_from_two_hosts_keeps_one_live_generation() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (udder_ops, kiwi_ops) = (Ops::new(dir.path().join("udder").join("ops")), Ops::new(dir.path().join("kiwi").join("ops")));
+    let udder = host("udder").await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let kiwi = host("kiwi").await;
+
+    for (daemon, ops) in [(&udder, &udder_ops), (&kiwi, &kiwi_ops)] {
+        let registered = register(daemon, ops).await;
+        assert!(matches!(registered, CommandValue::ProjectRegistered { .. }), "register at {}: {registered:?}", daemon.host_name());
+    }
+    let ensure = governor_ensure(&udder).await;
+    assert_eq!(governor_ensure(&kiwi).await, ensure, "one ensure name for the role");
+    let mut admitted = Vec::new();
+    for daemon in [&udder, &kiwi] {
+        let generation = daemon.wait("a governor admitted here", |convoy: &ResourceObject<Convoy>| ensured_from(convoy, &ensure)).await;
+        let name = generation.metadata.name;
+        daemon.wait("the governor Active", |convoy: &ResourceObject<Convoy>| {
+            convoy.metadata.name == name && convoy.status.as_ref().is_some_and(|status| status.phase == flotilla_resources::ConvoyPhase::Active)
+        })
+        .await;
+        admitted.push((name, daemon.home()));
+    }
+
+    TestDaemon::trust(&udder, &kiwi).await;
+    settle(&udder, &kiwi).await;
+    // The earlier of the two holds the role; the other is retired.
+    let kept = one_generation(&udder, &kiwi, &ensure).await;
+    assert!(admitted.contains(&kept), "{kept:?} is one of {admitted:?}");
+
+    // kiwi registers a changed governor while the role is rolled, as `ensure roll --drifted` does.
+    for ops in [&udder_ops, &kiwi_ops] {
+        ops.commit(&[("wheelhouse/governor.md", &governor("wheelhouse-standing-next"))]);
+    }
+    let registered = register(&udder, &udder_ops).await;
+    assert!(matches!(registered, CommandValue::ProjectRegistered { .. }), "{registered:?}");
+    let (registered, rolled) = tokio::join!(
+        register(&kiwi, &kiwi_ops),
+        kiwi.execute(CommandAction::ConvoyEnsureRoll { namespace: NAMESPACE.into(), name: ensure.clone() })
+    );
+    assert!(matches!(registered, CommandValue::ProjectRegistered { .. }), "{registered:?}");
+    if matches!(rolled, CommandValue::Error { .. }) {
+        let (at_udder, at_kiwi) = (all_generations(&udder, &ensure).await, all_generations(&kiwi, &ensure).await);
+        panic!("roll: {rolled:?}\nat udder {at_udder:?}\nat kiwi {at_kiwi:?}");
+    }
+    settle(&udder, &kiwi).await;
+    let held = one_generation(&udder, &kiwi, &ensure).await;
+    tokio::time::sleep(Duration::from_secs(10 * 60)).await;
+    assert_eq!(live_generations(&udder, &ensure).await, std::slice::from_ref(&held), "the role stays held by one generation");
+    assert_eq!(live_generations(&kiwi, &ensure).await, std::slice::from_ref(&held), "the role stays held by one generation");
+
+    // Each name printed of the generation names it back: its record, as a lookup refusal lists
+    // it, and its canonical address, `governor%23<n>` under the project.
+    let (generation, (held, _)) = (held.clone(), held);
+    let (_, n) = held.rsplit_once('#').expect("a launch is numbered");
+    let address = format!("project:wheelhouse/convoy:governor%23{n}");
+    for typed in [held.as_str(), address.as_str()] {
+        let name = convoy_reference(typed).expect("a convoy reference");
+        for daemon in [&udder, &kiwi] {
+            let explained = explain(daemon, &name).await;
+            let CommandValue::ConvoyExplanation(explained) = explained else { panic!("explain {typed} at {}: {explained:?}", daemon.host_name()) };
+            assert_eq!((explained.role.as_str(), explained.phase.as_str()), ("governor", "Active"), "{typed} at {}", daemon.host_name());
+        }
+    }
+    let name = convoy_reference(&address).expect("a convoy reference");
+    let held_since = flotilla_resources::clock::now();
+    let abandoned = kiwi.execute(CommandAction::ConvoyAbandon { namespace: None, name, reason: "exercise #4861".into() }).await;
+    assert!(!matches!(abandoned, CommandValue::Error { .. }), "abandon {address}: {abandoned:?}");
+    // The ended generation waits out its backoff; then one more is admitted, and only one.
+    let next = udder
+        .wait("the next generation", |convoy: &ResourceObject<Convoy>| {
+            ensured_from(convoy, &ensure) && live(convoy) && convoy.metadata.creation_timestamp > held_since
+        })
+        .await;
+    settle(&udder, &kiwi).await;
+    let held = one_generation(&udder, &kiwi, &ensure).await;
+    assert_ne!(held, generation, "a fresh generation holds the role");
+    assert_eq!(held.0, next.metadata.name);
+}
+
+/// Every generation of `ensure` `daemon` holds, with its origin and phase, for a failure to show.
+async fn all_generations(daemon: &TestDaemon, ensure: &str) -> Vec<(String, Option<String>, Option<flotilla_resources::ConvoyPhase>)> {
+    daemon
+        .list::<Convoy>()
+        .await
+        .into_iter()
+        .filter(|convoy| ensured_from(convoy, ensure))
+        .map(|convoy| {
+            let origin = convoy.metadata.annotations.get(ORIGIN_ROOT_ANNOTATION).cloned();
+            (convoy.metadata.name, origin, convoy.status.map(|status| status.phase))
+        })
+        .collect()
+}

@@ -1370,8 +1370,7 @@ impl ReadProjections<'_> {
         let mut convoy_sources = ReadResourceList { items: convoy_name.candidates(&*self.reads.convoys, namespace).await? };
         // A retired record leaves the indexed selection; it still reads by name.
         if convoy_name.select(&convoy_sources.items)?.is_none() {
-            let named = self.reads.convoys.get_all(namespace, convoy_name.name).await.map_err(|error| error.to_string())?;
-            convoy_sources.items.extend(named);
+            convoy_sources.items.extend(convoy_name.named_copies(&*self.reads.convoys, namespace).await?);
         }
         // A plain name whose launches have all retired names its newest one.
         if convoy_name.select(&convoy_sources.items)?.is_none() {

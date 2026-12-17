@@ -14,6 +14,11 @@ pub fn convoy_reference(typed: &str) -> Result<String, String> {
     if !typed.contains(':') {
         return Ok(typed.to_owned());
     }
+    // A standing role's launch record (`project:P/convoy:R#<n>`), as a lookup refusal lists it,
+    // is no canonical address but names its record exactly, so it goes as typed (#4861).
+    if launch_record(typed) {
+        return Ok(typed.to_owned());
+    }
     let address = typed.parse::<Address>().map_err(|error| format!("convoy `{typed}`: {error}"))?;
     if address.kind() != Kind::Convoy {
         return Err(format!("`{typed}` is not a convoy address"));
@@ -21,6 +26,15 @@ pub fn convoy_reference(typed: &str) -> Result<String, String> {
     Ok(match address.get(Kind::Project) {
         Some(project) => format!("{}@{project}", address.name()),
         None => address.name().to_owned(),
+    })
+}
+
+/// Whether `typed` is a launch's record name: a convoy address, then `#` and the launch's number.
+fn launch_record(typed: &str) -> bool {
+    typed.rsplit_once('#').is_some_and(|(of, n)| {
+        !n.is_empty()
+            && n.bytes().all(|byte| byte.is_ascii_digit())
+            && of.parse::<Address>().is_ok_and(|address| address.kind() == Kind::Convoy)
     })
 }
 
@@ -38,5 +52,10 @@ mod tests {
         assert_eq!(convoy_reference("convoy:lander"), Ok("lander".into()));
         assert_eq!(convoy_reference("project:other/convoy:lander"), Ok("lander@other".into()));
         assert!(convoy_reference("project:flotilla").is_err(), "a project is no convoy");
+        // A launch is named by its record or by its canonical address (#4861).
+        let record = "project:wheelhouse/convoy:governor#6641";
+        assert_eq!(convoy_reference(record), Ok(record.into()));
+        assert_eq!(convoy_reference("project:wheelhouse/convoy:governor%236641"), Ok("governor#6641@wheelhouse".into()));
+        assert!(convoy_reference("project:wheelhouse/convoy:governor#latest").is_err(), "a launch is numbered");
     }
 }

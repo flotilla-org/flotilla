@@ -460,6 +460,13 @@ impl EnsurePass<'_> {
         let mut changes = Vec::new();
         let mut errors = Vec::new();
         for ensure in ensures {
+            // Every home retires its own generations another home's earlier one supersedes, the
+            // project's home or not: two homes may each have admitted one (#4861).
+            match self.retire_superseded_generations(namespace, &ensure).await {
+                Ok(Some(change)) => changes.push(change),
+                Ok(None) => {}
+                Err(error) => errors.push(format!("ConvoyEnsure/{}: {error}", ensure.metadata.name)),
+            }
             // The project's home admits every convoy of its project, its standing roles' included.
             match self.is_project_home(namespace, &ensure.spec.project_ref).await {
                 Ok(true) => {}
@@ -501,6 +508,43 @@ impl EnsurePass<'_> {
         }
     }
 
+    /// A standing role holds at most one live generation (#4861), but two homes may each admit
+    /// one before either reads the other's: a home that admits from a stale view of the project's
+    /// home, or rolls while another admits. Every home orders the role's live generations alike,
+    /// by creation and then record name, and the earliest holds the role; each home abandons its
+    /// own later ones. One still Pending cannot be abandoned yet; its next phase wakes this pass.
+    async fn retire_superseded_generations(&self, namespace: &str, ensure: &ResourceObject<ConvoyEnsure>) -> Result<Option<String>, String> {
+        let live = self.active_ensured_convoys(namespace, &ensure.metadata.name, EnsureConvoyScope::IncludingReplicas).await?;
+        // Two homes number their launches apart, so two of them may share a name: a generation is
+        // its home's record of the name.
+        let key = |source: &ReadResourceObject<ResourceConvoy>| {
+            let home = match &source.provenance {
+                ResourceProvenance::Local => self.home.as_str().to_owned(),
+                ResourceProvenance::Replica { origin_root, .. } => origin_root.as_str().to_owned(),
+            };
+            (source.object.metadata.creation_timestamp, home, source.object.metadata.name.clone())
+        };
+        let Some(holder) = live.iter().map(key).min() else { return Ok(None) };
+        let superseded = live
+            .iter()
+            .filter(|source| matches!(source.provenance, ResourceProvenance::Local) && key(source) != holder)
+            .filter(|source| source.object.status.as_ref().is_some_and(|status| status.phase != ConvoyPhase::Pending))
+            .map(|source| source.object.metadata.name.clone())
+            .collect::<BTreeSet<_>>();
+        if superseded.is_empty() {
+            return Ok(None);
+        }
+        let (_, home, holder) = holder;
+        let reason =
+            format!("standing role {}@{} is held by its earlier generation {holder} at {home}", ensure.spec.role, ensure.spec.project_ref);
+        for convoy in &superseded {
+            warn!(ensure = %ensure.metadata.name, %convoy, %holder, %home, "abandoning a superseded standing convoy generation");
+            self.teardown.abandon(namespace, convoy, &reason, Some(&PrincipalRef::implicit_for_namespace(namespace))).await?;
+        }
+        let superseded = superseded.into_iter().collect::<Vec<_>>().join(", ");
+        Ok(Some(format!("ConvoyEnsure/{} retired superseded generation {superseded}", ensure.metadata.name)))
+    }
+
     /// Drive one ensure's admission synchronously, past its backoff. Below the refusal limit
     /// that resets its retry budget; past it, a refusal waits for the next event again.
     pub async fn reconcile_convoy_ensure_now(
@@ -534,7 +578,10 @@ impl EnsurePass<'_> {
         query.fields.insert(format!("metadata.annotations.\"{ENSURED_FROM_ANNOTATION}\""), name.into());
         query.labels = generation_labels(&ensure)?;
         query.include_replicas = matches!(scope, EnsureConvoyScope::IncludingReplicas);
-        self.reads.convoys.query(namespace, &query).await.map_err(|error| error.to_string())
+        let rows = self.reads.convoys.query(namespace, &query).await.map_err(|error| error.to_string())?;
+        // Two homes' launches may share a name (#4861): an ended one read with a live namesake's
+        // index entry is no live generation.
+        Ok(rows.into_iter().filter(|row| !ended(&row.object)).collect())
     }
 
     /// Explicitly retire a drifted running generation and admit its successor.
@@ -686,6 +733,12 @@ impl EnsurePass<'_> {
         if let Some(convoy) = newest.as_ref().filter(|convoy| !ended(convoy)) {
             self.observe_ensure_config_drift(namespace, ensure, convoy).await?;
             self.clear_ensure_attention(namespace, ensure).await?;
+            return Ok(None);
+        }
+        // A live generation at another home holds the role: none is admitted beside it (#4861),
+        // as when the project's home moved here from the home that admitted it.
+        if !self.active_ensured_convoys(namespace, &ensure.metadata.name, EnsureConvoyScope::IncludingReplicas).await?.is_empty() {
+            debug!(ensure = %ensure.metadata.name, "standing role held by a live generation at another home");
             return Ok(None);
         }
 
