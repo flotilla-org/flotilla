@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Prepare this host for the staging lane: the daemon configuration a lane daemon runs with (a dummy
+# fleet, no real forge or credential), the follower's configuration (read the channel from the
+# lane's source directory, run the scenario after each install) and the lane's own settings.
+# Installs nothing: run the first install afterwards, as the report or docs/fleet-install.md says.
+#
+# Usage:
+#   setup-host --name NAME --peer SSH_HOST [--seed]
+#
+# --name is this daemon's host name and machine id (staging-b3). --peer is the other lane host,
+# reached over ssh, whose replica of this host's convoy the scenario checks. --seed makes this
+# the host that applies the dummy catalog (the Fleet project, its forge and repository, the
+# workflows); exactly one lane host seeds. Rerunning rewrites the lane's files only, and refuses
+# a daemon.toml the lane did not write.
+set -euo pipefail
+
+usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit "${1:-2}"; }
+die() { echo "setup-host: $*" >&2; exit 1; }
+
+name="" peer="" seed=false
+while (($#)); do
+  case "$1" in
+    --name) name=${2:?}; shift 2 ;;
+    --peer) peer=${2:?}; shift 2 ;;
+    --seed) seed=true; shift ;;
+    -h|--help) usage 0 ;;
+    *) echo "setup-host: unknown argument $1" >&2; usage ;;
+  esac
+done
+[[ $name =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || die "--name must be lowercase letters, digits and '-'"
+[[ -n $peer ]] || die "--peer is required"
+
+config="${XDG_CONFIG_HOME:-$HOME/.config}/flotilla"
+lane="$HOME/staging-lane"
+mkdir -p "$config" "$lane/source/packages" "$lane/source/channels" "$lane/results" "$lane/cleat-rt"
+marker='# managed by the staging lane (scripts/staging-lane/setup-host)'
+if [[ -e $config/daemon.toml ]] && ! grep -Fxq "$marker" "$config/daemon.toml"; then
+  die "$config/daemon.toml exists and the lane did not write it; move it aside first"
+fi
+cat >"$config/daemon.toml.new" <<TOML
+$marker
+machine_id = "$name"
+host_name = "$name"
+
+# A dummy fleet: dummy environments, crews, VCS and forge. No real forge is written to.
+[dummy_fleet]
+
+[dummy_fleet.agent]
+turn_delay_ms = 2000
+
+[dummy_fleet.terminal]
+runtime_root = "$lane/cleat-rt"
+TOML
+mv "$config/daemon.toml.new" "$config/daemon.toml"
+printf '{"source_dir": "%s", "after_install": "%s"}\n' "$lane/source" "$lane/bin/after-install" >"$config/fleet-follow.json"
+printf '{"name": "%s", "peer": "%s", "seed": %s}\n' "$name" "$peer" "$seed" >"$lane/lane.json"
+echo "setup-host: $name configured (peer $peer, seed $seed)"

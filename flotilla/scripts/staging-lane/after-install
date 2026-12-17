@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# The staging lane follower's `after_install` command: run the lane's scenario against the
+# generation just installed. Its exit status is the lane's health signal for that install.
+exec "$(dirname "$0")/scenario" --lane "$HOME/staging-lane/lane.json" --generation "${FLEET_GENERATION:-}"

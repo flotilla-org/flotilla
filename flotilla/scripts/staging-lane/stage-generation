@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""Stage a built Linux candidate as a generation the staging lane installs, without Forgejo.
+
+Reads build-candidate.sh's dist/ (the archive, its .sha256 and .json), checks the archive as
+lab-fleet-promote checks a candidate, names the generation as promotion does (completion time,
+run, flotilla and cleat commits) and writes its generation.json with promotion's own manifest
+builder, so the lane installs the same shape the fleet does. The package directory is laid out
+as `fleet-install --from` and a follower's `source_dir` read it: PACKAGES/<generation>/ holding
+generation.json and the archive with its checksum and metadata, plus any --extra files.
+
+Prints the generation's name.
+"""
+import argparse
+import datetime
+import hashlib
+import importlib.machinery
+import importlib.util
+import json
+import shutil
+import sys
+import tarfile
+from pathlib import Path
+
+CANDIDATES = Path(__file__).resolve().parent.parent.parent / "ci" / "fleet-candidates"
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(CANDIDATES))
+import generation_validation as validation  # noqa: E402
+
+PLATFORM = "linux-x86_64-gnu2.36"
+
+
+def load_promote():
+    loader = importlib.machinery.SourceFileLoader("lab_fleet_promote", str(CANDIDATES / "lab-fleet-promote"))
+    spec = importlib.util.spec_from_loader("lab_fleet_promote", loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+def candidate_manifest(archive):
+    root = f"fleet-candidate-{PLATFORM}"
+    with tarfile.open(archive, "r:gz") as bundle:
+        member = bundle.extractfile(f"{root}/manifest.json")
+        if member is None:
+            raise SystemExit(f"stage-generation: {archive} has no manifest.json")
+        return json.load(member)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--dist", required=True, type=Path)
+    parser.add_argument("--run", required=True, type=int)
+    parser.add_argument("--packages", required=True, type=Path)
+    parser.add_argument("--extra", action="append", default=[], type=Path)
+    args = parser.parse_args()
+    promote = load_promote()
+
+    archive_name = f"fleet-candidate-{PLATFORM}.tar.gz"
+    archive = args.dist / archive_name
+    metadata = json.loads((args.dist / f"{archive_name}.json").read_text())
+    sources = validation.require_sources(metadata.get("sources"))
+    archive_bytes = archive.read_bytes()
+    digest = hashlib.sha256(archive_bytes).hexdigest()
+    if metadata.get("sha256") != digest or (args.dist / f"{archive_name}.sha256").read_text() != f"{digest}  {archive_name}\n":
+        raise SystemExit("stage-generation: the archive does not match its checksum and metadata")
+    protocol = promote.inspect_inner_archive(archive_bytes, PLATFORM, sources)
+    manifest = candidate_manifest(archive)
+    if str(manifest.get("guest_tools_cohort")) != str(args.run):
+        raise SystemExit(f"stage-generation: the candidate was built for run {manifest.get('guest_tools_cohort')}, not {args.run}")
+
+    stopped = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+    run = {
+        "id": args.run,
+        "index_in_repo": args.run,
+        "workflow_id": "staging-lane",
+        "prettyref": "staging",
+        "commit_sha": sources["flotilla"],
+        "stopped": stopped.isoformat().replace("+00:00", "Z"),
+    }
+    candidate = {
+        "platform": PLATFORM,
+        "archive_name": archive_name,
+        "sha256": digest,
+        "size_bytes": len(archive_bytes),
+        "peer_protocol_version": protocol,
+        "actions_artifact": {"name": "staging-lane", "id": args.run},
+        "components": manifest.get("components") or validation.component_digests(manifest["files"]),
+    }
+    generation = promote.generation_id(run, sources)
+    document = promote.build_generation_manifest(run, sources, [candidate], generation)
+    document["artifact_provenance"] = {"transport": "staging-lane", "api_bound_to_run": False}
+    validation.validate_generation(document, generation, PLATFORM, require_installable=True)
+
+    package = args.packages / generation
+    package.mkdir(parents=True, exist_ok=False)
+    for name in (archive_name, f"{archive_name}.sha256", f"{archive_name}.json"):
+        shutil.copyfile(args.dist / name, package / name)
+    for extra in args.extra:
+        shutil.copy2(extra, package / extra.name)
+    (package / "generation.json").write_text(json.dumps(document, indent=2, sort_keys=True) + "\n")
+    print(generation)
+
+
+if __name__ == "__main__":
+    main()

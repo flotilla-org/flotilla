@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# Build a Linux generation for the staging lane from one commit of flotilla-org/flotilla, on the
+# build host, and stage it as a package directory the lane's hosts install from.
+#
+# The candidate is built by that commit's own ci/fleet-candidates/build-candidate.sh, as the
+# fleet-candidates workflow builds one; `stage-generation` then writes its generation.json as
+# lab-fleet-promote does, without Forgejo. The commit's dummy-fleet-catalog is built beside it for
+# the lane's scenario.
+#
+# Usage:
+#   build-generation --commit SHA --work DIR [--run N]
+#     [--mattpocock-skills SHA] [--rjw-skills SHA] [--path-prefix DIRS]
+#
+# --work holds a bare clone (repo.git), the orchestration tree (orch/), the build (cand/), a
+# Cargo target directory kept between builds (target/) and the staged packages
+# (packages/<generation>/). --run is the generation's run number (default: minutes since the
+# epoch, so later builds sort later). The skill pins default to the fleet's current ones.
+# --path-prefix is prepended to PATH for build tools the host keeps outside it (corepack, zig).
+# Zig packages come from upstream (FLEET_ZIG_PACKAGE_MIRROR=), so no mirror token is needed.
+# Prints the staged generation's name on its last line.
+set -euo pipefail
+
+usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit "${1:-2}"; }
+die() { echo "build-generation: $*" >&2; exit 1; }
+
+commit="" work="" run="" path_prefix=""
+mattpocock=823f27d38d82c6a1da91c6c8936d6edf6b6116f7
+rjw=7bdbf5a24b17d04526ba7cf3027019f6143032cd
+while (($#)); do
+  case "$1" in
+    --commit) commit=${2:?}; shift 2 ;;
+    --work) work=${2:?}; shift 2 ;;
+    --run) run=${2:?}; shift 2 ;;
+    --mattpocock-skills) mattpocock=${2:?}; shift 2 ;;
+    --rjw-skills) rjw=${2:?}; shift 2 ;;
+    --path-prefix) path_prefix=${2:?}; shift 2 ;;
+    -h|--help) usage 0 ;;
+    *) echo "build-generation: unknown argument $1" >&2; usage ;;
+  esac
+done
+[[ $commit =~ ^[0-9a-f]{40}$ ]] || die "--commit takes a full 40-character commit"
+[[ -n $work ]] || die "--work is required"
+[[ -z $run ]] && run=$(($(date +%s) / 60))
+[[ $run =~ ^[1-9][0-9]*$ ]] || die "--run takes a positive number"
+mkdir -p "$work"
+work=$(cd "$work" && pwd)
+[[ -z $path_prefix ]] || export PATH="$path_prefix:$PATH"
+
+started=$(date +%s)
+repo="$work/repo.git"
+[[ -d $repo ]] || git init -q --bare "$repo"
+git -C "$repo" fetch -q https://github.com/flotilla-org/flotilla.git "$commit"
+rm -rf "$work/orch"
+mkdir -p "$work/orch"
+git -C "$repo" archive "$commit" | tar -x -C "$work/orch"
+
+export FLEET_FLOTILLA_SHA="$commit" FLEET_MATTPOCOCK_SKILLS_SHA="$mattpocock" FLEET_RJW_SKILLS_SHA="$rjw"
+export FLEET_ZIG_PACKAGE_MIRROR= FORGEJO_RUN_ID="$run" CARGO_TARGET_DIR="$work/target"
+unset FLEET_CLEAT_SHA GITHUB_RUN_ID
+mkdir -p "$work/cand"
+(cd "$work/cand" && "$work/orch/flotilla/ci/fleet-candidates/build-candidate.sh")
+built=$(date +%s)
+
+# The scenario's catalog, from the same sources and target directory as the candidate.
+toolchain=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' "$work/cand/sources/tree/rust-toolchain.toml")
+(cd "$work/cand/sources/tree/flotilla" \
+  && RUSTUP_TOOLCHAIN="$toolchain" cargo build -q --release --locked -p flotilla-dummy-fleet --bin dummy-fleet-catalog)
+
+generation=$(python3 "$work/orch/flotilla/scripts/staging-lane/stage-generation" \
+  --dist "$work/cand/dist" --run "$run" --packages "$work/packages" \
+  --extra "$CARGO_TARGET_DIR/release/dummy-fleet-catalog")
+echo "build-generation: candidate $((built - started))s, total $(($(date +%s) - started))s"
+echo "$generation"

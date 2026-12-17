@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+"""The staging lane's scenario: the health signal for one install, driven from outside.
+
+Everything goes through the installed `flotilla` CLI against this host's daemon, and the peer's
+through ssh, as an operator would. Steps, each with a deadline:
+
+1. this daemon answers and names its local Host;
+2. the peer's Host is replicated here, and this Host there (replication both ways);
+3. the dummy fleet is seeded: on the seed host the dummy catalog (without its standing governor),
+   on every host a `dummy-crews-<host>` FulfilmentKind placing dummy vessels on itself;
+4. a `dummy-coder` convoy is dispatched on the Fleet project onto this host's FulfilmentKind;
+5. its crew opens a change request on the dummy forge and the convoy lands (phase Landed),
+   which needs the change request merged;
+6. the peer holds a replica of the convoy, Landed.
+
+Writes ~/staging-lane/results/<time>-<host>.json with each step's outcome and exits 0 only if
+every step passed.
+"""
+import argparse
+import datetime
+import json
+import os
+import shlex
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+LANE = Path.home() / "staging-lane"
+FLOTILLA = str(Path.home() / ".local/bin/flotilla")
+FLEET_PROJECT = "fleet"
+TEMPLATE = "dummy-coder"
+
+
+class StepFailed(Exception):
+    pass
+
+
+def run(argv, timeout=60):
+    result = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
+                            env={**os.environ, "FLOTILLA_CONTAINED_HOST_DAEMON": "1"})
+    return result.returncode, result.stdout, result.stderr
+
+
+def cli(*args, timeout=60):
+    return run([FLOTILLA, "--json", *args], timeout=timeout)
+
+
+def peer_cli(peer, *args, timeout=60):
+    command = " ".join(shlex.quote(part) for part in ["env", "FLOTILLA_CONTAINED_HOST_DAEMON=1", "~/.local/bin/flotilla", "--json", *args])
+    return run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", peer, command.replace("'~/.local/bin/flotilla'", "~/.local/bin/flotilla")],
+               timeout=timeout)
+
+
+def records(output):
+    try:
+        return [record for record in json.loads(output).get("records", []) if record.get("object")]
+    except (json.JSONDecodeError, AttributeError):
+        return []
+
+
+def until(deadline, check, what, interval=2):
+    last = None
+    while True:
+        try:
+            value = check()
+        except subprocess.TimeoutExpired as error:
+            value, last = None, f"timed out: {error}"
+        if value:
+            return value
+        if time.monotonic() >= deadline:
+            raise StepFailed(f"{what}: not by the deadline{f' ({last})' if last else ''}")
+        time.sleep(interval)
+
+
+class Scenario:
+    def __init__(self, lane, generation, deadline):
+        self.lane = lane
+        self.generation = generation
+        self.deadline = time.monotonic() + deadline
+        self.steps = []
+        self.started = datetime.datetime.now(datetime.timezone.utc)
+
+    def step(self, name, function):
+        began = time.monotonic()
+        try:
+            detail = function()
+            self.steps.append({"step": name, "passed": True, "seconds": round(time.monotonic() - began, 1), "detail": detail})
+            print(f"scenario: {name}: passed ({self.steps[-1]['seconds']}s) {detail if isinstance(detail, str) else ''}", flush=True)
+        except (StepFailed, subprocess.TimeoutExpired, OSError) as error:
+            self.steps.append({"step": name, "passed": False, "seconds": round(time.monotonic() - began, 1), "detail": str(error)})
+            print(f"scenario: {name}: FAILED: {error}", flush=True)
+            raise
+
+    def local_host(self):
+        def host():
+            code, out, _ = cli("resource", "list", "Host", "--local-only")
+            names = [record["object"]["metadata"]["name"] for record in records(out)] if code == 0 else []
+            return names[0] if len(names) == 1 else None
+        self.host = until(self.deadline, host, "this daemon's local Host")
+        code, out, err = run([FLOTILLA, "--version"])
+        self.version = out.strip()
+        return f"{self.host} ({self.version})"
+
+    def replication(self):
+        peer = self.lane["peer"]
+
+        def peer_host():
+            code, out, _ = peer_cli(peer, "resource", "list", "Host", "--local-only")
+            names = [record["object"]["metadata"]["name"] for record in records(out)] if code == 0 else []
+            return names[0] if len(names) == 1 else None
+        self.peer_host = until(self.deadline, peer_host, f"the peer {peer}'s local Host")
+
+        def holds(lister, name):
+            def check():
+                code, out, _ = lister("resource", "get", "Host", name, "--include-replicas")
+                return code == 0 and any(record["object"]["metadata"]["name"] == name for record in records(out))
+            return check
+        until(self.deadline, holds(cli, self.peer_host), f"a replica of the peer's Host {self.peer_host} here")
+        until(self.deadline, holds(lambda *args: peer_cli(peer, *args), self.host), f"a replica of this Host {self.host} on {peer}")
+        return f"{self.host} <-> {self.peer_host}"
+
+    def seed(self):
+        kind = f"dummy-crews-{self.lane['name']}"
+        applied = []
+        code, out, _ = cli("resource", "get", "FulfilmentKind", kind, "--include-replicas")
+        have_kind = code == 0 and bool(records(out))
+        code, out, _ = cli("resource", "get", "Project", FLEET_PROJECT, "--include-replicas")
+        have_project = code == 0 and bool(records(out))
+        if (self.lane.get("seed") and not have_project) or not have_kind:
+            emitter = self.catalog_emitter()
+            with tempfile.TemporaryDirectory(prefix="lane-catalog.") as directory:
+                code, out, err = run([emitter, "--host-ref", self.host, "--out-dir", directory])
+                if code:
+                    raise StepFailed(f"dummy-fleet-catalog failed: {err.strip()}")
+                for path in out.split():
+                    document = json.loads(Path(path).read_text())
+                    if document["kind"] == "FulfilmentKind":
+                        if have_kind:
+                            continue
+                        document["metadata"]["name"] = kind
+                        Path(path).write_text(json.dumps(document))
+                    elif not self.lane.get("seed") or have_project or document["kind"] == "ConvoyEnsure":
+                        # The standing governor is a long runner the lane does not want; the rest
+                        # is applied once, by the seed host.
+                        continue
+                    code, _, err = cli("resource", "apply", "--file", path)
+                    if code:
+                        raise StepFailed(f"applying {document['kind']} {document['metadata']['name']} failed: {err.strip()}")
+                    applied.append(f"{document['kind']}/{document['metadata']['name']}")
+
+        def ready():
+            code, out, _ = cli("resource", "get", "Host", self.host)
+            for record in records(out):
+                facts = ((record["object"].get("status") or {}).get("fulfilment_facts") or {}).get(kind) or {}
+                if "dummy" in (facts.get("harnesses") or {}):
+                    return True
+            return False
+        until(self.deadline, ready, f"Host {self.host} reporting the dummy harness for {kind}")
+        self.kind = kind
+        return f"applied {', '.join(applied) or 'nothing (already seeded)'}"
+
+    def catalog_emitter(self):
+        candidates = []
+        if self.generation:
+            candidates.append(LANE / "source/packages" / self.generation / "dummy-fleet-catalog")
+        candidates += sorted((LANE / "source/packages").glob("*/dummy-fleet-catalog"), reverse=True)
+        for candidate in candidates:
+            if candidate.is_file():
+                return str(candidate)
+        raise StepFailed("no dummy-fleet-catalog in ~/staging-lane/source/packages")
+
+    def dispatch(self):
+        stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d%H%M%S")
+        self.convoy = f"lane-{self.lane['name']}-{stamp}"
+        code, out, err = cli("convoy", self.convoy, "create", "--template", TEMPLATE, "--project", FLEET_PROJECT,
+                             "--ref", f"dummy/{self.convoy}", "--fulfilment", self.kind, timeout=120)
+        if code:
+            raise StepFailed(f"convoy create refused: {(err or out).strip()[-600:]}")
+        return self.convoy
+
+    def convoy_status(self, lister):
+        code, out, _ = lister("resource", "get", "Convoy", self.convoy, "--include-replicas")
+        found = records(out) if code == 0 else []
+        return (found[0]["object"].get("status") or {}) if found else None
+
+    def lands(self):
+        def landed():
+            status = self.convoy_status(cli) or {}
+            if status.get("phase") in ("Failed", "Abandoned"):
+                raise StepFailed(f"convoy {self.convoy} ended {status.get('phase')}: {status.get('message')}")
+            return status if status.get("phase") == "Landed" else None
+        status = until(self.deadline, landed, f"convoy {self.convoy} Landed")
+        self.convoy_record = status
+        text = json.dumps(status)
+        if "forge.dummy.invalid" not in text and "change_request" not in text and "pr" not in text:
+            raise StepFailed("the Landed convoy's status names no change request")
+        return f"{self.convoy} Landed"
+
+    def peer_replica(self):
+        peer = self.lane["peer"]
+        until(self.deadline, lambda: (self.convoy_status(lambda *args: peer_cli(peer, *args)) or {}).get("phase") == "Landed",
+              f"{peer}'s replica of {self.convoy} Landed")
+        return f"{peer} holds {self.convoy} Landed"
+
+    def run(self):
+        passed = False
+        try:
+            for name, function in (("daemon", self.local_host), ("replication", self.replication), ("seed", self.seed),
+                                   ("dispatch", self.dispatch), ("lands", self.lands), ("peer-replica", self.peer_replica)):
+                self.step(name, function)
+            passed = True
+        except (StepFailed, subprocess.TimeoutExpired, OSError):
+            pass
+        result = {
+            "host": self.lane["name"],
+            "peer": self.lane["peer"],
+            "generation": self.generation or None,
+            "version": getattr(self, "version", None),
+            "started": self.started.isoformat(),
+            "seconds": round((datetime.datetime.now(datetime.timezone.utc) - self.started).total_seconds(), 1),
+            "passed": passed,
+            "steps": self.steps,
+            "convoy": getattr(self, "convoy", None),
+            "convoy_status": getattr(self, "convoy_record", None),
+        }
+        results = LANE / "results"
+        results.mkdir(parents=True, exist_ok=True)
+        path = results / f"{self.started.strftime('%Y%m%dT%H%M%SZ')}-{self.lane['name']}.json"
+        path.write_text(json.dumps(result, indent=2) + "\n")
+        print(f"scenario: {'PASSED' if passed else 'FAILED'} in {result['seconds']}s; {path}", flush=True)
+        return passed
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--lane", default=str(LANE / "lane.json"))
+    parser.add_argument("--generation", default="")
+    parser.add_argument("--deadline", type=int, default=900, help="seconds for the whole scenario")
+    args = parser.parse_args()
+    lane = json.loads(Path(args.lane).read_text())
+    sys.exit(0 if Scenario(lane, args.generation, args.deadline).run() else 1)
+
+
+if __name__ == "__main__":
+    main()
