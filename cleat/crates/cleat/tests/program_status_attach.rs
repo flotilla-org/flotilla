@@ -214,7 +214,7 @@ fn silent_late_reply_and_overrides() {
         } else {
             // The first frame comes after raw mode. On macOS, entering raw mode waits for the
             // outer side to read pending output, so a detach sent before it is echoed and flushed.
-            outer.wait_for(b"[?2026h");
+            outer.wait_for(b"\x1b[?2026h");
         }
         // A read-visible marker proves normal input still reaches the child after the late reply.
         std::thread::sleep(Duration::from_millis(100));
