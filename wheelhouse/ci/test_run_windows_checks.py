@@ -20,7 +20,16 @@ CI = pathlib.Path(__file__).resolve().parent
 ROOT = CI.parent
 RUNNER = CI / "run-windows-checks.py"
 CHECKED_IN = CI / "windows-checks.toml"
-BUILD_YML = ROOT / ".github" / "workflows" / "build.yml"
+# build.yml in Wheelhouse's own repository; in the monorepo tree (flotilla-org/flotilla#4791)
+# the stage-1 tool moves it to the tree's root as wheelhouse-build.yml.
+BUILD_YML = next(
+    path
+    for path in (
+        ROOT / ".github" / "workflows" / "build.yml",
+        ROOT.parent / ".github" / "workflows" / "wheelhouse-build.yml",
+    )
+    if path.is_file()
+)
 
 
 def load_runner():
