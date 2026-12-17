@@ -13,7 +13,7 @@ fleet; its pass or fail is the lane's health signal. The scripts are in
 | `publish` | anywhere with ssh to the lane | copies a staged generation and the lane's scripts to each host, then moves their `staging` channel file |
 | `setup-host` | each lane host, once | writes `daemon.toml` (a `[dummy_fleet]`, no credentials), `fleet-follow.json` (`source_dir`, `after_install`) and `~/staging-lane/lane.json` |
 | `scenario` | each lane host | the health check, below |
-| `after-install` | (the follower's `after_install`) | runs `scenario` for the generation just installed |
+| `after-install` | (the follower's `after_install`) | waits (up to 10 minutes, following the peer's follower journal) for the peer to report the same generation installed, since `publish` wakes both hosts at once, then runs `scenario` for it |
 
 ## How a generation reaches the lane
 
