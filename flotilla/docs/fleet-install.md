@@ -624,6 +624,31 @@ uses batch-mode SSH and Proxmox guest-exec; tests use no SSH or live fleet.
 Every target needs `python3` on its non-interactive SSH/guest-exec PATH,
 including comte on macOS; an interactive shell-only PATH setup is insufficient.
 
+## Release-chain rehearsal
+
+Before a generation moves a channel the fleet follows, rehearse its chain on a
+rehearsal host (b3, b5) running the live generation (#4862):
+
+```bash
+scripts/rehearse-release-chain.py <generation> --source-root <checkout of its source> \
+  --project-map-url https://forgejo.lab.flotilla.work/robert/project-map.git
+```
+
+It runs every leg and fails naming each one that failed:
+
+| Leg | What runs |
+| --- | --- |
+| `old-installer` | The live generation's own `install.sh --canary <generation>`: the installer the fleet's followers run stages the generation and runs its canary, without activating it. |
+| `live-store` | The generation's CLI validates this host's records through the running daemon (`resource validate --from-daemon`), as an install does before it switches. |
+| `project-map` | The generation's CLI validates the real project-map's manifests (`--project-map-ref`, default `main`; `--project-map-path`, default `flotilla-manifests`) against its skill catalog. |
+| `release-hosts` | The pre-roll gate above checks the release hosts' installed bootstrap. |
+
+Promote, sign and finalize need no leg of their own here: they run from the
+run's own commit through `lab-release-bootstrap`. `FLEET_INSTALL_ROOT` and
+`XDG_CONFIG_HOME` select the fleet root and daemon configuration as for
+`fleet-install`. Local coverage is `python3 scripts/test-rehearse-release-chain.py`,
+also included in `scripts/test-fleet-install.sh`.
+
 ## Declared-query SQLite indexes and rollback (#3057)
 
 The declared-query migrations preserve resource bodies and support ordinary
