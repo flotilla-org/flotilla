@@ -139,7 +139,15 @@ async fn cleat_survives_ssh_loss_and_fresh_client_recovers() {
     fs::create_dir(cleat.root.path().join("empty-client")).expect("empty client home");
     let version = cleat.output(&["version"]).await;
     eprintln!("cleat provenance: {}", version.trim());
-    assert!(version.contains("00c072b207dc") && version.contains("vt ghostty"), "proof requires pinned functional cleat");
+    // ci/tender/build-cleat.sh records the revision it built beside the binary: the standalone pin,
+    // or the tree's commit in the monorepo tree (flotilla-org/flotilla#4791).
+    let provenance = fs::read_to_string(Path::new(&cleat.binary).with_file_name("provenance.txt"))
+        .expect("provision cleat with ci/tender/build-cleat.sh, which writes provenance.txt beside it");
+    let revision = provenance.lines().find_map(|line| line.strip_prefix("cleat_revision=")).expect("build-cleat.sh records cleat_revision");
+    assert!(
+        version.contains(&revision[..12]) && version.contains("vt ghostty"),
+        "proof requires the functional cleat build-cleat.sh built at {revision}"
+    );
     // Disable terminal echo: evidence must come from the service's response,
     // and each input appends exactly one line to an independent no-replay log.
     let log = cleat.root.path().join("inputs");
