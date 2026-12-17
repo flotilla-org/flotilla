@@ -40,8 +40,15 @@ OWN_FILES = ("ci/affected/", "ci/toolchain/")
 
 # Non-Cargo reads between projects of the tree (#4791): wheelhouse's native
 # build compiles against cleat's and jackstay's C ABIs and binnacle's sources,
-# and katzensteg builds cleat and jackstay. A selected source selects its reader.
-NON_RUST_READS = {"wheelhouse": ("cleat", "jackstay", "binnacle"), "katzensteg": ("cleat", "jackstay")}
+# katzensteg builds cleat and jackstay, and flotilla's launch contract
+# (ci/cleat-environment) and rigging's Tender-over-SSH proof build the tree's
+# cleat. A selected source selects its reader.
+NON_RUST_READS = {
+    "wheelhouse": ("cleat", "jackstay", "binnacle"),
+    "katzensteg": ("cleat", "jackstay"),
+    "flotilla": ("cleat",),
+    "rigging": ("cleat",),
+}
 
 # Repository files that a library reads on the tests' behalf, so no literal in
 # workspace code names them. Each maps to the dependency whose dependents read

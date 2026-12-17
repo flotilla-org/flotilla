@@ -82,12 +82,31 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
+      # The full target builds in Docker from the Cargo workspace root, which holds the lock and
+      # the toolchain: this repository's root, or the monorepo tree's with flotilla's code under
+      # flotilla/ (#4791, ci/fleet-candidates/source_layout.py). Written as expressions, which
+      # the stage-1 tool leaves as they are, rather than the paths it would put under flotilla/.
+      - name: Locate the Cargo workspace root
+        id: layout
+        run: |
+          if root=$(python3 ci/fleet-candidates/source_layout.py tree-of .); then
+            project=flotilla
+          else
+            root=$PWD
+            project=.
+          fi
+          {
+            echo "context=$root"
+            echo "dockerfile=$root/$project/tests/integration/docker/base/Dockerfile"
+            echo "project=$project"
+          } >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@v3
       - name: Build full integration base image
         uses: docker/build-push-action@v7
         with:
-          context: .
-          file: tests/integration/docker/base/Dockerfile
+          context: ${{ steps.layout.outputs.context }}
+          file: ${{ steps.layout.outputs.dockerfile }}
+          build-args: FLOTILLA_PROJECT_DIR=${{ steps.layout.outputs.project }}
           target: full
           push: false
 

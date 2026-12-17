@@ -50,7 +50,7 @@ The workflows step:
 `flotilla/ci/affected/selection.py --gate <project>` decides whether a project's jobs run:
 
 - Every project runs on an event that is not a pull request, or when an input every project reads changes: the lock, the root manifest, the toolchain, `.cargo/`, `.config/nextest.toml`, or flotilla's `ci/affected/` and `ci/toolchain/`.
-- Otherwise a project runs when a file beneath it changes, when a changed package or read file reaches one of its packages through Cargo's graph, or when a project it builds against outside Cargo changes (`NON_RUST_READS`: wheelhouse reads cleat, jackstay and binnacle; katzensteg reads cleat and jackstay).
+- Otherwise a project runs when a file beneath it changes, when a changed package or read file reaches one of its packages through Cargo's graph, or when a project it builds against outside Cargo changes (`NON_RUST_READS`: wheelhouse reads cleat, jackstay and binnacle; katzensteg reads cleat and jackstay; flotilla and rigging read cleat).
 - A change to a project's own workflow runs only that project.
 
 flotilla's own Test and Clippy job selection (`select-job.sh`) is narrowed to flotilla's packages in the tree.

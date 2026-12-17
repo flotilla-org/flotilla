@@ -107,7 +107,13 @@ jobs:
             echo "run=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if git diff --name-only "$BASE"...HEAD | grep -qE '^(scripts/|ci/|\.flotilla/|\.github/workflows/)'; then
+          # Paths as this repository names them: in the monorepo tree (#4791) the step runs in
+          # flotilla/, whose prefix goes; root files and other projects' paths keep theirs.
+          # A file, not a pipe: grep -q exits at the first match, and under this step's
+          # pipefail the writer's SIGPIPE on a long listing would read as no match.
+          changed="$RUNNER_TEMP/script-inputs"
+          git diff --name-only "$BASE"...HEAD | sed "s#^$(git rev-parse --show-prefix)##" > "$changed"
+          if grep -qE '^(scripts/|ci/|\.flotilla/|\.github/workflows/)' "$changed"; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
@@ -170,7 +176,10 @@ jobs:
         run: |
           if [ "$EVENT" = push ] || [ -z "$BASE" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
-          elif git diff --name-only "$BASE"...HEAD | grep -qE '^(crates/.*(terminal|cleat)|crates/flotilla-core/src/providers/discovery/|crates/flotilla-core/Cargo.toml|ci/cleat-environment/|ci/fork-actions/runtime/cleat/|ci/fleet-candidates/cleat-toolchain.sh|ci/toolchain/|rust-toolchain.toml|Cargo.toml|Cargo.lock|.github/workflows/ci.yml)'; then
+          # Paths as this repository names them (the tree's flotilla/ prefix goes, #4791). In the
+          # tree the contract builds the tree's own cleat/, so a change there is an input too.
+          elif git diff --name-only "$BASE"...HEAD | sed "s#^$(git rev-parse --show-prefix)##" > "$RUNNER_TEMP/launch-inputs" \
+            && grep -qE '^(cleat/|crates/.*(terminal|cleat)|crates/flotilla-core/src/providers/discovery/|crates/flotilla-core/Cargo.toml|ci/cleat-environment/|ci/fork-actions/runtime/cleat/|ci/fleet-candidates/cleat-toolchain.sh|ci/toolchain/|rust-toolchain.toml|Cargo.toml|Cargo.lock|.github/workflows/ci.yml)' "$RUNNER_TEMP/launch-inputs"; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
@@ -386,7 +395,11 @@ jobs:
             fi
           fi
           if [ -n "$BASE" ]; then
-            git diff --name-only "$BASE" HEAD > "$RUNNER_TEMP/changed-files"
+            # Paths as this repository names them: in the monorepo tree (#4791) the step runs in
+            # flotilla/, whose prefix goes; root files (the lock, the toolchain, this workflow)
+            # and other projects keep their names. The '*.rs' pathspec is relative to the step's
+            # directory, so the diff is flotilla's own Rust in either layout.
+            git diff --name-only "$BASE" HEAD | sed "s#^$(git rev-parse --show-prefix)##" > "$RUNNER_TEMP/changed-files"
             git diff "$BASE" HEAD -- '*.rs' > "$RUNNER_TEMP/changes.diff"
           else
             : > "$RUNNER_TEMP/changed-files"

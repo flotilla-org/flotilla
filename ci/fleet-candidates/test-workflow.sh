@@ -61,15 +61,19 @@ grep -Fq 'FLEET_ORCHESTRATION_SHA: ${{ forgejo.sha }}' "$workflow"
 grep -Fq 'FLEET_MATTPOCOCK_SKILLS_SHA: ${{ inputs.mattpocock_skills_sha }}' "$workflow"
 # shellcheck disable=SC2016
 grep -Fq 'FLEET_RJW_SKILLS_SHA: ${{ inputs.rjw_skills_sha }}' "$workflow"
-if [[ -n "$tree_root" ]]; then
-  test "$(grep -Fc 'type: string' "$workflow")" -eq 3
-  # One tree commit selects every program: no separate Cleat pin.
-  if grep -Eq 'cleat_sha|FLEET_CLEAT_SHA|cleat_pairing|flotilla-org/cleat' "$workflow"; then
-    echo 'fleet candidate workflow must build Cleat from the selected tree commit' >&2
-    exit 1
-  fi
-else
-  test "$(grep -Fc 'type: string' "$workflow")" -eq 4
+# One workflow for both layouts: flotilla's own repository pairs a flotilla-org/cleat pin,
+# while a tree commit builds its own Cleat. Both platform jobs find the orchestration
+# scripts by the orchestration checkout's layout, and the Linux job pairs Cleat only for a
+# repository commit.
+test "$(grep -Fc 'type: string' "$workflow")" -eq 4
+test "$(grep -Fc 'source_layout.py is-tree orchestration' "$workflow")" -eq 2
+# shellcheck disable=SC2016
+grep -Fq 'python3 "$FLEET_SCRIPTS/source_layout.py" is-tree "$FLEET_CHECKOUT"' "$workflow"
+# shellcheck disable=SC2016
+grep -Fq 'python3 "$FLEET_SCRIPTS/cleat_pairing.py" "$FLEET_CHECKOUT" "$FLEET_CLEAT_SHA"' "$workflow"
+if grep -Eq 'orchestration/(flotilla/)?ci/fleet-candidates/(setup-linux-toolchain|dependency_cache|cleat_pairing)' "$workflow"; then
+  echo 'fleet candidate workflow must reach its scripts through the located orchestration layout' >&2
+  exit 1
 fi
 # shellcheck disable=SC2016
 test "$(grep -Fc 'git -C orchestration fetch --depth=1 origin "$FLEET_ORCHESTRATION_SHA"' "$workflow")" -eq 2

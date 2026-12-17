@@ -330,9 +330,27 @@ class StepTest(TreeCase):
                 filters: .github/filters.yml
             """)
         self.assertEqual(job["steps"][1]["with"]["filters"],
-                         'web:\n  - "cleat/**"\n  - \'!cleat/crates/cli/**\'\n  - "!cleat/**/*.md"  # docs\n'
+                         'web:\n  - "{cleat/**,Cargo.lock,Cargo.toml,rust-toolchain.toml,.cargo/**,.config/nextest.toml}"\n'
+                         '  - \'!cleat/crates/cli/**\'\n  - "!cleat/**/*.md"  # docs\n'
                          "added:\n  - added|modified: cleat/src/**\n")
         self.assertEqual(job["steps"][2]["with"]["filters"], "cleat/.github/filters.yml")
+
+    def test_rust_cache_saves_the_projects_target(self):
+        # Behaviour: rust-cache's default workspace (`. -> target`) is the tree root's target/,
+        # which no job writes; it is told the root workspace and the project's target, with or
+        # without other inputs. A workflow naming its own workspaces stops the run.
+        job = self.job("cleat", """
+            - uses: actions/checkout@v4
+            - uses: Swatinem/rust-cache@v2
+            - uses: Swatinem/rust-cache@v2
+              with:
+                shared-key: clippy
+            """)
+        self.assertEqual(job["steps"][1]["with"]["workspaces"], ". -> cleat/target")
+        self.assertEqual(dict(job["steps"][2]["with"]), {"shared-key": "clippy", "workspaces": ". -> cleat/target"})
+        self.setUp()
+        with self.assertRaises(SystemExit):
+            self.job("cleat", "- uses: actions/checkout@v4\n- uses: Swatinem/rust-cache@v2\n  with:\n    workspaces: crates/x\n")
 
     def test_ungated_workflow_asks_cargo_for_the_projects_packages(self):
         # Behaviour: a workflow with no select job (dispatch, schedule, Forgejo) never names the

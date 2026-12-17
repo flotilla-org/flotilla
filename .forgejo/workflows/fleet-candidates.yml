@@ -4,11 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       flotilla_sha:
-        description: Exact 40-character commit from flotilla-org/flotilla
+        description: Exact 40-character commit from flotilla-org/flotilla, flotilla's own repository or the monorepo tree that builds every program
         required: true
         type: string
       cleat_sha:
-        description: Exact 40-character commit from flotilla-org/cleat, equal to or a descendant of the flotilla revision's CLEAT_NEW_REVISION; empty selects CLEAT_NEW_REVISION
+        description: Exact 40-character commit from flotilla-org/cleat, equal to or a descendant of the flotilla revision's CLEAT_NEW_REVISION; empty selects CLEAT_NEW_REVISION. Leave empty for a monorepo tree commit, which builds its own Cleat
         required: false
         type: string
       mattpocock_skills_sha:
@@ -54,35 +54,63 @@ jobs:
           test "$(git -C orchestration rev-parse FETCH_HEAD)" = "$FLEET_ORCHESTRATION_SHA"
           git -C orchestration checkout --detach FETCH_HEAD
 
+      - name: Locate the orchestration scripts
+        # This workflow runs from flotilla's own repository, its scripts under ci/, or from the
+        # monorepo tree (#4791), its scripts under flotilla/ci/ and the selected commit fetched to
+        # sources/tree as build-candidate.sh fetches it (ci/fleet-candidates/source_layout.py).
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f orchestration/flotilla/ci/fleet-candidates/source_layout.py ]] \
+            && python3 orchestration/flotilla/ci/fleet-candidates/source_layout.py is-tree orchestration; then
+            scripts=orchestration/flotilla/ci/fleet-candidates
+            checkout=sources/tree
+          else
+            scripts=orchestration/ci/fleet-candidates
+            checkout=sources/flotilla
+          fi
+          echo "FLEET_SCRIPTS=$scripts" >>"$GITHUB_ENV"
+          echo "FLEET_CHECKOUT=$checkout" >>"$GITHUB_ENV"
+
       - name: Fetch pinned dependency inputs
         id: dependency-inputs
         shell: bash
         run: |
           set -euo pipefail
-          source orchestration/ci/fleet-candidates/build-candidate.sh
-          fetch_exact https://github.com/flotilla-org/flotilla.git "$FLEET_FLOTILLA_SHA" "$PWD/sources/flotilla"
-          # Later steps and build-candidate.sh use the validated pin.
-          FLEET_CLEAT_SHA="$(python3 orchestration/ci/fleet-candidates/cleat_pairing.py sources/flotilla "$FLEET_CLEAT_SHA")"
-          echo "FLEET_CLEAT_SHA=$FLEET_CLEAT_SHA" >>"$GITHUB_ENV"
-          fetch_exact https://github.com/flotilla-org/cleat.git "$FLEET_CLEAT_SHA" "$PWD/sources/cleat"
-          key="$(python3 orchestration/ci/fleet-candidates/dependency_cache.py key sources)"
-          echo "key=$key" >>"$GITHUB_OUTPUT"
+          source "$FLEET_SCRIPTS/build-candidate.sh"
+          fetch_exact https://github.com/flotilla-org/flotilla.git "$FLEET_FLOTILLA_SHA" "$PWD/$FLEET_CHECKOUT"
+          if python3 "$FLEET_SCRIPTS/source_layout.py" is-tree "$FLEET_CHECKOUT"; then
+            # A tree commit builds its own Cleat; build-candidate.sh refuses any other pin.
+            cache_sources="$FLEET_CHECKOUT"
+            restore_keys=fleet-linux-v4-
+            cache_paths="$FLEET_CHECKOUT/target"$'\n'"$FLEET_CHECKOUT/cleat/.tools/ghostty-src/.zig-cache"
+          elif [[ "$FLEET_CHECKOUT" != sources/flotilla ]]; then
+            echo "the tree's orchestration builds tree commits; $FLEET_FLOTILLA_SHA is not one" >&2
+            exit 1
+          else
+            # Later steps and build-candidate.sh use the validated pin.
+            FLEET_CLEAT_SHA="$(python3 "$FLEET_SCRIPTS/cleat_pairing.py" "$FLEET_CHECKOUT" "$FLEET_CLEAT_SHA")"
+            echo "FLEET_CLEAT_SHA=$FLEET_CLEAT_SHA" >>"$GITHUB_ENV"
+            fetch_exact https://github.com/flotilla-org/cleat.git "$FLEET_CLEAT_SHA" "$PWD/sources/cleat"
+            cache_sources=sources
+            restore_keys=fleet-linux-v3-$'\n'fleet-linux-v2-
+            cache_paths=sources/flotilla/target$'\n'sources/cleat/target$'\n'sources/cleat/.tools/ghostty-src/.zig-cache
+          fi
+          echo "FLEET_CACHE_SOURCES=$cache_sources" >>"$GITHUB_ENV"
+          key="$(python3 "$FLEET_SCRIPTS/dependency_cache.py" key "$cache_sources")"
+          {
+            echo "key=$key"
+            printf 'restore-keys<<EOF\n%s\nEOF\n' "$restore_keys"
+            printf 'paths<<EOF\n.fleet-cache/toolchains\n.fleet-cache/cargo\n.fleet-cache/zig\n%s\nEOF\n' "$cache_paths"
+          } >>"$GITHUB_OUTPUT"
 
       - name: Restore dependency and compiler caches
         id: dependency-cache
         uses: https://code.forgejo.org/actions/cache/restore@6f8efc29b200d32929f49075959781ed54ec270c
         with:
-          path: |
-            .fleet-cache/toolchains
-            .fleet-cache/cargo
-            .fleet-cache/zig
-            sources/flotilla/target
-            sources/cleat/target
-            sources/cleat/.tools/ghostty-src/.zig-cache
+          path: ${{ steps.dependency-inputs.outputs.paths }}
           key: ${{ steps.dependency-inputs.outputs.key }}
-          restore-keys: |
-            fleet-linux-v3-
-            fleet-linux-v2-
+          restore-keys: ${{ steps.dependency-inputs.outputs.restore-keys }}
 
       - name: Build and verify the coordinated candidate
         env:
@@ -94,8 +122,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          source orchestration/ci/fleet-candidates/setup-linux-toolchain.sh
-          orchestration/ci/fleet-candidates/build-candidate.sh
+          source "$FLEET_SCRIPTS/setup-linux-toolchain.sh"
+          "$FLEET_SCRIPTS/build-candidate.sh"
 
       - name: Validate project-map manifests against the Linux candidate
         shell: bash
@@ -135,22 +163,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          source orchestration/ci/fleet-candidates/setup-linux-toolchain.sh
-          # Match build-candidate.sh: Cleat also builds with the Flotilla pin.
-          export RUSTUP_TOOLCHAIN="$(read_rust_pin "$PWD/sources/flotilla/rust-toolchain.toml")"
-          python3 orchestration/ci/fleet-candidates/dependency_cache.py prune sources
+          source "$FLEET_SCRIPTS/setup-linux-toolchain.sh"
+          # Match build-candidate.sh: Cleat also builds with the Flotilla pin (the tree's one pin).
+          export RUSTUP_TOOLCHAIN="$(read_rust_pin "$PWD/$FLEET_CHECKOUT/rust-toolchain.toml")"
+          python3 "$FLEET_SCRIPTS/dependency_cache.py" prune "$FLEET_CACHE_SOURCES"
 
       - name: Save dependency and compiler caches
         if: success() && steps.dependency-cache.outputs.cache-hit != 'true'
         uses: https://code.forgejo.org/actions/cache/save@6f8efc29b200d32929f49075959781ed54ec270c
         with:
-          path: |
-            .fleet-cache/toolchains
-            .fleet-cache/cargo
-            .fleet-cache/zig
-            sources/flotilla/target
-            sources/cleat/target
-            sources/cleat/.tools/ghostty-src/.zig-cache
+          path: ${{ steps.dependency-inputs.outputs.paths }}
           key: ${{ steps.dependency-inputs.outputs.key }}
 
   darwin:
@@ -186,7 +208,15 @@ jobs:
           # build-candidate.sh hands it only to Cleat's package fetch.
           FLEET_ZIG_PACKAGE_MIRROR_TOKEN: ${{ forgejo.token }}
         shell: /bin/bash -e {0}
-        run: orchestration/ci/fleet-candidates/build-candidate.sh
+        run: |
+          set -euo pipefail
+          # flotilla's own repository, or the monorepo tree with flotilla's scripts under flotilla/ (#4791).
+          if [[ -f orchestration/flotilla/ci/fleet-candidates/source_layout.py ]] \
+            && python3 orchestration/flotilla/ci/fleet-candidates/source_layout.py is-tree orchestration; then
+            orchestration/flotilla/ci/fleet-candidates/build-candidate.sh
+          else
+            orchestration/ci/fleet-candidates/build-candidate.sh
+          fi
 
       - name: Upload seven-day Darwin candidate
         uses: https://code.forgejo.org/actions/upload-artifact@a8a3f3ad30e3422c9c7b888a15615d19a852ae32

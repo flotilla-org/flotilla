@@ -49,6 +49,9 @@ POSIX_SHELLS = {"bash", "sh"}
 CARGO = r"\bcargo(?:\s+(?:\+\S+|--config\s+\S+))*"
 # Action inputs that name repository-relative paths (one per line).
 PATH_INPUTS = ("path", "cache-dependency-path", "files", "package_json_file", "add-paths")
+# The root inputs every project reads (selection.py's), which a project's own `**` covered
+# in its repository: a paths-filter `**` still matches them in the tree.
+ROOT_INPUTS = ("Cargo.lock", "Cargo.toml", "rust-toolchain.toml", ".cargo/**", ".config/nextest.toml")
 # A root file named by a relative path in a run script, as a whole shell word (an argument, a
 # quoted string, a redirection or an assignment's value). Inside a longer path, a regular
 # expression (`^(a|Cargo.lock)`) or a pattern it is a name, not a path, and is left alone.
@@ -196,7 +199,14 @@ class Rewriter:
 
         def item(match):
             quote, glob = match.group(3), match.group(4)
-            return match.group(1) + quote + self.path(glob) + quote + match.group(5)
+            if glob.strip() == "**":
+                # Everything in the repository, the lock and toolchain included: in the tree
+                # those are root files, so one brace glob names the project's files and them
+                # (one pattern, since `predicate-quantifier: every` ANDs a filter's patterns).
+                mapped = "{" + ",".join((f"{self.project}/**", *ROOT_INPUTS)) + "}"
+            else:
+                mapped = self.path(glob)
+            return match.group(1) + quote + mapped + quote + match.group(5)
 
         result = re.sub(r"(?m)^(\s*-\s+((?:[a-z]+\|?)+:\s+)?)(['\"]?)([^'\"\n#]+?)\3(\s*(?:#.*)?)$", item, value)
         return LiteralScalarString(result) if isinstance(value, LiteralScalarString) else result
@@ -373,6 +383,18 @@ class Rewriter:
                 if key in with_ and isinstance(with_[key], str):
                     value = with_[key]
                     with_[key] = self.join(value) if key == "working-directory" else self.path_lines(value)
+            if re.search(r"(^|/)Swatinem/rust-cache@", uses):
+                # rust-cache saves the target of each workspace it is given, `. -> target` by
+                # default: the tree root's target/, which no job writes. The one workspace is
+                # the root, and the project's target is CARGO_TARGET_DIR, <project>/target.
+                if "workspaces" in with_:
+                    raise SystemExit(f"{self.workflow}: rust-cache names its own workspaces; "
+                                     "map them to the root workspace and the project's target by hand")
+                if "with" not in step:
+                    step["with"] = CommentedMap()
+                    with_ = step["with"]
+                # First, so a comment after the step's last input stays where it was.
+                with_.insert(0, "workspaces", f". -> {self.project}/target")
             if re.search(r"(^|/)dorny/paths-filter@", uses) and isinstance(with_.get("filters"), str):
                 with_["filters"] = self.filters(with_["filters"])
             if re.search(r"(^|/)docker/build-push-action@", uses):

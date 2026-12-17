@@ -110,34 +110,35 @@ class DependencyCacheTests(unittest.TestCase):
         # Glue contract: restore/save use the computed key, and pruning gates save.
         project = Path(__file__).parents[2]
         tree = source_layout.tree_of(project)
-        # In the tree (#4791) the workflow lives at the tree root and fetches the tree
-        # to sources/tree; in flotilla's own repository it fetches sources/{flotilla,cleat}.
+        # In the tree (#4791) the workflow lives at the tree root; in flotilla's own
+        # repository at its root. It is the same file in either.
         workflow = ((tree or project) / '.forgejo/workflows/fleet-candidates.yml').read_text()
         self.assertEqual(workflow.count('key: ${{ steps.dependency-inputs.outputs.key }}'), 2)
         self.assertEqual(workflow.count("if: success() && steps.dependency-cache.outputs.cache-hit != 'true'"), 2)
         self.assertLess(workflow.index('Fetch pinned dependency inputs'), workflow.index('Restore dependency'))
         prune_step = workflow.split('      - name: Prune workspace artifacts before caching', 1)[1].split('      - name: Save dependency', 1)[0]
+        fetch = workflow.split('      - name: Fetch pinned dependency inputs', 1)[1].split('      - name: Restore dependency', 1)[0]
         restore = workflow.split('      - name: Restore dependency', 1)[1].split('      - name: Build', 1)[0]
         save = workflow.split('      - name: Save dependency', 1)[1]
-        if tree is None:
-            self.assertLess(workflow.index('dependency_cache.py prune sources'), workflow.index('actions/cache/save@'))
-            self.assertNotIn('fleet-linux-v1-', workflow)
-            # The builder overrides Cleat's pin with Flotilla's compiler; pruning
-            # must use that same installed compiler even when the pins differ.
-            self.assertIn('export RUSTUP_TOOLCHAIN="$(read_rust_pin "$PWD/sources/flotilla/rust-toolchain.toml")"', prune_step)
-            self.assertLess(prune_step.index('export RUSTUP_TOOLCHAIN='), prune_step.index('dependency_cache.py prune sources'))
-            return
-        self.assertLess(workflow.index('dependency_cache.py prune sources/tree'), workflow.index('actions/cache/save@'))
-        for retired in ('fleet-linux-v1-', 'fleet-linux-v2-', 'fleet-linux-v3-'):
-            self.assertNotIn(retired, workflow)
-        # Pruning uses the compiler the build installed: the tree's one pin.
-        self.assertIn('export RUSTUP_TOOLCHAIN="$(read_rust_pin "$PWD/sources/tree/rust-toolchain.toml")"', prune_step)
-        self.assertLess(prune_step.index('export RUSTUP_TOOLCHAIN='), prune_step.index('dependency_cache.py prune sources/tree'))
-        # Restore and save cache the same paths: the tree's one target directory.
+        # One workflow for both layouts: the fetch step keys the selected commit's layout, a
+        # tree commit's one workspace (v4) or a repository commit's flotilla and cleat (v3).
+        tree_branch, repository_branch = fetch.split('            # Later steps and build-candidate.sh use the validated pin.', 1)
+        self.assertIn('cache_sources="$FLEET_CHECKOUT"', tree_branch)
+        self.assertIn('restore_keys=fleet-linux-v4-', tree_branch)
+        self.assertIn('"$FLEET_CHECKOUT/target"', tree_branch)
+        self.assertNotIn('fleet-linux-v3-', tree_branch)
+        self.assertIn('cache_sources=sources', repository_branch)
+        self.assertIn('fleet-linux-v3-', repository_branch)
+        self.assertIn('sources/flotilla/target', repository_branch)
+        self.assertNotIn('fleet-linux-v1-', workflow)
+        self.assertLess(workflow.index('dependency_cache.py" prune "$FLEET_CACHE_SOURCES"'), workflow.index('actions/cache/save@'))
+        # The builder overrides Cleat's pin with Flotilla's compiler (the tree's one pin);
+        # pruning must use that same installed compiler even when the pins differ.
+        self.assertIn('export RUSTUP_TOOLCHAIN="$(read_rust_pin "$PWD/$FLEET_CHECKOUT/rust-toolchain.toml")"', prune_step)
+        self.assertLess(prune_step.index('export RUSTUP_TOOLCHAIN='), prune_step.index('dependency_cache.py" prune'))
+        # Restore and save cache the same paths, the ones the fetch step chose.
         for step in (restore, save):
-            self.assertIn('sources/tree/target', step)
-            self.assertNotIn('sources/flotilla/', step)
-            self.assertNotIn('sources/cleat/', step)
+            self.assertIn('path: ${{ steps.dependency-inputs.outputs.paths }}', step)
 
 
 if __name__ == '__main__':
