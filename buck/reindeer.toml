@@ -3,6 +3,8 @@ manifest_path = "third-party/Cargo.toml"
 third_party_dir = "third-party"
 precise_srcs = true
 include_top_level = false
+# Every crate gets the CARGO_* variables Cargo would set.
+cargo_env = true
 
 vendor = false
 
