@@ -68,12 +68,16 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "fearnought/crates/conversation-events",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
 rust_library(
     name = "fearnought",
-    srcs = glob(["crates/fearnought/**", "crates/conversation-events/fixtures/claude-code/**", "feeders/**"], exclude = ["crates/fearnought/target/**", "crates/fearnought/**/node_modules/**", "crates/fearnought/tests/**", "crates/fearnought/benches/**"]),
+    srcs = glob(["crates/fearnought/**"], exclude = ["crates/fearnought/target/**", "crates/fearnought/**/node_modules/**", "crates/fearnought/tests/**", "crates/fearnought/benches/**"]),
     crate = "fearnought",
     crate_root = "crates/fearnought/src/lib.rs",
     edition = "2021",
@@ -156,12 +160,16 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "fearnought/crates/fearnought",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
 rust_binary(
     name = "fearnought-bin-fearnought",
-    srcs = glob(["crates/fearnought/**", "crates/conversation-events/fixtures/claude-code/**", "feeders/**"], exclude = ["crates/fearnought/target/**", "crates/fearnought/**/node_modules/**", "crates/fearnought/tests/**", "crates/fearnought/benches/**"]),
+    srcs = glob(["crates/fearnought/**"], exclude = ["crates/fearnought/target/**", "crates/fearnought/**/node_modules/**", "crates/fearnought/tests/**", "crates/fearnought/benches/**"]),
     crate = "fearnought",
     crate_root = "crates/fearnought/src/main.rs",
     edition = "2021",
@@ -250,12 +258,16 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "fearnought/crates/fearnought",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
 rust_binary(
     name = "fearnought-bin-fearnought-test-feeder",
-    srcs = glob(["crates/fearnought/**", "crates/conversation-events/fixtures/claude-code/**", "feeders/**"], exclude = ["crates/fearnought/target/**", "crates/fearnought/**/node_modules/**", "crates/fearnought/tests/**", "crates/fearnought/benches/**"]),
+    srcs = glob(["crates/fearnought/**"], exclude = ["crates/fearnought/target/**", "crates/fearnought/**/node_modules/**", "crates/fearnought/tests/**", "crates/fearnought/benches/**"]),
     crate = "fearnought_test_feeder",
     crate_root = "crates/fearnought/src/bin/fearnought-test-feeder.rs",
     edition = "2021",
@@ -344,6 +356,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "fearnought/crates/fearnought",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -394,6 +410,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "fearnought/crates/fearnought",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -444,6 +464,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "fearnought/crates/fearnought",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -527,6 +551,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "fearnought/crates/fearnought-client",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -572,6 +600,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "fearnought/crates/fearnought-client",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -617,6 +649,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "fearnought/crates/fearnought-client",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 

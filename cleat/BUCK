@@ -4,7 +4,7 @@ load("//buck:defs.bzl", "incremental")
 
 rust_binary(
     name = "cleat-build-script-build",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**", "crates/cleat/tests/**", "crates/cleat/benches/**"]) + glob(["tools/conpty.toml", "tools/conpty-LICENSE.txt"]),
+    srcs = glob(["crates/cleat/**", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/synthetic.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**", "crates/cleat/tests/**", "crates/cleat/benches/**"]) + glob(["tools/conpty.toml", "tools/conpty-LICENSE.txt"]),
     crate = "build_script_build",
     crate_root = "crates/cleat/build.rs",
     edition = "2021",
@@ -74,7 +74,7 @@ buildscript_run(
 
 rust_library(
     name = "cleat",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**", "crates/cleat/tests/**", "crates/cleat/benches/**"]),
+    srcs = glob(["crates/cleat/**", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/synthetic.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**", "crates/cleat/tests/**", "crates/cleat/benches/**"]),
     crate = "cleat",
     crate_root = "crates/cleat/src/lib.rs",
     edition = "2021",
@@ -183,12 +183,16 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
 rust_binary(
     name = "cleat-bin-cleat",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**", "crates/cleat/tests/**", "crates/cleat/benches/**"]),
+    srcs = glob(["crates/cleat/**", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/synthetic.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**", "crates/cleat/tests/**", "crates/cleat/benches/**"]),
     crate = "cleat",
     crate_root = "crates/cleat/src/main.rs",
     edition = "2021",
@@ -302,6 +306,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -363,6 +371,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -424,6 +436,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -485,6 +501,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -546,6 +566,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -607,6 +631,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -668,6 +696,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -729,6 +761,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -790,6 +826,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -851,6 +891,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -912,6 +956,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -973,6 +1021,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1034,6 +1086,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1095,6 +1151,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1156,6 +1216,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1217,6 +1281,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1278,6 +1346,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1339,6 +1411,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1400,6 +1476,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1461,6 +1541,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1522,6 +1606,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1583,6 +1671,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1644,6 +1736,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1705,6 +1801,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1766,6 +1866,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1827,6 +1931,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1888,6 +1996,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1949,6 +2061,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2010,6 +2126,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2071,6 +2191,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2132,6 +2256,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2193,6 +2321,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2254,6 +2386,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2315,6 +2451,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2376,6 +2516,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2437,6 +2581,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2498,6 +2646,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2559,6 +2711,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2620,6 +2776,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2686,6 +2846,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/terminal-screen",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2721,6 +2885,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/terminal-screen",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2756,6 +2924,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/terminal-screen",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2791,5 +2963,9 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/terminal-screen",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )

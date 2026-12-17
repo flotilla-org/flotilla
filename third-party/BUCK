@@ -18877,7 +18877,10 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PATCH": "0",
         "CARGO_PKG_VERSION_PRE": "",
     },
-    features = ["std"],
+    features = [
+        "complex-scripts",
+        "std",
+    ],
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
@@ -19012,7 +19015,10 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PATCH": "0",
         "CARGO_PKG_VERSION_PRE": "",
     },
-    features = ["std"],
+    features = [
+        "complex-scripts",
+        "std",
+    ],
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),

@@ -3,3 +3,4 @@
 /target/
 /buck-out/
 /.tools/
+/rust-project.json

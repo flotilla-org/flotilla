@@ -37,6 +37,14 @@ want = {}
 for mid in ws:
     member = pk[mid]
     node = res[mid]
+    # Features the member's own enabled features turn on in a dependency
+    # (`complex-scripts = ["parley/complex-scripts"]`).
+    forwarded = collections.defaultdict(set)
+    for feature in node["features"]:
+        for value in member["features"].get(feature, []):
+            if "/" in value:
+                dep_key, dep_feature = value.split("/", 1)
+                forwarded[dep_key.rstrip("?")].add(dep_feature)
     for dep in member["dependencies"]:
         if dep.get("path"):
             continue
@@ -57,6 +65,7 @@ for mid in ws:
             key = (p["name"], p["version"], p["source"])
             entry = want.setdefault(key, {"features": set(), "default": False, "targets": set()})
             entry["features"].update(dep["features"])
+            entry["features"].update(forwarded.get(dep.get("rename") or dep["name"], ()))
             entry["default"] |= dep["uses_default_features"]
             entry["targets"].add(dep.get("target"))
 

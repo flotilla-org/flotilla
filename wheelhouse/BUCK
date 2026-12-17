@@ -72,6 +72,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-accesskit",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -211,6 +215,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-arrangement-oracle",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -251,6 +259,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-arrangement-oracle",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -291,12 +303,16 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-arrangement-oracle",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
 rust_library(
     name = "wheelhouse-core",
-    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/**", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**", "crates/wheelhouse-core/tests/**", "crates/wheelhouse-core/benches/**"]),
+    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/**", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "templates/flotilla-default.kdl"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**", "crates/wheelhouse-core/tests/**", "crates/wheelhouse-core/benches/**"]),
     crate = "wheelhouse_core",
     crate_root = "crates/wheelhouse-core/src/lib.rs",
     edition = "2021",
@@ -369,12 +385,16 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
 rust_binary(
     name = "wheelhouse-core-bin-wheelhouse-replay",
-    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/**", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**", "crates/wheelhouse-core/tests/**", "crates/wheelhouse-core/benches/**"]),
+    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/**", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "templates/flotilla-default.kdl"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**", "crates/wheelhouse-core/tests/**", "crates/wheelhouse-core/benches/**"]),
     crate = "wheelhouse_replay",
     crate_root = "crates/wheelhouse-core/src/bin/wheelhouse-replay.rs",
     edition = "2021",
@@ -452,6 +472,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -495,6 +519,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -538,6 +566,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -581,6 +613,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -624,6 +660,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -667,6 +707,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -710,6 +754,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -753,6 +801,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -796,6 +848,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -839,6 +895,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -882,6 +942,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -925,6 +989,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -968,6 +1036,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1011,6 +1083,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1054,6 +1130,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1097,6 +1177,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1140,6 +1224,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1183,6 +1271,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1226,12 +1318,16 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
 rust_library(
     name = "wheelhouse-ffi",
-    srcs = glob(["crates/wheelhouse-ffi/**", "crates/wheelhouse-core/tests/fixtures/abbreviation.kdl", "crates/wheelhouse-core/tests/fixtures/sidebar.kdl", "crates/wheelhouse-text/benches/common/**", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "fixtures/subject-entities.jsonl", "fixtures/typed-detail.jsonl", "templates/flotilla-default.kdl"], exclude = ["crates/wheelhouse-ffi/target/**", "crates/wheelhouse-ffi/**/node_modules/**", "crates/wheelhouse-ffi/tests/**", "crates/wheelhouse-ffi/benches/**"]),
+    srcs = glob(["crates/wheelhouse-ffi/**", "crates/wheelhouse-core/tests/fixtures/abbreviation.kdl", "crates/wheelhouse-core/tests/fixtures/sidebar.kdl", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "fixtures/subject-entities.jsonl", "fixtures/typed-detail.jsonl", "templates/flotilla-default.kdl"], exclude = ["crates/wheelhouse-ffi/target/**", "crates/wheelhouse-ffi/**/node_modules/**", "crates/wheelhouse-ffi/tests/**", "crates/wheelhouse-ffi/benches/**"]),
     crate = "wheelhouse_ffi",
     crate_root = "crates/wheelhouse-ffi/src/lib.rs",
     edition = "2021",
@@ -1322,6 +1418,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-ffi",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1374,6 +1474,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-ffi",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1426,6 +1530,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-ffi",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1478,6 +1586,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-ffi",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1530,6 +1642,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-ffi",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1598,6 +1714,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-git-watcher",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1671,12 +1791,16 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-git-watcher",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
 rust_binary(
     name = "wheelhouse-glyph-cache-build-script-build",
-    srcs = glob(["crates/wheelhouse-glyph-cache/**", "data/NotoColorEmoji.ttf"], exclude = ["crates/wheelhouse-glyph-cache/target/**", "crates/wheelhouse-glyph-cache/**/node_modules/**", "crates/wheelhouse-glyph-cache/tests/**", "crates/wheelhouse-glyph-cache/benches/**"]) + glob(["native/src/**"]),
+    srcs = glob(["crates/wheelhouse-glyph-cache/**"], exclude = ["crates/wheelhouse-glyph-cache/target/**", "crates/wheelhouse-glyph-cache/**/node_modules/**", "crates/wheelhouse-glyph-cache/tests/**", "crates/wheelhouse-glyph-cache/benches/**"]) + glob(["native/src/**"]),
     crate = "build_script_build",
     crate_root = "crates/wheelhouse-glyph-cache/build.rs",
     edition = "2021",
@@ -1741,7 +1865,7 @@ buildscript_run(
 
 rust_library(
     name = "wheelhouse-glyph-cache",
-    srcs = glob(["crates/wheelhouse-glyph-cache/**", "data/NotoColorEmoji.ttf"], exclude = ["crates/wheelhouse-glyph-cache/target/**", "crates/wheelhouse-glyph-cache/**/node_modules/**", "crates/wheelhouse-glyph-cache/tests/**", "crates/wheelhouse-glyph-cache/benches/**"]),
+    srcs = glob(["crates/wheelhouse-glyph-cache/**"], exclude = ["crates/wheelhouse-glyph-cache/target/**", "crates/wheelhouse-glyph-cache/**/node_modules/**", "crates/wheelhouse-glyph-cache/tests/**", "crates/wheelhouse-glyph-cache/benches/**"]),
     crate = "wheelhouse_glyph_cache",
     crate_root = "crates/wheelhouse-glyph-cache/src/lib.rs",
     edition = "2021",
@@ -1806,6 +1930,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-glyph-cache",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1844,6 +1972,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-glyph-cache",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1882,6 +2014,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-glyph-cache",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1920,6 +2056,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-glyph-cache",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1958,12 +2098,16 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-glyph-cache",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
 rust_library(
     name = "wheelhouse-html",
-    srcs = glob(["crates/wheelhouse-html/**", "crates/wheelhouse-core/tests/fixtures/sidebar.jsonl", "crates/wheelhouse-core/tests/fixtures/sidebar.kdl"], exclude = ["crates/wheelhouse-html/target/**", "crates/wheelhouse-html/**/node_modules/**", "crates/wheelhouse-html/tests/**", "crates/wheelhouse-html/benches/**"]),
+    srcs = glob(["crates/wheelhouse-html/**"], exclude = ["crates/wheelhouse-html/target/**", "crates/wheelhouse-html/**/node_modules/**", "crates/wheelhouse-html/tests/**", "crates/wheelhouse-html/benches/**"]),
     crate = "wheelhouse_html",
     crate_root = "crates/wheelhouse-html/src/lib.rs",
     edition = "2021",
@@ -2027,12 +2171,16 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-html",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
 rust_binary(
     name = "wheelhouse-html-bin-wheelhouse-html",
-    srcs = glob(["crates/wheelhouse-html/**", "crates/wheelhouse-core/tests/fixtures/sidebar.jsonl", "crates/wheelhouse-core/tests/fixtures/sidebar.kdl"], exclude = ["crates/wheelhouse-html/target/**", "crates/wheelhouse-html/**/node_modules/**", "crates/wheelhouse-html/tests/**", "crates/wheelhouse-html/benches/**"]),
+    srcs = glob(["crates/wheelhouse-html/**"], exclude = ["crates/wheelhouse-html/target/**", "crates/wheelhouse-html/**/node_modules/**", "crates/wheelhouse-html/tests/**", "crates/wheelhouse-html/benches/**"]),
     crate = "wheelhouse_html",
     crate_root = "crates/wheelhouse-html/src/main.rs",
     edition = "2021",
@@ -2101,6 +2249,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-html",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2139,6 +2291,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-html",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2228,6 +2384,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-ingress",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2309,6 +2469,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-rich-text",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2376,6 +2540,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-stream",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2445,12 +2613,16 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-surface",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
 rust_library(
     name = "wheelhouse-tables",
-    srcs = glob(["crates/wheelhouse-tables/**", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl"], exclude = ["crates/wheelhouse-tables/target/**", "crates/wheelhouse-tables/**/node_modules/**", "crates/wheelhouse-tables/tests/**", "crates/wheelhouse-tables/benches/**"]),
+    srcs = glob(["crates/wheelhouse-tables/**"], exclude = ["crates/wheelhouse-tables/target/**", "crates/wheelhouse-tables/**/node_modules/**", "crates/wheelhouse-tables/tests/**", "crates/wheelhouse-tables/benches/**"]),
     crate = "wheelhouse_tables",
     crate_root = "crates/wheelhouse-tables/src/lib.rs",
     edition = "2021",
@@ -2537,6 +2709,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2586,6 +2762,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2635,6 +2815,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2684,6 +2868,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2733,6 +2921,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2782,6 +2974,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2831,6 +3027,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2880,6 +3080,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2929,6 +3133,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2978,6 +3186,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -3027,6 +3239,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -3099,6 +3315,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-terminal",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -3171,12 +3391,16 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-testkit",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
 rust_library(
     name = "wheelhouse-text",
-    srcs = glob(["crates/wheelhouse-text/**", "data/**"], exclude = ["crates/wheelhouse-text/target/**", "crates/wheelhouse-text/**/node_modules/**", "crates/wheelhouse-text/tests/**", "crates/wheelhouse-text/benches/**"]),
+    srcs = glob(["crates/wheelhouse-text/**"], exclude = ["crates/wheelhouse-text/target/**", "crates/wheelhouse-text/**/node_modules/**", "crates/wheelhouse-text/tests/**", "crates/wheelhouse-text/benches/**"]),
     crate = "wheelhouse_text",
     crate_root = "crates/wheelhouse-text/src/lib.rs",
     edition = "2021",
@@ -3249,6 +3473,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-text",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -3291,6 +3519,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-text",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -3333,6 +3565,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-text",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -3375,6 +3611,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-text",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -3417,6 +3657,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-text",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -3492,6 +3736,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tui",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -3568,5 +3816,9 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-wasm",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )

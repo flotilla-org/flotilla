@@ -85,7 +85,7 @@ path = "lib.rs"
 "opentelemetry" = {version = "=0.33.1", default-features = false, features = ["metrics", "trace"]}
 "opentelemetry-otlp" = {version = "=0.33.1", default-features = false, features = ["http-proto", "reqwest-blocking-client", "trace"]}
 "opentelemetry_sdk" = {version = "=0.33.1", default-features = false, features = ["metrics", "trace"]}
-"parley" = {version = "=0.12.0", default-features = false, features = ["std"]}
+"parley" = {version = "=0.12.0", default-features = false, features = ["complex-scripts", "std"]}
 "percent-encoding" = {version = "=2.3.2"}
 "pkg-config" = {version = "=0.3.34"}
 "png-0_17" = {version = "=0.17.16", package = "png"}

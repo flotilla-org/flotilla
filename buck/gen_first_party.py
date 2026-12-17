@@ -61,6 +61,13 @@ BUILDSCRIPT_INPUTS = {
     "wheelhouse-glyph-cache": ["wheelhouse/native/src/**"],
 }
 
+# Files a crate's tests read at run time through paths the generator cannot
+# see (computed rather than literal), project-relative.
+TEST_INPUTS = {
+    "flotilla-fake-forge": ["crates/flotilla-forgejo-providers/src/fixtures/**"],
+    "xtask": ["apps/macos/bundle/**"],
+}
+
 # What a build script reads from Git or Cargo under Cargo comes from Buck:
 # the tree commit is stamped with `-c flotilla.tree_commit=<sha>` (an unstamped
 # build names the all-zero commit), and the binaries' build id is a digest of
@@ -174,29 +181,42 @@ FILE_RELATIVE_RE = re.compile(r'(?:include(?:_str|_bytes)?!\s*\(\s*"([^"]+)"|#\[
 CRATE_RELATIVE_RE = re.compile(r'"/?(\.\./[^"\s{}]*)"')
 
 
-def outside_paths(crate_dir, proj_dir, owned):
-    """Package-relative paths a crate's sources name outside what `owned` covers."""
+def outside_paths(crate_dir, proj_dir, owned, skip=()):
+    """Package-relative paths a crate's sources name outside what `owned` covers.
+
+    Follows modules pulled in from elsewhere by #[path] or include!: their
+    "../..." literals are relative to this crate, whose CARGO_MANIFEST_DIR
+    they see. `skip` names subdirectories of the crate not to scan (tests/
+    for the library's own sources).
+    """
     found = set()
+    todo = []
     for dirpath, dirnames, filenames in os.walk(crate_dir):
-        dirnames[:] = [d for d in dirnames if d not in ("target", "node_modules") and os.path.join(dirpath, d) not in MEMBER_DIRS]
-        for f in filenames:
-            if not f.endswith(".rs"):
+        dirnames[:] = [d for d in dirnames if d not in ("target", "node_modules") and os.path.join(dirpath, d) not in MEMBER_DIRS
+                       and os.path.relpath(os.path.join(dirpath, d), crate_dir) not in skip]
+        todo += [os.path.join(dirpath, f) for f in filenames if f.endswith(".rs")]
+    seen = set()
+    while todo:
+        src = todo.pop()
+        if src in seen:
+            continue
+        seen.add(src)
+        try:
+            text = open(src, encoding="utf-8").read()
+        except (UnicodeDecodeError, OSError):
+            continue
+        dirpath = os.path.dirname(src)
+        candidates = [os.path.join(dirpath, m.group(1) or m.group(2)) for m in FILE_RELATIVE_RE.finditer(text)]
+        candidates += [os.path.join(crate_dir, m.group(1)) for m in CRATE_RELATIVE_RE.finditer(text)]
+        for target in candidates:
+            target = os.path.normpath(target)
+            if not target.startswith(proj_dir + os.sep) or not os.path.exists(target) or owned(target):
                 continue
-            src = os.path.join(dirpath, f)
-            try:
-                text = open(src, encoding="utf-8").read()
-            except UnicodeDecodeError:
-                continue
-            candidates = [os.path.join(dirpath, m.group(1) or m.group(2)) for m in FILE_RELATIVE_RE.finditer(text)]
-            candidates += [os.path.join(crate_dir, m.group(1)) for m in CRATE_RELATIVE_RE.finditer(text)]
-            for target in candidates:
-                target = os.path.normpath(target)
-                if not target.startswith(proj_dir + os.sep) or not os.path.exists(target) or owned(target):
-                    continue
-                if target.endswith(".rs"):
-                    # A module pulled in by #[path] brings its own submodules.
-                    target = os.path.dirname(target)
-                found.add(os.path.relpath(target, proj_dir))
+            if target.endswith(".rs"):
+                # A module pulled in by #[path] brings its own submodules.
+                target = os.path.dirname(target)
+                todo += [os.path.join(target, f) for f in os.listdir(target) if f.endswith(".rs")]
+            found.add(os.path.relpath(target, proj_dir))
     out = []
     for path in sorted(found):
         out.append(path + "/**" if os.path.isdir(os.path.join(proj_dir, path)) else path)
@@ -277,9 +297,9 @@ for pid in sorted(ws, key=lambda i: pk[i]["name"]):
         owned_lib = lambda t: t.startswith(crate_dir + os.sep) and not any(t.startswith(d + os.sep) for d in MEMBER_DIRS if d != crate_dir)
     lib_ex = junk + nested + ([f"{prefix}tests/**", f"{prefix}benches/**"] if prefix else [])
     test_ex = junk + nested
-    extra = outside_paths(crate_dir, proj_dir, owned_lib)
-    lib_srcs = glob_expr(lib_in + extra, lib_ex)
-    test_srcs = glob_expr(test_in + extra, test_ex)
+    owned_test = lambda t: owned_lib(t) or t.startswith(os.path.join(crate_dir, "tests") + os.sep)
+    lib_srcs = glob_expr(lib_in + outside_paths(crate_dir, proj_dir, owned_lib, skip=("tests", "benches")), lib_ex)
+    test_srcs = glob_expr(test_in + outside_paths(crate_dir, proj_dir, owned_test) + TEST_INPUTS.get(name, []), test_ex)
 
     env = {
         "CARGO_MANIFEST_DIR": cdir,
@@ -379,12 +399,16 @@ buildscript_run(
     env = {fmt_dict(tenv)},
     rustc_flags = {fmt_list(rustc_flags + (flags or []))},
     deps = {fmt_list(deps)},
-    named_deps = {fmt_dict(ndeps)},{extra}
+    named_deps = {fmt_dict(ndeps)},{extra}{test_run_env if rule == "rust_test" else ""}
     visibility = ["PUBLIC"],
 )
 """)
 
     incremental = "\n    incremental_enabled = incremental(),"
+    # A test runs from the tree's root. Cargo also sets CARGO_MANIFEST_DIR when
+    # it runs one; insta finds its snapshots from INSTA_WORKSPACE_ROOT instead
+    # of running `cargo metadata`.
+    test_run_env = "\n    run_env = " + fmt_dict({"CARGO_MANIFEST_DIR": rel(crate_dir), "INSTA_WORKSPACE_ROOT": "."}) + ","
     if lt:
         summary["libraries"] += 1
         proc = "proc-macro" in lt["kind"]

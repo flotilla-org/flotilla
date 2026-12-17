@@ -4,7 +4,7 @@ load("//buck:defs.bzl", "incremental")
 
 rust_binary(
     name = "drydock-build-script-build",
-    srcs = glob(["crates/drydock/**", "crates/drydock-host/tests/support/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**", "crates/drydock/tests/**", "crates/drydock/benches/**"]),
+    srcs = glob(["crates/drydock/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**", "crates/drydock/tests/**", "crates/drydock/benches/**"]),
     crate = "build_script_build",
     crate_root = "crates/drydock/build.rs",
     edition = "2024",
@@ -67,7 +67,7 @@ buildscript_run(
 
 rust_library(
     name = "drydock",
-    srcs = glob(["crates/drydock/**", "crates/drydock-host/tests/support/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**", "crates/drydock/tests/**", "crates/drydock/benches/**"]),
+    srcs = glob(["crates/drydock/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**", "crates/drydock/tests/**", "crates/drydock/benches/**"]),
     crate = "drydock",
     crate_root = "crates/drydock/src/lib.rs",
     edition = "2024",
@@ -208,12 +208,16 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
 rust_binary(
     name = "drydock-bin-drydock",
-    srcs = glob(["crates/drydock/**", "crates/drydock-host/tests/support/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**", "crates/drydock/tests/**", "crates/drydock/benches/**"]),
+    srcs = glob(["crates/drydock/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**", "crates/drydock/tests/**", "crates/drydock/benches/**"]),
     crate = "drydock",
     crate_root = "crates/drydock/src/main.rs",
     edition = "2024",
@@ -360,12 +364,16 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
 rust_binary(
     name = "drydock-bin-drydockd",
-    srcs = glob(["crates/drydock/**", "crates/drydock-host/tests/support/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**", "crates/drydock/tests/**", "crates/drydock/benches/**"]),
+    srcs = glob(["crates/drydock/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**", "crates/drydock/tests/**", "crates/drydock/benches/**"]),
     crate = "drydockd",
     crate_root = "crates/drydock/src/bin/drydockd.rs",
     edition = "2024",
@@ -512,6 +520,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -591,6 +603,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -670,6 +686,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -749,6 +769,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -828,6 +852,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -907,6 +935,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -986,6 +1018,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1065,6 +1101,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1144,6 +1184,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1223,6 +1267,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1302,6 +1350,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1381,6 +1433,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1460,6 +1516,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1539,6 +1599,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1618,6 +1682,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1697,12 +1765,16 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
 rust_library(
     name = "drydock-agent",
-    srcs = glob(["crates/drydock-agent/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock-agent/target/**", "crates/drydock-agent/**/node_modules/**", "crates/drydock-agent/tests/**", "crates/drydock-agent/benches/**"]),
+    srcs = glob(["crates/drydock-agent/**"], exclude = ["crates/drydock-agent/target/**", "crates/drydock-agent/**/node_modules/**", "crates/drydock-agent/tests/**", "crates/drydock-agent/benches/**"]),
     crate = "drydock_agent",
     crate_root = "crates/drydock-agent/src/lib.rs",
     edition = "2024",
@@ -1838,12 +1910,16 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
 rust_binary(
     name = "drydock-agent-bin-drydock-agent",
-    srcs = glob(["crates/drydock-agent/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock-agent/target/**", "crates/drydock-agent/**/node_modules/**", "crates/drydock-agent/tests/**", "crates/drydock-agent/benches/**"]),
+    srcs = glob(["crates/drydock-agent/**"], exclude = ["crates/drydock-agent/target/**", "crates/drydock-agent/**/node_modules/**", "crates/drydock-agent/tests/**", "crates/drydock-agent/benches/**"]),
     crate = "drydock_agent",
     crate_root = "crates/drydock-agent/src/main.rs",
     edition = "2024",
@@ -1984,6 +2060,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2058,6 +2138,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2132,6 +2216,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2206,6 +2294,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2280,6 +2372,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2354,6 +2450,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2428,6 +2528,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2502,6 +2606,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2576,6 +2684,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2650,6 +2762,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2724,6 +2840,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2798,6 +2918,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2872,6 +2996,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2946,6 +3074,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -3020,6 +3152,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -3094,6 +3230,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -3168,12 +3308,16 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
 rust_library(
     name = "drydock-client",
-    srcs = glob(["crates/drydock-client/**", "openapi.json"], exclude = ["crates/drydock-client/target/**", "crates/drydock-client/**/node_modules/**", "crates/drydock-client/tests/**", "crates/drydock-client/benches/**"]),
+    srcs = glob(["crates/drydock-client/**"], exclude = ["crates/drydock-client/target/**", "crates/drydock-client/**/node_modules/**", "crates/drydock-client/tests/**", "crates/drydock-client/benches/**"]),
     crate = "drydock_client",
     crate_root = "crates/drydock-client/src/lib.rs",
     edition = "2024",
@@ -3281,12 +3425,16 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-client",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
 rust_binary(
     name = "drydock-client-bin-generate-openapi",
-    srcs = glob(["crates/drydock-client/**", "openapi.json"], exclude = ["crates/drydock-client/target/**", "crates/drydock-client/**/node_modules/**", "crates/drydock-client/tests/**", "crates/drydock-client/benches/**"]),
+    srcs = glob(["crates/drydock-client/**"], exclude = ["crates/drydock-client/target/**", "crates/drydock-client/**/node_modules/**", "crates/drydock-client/tests/**", "crates/drydock-client/benches/**"]),
     crate = "generate_openapi",
     crate_root = "crates/drydock-client/src/bin/generate-openapi.rs",
     edition = "2024",
@@ -3399,6 +3547,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-client",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -3461,6 +3613,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-client",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -3523,12 +3679,16 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-client",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
 rust_library(
     name = "drydock-host",
-    srcs = glob(["crates/drydock-host/**", "tools/auth-audit.py", "tools/recipe-probe.py"], exclude = ["crates/drydock-host/target/**", "crates/drydock-host/**/node_modules/**", "crates/drydock-host/tests/**", "crates/drydock-host/benches/**"]),
+    srcs = glob(["crates/drydock-host/**"], exclude = ["crates/drydock-host/target/**", "crates/drydock-host/**/node_modules/**", "crates/drydock-host/tests/**", "crates/drydock-host/benches/**"]),
     crate = "drydock_host",
     crate_root = "crates/drydock-host/src/lib.rs",
     edition = "2024",
@@ -3682,12 +3842,16 @@ rust_test(
         "vhdx_reader": "//third-party:vhdx-core",
     },
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-host",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
 rust_binary(
     name = "drydock-host-bin-drydock-host",
-    srcs = glob(["crates/drydock-host/**", "tools/auth-audit.py", "tools/recipe-probe.py"], exclude = ["crates/drydock-host/target/**", "crates/drydock-host/**/node_modules/**", "crates/drydock-host/tests/**", "crates/drydock-host/benches/**"]),
+    srcs = glob(["crates/drydock-host/**"], exclude = ["crates/drydock-host/target/**", "crates/drydock-host/**/node_modules/**", "crates/drydock-host/tests/**", "crates/drydock-host/benches/**"]),
     crate = "drydock_host",
     crate_root = "crates/drydock-host/src/main.rs",
     edition = "2024",
@@ -3846,6 +4010,10 @@ rust_test(
         "vhdx_reader": "//third-party:vhdx-core",
     },
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-host",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -3932,6 +4100,10 @@ rust_test(
         "vhdx_reader": "//third-party:vhdx-core",
     },
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-host",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -4018,6 +4190,10 @@ rust_test(
         "vhdx_reader": "//third-party:vhdx-core",
     },
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-host",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -4104,6 +4280,10 @@ rust_test(
         "vhdx_reader": "//third-party:vhdx-core",
     },
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-host",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -4190,6 +4370,10 @@ rust_test(
         "vhdx_reader": "//third-party:vhdx-core",
     },
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-host",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -4276,6 +4460,10 @@ rust_test(
         "vhdx_reader": "//third-party:vhdx-core",
     },
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-host",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -4362,6 +4550,10 @@ rust_test(
         "vhdx_reader": "//third-party:vhdx-core",
     },
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-host",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -4438,6 +4630,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-init",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -4520,6 +4716,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-init",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -4602,6 +4802,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-init",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -4687,6 +4891,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-oci",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -4767,6 +4975,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-protocol",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -4810,6 +5022,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-protocol",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -4853,6 +5069,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-protocol",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -4946,6 +5166,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-provider",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -5050,6 +5274,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-transport",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -5105,6 +5333,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-transport",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -5160,6 +5392,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-transport",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -5215,19 +5451,11 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "drydock/crates/drydock-transport",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
-)
-
-filegroup(
-    name = "drydock-provider-srcs",
-    srcs = glob(["crates/drydock-provider/Cargo.toml", "crates/drydock-provider/build.rs", "crates/drydock-provider/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "drydock-agent-srcs",
-    srcs = glob(["crates/drydock-agent/Cargo.toml", "crates/drydock-agent/build.rs", "crates/drydock-agent/src/**"]),
-    visibility = ["//flotilla/..."],
 )
 
 filegroup(
@@ -5237,8 +5465,8 @@ filegroup(
 )
 
 filegroup(
-    name = "drydock-transport-srcs",
-    srcs = glob(["crates/drydock-transport/Cargo.toml", "crates/drydock-transport/build.rs", "crates/drydock-transport/src/**"]),
+    name = "drydock-agent-srcs",
+    srcs = glob(["crates/drydock-agent/Cargo.toml", "crates/drydock-agent/build.rs", "crates/drydock-agent/src/**"]),
     visibility = ["//flotilla/..."],
 )
 
@@ -5257,5 +5485,17 @@ filegroup(
 filegroup(
     name = "drydock-oci-srcs",
     srcs = glob(["crates/drydock-oci/Cargo.toml", "crates/drydock-oci/build.rs", "crates/drydock-oci/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "drydock-provider-srcs",
+    srcs = glob(["crates/drydock-provider/Cargo.toml", "crates/drydock-provider/build.rs", "crates/drydock-provider/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "drydock-transport-srcs",
+    srcs = glob(["crates/drydock-transport/Cargo.toml", "crates/drydock-transport/build.rs", "crates/drydock-transport/src/**"]),
     visibility = ["//flotilla/..."],
 )

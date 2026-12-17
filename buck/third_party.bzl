@@ -10,6 +10,7 @@ macOS-only crates instead of failing on them.
 load("@prelude//rust:cargo_buildscript.bzl", _buildscript_run = "buildscript_run")
 load("@prelude//rust:cargo_package.bzl", "cargo", "get_reindeer_platforms")
 load("@prelude//utils:selects.bzl", "selects")
+load("//third-party:opt_levels.bzl", "OPT_LEVELS")
 
 def _compatible(platform):
     if not platform:
@@ -20,8 +21,15 @@ def _compatible(platform):
         lambda plat: [] if plat == None or plat in platform else ["prelude//:none"],
     )
 
+def _opt_level(kwargs):
+    # Cargo's per-package opt-level (third-party/opt_levels.bzl).
+    level = OPT_LEVELS.get(kwargs.get("env", {}).get("CARGO_PKG_NAME"))
+    if level != None:
+        kwargs["rustc_flags"] = kwargs.get("rustc_flags", []) + ["-Copt-level=" + level]
+    return kwargs
+
 def _rust_library(platform = {}, **kwargs):
-    cargo.rust_library(platform = platform, target_compatible_with = _compatible(platform), **kwargs)
+    cargo.rust_library(platform = platform, target_compatible_with = _compatible(platform), **_opt_level(kwargs))
 
 def _rust_binary(platform = {}, **kwargs):
     cargo.rust_binary(platform = platform, target_compatible_with = _compatible(platform), **kwargs)

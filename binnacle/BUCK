@@ -74,6 +74,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-chart",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -116,6 +120,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-chart",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -158,6 +166,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-chart",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -200,6 +212,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-chart",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -242,6 +258,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-chart",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -284,6 +304,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-chart",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -326,6 +350,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-chart",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -368,6 +396,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-chart",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -410,6 +442,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-chart",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -452,6 +488,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-chart",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -494,6 +534,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-chart",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -536,6 +580,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-chart",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -578,6 +626,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-chart",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -620,6 +672,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-chart",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -662,12 +718,16 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-chart",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
 rust_library(
     name = "binnacle-cli",
-    srcs = glob(["crates/binnacle-cli/**", "crates/binnacle-described/tests/fixtures/crews.ndjson"], exclude = ["crates/binnacle-cli/target/**", "crates/binnacle-cli/**/node_modules/**", "crates/binnacle-cli/tests/**", "crates/binnacle-cli/benches/**"]),
+    srcs = glob(["crates/binnacle-cli/**"], exclude = ["crates/binnacle-cli/target/**", "crates/binnacle-cli/**/node_modules/**", "crates/binnacle-cli/tests/**", "crates/binnacle-cli/benches/**"]),
     crate = "binnacle_cli",
     crate_root = "crates/binnacle-cli/src/lib.rs",
     edition = "2024",
@@ -754,6 +814,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-cli",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -803,6 +867,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-cli",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -852,6 +920,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-cli",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -918,6 +990,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -955,6 +1031,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -992,6 +1072,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1029,6 +1113,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1066,6 +1154,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1103,6 +1195,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1140,6 +1236,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1177,6 +1277,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1214,6 +1318,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1251,6 +1359,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1288,6 +1400,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1325,6 +1441,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1362,6 +1482,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1399,6 +1523,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1436,6 +1564,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1473,6 +1605,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1510,6 +1646,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1547,6 +1687,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1584,6 +1728,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1621,6 +1769,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1658,6 +1810,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1695,6 +1851,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1732,6 +1892,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1769,6 +1933,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1806,6 +1974,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1843,6 +2015,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1880,6 +2056,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1917,6 +2097,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1954,6 +2138,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -1991,6 +2179,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2028,6 +2220,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2065,6 +2261,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2102,6 +2302,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2139,6 +2343,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2176,6 +2384,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2213,6 +2425,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2250,6 +2466,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2287,6 +2507,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2324,6 +2548,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2361,6 +2589,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2398,6 +2630,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2435,6 +2671,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2472,6 +2712,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2509,6 +2753,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2546,6 +2794,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2583,6 +2835,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2620,6 +2876,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-core",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2707,6 +2967,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-described",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2754,6 +3018,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-described",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2801,6 +3069,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-described",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2848,6 +3120,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-described",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2895,6 +3171,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-described",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2942,6 +3222,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-described",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -2989,6 +3273,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-described",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -3036,6 +3324,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-described",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -3083,6 +3375,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-described",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -3130,6 +3426,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-described",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -3177,6 +3477,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-described",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -3224,6 +3528,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-described",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -3271,6 +3579,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-described",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -3318,6 +3630,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-described",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -3365,6 +3681,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-described",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -3412,6 +3732,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-described",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -3459,6 +3783,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-described",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -3506,12 +3834,16 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-described",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
 rust_library(
     name = "binnacle-described-http",
-    srcs = glob(["crates/binnacle-described-http/**", "crates/binnacle-described/tests/fixtures/**", "crates/binnacle-described/tests/fixtures/crews.ndjson"], exclude = ["crates/binnacle-described-http/target/**", "crates/binnacle-described-http/**/node_modules/**", "crates/binnacle-described-http/tests/**", "crates/binnacle-described-http/benches/**"]),
+    srcs = glob(["crates/binnacle-described-http/**"], exclude = ["crates/binnacle-described-http/target/**", "crates/binnacle-described-http/**/node_modules/**", "crates/binnacle-described-http/tests/**", "crates/binnacle-described-http/benches/**"]),
     crate = "binnacle_described_http",
     crate_root = "crates/binnacle-described-http/src/lib.rs",
     edition = "2024",
@@ -3586,6 +3918,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-described-http",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -3630,12 +3966,16 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-described-http",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
 rust_library(
     name = "binnacle-ffi",
-    srcs = glob(["crates/binnacle-ffi/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/data/rows-hosts.ndjson"], exclude = ["crates/binnacle-ffi/target/**", "crates/binnacle-ffi/**/node_modules/**", "crates/binnacle-ffi/tests/**", "crates/binnacle-ffi/benches/**"]),
+    srcs = glob(["crates/binnacle-ffi/**"], exclude = ["crates/binnacle-ffi/target/**", "crates/binnacle-ffi/**/node_modules/**", "crates/binnacle-ffi/tests/**", "crates/binnacle-ffi/benches/**"]),
     crate = "binnacle_ffi",
     crate_root = "crates/binnacle-ffi/src/lib.rs",
     edition = "2024",
@@ -3710,6 +4050,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ffi",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -3753,6 +4097,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ffi",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -3796,6 +4144,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ffi",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -3839,6 +4191,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ffi",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -3882,6 +4238,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ffi",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -3925,6 +4285,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ffi",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -3994,6 +4358,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-format",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -4031,6 +4399,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-format",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -4068,6 +4440,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-format",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -4105,6 +4481,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-format",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -4142,6 +4522,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-format",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -4179,6 +4563,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-format",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -4216,6 +4604,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-format",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -4253,6 +4645,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-format",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -4326,6 +4722,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-group",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -4366,6 +4766,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-group",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -4406,6 +4810,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-group",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -4446,6 +4854,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-group",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -4486,6 +4898,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-group",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -4526,12 +4942,16 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-group",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
 rust_test(
     name = "binnacle-integration-tests-test-chart_live_fake",
-    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
+    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
     crate = "chart_live_fake",
     crate_root = "crates/binnacle-integration-tests/tests/chart_live_fake.rs",
     edition = "2024",
@@ -4574,12 +4994,16 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-integration-tests",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
 rust_test(
     name = "binnacle-integration-tests-test-chart_live_timeline",
-    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
+    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
     crate = "chart_live_timeline",
     crate_root = "crates/binnacle-integration-tests/tests/chart_live_timeline.rs",
     edition = "2024",
@@ -4622,12 +5046,16 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-integration-tests",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
 rust_test(
     name = "binnacle-integration-tests-test-cli",
-    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
+    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
     crate = "cli",
     crate_root = "crates/binnacle-integration-tests/tests/cli.rs",
     edition = "2024",
@@ -4670,12 +5098,16 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-integration-tests",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
 rust_test(
     name = "binnacle-integration-tests-test-edit_properties",
-    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
+    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
     crate = "edit_properties",
     crate_root = "crates/binnacle-integration-tests/tests/edit_properties.rs",
     edition = "2024",
@@ -4718,12 +5150,16 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-integration-tests",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
 rust_test(
     name = "binnacle-integration-tests-test-editing",
-    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
+    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
     crate = "editing",
     crate_root = "crates/binnacle-integration-tests/tests/editing.rs",
     edition = "2024",
@@ -4766,12 +5202,16 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-integration-tests",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
 rust_test(
     name = "binnacle-integration-tests-test-facet_actions",
-    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
+    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
     crate = "facet_actions",
     crate_root = "crates/binnacle-integration-tests/tests/facet_actions.rs",
     edition = "2024",
@@ -4814,12 +5254,16 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-integration-tests",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
 rust_test(
     name = "binnacle-integration-tests-test-figures",
-    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
+    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
     crate = "figures",
     crate_root = "crates/binnacle-integration-tests/tests/figures.rs",
     edition = "2024",
@@ -4862,12 +5306,16 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-integration-tests",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
 rust_test(
     name = "binnacle-integration-tests-test-hide_properties",
-    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
+    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
     crate = "hide_properties",
     crate_root = "crates/binnacle-integration-tests/tests/hide_properties.rs",
     edition = "2024",
@@ -4910,12 +5358,16 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-integration-tests",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
 rust_test(
     name = "binnacle-integration-tests-test-moving",
-    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
+    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
     crate = "moving",
     crate_root = "crates/binnacle-integration-tests/tests/moving.rs",
     edition = "2024",
@@ -4958,12 +5410,16 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-integration-tests",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
 rust_test(
     name = "binnacle-integration-tests-test-notice_properties",
-    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
+    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
     crate = "notice_properties",
     crate_root = "crates/binnacle-integration-tests/tests/notice_properties.rs",
     edition = "2024",
@@ -5006,12 +5462,16 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-integration-tests",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
 rust_test(
     name = "binnacle-integration-tests-test-presentation",
-    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
+    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
     crate = "presentation",
     crate_root = "crates/binnacle-integration-tests/tests/presentation.rs",
     edition = "2024",
@@ -5054,12 +5514,16 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-integration-tests",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
 rust_test(
     name = "binnacle-integration-tests-test-properties",
-    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
+    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
     crate = "properties",
     crate_root = "crates/binnacle-integration-tests/tests/properties.rs",
     edition = "2024",
@@ -5102,12 +5566,16 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-integration-tests",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
 rust_test(
     name = "binnacle-integration-tests-test-row_actions",
-    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
+    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
     crate = "row_actions",
     crate_root = "crates/binnacle-integration-tests/tests/row_actions.rs",
     edition = "2024",
@@ -5150,12 +5618,16 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-integration-tests",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
 rust_test(
     name = "binnacle-integration-tests-test-scenario",
-    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
+    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
     crate = "scenario",
     crate_root = "crates/binnacle-integration-tests/tests/scenario.rs",
     edition = "2024",
@@ -5198,12 +5670,16 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-integration-tests",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
 rust_test(
     name = "binnacle-integration-tests-test-scrolling",
-    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
+    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
     crate = "scrolling",
     crate_root = "crates/binnacle-integration-tests/tests/scrolling.rs",
     edition = "2024",
@@ -5246,12 +5722,16 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-integration-tests",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
 rust_test(
     name = "binnacle-integration-tests-test-tables_example",
-    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
+    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
     crate = "tables_example",
     crate_root = "crates/binnacle-integration-tests/tests/tables_example.rs",
     edition = "2024",
@@ -5294,12 +5774,16 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-integration-tests",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
 rust_test(
     name = "binnacle-integration-tests-test-verbs",
-    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
+    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
     crate = "verbs",
     crate_root = "crates/binnacle-integration-tests/tests/verbs.rs",
     edition = "2024",
@@ -5342,12 +5826,16 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-integration-tests",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
 rust_test(
     name = "binnacle-integration-tests-test-where_fake",
-    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
+    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
     crate = "where_fake",
     crate_root = "crates/binnacle-integration-tests/tests/where_fake.rs",
     edition = "2024",
@@ -5390,6 +5878,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-integration-tests",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -5472,6 +5964,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-layout",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -5517,6 +6013,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-layout",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -5562,6 +6062,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-layout",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -5607,6 +6111,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-layout",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -5652,6 +6160,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-layout",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -5697,6 +6209,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-layout",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -5766,6 +6282,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-memory",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -5803,6 +6323,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-memory",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -5840,6 +6364,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-memory",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -5877,6 +6405,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-memory",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -5914,6 +6446,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-memory",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -5951,6 +6487,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-memory",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -5988,6 +6528,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-memory",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -6025,6 +6569,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-memory",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -6062,6 +6610,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-memory",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -6099,6 +6651,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-memory",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -6136,6 +6692,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-memory",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -6173,6 +6733,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-memory",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -6210,6 +6774,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-memory",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -6247,6 +6815,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-memory",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -6284,6 +6856,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-memory",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -6321,6 +6897,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-memory",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -6358,6 +6938,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-memory",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -6395,6 +6979,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-memory",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -6432,6 +7020,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-memory",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -6469,6 +7061,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-memory",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -6567,6 +7163,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ratatui",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -6672,6 +7272,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ratatui",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -6777,6 +7381,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ratatui",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -6882,6 +7490,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ratatui",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -6939,6 +7551,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ratatui",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -6996,6 +7612,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ratatui",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -7053,6 +7673,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ratatui",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -7110,6 +7734,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ratatui",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -7167,6 +7795,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ratatui",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -7224,6 +7856,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ratatui",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -7281,6 +7917,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ratatui",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -7338,6 +7978,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ratatui",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -7395,6 +8039,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ratatui",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -7452,6 +8100,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ratatui",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -7509,6 +8161,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ratatui",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -7566,6 +8222,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ratatui",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -7623,6 +8283,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ratatui",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -7680,6 +8344,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ratatui",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -7737,6 +8405,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ratatui",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -7794,6 +8466,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ratatui",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -7851,6 +8527,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ratatui",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -7908,6 +8588,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ratatui",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -7965,6 +8649,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ratatui",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -8022,6 +8710,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ratatui",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -8079,6 +8771,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ratatui",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -8136,6 +8832,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ratatui",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -8193,6 +8893,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ratatui",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -8250,6 +8954,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ratatui",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -8307,6 +9015,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ratatui",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -8364,6 +9076,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ratatui",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -8421,6 +9137,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ratatui",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -8478,6 +9198,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ratatui",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -8535,6 +9259,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ratatui",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -8592,6 +9320,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ratatui",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -8649,6 +9381,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ratatui",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -8706,6 +9442,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ratatui",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -8763,6 +9503,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ratatui",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -8820,6 +9564,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ratatui",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -8877,6 +9625,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ratatui",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -8934,6 +9686,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ratatui",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -8991,6 +9747,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ratatui",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -9048,6 +9808,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ratatui",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -9105,6 +9869,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ratatui",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -9162,12 +9930,16 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-ratatui",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
 rust_library(
     name = "binnacle-testkit",
-    srcs = glob(["crates/binnacle-testkit/**", "crates/binnacle-described/tests/data/**", "crates/binnacle-described/tests/fixtures/crews.ndjson"], exclude = ["crates/binnacle-testkit/target/**", "crates/binnacle-testkit/**/node_modules/**", "crates/binnacle-testkit/tests/**", "crates/binnacle-testkit/benches/**"]),
+    srcs = glob(["crates/binnacle-testkit/**"], exclude = ["crates/binnacle-testkit/target/**", "crates/binnacle-testkit/**/node_modules/**", "crates/binnacle-testkit/tests/**", "crates/binnacle-testkit/benches/**"]),
     crate = "binnacle_testkit",
     crate_root = "crates/binnacle-testkit/src/lib.rs",
     edition = "2024",
@@ -9248,12 +10020,16 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-testkit",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
 rust_binary(
     name = "binnacle-testkit-bin-fake-tables",
-    srcs = glob(["crates/binnacle-testkit/**", "crates/binnacle-described/tests/data/**", "crates/binnacle-described/tests/fixtures/crews.ndjson"], exclude = ["crates/binnacle-testkit/target/**", "crates/binnacle-testkit/**/node_modules/**", "crates/binnacle-testkit/tests/**", "crates/binnacle-testkit/benches/**"]),
+    srcs = glob(["crates/binnacle-testkit/**"], exclude = ["crates/binnacle-testkit/target/**", "crates/binnacle-testkit/**/node_modules/**", "crates/binnacle-testkit/tests/**", "crates/binnacle-testkit/benches/**"]),
     crate = "fake_tables",
     crate_root = "crates/binnacle-testkit/src/bin/fake-tables.rs",
     edition = "2024",
@@ -9339,6 +10115,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-testkit",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -9386,6 +10166,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-testkit",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -9475,6 +10259,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-wasm",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -9522,36 +10310,16 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "binnacle/crates/binnacle-wasm",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
-)
-
-filegroup(
-    name = "binnacle-described-http-srcs",
-    srcs = glob(["crates/binnacle-described-http/Cargo.toml", "crates/binnacle-described-http/build.rs", "crates/binnacle-described-http/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "binnacle-cli-srcs",
-    srcs = glob(["crates/binnacle-cli/Cargo.toml", "crates/binnacle-cli/build.rs", "crates/binnacle-cli/src/**"]),
-    visibility = ["//flotilla/..."],
 )
 
 filegroup(
     name = "binnacle-group-srcs",
     srcs = glob(["crates/binnacle-group/Cargo.toml", "crates/binnacle-group/build.rs", "crates/binnacle-group/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "binnacle-memory-srcs",
-    srcs = glob(["crates/binnacle-memory/Cargo.toml", "crates/binnacle-memory/build.rs", "crates/binnacle-memory/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "binnacle-format-srcs",
-    srcs = glob(["crates/binnacle-format/Cargo.toml", "crates/binnacle-format/build.rs", "crates/binnacle-format/src/**"]),
     visibility = ["//flotilla/..."],
 )
 
@@ -9562,8 +10330,8 @@ filegroup(
 )
 
 filegroup(
-    name = "binnacle-ratatui-srcs",
-    srcs = glob(["crates/binnacle-ratatui/Cargo.toml", "crates/binnacle-ratatui/build.rs", "crates/binnacle-ratatui/src/**"]),
+    name = "binnacle-memory-srcs",
+    srcs = glob(["crates/binnacle-memory/Cargo.toml", "crates/binnacle-memory/build.rs", "crates/binnacle-memory/src/**"]),
     visibility = ["//flotilla/..."],
 )
 
@@ -9574,13 +10342,37 @@ filegroup(
 )
 
 filegroup(
-    name = "binnacle-chart-srcs",
-    srcs = glob(["crates/binnacle-chart/Cargo.toml", "crates/binnacle-chart/build.rs", "crates/binnacle-chart/src/**"]),
+    name = "binnacle-described-http-srcs",
+    srcs = glob(["crates/binnacle-described-http/Cargo.toml", "crates/binnacle-described-http/build.rs", "crates/binnacle-described-http/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "binnacle-ratatui-srcs",
+    srcs = glob(["crates/binnacle-ratatui/Cargo.toml", "crates/binnacle-ratatui/build.rs", "crates/binnacle-ratatui/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "binnacle-cli-srcs",
+    srcs = glob(["crates/binnacle-cli/Cargo.toml", "crates/binnacle-cli/build.rs", "crates/binnacle-cli/src/**"]),
     visibility = ["//flotilla/..."],
 )
 
 filegroup(
     name = "binnacle-layout-srcs",
     srcs = glob(["crates/binnacle-layout/Cargo.toml", "crates/binnacle-layout/build.rs", "crates/binnacle-layout/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "binnacle-format-srcs",
+    srcs = glob(["crates/binnacle-format/Cargo.toml", "crates/binnacle-format/build.rs", "crates/binnacle-format/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "binnacle-chart-srcs",
+    srcs = glob(["crates/binnacle-chart/Cargo.toml", "crates/binnacle-chart/build.rs", "crates/binnacle-chart/src/**"]),
     visibility = ["//flotilla/..."],
 )

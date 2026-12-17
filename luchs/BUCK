@@ -4,7 +4,7 @@ load("//buck:defs.bzl", "incremental")
 
 rust_binary(
     name = "luchs-build-script-build",
-    srcs = glob(["crates/luchs/**", "native/cef/engine.mm", "testdata/presentation.html"], exclude = ["crates/luchs/target/**", "crates/luchs/**/node_modules/**", "crates/luchs/tests/**", "crates/luchs/benches/**"]),
+    srcs = glob(["crates/luchs/**", "native/cef/engine.mm"], exclude = ["crates/luchs/target/**", "crates/luchs/**/node_modules/**", "crates/luchs/tests/**", "crates/luchs/benches/**"]),
     crate = "build_script_build",
     crate_root = "crates/luchs/build.rs",
     edition = "2024",
@@ -67,7 +67,7 @@ buildscript_run(
 
 rust_library(
     name = "luchs",
-    srcs = glob(["crates/luchs/**", "native/cef/engine.mm", "testdata/presentation.html"], exclude = ["crates/luchs/target/**", "crates/luchs/**/node_modules/**", "crates/luchs/tests/**", "crates/luchs/benches/**"]),
+    srcs = glob(["crates/luchs/**", "native/cef/engine.mm"], exclude = ["crates/luchs/target/**", "crates/luchs/**/node_modules/**", "crates/luchs/tests/**", "crates/luchs/benches/**"]),
     crate = "luchs",
     crate_root = "crates/luchs/src/lib.rs",
     edition = "2024",
@@ -152,12 +152,16 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "luchs/crates/luchs",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
 rust_binary(
     name = "luchs-bin-luchs",
-    srcs = glob(["crates/luchs/**", "native/cef/engine.mm", "testdata/presentation.html"], exclude = ["crates/luchs/target/**", "crates/luchs/**/node_modules/**", "crates/luchs/tests/**", "crates/luchs/benches/**"]),
+    srcs = glob(["crates/luchs/**", "native/cef/engine.mm"], exclude = ["crates/luchs/target/**", "crates/luchs/**/node_modules/**", "crates/luchs/tests/**", "crates/luchs/benches/**"]),
     crate = "luchs",
     crate_root = "crates/luchs/src/main.rs",
     edition = "2024",
@@ -247,6 +251,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "luchs/crates/luchs",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -295,6 +303,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "luchs/crates/luchs",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -343,6 +355,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "luchs/crates/luchs",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -391,6 +407,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "luchs/crates/luchs",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -439,6 +459,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "luchs/crates/luchs",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -487,6 +511,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "luchs/crates/luchs",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -535,6 +563,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "luchs/crates/luchs",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -583,6 +615,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "luchs/crates/luchs",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -631,6 +667,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "luchs/crates/luchs",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -679,6 +719,10 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "luchs/crates/luchs",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
 
@@ -727,5 +771,9 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "luchs/crates/luchs",
+        "INSTA_WORKSPACE_ROOT": ".",
+    },
     visibility = ["PUBLIC"],
 )
