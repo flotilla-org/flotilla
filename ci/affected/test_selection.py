@@ -455,13 +455,13 @@ class TreeGate(unittest.TestCase):
     def test_a_change_runs_its_project_and_its_dependents_through_cargo_and_non_rust_reads(self):
         # Finite table: each source project against the projects it must select, Cargo edges
         # (rigging -> flotilla, binnacle -> wheelhouse) and NON_RUST_READS (cleat, jackstay ->
-        # wheelhouse, katzensteg) alike; nothing else.
+        # wheelhouse, katzensteg; cleat -> flotilla, rigging) alike; nothing else.
         for file, expected in (
                 ("rigging/crates/rigging-tls/src/lib.rs", {"rigging", "flotilla"}),
                 ("flotilla/crates/flotilla-core/src/lib.rs", {"flotilla"}),
                 ("flotilla/docs/notes.md", {"flotilla"}),
-                ("cleat/crates/cleat/src/main.rs", {"cleat", "wheelhouse", "katzensteg"}),
-                ("cleat/tools/prepare-ghostty-vt.sh", {"cleat", "wheelhouse", "katzensteg"}),
+                ("cleat/crates/cleat/src/main.rs", {"cleat", "wheelhouse", "katzensteg", "flotilla", "rigging"}),
+                ("cleat/tools/prepare-ghostty-vt.sh", {"cleat", "wheelhouse", "katzensteg", "flotilla", "rigging"}),
                 ("jackstay/crates/jackstay/include/jackstay.h", {"jackstay", "wheelhouse", "katzensteg"}),
                 ("binnacle/crates/binnacle/src/lib.rs", {"binnacle", "wheelhouse"}),
                 ("katzensteg/src/main.zig", {"katzensteg"}),

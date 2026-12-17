@@ -32,7 +32,9 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "should_run=true" >> "$GITHUB_OUTPUT"
-          elif git diff --quiet HEAD~1 -- '**/*.rs' '**/Cargo.toml' 'Cargo.*' 'hegel.toml' 'rust-toolchain.toml' 'ci/toolchain/**' '.github/workflows/coverage.yml'; then
+          # Root files by top-level pathspecs (`:/`): the work tree's root is this repository's,
+          # or the monorepo tree's, whose lock, toolchain and workflows sit there (#4791).
+          elif git diff --quiet HEAD~1 -- '**/*.rs' '**/Cargo.toml' 'hegel.toml' 'ci/toolchain/**' ':/Cargo.*' ':/rust-toolchain.toml' ':/.github/workflows/coverage.yml'; then
             echo "should_run=false" >> "$GITHUB_OUTPUT"
           else
             echo "should_run=true" >> "$GITHUB_OUTPUT"
