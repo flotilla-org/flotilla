@@ -2,41 +2,45 @@
 name = "flotilla-replay-testkit"
 version = "0.1.0"
 edition = "2021"
-license.workspace = true
 publish = false
+license = "Apache-2.0 OR MIT"
 
 [dependencies]
-rigging-replay-testkit = { workspace = true }
+rigging-replay-testkit = {workspace = true}
 # Replay already uses toml_edit through toml; align its default feature with workspace tests.
-toml_edit = "0.22"
-flotilla-forge-github = { path = "../flotilla-forge-github" }
-flotilla-provider-runtime = { path = "../flotilla-provider-runtime" }
-rigging-tls = { workspace = true }
-tracing-subscriber = { version = "0.3", features = ["fmt"] }
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
-flotilla-build-features-http-server = { path = "../flotilla-build-features-http-server" }
-tokio = { workspace = true }
-serde = { workspace = true }
-async-trait = { workspace = true }
-tracing = { workspace = true }
-toml = "0.8"
-reqwest = { workspace = true, features = ["charset", "http2", "json", "system-proxy"] }
-http = { workspace = true }
-bytes = { workspace = true }
-serde_yml = "0.0.12"
-url = { workspace = true }
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+toml_edit = {workspace = true}
+flotilla-forge-github = {workspace = true}
+flotilla-provider-runtime = {workspace = true}
+rigging-tls = {workspace = true}
+tracing-subscriber = {workspace = true, features = ["fmt"]}
+axum = {workspace = true, features = ["http1", "tokio", "json"]}
+flotilla-build-features-http-server = {workspace = true}
+tokio = {workspace = true, features = ["full"]}
+serde = {workspace = true, features = ["derive", "rc"]}
+async-trait = {workspace = true}
+tracing = {workspace = true, default-features = true}
+toml = {workspace = true}
+reqwest = {workspace = true, features = ["rustls-no-provider", "charset", "http2", "json", "system-proxy"]}
+http = {workspace = true}
+bytes = {workspace = true}
+serde_yml = {workspace = true}
+url = {workspace = true}
+chrono = {workspace = true, features = ["clock"]}
 
-[lints]
-workspace = true
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"
 
 [dev-dependencies]
-flotilla-vcs = { path = "../flotilla-vcs" }
-flotilla-build-features-logging = { path = "../flotilla-build-features-logging" }
-flotilla-paths = { path = "../flotilla-paths" }
-hegeltest = { workspace = true }
-tempfile = { workspace = true }
-tokio = { workspace = true, features = ["test-util"] }
+flotilla-vcs = {workspace = true}
+flotilla-build-features-logging = {workspace = true}
+flotilla-paths = {workspace = true}
+hegeltest = {workspace = true}
+tempfile = {workspace = true}
+tokio = {workspace = true, features = ["full", "test-util"]}
 
 [target.'cfg(unix)'.dev-dependencies]
-libc = { workspace = true }
+libc = {workspace = true, features = ["extra_traits"]}

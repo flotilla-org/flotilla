@@ -4,29 +4,33 @@
 name = "flotilla-agent-connector"
 version = "0.1.0"
 edition = "2021"
-license.workspace = true
+license = "Apache-2.0 OR MIT"
 
 [dependencies]
-async-trait = { workspace = true }
-chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
-serde = { workspace = true, features = ["derive"] }
+async-trait = {workspace = true}
+chrono = {workspace = true, features = ["clock", "serde"]}
+serde = {workspace = true, features = ["derive", "rc"]}
 
 [dev-dependencies]
-libc = { workspace = true }
-hegeltest = { workspace = true }
+libc = {workspace = true, features = ["extra_traits"]}
+hegeltest = {workspace = true}
 
-[lints]
-workspace = true
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
 
-# Keep native library features stable across build and test commands.
+[lints.clippy]
+absolute_paths = "warn"
+
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-flotilla-build-features = { path = "../flotilla-build-features" }
-flotilla-build-features-base = { path = "../flotilla-build-features-base" }
-flotilla-build-features-types = { path = "../flotilla-build-features-types" }
+flotilla-build-features = {workspace = true}
+flotilla-build-features-base = {workspace = true}
+flotilla-build-features-types = {workspace = true}
 
 # hegeltest reaches smallvec; select the base layer's features for it.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 libc.workspace = true
-smallvec = { version = "1", default-features = false, features = ["const_generics", "const_new"] }
+libc.features = ["extra_traits"]
+smallvec = {workspace = true, features = ["const_generics", "const_new"]}
 
 # Hegel reaches libc in tests; match the workspace test feature context.

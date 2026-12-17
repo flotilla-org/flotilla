@@ -1,27 +1,27 @@
 [package]
 name = "tender-types"
 version = "0.1.0"
-edition.workspace = true
-license.workspace = true
-repository.workspace = true
 publish = false
 
 # Kept light for every Tender client: serde, a hash and the shared path
 # rules, no HTTP stack.
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/flotilla-org/rigging"
 [dependencies]
-serde = { workspace = true }
-sha2 = { workspace = true }
+serde = {workspace = true, features = ["derive"]}
+sha2 = {workspace = true}
 
 [target.'cfg(unix)'.dependencies]
-libc = { workspace = true }
+libc = {workspace = true}
 
 [target.'cfg(any(unix, windows))'.dependencies]
-rigging-paths = { path = "../rigging-paths" }
-rigging-process = { path = "../rigging-process" }
+rigging-paths = {workspace = true}
+rigging-process = {workspace = true}
 
 [dev-dependencies]
 hegeltest.workspace = true
-serde_json = { workspace = true }
+serde_json = {workspace = true}
 
-[lints]
-workspace = true
+[lints.clippy]
+absolute_paths = "warn"

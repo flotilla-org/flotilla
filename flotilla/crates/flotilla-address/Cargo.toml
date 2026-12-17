@@ -2,51 +2,50 @@
 name = "flotilla-address"
 version = "0.1.0"
 edition = "2021"
-license.workspace = true
 description = "ADR 0066 addresses: typed segments, canonical encoding, normalisation, record names and the condition grammar"
 
 # Depends on no other flotilla crate, so the engine and storage stack and
 # sibling projects can adopt it on its own.
+license = "Apache-2.0 OR MIT"
 [dependencies]
-serde = { workspace = true }
-serde_json = { workspace = true }
-sha2 = { workspace = true }
+serde = {workspace = true, features = ["derive", "rc"]}
+serde_json = {workspace = true}
+sha2 = {workspace = true}
 
 [dev-dependencies]
-hegeltest = { workspace = true }
+hegeltest = {workspace = true}
 
-[lints]
-workspace = true
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
 
-# Feature anchors for ci/build-graph/check.py (see
-# docs/measurements/2747-build-graph.md), declared inline rather than through
-# the flotilla-build-features crates so this crate depends on no other flotilla
-# crate. They select features of dependencies already in the graph and add none;
-# `serde_json` appears again here only to select `alloc`, `float_roundtrip` and `raw_value` like the base layer.
+[lints.clippy]
+absolute_paths = "warn"
+
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-generic-array = { version = "0.14", default-features = false, features = ["more_lengths", "zeroize"] }
-typenum = { version = "1", features = ["const-generics"] }
-zeroize = { version = "1", features = ["derive"] }
-memchr = { version = "2" }
-serde_core = { version = "1", features = ["alloc", "rc"] }
-serde = { version = "1", features = ["alloc"] }
-serde_json = { version = "1", features = ["alloc", "float_roundtrip", "raw_value"] }
-digest = { version = "0.10", features = ["mac", "oid", "std"] }
-sha2 = { workspace = true, features = ["oid"] }
-subtle = { version = "2", features = ["i128"] }
+generic-array = {workspace = true, features = ["more_lengths", "zeroize"]}
+typenum = {workspace = true, features = ["const-generics"]}
+zeroize = {workspace = true, features = ["derive"]}
+memchr = {workspace = true}
+serde_core = {workspace = true, features = ["alloc", "rc"]}
+serde = {workspace = true, features = ["alloc"]}
+serde_json = {workspace = true, features = ["alloc", "float_roundtrip", "raw_value"]}
+digest = {workspace = true, features = ["mac", "oid", "std"]}
+sha2 = {workspace = true, features = ["oid"]}
+subtle = {workspace = true, features = ["i128"]}
 
 # sha2's Apple Silicon cpufeatures path reaches libc without default/std.
 [target.'cfg(all(target_arch = "aarch64", target_os = "macos"))'.dependencies]
-libc = { workspace = true }
+libc = {workspace = true, features = ["extra_traits"]}
 
 [target.'cfg(not(target_arch = "wasm32"))'.build-dependencies]
-proc-macro2 = { version = "1", features = ["default", "proc-macro"] }
-quote = { version = "1", features = ["default", "proc-macro"] }
-syn = { version = "2", features = ["extra-traits", "fold", "full", "visit", "visit-mut"] }
+proc-macro2 = {workspace = true, features = ["default", "proc-macro"]}
+quote = {workspace = true, features = ["default", "proc-macro"]}
+syn = {workspace = true, features = ["extra-traits", "fold", "full", "visit", "visit-mut"]}
 # serde_derive 1.0.230 takes syn 3; host proc-macros select these on it.
-syn3 = { package = "syn", version = "3", features = ["clone-impls", "default", "derive", "extra-traits", "fold", "full", "parsing", "printing", "proc-macro", "visit", "visit-mut"] }
+syn3 = {workspace = true, features = ["clone-impls", "default", "derive", "extra-traits", "fold", "full", "parsing", "printing", "proc-macro", "visit", "visit-mut"]}
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-libc = { workspace = true }
-smallvec = { version = "1", default-features = false, features = ["const_generics", "const_new"] }
+libc = {workspace = true, features = ["extra_traits"]}
+smallvec = {workspace = true, features = ["const_generics", "const_new"]}
 

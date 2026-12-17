@@ -1,20 +1,22 @@
 [package]
 name = "drydock-protocol"
-version.workspace = true
-edition.workspace = true
-rust-version.workspace = true
-license.workspace = true
-repository.workspace = true
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/flotilla-org/drydock"
 
 [dependencies]
-base64 = "0.23"
-percent-encoding = "2"
+base64 = {version = "0.23"}
+percent-encoding = {workspace = true}
 serde.workspace = true
+serde.features = ["derive"]
 serde_json.workspace = true
+serde_json.features = ["raw_value"]
 utoipa.workspace = true
-chrono = "0.4"
-ipnet = "2"
+chrono = {workspace = true, default-features = true}
+ipnet = {workspace = true}
 
 [dev-dependencies]
-regex = "1"
-hegeltest = "0.49.2"
+regex = {workspace = true, default-features = true}
+hegeltest = {workspace = true}

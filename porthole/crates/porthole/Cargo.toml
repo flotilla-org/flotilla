@@ -1,39 +1,39 @@
 [package]
 name = "porthole"
 version = "0.0.0"
-edition.workspace = true
-rust-version.workspace = true
-license.workspace = true
-repository.workspace = true
+edition = "2024"
+rust-version = "1.99"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/flotilla-org/porthole"
 
 [dependencies]
-textwrap = "0.16"
-ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
-crossterm = { version = "0.29", features = ["event-stream"] }
-futures-util = { workspace = true }
-async-trait = { workspace = true }
-base64 = { workspace = true }
-bytes = { workspace = true }
-jackstay = { workspace = true }
-clap = { workspace = true }
-hyper = { workspace = true }
-hyper-util = { workspace = true }
-http-body-util = "0.1"
-porthole-core = { path = "../porthole-core" }
-porthole-protocol = { path = "../porthole-protocol" }
-jackstay-graph = { workspace = true }
-porthole-transport = { path = "../porthole-transport" }
-serde = { workspace = true }
-serde_json = { workspace = true }
-thiserror = { workspace = true }
-tokio = { workspace = true }
-tracing = { workspace = true }
+textwrap = {workspace = true}
+ratatui = {workspace = true, features = ["crossterm"]}
+crossterm = {workspace = true, features = ["event-stream"]}
+futures-util = {workspace = true, default-features = true}
+async-trait = {workspace = true}
+base64 = {workspace = true}
+bytes = {workspace = true}
+jackstay = {workspace = true}
+clap = {workspace = true, features = ["derive"]}
+hyper = {workspace = true, features = ["http1", "client", "server"]}
+hyper-util = {workspace = true, features = ["client-legacy", "http1", "tokio"]}
+http-body-util = {workspace = true}
+porthole-core = {workspace = true}
+porthole-protocol = {workspace = true}
+jackstay-graph = {workspace = true}
+porthole-transport = {workspace = true}
+serde = {workspace = true, features = ["derive"]}
+serde_json = {workspace = true}
+thiserror = {workspace = true}
+tokio = {workspace = true, features = ["full"]}
+tracing = {workspace = true, default-features = true}
 
 [build-dependencies]
-cc = "1"
+cc = {workspace = true}
 
 [dev-dependencies]
-tempfile = "3"
+tempfile = {workspace = true}
 
 [lib]
 name = "porthole"
@@ -43,5 +43,9 @@ path = "src/lib.rs"
 name = "porthole"
 path = "src/main.rs"
 
-[lints]
-workspace = true
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy.all]
+level = "warn"
+priority = -1

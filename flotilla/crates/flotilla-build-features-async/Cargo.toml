@@ -3,22 +3,26 @@
 name = "flotilla-build-features-async"
 version = "0.1.0"
 edition = "2021"
-license.workspace = true
 publish = false
 
 # Static feature selections only; every consumer already uses these dependencies.
+license = "Apache-2.0 OR MIT"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-libc = { workspace = true }
-log = { version = "0.4", default-features = false, features = ["std"] }
-mio = { version = "1", features = ["net", "os-ext", "os-poll"] }
-smallvec = { version = "1", default-features = false, features = ["const_generics", "const_new"] }
-tokio = { version = "1", features = ["full"] }
+libc = {workspace = true, features = ["extra_traits"]}
+log = {workspace = true, features = ["std"]}
+mio = {workspace = true, features = ["net", "os-ext", "os-poll"]}
+smallvec = {workspace = true, features = ["const_generics", "const_new"]}
+tokio = {workspace = true, features = ["full"]}
 
 [dependencies]
-flotilla-build-features = { path = "../flotilla-build-features" }
+flotilla-build-features = {workspace = true}
 
-[lints]
-workspace = true
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["test-util"] }
+tokio = {workspace = true, features = ["full", "test-util"]}

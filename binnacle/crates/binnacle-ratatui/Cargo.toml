@@ -1,10 +1,10 @@
 [package]
 name = "binnacle-ratatui"
 description = "ratatui adapter and demo for the binnacle Grid"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-repository.workspace = true
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/flotilla-org/binnacle"
 
 [features]
 # `CliTable` for a Described Table.
@@ -21,17 +21,18 @@ binnacle-group.workspace = true
 binnacle-layout.workspace = true
 binnacle-memory.workspace = true
 ratatui.workspace = true
+ratatui.default-features = true
 serde_json.workspace = true
 unicode-segmentation.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 # Restores the terminal on SIGINT, SIGTERM and SIGHUP in the inline table.
-signal-hook = "0.3"
+signal-hook = {workspace = true}
 
 [dev-dependencies]
 binnacle-described.workspace = true
 binnacle-described-http.workspace = true
-binnacle-testkit = { workspace = true, features = ["fake-tables"] }
+binnacle-testkit = {workspace = true, features = ["fake-tables"]}
 hegeltest.workspace = true
 insta.workspace = true
 unicode-width.workspace = true

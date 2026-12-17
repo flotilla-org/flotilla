@@ -3,39 +3,43 @@
 name = "flotilla-build-features-base"
 version = "0.1.0"
 edition = "2021"
-license.workspace = true
 publish = false
 
 # Static feature selections only; every consumer already uses these dependencies.
+license = "Apache-2.0 OR MIT"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-futures-executor = "0.3"
-libc = { workspace = true }
-futures-core = "0.3"
-futures-io = "0.3"
-futures-channel = { version = "0.3", features = ["sink"] }
-futures-sink = "0.3"
-futures-util = { version = "0.3", features = ["channel", "io", "sink"] }
-slab = "0.4"
-digest = { version = "0.10", features = ["mac", "oid", "std"] }
-generic-array = { version = "0.14", default-features = false, features = ["more_lengths", "zeroize"] }
+futures-executor = {workspace = true}
+libc = {workspace = true, features = ["extra_traits"]}
+futures-core = {workspace = true}
+futures-io = {workspace = true}
+futures-channel = {workspace = true, features = ["sink"]}
+futures-sink = {workspace = true}
+futures-util = {workspace = true, default-features = true, features = ["channel", "io", "sink"]}
+slab = {workspace = true}
+digest = {workspace = true, features = ["mac", "oid", "std"]}
+generic-array = {workspace = true, features = ["more_lengths", "zeroize"]}
 # drydock's websocket transport: tungstenite takes rand 0.10 (getrandom 0.4) and sha1 0.11 (hybrid-array, typenum const generics).
-getrandom04 = { package = "getrandom", version = "0.4", features = ["std", "sys_rng"] }
-typenum = { version = "1", features = ["const-generics"] }
-memchr = { version = "2" }
-serde = { version = "1", features = ["alloc", "derive", "rc"] }
-serde_core = { version = "1", features = ["alloc", "rc"] }
-serde_json = { version = "1", features = ["alloc", "float_roundtrip", "raw_value"] }
-sha2 = { workspace = true, features = ["oid"] }
-subtle = { version = "2" }
-zerocopy = { version = "0.8", features = ["derive", "simd"] }
-zeroize = { version = "1", features = ["derive"] }
+getrandom04 = {workspace = true, features = ["std", "sys_rng"]}
+typenum = {workspace = true, features = ["const-generics"]}
+memchr = {workspace = true}
+serde = {workspace = true, features = ["alloc", "derive", "rc"]}
+serde_core = {workspace = true, features = ["alloc", "rc"]}
+serde_json = {workspace = true, features = ["alloc", "float_roundtrip", "raw_value"]}
+sha2 = {workspace = true, features = ["oid"]}
+subtle = {workspace = true}
+zerocopy = {workspace = true, features = ["derive", "simd"]}
+zeroize = {workspace = true, features = ["derive"]}
 
 # sha2's Apple Silicon cpufeatures path reaches libc without default/std.
 [target.'cfg(all(target_arch = "aarch64", target_os = "macos"))'.dependencies]
-libc = { workspace = true }
+libc = {workspace = true, features = ["extra_traits"]}
 
 [dependencies]
-flotilla-build-features = { path = "../flotilla-build-features" }
+flotilla-build-features = {workspace = true}
 
-[lints]
-workspace = true
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"

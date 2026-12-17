@@ -3,48 +3,52 @@
 name = "flotilla-build-features-http-server"
 version = "0.1.0"
 edition = "2021"
-license.workspace = true
 publish = false
 
 # Static feature selections only; every consumer already uses these dependencies.
+license = "Apache-2.0 OR MIT"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-axum = { version = "0.8", features = ["http1", "http2", "json", "tokio"] }
-axum-core = { version = "0.5", features = ["tracing"] }
-futures-channel = { version = "0.3", features = ["sink"] }
-futures-task = { version = "0.3", default-features = false, features = ["std"] }
-futures-util = { version = "0.3", features = ["channel", "io", "sink"] }
-hashbrown = { version = "0.16", features = ["raw-entry"] }
+axum = {workspace = true, default-features = true, features = ["http1", "http2", "json", "tokio"]}
+axum-core = {workspace = true, features = ["tracing"]}
+futures-channel = {workspace = true, features = ["sink"]}
+futures-task = {workspace = true, features = ["std"]}
+futures-util = {workspace = true, default-features = true, features = ["channel", "io", "sink"]}
+hashbrown = {workspace = true, features = ["raw-entry"]}
 # indexmap 2.15 takes hashbrown 0.17 beside 0.16.
-hashbrown017 = { package = "hashbrown", version = "0.17", features = ["default", "raw-entry"] }
-hyper = { version = "1", features = ["client", "http1", "http2", "server"] }
-hyper-util = { version = "0.1", features = ["client-legacy", "client-proxy", "client-proxy-system", "http1", "http2", "server", "server-auto", "service", "tokio"] }
-indexmap = { version = "2", features = ["serde"] }
-libc = { workspace = true }
-log = { version = "0.4", default-features = false, features = ["std"] }
-memchr = { version = "2" }
-mio = { version = "1", features = ["net", "os-ext", "os-poll"] }
-once_cell = { version = "1", features = ["std", "critical-section", "portable-atomic", "race"] }
-percent-encoding = { version = "2" }
-serde = { version = "1", features = ["alloc", "derive", "rc"] }
-serde_core = { version = "1", features = ["alloc", "rc"] }
-serde_json = { version = "1", features = ["alloc", "float_roundtrip", "raw_value"] }
-smallvec = { version = "1", default-features = false, features = ["const_generics", "const_new"] }
-sync_wrapper = { version = "1", features = ["futures"] }
-tokio = { version = "1", features = ["full"] }
-tokio-util = { version = "0.7", features = ["codec", "io", "io-util", "rt", "compat"] }
-tower = { version = "0.5", default-features = false, features = ["balance", "buffer", "discover", "indexmap", "limit", "load", "load-shed", "log", "make", "ready-cache", "retry", "slab", "timeout", "tokio-util", "tracing", "util"] }
-tracing = { version = "0.1", features = ["log"] }
-tracing-core = { version = "0.1" }
+hashbrown017 = {workspace = true, features = ["default", "raw-entry"]}
+hyper = {workspace = true, features = ["client", "http1", "http2", "server"]}
+hyper-util = {workspace = true, features = ["client-legacy", "client-proxy", "client-proxy-system", "http1", "http2", "server", "server-auto", "service", "tokio"]}
+indexmap = {workspace = true, features = ["serde"]}
+libc = {workspace = true, features = ["extra_traits"]}
+log = {workspace = true, features = ["std"]}
+memchr = {workspace = true}
+mio = {workspace = true, features = ["net", "os-ext", "os-poll"]}
+once_cell = {workspace = true, features = ["std", "critical-section", "portable-atomic", "race"]}
+percent-encoding = {workspace = true}
+serde = {workspace = true, features = ["alloc", "derive", "rc"]}
+serde_core = {workspace = true, features = ["alloc", "rc"]}
+serde_json = {workspace = true, features = ["alloc", "float_roundtrip", "raw_value"]}
+smallvec = {workspace = true, features = ["const_generics", "const_new"]}
+sync_wrapper = {workspace = true, features = ["futures"]}
+tokio = {workspace = true, features = ["full"]}
+tokio-util = {workspace = true, features = ["codec", "io", "io-util", "rt", "compat"]}
+tower = {workspace = true, features = ["balance", "buffer", "discover", "indexmap", "limit", "load", "load-shed", "log", "make", "ready-cache", "retry", "slab", "timeout", "tokio-util", "tracing", "util"]}
+tracing = {workspace = true, default-features = true, features = ["log"]}
+tracing-core = {workspace = true}
 
 # The macOS system-proxy path reaches bitflags without its std feature.
 [target.'cfg(target_os = "macos")'.dependencies]
-bitflags = { version = "2", default-features = false, features = ["std"] }
+bitflags = {workspace = true, features = ["std"]}
 
 [dependencies]
-flotilla-build-features = { path = "../flotilla-build-features" }
+flotilla-build-features = {workspace = true}
 
-[lints]
-workspace = true
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["test-util"] }
+tokio = {workspace = true, features = ["full", "test-util"]}

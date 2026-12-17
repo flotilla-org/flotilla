@@ -1,22 +1,22 @@
 [package]
 name = "binnacle-layout"
 description = "The portable Layout document for binnacle: a table's presentation, as JSON or CBOR"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-repository.workspace = true
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/flotilla-org/binnacle"
 
 [dependencies]
 binnacle-chart.workspace = true
 binnacle-core.workspace = true
 binnacle-format.workspace = true
 ciborium.workspace = true
-schemars = "1"
-serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["float_roundtrip"] }
+schemars = {workspace = true}
+serde = {workspace = true, features = ["derive"]}
+serde_json = {workspace = true, features = ["float_roundtrip"]}
 
 [dev-dependencies]
 binnacle-memory.workspace = true
 binnacle-testkit.workspace = true
 hegeltest.workspace = true
-jsonschema = { version = "0.60", default-features = false }
+jsonschema = {workspace = true}

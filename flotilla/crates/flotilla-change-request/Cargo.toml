@@ -2,31 +2,37 @@
 name = "flotilla-change-request"
 version = "0.1.0"
 edition = "2021"
-license.workspace = true
+license = "Apache-2.0 OR MIT"
 
 [dependencies]
-flotilla-protocol = { path = "../flotilla-protocol" }
-flotilla-provider-runtime = { path = "../flotilla-provider-runtime" }
-flotilla-resources = { path = "../flotilla-resources" }
+flotilla-protocol = {workspace = true}
+flotilla-provider-runtime = {workspace = true}
+flotilla-resources = {workspace = true}
 async-trait.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
+tracing.default-features = true
 tokio.workspace = true
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+tokio.features = ["full"]
+chrono = {workspace = true, features = ["clock"]}
 
 [dev-dependencies]
-flotilla-build-features-logging = { path = "../flotilla-build-features-logging" }
-hegeltest = { workspace = true }
-tokio = { workspace = true, features = ["test-util"] }
+flotilla-build-features-logging = {workspace = true}
+hegeltest = {workspace = true}
+tokio = {workspace = true, features = ["full", "test-util"]}
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-flotilla-build-features = { path = "../flotilla-build-features" }
-flotilla-build-features-async = { path = "../flotilla-build-features-async" }
-flotilla-build-features-base = { path = "../flotilla-build-features-base" }
-flotilla-build-features-http = { path = "../flotilla-build-features-http" }
-flotilla-build-features-os = { path = "../flotilla-build-features-os" }
-flotilla-build-features-tracing = { path = "../flotilla-build-features-tracing" }
-flotilla-build-features-types = { path = "../flotilla-build-features-types" }
+flotilla-build-features = {workspace = true}
+flotilla-build-features-async = {workspace = true}
+flotilla-build-features-base = {workspace = true}
+flotilla-build-features-http = {workspace = true}
+flotilla-build-features-os = {workspace = true}
+flotilla-build-features-tracing = {workspace = true}
+flotilla-build-features-types = {workspace = true}
 
-[lints]
-workspace = true
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"

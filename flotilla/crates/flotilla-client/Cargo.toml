@@ -2,38 +2,41 @@
 name = "flotilla-client"
 version = "0.1.0"
 edition = "2021"
-license.workspace = true
+license = "Apache-2.0 OR MIT"
 
 [dependencies]
-flotilla-address = { path = "../flotilla-address" }
-flotilla-paths = { path = "../flotilla-paths" }
-flotilla-daemon-api = { path = "../flotilla-daemon-api" }
-flotilla-protocol = { path = "../flotilla-protocol" }
-flotilla-resources = { path = "../flotilla-resources" }
-flotilla-transport = { path = "../flotilla-transport" }
-flotilla-tracing = { path = "../flotilla-tracing" }
-tokio = { workspace = true }
-async-trait = { workspace = true }
-serde_json = { workspace = true }
-tracing = { workspace = true }
-bon = { workspace = true }
-libc = { workspace = true }
-uuid = { workspace = true, features = ["v4"] }
+flotilla-address = {workspace = true}
+flotilla-paths = {workspace = true}
+flotilla-daemon-api = {workspace = true}
+flotilla-protocol = {workspace = true}
+flotilla-resources = {workspace = true}
+flotilla-transport = {workspace = true}
+flotilla-tracing = {workspace = true}
+tokio = {workspace = true, features = ["full"]}
+async-trait = {workspace = true}
+serde_json = {workspace = true}
+tracing = {workspace = true, default-features = true}
+bon = {workspace = true}
+libc = {workspace = true, features = ["extra_traits"]}
+uuid = {workspace = true, features = ["v4"]}
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["test-util"] }
-flotilla-test-support = { path = "../flotilla-test-support" }
-tempfile = { workspace = true }
+tokio = {workspace = true, features = ["full", "test-util"]}
+flotilla-test-support = {workspace = true}
+tempfile = {workspace = true}
 
-[lints]
-workspace = true
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
 
-# Keep native library features stable across build and test commands.
+[lints.clippy]
+absolute_paths = "warn"
+
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-flotilla-build-features = { path = "../flotilla-build-features" }
-flotilla-build-features-async = { path = "../flotilla-build-features-async" }
-flotilla-build-features-base = { path = "../flotilla-build-features-base" }
-flotilla-build-features-hmac = { path = "../flotilla-build-features-hmac" }
-flotilla-build-features-os = { path = "../flotilla-build-features-os" }
-flotilla-build-features-tracing = { path = "../flotilla-build-features-tracing" }
-flotilla-build-features-types = { path = "../flotilla-build-features-types" }
+flotilla-build-features = {workspace = true}
+flotilla-build-features-async = {workspace = true}
+flotilla-build-features-base = {workspace = true}
+flotilla-build-features-hmac = {workspace = true}
+flotilla-build-features-os = {workspace = true}
+flotilla-build-features-tracing = {workspace = true}
+flotilla-build-features-types = {workspace = true}

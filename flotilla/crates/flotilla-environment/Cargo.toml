@@ -3,61 +3,69 @@
 name = "flotilla-environment"
 version = "0.1.0"
 edition = "2021"
-license.workspace = true
+license = "Apache-2.0 OR MIT"
 
 [dependencies]
-toml = "0.8"
-flotilla-paths = { path = "../flotilla-paths" }
-flotilla-connector-dummy = { path = "../flotilla-connector-dummy" }
-flotilla-protocol = { path = "../flotilla-protocol" }
-flotilla-resources = { path = "../flotilla-resources" }
-flotilla-provider-runtime = { path = "../flotilla-provider-runtime" }
-flotilla-discovery-api = { path = "../flotilla-discovery-api" }
+toml = {workspace = true}
+flotilla-paths = {workspace = true}
+flotilla-connector-dummy = {workspace = true}
+flotilla-protocol = {workspace = true}
+flotilla-resources = {workspace = true}
+flotilla-provider-runtime = {workspace = true}
+flotilla-discovery-api = {workspace = true}
 async-trait.workspace = true
 bon.workspace = true
 tracing.workspace = true
+tracing.default-features = true
 tokio.workspace = true
+tokio.features = ["full"]
 serde.workspace = true
+serde.features = ["derive", "rc"]
 serde_json.workspace = true
-reqwest = { workspace = true, features = ["charset", "http2", "json", "system-proxy"] }
+reqwest = {workspace = true, features = ["rustls-no-provider", "charset", "http2", "json", "system-proxy"]}
 url.workspace = true
 sha2.workspace = true
-uuid = { workspace = true, features = ["v4"] }
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
-rigging-tls = { workspace = true }
+uuid = {workspace = true, features = ["v4"]}
+chrono = {workspace = true, features = ["clock"]}
+rigging-tls = {workspace = true}
 
 [target.'cfg(unix)'.dependencies]
-clap = { version = "4", features = ["derive", "string"] }
-data-encoding = "2"
-flotilla-build-features-logging = { path = "../flotilla-build-features-logging" }
+clap = {workspace = true, features = ["derive", "string"]}
+data-encoding = {workspace = true}
+flotilla-build-features-logging = {workspace = true}
 futures.workspace = true
 rigging-stream.workspace = true
 http.workspace = true
 tempfile.workspace = true
 libc.workspace = true
+libc.features = ["extra_traits"]
 
 [target.'cfg(unix)'.dev-dependencies]
 rigging-http-serve.workspace = true
 
 [dev-dependencies]
-flotilla-client = { path = "../flotilla-client" }
-flotilla-terminal = { path = "../flotilla-terminal" }
-flotilla-replay-testkit = { path = "../flotilla-replay-testkit" }
-flotilla-discovery-testkit = { path = "../flotilla-discovery-testkit" }
-flotilla-build-features-http-server = { path = "../flotilla-build-features-http-server" }
-flotilla-build-features-logging = { path = "../flotilla-build-features-logging" }
+flotilla-client = {workspace = true}
+flotilla-terminal = {workspace = true}
+flotilla-replay-testkit = {workspace = true}
+flotilla-discovery-testkit = {workspace = true}
+flotilla-build-features-http-server = {workspace = true}
+flotilla-build-features-logging = {workspace = true}
 tempfile.workspace = true
-tokio = { workspace = true, features = ["test-util"] }
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
-hegeltest = { workspace = true }
-tracing-subscriber = { version = "0.3", features = ["fmt"] }
+tokio = {workspace = true, features = ["full", "test-util"]}
+axum = {workspace = true, features = ["http1", "tokio", "json"]}
+hegeltest = {workspace = true}
+tracing-subscriber = {workspace = true, features = ["fmt"]}
 
-[lints]
-workspace = true
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-flotilla-build-features = { path = "../flotilla-build-features" }
-flotilla-build-features-async = { path = "../flotilla-build-features-async" }
-flotilla-build-features-base = { path = "../flotilla-build-features-base" }
-flotilla-build-features-http = { path = "../flotilla-build-features-http" }
-flotilla-build-features-types = { path = "../flotilla-build-features-types" }
+flotilla-build-features = {workspace = true}
+flotilla-build-features-async = {workspace = true}
+flotilla-build-features-base = {workspace = true}
+flotilla-build-features-http = {workspace = true}
+flotilla-build-features-types = {workspace = true}

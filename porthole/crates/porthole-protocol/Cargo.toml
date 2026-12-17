@@ -1,19 +1,23 @@
 [package]
 name = "porthole-protocol"
 version = "0.0.0"
-edition.workspace = true
-rust-version.workspace = true
-license.workspace = true
-repository.workspace = true
+edition = "2024"
+rust-version = "1.99"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/flotilla-org/porthole"
 
 [dependencies]
-porthole-core = { path = "../porthole-core" }
-jackstay-graph = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
-uuid = { workspace = true }
+porthole-core = {workspace = true}
+jackstay-graph = {workspace = true}
+serde = {workspace = true, features = ["derive"]}
+serde_json = {workspace = true}
+uuid = {workspace = true, features = ["v4", "serde"]}
 
 [dev-dependencies]
 
-[lints]
-workspace = true
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy.all]
+level = "warn"
+priority = -1

@@ -5,53 +5,60 @@
 name = "flotilla-fake-forge"
 version = "0.1.0"
 edition = "2021"
-license.workspace = true
+license = "Apache-2.0 OR MIT"
 
 [dependencies]
-flotilla-provider-runtime = { path = "../flotilla-provider-runtime" }
+flotilla-provider-runtime = {workspace = true}
 async-trait.workspace = true
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
-base64 = "0.22"
+axum = {workspace = true, features = ["http1", "json", "tokio"]}
+base64 = {workspace = true}
 bytes.workspace = true
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+chrono = {workspace = true, features = ["clock"]}
 # `string` aligns clap with the workspace feature set (flotilla-commands).
-clap = { version = "4", features = ["derive", "string"] }
+clap = {workspace = true, features = ["derive", "string"]}
 http.workspace = true
-hyper = { version = "1", features = ["http1", "server"] }
-hyper-util = { version = "0.1", features = ["service", "tokio"] }
+hyper = {workspace = true, features = ["http1", "server"]}
+hyper-util = {workspace = true, features = ["service", "tokio"]}
 reqwest.workspace = true
-rustls = { workspace = true, features = ["std", "tls12"] }
+reqwest.features = ["rustls-no-provider"]
+rustls = {workspace = true, features = ["ring", "std", "tls12"]}
 serde.workspace = true
+serde.features = ["derive", "rc"]
 serde_json.workspace = true
 sha2.workspace = true
-tokio = { workspace = true }
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
-toml = "0.8"
+tokio = {workspace = true, features = ["full"]}
+tokio-rustls = {workspace = true, features = ["ring", "tls12"]}
+toml = {workspace = true}
 # The workspace selects toml_edit's default feature; align it, as flotilla-config does.
-toml_edit = "0.22"
-tower = { version = "0.5", default-features = false, features = ["util"] }
+toml_edit = {workspace = true}
+tower = {workspace = true, features = ["util"]}
 tracing.workspace = true
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing.default-features = true
+tracing-subscriber = {workspace = true, features = ["env-filter"]}
 url.workspace = true
 
 [dev-dependencies]
 # Validates the install script's records as `flotilla resource validate` does.
-flotilla-store = { path = "../flotilla-store" }
-hegeltest = { workspace = true }
+flotilla-store = {workspace = true}
+hegeltest = {workspace = true}
 serde_yml.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["test-util"] }
+tokio = {workspace = true, features = ["full", "test-util"]}
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-flotilla-build-features = { path = "../flotilla-build-features" }
-flotilla-build-features-async = { path = "../flotilla-build-features-async" }
-flotilla-build-features-base = { path = "../flotilla-build-features-base" }
-flotilla-build-features-http = { path = "../flotilla-build-features-http" }
-flotilla-build-features-http-server = { path = "../flotilla-build-features-http-server" }
-flotilla-build-features-logging = { path = "../flotilla-build-features-logging" }
-flotilla-build-features-os = { path = "../flotilla-build-features-os" }
-flotilla-build-features-tracing = { path = "../flotilla-build-features-tracing" }
-flotilla-build-features-types = { path = "../flotilla-build-features-types" }
+flotilla-build-features = {workspace = true}
+flotilla-build-features-async = {workspace = true}
+flotilla-build-features-base = {workspace = true}
+flotilla-build-features-http = {workspace = true}
+flotilla-build-features-http-server = {workspace = true}
+flotilla-build-features-logging = {workspace = true}
+flotilla-build-features-os = {workspace = true}
+flotilla-build-features-tracing = {workspace = true}
+flotilla-build-features-types = {workspace = true}
 
-[lints]
-workspace = true
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"

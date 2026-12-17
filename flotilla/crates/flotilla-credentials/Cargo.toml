@@ -2,7 +2,7 @@
 name = "flotilla-credentials"
 version = "0.1.0"
 edition = "2021"
-license.workspace = true
+license = "Apache-2.0 OR MIT"
 
 [features]
 default = []
@@ -10,63 +10,67 @@ aws-lc-provider = ["rigging-tls/aws-lc-provider"]
 skip-no-sandbox-tests = ["flotilla-store/skip-no-sandbox-tests"]
 
 [dependencies]
-flotilla-environment = { path = "../flotilla-environment" }
-flotilla-vcs = { path = "../flotilla-vcs" }
-flotilla-discovery-api = { path = "../flotilla-discovery-api" }
-flotilla-provider-runtime = { path = "../flotilla-provider-runtime" }
-rigging-tls = { workspace = true }
-flotilla-store = { path = "../flotilla-store" }
-flotilla-capability-contract = { path = "../flotilla-capability-contract" }
-flotilla-resources = { path = "../flotilla-resources" }
-async-trait = { workspace = true }
-bon = { workspace = true }
-tokio = { workspace = true }
-tracing = { workspace = true }
-serde_json = { workspace = true }
-sha2 = { workspace = true }
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
-uuid = { workspace = true, features = ["v4"] }
-base64 = "0.22"
-serde = { workspace = true }
-reqwest = { workspace = true, features = ["json"] }
-jsonwebtoken = { version = "11", features = ["rust_crypto"] }
-url = { workspace = true }
-tempfile = { workspace = true }
-futures = "0.3"
+flotilla-environment = {workspace = true}
+flotilla-vcs = {workspace = true}
+flotilla-discovery-api = {workspace = true}
+flotilla-provider-runtime = {workspace = true}
+rigging-tls = {workspace = true}
+flotilla-store = {workspace = true}
+flotilla-capability-contract = {workspace = true}
+flotilla-resources = {workspace = true}
+async-trait = {workspace = true}
+bon = {workspace = true}
+tokio = {workspace = true, features = ["full"]}
+tracing = {workspace = true, default-features = true}
+serde_json = {workspace = true}
+sha2 = {workspace = true}
+chrono = {workspace = true, features = ["clock"]}
+uuid = {workspace = true, features = ["v4"]}
+base64 = {workspace = true}
+serde = {workspace = true, features = ["derive", "rc"]}
+reqwest = {workspace = true, features = ["rustls-no-provider", "json"]}
+jsonwebtoken = {workspace = true, features = ["rust_crypto"]}
+url = {workspace = true}
+tempfile = {workspace = true}
+futures = {workspace = true}
 # #3663: the canonical skill archive the vessel agent's content cache unpacks.
-tar = { version = "0.4", default-features = false }
-flate2 = "1"
+tar = {workspace = true}
+flate2 = {workspace = true}
 # #3108: the central Codex refresher notices an operator's new login without a timer. kqueue on
 # macOS keeps the workspace's shared Core Foundation feature set.
-notify = { version = "8", default-features = false, features = ["macos_kqueue"] }
+notify = {workspace = true, features = ["macos_kqueue"]}
 
 [dev-dependencies]
-flotilla-provisioning-testkit = { path = "../flotilla-provisioning-testkit" }
-flotilla-build-features-http-server = { path = "../flotilla-build-features-http-server" }
-flotilla-build-features-logging = { path = "../flotilla-build-features-logging" }
-flotilla-credentials-testkit = { path = "../flotilla-credentials-testkit" }
-flotilla-discovery-testkit = { path = "../flotilla-discovery-testkit" }
-flotilla-replay-testkit = { path = "../flotilla-replay-testkit" }
-flotilla-store-testkit = { path = "../flotilla-store-testkit" }
-tokio = { workspace = true, features = ["test-util"] }
-tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
-bytes = { workspace = true }
-http = { workspace = true }
-hegeltest = { workspace = true }
+flotilla-provisioning-testkit = {workspace = true}
+flotilla-build-features-http-server = {workspace = true}
+flotilla-build-features-logging = {workspace = true}
+flotilla-credentials-testkit = {workspace = true}
+flotilla-discovery-testkit = {workspace = true}
+flotilla-replay-testkit = {workspace = true}
+flotilla-store-testkit = {workspace = true}
+tokio = {workspace = true, features = ["full", "test-util"]}
+tracing-subscriber = {workspace = true, features = ["env-filter", "json"]}
+axum = {workspace = true, features = ["http1", "tokio", "json"]}
+bytes = {workspace = true}
+http = {workspace = true}
+hegeltest = {workspace = true}
 
-[lints]
-workspace = true
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-flotilla-build-features = { path = "../flotilla-build-features" }
-flotilla-build-features-async = { path = "../flotilla-build-features-async" }
-flotilla-build-features-base = { path = "../flotilla-build-features-base" }
-flotilla-build-features-hmac = { path = "../flotilla-build-features-hmac" }
-flotilla-build-features-http = { path = "../flotilla-build-features-http" }
-flotilla-build-features-os = { path = "../flotilla-build-features-os" }
-flotilla-build-features-signing = { path = "../flotilla-build-features-signing" }
-flotilla-build-features-sqlite = { path = "../flotilla-build-features-sqlite" }
-flotilla-build-features-time = { path = "../flotilla-build-features-time" }
-flotilla-build-features-tracing = { path = "../flotilla-build-features-tracing" }
-flotilla-build-features-types = { path = "../flotilla-build-features-types" }
+flotilla-build-features = {workspace = true}
+flotilla-build-features-async = {workspace = true}
+flotilla-build-features-base = {workspace = true}
+flotilla-build-features-hmac = {workspace = true}
+flotilla-build-features-http = {workspace = true}
+flotilla-build-features-os = {workspace = true}
+flotilla-build-features-signing = {workspace = true}
+flotilla-build-features-sqlite = {workspace = true}
+flotilla-build-features-time = {workspace = true}
+flotilla-build-features-tracing = {workspace = true}
+flotilla-build-features-types = {workspace = true}

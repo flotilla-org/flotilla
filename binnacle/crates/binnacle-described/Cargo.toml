@@ -1,10 +1,10 @@
 [package]
 name = "binnacle-described"
 description = "A sans-IO Table Source for described tables: tables whose schema comes on the wire"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-repository.workspace = true
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/flotilla-org/binnacle"
 
 [dependencies]
 binnacle-core.workspace = true
@@ -15,10 +15,10 @@ binnacle-memory.workspace = true
 ciborium.workspace = true
 rigging-condition.workspace = true
 rigging-verbs.workspace = true
-serde = { version = "1", features = ["derive"] }
-serde_json = { workspace = true, features = ["float_roundtrip"] }
+serde = {workspace = true, features = ["derive"]}
+serde_json = {workspace = true, features = ["float_roundtrip"]}
 
 [dev-dependencies]
-binnacle-testkit = { workspace = true, features = ["fake-tables"] }
+binnacle-testkit = {workspace = true, features = ["fake-tables"]}
 hegeltest.workspace = true
 insta.workspace = true

@@ -3,20 +3,24 @@
 name = "flotilla-build-features-hmac"
 version = "0.1.0"
 edition = "2021"
-license.workspace = true
 publish = false
 
 # Static feature selections only; every consumer already uses these dependencies.
+license = "Apache-2.0 OR MIT"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-digest = { version = "0.10", features = ["mac", "oid", "std"] }
-generic-array = { version = "0.14", default-features = false, features = ["more_lengths", "zeroize"] }
-typenum = { version = "1", features = ["const-generics"] }
-hmac = { version = "0.12", default-features = false, features = ["reset"] }
-subtle = { version = "2" }
-zeroize = { version = "1", features = ["derive"] }
+digest = {workspace = true, features = ["mac", "oid", "std"]}
+generic-array = {workspace = true, features = ["more_lengths", "zeroize"]}
+typenum = {workspace = true, features = ["const-generics"]}
+hmac = {workspace = true, features = ["reset"]}
+subtle = {workspace = true}
+zeroize = {workspace = true, features = ["derive"]}
 
 [dependencies]
-flotilla-build-features = { path = "../flotilla-build-features" }
+flotilla-build-features = {workspace = true}
 
-[lints]
-workspace = true
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"

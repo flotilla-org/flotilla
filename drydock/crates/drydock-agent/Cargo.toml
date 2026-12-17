@@ -1,60 +1,62 @@
 [package]
 name = "drydock-agent"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
 
 [dependencies]
-async-trait = "0.1"
-base64 = "0.22"
-drydock-transport = { path = "../drydock-transport" }
-drydock-protocol = { path = "../drydock-protocol" }
-axum = { version = "0.8", default-features = false, features = ["http2", "tokio", "json", "query"] }
-flate2 = "1"
-futures-util = { version = "0.3", default-features = false, features = ["std"] }
-http-body = "1"
-percent-encoding = "2"
-rustix = { version = "1", features = ["fs", "process"] }
-serde_urlencoded = "0.7"
+async-trait = {workspace = true}
+base64 = {workspace = true}
+drydock-transport = {workspace = true}
+drydock-protocol = {workspace = true}
+axum = {workspace = true, features = ["http2", "tokio", "json", "query"]}
+flate2 = {workspace = true}
+futures-util = {workspace = true, features = ["std"]}
+http-body = {workspace = true}
+percent-encoding = {workspace = true}
+rustix = {workspace = true, features = ["fs", "process"]}
+serde_urlencoded = {workspace = true}
 tar.workspace = true
-tokio-util = { version = "0.7", features = ["codec", "io", "io-util"] }
-bytes = "1"
-http = "1"
-hickory-proto = { version = "0.25", default-features = false }
-http-body-util = "0.1"
-libc = "0.2"
+tokio-util = {workspace = true, features = ["codec", "io", "io-util"]}
+bytes = {workspace = true}
+http = {workspace = true}
+hickory-proto = {workspace = true}
+http-body-util = {workspace = true}
+libc = {workspace = true}
 serde.workspace = true
+serde.features = ["derive"]
 serde_json.workspace = true
+serde_json.features = ["raw_value"]
 sha2.workspace = true
 # SO_MARK and original-destination APIs require the all feature.
-socket2 = { version = "0.6", features = ["all"] }
-tempfile = "3"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "io-std", "net", "process", "sync", "fs", "time"] }
-tracing = { version = "0.1", default-features = false, features = ["std"] }
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-headers = "0.4"
-thiserror = "2"
-getrandom = "0.3"
-tower-http = { version = "0.6", features = ["catch-panic"] }
-hyper = { version = "1", features = ["client", "server", "http1"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-rustls-native-certs = "0.8"
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
-url = "2"
-webpki-root-certs = "1"
+socket2 = {workspace = true, features = ["all"]}
+tempfile = {workspace = true}
+tokio = {workspace = true, features = ["rt-multi-thread", "macros", "io-util", "io-std", "net", "process", "sync", "fs", "time"]}
+tracing = {workspace = true, features = ["std"]}
+tracing-subscriber = {workspace = true, features = ["env-filter"]}
+headers = {workspace = true}
+thiserror = {workspace = true}
+getrandom = {workspace = true}
+tower-http = {workspace = true, features = ["catch-panic"]}
+hyper = {workspace = true, features = ["client", "server", "http1"]}
+hyper-util = {workspace = true, features = ["tokio"]}
+rustls = {workspace = true, features = ["ring", "std", "tls12"]}
+rustls-native-certs = {workspace = true}
+tokio-rustls = {workspace = true, features = ["ring", "tls12"]}
+url = {workspace = true}
+webpki-root-certs = {workspace = true}
 
 [target.'cfg(target_os = "linux")'.dependencies]
-rustix = { version = "1", features = ["param", "thread", "time"] }
-tokio-vsock = "0.7"
+rustix = {workspace = true, features = ["param", "thread", "time"]}
+tokio-vsock = {workspace = true}
 
 [target.'cfg(target_os = "macos")'.dependencies]
-rustix = { version = "1", features = ["event"] }
+rustix = {workspace = true, features = ["event"]}
 
 [dev-dependencies]
 # The WebSocket dialer, for the tunnel_check example only.
-drydock-transport = { path = "../drydock-transport", features = ["websocket"] }
-async-trait = "0.1"
-tokio = { version = "1", features = ["test-util"] }
-hegeltest = "0.49.2"
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+drydock-transport = {workspace = true, features = ["websocket"]}
+async-trait = {workspace = true}
+tokio = {workspace = true, features = ["test-util"]}
+hegeltest = {workspace = true}
+tokio-rustls = {workspace = true, features = ["ring", "tls12"]}

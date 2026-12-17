@@ -2,29 +2,33 @@
 name = "flotilla-engine-convoys-testkit"
 version = "0.1.0"
 edition = "2021"
-license.workspace = true
 publish = false
 description = "Dev-only: the engine Convoy path at a home over a decided store, served as the backend's Convoy, and launches admitted on it"
+license = "Apache-2.0 OR MIT"
 
 [dependencies]
-flotilla-address = { path = "../flotilla-address" }
-flotilla-engine-convoys = { path = "../flotilla-engine-convoys" }
-flotilla-engine-store = { path = "../flotilla-engine-store" }
-flotilla-engine-messages = { path = "../flotilla-engine-messages" }
-flotilla-engine-messages-testkit = { path = "../flotilla-engine-messages-testkit" }
-flotilla-provisioning-testkit = { path = "../flotilla-provisioning-testkit" }
-flotilla-protocol = { path = "../flotilla-protocol" }
-flotilla-resources = { path = "../flotilla-resources" }
-flotilla-schema-sqlite = { path = "../flotilla-schema-sqlite" }
-flotilla-store = { path = "../flotilla-store" }
-flotilla-read-surface = { path = "../flotilla-read-surface" }
-flotilla-store-testkit = { path = "../flotilla-store-testkit" }
-tempfile = { workspace = true }
-tokio = { workspace = true }
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+flotilla-address = {workspace = true}
+flotilla-engine-convoys = {workspace = true}
+flotilla-engine-store = {workspace = true}
+flotilla-engine-messages = {workspace = true}
+flotilla-engine-messages-testkit = {workspace = true}
+flotilla-provisioning-testkit = {workspace = true}
+flotilla-protocol = {workspace = true}
+flotilla-resources = {workspace = true}
+flotilla-schema-sqlite = {workspace = true}
+flotilla-store = {workspace = true}
+flotilla-read-surface = {workspace = true}
+flotilla-store-testkit = {workspace = true}
+tempfile = {workspace = true}
+tokio = {workspace = true, features = ["full"]}
+chrono = {workspace = true, features = ["clock"]}
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["test-util"] }
+tokio = {workspace = true, features = ["full", "test-util"]}
 
-[lints]
-workspace = true
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"

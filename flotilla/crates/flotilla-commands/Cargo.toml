@@ -2,28 +2,31 @@
 name = "flotilla-commands"
 version = "0.1.0"
 edition = "2021"
-license.workspace = true
+license = "Apache-2.0 OR MIT"
 
 [dependencies]
-flotilla-address = { path = "../flotilla-address" }
-flotilla-protocol = { path = "../flotilla-protocol" }
-bon = { workspace = true }
-serde_json = { workspace = true }
-clap = { version = "4", features = ["derive", "string"] }
+flotilla-address = {workspace = true}
+flotilla-protocol = {workspace = true}
+bon = {workspace = true}
+serde_json = {workspace = true}
+clap = {workspace = true, features = ["derive", "string"]}
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["test-util"] }
-hegeltest = { workspace = true }
-tempfile = { workspace = true }
+tokio = {workspace = true, features = ["full", "test-util"]}
+hegeltest = {workspace = true}
+tempfile = {workspace = true}
 
-[lints]
-workspace = true
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
 
-# Keep native library features stable across build and test commands.
+[lints.clippy]
+absolute_paths = "warn"
+
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-flotilla-build-features = { path = "../flotilla-build-features" }
-flotilla-build-features-async = { path = "../flotilla-build-features-async" }
-flotilla-build-features-base = { path = "../flotilla-build-features-base" }
-flotilla-build-features-os = { path = "../flotilla-build-features-os" }
-flotilla-build-features-tracing = { path = "../flotilla-build-features-tracing" }
-flotilla-build-features-types = { path = "../flotilla-build-features-types" }
+flotilla-build-features = {workspace = true}
+flotilla-build-features-async = {workspace = true}
+flotilla-build-features-base = {workspace = true}
+flotilla-build-features-os = {workspace = true}
+flotilla-build-features-tracing = {workspace = true}
+flotilla-build-features-types = {workspace = true}

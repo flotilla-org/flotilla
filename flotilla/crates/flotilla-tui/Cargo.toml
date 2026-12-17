@@ -2,7 +2,7 @@
 name = "flotilla-tui"
 version = "0.1.0"
 edition = "2021"
-license.workspace = true
+license = "Apache-2.0 OR MIT"
 
 [[bin]]
 name = "flotilla-tui"
@@ -13,78 +13,81 @@ name = "glyph_showcase"
 test = false
 
 [dependencies]
-flotilla-address = { path = "../flotilla-address" }
-flotilla-cli = { path = "../flotilla-cli" }
-flotilla-config = { path = "../flotilla-config" }
-flotilla-discovery-api = { path = "../flotilla-discovery-api" }
-flotilla-paths = { path = "../flotilla-paths" }
-flotilla-daemon-api = { path = "../flotilla-daemon-api" }
-humantime = "2"
-bon = { workspace = true }
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
-flotilla-client = { path = "../flotilla-client" }
-flotilla-commands = { path = "../flotilla-commands" }
-flotilla-protocol = { path = "../flotilla-protocol" }
-flotilla-resources = { path = "../flotilla-resources" }
-flotilla-provider-runtime = { path = "../flotilla-provider-runtime" }
-flotilla-vcs = { path = "../flotilla-vcs" }
-rigging-tls = { workspace = true }
-tokio = { workspace = true }
-tracing = { workspace = true }
-color-eyre = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
-async-trait = { workspace = true }
-ratatui = "0.30"
-crossterm = { version = "0.29", features = ["event-stream"] }
-tui-input = "0.15"
-unicode-width = "0.2.2"
-dirs = "6"
-catppuccin = { version = "2", features = ["ratatui"] }
-crokey = "1.4"
-tracing-subscriber = { version = "0.3.22", features = ["env-filter"] }
-time = { version = "0.3.47", features = ["local-offset"] }
-futures = "0.3"
-clap = { version = "4", features = ["derive"] }
-uuid = { workspace = true, features = ["v4"] }
-indexmap = { workspace = true }
+flotilla-address = {workspace = true}
+flotilla-cli = {workspace = true}
+flotilla-config = {workspace = true}
+flotilla-discovery-api = {workspace = true}
+flotilla-paths = {workspace = true}
+flotilla-daemon-api = {workspace = true}
+humantime = {workspace = true}
+bon = {workspace = true}
+chrono = {workspace = true, features = ["clock"]}
+flotilla-client = {workspace = true}
+flotilla-commands = {workspace = true}
+flotilla-protocol = {workspace = true}
+flotilla-resources = {workspace = true}
+flotilla-provider-runtime = {workspace = true}
+flotilla-vcs = {workspace = true}
+rigging-tls = {workspace = true}
+tokio = {workspace = true, features = ["full"]}
+tracing = {workspace = true, default-features = true}
+color-eyre = {workspace = true}
+serde = {workspace = true, features = ["derive", "rc"]}
+serde_json = {workspace = true}
+async-trait = {workspace = true}
+ratatui = {workspace = true, default-features = true}
+crossterm = {workspace = true, features = ["event-stream"]}
+tui-input = {workspace = true}
+unicode-width = {workspace = true}
+dirs = {workspace = true}
+catppuccin = {workspace = true, features = ["ratatui"]}
+crokey = {workspace = true}
+tracing-subscriber = {workspace = true, features = ["env-filter"]}
+time = {workspace = true, features = ["local-offset"]}
+futures = {workspace = true}
+clap = {workspace = true, features = ["derive"]}
+uuid = {workspace = true, features = ["v4"]}
+indexmap = {workspace = true}
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading"] }
+windows-sys = {workspace = true, features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading"]}
 
 [target.'cfg(unix)'.dependencies]
-libc = { workspace = true }
+libc = {workspace = true, features = ["extra_traits"]}
 
 [dev-dependencies]
-flotilla-discovery-testkit = { path = "../flotilla-discovery-testkit" }
-flotilla-protocol-testkit = { path = "../flotilla-protocol-testkit" }
-tokio = { workspace = true, features = ["test-util"] }
-async-trait = { workspace = true }
-flotilla-core = { path = "../flotilla-core" }
-flotilla-protocol = { path = "../flotilla-protocol" }
-insta = "1"
-tempfile = { workspace = true }
+flotilla-discovery-testkit = {workspace = true}
+flotilla-protocol-testkit = {workspace = true}
+tokio = {workspace = true, features = ["full", "test-util"]}
+async-trait = {workspace = true}
+flotilla-core = {workspace = true}
+flotilla-protocol = {workspace = true}
+insta = {workspace = true}
+tempfile = {workspace = true}
 
 [target.'cfg(unix)'.dev-dependencies]
-flotilla-daemon = { path = "../flotilla-daemon" }
-flotilla-daemon-testkit = { path = "../flotilla-daemon-testkit" }
-flotilla-engine-convoys-testkit = { path = "../flotilla-engine-convoys-testkit" }
-flotilla-dummy-fleet = { path = "../flotilla-dummy-fleet" }
-rigging-process = { workspace = true }
+flotilla-daemon = {workspace = true}
+flotilla-daemon-testkit = {workspace = true}
+flotilla-engine-convoys-testkit = {workspace = true}
+flotilla-dummy-fleet = {workspace = true}
+rigging-process = {workspace = true}
 
-[lints]
-workspace = true
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
 
-# Keep native library features stable across build and test commands.
+[lints.clippy]
+absolute_paths = "warn"
+
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-flotilla-build-features = { path = "../flotilla-build-features" }
-flotilla-build-features-async = { path = "../flotilla-build-features-async" }
-flotilla-build-features-base = { path = "../flotilla-build-features-base" }
-flotilla-build-features-hmac = { path = "../flotilla-build-features-hmac" }
-flotilla-build-features-http = { path = "../flotilla-build-features-http" }
-flotilla-build-features-logging = { path = "../flotilla-build-features-logging" }
-flotilla-build-features-os = { path = "../flotilla-build-features-os" }
-flotilla-build-features-signing = { path = "../flotilla-build-features-signing" }
-flotilla-build-features-time = { path = "../flotilla-build-features-time" }
-flotilla-build-features-tracing = { path = "../flotilla-build-features-tracing" }
-flotilla-build-features-types = { path = "../flotilla-build-features-types" }
+flotilla-build-features = {workspace = true}
+flotilla-build-features-async = {workspace = true}
+flotilla-build-features-base = {workspace = true}
+flotilla-build-features-hmac = {workspace = true}
+flotilla-build-features-http = {workspace = true}
+flotilla-build-features-logging = {workspace = true}
+flotilla-build-features-os = {workspace = true}
+flotilla-build-features-signing = {workspace = true}
+flotilla-build-features-time = {workspace = true}
+flotilla-build-features-tracing = {workspace = true}
+flotilla-build-features-types = {workspace = true}
