@@ -297,6 +297,11 @@ fn tree_scope(root: &Path, git: &dyn Fn(&[&str]) -> Option<String>) -> Option<Ve
 }
 
 fn repo_root() -> Result<PathBuf, String> {
+    // Buck2 runs build scripts from a copy of the crate (#4863): it names the tree itself.
+    println!("cargo:rerun-if-env-changed=CLEAT_REPO_ROOT");
+    if let Some(root) = env::var_os("CLEAT_REPO_ROOT") {
+        return Ok(PathBuf::from(root));
+    }
     let manifest_dir = PathBuf::from(
         env::var_os("CARGO_MANIFEST_DIR").ok_or_else(|| "CARGO_MANIFEST_DIR is not set while resolving the repository root".to_string())?,
     );

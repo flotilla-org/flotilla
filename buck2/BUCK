@@ -1,0 +1,5 @@
+python_bootstrap_binary(
+    name = "stage",
+    main = "tools/stage.py",
+    visibility = ["PUBLIC"],
+)

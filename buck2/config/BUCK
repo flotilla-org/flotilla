@@ -1,0 +1,15 @@
+# Build mode as a constraint, so a platform can carry it: the web build always
+# takes the release core, as `wasm-pack build --release` does.
+constraint_setting(name = "mode")
+
+constraint_value(
+    name = "release-mode",
+    constraint_setting = ":mode",
+    visibility = ["PUBLIC"],
+)
+
+config_setting(
+    name = "release",
+    constraint_values = [":release-mode"],
+    visibility = ["PUBLIC"],
+)

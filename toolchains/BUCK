@@ -1,0 +1,134 @@
+# Stage 2 kill-check 1 (#4863). On Linux every tool comes from the one pinned
+# nixpkgs (nix/toolchain.nix), at the store path .buckconfig.local names as
+# [nix] toolchain (buck2/env.sh writes it). On macOS the C compiler and SDK
+# are the pinned Xcode ([xcode] developer_dir) and the rest is nixpkgs; on
+# Windows MSVC and the Windows SDK are pinned host installs, found by the
+# prelude's vswhere, and Rust and Python are on PATH.
+load("@prelude//tests:test_toolchain.bzl", "noop_test_toolchain")
+load("@prelude//toolchains:cxx.bzl", "cxx_tools_info_toolchain")
+load("@prelude//toolchains:genrule.bzl", "system_genrule_toolchain")
+load("@prelude//toolchains:python.bzl", "system_python_bootstrap_toolchain", "system_python_toolchain")
+load("@prelude//toolchains:remote_test_execution.bzl", "remote_test_execution_toolchain")
+load("@prelude//toolchains:rust.bzl", "system_rust_toolchain")
+load(":nix_cxx_tools.bzl", "nix_cxx_tools")
+
+NIX = read_root_config("nix", "toolchain", "/nix/store/MISSING-run-buck2-env")
+XCODE = read_root_config("xcode", "developer_dir", "/Applications/Xcode.app/Contents/Developer")
+XCODE_BIN = XCODE + "/Toolchains/XcodeDefault.xctoolchain/usr/bin"
+MACOS_SDK = XCODE + "/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"
+RELEASE = "root//buck2/config:release"
+
+nix_cxx_tools(
+    name = "clang_tools",
+    compiler = NIX + "/bin/clang",
+    cxx_compiler = NIX + "/bin/clang++",
+    linker = NIX + "/bin/clang",
+    archiver = NIX + "/bin/llvm-ar",
+    linker_type = "gnu",
+)
+
+# wasm32: rustc drives the link with wasm-ld's own flags, through a shim
+# (nix/toolchain.nix) that drops the two flags wasm-ld refuses.
+nix_cxx_tools(
+    name = "wasm_tools",
+    compiler = NIX + "/bin/clang",
+    cxx_compiler = NIX + "/bin/clang++",
+    linker = NIX + "/bin/wasm-ld-buck",
+    archiver = NIX + "/bin/llvm-ar",
+    linker_type = "wasm",
+)
+
+# macOS: the pinned Xcode's clang (Objective-C and the system frameworks).
+nix_cxx_tools(
+    name = "xcode_tools",
+    compiler = XCODE_BIN + "/clang",
+    cxx_compiler = XCODE_BIN + "/clang++",
+    linker = XCODE_BIN + "/clang",
+    archiver = XCODE_BIN + "/ar",
+    linker_type = "darwin",
+)
+
+cxx_tools_info_toolchain(
+    name = "cxx",
+    cxx_tools_info = select({
+        "DEFAULT": ":clang_tools",
+        "prelude//cpu:wasm32": ":wasm_tools",
+        "prelude//os:macos": ":xcode_tools",
+        "prelude//os:windows": "prelude//toolchains/msvc:msvc_tools",
+    }),
+    c_flags = select({
+        "DEFAULT": ["-isystem", NIX + "/include"],
+        "prelude//os:macos": ["-isysroot", MACOS_SDK],
+        "prelude//os:windows": [],
+    }),
+    cxx_flags = select({
+        "DEFAULT": ["-isystem", NIX + "/include"],
+        "prelude//os:macos": ["-isysroot", MACOS_SDK],
+        "prelude//os:windows": [],
+    }),
+    link_flags = select({
+        "DEFAULT": ["-fuse-ld=lld", "-L" + NIX + "/lib", "-Wl,-rpath," + NIX + "/lib"],
+        "prelude//cpu:wasm32": [],
+        "prelude//os:macos": ["-isysroot", MACOS_SDK],
+        "prelude//os:windows": [],
+    }),
+    link_style = "static",
+    visibility = ["PUBLIC"],
+)
+
+# rustc from PATH: nixpkgs' on Linux and macOS, the pinned rustup toolchain
+# (rust-toolchain.toml) on Windows, where Nix does not run.
+system_rust_toolchain(
+    name = "rust",
+    default_edition = "2021",
+    rustc_target_triple = select({
+        "DEFAULT": "x86_64-unknown-linux-gnu",
+        "prelude//cpu:wasm32": "wasm32-unknown-unknown",
+        "prelude//os:macos": "aarch64-apple-darwin",
+        "prelude//os:windows": "x86_64-pc-windows-msvc",
+    }),
+    rustc_flags = select({
+        "DEFAULT": ["-Clinker=" + NIX + "/bin/clang", "-Clink-arg=-fuse-ld=lld"],
+        "prelude//cpu:wasm32": [],
+        "prelude//os:macos": [],
+        "prelude//os:windows": [],
+    }) + select({
+        "DEFAULT": [],
+        # Cargo's release profile.
+        RELEASE: ["-Copt-level=3", "-Cdebug-assertions=no", "-Coverflow-checks=no"],
+    }),
+    visibility = ["PUBLIC"],
+)
+
+PYTHON = select({
+    "DEFAULT": NIX + "/bin/python3",
+    "prelude//os:windows": "python.exe",
+})
+
+system_python_bootstrap_toolchain(
+    name = "python_bootstrap",
+    interpreter = PYTHON,
+    visibility = ["PUBLIC"],
+)
+
+system_python_toolchain(
+    name = "python",
+    interpreter = PYTHON,
+    host_interpreter = PYTHON,
+    visibility = ["PUBLIC"],
+)
+
+system_genrule_toolchain(
+    name = "genrule",
+    visibility = ["PUBLIC"],
+)
+
+remote_test_execution_toolchain(
+    name = "remote_test_execution",
+    visibility = ["PUBLIC"],
+)
+
+noop_test_toolchain(
+    name = "test",
+    visibility = ["PUBLIC"],
+)

@@ -1,0 +1,11 @@
+load(":rust_crates.bzl", "rust_crates")
+rust_crates()
+
+# The C ABI Wheelhouse links: the header beside the Rust library.
+cxx_library(
+    name = "cleat-c",
+    exported_headers = {"cleat_provider.h": "crates/cleat/include/cleat_provider.h"},
+    header_namespace = "",
+    exported_deps = [":cleat"],
+    visibility = ["PUBLIC"],
+)

@@ -1,0 +1,305 @@
+# Stage 2 kill-check 1 (#4863): Wheelhouse's hard parts under Buck2.
+# An experiment for the report on the draft PR; never merged.
+#
+#   //wheelhouse:metagen_out    metagen, built and run
+#   //wheelhouse:shaders        Slang -> GLSL/HLSL/MSL and shader_layouts.h
+#   //wheelhouse:wheelhouse     the native app (Linux, macOS, Windows)
+#   //wheelhouse:Wheelhouse.app the macOS bundle, unsigned
+#   //wheelhouse:web            the web frontend over the wasm core
+
+load(":defs.bzl", "COMMON_C_FLAGS", "LINUX_LINK_FLAGS", "MACOS_LINK_FLAGS", "MSVC_C_FLAGS", "MSVC_LINK_FLAGS", "native_tree")
+load(":rust_crates.bzl", "rust_crates")
+
+rust_crates()
+
+# Tools that are not in the toolchains: nixpkgs on Linux and macOS, pinned
+# host installs where Nix does not reach (the Vulkan SDK on Windows). A host
+# names its own in .buckconfig.local.
+NIX = read_root_config("nix", "toolchain", "/nix/store/MISSING-run-buck2-env")
+SLANGC = read_root_config("tools", "slangc", NIX + "/bin/slangc")
+SPIRV_CROSS = read_root_config("tools", "spirv_cross", NIX + "/bin/spirv-cross")
+
+STAGE = "$(exe //buck2:stage)"
+
+# --- metagen ------------------------------------------------------------------
+# Every source the unity build includes is a "header": the build is one
+# translation unit that #includes .c files by path from native/src.
+NATIVE_SOURCES = glob(
+    ["native/src/**/*.c", "native/src/**/*.h", "native/src/**/*.mdesk"],
+    exclude = ["native/src/**/generated/**"],
+)
+
+cxx_binary(
+    name = "metagen",
+    srcs = ["native/src/metagen/metagen_main.c"],
+    headers = native_tree(NATIVE_SOURCES),
+    header_namespace = "",
+    compiler_flags = select({
+        "DEFAULT": COMMON_C_FLAGS + ["-O0", "-DBUILD_DEBUG=1"],
+        "prelude//os:windows": MSVC_C_FLAGS + ["/Od", "/DBUILD_DEBUG=1"],
+    }),
+    linker_flags = select({
+        "DEFAULT": [],
+        "prelude//os:linux": LINUX_LINK_FLAGS,
+    }),
+    link_style = "static",
+)
+
+# The embedded fonts and icon shell.mdesk names (@embed_file "../data/...").
+EMBED_DATA = glob(["data/*.ttf", "data/*.png", "data/*.ico"])
+
+# metagen finds the tree from its own location (<project>/build/metagen) and
+# writes each layer's generated/ folder in place.
+METAGEN_OUTPUTS = [
+    "draw/generated/draw.meta.c",
+    "draw/generated/draw.meta.h",
+    "eval/generated/eval.meta.c",
+    "eval/generated/eval.meta.h",
+    "render/d3d11/generated/render_d3d11.meta.c",
+    "render/d3d11/generated/render_d3d11.meta.h",
+    "render/generated/render.meta.c",
+    "render/generated/render.meta.h",
+    "render/opengl/generated/render_opengl.meta.c",
+    "render/opengl/generated/render_opengl.meta.h",
+    "shell/generated/shell.embed.meta.c",
+    "shell/generated/shell.meta.c",
+    "shell/generated/shell.meta.h",
+    "text/generated/text.meta.c",
+    "text/generated/text.meta.h",
+    "ui/generated/ui.meta.c",
+    "ui/generated/ui.meta.h",
+    "uishell/generated/uishell.meta.c",
+    "uishell/generated/uishell.meta.h",
+    "window_manager/generated/window_manager.meta.c",
+    "window_manager/generated/window_manager.meta.h",
+]
+
+genrule(
+    name = "metagen_out",
+    srcs = glob(["native/src/**/*.mdesk"]) + EMBED_DATA,
+    outs = {f: [f] for f in METAGEN_OUTPUTS},
+    default_outs = METAGEN_OUTPUTS,
+    cmd = " ".join([STAGE, "--put", "$(exe :metagen)=build/metagen.exe", "--cwd", "build", "--collect-root", "native/src"] +
+                   ["--collect " + f for f in METAGEN_OUTPUTS] + ["--", "{tree}/build/metagen.exe"]),
+)
+
+# --- shaders ------------------------------------------------------------------
+# tools/generate-shaders.py, run as one action: Slang -> HLSL, MSL, and
+# GLSL 330 through SPIR-V and spirv-cross, plus the reflection check that
+# writes shader_layouts.h. The pinned nixpkgs has slang 2026.21, not the
+# version the script pins (2026.17-25-gc7954ebd1), so the action allows the
+# mismatch; the report compares its output with the committed files.
+SHADER_NAMES = ["blur", "composite", "finalize", "finalize_alpha", "mesh", "rect"]
+EFFECT_NAMES = ["crt"]
+SHADER_EXTS = ["vert", "frag", "vs.hlsl", "fs.hlsl", "vs.metal", "fs.metal"]
+SHADER_OUTPUTS = (
+    ["shaders/generated/%s.%s" % (n, e) for n in SHADER_NAMES for e in SHADER_EXTS] +
+    ["shaders/generated/core_shaders_%s.h" % t for t in ["glsl", "hlsl", "msl"]] +
+    ["shaders/generated/shader_layouts.h"] +
+    ["effects/generated/%s.%s" % (n, e) for n in EFFECT_NAMES for e in SHADER_EXTS] +
+    ["effects/generated/effects_embed.h"]
+)
+
+genrule(
+    name = "shaders",
+    srcs = glob(["native/src/shaders/*.slang", "native/src/effects/*.slang"]) + [
+        "tools/generate-shaders.py",
+        "tools/check-shader-reflection.py",
+    ],
+    outs = {f: [f] for f in SHADER_OUTPUTS},
+    default_outs = SHADER_OUTPUTS,
+    cmd = " ".join([
+        STAGE,
+        "--env SLANGC=" + SLANGC,
+        "--env SPIRV_CROSS=" + SPIRV_CROSS,
+        "--env ALLOW_SHADER_TOOL_MISMATCH=1",
+        "--collect-root native/src",
+    ] + ["--collect " + f for f in SHADER_OUTPUTS] + ["--", "{python}", "{tree}/tools/generate-shaders.py"]),
+)
+
+# --- the native app -----------------------------------------------------------
+# The Wayland window manager's protocol code (tools/wayland-include.py), Linux only.
+WAYLAND_PROTOCOLS = {
+    "wayland": NIX + "/share/wayland/wayland.xml",
+    "xdg-shell": NIX + "/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml",
+    "xdg-decoration-unstable-v1": NIX + "/share/wayland-protocols/unstable/xdg-decoration/xdg-decoration-unstable-v1.xml",
+    "cursor-shape-v1": NIX + "/share/wayland-protocols/staging/cursor-shape/cursor-shape-v1.xml",
+    "tablet-v2": NIX + "/share/wayland-protocols/stable/tablet/tablet-v2.xml",
+}
+WAYLAND_OUTPUTS = ["wayland_protocols/%s-protocol.%s" % (n, e) for n in WAYLAND_PROTOCOLS for e in ["h", "c"]]
+
+genrule(
+    name = "wayland_protocols",
+    outs = {f: [f] for f in WAYLAND_OUTPUTS},
+    default_outs = WAYLAND_OUTPUTS,
+    cmd = " && ".join(["mkdir -p $OUT/wayland_protocols"] + [
+        "{s} --include-core-only client-header {x} $OUT/wayland_protocols/{n}-protocol.h && {s} private-code {x} $OUT/wayland_protocols/{n}-protocol.c".format(
+            s = NIX + "/bin/wayland-scanner",
+            x = x,
+            n = n,
+        )
+        for n, x in WAYLAND_PROTOCOLS.items()
+    ]),
+    target_compatible_with = ["prelude//os:linux"],
+)
+
+# tools/embed-sidebar-fixture.py
+genrule(
+    name = "sidebar_fixture",
+    srcs = glob(["data/sidebar/**"]) + ["tools/embed-sidebar-fixture.py"],
+    outs = {"uishell/generated/sidebar_fixture.h": ["uishell/generated/sidebar_fixture.h"]},
+    default_outs = ["uishell/generated/sidebar_fixture.h"],
+    cmd = STAGE + " --mkdir native/src/uishell/generated --collect-root native/src " +
+          "--collect uishell/generated/sidebar_fixture.h -- {python} {tree}/tools/embed-sidebar-fixture.py",
+)
+
+# The unity build compiles from the include tree (buck2/*_unity.c include
+# their real file by its tree path), so a quoted "generated/..." include finds
+# the generated file and never the committed copy.
+GENERATED = {f: ":metagen_out[%s]" % f for f in METAGEN_OUTPUTS}
+GENERATED.update({f: ":shaders[%s]" % f for f in SHADER_OUTPUTS})
+GENERATED["uishell/generated/sidebar_fixture.h"] = ":sidebar_fixture[uishell/generated/sidebar_fixture.h]"
+LINUX_GENERATED = {f: ":wayland_protocols[%s]" % f for f in WAYLAND_OUTPUTS}
+
+cxx_library(
+    name = "rust-c",
+    exported_headers = {
+        "accesskit.h": "crates/wheelhouse-accesskit/include/accesskit.h",
+        "ingress.h": "crates/wheelhouse-ingress/include/ingress.h",
+        "wheelhouse.h": "crates/wheelhouse-ffi/include/wheelhouse.h",
+    },
+    header_namespace = "",
+    exported_deps = [
+        ":wheelhouse-ffi",
+        ":wheelhouse-ingress",
+        ":wheelhouse-accesskit",
+        ":wheelhouse-git-watcher",
+        "//cleat:cleat-c",
+        "//jackstay:jackstay-c",
+        "//binnacle:binnacle-c",
+    ],
+)
+
+# data/logo.rc: the executable's icon (native/build.bat's rc step).
+windows_resource(
+    name = "logo",
+    srcs = ["data/logo.rc"],
+    headers = ["data/logo.ico"],
+    target_compatible_with = ["prelude//os:windows"],
+)
+
+FEATURE_FLAGS = ["-DWHEELHOUSE_JACKSTAY=1", "-DWHEELHOUSE_ACCESSKIT=1"]
+RELEASE = "//buck2/config:release"
+
+cxx_binary(
+    name = "wheelhouse",
+    srcs = ["buck2/uishell_unity.c", "buck2/shell_embed_unity.c"],
+    headers = select({
+        "DEFAULT": native_tree(NATIVE_SOURCES, GENERATED),
+        "prelude//os:linux": native_tree(NATIVE_SOURCES, GENERATED | LINUX_GENERATED),
+    }),
+    header_namespace = "",
+    compiler_flags = select({
+        "prelude//os:linux": COMMON_C_FLAGS + FEATURE_FLAGS + ["-isystem", NIX + "/include/freetype2"],
+        # native/build.sh compiles everything as Objective-C on macOS.
+        "prelude//os:macos": COMMON_C_FLAGS + FEATURE_FLAGS + ["-x", "objective-c"],
+        "prelude//os:windows": MSVC_C_FLAGS + FEATURE_FLAGS,
+    }) + select({
+        "DEFAULT": select({
+            "DEFAULT": ["-O0", "-DBUILD_DEBUG=1"],
+            "prelude//os:windows": ["/Od", "/Ob1", "/DBUILD_DEBUG=1"],
+        }),
+        RELEASE: select({
+            "DEFAULT": ["-O2", "-DBUILD_DEBUG=0"],
+            "prelude//os:windows": ["/O2", "/DBUILD_DEBUG=0"],
+        }),
+    }),
+    linker_flags = select({
+        "prelude//os:linux": LINUX_LINK_FLAGS + ["-lX11", "-lXext", "-lXrandr", "-lXrender", "-lGL", "-lEGL", "-lfreetype"],
+        "prelude//os:macos": MACOS_LINK_FLAGS,
+        "prelude//os:windows": MSVC_LINK_FLAGS + ["/NATVIS:$(location :natvis)"],
+    }),
+    # Rust's archives must be PIC: nixpkgs' clang links PIE by default.
+    link_style = "static_pic",
+    deps = [":rust-c"] + select({
+        "DEFAULT": [],
+        "prelude//os:windows": [":logo"],
+    }),
+)
+
+export_file(
+    name = "natvis",
+    src = "native/src/natvis/base.natvis",
+)
+
+# --- macOS: the bundle and the Swift driver ------------------------------------
+# native/build.sh's `bundle` target. Signing stays one local step (#4791):
+#   codesign --force --sign - --entitlements native/src/mac/uishell_debug.entitlements \
+#     Wheelhouse.app/Contents/MacOS/wheelhouse && codesign --force --sign - Wheelhouse.app
+genrule(
+    name = "Wheelhouse.app",
+    srcs = ["native/src/mac/uishell_Info.plist", "native/src/mac/uishell.icns"],
+    out = "Wheelhouse.app",
+    cmd = " && ".join([
+        "mkdir -p $OUT/Contents/MacOS $OUT/Contents/Resources",
+        "cp $SRCDIR/native/src/mac/uishell_Info.plist $OUT/Contents/Info.plist",
+        "cp $SRCDIR/native/src/mac/uishell.icns $OUT/Contents/Resources/wheelhouse.icns",
+        "cp $(location :wheelhouse) $OUT/Contents/MacOS/wheelhouse",
+        "chmod +x $OUT/Contents/MacOS/wheelhouse",
+    ]),
+    target_compatible_with = ["prelude//os:macos"],
+)
+
+# The repo's only Swift: the Jackstay native-surface driver
+# tools/test-jackstay-native.py compiles with swiftc. swiftc comes from the
+# pinned Xcode ([xcode] developer_dir).
+XCODE = read_root_config("xcode", "developer_dir", "/Applications/Xcode.app/Contents/Developer")
+
+genrule(
+    name = "jackstay-native-driver",
+    srcs = ["tools/jackstay-native-driver.swift"],
+    out = "jackstay-native-driver",
+    cmd = "DEVELOPER_DIR=" + XCODE + " /usr/bin/xcrun swiftc -O $SRCDIR/tools/jackstay-native-driver.swift -o $OUT",
+    target_compatible_with = ["prelude//os:macos"],
+)
+
+# --- wasm and web -------------------------------------------------------------
+# web/package.json's `core` script is `wasm-pack build --release --target web`:
+# here the cdylib comes from Buck (wasm32 platform, release mode), and
+# wasm-bindgen, at the version Cargo.lock resolves, writes the JS glue.
+configured_alias(
+    name = "wheelhouse-wasm-cdylib",
+    actual = ":wheelhouse-wasm[cdylib]",
+    platform = "//buck2/platforms:wasm32",
+)
+
+WASM_BINDGEN_OUTPUTS = ["wheelhouse_wasm.js", "wheelhouse_wasm.d.ts", "wheelhouse_wasm_bg.wasm", "wheelhouse_wasm_bg.wasm.d.ts"]
+
+genrule(
+    name = "wasm_bindgen",
+    outs = {f: [f] for f in WASM_BINDGEN_OUTPUTS},
+    default_outs = WASM_BINDGEN_OUTPUTS,
+    cmd = "cp $(location :wheelhouse-wasm-cdylib) $TMP/wheelhouse_wasm.wasm && " +
+          NIX + "/bin/wasm-bindgen --target web --out-dir $OUT $TMP/wheelhouse_wasm.wasm",
+)
+
+# `tsc && vite build` over web/, with the core from :wasm_bindgen. The npm
+# packages come from pnpm-lock.yaml over the network; pinning them offline (nixpkgs
+# fetchPnpmDeps as one fixed-output path) is caveat 2 in the report (#4872).
+genrule(
+    name = "web",
+    srcs = glob(["web/**"], exclude = ["web/node_modules/**", "web/dist/**", "web/src/core/**"]) + glob(["data/sidebar/**"]),
+    out = "dist",
+    cmd = " && ".join([
+        "out=`realpath $OUT` && p=`realpath $BUCK_SCRATCH_PATH`/p",
+        "mkdir -p $p",
+        "cp -rL $SRCDIR/web $SRCDIR/data $p/",
+        "mkdir -p $p/web/src/core",
+        "cp $(location :wasm_bindgen[wheelhouse_wasm.js]) $(location :wasm_bindgen[wheelhouse_wasm.d.ts]) $(location :wasm_bindgen[wheelhouse_wasm_bg.wasm]) $(location :wasm_bindgen[wheelhouse_wasm_bg.wasm.d.ts]) $p/web/src/core/",
+        "cd $p/web",
+        "export PATH=" + NIX + "/bin:$PATH HOME=$p/home",
+        "pnpm install --frozen-lockfile --ignore-scripts --store-dir $p/store > $p/install.log 2>&1 || (cat $p/install.log >&2; exit 1)",
+        "node_modules/.bin/tsc",
+        "node_modules/.bin/vite build --outDir $out --emptyOutDir",
+    ]),
+)
