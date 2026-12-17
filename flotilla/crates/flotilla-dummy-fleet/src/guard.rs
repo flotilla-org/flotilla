@@ -341,10 +341,6 @@ impl Vcs for NoPushVcs {
     async fn inside_work_tree(&self) -> Result<bool, String> {
         self.0.inside_work_tree().await
     }
-
-    async fn clean_revision(&self) -> Result<String, String> {
-        self.0.clean_revision().await
-    }
 }
 
 /// Sends only safe methods; the shared forge keeps its own client.
