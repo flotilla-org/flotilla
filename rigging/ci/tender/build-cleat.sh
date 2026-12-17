@@ -20,8 +20,12 @@ if [ -z "$cleat_path" ]; then
   cleat_path=./
 else
   # The merged tree: its commit pins cleat and the shared workspace files.
+  # Cleat's build identity there is path-scoped (flotilla-org/flotilla#4791,
+  # decision 3): the last commit touching the root manifest, the lock or
+  # cleat's crates, which is what its build.rs reports. Record the same, as
+  # flotilla's ci/cleat-environment/build.sh does.
   cleat_repository=https://github.com/flotilla-org/flotilla
-  cleat_revision=$(git rev-parse HEAD)
+  cleat_revision=$(git -C "$git_root" log -1 --format=%H -- Cargo.toml Cargo.lock "${cleat_path}crates")
 fi
 # The whole checkout is clean, so the recorded commit is what was built.
 test -z "$(git -C "$git_root" status --porcelain)"

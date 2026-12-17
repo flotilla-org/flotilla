@@ -140,7 +140,8 @@ async fn cleat_survives_ssh_loss_and_fresh_client_recovers() {
     let version = cleat.output(&["version"]).await;
     eprintln!("cleat provenance: {}", version.trim());
     // ci/tender/build-cleat.sh records the revision it built beside the binary: the standalone pin,
-    // or the tree's commit in the monorepo tree (flotilla-org/flotilla#4791).
+    // or in the monorepo tree (flotilla-org/flotilla#4791) cleat's path-scoped identity, the last
+    // tree commit touching the root manifest, the lock or cleat's crates.
     let provenance = fs::read_to_string(Path::new(&cleat.binary).with_file_name("provenance.txt"))
         .expect("provision cleat with ci/tender/build-cleat.sh, which writes provenance.txt beside it");
     let revision = provenance.lines().find_map(|line| line.strip_prefix("cleat_revision=")).expect("build-cleat.sh records cleat_revision");
