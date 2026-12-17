@@ -9,6 +9,11 @@
 FROM rust:slim-trixie AS builder
 ARG FLOTILLA_BUILD_ID=compose-integration
 ENV FLOTILLA_BUILD_ID=$FLOTILLA_BUILD_ID
+# The tree commit this context is (#4859): the context has no Git history, so a tree build
+# names the commit the stdlib fearnought layer fetches; flotilla on its own takes it from
+# Cargo.lock and leaves this empty. conftest.py and the full-image CI job pass it.
+ARG FLOTILLA_TREE_COMMIT=
+ENV FLOTILLA_TREE_COMMIT=$FLOTILLA_TREE_COMMIT
 ENV CARGO_TARGET_DIR=/cargo-target
 WORKDIR /app
 # rustup installs the compiler rust-toolchain.toml pins, in its own layer so a

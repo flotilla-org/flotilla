@@ -119,16 +119,21 @@ jobs:
       - name: Locate the Cargo workspace root
         id: layout
         run: |
+          # The tree's context has no Git history: the build names the tree commit it is (#4859),
+          # which the stdlib fearnought layer fetches. On its own, flotilla reads Cargo.lock instead.
           if root=$(python3 ci/fleet-candidates/source_layout.py tree-of .); then
             project=flotilla
+            tree_commit=$(git -C "$root" rev-parse --verify HEAD)
           else
             root=$PWD
             project=.
+            tree_commit=
           fi
           {
             echo "context=$root"
             echo "dockerfile=$root/$project/tests/integration/docker/base/Dockerfile"
             echo "project=$project"
+            echo "tree-commit=$tree_commit"
           } >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@v3
       - name: Build full integration base image
@@ -136,7 +141,9 @@ jobs:
         with:
           context: ${{ steps.layout.outputs.context }}
           file: ${{ steps.layout.outputs.dockerfile }}
-          build-args: FLOTILLA_PROJECT_DIR=${{ steps.layout.outputs.project }}
+          build-args: |
+            FLOTILLA_PROJECT_DIR=${{ steps.layout.outputs.project }}
+            FLOTILLA_TREE_COMMIT=${{ steps.layout.outputs.tree-commit }}
           target: full
           push: false
 

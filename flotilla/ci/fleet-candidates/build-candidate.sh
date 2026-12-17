@@ -296,6 +296,9 @@ if [[ "$source_layout" == tree ]]; then
 (
   cd "$tree_root"
   export FLOTILLA_BUILD_ID="${flotilla_sha:0:12}"
+  # The checkout is one commit deep: the build names the tree commit it compiles (#4859), which
+  # the stdlib fearnought layer fetches, rather than reading it from a history it does not have.
+  export FLOTILLA_TREE_COMMIT="$flotilla_sha"
   cargo build --locked --release -p flotilla --bin flotilla --bin flotillad
   # Built with the same build id, which `flotilla` hands each one and it checks.
   for sibling in ${siblings[@]+"${siblings[@]}"}; do
