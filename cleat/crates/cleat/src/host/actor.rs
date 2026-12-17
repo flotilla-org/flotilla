@@ -2895,7 +2895,10 @@ pub(crate) mod submission_tests {
         assert_eq!(first.recv_timeout(Duration::from_secs(1)).unwrap().unwrap().already_submitted_at, None);
         collect_until(&tap, &mut output, b"DONE");
         let text = String::from_utf8(output).unwrap();
-        assert!(text.contains("61 62 63 0d"), "{text}");
+        // od's column padding differs between platforms (macOS pads each byte), so compare tokens.
+        let hex = text.split("READY").nth(1).unwrap().split("DONE").next().unwrap();
+        let tokens: Vec<&str> = hex.split_whitespace().collect();
+        assert_eq!(tokens, ["61", "62", "63", "0d"], "{text}");
     }
 
     #[test]
