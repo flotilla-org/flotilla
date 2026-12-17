@@ -59,7 +59,9 @@ the fleet installer plus its canonical generation validator inside the archive.
 On a fresh install, a reviewed checkout's `scripts/fleet-install` verifies and
 activates the first generation itself; every activation writes
 `~/.local/bin/fleet-install` as a managed launcher of `current/install.sh`. On an upgrade, the running installer
-fully verifies and stages the incoming generation, then delegates activation to
+checks the archive against the generation manifest, verifies the payload with
+the incoming generation's own validator (`docs/fleet-install.md`, "An older
+installer and a newer generation"), stages it, then delegates activation to
 that generation's `install.sh`. Cleat's current dynamic
 `libghostty-vt` dependency is included under `lib/` with a relative runtime
 search path. The Darwin Cleat binary is ad-hoc signed after that path is
@@ -82,6 +84,11 @@ directory):
   directory into `/usr/local/sbin`, mode 0755.
 - Comte: install `lab-darwin-sign` and `generation_validation.py` into
   `~/.local/libexec`, mode 0755.
+
+Each candidate records these tools' digests at its commit (`release_tools` in
+its `manifest.json`), and promote and sign refuse a candidate their host's
+copies do not match, before anything is published or signed (#4862): reinstall
+from the commit the refusal names.
 
 Fleet consumers install `generation_validation.py` beside `fleet-install`, or
 set `FLEET_GENERATION_VALIDATOR` to its absolute path while provisioning.

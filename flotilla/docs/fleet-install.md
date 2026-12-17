@@ -117,6 +117,26 @@ deploy key that can push only to `lab/fleet-channels`. Finalizing the same
 generations again commits nothing, and it refuses to move a channel to an older
 run than the one it names.
 
+### An older installer and a newer generation
+
+Every follower runs the *installed* generation's `install.sh`, so an older
+installer installs each newer generation. It checks what it can judge itself
+with its own `generation_validation.py`: the generation manifest (and, on a
+channel install, its pinned digest), the archive's size and digest, the
+archive's member paths and links, and Darwin signatures. It then verifies the
+unpacked payload (`release ROOT MANIFEST PLATFORM`) with the incoming
+generation's own validator, once its own validator has matched that file
+against the incoming `manifest.json` (`payload-file`). A new skill manifest
+schema or payload path therefore installs without a hand crossing (#4862). The
+archive digest already pins every byte the incoming validator reads, and the
+incoming installer runs the activation anyway, so this trusts nothing more.
+
+Keep `release` in every validator, with these arguments, as the activation
+handoff (`__activate`) is kept. An installer predating #4862 still verifies the
+payload with its own validator: to cross a payload change onto such a host, run
+the incoming generation's own `install.sh`, or point `FLEET_GENERATION_VALIDATOR`
+at the incoming validator.
+
 ## Sibling binaries
 
 `flotilla` hands some commands to sibling binaries named `flotilla-<command>`
@@ -148,11 +168,11 @@ Vessels and the crew image get `flotilla-table` beside their CLI through the
 `table` member of the guest tool composition (`stdlib/guest-layers`), and never
 `flotilla-tui`.
 
-The first generation carrying a sibling is a payload-boundary crossing: an
-installed validator older than it refuses `bin/flotilla-table` as an unexpected
-path. Install it with a reviewed checkout's `scripts/fleet-install` (see
-"Bootstrap helpers and synchronization"). That validator accepts any `bin/flotilla-<command>`, so
-later siblings need no further crossing.
+The first generation carrying a sibling was a payload-boundary crossing: an
+installed validator older than it refused `bin/flotilla-table` as an unexpected
+path. That validator accepts any `bin/flotilla-<command>`, so later siblings
+need no further crossing, and from #4862 on no payload change needs one (see
+[An older installer and a newer generation](#an-older-installer-and-a-newer-generation)).
 
 ## Tender daemon
 
@@ -561,6 +581,17 @@ own in `flotilla/`:
 The manifest itself carries no layout field: generation manifests keep their
 four-source shape in both layouts, so older readers and the Darwin
 finalization, which rewrites `generation.json`, need no change.
+
+The release tools also check themselves on every chain, without this gate
+(#4862). `build-candidate.sh` records the digest of each release tool
+(`generation_validation.py` and every `lab-*` script in
+`ci/fleet-candidates/`) at the built commit in the candidate's `manifest.json`
+as `release_tools`. `lab-fleet-promote` refuses a candidate whose record its
+own copy, its `generation_validation.py`, or the `lab-fleet-promote-follow` and
+`lab-fleet-finalize-darwin` installed beside it do not match, before it
+publishes anything; `lab-darwin-sign` checks itself and its validator the same
+way before it signs. The refusal names each stale file, both digests and the
+commit to reinstall from. Candidates built before the record are not checked.
 
 The read-only gate hashes raclette's `/usr/local/sbin/lab-fleet-promote`,
 `lab-fleet-finalize-darwin`, and `generation_validation.py` via

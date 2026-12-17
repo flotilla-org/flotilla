@@ -35,14 +35,14 @@ SKILLS_PREFIX = ("share", "flotilla", "skills")
 # (flotilla-org/flotilla#1913). `scripts/fleet-install` points
 # `FLOTILLA_CODEX_HOME_TEMPLATE` at this directory inside the generation.
 #
-# Adding a payload path is a one-time crossing: by ADR 0037 the *installed*
-# generation's validator verifies the incoming one, so the first generation
-# carrying this directory is rejected as an unexpected path by every host still
-# on a validator that predates this line. The refusal is safe — it happens
-# before the flip, leaving the host on its working generation — but the
-# crossing has to be made deliberately (stage the incoming generation and run
-# its own `install.sh`, or point `FLEET_GENERATION_VALIDATOR` at the incoming
-# validator), and the rehearsal's upgrade-from-previous leg will say so first.
+# Adding a payload path was a one-time crossing while the *installed*
+# generation's validator verified the incoming payload (ADR 0037): hosts on a
+# validator predating a path refused it. An installer carrying #4862 verifies
+# an incoming payload with the incoming generation's own validator, so from
+# those installers on a new path or a new skill manifest schema needs no
+# crossing. A host still on an older installer crosses deliberately (stage the
+# incoming generation and run its own `install.sh`, or point
+# `FLEET_GENERATION_VALIDATOR` at the incoming validator).
 CODEX_HOME_PREFIX = ("share", "flotilla", "codex-home")
 CODEX_HOME_CONFIG_FILE = "config.toml"
 # Host-owned credential material, delivered to crews separately as a read-only

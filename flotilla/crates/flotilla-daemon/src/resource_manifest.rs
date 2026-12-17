@@ -106,6 +106,7 @@ pub struct ResourceManifestReconciler {
     vcs: Option<Arc<dyn Vcs>>,
     warned_unmanaged: HashSet<ObjectIdentity>,
     warned_drift: HashSet<(ObjectIdentity, String, Option<String>)>,
+    warned_unbound: bool,
 }
 
 pub(crate) fn manifest_root_name(host: &str, path: &Path, source: &str) -> String {
@@ -173,6 +174,7 @@ impl ResourceManifestReconciler {
             vcs: None,
             warned_unmanaged: HashSet::new(),
             warned_drift: HashSet::new(),
+            warned_unbound: false,
         }
     }
 
@@ -296,6 +298,7 @@ impl ResourceManifestReconciler {
             .await
             .map_err(|error| format!("read ManifestRoot: {error}"))?
             .ok_or_else(|| format!("read ManifestRoot: {} is not declared", self.root_name()))?;
+        self.warn_unbound_once();
         let inputs = self.load_inputs().await;
         let (revision, mut files) = match inputs {
             Ok(inputs) => inputs,
@@ -491,6 +494,22 @@ impl ResourceManifestReconciler {
         let pass = PassReport { revision, complete: true, documents, at: flotilla_resources::clock::now() };
         self.roots.record_pass(&self.default_namespace, &self.root_name(), pass).await?;
         Ok(report)
+    }
+
+    /// An unbound declared root reads whatever its checkout's HEAD is, and nothing fetches that
+    /// checkout: pushed manifest changes never reach the store until someone updates it (#4862).
+    /// A repository binding follows the branch itself, so say so once per reconciler.
+    fn warn_unbound_once(&mut self) {
+        if self.binding.is_some() || self.fixed_revision.is_some() || self.warned_unbound {
+            return;
+        }
+        self.warned_unbound = true;
+        warn!(
+            root = %self.root.display(),
+            source = %self.source,
+            "manifest root reads an unbound checkout that nothing fetches; pushed manifest changes reach it only when \
+             the checkout is updated by hand: bind it with [manifests.binding] kind = \"repository\" to follow its branch"
+        );
     }
 
     async fn load_inputs(&self) -> Result<(String, Vec<LoadedManifestFile>), String> {
@@ -1606,6 +1625,30 @@ mod tests {
         let applied = backend.keyed::<FulfilmentKind>().get(NAMESPACE, "versioned").await.expect("applied manifest");
         let revision = git(dir.path(), &["rev-parse", "HEAD"]);
         assert_eq!(applied.metadata.annotations.get(MANIFEST_REVISION_ANNOTATION).map(String::as_str), Some(revision.as_str()));
+    }
+
+    // Behaviour: an unbound declared root (the clean-checkout shim) says once that nothing fetches
+    // its checkout and names the binding that follows the branch; a bound root says nothing.
+    #[tokio::test]
+    async fn an_unbound_manifest_root_warns_once_that_nothing_follows_its_branch() {
+        let dir = committed_manifest_repo();
+        let backend = EngineReads::open(HOME);
+        let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::WARN);
+        let _logging = tracing::dispatcher::set_default(&dispatch);
+        let mut reconciler = versioned_reconciler(dir.path(), &backend).await;
+        reconciler.reconcile_once_for_test().await.expect("first pass");
+        reconciler.reconcile_once_for_test().await.expect("second pass");
+        let warnings = || logs.lines().into_iter().filter(|line| line.contains("unbound checkout that nothing fetches")).collect::<Vec<_>>();
+        assert_eq!(warnings().len(), 1, "{}", logs.text());
+        assert!(warnings()[0].contains(r#"kind = "repository""#), "{}", warnings()[0]);
+
+        let source = tempfile::tempdir().expect("source directory");
+        write(&source.path().join("bound.yaml"), &manifest("bound", "bound"));
+        let mut bound = versioned_reconciler(dir.path(), &backend)
+            .await
+            .with_binding(Some(CharterSource::LocalDirectory { directory: source.path().to_string_lossy().into_owned().into() }));
+        bound.reconcile_once_for_test().await.expect("bound pass");
+        assert_eq!(warnings().len(), 1, "{}", logs.text());
     }
 
     #[tokio::test]
