@@ -105,10 +105,13 @@ def validate_run(run, run_id):
         raise PromotionError(f"run {run_id} payload ref {payload.get('ref')!r} does not match its run ref {run['prettyref']!r}")
     inputs = payload.get("inputs", {})
     sources = {name: inputs.get(f"{name.replace(chr(45), chr(95))}_sha", "").lower() for name in ("flotilla", "cleat", "mattpocock-skills", "rjw-skills")}
-    # The tree's workflow (#4791) declares no cleat_sha input: one tree commit
-    # builds Flotilla and Cleat, so its Cleat source is the tree commit. A run of
-    # flotilla's own repository declares cleat_sha and keeps its paired Cleat.
-    if "cleat_sha" not in inputs:
+    # A monorepo tree commit (#4791) builds Flotilla and Cleat together, so its
+    # Cleat source is the tree commit; the workflow leaves cleat_sha empty or
+    # absent for it. A run of flotilla's own repository names its paired Cleat.
+    # The candidates' manifests must then report this Cleat commit
+    # (require_candidate_fields), so an empty cleat_sha on a repository run,
+    # whose Cleat comes from CLEAT_NEW_REVISION, is still refused there.
+    if not inputs.get("cleat_sha"):
         sources["cleat"] = sources["flotilla"]
     for name, source_sha in sources.items():
         if not SHA_PATTERN.fullmatch(source_sha):

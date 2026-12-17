@@ -40,7 +40,7 @@ and flotilla's directory has no `.git` of its own.
   flotilla-org/flotilla at the tree commit, under `cleat/skills` and
   `flotilla/skills`. A tree build refuses a `FLEET_CLEAT_SHA` other than the
   tree commit, and `lab-fleet-promote` records the tree commit as the Cleat
-  source of a run whose workflow declares no `cleat_sha` input.
+  source of a run whose `cleat_sha` input is empty or absent.
 
 Linux bootstrap reads the orchestration checkout's `rust-toolchain.toml`.
 After fetching the selected Flotilla revision, both Linux and Darwin install

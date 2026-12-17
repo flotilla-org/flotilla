@@ -114,14 +114,14 @@ class PromoteTests(unittest.TestCase):
         run["event_payload"] = json.dumps(payload)
         sources = promote.validate_run(run, 991)
         self.assertEqual((sources["flotilla"], sources["cleat"]), ("c" * 40, "c" * 40))
-        # A repository run's declared cleat_sha stays its own, and an empty one is refused.
+        # A repository run's declared cleat_sha stays its own; an empty one, as the
+        # workflow sends for a tree commit, is the tree commit too.
         payload["inputs"]["cleat_sha"] = "b" * 40
         run["event_payload"] = json.dumps(payload)
         self.assertEqual(promote.validate_run(run, 991)["cleat"], "b" * 40)
         payload["inputs"]["cleat_sha"] = ""
         run["event_payload"] = json.dumps(payload)
-        with self.assertRaisesRegex(promote.PromotionError, "invalid cleat source commit"):
-            promote.validate_run(run, 991)
+        self.assertEqual(promote.validate_run(run, 991)["cleat"], "c" * 40)
         del payload["inputs"]["cleat_sha"]
         payload["inputs"]["flotilla_sha"] = ""
         run["event_payload"] = json.dumps(payload)
