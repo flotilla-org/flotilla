@@ -163,32 +163,30 @@ async fn live_generations(daemon: &TestDaemon, ensure: &str) -> Vec<Generation> 
     names
 }
 
-/// Waits, in virtual time, until both hosts hold the same one live generation of `ensure`, and
-/// returns it.
-async fn one_generation(a: &TestDaemon, b: &TestDaemon, ensure: &str) -> Generation {
-    let mut seen = (Vec::new(), Vec::new());
-    for _ in 0..600 {
-        seen = (live_generations(a, ensure).await, live_generations(b, ensure).await);
-        if seen.0.len() == 1 && seen.0 == seen.1 {
-            return seen.0.remove(0);
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    panic!("one live generation at both hosts: {seen:?}");
+/// The generation `convoy` is, as `daemon` holds it: its record name and its home.
+fn generation_of(daemon: &TestDaemon, convoy: &ResourceObject<Convoy>) -> Generation {
+    let home = convoy.metadata.annotations.get(ORIGIN_ROOT_ANNOTATION).cloned().unwrap_or_else(|| daemon.home());
+    (convoy.metadata.name.clone(), home)
 }
 
-/// `flotilla convoy <name> explain` at `daemon`. An explanation can outrun the interactive request
-/// deadline on virtual time while the daemons are busy, whatever it names; it is asked again then.
-async fn explain(daemon: &TestDaemon, name: &str) -> CommandValue {
-    let mut explained = CommandValue::Error { message: String::new() };
-    for _ in 0..5 {
-        explained = daemon.execute(CommandAction::QueryExplainConvoy { namespace: None, name: name.into() }).await;
-        match &explained {
-            CommandValue::Error { message } if message.contains("interactive request deadline exceeded") => {}
-            _ => break,
-        }
+/// Waits at each of `daemons` until it holds a generation of `ensure` that `wanted` selects,
+/// live or ended as `live_wanted` asks.
+async fn held_at(daemons: [&TestDaemon; 2], ensure: &str, what: &str, live_wanted: bool, wanted: impl Fn(&Generation) -> bool) {
+    for daemon in daemons {
+        daemon
+            .wait(what, |convoy: &ResourceObject<Convoy>| {
+                ensured_from(convoy, ensure) && live(convoy) == live_wanted && wanted(&generation_of(daemon, convoy))
+            })
+            .await;
     }
-    explained
+}
+
+/// The one live generation of `ensure` both hosts hold, asserted.
+async fn one_generation(a: &TestDaemon, b: &TestDaemon, ensure: &str) -> Generation {
+    let (at_a, at_b) = (live_generations(a, ensure).await, live_generations(b, ensure).await);
+    assert_eq!(at_a.len(), 1, "one live generation at {}: {at_a:?}", a.host_name());
+    assert_eq!(at_a, at_b, "both hosts hold the same live generation");
+    at_a[0].clone()
 }
 
 async fn settle(a: &TestDaemon, b: &TestDaemon) {
@@ -231,6 +229,7 @@ async fn a_standing_role_registered_and_rolled_from_two_hosts_keeps_one_live_gen
     TestDaemon::trust(&udder, &kiwi).await;
     settle(&udder, &kiwi).await;
     // The earlier of the two holds the role; the other is retired.
+    held_at([&udder, &kiwi], &ensure, "a superseded generation retired", false, |generation| admitted.contains(generation)).await;
     let kept = one_generation(&udder, &kiwi, &ensure).await;
     assert!(admitted.contains(&kept), "{kept:?} is one of {admitted:?}");
 
@@ -249,7 +248,8 @@ async fn a_standing_role_registered_and_rolled_from_two_hosts_keeps_one_live_gen
         let (at_udder, at_kiwi) = (all_generations(&udder, &ensure).await, all_generations(&kiwi, &ensure).await);
         panic!("roll: {rolled:?}\nat udder {at_udder:?}\nat kiwi {at_kiwi:?}");
     }
-    settle(&udder, &kiwi).await;
+    held_at([&udder, &kiwi], &ensure, "the rolled generation retired", false, |generation| *generation == kept).await;
+    held_at([&udder, &kiwi], &ensure, "the rolled-to generation", true, |generation| *generation != kept).await;
     let held = one_generation(&udder, &kiwi, &ensure).await;
     tokio::time::sleep(Duration::from_secs(10 * 60)).await;
     assert_eq!(live_generations(&udder, &ensure).await, std::slice::from_ref(&held), "the role stays held by one generation");
@@ -263,7 +263,7 @@ async fn a_standing_role_registered_and_rolled_from_two_hosts_keeps_one_live_gen
     for typed in [held.as_str(), address.as_str()] {
         let name = convoy_reference(typed).expect("a convoy reference");
         for daemon in [&udder, &kiwi] {
-            let explained = explain(daemon, &name).await;
+            let explained = daemon.execute(CommandAction::QueryExplainConvoy { namespace: None, name: name.clone() }).await;
             let CommandValue::ConvoyExplanation(explained) = explained else {
                 panic!("explain {typed} at {}: {explained:?}", daemon.host_name())
             };
@@ -271,19 +271,12 @@ async fn a_standing_role_registered_and_rolled_from_two_hosts_keeps_one_live_gen
         }
     }
     let name = convoy_reference(&address).expect("a convoy reference");
-    let held_since = flotilla_resources::clock::now();
     let abandoned = kiwi.execute(CommandAction::ConvoyAbandon { namespace: None, name, reason: "exercise #4861".into() }).await;
     assert!(!matches!(abandoned, CommandValue::Error { .. }), "abandon {address}: {abandoned:?}");
     // The ended generation waits out its backoff; then one more is admitted, and only one.
-    let next = udder
-        .wait("the next generation", |convoy: &ResourceObject<Convoy>| {
-            ensured_from(convoy, &ensure) && live(convoy) && convoy.metadata.creation_timestamp > held_since
-        })
-        .await;
-    settle(&udder, &kiwi).await;
-    let held = one_generation(&udder, &kiwi, &ensure).await;
-    assert_ne!(held, generation, "a fresh generation holds the role");
-    assert_eq!(held.0, next.metadata.name);
+    held_at([&udder, &kiwi], &ensure, "the abandoned generation ended", false, |ended| *ended == generation).await;
+    held_at([&udder, &kiwi], &ensure, "the next generation", true, |next| *next != generation).await;
+    assert_ne!(one_generation(&udder, &kiwi, &ensure).await, generation, "a fresh generation holds the role");
 }
 
 /// Every generation of `ensure` `daemon` holds, with its origin and phase, for a failure to show.
