@@ -1,0 +1,3 @@
+# The tree's one Cargo target directory. Each project's own .gitignore still
+# covers its other build outputs.
+/target/
