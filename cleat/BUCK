@@ -94,3 +94,39 @@ genrule(
     ]),
     visibility = ["PUBLIC"],
 )
+
+# cleat with its functional VT engine: the ghostty-vt feature, linking the
+# static libghostty-vt from the genrule above (bundled into the rlib).
+CLEAT_VT_ENV = dict(CLEAT_ENV)
+CLEAT_VT_ENV.update({
+    "CLEAT_FUNCTIONAL_VT_AVAILABLE": "1",
+    "CLEAT_GHOSTTY_PREFIX": "buck://cleat:ghostty-vt",
+})
+
+rust_library(
+    name = "cleat-vt-lib",
+    srcs = CLEAT_SRCS,
+    crate = "cleat",
+    crate_root = "crates/cleat/src/lib.rs",
+    edition = "2021",
+    env = CLEAT_VT_ENV,
+    features = ["ghostty-vt"],
+    rustc_flags = [
+        "-Lnative=$(location :ghostty-vt)/lib",
+        "-lstatic=ghostty-vt",
+    ],
+    deps = CLEAT_DEPS + [TP + "png"],
+    visibility = ["PUBLIC"],
+)
+
+rust_binary(
+    name = "cleat-vt",
+    srcs = CLEAT_SRCS,
+    crate = "cleat",
+    crate_root = "crates/cleat/src/main.rs",
+    edition = "2021",
+    env = CLEAT_VT_ENV,
+    features = ["ghostty-vt"],
+    deps = [":cleat-vt-lib"] + CLEAT_DEPS,
+    visibility = ["PUBLIC"],
+)
