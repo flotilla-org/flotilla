@@ -219,10 +219,12 @@ async fn a_standing_role_registered_and_rolled_from_two_hosts_keeps_one_live_gen
     for daemon in [&udder, &kiwi] {
         let generation = daemon.wait("a governor admitted here", |convoy: &ResourceObject<Convoy>| ensured_from(convoy, &ensure)).await;
         let name = generation.metadata.name;
-        daemon.wait("the governor Active", |convoy: &ResourceObject<Convoy>| {
-            convoy.metadata.name == name && convoy.status.as_ref().is_some_and(|status| status.phase == flotilla_resources::ConvoyPhase::Active)
-        })
-        .await;
+        daemon
+            .wait("the governor Active", |convoy: &ResourceObject<Convoy>| {
+                convoy.metadata.name == name
+                    && convoy.status.as_ref().is_some_and(|status| status.phase == flotilla_resources::ConvoyPhase::Active)
+            })
+            .await;
         admitted.push((name, daemon.home()));
     }
 
@@ -262,7 +264,9 @@ async fn a_standing_role_registered_and_rolled_from_two_hosts_keeps_one_live_gen
         let name = convoy_reference(typed).expect("a convoy reference");
         for daemon in [&udder, &kiwi] {
             let explained = explain(daemon, &name).await;
-            let CommandValue::ConvoyExplanation(explained) = explained else { panic!("explain {typed} at {}: {explained:?}", daemon.host_name()) };
+            let CommandValue::ConvoyExplanation(explained) = explained else {
+                panic!("explain {typed} at {}: {explained:?}", daemon.host_name())
+            };
             assert_eq!((explained.role.as_str(), explained.phase.as_str()), ("governor", "Active"), "{typed} at {}", daemon.host_name());
         }
     }

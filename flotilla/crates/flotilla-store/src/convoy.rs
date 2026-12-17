@@ -120,7 +120,10 @@ impl<'a> ConvoyName<'a> {
     pub fn records(&self) -> Vec<String> {
         let standing = self.project.zip(flotilla_resources::convoy::engine::split_launch(self.name)).and_then(|(project, (of, n))| {
             // A launch of an address is already named by its record.
-            (!of.contains(':')).then(|| flotilla_resources::convoy::engine::standing_name(project, of).ok()).flatten().map(|of| format!("{of}#{n}"))
+            (!of.contains(':'))
+                .then(|| flotilla_resources::convoy::engine::standing_name(project, of).ok())
+                .flatten()
+                .map(|of| format!("{of}#{n}"))
         });
         standing.into_iter().chain([self.name.to_owned()]).collect()
     }

@@ -513,7 +513,11 @@ impl EnsurePass<'_> {
     /// home, or rolls while another admits. Every home orders the role's live generations alike,
     /// by creation and then record name, and the earliest holds the role; each home abandons its
     /// own later ones. One still Pending cannot be abandoned yet; its next phase wakes this pass.
-    async fn retire_superseded_generations(&self, namespace: &str, ensure: &ResourceObject<ConvoyEnsure>) -> Result<Option<String>, String> {
+    async fn retire_superseded_generations(
+        &self,
+        namespace: &str,
+        ensure: &ResourceObject<ConvoyEnsure>,
+    ) -> Result<Option<String>, String> {
         let live = self.active_ensured_convoys(namespace, &ensure.metadata.name, EnsureConvoyScope::IncludingReplicas).await?;
         // Two homes number their launches apart, so two of them may share a name: a generation is
         // its home's record of the name.
