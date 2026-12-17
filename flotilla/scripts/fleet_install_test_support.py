@@ -25,7 +25,8 @@ def linux_release(args, environ):
     for path in sorted(bundle.rglob("*")):
         if path.is_file():
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
-            if environ["TEST_CORRUPT_INNER"] == "yes" and path.name == "cleat":
+            if ((environ["TEST_CORRUPT_INNER"] == "yes" and path.name == "cleat")
+                    or (environ["TEST_CORRUPT_INNER"] == "validator" and path.name == "generation_validation.py")):
                 digest = "0" * 64
             files.append({"path": str(path.relative_to(bundle)), "sha256": digest, "size_bytes": path.stat().st_size})
     (bundle / "manifest.json").write_text(json.dumps({

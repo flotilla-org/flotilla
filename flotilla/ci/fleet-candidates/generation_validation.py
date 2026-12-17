@@ -35,14 +35,14 @@ SKILLS_PREFIX = ("share", "flotilla", "skills")
 # (flotilla-org/flotilla#1913). `scripts/fleet-install` points
 # `FLOTILLA_CODEX_HOME_TEMPLATE` at this directory inside the generation.
 #
-# Adding a payload path is a one-time crossing: by ADR 0037 the *installed*
-# generation's validator verifies the incoming one, so the first generation
-# carrying this directory is rejected as an unexpected path by every host still
-# on a validator that predates this line. The refusal is safe — it happens
-# before the flip, leaving the host on its working generation — but the
-# crossing has to be made deliberately (stage the incoming generation and run
-# its own `install.sh`, or point `FLEET_GENERATION_VALIDATOR` at the incoming
-# validator), and the rehearsal's upgrade-from-previous leg will say so first.
+# Adding a payload path was a one-time crossing while the *installed*
+# generation's validator verified the incoming payload (ADR 0037): hosts on a
+# validator predating a path refused it. An installer carrying #4862 verifies
+# an incoming payload with the incoming generation's own validator, so from
+# those installers on a new path or a new skill manifest schema needs no
+# crossing. A host still on an older installer crosses deliberately (stage the
+# incoming generation and run its own `install.sh`, or point
+# `FLEET_GENERATION_VALIDATOR` at the incoming validator).
 CODEX_HOME_PREFIX = ("share", "flotilla", "codex-home")
 CODEX_HOME_CONFIG_FILE = "config.toml"
 # Host-owned credential material, delivered to crews separately as a read-only
@@ -1100,6 +1100,84 @@ def validate_release(root, outer, platform):
     return manifest, entry
 
 
+def require_payload_file(root, relative):
+    """The release's own copy of `relative` is the one its manifest.json declares.
+
+    The installed installer checks the incoming validator this way before it runs
+    it (#4862): the archive digest already pins these bytes, so this only refuses
+    a bundle whose manifest and payload disagree. It reads nothing but the
+    manifest's `files` entries, a shape every generation keeps.
+    """
+    root = Path(root)
+    manifest = json.loads((root / "manifest.json").read_text())
+    entries = manifest.get("files") if isinstance(manifest, dict) else None
+    entry = next((item for item in entries or [] if isinstance(item, dict) and item.get("path") == relative), None)
+    if entry is None:
+        raise ValidationError(f"release manifest does not declare {relative}")
+    path = root / relative
+    if (path.is_symlink() or not path.is_file() or path.stat().st_size != entry.get("size_bytes")
+            or hashlib.sha256(path.read_bytes()).hexdigest() != entry.get("sha256")):
+        raise ValidationError(f"release file mismatch: {relative}")
+
+
+# The release tools (README.md, "Provisioning the release hosts"). A candidate
+# records their digests at its orchestration commit (`release_tools` in its
+# manifest.json). `lab-release-bootstrap` runs each tool from that commit and
+# copies itself beside it; a tool refuses a candidate whose record its own
+# bytes, this module, or the installed tools beside it do not match, before it
+# publishes or signs anything (#4862).
+RELEASE_TOOLS = ("generation_validation.py", "lab-fleet-promote", "lab-fleet-promote-follow",
+                 "lab-fleet-finalize-darwin", "lab-darwin-sign", "lab-release-bootstrap")
+
+
+def release_tool_digests(directory):
+    directory = Path(directory)
+    return {name: hashlib.sha256((directory / name).read_bytes()).hexdigest() for name in RELEASE_TOOLS}
+
+
+def stale_release_tools(manifest, installed):
+    """Each installed release tool whose bytes differ from the candidate's record.
+
+    `installed` maps a tool name to `(path, required)`. A candidate built before
+    the record existed (no `release_tools`) is not checked. A missing tool is
+    stale only when `required`; the others are checked where the host has them.
+    """
+    recorded = manifest.get("release_tools") if isinstance(manifest, dict) else None
+    if recorded is None:
+        return []
+    if not isinstance(recorded, dict):
+        raise ValidationError("candidate release_tools must be an object")
+    stale = []
+    for name, (path, required) in installed.items():
+        want = recorded.get(name)
+        if not isinstance(want, str) or not DIGEST_PATTERN.fullmatch(want):
+            raise ValidationError(f"candidate release_tools has no digest for {name}")
+        path = Path(path)
+        if not path.is_file():
+            if required:
+                stale.append(f"{path}: missing, candidate sha256={want}")
+            continue
+        got = hashlib.sha256(path.read_bytes()).hexdigest()
+        if got != want:
+            stale.append(f"{path}: installed sha256={got}, candidate sha256={want}")
+    return stale
+
+
+def require_current_release_tools(manifest, tool, running, others=(), commit=None):
+    """Refuse when the running tool (`tool`, at `running`), this module, or the
+    `others` installed beside the tool differ from the tools the candidate was
+    built with (#4862)."""
+    running = Path(running).resolve()
+    installed = {tool: (running, True), "generation_validation.py": (Path(__file__).resolve(), True)}
+    installed.update({name: (running.parent / name, False) for name in others})
+    stale = stale_release_tools(manifest, installed)
+    if stale:
+        source = f"flotilla {commit}" if commit else "the candidate's flotilla commit"
+        raise ValidationError(
+            "stale release tools; reinstall them from flotilla/ci/fleet-candidates at "
+            f"{source} before this candidate rolls:\n  " + "\n  ".join(stale))
+
+
 def validate_fixture(path):
     fixture = json.loads(Path(path).read_text())
     document = fixture["manifest"]
@@ -1928,6 +2006,11 @@ def main():
     helper.add_argument("source", help="crates/flotilla-client/src/sibling.rs")
     helper = sub.add_parser("sibling-commands")
     helper.add_argument("release")
+    helper = sub.add_parser("payload-file")
+    helper.add_argument("release")
+    helper.add_argument("relative")
+    helper = sub.add_parser("release-tools")
+    helper.add_argument("directory")
     helper = sub.add_parser("value")
     helper.add_argument("manifest")
     helper.add_argument("expression")
@@ -2138,6 +2221,10 @@ def main():
         elif args.command == "sibling-commands":
             for path in sibling_paths(path.relative_to(args.release) for path in (Path(args.release) / "bin").iterdir()):
                 print(path.removeprefix("bin/flotilla-"))
+        elif args.command == "payload-file":
+            require_payload_file(args.release, args.relative)
+        elif args.command == "release-tools":
+            print(json.dumps(release_tool_digests(args.directory), indent=2, sort_keys=True))
         elif args.command == "codex-home":
             validate_codex_home_template(args.root)
         elif args.command == "generation":

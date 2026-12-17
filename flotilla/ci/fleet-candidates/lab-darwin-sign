@@ -357,6 +357,12 @@ def extract_verified_candidate(archive_bytes, stage, generation, sources, protoc
         for field, value in expected_manifest.items():
             if manifest.get(field) != value:
                 raise SigningError(f"Darwin candidate manifest has unexpected {field}")
+        # A stale signer refuses before it signs anything (#4862).
+        try:
+            validation.require_current_release_tools(manifest, "lab-darwin-sign", __file__, ("lab-release-bootstrap",),
+                                                     sources["flotilla"])
+        except validation.ValidationError as error:
+            raise SigningError(str(error)) from error
         entries = manifest.get("files")
         if not isinstance(entries, list):
             raise SigningError("Darwin candidate manifest has invalid files")

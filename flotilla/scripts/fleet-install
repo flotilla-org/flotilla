@@ -555,14 +555,16 @@ extract_and_verify() {
   local destination="$2"
   local generation_manifest="$3"
   python3 "$GENERATION_VALIDATOR" extract -- "$archive" "$destination" "$PLATFORM"
-  verify_release "$destination/release" "$generation_manifest"
+  verify_incoming_release "$destination/release" "$generation_manifest"
   cp "$generation_manifest" "$destination/release/.generation.json"
 }
 
+# Verifies a release with the validator a caller names, or else with this installer's own.
 verify_release() {
   local release="$1"
   local generation_manifest="$2"
-  python3 "$GENERATION_VALIDATOR" release "$release" "$generation_manifest" "$PLATFORM"
+  local validator="${3:-$GENERATION_VALIDATOR}"
+  python3 "$validator" release "$release" "$generation_manifest" "$PLATFORM"
   if [[ "$PLATFORM" == darwin-aarch64 ]]; then
     verify_darwin_signatures "$release" "$generation_manifest"
   fi
@@ -570,6 +572,22 @@ verify_release() {
 
 verify_installed_release() {
   verify_release "$1" "$2"
+}
+
+# Installing a generation verifies its payload with the generation's own validator (#4862): an
+# installer of any older generation must install a newer one, whose payload (a new skill manifest
+# schema, a new payload path) its own validator may not know. Nothing new is trusted by it: the
+# archive digest the generation manifest pins, which this installer has checked, covers every
+# byte, and the incoming installer runs the activation anyway. This installer's validator still
+# reads the generation manifest, extracts the archive, checks the incoming validator against the
+# incoming manifest.json and verifies Darwin signatures; the incoming validator keeps the
+# `release ROOT MANIFEST PLATFORM` command for it.
+verify_incoming_release() {
+  local release="$1"
+  local generation_manifest="$2"
+  python3 "$GENERATION_VALIDATOR" payload-file -- "$release" generation_validation.py \
+    || die "incoming generation's validator does not match its manifest; nothing changed"
+  verify_release "$release" "$generation_manifest" "$release/generation_validation.py"
 }
 
 codesign_program() {
@@ -1655,7 +1673,7 @@ install_generation() {
   guard_roll_direction "$generation" "$outer" "$old"
   printf 'fleet-install: %s -> %s\n' "${old:-<none>}" "$generation"
   if [[ -d "$RELEASES_DIR/$generation" ]]; then
-    verify_installed_release "$RELEASES_DIR/$generation" "$outer"
+    verify_incoming_release "$RELEASES_DIR/$generation" "$outer"
     finish_staging "$generation" "$rollback_generation" "$confirmation_token"
     ((CANARY_ONLY)) || printf 'fleet-install: generation %s is installed\n' "$generation"
     return

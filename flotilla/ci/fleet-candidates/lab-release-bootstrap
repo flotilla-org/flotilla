@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""Run one release tool from the orchestration commit of the run it processes (#4862).
+
+The only release script a release host keeps installed. Raclette's promote
+chain and comte's signer call it with the run's orchestration commit (the
+`fleet-candidates` run's `forgejo.sha`, which promote records as
+`source_run.workflow_commit`); it fetches exactly that commit with Git, as the
+workflow fetches its own orchestration checkout, and runs the named tool and
+the `generation_validation.py` beside it from that commit. A hand-installed
+copy of a tool therefore never drifts from the candidate it processes: only
+this file is installed, and it changes rarely.
+
+Git addresses every object by its digest and the fetched head must be the
+requested commit, so the bytes that run are that commit's.
+
+    lab-release-bootstrap --commit SHA TOOL -- ARGUMENTS...
+
+`{commit}` in the promote follower's chain command names the run's commit.
+Stdlib only: nothing else is installed beside it.
+"""
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+REPOSITORY = "https://github.com/flotilla-org/flotilla.git"
+TOOLS = ("lab-fleet-promote", "lab-fleet-finalize-darwin", "lab-darwin-sign")
+# The tool's directory in the monorepo tree (#4791), then in flotilla's own repository.
+LAYOUTS = ("flotilla/ci/fleet-candidates", "ci/fleet-candidates")
+SUPPORT = ("generation_validation.py",)
+COMMIT = re.compile(r"[0-9a-f]{40}")
+FETCH_SECONDS = 300
+
+
+class BootstrapError(RuntimeError):
+    pass
+
+
+def git(cache, *arguments, timeout=60):
+    # The subcommand, past any `-c name=value` options, names a failure.
+    command = next(a for i, a in enumerate(arguments) if not a.startswith("-") and (i == 0 or arguments[i - 1] != "-c"))
+    try:
+        result = subprocess.run(["git", "-C", str(cache), *arguments], capture_output=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise BootstrapError(f"git {command}: {error}") from error
+    if result.returncode != 0:
+        raise BootstrapError(f"git {command}: {result.stderr.decode(errors='replace').strip()}")
+    return result.stdout
+
+
+def fetch(cache, repository, commit):
+    """Fetch `commit` alone into the private object cache and check the head is that commit."""
+    cache.mkdir(parents=True, exist_ok=True)
+    if not (cache / "HEAD").exists():
+        git(cache, "init", "--quiet", "--bare")
+    git(cache, "-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=60", "fetch", "--quiet", "--depth=1",
+        "--no-tags", "--no-auto-maintenance", "--", repository, commit, timeout=FETCH_SECONDS)
+    head = git(cache, "rev-parse", "--verify", "FETCH_HEAD^{commit}").decode().strip()
+    if head != commit:
+        raise BootstrapError(f"fetched {head}, not the requested commit {commit}")
+
+
+def materialize(cache, commit, tool, destination):
+    """Write the tool and its support files at `commit` into `destination`."""
+    for layout in LAYOUTS:
+        if subprocess.run(["git", "-C", str(cache), "cat-file", "-e", f"{commit}:{layout}/{tool}"],
+                          capture_output=True).returncode == 0:
+            break
+    else:
+        raise BootstrapError(f"commit {commit} has no {tool}")
+    for name in (tool, *SUPPORT):
+        path = destination / name
+        path.write_bytes(git(cache, "show", f"{commit}:{layout}/{name}"))
+        path.chmod(0o755 if name == tool else 0o644)
+    # This installed bootstrap, beside the tool, so the tool checks it against the candidate's
+    # record of the tools as well: a stale bootstrap refuses like a stale tool.
+    shutil.copyfile(Path(__file__).resolve(), destination / "lab-release-bootstrap")
+
+
+def parse_args(argv):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--commit", required=True, help="the run's orchestration commit (40 hexadecimal digits)")
+    parser.add_argument("--repository", default=REPOSITORY, help="where to fetch it (the workflow's own source)")
+    parser.add_argument("--cache", type=Path,
+                        default=Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "lab-release-bootstrap",
+                        help="a private Git object cache")
+    parser.add_argument("tool", choices=TOOLS)
+    parser.add_argument("arguments", nargs=argparse.REMAINDER, help="after --: the tool's own arguments")
+    args = parser.parse_args(argv)
+    if args.arguments[:1] == ["--"]:
+        args.arguments = args.arguments[1:]
+    if not COMMIT.fullmatch(args.commit):
+        parser.error(f"--commit must be a full 40-digit commit, not {args.commit!r}")
+    return args
+
+
+def main(argv=None):
+    args = parse_args(sys.argv[1:] if argv is None else argv)
+    work = Path(tempfile.mkdtemp(prefix="lab-release-bootstrap-"))
+    try:
+        fetch(args.cache, args.repository, args.commit)
+        materialize(args.cache, args.commit, args.tool, work)
+        print(f"lab-release-bootstrap: running {args.tool} from {args.commit}", file=sys.stderr, flush=True)
+        # The tool imports its validator from its own directory, so no isolated mode.
+        return subprocess.run([sys.executable, str(work / args.tool), *args.arguments]).returncode
+    except BootstrapError as error:
+        print(f"lab-release-bootstrap: {error}", file=sys.stderr)
+        return 1
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

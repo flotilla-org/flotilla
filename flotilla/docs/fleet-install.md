@@ -117,6 +117,26 @@ deploy key that can push only to `lab/fleet-channels`. Finalizing the same
 generations again commits nothing, and it refuses to move a channel to an older
 run than the one it names.
 
+### An older installer and a newer generation
+
+Every follower runs the *installed* generation's `install.sh`, so an older
+installer installs each newer generation. It checks what it can judge itself
+with its own `generation_validation.py`: the generation manifest (and, on a
+channel install, its pinned digest), the archive's size and digest, the
+archive's member paths and links, and Darwin signatures. It then verifies the
+unpacked payload (`release ROOT MANIFEST PLATFORM`) with the incoming
+generation's own validator, once its own validator has matched that file
+against the incoming `manifest.json` (`payload-file`). A new skill manifest
+schema or payload path therefore installs without a hand crossing (#4862). The
+archive digest already pins every byte the incoming validator reads, and the
+incoming installer runs the activation anyway, so this trusts nothing more.
+
+Keep `release` in every validator, with these arguments, as the activation
+handoff (`__activate`) is kept. An installer predating #4862 still verifies the
+payload with its own validator: to cross a payload change onto such a host, run
+the incoming generation's own `install.sh`, or point `FLEET_GENERATION_VALIDATOR`
+at the incoming validator.
+
 ## Sibling binaries
 
 `flotilla` hands some commands to sibling binaries named `flotilla-<command>`
@@ -148,11 +168,11 @@ Vessels and the crew image get `flotilla-table` beside their CLI through the
 `table` member of the guest tool composition (`stdlib/guest-layers`), and never
 `flotilla-tui`.
 
-The first generation carrying a sibling is a payload-boundary crossing: an
-installed validator older than it refuses `bin/flotilla-table` as an unexpected
-path. Install it with a reviewed checkout's `scripts/fleet-install` (see
-"Bootstrap helpers and synchronization"). That validator accepts any `bin/flotilla-<command>`, so
-later siblings need no further crossing.
+The first generation carrying a sibling was a payload-boundary crossing: an
+installed validator older than it refused `bin/flotilla-table` as an unexpected
+path. That validator accepts any `bin/flotilla-<command>`, so later siblings
+need no further crossing, and from #4862 on no payload change needs one (see
+[An older installer and a newer generation](#an-older-installer-and-a-newer-generation)).
 
 ## Tender daemon
 
@@ -562,10 +582,27 @@ The manifest itself carries no layout field: generation manifests keep their
 four-source shape in both layouts, so older readers and the Darwin
 finalization, which rewrites `generation.json`, need no change.
 
-The read-only gate hashes raclette's `/usr/local/sbin/lab-fleet-promote`,
-`lab-fleet-finalize-darwin`, and `generation_validation.py` via
+The release tools no longer depend on hand-installed copies (#4862). Raclette
+and comte keep only `lab-release-bootstrap`, which runs promote, finalize and
+sign from each run's own orchestration commit (see "Provisioning the release
+hosts" in `ci/fleet-candidates/README.md`). `build-candidate.sh` also records
+the digest of each release tool (`generation_validation.py` and every `lab-*`
+script) at that commit in the candidate's `manifest.json` as `release_tools`.
+`lab-fleet-promote` refuses a candidate whose record does not match:
+- its own bytes;
+- its `generation_validation.py`;
+- the bootstrap beside it;
+- the `lab-fleet-promote-follow` and `lab-fleet-finalize-darwin` installed beside it.
+
+It refuses before it publishes anything. `lab-darwin-sign` checks itself, its
+validator and the bootstrap the same way before it signs. A refusal names each
+stale file, both digests and the commit to reinstall from. Candidates built
+before the record are not checked.
+
+The read-only gate hashes raclette's `/usr/local/sbin/lab-release-bootstrap`,
+`lab-fleet-promote-follow`, and `generation_validation.py` via
 `ssh silo 'qm guest exec 106 ...'`, and comte's
-`~/.local/libexec/lab-darwin-sign` and `generation_validation.py` via `ssh comte`.
+`~/.local/libexec/lab-release-bootstrap` via `ssh comte`.
 Each must match `ci/fleet-candidates/` in the generation source checkout.
 A refusal names the remote file and installed and generation SHA256 values.
 Missing files and remote failures refuse too. SSH uses a ten-second connect
@@ -586,6 +623,31 @@ program on stdin, and returns a JSON array of hashes on stdout. Production
 uses batch-mode SSH and Proxmox guest-exec; tests use no SSH or live fleet.
 Every target needs `python3` on its non-interactive SSH/guest-exec PATH,
 including comte on macOS; an interactive shell-only PATH setup is insufficient.
+
+## Release-chain rehearsal
+
+Before a generation moves a channel the fleet follows, rehearse its chain on a
+rehearsal host (b3, b5) running the live generation (#4862):
+
+```bash
+scripts/rehearse-release-chain.py <generation> --source-root <checkout of its source> \
+  --project-map-url https://forgejo.lab.flotilla.work/robert/project-map.git
+```
+
+It runs every leg and fails naming each one that failed:
+
+| Leg | What runs |
+| --- | --- |
+| `old-installer` | The live generation's own `install.sh --canary <generation>`: the installer the fleet's followers run stages the generation and runs its canary, without activating it. |
+| `live-store` | The generation's CLI validates this host's records through the running daemon (`resource validate --from-daemon`), as an install does before it switches. |
+| `project-map` | The generation's CLI validates the real project-map's manifests (`--project-map-ref`, default `main`; `--project-map-path`, default `flotilla-manifests`) against its skill catalog. |
+| `release-hosts` | The pre-roll gate above checks the release hosts' installed bootstrap. |
+
+Promote, sign and finalize need no leg of their own here: they run from the
+run's own commit through `lab-release-bootstrap`. `FLEET_INSTALL_ROOT` and
+`XDG_CONFIG_HOME` select the fleet root and daemon configuration as for
+`fleet-install`. Local coverage is `python3 scripts/test-rehearse-release-chain.py`,
+also included in `scripts/test-fleet-install.sh`.
 
 ## Declared-query SQLite indexes and rollback (#3057)
 

@@ -335,10 +335,6 @@ impl Vcs for DummyVcs {
         }
         Ok((base_ref.to_string(), 0))
     }
-
-    async fn clean_revision(&self) -> Result<String, String> {
-        Ok(Self::revision(&self.root.to_string_lossy()))
-    }
 }
 
 /// Claims every checkout inside a dummy environment and, elsewhere, those of

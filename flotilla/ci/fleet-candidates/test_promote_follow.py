@@ -14,8 +14,9 @@ ROOT = Path(__file__).parent
 WAIT = 60
 
 
-def run(run_id, status="success", workflow="fleet-candidates.yml", event="workflow_dispatch"):
-    return {"id": run_id, "status": status, "workflow_id": workflow, "trigger_event": event}
+def run(run_id, status="success", workflow="fleet-candidates.yml", event="workflow_dispatch", commit=None):
+    return {"id": run_id, "status": status, "workflow_id": workflow, "trigger_event": event,
+            "commit_sha": f"{run_id:040x}" if commit is None else commit}
 
 
 class StandIn:
@@ -24,6 +25,7 @@ class StandIn:
         self.listings = queue.Queue()
         self.connections = queue.Queue()
         self.starts = queue.Queue()
+        self.commits = queue.Queue()
         self.refuse_starts = False
         self.streams = []
         stand_in = self
@@ -64,8 +66,11 @@ class StandIn:
                     self.send_error(404)
 
             def do_POST(self):
-                # The chain's start command reports here.
-                stand_in.starts.put(int(self.path.rsplit("/", 1)[1]))
+                # The chain's start command reports here: /start/<run>[/<commit>].
+                parts = self.path.split("/")
+                stand_in.starts.put(int(parts[2]))
+                if len(parts) > 3:
+                    stand_in.commits.put(parts[3])
                 self.send_response(500 if stand_in.refuse_starts else 200)
                 self.send_header("Content-Length", "0")
                 self.end_headers()
@@ -97,12 +102,12 @@ class PromoteFollowTests(unittest.TestCase):
         self.config.write_text(json.dumps({"ntfy_url": self.stand_in.url, "ntfy_token_file": str(self.root / "ntfy-token")}))
         self.hold = self.root / "hold"
 
-    def follow(self):
+    def follow(self, start="{run}"):
         follower = subprocess.Popen(
             [sys.executable, ROOT / "lab-fleet-promote-follow", "--server-url", self.stand_in.url,
              "--read-token-file", self.root / "read-token", "--records-dir", self.records, "--state-dir", self.root / "state",
              "--ntfy-config", self.config, "--hold-file", self.hold,
-             "--", "curl", "-sf", "-X", "POST", f"{self.stand_in.url}/start/{{run}}"],
+             "--", "curl", "-sf", "-X", "POST", f"{self.stand_in.url}/start/{start}"],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         self.addCleanup(lambda: follower.poll() is not None or (follower.kill(), follower.wait()))
         return follower
@@ -132,6 +137,25 @@ class PromoteFollowTests(unittest.TestCase):
         output = self.ended(follower, events)
         self.assertIn("run 990 is superseded by run 992", output)
         self.assertNotIn("run 987", output)
+        self.assertTrue(self.stand_in.starts.empty())
+
+    # #4862: the chain names the run's orchestration commit, which lab-release-bootstrap runs
+    # the release tools from; a run naming none is not started.
+    def test_the_chain_command_names_the_runs_orchestration_commit(self):
+        self.stand_in.runs = [run(995)]
+        follower = self.follow("{run}/{commit}")
+        _, events = self.connected()
+        self.assertEqual(self.stand_in.starts.get(timeout=WAIT), 995)
+        self.assertEqual(self.stand_in.commits.get(timeout=WAIT), f"{995:040x}")
+        self.ended(follower, events)
+
+    def test_a_run_naming_no_commit_is_not_started_when_the_chain_needs_one(self):
+        self.stand_in.runs = [run(996, commit="main")]
+        follower = self.follow("{run}/{commit}")
+        _, events = self.connected()
+        self.listed()
+        output = self.ended(follower, events)
+        self.assertIn("run 996 names no orchestration commit ('main'); it is not started", output)
         self.assertTrue(self.stand_in.starts.empty())
 
     def test_a_message_wakes_the_follower_and_each_run_starts_at_most_once(self):

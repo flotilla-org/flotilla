@@ -397,8 +397,6 @@ pub trait VcsBackend: Send + Sync {
     async fn unpushed_count(&self, upstream: Option<&str>) -> Result<CommandOutput, String>;
     /// Return porcelain status while preserving the command's exit status and stderr.
     async fn working_tree_status(&self, include_ignored: bool) -> Result<CommandOutput, String>;
-    /// Resolve the commit checked out at HEAD.
-    async fn head_commit(&self) -> Result<CommandOutput, String>;
     async fn remote_url(&self, remote: &str) -> Result<String, String>;
     async fn remote_heads(&self, remote: &str, reference: &str) -> Result<String, String>;
     async fn remote_ref(&self, remote: &str, reference: &str) -> Result<CommandOutput, String>;
@@ -768,10 +766,6 @@ pub trait Vcs: Send + Sync {
     /// probe answer `true`, so callers keep their strict checkout path.
     async fn inside_work_tree(&self) -> Result<bool, String> {
         Ok(true)
-    }
-
-    async fn clean_revision(&self) -> Result<String, String> {
-        Err("clean revision inspection is unavailable".into())
     }
 }
 
@@ -1943,21 +1937,6 @@ impl Vcs for FlotillaVcs {
         }
         Ok(output.success())
     }
-
-    async fn clean_revision(&self) -> Result<String, String> {
-        let status = self.cli().working_tree_status(true).await?;
-        if !status.success() {
-            return Err(format!("checkout status failed: {}", status.stderr.trim()));
-        }
-        if !status.stdout.is_empty() {
-            return Err(format!("manifest directory {} has changes not represented by a revision", self.checkout.as_path().display()));
-        }
-        let head = self.cli().head_commit().await?;
-        if !head.success() {
-            return Err(format!("resolve manifest revision: {}", head.stderr.trim()));
-        }
-        Ok(head.stdout.trim().to_string())
-    }
 }
 
 pub(crate) async fn cleanup_clone_path(runner: &dyn CommandRunner, path: &str, error: String) -> String {
@@ -2336,10 +2315,6 @@ impl VcsBackend for GitCliBackend<'_> {
             &["status", "--porcelain"]
         };
         self.output(args).await
-    }
-
-    async fn head_commit(&self) -> Result<CommandOutput, String> {
-        self.output(&["rev-parse", "HEAD"]).await
     }
 
     async fn remote_url(&self, remote: &str) -> Result<String, String> {
@@ -4319,7 +4294,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn checkout_scoped_status_and_head_contract() {
+    async fn checkout_scoped_status_contract() {
         let live = if replay::is_live() {
             let dir = tempfile::tempdir().expect("tempdir");
             let repo = dir.path().to_path_buf();
@@ -4338,16 +4313,13 @@ mod tests {
         let repo = live.as_ref().map(|(_, repo)| repo.clone()).unwrap_or_else(|| PathBuf::from("/test/repo"));
         let mut masks = replay::Masks::new();
         masks.add(repo.to_str().expect("utf8 repo path"), "{repo}");
-        let session = replay::test_session(&fixture_path("vcs", "git_cli_status_head.yaml"), masks);
+        let session = replay::test_session(&fixture_path("vcs", "git_cli_status.yaml"), masks);
         let runner = replay::test_runner(&session);
         let vcs = GitCliBackend::new(&repo, &*runner);
 
         let status = vcs.working_tree_status(true).await.expect("status");
         assert!(status.success());
         assert!(status.stdout.contains("draft.ignored"));
-        let head = vcs.head_commit().await.expect("head");
-        assert!(head.success());
-        assert_eq!(head.stdout.trim().len(), 40);
         session.finish();
     }
 

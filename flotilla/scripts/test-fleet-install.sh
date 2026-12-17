@@ -5,6 +5,7 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 installer="$repo_root/scripts/fleet-install"
 bash "$repo_root/scripts/test-fleet-host-guard.sh"
 python3 "$repo_root/scripts/test-fleet-preroll-checks.py"
+python3 "$repo_root/scripts/test-rehearse-release-chain.py"
 python3 -m unittest discover -s "$repo_root/ci/fleet-candidates" -p "test_bootstrap_*.py"
 test_root="$(mktemp -d "${TMPDIR:-/tmp}/fleet-install-test.XXXXXX")"
 cleanup() {
@@ -52,8 +53,8 @@ add_test_skills() {
   local mattpocock_repository="${3:-https://github.com/flotilla-org/mattpocock-skills.git}"
   local skills="$bundle/share/flotilla/skills"
   mkdir -p "$skills"
-  printf '{"schema_version":5,"sources":[{"name":"mattpocock-skills","repository":"%s","revision":"2222222222222222222222222222222222222222","credential":"github-skills-fork"},{"name":"rjw-skills","repository":"https://github.com/rjwittams/rjw-skills.git","revision":"%s","paths":["plugins/rjw-sdlc/skills"]}]}\n' \
-    "$mattpocock_repository" "$rjw_revision" >"$skills/.flotilla-sources.json"
+  printf '{"schema_version":%s,"sources":[{"name":"mattpocock-skills","repository":"%s","revision":"2222222222222222222222222222222222222222","credential":"github-skills-fork"},{"name":"rjw-skills","repository":"https://github.com/rjwittams/rjw-skills.git","revision":"%s","paths":["plugins/rjw-sdlc/skills"]}]}\n' \
+    "${MAKE_GENERATION_SKILL_SCHEMA:-5}" "$mattpocock_repository" "$rjw_revision" >"$skills/.flotilla-sources.json"
 }
 
 add_test_codex_home() {
@@ -200,7 +201,8 @@ EOF
   else
     cp "$installer" "$bundle/install.sh"
   fi
-  cp "$repo_root/ci/fleet-candidates/generation_validation.py" "$bundle/generation_validation.py"
+  # MAKE_GENERATION_VALIDATOR stands in for a newer generation's own validator.
+  cp "${MAKE_GENERATION_VALIDATOR:-$repo_root/ci/fleet-candidates/generation_validation.py}" "$bundle/generation_validation.py"
   chmod 0755 "$bundle/install.sh" "$bundle/generation_validation.py"
   cat >"$bundle/fleet-canary.py" <<'PY'
 import os
@@ -1605,6 +1607,44 @@ fi
 grep -Fq "failed health confirmation; rolled back to $generation_one" "$test_root/default-rollback.out" \
   || fail 'the default no longer rolls an unhealthy generation back'
 test "$(link_generation "$default_home/.local/opt/flotilla-fleet/current")" = "$generation_one" || fail 'the default rollback did not restore'
+
+# An installed generation's installer (what the follower runs: current/install.sh, beside its own
+# validator) installs a newer generation whose payload its validator does not know (#4862): here a
+# skill manifest schema it refuses. The newer generation's own validator verifies that payload,
+# once the installed validator has matched it against the newer manifest.json.
+newer_validator="$test_root/newer-generation_validation.py"
+sed 's/document.get("schema_version") != 5 or/document.get("schema_version") not in {5, 6} or/' \
+  "$repo_root/ci/fleet-candidates/generation_validation.py" >"$newer_validator"
+cmp -s "$newer_validator" "$repo_root/ci/fleet-candidates/generation_validation.py" \
+  && fail 'the newer validator fixture did not change the skill schema it accepts'
+generation_newer_payload="20260816T010000Z-r10-fa0a0a0a0a0a0-ca0a0a0a0a0a0"
+MAKE_GENERATION_SKILL_SCHEMA=6 MAKE_GENERATION_VALIDATOR="$newer_validator" make_generation "$generation_newer_payload" 21
+if python3 "$repo_root/ci/fleet-candidates/generation_validation.py" release \
+  "$test_root/bundle-$generation_newer_payload/fleet-candidate-linux-x86_64-gnu2.36" \
+  "$fixture_root/$generation_newer_payload/generation.json" linux-x86_64-gnu2.36 >/dev/null 2>&1; then
+  fail "the installed validator accepts the newer generation's payload, so the crossing proves nothing"
+fi
+crossing_home="$(fresh_home crossing-home)"
+crossing_root="$crossing_home/.local/opt/flotilla-fleet"
+SHELL="$fake_bin/zsh" HOME="$crossing_home" XDG_CONFIG_HOME="$crossing_home/.config" \
+  PATH="$crossing_home/.local/bin:$fake_bin:$PATH" LOGIN_SHELL_PATH="$crossing_home/.local/bin:$fake_bin:/usr/bin:/bin" \
+  FIXTURE_ROOT="$fixture_root" SYSTEMCTL_LOG="$crossing_home.systemctl.log" LOGINCTL_LOG="$crossing_home.loginctl.log" \
+  FLEET_INSTALL_UNAME_S=Linux FLEET_INSTALL_UNAME_M=x86_64 \
+  FLEET_INSTALL_API_URL=https://test.invalid/api/v1 FLEET_INSTALL_PACKAGE_URL=https://test.invalid/api/packages \
+  "$crossing_root/current/install.sh" "$generation_newer_payload" >"$test_root/crossing.out" 2>&1 \
+  || { cat "$test_root/crossing.out" >&2; fail "the installed generation's installer refused a newer payload its own validator does not know"; }
+test "$(link_generation "$crossing_root/current")" = "$generation_newer_payload" \
+  || fail 'the crossing did not select the newer generation'
+
+# The incoming validator runs only once it matches the incoming manifest.json.
+generation_stray_validator="20260816T011000Z-r11-fb0b0b0b0b0b0-cb0b0b0b0b0b0"
+make_generation "$generation_stray_validator" 21 linux-x86_64-gnu2.36 validator
+if run_in_home "$crossing_home" "$generation_stray_validator" >"$test_root/stray-validator.out" 2>&1; then
+  fail 'an incoming validator that disagrees with its manifest was run'
+fi
+grep -Fq "incoming generation's validator does not match its manifest" "$test_root/stray-validator.out" \
+  || fail 'an incoming validator mismatch was refused for the wrong reason'
+test ! -e "$crossing_root/releases/$generation_stray_validator" || fail 'an incoming validator mismatch published a release'
 
 # Channel installs and the follower, against a stand-in Forgejo and ntfy.
 FLEET_TEST_INSTALLER="$installer" FLEET_TEST_ROOT="$test_root" FLEET_TEST_FAKE_BIN="$fake_bin" \

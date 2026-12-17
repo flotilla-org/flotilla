@@ -59,7 +59,9 @@ the fleet installer plus its canonical generation validator inside the archive.
 On a fresh install, a reviewed checkout's `scripts/fleet-install` verifies and
 activates the first generation itself; every activation writes
 `~/.local/bin/fleet-install` as a managed launcher of `current/install.sh`. On an upgrade, the running installer
-fully verifies and stages the incoming generation, then delegates activation to
+checks the archive against the generation manifest, verifies the payload with
+the incoming generation's own validator (`docs/fleet-install.md`, "An older
+installer and a newer generation"), stages it, then delegates activation to
 that generation's `install.sh`. Cleat's current dynamic
 `libghostty-vt` dependency is included under `lib/` with a relative runtime
 search path. The Darwin Cleat binary is ad-hoc signed after that path is
@@ -71,17 +73,35 @@ Run the local structural contract with:
 ci/fleet-candidates/test-workflow.sh
 ```
 
-## Provisioning the release validators
+## Provisioning the release hosts
 
-Until non-flotillad hosts are reconciled, provision the reviewed tools and the
-shared module together (the Python programs import the module from their own
-directory):
+A release host keeps only a thin bootstrap installed (#4862).
+`lab-release-bootstrap --commit SHA TOOL -- ARGUMENTS...` fetches the run's
+orchestration commit (the `fleet-candidates` run's `forgejo.sha`) from
+`https://github.com/flotilla-org/flotilla.git`, as the workflow fetches its own
+orchestration checkout. It checks that the fetched head is that commit, then
+runs `lab-fleet-promote`, `lab-fleet-finalize-darwin` or `lab-darwin-sign` and
+the `generation_validation.py` beside it from that commit. Git addresses every
+object by digest, so the bytes that run are exactly that commit's.
 
-- Raclette guest 106: install `lab-fleet-promote`, `lab-fleet-promote-follow`,
-  `lab-fleet-finalize-darwin`, and `generation_validation.py` from this
-  directory into `/usr/local/sbin`, mode 0755.
-- Comte: install `lab-darwin-sign` and `generation_validation.py` into
-  `~/.local/libexec`, mode 0755.
+- Raclette guest 106: install `lab-release-bootstrap`, `lab-fleet-promote-follow`
+  and `generation_validation.py` (the follower imports it) from this directory
+  into `/usr/local/sbin`, mode 0755. The follower's chain command names the run
+  as `{run}` and its orchestration commit as `{commit}`, for example
+  `lab-fleet-promote-follow ... -- lab-release-bootstrap --commit {commit} lab-fleet-promote -- {run} ...`;
+  finalization runs the same way with the same commit.
+- Comte: install `lab-release-bootstrap` into `~/.local/libexec`, mode 0755. Its
+  follower runs `lab-release-bootstrap --commit <commit> lab-darwin-sign -- ...`
+  with the generation's `source_run.workflow_commit`.
+
+Each candidate also records the digests of these files at its orchestration
+commit (`release_tools` in its `manifest.json`). The bootstrap copies itself
+beside the tool it runs. Promote and sign refuse a candidate whose record their
+own bytes, their validator, the bootstrap or the raclette tools installed
+beside them do not match, before anything is published or signed. A stale
+bootstrap or follower therefore fails at the start of the chain; reinstall it
+from the commit the refusal names. A tool run by hand from an installed copy
+is checked the same way.
 
 Fleet consumers install `generation_validation.py` beside `fleet-install`, or
 set `FLEET_GENERATION_VALIDATOR` to its absolute path while provisioning.

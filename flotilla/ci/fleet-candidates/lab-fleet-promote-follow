@@ -6,6 +6,8 @@ webhook on lab/flotilla feeds, and on every connect and every message lists rece
 actions-read token, so a missed message costs latency only. The message carries no run id and is
 only a wake-up. A dropped stream ends the process; its service manager reconnects.
 
+The chain's command names the run as `{run}` and, for `lab-release-bootstrap`, the run's
+orchestration commit (its `commit_sha`) as `{commit}` (#4862).
 A run starts its chain at most once: a run with a promoted record (lab-fleet-promote
 --record-generation-file RECORDS_DIR/<run id>) or a start marker is never started again, and only
 the newest successful run above every handled run starts; older ones are superseded by it.
@@ -14,6 +16,7 @@ the newest successful run above every handled run starts; older ones are superse
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import urllib.error
@@ -67,7 +70,8 @@ def handled_runs(records_dir, started_dir):
     return handled
 
 
-def start_chain(run_id, started_dir, command):
+def start_chain(run, started_dir, command):
+    run_id = run["id"]
     started_dir.mkdir(parents=True, exist_ok=True)
     try:
         # Exclusive: a second follower, or a second wake, never starts the same run.
@@ -75,7 +79,12 @@ def start_chain(run_id, started_dir, command):
             marker.write(f"{run_id}\n")
     except FileExistsError:
         return
-    invocation = [part.replace("{run}", str(run_id)) for part in command]
+    commit = run.get("commit_sha")
+    if any("{commit}" in part for part in command) and not (isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{40}", commit)):
+        print(f"lab-fleet-promote-follow: run {run_id} names no orchestration commit ({commit!r}); it is not started "
+              f"(remove {started_dir / str(run_id)} to allow it)", file=sys.stderr, flush=True)
+        return
+    invocation = [part.replace("{run}", str(run_id)).replace("{commit}", commit or "") for part in command]
     print(f"lab-fleet-promote-follow: starting the promotion of run {run_id}: {' '.join(invocation)}", flush=True)
     try:
         result = subprocess.run(invocation)
@@ -98,11 +107,12 @@ def wake(args, token):
     started_dir = Path(args.state_dir) / "started"
     handled = handled_runs(Path(args.records_dir), started_dir)
     watermark = max(handled, default=0)
-    fresh = sorted(run["id"] for run in recent_runs(args.server_url, token) if promotable(run) and run["id"] > watermark)
+    fresh = sorted((run for run in recent_runs(args.server_url, token) if promotable(run) and run["id"] > watermark),
+                   key=lambda run: run["id"])
     if not fresh:
         return
     for superseded in fresh[:-1]:
-        print(f"lab-fleet-promote-follow: run {superseded} is superseded by run {fresh[-1]}", flush=True)
+        print(f"lab-fleet-promote-follow: run {superseded['id']} is superseded by run {fresh[-1]['id']}", flush=True)
     start_chain(fresh[-1], started_dir, args.command)
 
 
@@ -116,7 +126,7 @@ def parse_args():
                         help="ntfy_url, ntfy_token_file and candidates_topic over their defaults")
     parser.add_argument("--hold-file", help="while this file exists, nothing is started")
     parser.add_argument("command", nargs=argparse.REMAINDER,
-                        help="after --: the command that starts one run's chain; {run} is the run id")
+                        help="after --: the command that starts one run's chain; {run} is the run id, {commit} its orchestration commit")
     args = parser.parse_args()
     if args.command[:1] == ["--"]:
         args.command = args.command[1:]

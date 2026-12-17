@@ -1,0 +1,17 @@
+rounds:
+- interactions:
+  - channel: command
+    cmd: git
+    args:
+    - status
+    - --porcelain
+    - --untracked-files=all
+    - --ignored=matching
+    - --
+    - .
+    cwd: '{repo}'
+    stdout: |
+      ?? .gitignore
+      !! draft.ignored
+    stderr: ''
+    exit_code: 0
