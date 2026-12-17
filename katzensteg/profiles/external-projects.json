@@ -1,0 +1,738 @@
+{
+  "schema_version": 1,
+  "default_root": "$HOME/dev",
+  "package_hints": {
+    "arch": {
+      "cmake": "cmake",
+      "ffplay": "ffmpeg",
+      "gamescope": "gamescope",
+      "git": "git",
+      "gl": "mesa",
+      "make": "make",
+      "opus": "opus",
+      "patchelf": "patchelf",
+      "pkg-config": "pkgconf",
+      "qmake6": "qt6-base",
+      "sdl2": "sdl2",
+      "SDL2_ttf": "sdl2_ttf",
+      "uv": "uv",
+      "vulkan": "vulkan-headers vulkan-icd-loader",
+      "zig": "zig"
+    },
+    "debian": {
+      "cmake": "cmake",
+      "ffplay": "ffmpeg",
+      "gamescope": "gamescope",
+      "git": "git",
+      "gl": "libgl-dev",
+      "make": "make",
+      "opus": "libopus-dev",
+      "patchelf": "patchelf",
+      "pkg-config": "pkg-config",
+      "qmake6": "qt6-base-dev",
+      "sdl2": "libsdl2-dev",
+      "SDL2_ttf": "libsdl2-ttf-dev",
+      "vulkan": "libvulkan-dev",
+      "zig": "zig"
+    },
+    "brew": {
+      "cmake": "cmake",
+      "ffplay": "ffmpeg",
+      "git": "git",
+      "opus": "opus",
+      "patchelf": "patchelf",
+      "pkg-config": "pkgconf",
+      "qmake6": "qt",
+      "sdl2": "sdl2",
+      "SDL2_ttf": "sdl2_ttf",
+      "uv": "uv",
+      "zig": "zig"
+    },
+    "winget": {
+      "cl": "Microsoft.VisualStudio.2022.BuildTools",
+      "cmake": "Kitware.CMake",
+      "git": "Git.Git",
+      "msbuild": "Microsoft.VisualStudio.2022.BuildTools",
+      "ninja": "Ninja-build.Ninja",
+      "zig": "zig.zig"
+    }
+  },
+  "doctor": {
+    "tools": [
+      "zig",
+      {
+        "name": "pkg-config",
+        "platforms": [
+          "linux",
+          "macos"
+        ]
+      },
+      {
+        "name": "gamescope",
+        "platforms": [
+          "linux"
+        ]
+      }
+    ],
+    "pkg_config": [
+      {
+        "name": "sdl2",
+        "platforms": [
+          "linux",
+          "macos"
+        ]
+      },
+      {
+        "name": "gl",
+        "platforms": [
+          "linux"
+        ]
+      },
+      {
+        "name": "vulkan",
+        "platforms": [
+          "linux"
+        ]
+      }
+    ],
+    "paths": [],
+    "assets": [
+      {
+        "label": "SDL2 Visual C++ development package; set SDL2 to its SDL2-<version> directory (from SDL2-devel-<version>-VC.zip)",
+        "platforms": [
+          "windows"
+        ],
+        "path": "$SDL2/lib/x64/SDL2.dll"
+      }
+    ]
+  },
+  "projects": [
+    {
+      "name": "retroarch",
+      "display_name": "RetroArch",
+      "directory": "RetroArch",
+      "primary_remote": "rjwittams",
+      "checkout": "macos-sdl2-window-contexts",
+      "remotes": {
+        "origin": "https://github.com/libretro/RetroArch.git",
+        "rjwittams": "https://github.com/rjwittams/RetroArch.git"
+      },
+      "profiles": [
+        "sonic",
+        "mmx",
+        "rrds",
+        "jsr",
+        "spyro"
+      ],
+      "build": {
+        "macos": [
+          "./configure --enable-sdl2 --disable-metal",
+          "make -j$(sysctl -n hw.ncpu)"
+        ],
+        "linux": [
+          "./configure --enable-sdl2",
+          "make -j$(nproc)"
+        ]
+      },
+      "doctor": {
+        "tools": [
+          "make"
+        ],
+        "pkg_config": [
+          "sdl2"
+        ],
+        "paths": [
+          {
+            "kind": "output",
+            "path": "retroarch"
+          }
+        ],
+        "assets": [
+          {
+            "label": "RetroArch Genesis Plus GX core",
+            "platforms": [
+              "macos"
+            ],
+            "path": "$HOME/Library/Application Support/RetroArch/cores/genesis_plus_gx_libretro.dylib"
+          },
+          {
+            "label": "RetroArch melonDS core",
+            "platforms": [
+              "macos"
+            ],
+            "path": "$HOME/Library/Application Support/RetroArch/cores/melonds_libretro.dylib"
+          },
+          {
+            "label": "RetroArch bsnes core",
+            "platforms": [
+              "macos"
+            ],
+            "path": "$HOME/Library/Application Support/RetroArch/cores/bsnes_libretro.dylib"
+          },
+          {
+            "label": "RetroArch Flycast core",
+            "platforms": [
+              "macos"
+            ],
+            "path": "$HOME/Library/Application Support/RetroArch/cores/flycast_libretro.dylib"
+          },
+          {
+            "label": "RetroArch Genesis Plus GX core; download 'Sega - MS/GG/MD/CD (Genesis Plus GX)' from Online Updater > Core Downloader, or configure RetroArch to use Arch package libretro-genesis-plus-gx",
+            "platforms": [
+              "linux"
+            ],
+            "any_of": [
+              "$HOME/.config/retroarch/cores/genesis_plus_gx_libretro.so",
+              "$HOME/.local/share/libretro/cores/genesis_plus_gx_libretro.so",
+              "/usr/lib/libretro/genesis_plus_gx_libretro.so"
+            ]
+          },
+          {
+            "label": "RetroArch melonDS core; download 'Nintendo - DS (melonDS)' from Online Updater > Core Downloader, or configure RetroArch to use Arch package libretro-melonds",
+            "platforms": [
+              "linux"
+            ],
+            "elf_no_execstack": true,
+            "any_of": [
+              "$HOME/.config/retroarch/cores/melonds_libretro.so",
+              "$HOME/.local/share/libretro/cores/melonds_libretro.so",
+              "/usr/lib/libretro/melonds_libretro.so"
+            ]
+          },
+          {
+            "label": "RetroArch bsnes core; download 'Nintendo - SNES / SFC (bsnes)' from Online Updater > Core Downloader, or configure RetroArch to use Arch package libretro-bsnes",
+            "platforms": [
+              "linux"
+            ],
+            "any_of": [
+              "$HOME/.config/retroarch/cores/bsnes_libretro.so",
+              "$HOME/.local/share/libretro/cores/bsnes_libretro.so",
+              "/usr/lib/libretro/bsnes_libretro.so"
+            ]
+          },
+          {
+            "label": "RetroArch Flycast core; download 'Sega - Dreamcast/Naomi (Flycast)' from Online Updater > Core Downloader, or configure RetroArch to use Arch package libretro-flycast",
+            "platforms": [
+              "linux"
+            ],
+            "any_of": [
+              "$HOME/.config/retroarch/cores/flycast_libretro.so",
+              "$HOME/.local/share/libretro/cores/flycast_libretro.so",
+              "/usr/lib/libretro/flycast_libretro.so"
+            ]
+          },
+          {
+            "path": "$HOME/roms/sonic.md"
+          },
+          {
+            "path": "$HOME/roms/mmx.sfc"
+          },
+          {
+            "path": "$HOME/roms/rrds.nds"
+          },
+          {
+            "path": "$HOME/roms/jgr/jgr.cue"
+          },
+          {
+            "path": "$HOME/roms/spyro/spyro.cue"
+          }
+        ]
+      },
+      "notes": [
+        "Pushed branch includes macOS SDL2 video/input enablement, Cocoa bootstrap suppression, SDL-owned GL windows, and SDL Vulkan context work.",
+        "After first run, use RetroArch's Online Updater to fetch Core Info Files, Controller Profiles, Assets, Databases, and any shader packages needed by selected cores; these live in user-configurable RetroArch directories and are not currently doctor-checked.",
+        "Linux should still validate which pieces are portable before treating this branch as upstreamable there."
+      ]
+    },
+    {
+      "name": "moonlight-qt",
+      "display_name": "Moonlight Qt",
+      "directory": "moonlight-qt",
+      "primary_remote": "rjwittams",
+      "checkout": "macos-sdl-renderer-output",
+      "recursive": true,
+      "remotes": {
+        "origin": "https://github.com/moonlight-stream/moonlight-qt.git",
+        "rjwittams": "https://github.com/rjwittams/moonlight-qt.git"
+      },
+      "profiles": [
+        "moonlight.steam"
+      ],
+      "build": {
+        "macos": [
+          "qmake6 moonlight-qt.pro",
+          "make -j$(sysctl -n hw.ncpu)"
+        ],
+        "linux": [
+          "qmake6 moonlight-qt.pro",
+          "make -j$(nproc)"
+        ]
+      },
+      "doctor": {
+        "tools": [
+          "qmake6"
+        ],
+        "pkg_config": [
+          "sdl2",
+          "SDL2_ttf"
+        ],
+        "paths": [
+          {
+            "kind": "output",
+            "path": "app/release"
+          }
+        ],
+        "assets": []
+      },
+      "notes": [
+        "Pushed branch contains the SDL renderer RGB fallback used by Katzensteg.",
+        "Known Katzensteg gaps: terminal mouse path and macOS mixed-Retina output-size mismatch."
+      ]
+    },
+    {
+      "name": "scummvm",
+      "display_name": "ScummVM",
+      "directory": "scummvm",
+      "primary_remote": "origin",
+      "checkout": "master",
+      "remotes": {
+        "origin": "https://github.com/scummvm/scummvm.git",
+        "rjwittams": "https://github.com/rjwittams/scummvm.git"
+      },
+      "profiles": [
+        "mi2",
+        "scummvm.launcher",
+        "bass",
+        "queen"
+      ],
+      "build": {
+        "macos": [
+          "./configure",
+          "make -j$(sysctl -n hw.ncpu)"
+        ],
+        "linux": [
+          "./configure",
+          "make -j$(nproc)"
+        ],
+        "windows": [
+          "cmake -S devtools/create_project/cmake -B dists/msvc/create_project-build -G Ninja -DCMAKE_BUILD_TYPE=Release",
+          "cmake --build dists/msvc/create_project-build",
+          "cd dists\\msvc && create_project-build\\create_project.exe ..\\.. --msvc --msvc-version 17 --sdl2 --libs-path %SDL2% --disable-all-engines --enable-engine=sky,queen --disable-detection-full --disable-zlib --disable-mad --disable-fribidi --disable-ogg --disable-vorbis --disable-flac --disable-png --disable-mpeg2 --disable-theoradec --disable-freetype2 --disable-jpeg --disable-fluidsynth --disable-libcurl --disable-sdlnet --disable-nasm --disable-http --disable-basic-net --disable-cloud --disable-enet --disable-tts --disable-printing --disable-bink --disable-3d --disable-opengl --disable-opengl_game_classic --disable-opengl_game_shaders --disable-tinygl --disable-mt32emu --disable-translation --disable-taskbar",
+          "msbuild dists\\msvc\\scummvm.sln /m /p:Configuration=Release /p:Platform=x64",
+          "copy /y %SDL2%\\lib\\x64\\SDL2.dll dists\\msvc\\Releasex64\\"
+        ]
+      },
+      "doctor": {
+        "tools": [
+          {
+            "name": "make",
+            "platforms": [
+              "linux",
+              "macos"
+            ]
+          },
+          {
+            "name": "msbuild",
+            "platforms": [
+              "windows"
+            ]
+          },
+          {
+            "name": "cmake",
+            "platforms": [
+              "windows"
+            ]
+          }
+        ],
+        "pkg_config": [
+          {
+            "name": "sdl2",
+            "platforms": [
+              "linux",
+              "macos"
+            ]
+          }
+        ],
+        "paths": [
+          {
+            "kind": "output",
+            "path": "scummvm",
+            "platforms": [
+              "linux",
+              "macos"
+            ]
+          },
+          {
+            "kind": "output",
+            "path": "dists/msvc/Releasex64/scummvm.exe",
+            "platforms": [
+              "windows"
+            ]
+          },
+          {
+            "kind": "output",
+            "path": "dists/msvc/Releasex64/SDL2.dll",
+            "platforms": [
+              "windows"
+            ]
+          }
+        ],
+        "assets": [
+          {
+            "path": "$HOME/roms/mi2"
+          },
+          {
+            "label": "Beneath a Steel Sky (freeware from scummvm.org/games)",
+            "path": "$HOME/roms/bass/sky.dsk"
+          },
+          {
+            "label": "Flight of the Amazon Queen (freeware floppy version from scummvm.org/games)",
+            "path": "$HOME/roms/queen/queen.1"
+          }
+        ]
+      },
+      "notes": [
+        "No app-side Katzensteg patch is currently required.",
+        "Windows: build from an x64 Visual Studio developer prompt with SDL2 set to the SDL2 Visual C++ development package. create_project generates the MSBuild solution in dists/msvc; the listed options build only the freeware-game engines (sky, queen) without optional libraries. Windows builds link the official SDL2.dll through the Visual C++ development package's import library and copy SDL2.dll beside the executable; SDL_DYNAMIC_API cannot reach a statically linked SDL.",
+        "The bass profile runs the freeware Beneath a Steel Sky from $HOME/roms/bass; queen runs the freeware floppy Flight of the Amazon Queen from $HOME/roms/queen; scummvm.launcher shows the launcher without game data."
+      ]
+    },
+    {
+      "name": "cannonball",
+      "display_name": "Cannonball",
+      "directory": "cannonball",
+      "primary_remote": "rjwittams",
+      "checkout": "windows-sdl2-build",
+      "remotes": {
+        "origin": "https://github.com/djyt/cannonball.git",
+        "rjwittams": "https://github.com/rjwittams/cannonball.git"
+      },
+      "profiles": [
+        "cannonball"
+      ],
+      "build": {
+        "macos": [
+          "cmake -S cmake -B build",
+          "cmake --build build"
+        ],
+        "linux": [
+          "cmake -S cmake -B build -DTARGET=linux.cmake",
+          "cmake --build build"
+        ],
+        "windows": [
+          "cmake -S cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DTARGET=win64-sdl2.cmake -Dboost_dir=%BOOST_ROOT% -Dsdl2_dir=%SDL2%/cmake",
+          "cmake --build build",
+          "copy /y %SDL2%\\lib\\x64\\SDL2.dll build\\"
+        ]
+      },
+      "doctor": {
+        "tools": [
+          "cmake",
+          {
+            "name": "ninja",
+            "platforms": [
+              "windows"
+            ]
+          }
+        ],
+        "pkg_config": [
+          {
+            "name": "sdl2",
+            "platforms": [
+              "linux",
+              "macos"
+            ]
+          }
+        ],
+        "paths": [
+          {
+            "kind": "output",
+            "path": "build/cannonball",
+            "platforms": [
+              "linux",
+              "macos"
+            ]
+          },
+          {
+            "kind": "output",
+            "path": "build/cannonball.exe",
+            "platforms": [
+              "windows"
+            ]
+          },
+          {
+            "kind": "config",
+            "path": "build/config.xml"
+          }
+        ],
+        "assets": [
+          {
+            "path": "roms/epr-10380b.133"
+          },
+          {
+            "path": "roms/epr-10382b.118"
+          },
+          {
+            "path": "roms/epr-10381b.132"
+          },
+          {
+            "path": "roms/epr-10383b.117"
+          },
+          {
+            "path": "roms/epr-10327a.76"
+          },
+          {
+            "path": "roms/epr-10329a.58"
+          },
+          {
+            "path": "roms/epr-10328a.75"
+          },
+          {
+            "path": "roms/epr-10330a.57"
+          },
+          {
+            "path": "roms/opr-10268.99"
+          },
+          {
+            "path": "roms/opr-10232.102"
+          },
+          {
+            "path": "roms/opr-10267.100"
+          },
+          {
+            "path": "roms/opr-10231.103"
+          },
+          {
+            "path": "roms/opr-10266.101"
+          },
+          {
+            "path": "roms/opr-10230.104"
+          },
+          {
+            "path": "roms/opr-10185.11"
+          },
+          {
+            "path": "roms/opr-10186.47"
+          },
+          {
+            "path": "roms/mpr-10371.9"
+          },
+          {
+            "path": "roms/mpr-10373.10"
+          },
+          {
+            "path": "roms/mpr-10375.11"
+          },
+          {
+            "path": "roms/mpr-10377.12"
+          },
+          {
+            "path": "roms/mpr-10372.13"
+          },
+          {
+            "path": "roms/mpr-10374.14"
+          },
+          {
+            "path": "roms/mpr-10376.15"
+          },
+          {
+            "path": "roms/mpr-10378.16"
+          },
+          {
+            "path": "roms/epr-10187.88"
+          },
+          {
+            "path": "roms/opr-10193.66"
+          },
+          {
+            "path": "roms/opr-10192.67"
+          },
+          {
+            "path": "roms/opr-10191.68"
+          },
+          {
+            "path": "roms/opr-10190.69"
+          },
+          {
+            "path": "roms/opr-10189.70"
+          },
+          {
+            "path": "roms/opr-10188.71"
+          }
+        ]
+      },
+      "notes": [
+        "Branch windows-sdl2-build is macos-sdl2-build-fixes plus a Windows CMake target (cmake/win64-sdl2.cmake).",
+        "It contains the macOS CMake and static-assert portability fixes.",
+        "The launcher uses the config.xml generated into the CMake build directory.",
+        "Windows: build from an x64 Visual Studio developer prompt with SDL2 set to the SDL2 Visual C++ development package and BOOST_ROOT to extracted Boost headers (header-only; no Boost build). win64-sdl2.cmake renders through SDL's surface path and takes DirectInput from the Windows SDK, so the DirectX 8.1 SDK is not needed. Windows builds link the official SDL2.dll through the Visual C++ development package's import library and copy SDL2.dll beside the executable; SDL_DYNAMIC_API cannot reach a statically linked SDL.",
+        "Cannonball needs the OutRun revision B ROMs in roms/ and exits before its first SDL call without them."
+      ]
+    },
+    {
+      "name": "chiaki-ng",
+      "display_name": "Chiaki NG",
+      "directory": "chiaki-ng",
+      "primary_remote": "rjwittams",
+      "checkout": "macos-sdl-client-build",
+      "recursive": true,
+      "remotes": {
+        "origin": "https://github.com/streetpea/chiaki-ng.git",
+        "rjwittams": "https://github.com/rjwittams/chiaki-ng.git"
+      },
+      "profiles": [
+        "chiaki.sdl",
+        "chiaki.sdl.child"
+      ],
+      "build": {
+        "macos": [
+          "uv venv .codex-tmp/py --python 3.12",
+          "uv pip install --python .codex-tmp/py/bin/python protobuf",
+          "cmake -S . -B .codex-tmp/build-sdl-prototype -DCHIAKI_ENABLE_GUI=OFF -DCHIAKI_ENABLE_CLI=OFF -DCHIAKI_ENABLE_SDL2_STREAMER=ON -DCHIAKI_ENABLE_TESTS=ON -DCHIAKI_ENABLE_STEAMDECK_NATIVE=OFF -DCHIAKI_ENABLE_RUDP=OFF -DCHIAKI_LIB_JSONC_EXTERNAL_PROJECT=ON -DCHIAKI_LIB_MINIUPNPC_EXTERNAL_PROJECT=ON -DPYTHON_EXECUTABLE=$PWD/.codex-tmp/py/bin/python -DPython_EXECUTABLE=$PWD/.codex-tmp/py/bin/python",
+          "cmake --build .codex-tmp/build-sdl-prototype --target chiaki-sdl chiaki-sdl-options-test",
+          "ctest --test-dir .codex-tmp/build-sdl-prototype -R chiaki-sdl --output-on-failure"
+        ],
+        "linux": [
+          "uv venv .codex-tmp/py --python 3.12",
+          "uv pip install --python .codex-tmp/py/bin/python protobuf",
+          "cmake -S . -B .codex-tmp/build-sdl-prototype -DCHIAKI_ENABLE_GUI=OFF -DCHIAKI_ENABLE_CLI=OFF -DCHIAKI_ENABLE_SDL2_STREAMER=ON -DCHIAKI_ENABLE_TESTS=ON -DCHIAKI_ENABLE_STEAMDECK_NATIVE=OFF -DCHIAKI_ENABLE_RUDP=OFF -DCHIAKI_LIB_JSONC_EXTERNAL_PROJECT=ON -DCHIAKI_LIB_MINIUPNPC_EXTERNAL_PROJECT=ON -DPYTHON_EXECUTABLE=$PWD/.codex-tmp/py/bin/python -DPython_EXECUTABLE=$PWD/.codex-tmp/py/bin/python",
+          "cmake --build .codex-tmp/build-sdl-prototype --target chiaki-sdl chiaki-sdl-options-test",
+          "ctest --test-dir .codex-tmp/build-sdl-prototype -R chiaki-sdl --output-on-failure"
+        ]
+      },
+      "doctor": {
+        "tools": [
+          "uv",
+          "cmake"
+        ],
+        "pkg_config": [
+          "sdl2",
+          "opus"
+        ],
+        "paths": [
+          {
+            "kind": "output",
+            "path": ".codex-tmp/build-sdl-prototype"
+          }
+        ],
+        "assets": []
+      },
+      "notes": [
+        "Prototype branch is intentionally not a final Chiaki UI design.",
+        "The SDL client should eventually grow GUI-equivalent launch/config behavior and remove the Python wrapper."
+      ]
+    },
+    {
+      "name": "cpp-steam-tools",
+      "display_name": "cpp-steam-tools",
+      "directory": "cpp-steam-tools",
+      "primary_remote": "rjwittams",
+      "checkout": "macos-static-library",
+      "default": false,
+      "remotes": {
+        "origin": "https://github.com/streetpea/cpp-steam-tools.git",
+        "rjwittams": "https://github.com/rjwittams/cpp-steam-tools.git"
+      },
+      "profiles": [],
+      "build": {
+        "macos": [
+          "cmake -S . -B build",
+          "cmake --build build"
+        ],
+        "linux": [
+          "cmake -S . -B build",
+          "cmake --build build"
+        ]
+      },
+      "doctor": {
+        "tools": [
+          "cmake"
+        ],
+        "pkg_config": [],
+        "paths": [
+          {
+            "kind": "output",
+            "path": "build"
+          }
+        ],
+        "assets": []
+      },
+      "notes": [
+        "Tracked as a Chiaki submodule branch; not cloned by default as a top-level checkout."
+      ]
+    },
+    {
+      "name": "anese",
+      "display_name": "ANESE",
+      "directory": "ANESE",
+      "primary_remote": "origin",
+      "checkout": "master",
+      "remotes": {
+        "origin": "https://github.com/daniel5151/ANESE.git",
+        "rjwittams": "https://github.com/rjwittams/ANESE.git"
+      },
+      "profiles": [
+        "anese.test",
+        "anese.2048"
+      ],
+      "build": {
+        "macos": [
+          "cmake -S . -B build -DCMAKE_POLICY_VERSION_MINIMUM=3.5",
+          "cmake --build build"
+        ],
+        "linux": [
+          "cmake -S . -B build -DCMAKE_POLICY_VERSION_MINIMUM=3.5",
+          "cmake --build build"
+        ],
+        "windows": [
+          "cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5",
+          "cmake --build build",
+          "copy /y %SDL2%\\lib\\x64\\SDL2.dll build\\"
+        ]
+      },
+      "doctor": {
+        "tools": [
+          "cmake",
+          {
+            "name": "ninja",
+            "platforms": [
+              "windows"
+            ]
+          }
+        ],
+        "pkg_config": [
+          {
+            "name": "sdl2",
+            "platforms": [
+              "linux",
+              "macos"
+            ]
+          }
+        ],
+        "paths": [
+          {
+            "kind": "output",
+            "path": "build/anese",
+            "platforms": [
+              "linux",
+              "macos"
+            ]
+          },
+          {
+            "kind": "output",
+            "path": "build/anese.exe",
+            "platforms": [
+              "windows"
+            ]
+          }
+        ],
+        "assets": []
+      },
+      "notes": [
+        "No app-side Katzensteg patch is currently required.",
+        "Windows: build from an x64 Visual Studio developer prompt with SDL2 set to the SDL2 Visual C++ development package (ANESE's FindSDL2 reads it). Windows builds link the official SDL2.dll through the Visual C++ development package's import library and copy SDL2.dll beside the executable; SDL_DYNAMIC_API cannot reach a statically linked SDL.",
+        "anese.2048 runs the homebrew 2048 demo shipped in roms/demos; anese.test runs a CPU test ROM."
+      ]
+    }
+  ]
+}

@@ -1,0 +1,433 @@
+{
+  "profiles": {
+    "app.input_probe": {
+      "hidden": true,
+      "target": "{repo}/zig-out/bin/katzensteg-input-probe",
+      "args": [
+        "--log-events"
+      ]
+    },
+    "app.input_probe_sdl3": {
+      "hidden": true,
+      "target": "{repo}/zig-out/bin/katzensteg-input-probe-sdl3",
+      "args": [
+        "--log-events"
+      ]
+    },
+    "probe.input": {
+      "extends": [
+        "app.input_probe",
+        "adapter.sdl2_preload",
+        "runtime.fullscreen_file"
+      ]
+    },
+    "probe.input.cursor": {
+      "extends": [
+        "app.input_probe",
+        "adapter.sdl2_preload",
+        "runtime.fullscreen_file"
+      ],
+      "args": [
+        "--log-events",
+        "--custom-cursor"
+      ]
+    },
+    "probe.input.sdl3": {
+      "extends": [
+        "app.input_probe_sdl3",
+        "adapter.sdl3_preload",
+        "runtime.fullscreen_file"
+      ]
+    },
+    "probe.input.sdl3.cursor": {
+      "extends": [
+        "app.input_probe_sdl3",
+        "adapter.sdl3_preload",
+        "runtime.fullscreen_file"
+      ],
+      "args": [
+        "--log-events",
+        "--custom-cursor"
+      ]
+    },
+    "app.audio_probe": {
+      "hidden": true,
+      "target": "{repo}/zig-out/bin/katzensteg-audio-probe"
+    },
+    "app.audio_probe_sdl3": {
+      "hidden": true,
+      "target": "{repo}/zig-out/bin/katzensteg-audio-probe-sdl3"
+    },
+    "probe.audio.callback": {
+      "extends": [
+        "app.audio_probe",
+        "adapter.sdl2_preload",
+        "runtime.fullscreen_file"
+      ],
+      "args": [
+        "callback"
+      ]
+    },
+    "probe.audio.queue": {
+      "extends": [
+        "app.audio_probe",
+        "adapter.sdl2_preload",
+        "runtime.fullscreen_file"
+      ],
+      "args": [
+        "queue"
+      ]
+    },
+    "probe.audio.legacy": {
+      "extends": [
+        "app.audio_probe",
+        "adapter.sdl2_preload",
+        "runtime.fullscreen_file"
+      ],
+      "args": [
+        "legacy"
+      ]
+    },
+    "probe.audio.reopen": {
+      "extends": [
+        "app.audio_probe",
+        "adapter.sdl2_preload",
+        "runtime.fullscreen_file"
+      ],
+      "args": [
+        "callback",
+        "--reopen"
+      ]
+    },
+    "probe.audio.reopen_f32": {
+      "extends": [
+        "app.audio_probe",
+        "adapter.sdl2_preload",
+        "runtime.fullscreen_file"
+      ],
+      "args": [
+        "callback",
+        "--reopen-f32"
+      ]
+    },
+    "probe.audio.sdl3.bound": {
+      "extends": [
+        "app.audio_probe_sdl3",
+        "adapter.sdl3_preload",
+        "runtime.fullscreen_file"
+      ],
+      "args": [
+        "bound"
+      ]
+    },
+    "probe.audio.sdl3.devstream": {
+      "extends": [
+        "app.audio_probe_sdl3",
+        "adapter.sdl3_preload",
+        "runtime.fullscreen_file"
+      ],
+      "args": [
+        "devstream"
+      ]
+    },
+    "probe.audio.sdl3.devstream_callback": {
+      "extends": [
+        "app.audio_probe_sdl3",
+        "adapter.sdl3_preload",
+        "runtime.fullscreen_file"
+      ],
+      "args": [
+        "devstream-cb"
+      ]
+    },
+    "probe.audio.sdl3.reopen": {
+      "extends": [
+        "app.audio_probe_sdl3",
+        "adapter.sdl3_preload",
+        "runtime.fullscreen_file"
+      ],
+      "args": [
+        "bound",
+        "--reopen"
+      ]
+    },
+    "probe.audio.sdl3.app_postmix": {
+      "extends": [
+        "app.audio_probe_sdl3",
+        "adapter.sdl3_preload",
+        "runtime.fullscreen_file"
+      ],
+      "args": [
+        "bound",
+        "--app-postmix"
+      ]
+    },
+    "probe.embed.basic_sdl": {
+      "hidden": true,
+      "extends": [
+        "adapter.sdl2_preload",
+        "runtime.fullscreen_file"
+      ],
+      "target": "{repo}/zig-out/bin/basic-sdl-demo"
+    },
+    "probe.embed.basic_sdl3": {
+      "hidden": true,
+      "extends": [
+        "adapter.sdl3_preload",
+        "runtime.fullscreen_file"
+      ],
+      "target": "{repo}/zig-out/bin/basic-sdl3-demo"
+    },
+    "app.gl_probe": {
+      "hidden": true,
+      "target": "{repo}/zig-out/bin/katzensteg-gl-probe"
+    },
+    "app.gl_probe_sdl3": {
+      "hidden": true,
+      "target": "{repo}/zig-out/bin/katzensteg-gl-probe-sdl3"
+    },
+    "app.metal_probe": {
+      "hidden": true,
+      "target": {
+        "macos": "{repo}/zig-out/bin/katzensteg-metal-probe"
+      }
+    },
+    "app.metal_probe_sdl3": {
+      "hidden": true,
+      "target": {
+        "macos": "{repo}/zig-out/bin/katzensteg-metal-probe-sdl3"
+      }
+    },
+    "app.dlopen_probe_sdl3": {
+      "hidden": true,
+      "target": "{repo}/zig-out/bin/katzensteg-dlopen-probe-sdl3"
+    },
+    "app.love_probe_sdl3": {
+      "hidden": true,
+      "target": {
+        "macos": "$HOME/dev/love/build-xcode/Build/Products/Release/love.app/Contents/MacOS/love",
+        "linux": "love"
+      },
+      "args": [
+        "{repo}/examples/probes/sdl3/love_smoke"
+      ]
+    },
+    "probe.gl": {
+      "extends": [
+        "app.gl_probe",
+        "adapter.sdl2_preload",
+        "runtime.fullscreen_file"
+      ]
+    },
+    "probe.gl.sdl3": {
+      "extends": [
+        "app.gl_probe_sdl3",
+        "adapter.sdl3_preload",
+        "runtime.fullscreen_file"
+      ]
+    },
+    "probe.metal": {
+      "extends": [
+        "app.metal_probe",
+        "adapter.sdl2_preload",
+        "runtime.fullscreen_file"
+      ],
+      "env": {
+        "DYLD_INSERT_LIBRARIES": {
+          "macos": "{repo}/zig-out/lib/libkatzensteg-sdl2.dylib:{repo}/zig-out/lib/libkatzensteg-metal-layer.dylib"
+        },
+        "KATZENSTEG_METAL_CAPTURE": {
+          "macos": "1"
+        }
+      }
+    },
+    "probe.metal.sdl3": {
+      "extends": [
+        "app.metal_probe_sdl3",
+        "adapter.sdl3_preload",
+        "runtime.fullscreen_file"
+      ],
+      "env": {
+        "DYLD_INSERT_LIBRARIES": {
+          "macos": "{repo}/zig-out/lib/libkatzensteg-sdl3.dylib:{repo}/zig-out/lib/libkatzensteg-metal-layer.dylib"
+        },
+        "KATZENSTEG_METAL_CAPTURE": {
+          "macos": "1"
+        }
+      }
+    },
+    "probe.dlopen.sdl3": {
+      "extends": [
+        "app.dlopen_probe_sdl3",
+        "adapter.sdl3_preload",
+        "runtime.fullscreen_file"
+      ],
+      "env": {
+        "DYLD_INSERT_LIBRARIES": {
+          "macos": "{repo}/zig-out/lib/libkatzensteg-sdl3.dylib:/opt/homebrew/lib/libSDL3.0.dylib"
+        }
+      }
+    },
+    "probe.love.sdl3": {
+      "extends": [
+        "app.love_probe_sdl3",
+        "adapter.sdl3_preload",
+        "runtime.fullscreen_file"
+      ]
+    },
+    "app.love_probe_sdl3.opengl": {
+      "hidden": true,
+      "extends": [
+        "app.love_probe_sdl3"
+      ],
+      "args": [
+        "--renderers",
+        "opengl",
+        "{repo}/examples/probes/sdl3/love_smoke"
+      ]
+    },
+    "probe.love.sdl3.opengl": {
+      "extends": [
+        "app.love_probe_sdl3.opengl",
+        "adapter.sdl3_preload",
+        "capture.gl_pbo",
+        "runtime.fullscreen_file"
+      ]
+    },
+    "app.love_probe_sdl3.vulkan": {
+      "hidden": true,
+      "extends": [
+        "app.love_probe_sdl3"
+      ],
+      "args": [
+        "--renderers",
+        "vulkan",
+        "{repo}/examples/probes/sdl3/love_smoke"
+      ]
+    },
+    "probe.love.sdl3.vulkan": {
+      "extends": [
+        "app.love_probe_sdl3.vulkan",
+        "adapter.sdl3_preload",
+        "runtime.fullscreen_file",
+        "capture.vulkan"
+      ],
+      "runtime": {
+        "vulkan_capture": true
+      }
+    },
+    "app.codexbar_sdl": {
+      "hidden": true,
+      "target": "{home}/dev/CodexBar/.build/debug/CodexBarSDL"
+    },
+    "probe.codexbar_sdl": {
+      "extends": [
+        "app.codexbar_sdl",
+        "adapter.sdl2_preload",
+        "runtime.fullscreen_file"
+      ]
+    },
+    "probe.embed.luchs_static": {
+      "hidden": true,
+      "extends": [
+        "adapter.sdl2_preload",
+        "runtime.fullscreen_file"
+      ],
+      "target": "{repo}/zig-out/bin/luchs",
+      "args": [
+        {
+          "macos": "--renderer=native-webview"
+        },
+        "--frames=180",
+        "{repo}/tools/luchs/testdata/static.html"
+      ]
+    },
+    "probe.embed.luchs_interactive": {
+      "extends": [
+        "adapter.sdl2_preload",
+        "runtime.fullscreen_file"
+      ],
+      "target": "{repo}/zig-out/bin/luchs",
+      "args": [
+        {
+          "macos": "--renderer=native-webview"
+        },
+        "{repo}/tools/luchs/testdata/interactive.html"
+      ]
+    },
+    "app.vulkan_probe": {
+      "hidden": true,
+      "target": "{repo}/zig-out/bin/katzensteg-vulkan-probe"
+    },
+    "app.vulkan_probe_sdl3": {
+      "hidden": true,
+      "target": "{repo}/zig-out/bin/katzensteg-vulkan-probe-sdl3"
+    },
+    "app.gamescope": {
+      "hidden": true,
+      "target": "$HOME/dev/gamescope/build-sdl/src/gamescope",
+      "args": [
+        "--backend",
+        "sdl",
+        "-W",
+        "640",
+        "-H",
+        "360",
+        "-w",
+        "640",
+        "-h",
+        "360",
+        "--",
+        "vkcube",
+        "--wsi",
+        "xcb"
+      ],
+      "env": {
+        "PATH": "$HOME/dev/gamescope/build-sdl/src:$PATH",
+        "ENABLE_GAMESCOPE_WSI": "1",
+        "VK_LAYER_PATH": {
+          "linux": "{repo}/profiles/vulkan/linux:/tmp/katzensteg-vulkan-layers",
+          "macos": "{repo}/profiles/vulkan/macos:/tmp/katzensteg-vulkan-layers"
+        },
+        "KATZENSTEG_TRACE_VULKAN": "1",
+        "KATZENSTEG_TRACE_SDL": "1"
+      },
+      "seed_files": [
+        {
+          "path": "/tmp/katzensteg-vulkan-layers/katzensteg-gamescope-wsi-layer.json",
+          "content": "{\n  \"file_format_version\": \"1.0.0\",\n  \"layer\": {\n    \"name\": \"VK_LAYER_FROG_gamescope_wsi_x86_64\",\n    \"type\": \"GLOBAL\",\n    \"api_version\": \"1.3.221\",\n    \"library_path\": \"$HOME/dev/gamescope/build-sdl/layer/libVkLayer_FROG_gamescope_wsi_x86_64.so\",\n    \"implementation_version\": \"1\",\n    \"description\": \"Gamescope WSI (XWayland Bypass) Layer (x86_64)\",\n    \"functions\": {\n      \"vkNegotiateLoaderLayerInterfaceVersion\": \"vkNegotiateLoaderLayerInterfaceVersion\"\n    },\n    \"enable_environment\": {\n      \"ENABLE_GAMESCOPE_WSI\": \"1\"\n    },\n    \"disable_environment\": {\n      \"DISABLE_GAMESCOPE_WSI\": \"1\"\n    }\n  }\n}\n"
+        }
+      ]
+    },
+    "probe.vulkan": {
+      "extends": [
+        "app.vulkan_probe",
+        "adapter.sdl2_preload",
+        "runtime.fullscreen_file",
+        "capture.vulkan"
+      ],
+      "runtime": {
+        "vulkan_capture": true
+      }
+    },
+    "probe.vulkan.sdl3": {
+      "extends": [
+        "app.vulkan_probe_sdl3",
+        "adapter.sdl3_preload",
+        "runtime.fullscreen_file",
+        "capture.vulkan"
+      ],
+      "runtime": {
+        "vulkan_capture": true
+      }
+    },
+    "probe.gamescope": {
+      "extends": [
+        "app.gamescope",
+        "adapter.sdl2_preload",
+        "runtime.fullscreen_file",
+        "capture.vulkan"
+      ]
+    }
+  }
+}
