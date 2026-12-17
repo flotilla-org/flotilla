@@ -1,0 +1,28 @@
+[package]
+name = "binnacle-wasm"
+description = "Internal wasm-bindgen bridge over the binnacle Grid, for the web adapter"
+publish = false
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/flotilla-org/binnacle"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+binnacle-core.workspace = true
+binnacle-described.workspace = true
+binnacle-format.workspace = true
+binnacle-group.workspace = true
+binnacle-layout.workspace = true
+binnacle-memory.workspace = true
+console_error_panic_hook = {workspace = true}
+js-sys = {workspace = true}
+serde = {workspace = true, features = ["derive"]}
+serde-wasm-bindgen = {workspace = true}
+serde_json.workspace = true
+wasm-bindgen = {workspace = true}
+
+[dev-dependencies]
+wasm-bindgen-test = {workspace = true}

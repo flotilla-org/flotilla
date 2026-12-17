@@ -1,0 +1,54 @@
+[package]
+name = "flotilla-table"
+description = "flotilla's table viewer: described tables through binnacle, inline, full-screen or printed (#4249)"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0 OR MIT"
+
+[[bin]]
+name = "flotilla-table"
+path = "src/main.rs"
+
+[dependencies]
+binnacle-cli = {workspace = true, features = ["described", "clap"]}
+binnacle-core = {workspace = true}
+binnacle-described = {workspace = true}
+binnacle-described-http = {workspace = true}
+binnacle-format = {workspace = true}
+binnacle-layout = {workspace = true}
+binnacle-ratatui = {workspace = true, features = ["described"]}
+flotilla-cli = {workspace = true}
+flotilla-client = {workspace = true}
+flotilla-daemon-api = {workspace = true}
+flotilla-presentation = {workspace = true}
+rigging-tls = {workspace = true}
+clap = {workspace = true, features = ["derive", "string"]}
+color-eyre = {workspace = true}
+serde_json = {workspace = true}
+tokio = {workspace = true, features = ["full"]}
+
+[build-dependencies]
+flotilla-presentation-bake = {workspace = true}
+
+[dev-dependencies]
+ratatui = {workspace = true, default-features = true}
+tokio = {workspace = true, features = ["full", "test-util"]}
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+flotilla-build-features = {workspace = true}
+flotilla-build-features-async = {workspace = true}
+flotilla-build-features-base = {workspace = true}
+flotilla-build-features-hmac = {workspace = true}
+flotilla-build-features-http = {workspace = true}
+flotilla-build-features-logging = {workspace = true}
+flotilla-build-features-os = {workspace = true}
+flotilla-build-features-time = {workspace = true}
+flotilla-build-features-tracing = {workspace = true}
+flotilla-build-features-types = {workspace = true}

@@ -24,6 +24,11 @@ jobs:
       issues: read
       id-token: write
       actions: read # Required for Claude to read CI results on PRs
+    defaults:
+      run:
+        working-directory: flotilla
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/flotilla/target  # <project>/target, from any directory (#4791)
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7

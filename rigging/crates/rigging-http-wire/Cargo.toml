@@ -1,0 +1,24 @@
+[package]
+name = "rigging-http-wire"
+version = "0.1.0"
+description = "HTTP wire rules: Accept negotiation, JSON and CBOR bodies, body limits, as axum extractors"
+
+# Not gated on Unix: every server in the stack takes these rules, whatever its listener.
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/flotilla-org/rigging"
+[dependencies]
+axum = {workspace = true, features = ["http1", "tokio", "json"]}
+flotilla-cbor = {workspace = true}
+serde = {workspace = true, features = ["derive"]}
+# No workspace entry exists; flotilla-cbor declares it the same way.
+serde_json = {workspace = true}
+
+[dev-dependencies]
+futures-util = {workspace = true, default-features = true}
+hegeltest.workspace = true
+tokio = {workspace = true, features = ["full"]}
+tower = {workspace = true, default-features = true, features = ["util"]}
+
+[lints.clippy]
+absolute_paths = "warn"

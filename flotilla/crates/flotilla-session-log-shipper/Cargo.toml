@@ -1,0 +1,49 @@
+# The harness-neutral session-log shipper (#3796): a thread's transcript, read through a byte
+# source, shipped to an object store as write-once chunks. No resource types and no store.
+[package]
+name = "flotilla-session-log-shipper"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0 OR MIT"
+
+[dependencies]
+flotilla-agent-connector = {workspace = true}
+async-trait = {workspace = true}
+bytes = {workspace = true}
+futures = {workspace = true}
+# `aws` is not used here; ci/build-graph/check.py wants the workspace's feature set.
+object_store = {workspace = true, features = ["aws"]}
+serde = {workspace = true, features = ["derive", "rc"]}
+serde_json = {workspace = true}
+sha2 = {workspace = true}
+tokio = {workspace = true, features = ["full", "sync", "time", "rt"]}
+tracing = {workspace = true, default-features = true}
+
+[dev-dependencies]
+flotilla-connector-codex = {workspace = true}
+flotilla-environment = {workspace = true}
+flotilla-provider-runtime = {workspace = true}
+flotilla-resources = {workspace = true}
+hegeltest = {workspace = true}
+tempfile = {workspace = true}
+tokio = {workspace = true, features = ["full", "test-util", "macros", "rt"]}
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+flotilla-build-features = {workspace = true}
+flotilla-build-features-async = {workspace = true}
+flotilla-build-features-base = {workspace = true}
+flotilla-build-features-hmac = {workspace = true}
+flotilla-build-features-http = {workspace = true}
+flotilla-build-features-logging = {workspace = true}
+flotilla-build-features-types = {workspace = true}
+
+# tempfile reaches rustix in tests; match the workspace test feature context.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+flotilla-build-features-os = {workspace = true}

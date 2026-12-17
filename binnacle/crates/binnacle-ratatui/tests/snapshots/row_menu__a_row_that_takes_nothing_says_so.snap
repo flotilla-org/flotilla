@@ -1,0 +1,16 @@
+---
+source: crates/binnacle-ratatui/tests/row_menu.rs
+expression: t.screen().0
+---
+    name        │port        │crew        │
+1   r0c0         r0c1         r0c2               █
+2   r1c0         r1c1         r1c2               █
+3   ┌─ Row 2 ──────────────────────────────┐     █
+4   │ Nothing to do here                   │     █
+5   │ ↑↓ Enter  Esc close                  │     █
+6   └──────────────────────────────────────┘     █
+                                                 █
+                                                 █
+                                                 █
+                                                 █
+                                                 █

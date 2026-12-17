@@ -1,0 +1,46 @@
+[package]
+name = "flotilla-replay-testkit"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0 OR MIT"
+
+[dependencies]
+rigging-replay-testkit = {workspace = true}
+# Replay already uses toml_edit through toml; align its default feature with workspace tests.
+toml_edit = {workspace = true}
+flotilla-forge-github = {workspace = true}
+flotilla-provider-runtime = {workspace = true}
+rigging-tls = {workspace = true}
+tracing-subscriber = {workspace = true, features = ["fmt"]}
+axum = {workspace = true, features = ["http1", "tokio", "json"]}
+flotilla-build-features-http-server = {workspace = true}
+tokio = {workspace = true, features = ["full"]}
+serde = {workspace = true, features = ["derive", "rc"]}
+async-trait = {workspace = true}
+tracing = {workspace = true, default-features = true}
+toml = {workspace = true}
+reqwest = {workspace = true, features = ["rustls-no-provider", "charset", "http2", "json", "system-proxy"]}
+http = {workspace = true}
+bytes = {workspace = true}
+serde_yml = {workspace = true}
+url = {workspace = true}
+chrono = {workspace = true, features = ["clock"]}
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"
+
+[dev-dependencies]
+flotilla-vcs = {workspace = true}
+flotilla-build-features-logging = {workspace = true}
+flotilla-paths = {workspace = true}
+hegeltest = {workspace = true}
+tempfile = {workspace = true}
+tokio = {workspace = true, features = ["full", "test-util"]}
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = {workspace = true, features = ["extra_traits"]}

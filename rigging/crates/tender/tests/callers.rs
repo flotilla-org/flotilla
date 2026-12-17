@@ -1,0 +1,226 @@
+//! A published service learns who is calling from the control API, never
+//! from its stream. Each test runs real daemons in this process; their
+//! services are the test's own Unix sockets. Unix only: a named pipe's
+//! server cannot read a client address.
+#![cfg(unix)]
+
+#[allow(dead_code)]
+#[path = "common/control.rs"]
+mod control;
+#[allow(dead_code)]
+#[path = "common/local.rs"]
+mod local;
+
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use control::Control;
+use http::StatusCode;
+use rigging_process::EnvVars;
+use tempfile::TempDir;
+use tender::{
+    BindingState, Fingerprint, PublicationId, Route,
+    api::{self, BindingEntry, Caller, PeerRoute, PublishEndpoint, TrustedInstance, caller_path},
+    daemon::{Daemon, Paths},
+    paths::{binding_path, callers_dir},
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{UnixListener, UnixStream},
+    time::{sleep, timeout},
+};
+
+struct Root<'a>(&'a Path);
+
+impl EnvVars for Root<'_> {
+    fn get(&self, key: &str) -> Option<String> {
+        (key == "TENDER_ROOT").then(|| self.0.to_string_lossy().into_owned())
+    }
+}
+
+/// A daemon in this process under a root of its own.
+struct Node {
+    _root: TempDir,
+    paths: Paths,
+    daemon: Daemon,
+    control: Control,
+}
+
+impl Node {
+    async fn start() -> Self {
+        let root = local::private_root("tc-");
+        let paths = Paths::from_env(&Root(root.path())).expect("paths");
+        let daemon = Daemon::start(paths.clone()).await.expect("daemon");
+        let control = Control::new(&paths.control_socket());
+        Self { _root: root, paths, daemon, control }
+    }
+
+    fn fingerprint(&self) -> Fingerprint {
+        self.daemon.instance().fingerprint
+    }
+
+    /// Trusts `other`, dialing its peer socket when `route`.
+    async fn trust(&self, other: &Node, route: bool) {
+        let instance = other.daemon.instance();
+        let route = route.then_some(PeerRoute { ssh: None, socket: instance.peer_socket });
+        let member = TrustedInstance { key: instance.key, name: "peer".into(), route };
+        self.control.post::<_, serde_json::Value>(api::TRUSTED, &member).await.expect("trust");
+    }
+
+    /// Publishes a service of the test's own, at a socket in this node's runtime directory.
+    async fn publish(&self, id: &PublicationId) -> UnixListener {
+        let endpoint = self.paths.runtime.join("service");
+        let listener = UnixListener::bind(&endpoint).expect("service");
+        let request =
+            PublishEndpoint { id: id.clone(), label: tender::Label("raw".into()), display: String::new(), endpoint, audience: None };
+        self.control.post::<_, serde_json::Value>(api::PUBLISH, &request).await.expect("publish");
+        listener
+    }
+
+    async fn binding(&self, id: &PublicationId) -> Option<BindingEntry> {
+        let bindings: Vec<BindingEntry> = self.control.get(api::BINDINGS).await.expect("bindings");
+        bindings.into_iter().find(|binding| &binding.publication == id)
+    }
+
+    /// Binds `id`, carried by `route`, and connects through the Binding.
+    async fn connect(&self, id: &PublicationId, route: Route) -> UnixStream {
+        let available = BindingState::Available { route };
+        eventually("the Binding carries the expected route", || async {
+            self.binding(id).await.is_some_and(|binding| binding.state == available)
+        })
+        .await;
+        UnixStream::connect(binding_path(&self.paths.runtime, id)).await.expect("connect through the Binding")
+    }
+
+    async fn caller(&self, socket: &Path) -> Result<Caller, (StatusCode, String)> {
+        self.control.get(&caller_path(socket)).await.map_err(|(status, body)| (status, body.code))
+    }
+}
+
+async fn eventually<F: Future<Output = bool>>(what: &str, mut check: impl FnMut() -> F) {
+    timeout(Duration::from_secs(15), async {
+        while !check().await {
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{what}"));
+}
+
+/// Every byte value, more than once, in an order no framing would leave alone.
+fn every_byte() -> Vec<u8> {
+    (0..=255u8).chain((0..=255u8).rev()).cycle().take(70_000).collect()
+}
+
+/// The next caller's connection to the service, and the client socket it
+/// came from. The daemon's probes of the endpoint come from no socket of
+/// their own, and carry no caller.
+async fn accept(listener: &UnixListener) -> (UnixStream, PathBuf) {
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let (stream, peer) = listener.accept().await.expect("accept");
+            if let Some(socket) = peer.as_pathname() {
+                return (stream, socket.to_owned());
+            }
+        }
+    })
+    .await
+    .expect("a caller connects")
+}
+
+/// The bytes each side sends reach the other unchanged, with nothing added,
+/// and then each side's close reaches the other.
+async fn exchange_then_close(mut client: UnixStream, mut service: UnixStream) {
+    let sent = every_byte();
+    client.write_all(&sent).await.expect("caller writes");
+    client.shutdown().await.expect("caller closes its side");
+    let mut received = Vec::new();
+    timeout(Duration::from_secs(10), service.read_to_end(&mut received)).await.expect("service read deadline").expect("service reads");
+    assert!(received == sent, "the service received {} bytes, not the {} sent", received.len(), sent.len());
+    let reply: Vec<u8> = sent.iter().rev().copied().collect();
+    service.write_all(&reply).await.expect("service writes");
+    drop(service);
+    let mut back = Vec::new();
+    timeout(Duration::from_secs(10), client.read_to_end(&mut back)).await.expect("caller read deadline").expect("caller reads");
+    assert!(back == reply, "the caller received {} bytes, not the {} sent", back.len(), reply.len());
+}
+
+async fn unknown(node: &Node, socket: &Path) -> bool {
+    node.caller(socket).await == Err((StatusCode::NOT_FOUND, "unknown_caller".into()))
+}
+
+// Instance A connects to B's publication; B's service reads its peer's
+// address and asks B's control API, which names A. The bytes arrive exactly
+// as sent. Once the connection closes, and for a path that was never a
+// connection, the answer is 404.
+#[tokio::test]
+async fn a_service_asks_who_is_calling() {
+    let (a, b) = (Node::start().await, Node::start().await);
+    a.trust(&b, true).await;
+    b.trust(&a, false).await;
+    let id = PublicationId::new("vessel/9", "raw");
+    let listener = b.publish(&id).await;
+
+    let client = a.connect(&id, Route { instance: b.fingerprint(), via: None }).await;
+    let (service, socket) = accept(&listener).await;
+    assert!(socket.starts_with(callers_dir(&b.paths.runtime)), "{}", socket.display());
+    assert_eq!(b.caller(&socket).await, Ok(Caller { instance: a.fingerprint(), via: None, publication: id.clone() }));
+
+    // A second connection has its own client socket and the same caller.
+    let other = a.connect(&id, Route { instance: b.fingerprint(), via: None }).await;
+    let (other_service, other_socket) = accept(&listener).await;
+    assert_ne!(other_socket, socket);
+    assert_eq!(b.caller(&other_socket).await.map(|caller| caller.instance), Ok(a.fingerprint()));
+
+    exchange_then_close(client, service).await;
+    eventually("a closed connection is unknown", || unknown(&b, &socket)).await;
+    assert!(!socket.exists(), "the client socket goes with its connection");
+    assert_eq!(b.caller(&other_socket).await.map(|caller| caller.instance), Ok(a.fingerprint()), "the other stays open");
+    // The caller goes first: the service reads to the end, still known, and
+    // its close ends the record.
+    drop(other);
+    let mut other_service = other_service;
+    let mut rest = Vec::new();
+    timeout(Duration::from_secs(10), other_service.read_to_end(&mut rest)).await.expect("end deadline").expect("the caller's close");
+    drop(other_service);
+    eventually("the other connection, closed, is unknown", || unknown(&b, &other_socket)).await;
+
+    for never in [callers_dir(&b.paths.runtime).join("0000000000000000"), PathBuf::from("/tmp/no such socket"), PathBuf::from("/")] {
+        assert!(unknown(&b, &never).await, "{}", never.display());
+    }
+    // A asked about B's connection knows nothing of it.
+    let (_client, socket) = (a.connect(&id, Route { instance: b.fingerprint(), via: None }).await, accept(&listener).await.1);
+    assert!(unknown(&a, &socket).await);
+
+    a.daemon.shutdown().await;
+    b.daemon.shutdown().await;
+}
+
+// A reaches C only through B, which both link to. C's service is told the
+// original caller, A, with B as the relay it came through.
+#[tokio::test]
+async fn a_relayed_caller_is_named_with_its_relay() {
+    let (a, b, c) = (Node::start().await, Node::start().await, Node::start().await);
+    for (node, other) in [(&a, &c), (&c, &a)] {
+        node.trust(other, false).await;
+    }
+    for spoke in [&a, &c] {
+        b.trust(spoke, false).await;
+        spoke.trust(&b, true).await;
+    }
+    let id = PublicationId::new("vessel/9", "relayed");
+    let listener = c.publish(&id).await;
+
+    let client = a.connect(&id, Route { instance: c.fingerprint(), via: Some(b.fingerprint()) }).await;
+    let (service, socket) = accept(&listener).await;
+    let expected = Caller { instance: a.fingerprint(), via: Some(b.fingerprint()), publication: id.clone() };
+    assert_eq!(c.caller(&socket).await, Ok(expected));
+    exchange_then_close(client, service).await;
+    eventually("a closed relayed connection is unknown", || unknown(&c, &socket)).await;
+
+    for node in [a, b, c] {
+        node.daemon.shutdown().await;
+    }
+}

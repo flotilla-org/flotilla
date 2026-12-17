@@ -1,0 +1,22 @@
+[package]
+name = "rigging-ssh"
+version = "0.1.0"
+publish = false
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/flotilla-org/rigging"
+
+[dependencies]
+rigging-stream = {workspace = true}
+tokio = {workspace = true, features = ["full"]}
+async-trait = {workspace = true}
+tempfile = {workspace = true}
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rigging-process = {workspace = true}
+
+[dev-dependencies]
+hegeltest.workspace = true
+
+[lints.clippy]
+absolute_paths = "warn"

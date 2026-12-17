@@ -1,0 +1,98 @@
+name: 'rigging: Tender SSH cleat proof'
+
+# Real-SSH proof is expensive (cleat build + sshd); run it only when Tender,
+# the rigging crates it rides on, its CI rig, or this workflow changes, plus on demand.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - rust-toolchain.toml
+      - rigging/crates/tender/**
+      - rigging/crates/tender-types/**
+      - rigging/crates/rigging-http-serve/**
+      - rigging/crates/rigging-http-wire/**
+      - rigging/crates/rigging-paths/**
+      - rigging/crates/rigging-ssh/**
+      - rigging/crates/rigging-stream/**
+      - rigging/ci/tender/**
+      - .github/workflows/rigging-tender-ssh-cleat.yml
+      - cleat/**
+  push:
+    branches: [main]
+    paths:
+      - rust-toolchain.toml
+      - rigging/crates/tender/**
+      - rigging/crates/tender-types/**
+      - rigging/crates/rigging-http-serve/**
+      - rigging/crates/rigging-http-wire/**
+      - rigging/crates/rigging-paths/**
+      - rigging/crates/rigging-ssh/**
+      - rigging/crates/rigging-stream/**
+      - rigging/ci/tender/**
+      - .github/workflows/rigging-tender-ssh-cleat.yml
+      - cleat/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
+
+jobs:
+  select:
+    name: 'rigging: select'
+    runs-on: ubuntu-latest
+    outputs:
+      selected: ${{ steps.gate.outputs.selected }}
+      packages: ${{ steps.gate.outputs.packages }}
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: gate
+        env:
+          EVENT: ${{ github.event_name }}
+        run: bash flotilla/ci/affected/select-project.sh rigging
+
+  cleat-over-ssh:
+    name: 'rigging: Cleat client through Tender over SSH'
+    needs: select
+    if: needs.select.outputs.selected == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: rigging
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/rigging/target  # <project>/target, from any directory (#4791)
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Provision OpenSSH and functional pinned cleat
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y openssh-client openssh-server
+          # Only the test-owned loopback sshd should remain running.
+          sudo systemctl stop ssh.service ssh.socket
+          ci/tender/build-cleat.sh "$GITHUB_WORKSPACE/cleat" "$RUNNER_TEMP/tender-cleat"
+      - name: Real SSH Forward and cleat client proof
+        env:
+          TENDER_TEST_CLEAT: ${{ runner.temp }}/tender-cleat/cleat
+        run: |
+          unset TMPDIR
+          cargo clippy -p tender --all-targets --locked --features ssh-cleat-proof -- -D warnings
+          cargo test -p tender --locked --test ssh_adapter forward_carries_contract_and_reclaims_after_route_replacement -- --nocapture
+          cargo test -p tender --locked --features ssh-cleat-proof --test ssh_cleat -- --nocapture
+      - name: Record build and SSH provenance
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tender-cleat-provenance
+          path: ${{ runner.temp }}/tender-cleat/provenance.txt
+          if-no-files-found: warn

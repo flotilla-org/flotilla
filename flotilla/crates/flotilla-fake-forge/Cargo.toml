@@ -1,0 +1,64 @@
+# A fake Forgejo service shared by a multi-host rehearsal fleet (#3374). It
+# holds one in-memory forge and answers exactly the Forgejo API requests that
+# flotilla's Forgejo change-request and issue providers make, refusing others.
+[package]
+name = "flotilla-fake-forge"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0 OR MIT"
+
+[dependencies]
+flotilla-provider-runtime = {workspace = true}
+async-trait.workspace = true
+axum = {workspace = true, features = ["http1", "json", "tokio"]}
+base64 = {workspace = true}
+bytes.workspace = true
+chrono = {workspace = true, features = ["clock"]}
+# `string` aligns clap with the workspace feature set (flotilla-commands).
+clap = {workspace = true, features = ["derive", "string"]}
+http.workspace = true
+hyper = {workspace = true, features = ["http1", "server"]}
+hyper-util = {workspace = true, features = ["service", "tokio"]}
+reqwest.workspace = true
+reqwest.features = ["rustls-no-provider"]
+rustls = {workspace = true, features = ["ring", "std", "tls12"]}
+serde.workspace = true
+serde.features = ["derive", "rc"]
+serde_json.workspace = true
+sha2.workspace = true
+tokio = {workspace = true, features = ["full"]}
+tokio-rustls = {workspace = true, features = ["ring", "tls12"]}
+toml = {workspace = true}
+# The workspace selects toml_edit's default feature; align it, as flotilla-config does.
+toml_edit = {workspace = true}
+tower = {workspace = true, features = ["util"]}
+tracing.workspace = true
+tracing.default-features = true
+tracing-subscriber = {workspace = true, features = ["env-filter"]}
+url.workspace = true
+
+[dev-dependencies]
+# Validates the install script's records as `flotilla resource validate` does.
+flotilla-store = {workspace = true}
+hegeltest = {workspace = true}
+serde_yml.workspace = true
+tempfile.workspace = true
+tokio = {workspace = true, features = ["full", "test-util"]}
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+flotilla-build-features = {workspace = true}
+flotilla-build-features-async = {workspace = true}
+flotilla-build-features-base = {workspace = true}
+flotilla-build-features-http = {workspace = true}
+flotilla-build-features-http-server = {workspace = true}
+flotilla-build-features-logging = {workspace = true}
+flotilla-build-features-os = {workspace = true}
+flotilla-build-features-tracing = {workspace = true}
+flotilla-build-features-types = {workspace = true}
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"

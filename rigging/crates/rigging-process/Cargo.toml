@@ -1,0 +1,31 @@
+[package]
+name = "rigging-process"
+version = "0.1.0"
+publish = false
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/flotilla-org/rigging"
+
+[dependencies]
+tokio = {workspace = true, features = ["full"]}
+async-trait = {workspace = true}
+tracing = {workspace = true, default-features = true}
+uuid = {workspace = true, features = ["v4"]}
+
+[target.'cfg(unix)'.dependencies]
+libc = {workspace = true}
+
+[target.'cfg(not(unix))'.dependencies]
+sysinfo.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = {workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Threading"]}
+
+[dev-dependencies]
+hegeltest.workspace = true
+tempfile = {workspace = true}
+tokio = {workspace = true, features = ["full", "test-util"]}
+
+[lints.clippy]
+absolute_paths = "warn"
+

@@ -1,0 +1,11 @@
+/build/
+/local/
+*~
+.vs
+tags
+sample*.txt
+__pycache__/
+*.pyc
+/target/
+.hegel/
+*.snap.new

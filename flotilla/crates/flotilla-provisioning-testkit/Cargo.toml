@@ -1,0 +1,40 @@
+[package]
+name = "flotilla-provisioning-testkit"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0 OR MIT"
+
+[dependencies]
+flotilla-store = {workspace = true}
+flotilla-read-surface = {workspace = true}
+flotilla-store-testkit = {workspace = true}
+flotilla-provisioning = {workspace = true}
+flotilla-observation = {workspace = true}
+flotilla-resources = {workspace = true}
+flotilla-schema = {workspace = true}
+flotilla-schema-sqlite = {workspace = true}
+flotilla-state-machines = {workspace = true}
+flotilla-engine-store = {workspace = true}
+flotilla-environment = {workspace = true}
+flotilla-protocol = {workspace = true}
+flotilla-vcs = {workspace = true}
+rusqlite = {workspace = true, default-features = true, features = ["bundled"]}
+async-trait = {workspace = true}
+futures = {workspace = true}
+reqwest = {workspace = true, features = ["rustls-no-provider", "charset", "http2", "json", "system-proxy"]}
+tokio = {workspace = true, features = ["full"]}
+
+chrono = {workspace = true, features = ["clock"]}
+tempfile = {workspace = true}
+serde_json = {workspace = true}
+
+[dev-dependencies]
+tokio = {workspace = true, features = ["full", "test-util"]}
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"

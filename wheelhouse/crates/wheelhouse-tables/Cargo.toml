@@ -1,0 +1,28 @@
+[package]
+name = "wheelhouse-tables"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+binnacle-core.workspace = true
+binnacle-described.workspace = true
+binnacle-described-http.workspace = true
+binnacle-format.workspace = true
+binnacle-layout.workspace = true
+binnacle-memory.workspace = true
+tokio = {workspace = true, features = ["rt", "net", "time", "sync"]}
+wheelhouse-core.workspace = true
+# A Binding's state, from Tender's change feed, and its Local Endpoint.
+tender-types.workspace = true
+serde_json.workspace = true
+# The listing and Tender's feed, which binnacle's transport doesn't ask for.
+hyper = {workspace = true, features = ["client", "http1"]}
+hyper-util = {workspace = true, features = ["tokio"]}
+http-body-util = {workspace = true}
+
+[dev-dependencies]
+binnacle-testkit = {workspace = true, features = ["fake-tables"]}
+hegeltest = {workspace = true}
+# A fake Tender serving its feed and carrying a Binding's connections.
+tokio = {workspace = true, features = ["rt", "net", "io-util", "time", "sync", "macros"]}

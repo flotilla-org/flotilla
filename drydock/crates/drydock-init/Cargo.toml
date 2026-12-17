@@ -1,0 +1,29 @@
+[package]
+name = "drydock-init"
+description = "PID 1 of a drydock Firecracker guest, and the kernel command line that configures it"
+
+# The library (the configuration's encoding, the kernel command line and the
+# guest kernel's required options) builds everywhere; the binary is the guest's
+# init and builds for Linux only, as does the builder's.
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+[[bin]]
+name = "drydock-init"
+path = "src/main.rs"
+
+# PID 1 of the Hyper-V module's builder VM, which makes ext4 with Linux's mke2fs.
+[[bin]]
+name = "drydock-builder"
+path = "src/builder.rs"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = {workspace = true}
+rustix = {workspace = true, features = ["fs", "mount", "process", "system"]}
+netlink-packet-core = {workspace = true}
+netlink-packet-route = {workspace = true}
+netlink-sys = {workspace = true}
+
+[dev-dependencies]
+hegeltest = {workspace = true}
+tempfile = {workspace = true}

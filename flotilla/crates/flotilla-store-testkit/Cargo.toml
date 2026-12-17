@@ -1,0 +1,44 @@
+[package]
+name = "flotilla-store-testkit"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0 OR MIT"
+
+[features]
+default = []
+skip-no-sandbox-tests = []
+
+[dependencies]
+flotilla-store = {workspace = true}
+flotilla-protocol = {workspace = true}
+serde = {workspace = true, features = ["derive", "rc"]}
+serde_json = {workspace = true}
+tokio = {workspace = true, features = ["full"]}
+async-trait = {workspace = true}
+bon = {workspace = true}
+futures = {workspace = true}
+chrono = {workspace = true, features = ["clock", "serde"]}
+
+flotilla-resources = {workspace = true}
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"
+
+[dev-dependencies]
+flotilla-provisioning = {workspace = true}
+flotilla-provisioning-testkit = {workspace = true}
+flotilla-read-surface = {workspace = true}
+flotilla-build-features-logging = {workspace = true}
+tracing.workspace = true
+tracing.default-features = true
+serde_yml = {workspace = true}
+hegeltest = {workspace = true}
+tempfile = {workspace = true}
+tracing-subscriber = {workspace = true, features = ["fmt"]}
+
+tokio = {workspace = true, features = ["full", "test-util"]}

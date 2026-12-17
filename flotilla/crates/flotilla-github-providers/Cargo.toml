@@ -1,0 +1,50 @@
+[package]
+name = "flotilla-github-providers"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0 OR MIT"
+
+[dependencies]
+flotilla-change-request = {workspace = true}
+flotilla-issue-tracker = {workspace = true}
+url.workspace = true
+flotilla-discovery-api = {workspace = true}
+flotilla-forge-github = {workspace = true}
+flotilla-paths = {workspace = true}
+flotilla-protocol = {workspace = true}
+flotilla-provider-runtime = {workspace = true}
+flotilla-resources = {workspace = true}
+async-trait.workspace = true
+bon.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing.default-features = true
+tokio.workspace = true
+tokio.features = ["full"]
+urlencoding.workspace = true
+chrono = {workspace = true, features = ["clock"]}
+
+[dev-dependencies]
+bytes.workspace = true
+flotilla-build-features-logging = {workspace = true}
+flotilla-replay-testkit = {workspace = true}
+hegeltest = {workspace = true}
+http.workspace = true
+tempfile.workspace = true
+tokio = {workspace = true, features = ["full", "test-util"]}
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+flotilla-build-features = {workspace = true}
+flotilla-build-features-async = {workspace = true}
+flotilla-build-features-base = {workspace = true}
+flotilla-build-features-http = {workspace = true}
+flotilla-build-features-os = {workspace = true}
+flotilla-build-features-tracing = {workspace = true}
+flotilla-build-features-types = {workspace = true}
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"

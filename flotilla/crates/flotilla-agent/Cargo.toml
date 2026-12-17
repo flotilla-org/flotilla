@@ -1,0 +1,52 @@
+# ADR 0060: agent harness adapters; no composition-root or store dependencies.
+[package]
+name = "flotilla-agent"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0 OR MIT"
+
+[dependencies]
+flotilla-agent-connector = {workspace = true}
+flotilla-discovery-api = {workspace = true}
+flotilla-paths = {workspace = true}
+flotilla-protocol = {workspace = true}
+flotilla-provider-runtime = {workspace = true}
+flotilla-resources = {workspace = true}
+flotilla-terminal = {workspace = true}
+flotilla-vcs = {workspace = true}
+async-trait.workspace = true
+minijinja.workspace = true
+serde.workspace = true
+serde.features = ["derive", "rc"]
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tokio.features = ["full"]
+tracing.workspace = true
+tracing.default-features = true
+# Workspace builds select toml_edit with serde through toml; keep this crate on the same feature set.
+toml_edit = {workspace = true, features = ["serde"]}
+uuid = {workspace = true, features = ["v4"]}
+
+[dev-dependencies]
+flotilla-config = {workspace = true}
+chrono = {workspace = true, features = ["clock"]}
+flotilla-build-features-logging = {workspace = true}
+flotilla-replay-testkit = {workspace = true}
+hegeltest = {workspace = true}
+insta = {workspace = true}
+tempfile.workspace = true
+tokio = {workspace = true, features = ["full", "test-util"]}
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+flotilla-build-features = {workspace = true}
+flotilla-build-features-async = {workspace = true}
+flotilla-build-features-base = {workspace = true}
+flotilla-build-features-types = {workspace = true}
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"

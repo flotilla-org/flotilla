@@ -1,0 +1,244 @@
+# UI diagnostics CI runs in the "Linux UI diagnostics" and "macOS UI
+# diagnostics" steps (ci/run-ui-diagnostics.py), and the default list for
+# tools/run-windows-diagnostics.ps1. Adding a diagnostic touches only this
+# file; see ci/README.md.
+#
+# Entries run in file order, each once per OS in `os` ("linux", "macos",
+# "windows"). An entry runs the app or a command:
+#
+#   flag     runs ./build/wheelhouse --<flag>_diagnostics, with
+#              --user:"$task_dir/<prefix>-user" --project:"$task_dir/<prefix>-project"
+#            before it; prefix = "" gives bare user and project. pre_args go
+#            between the directories and the flag, args after the flag.
+#            On Linux the app runs under `timeout 120s xvfb-run -a`.
+#   command  a shell-quoted command line, run as is (not under xvfb-run).
+#   env      variables set for that one run, written before the command.
+#
+# $task_dir is the one temporary directory the runner makes for the whole
+# run; it is expanded in commands, args, pre_args and env values. On Windows
+# only the flag name is used: the ps1 ignores prefix, args, pre_args and env,
+# makes its own directories and passes the shared_ui fixture directory itself.
+format = 1
+
+[[diagnostic]]
+command = "xvfb-run -a -s '-screen 0 1280x800x24' python3 tools/test-wayland-popups.py --skip-unavailable build/wheelhouse"
+os = ["linux"]
+
+[[diagnostic]]
+flag = "shared_ui"
+prefix = "shared"
+args = ['--shared_ui_fixture_dir:"$task_dir"']
+os = ["linux", "macos", "windows"]
+
+# Glyph-id rasterization through each OS's font provider, into CPU buffers
+# (#560).
+[[diagnostic]]
+flag = "glyph_raster"
+prefix = "glyph-raster"
+os = ["linux", "macos", "windows"]
+
+[[diagnostic]]
+flag = "terminal_selection"
+prefix = "selection"
+os = ["linux", "macos", "windows"]
+
+[[diagnostic]]
+flag = "presentation"
+prefix = "presentation"
+os = ["macos"]
+
+[[diagnostic]]
+flag = "hosting"
+prefix = "hosting"
+os = ["linux", "macos"]
+
+# The remote-terminal and shared-terminal checks and managed_content stay
+# macOS-only: they run real terminal sessions, which ask Cleat for its Ghostty
+# VT engine, and the Linux job builds Cleat without one (vt: none). Running
+# them there needs a ghostty-vt build.
+[[diagnostic]]
+command = "bash tools/test-remote-terminal.sh ./build/wheelhouse"
+os = ["macos"]
+
+[[diagnostic]]
+command = "bash tools/test-shared-terminals.sh ./build/wheelhouse"
+os = ["macos"]
+
+[[diagnostic]]
+flag = "skipped_frame"
+prefix = "skipped-frame"
+os = ["macos"]
+
+# Frames no window can present build paced, not back to back.
+[[diagnostic]]
+flag = "unseen_frame"
+prefix = "unseen-frame"
+os = ["linux", "macos", "windows"]
+
+# An idle window builds no frames until something changes or is due (#888).
+[[diagnostic]]
+flag = "idle_frame"
+prefix = "idle-frame"
+os = ["linux", "macos", "windows"]
+
+[[diagnostic]]
+flag = "live_resize"
+prefix = "resize"
+pre_args = ['--dashboard:"$task_dir/resize-dashboard"']
+os = ["macos"]
+
+[[diagnostic]]
+flag = "sidebar"
+prefix = ""
+os = ["linux", "macos", "windows"]
+
+# The Placement Tree's box annotations and walk (#564).
+[[diagnostic]]
+flag = "placement"
+prefix = "placement"
+os = ["linux", "macos", "windows"]
+
+# The Automation Endpoint's input stamp: no Semantic Tree built while
+# nothing changes, one event per edit (#922).
+[[diagnostic]]
+flag = "automation"
+prefix = "automation"
+os = ["linux", "macos"]
+
+[[diagnostic]]
+flag = "scroll_region"
+prefix = "scroll"
+os = ["linux", "macos", "windows"]
+
+[[diagnostic]]
+flag = "preview"
+prefix = "preview"
+os = ["linux", "macos", "windows"]
+
+[[diagnostic]]
+flag = "jackstay_input"
+prefix = "jackstay"
+os = ["linux", "macos", "windows"]
+
+[[diagnostic]]
+flag = "jackstay_input"
+prefix = "jackstay-generic"
+env = { WHEELHOUSE_INPUT_TEST_GENERIC = "1" }
+os = ["linux", "macos"]
+
+# Windows runs this one as `native\run_tests.bat -Diagnostics preview -NoPreviewBudget`.
+[[diagnostic]]
+flag = "preview"
+prefix = "preview-control"
+args = ["--no_preview_refresh_budget", "--no_preview_surface_budget", "--no_preview_render_budget"]
+os = ["linux", "macos"]
+
+[[diagnostic]]
+flag = "terminal_link"
+prefix = "link"
+os = ["linux", "macos", "windows"]
+
+[[diagnostic]]
+flag = "tooltip"
+prefix = "tooltip"
+os = ["linux", "macos", "windows"]
+
+[[diagnostic]]
+flag = "panel"
+prefix = "panel"
+os = ["linux", "macos", "windows"]
+
+# A panel's tab edge and side strip width survive a relaunch (#858): the
+# first run sets and saves them; the second, on the same profile, finds them.
+# Not on Windows, whose runner passes no args.
+[[diagnostic]]
+flag = "tab_edge"
+prefix = "tab-edge"
+args = ["--tab_edge_phase:set"]
+os = ["linux", "macos"]
+
+[[diagnostic]]
+flag = "tab_edge"
+prefix = "tab-edge"
+args = ["--tab_edge_phase:check"]
+os = ["linux", "macos"]
+
+[[diagnostic]]
+flag = "table"
+prefix = "table"
+os = ["linux", "macos", "windows"]
+
+# The Rich Text View over synthetic markdown and conversations it writes
+# beside its user file (#561, #616), one of them growing (#617), and the
+# 35 MB transcript and 10k-line timing tests.
+[[diagnostic]]
+flag = "rich_text"
+prefix = "rich-text"
+os = ["linux", "macos", "windows"]
+
+# Prompts steering a running turn and queued behind it (#864), over a
+# synthetic conversation, with the View read back as a screenshot.
+[[diagnostic]]
+flag = "rich_text_queue"
+prefix = "rich-text-queue"
+args = ['--rich_text_screenshot:"$task_dir/rich-text-queue.ppm"']
+os = ["linux", "macos", "windows"]
+
+# The text view's token lookup and its 10k-line timing test (#622), and
+# the visual lines it lays out each frame as that file grows, narrows and
+# is rewritten (#890).
+[[diagnostic]]
+flag = "text_view"
+prefix = "text-view"
+os = ["linux", "macos", "windows"]
+
+# See the remote-terminal and shared-terminal checks above for why this is
+# macOS-only.
+[[diagnostic]]
+flag = "managed_content"
+prefix = "managed"
+os = ["macos"]
+
+# Linux and macOS run this outside the display steps ("Headless terminal
+# clipboard effects" in build.yml).
+[[diagnostic]]
+flag = "terminal_clipboard"
+os = ["windows"]
+
+[[diagnostic]]
+flag = "terminal_glyph"
+prefix = "glyph"
+args = ['--terminal_glyph_fixture_ppm:"$task_dir/terminal.ppm"']
+os = ["macos", "windows"]
+
+# Reads the PPM terminal_glyph writes, so it must come after it.
+[[diagnostic]]
+command = 'python3 tools/validate-terminal-fixture-ppm.py "$task_dir/terminal.ppm"'
+os = ["macos"]
+
+[[diagnostic]]
+command = "timeout 120s xvfb-run -a python3 tools/test-x11-popup.py"
+os = ["linux"]
+
+# Glass levels and caps on a menu, and the old keys' migration (#923). Xvfb's
+# GL is llvmpipe, which caps glass at tint.
+[[diagnostic]]
+flag = "glass"
+prefix = "glass"
+args = ["--glass_expect_software:1"]
+os = ["linux"]
+
+[[diagnostic]]
+flag = "glass"
+prefix = "glass"
+os = ["macos", "windows"]
+
+# Menus in popup windows past the window's edge: clicked there (#851), and
+# see-through with clicks on their shadow left to the app below (#875, #876).
+# Keep it last: it narrows the window, and the presentation it saves is the
+# one the diagnostics after it would open with (panel's restore menu fails
+# in a narrow window).
+[[diagnostic]]
+flag = "popup_windows"
+prefix = "popup-windows"
+os = ["macos", "windows"]

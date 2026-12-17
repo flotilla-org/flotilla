@@ -1,0 +1,58 @@
+[package]
+name = "drydock"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+drydock-provider = {workspace = true}
+drydock-agent = {workspace = true}
+drydock-transport = {workspace = true, features = ["websocket"]}
+drydock-oci = {workspace = true}
+percent-encoding = {workspace = true}
+rigging-paths.workspace = true
+rigging-http-serve.workspace = true
+rigging-http-client.workspace = true
+rigging-http-client.default-features = true
+rigging-tls.workspace = true
+rigging-stream.workspace = true
+rigging-relay-protocol.workspace = true
+reqwest = {workspace = true, features = ["json", "stream", "query"]}
+sha2.workspace = true
+http.workspace = true
+bytes = {workspace = true}
+axum = {workspace = true, default-features = true}
+toml = {version = "1.0"}
+tempfile = {workspace = true}
+async-stream = {workspace = true}
+futures = {workspace = true}
+uuid = {workspace = true, features = ["v4"]}
+drydock-client = {workspace = true}
+drydock-protocol = {workspace = true}
+rigging-process.workspace = true
+serde.workspace = true
+serde.features = ["derive"]
+serde_json.workspace = true
+serde_json.features = ["raw_value"]
+async-trait = {workspace = true}
+tokio = {workspace = true, features = ["rt-multi-thread", "macros", "sync", "time", "fs", "signal", "net", "io-util", "process"]}
+clap = {workspace = true, features = ["derive"]}
+thiserror = {workspace = true}
+chrono = {workspace = true, default-features = true}
+libc = {workspace = true}
+rustix = {workspace = true, features = ["process"]}
+url = {workspace = true}
+tracing = {workspace = true, default-features = true}
+tracing-subscriber = {workspace = true, features = ["env-filter"]}
+
+# drydockd's hosts end with it on Windows: a job object that kills on close.
+[target.'cfg(windows)'.dependencies]
+windows-sys = {workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"]}
+
+[dev-dependencies]
+base64 = {workspace = true}
+drydock-host = {workspace = true}
+tempfile = {workspace = true}
+tokio = {workspace = true, features = ["process", "io-util", "test-util"]}
+hegeltest = {workspace = true}
+rigging-replay-testkit.workspace = true

@@ -1,0 +1,17 @@
+[package]
+name = "wheelhouse-arrangement-oracle"
+version = "0.1.0"
+publish = false
+description = "Test-only: the native shell's C arrangement and docking rules, to prove the core's equal (#516)"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+wheelhouse-core.workspace = true
+
+[build-dependencies]
+cc = {workspace = true}
+
+[dev-dependencies]
+wheelhouse-testkit.workspace = true
+hegeltest = {workspace = true}

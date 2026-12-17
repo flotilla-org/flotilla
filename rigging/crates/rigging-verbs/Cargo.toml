@@ -1,0 +1,20 @@
+[package]
+name = "rigging-verbs"
+version = "0.1.0"
+publish = false
+description = "The shared client model of flotilla's verbs: wire types, the catalogue from the verbs tables, `when` applicability and confirm text"
+
+# No I/O and no project dependencies (ADR 0068 §3); it builds for
+# wasm32-unknown-unknown so binnacle's web build can take it.
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/flotilla-org/rigging"
+[dependencies]
+rigging-condition = {workspace = true}
+serde.workspace = true
+serde.features = ["derive"]
+serde_json.workspace = true
+uuid.workspace = true
+
+[lints.clippy]
+absolute_paths = "warn"

@@ -1,0 +1,13 @@
+[package]
+name = "wheelhouse-tui"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+wheelhouse-core.workspace = true
+wheelhouse-terminal.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+crossterm.version = "0.28.1"

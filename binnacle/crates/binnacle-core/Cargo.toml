@@ -1,0 +1,14 @@
+[package]
+name = "binnacle-core"
+description = "The binnacle Grid: a toolkit-agnostic table view controller"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/flotilla-org/binnacle"
+
+[dependencies]
+
+[dev-dependencies]
+binnacle-testkit.workspace = true
+hegeltest.workspace = true
+insta.workspace = true

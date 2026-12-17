@@ -1,0 +1,37 @@
+[package]
+name = "flotilla-verbs"
+version = "0.1.0"
+edition = "2021"
+description = "Native verbs: declarations, the handler trait, presentation and the registry declaring crates fill (#4267)"
+
+# Light by rule (ci/build-graph/check.py): a crate declaring verbs takes this without reaching
+# storage, the daemon or any capability crate.
+license = "Apache-2.0 OR MIT"
+[dependencies]
+async-trait = {workspace = true}
+flotilla-address = {workspace = true}
+flotilla-presentation = {workspace = true}
+flotilla-protocol = {workspace = true}
+flotilla-schema = {workspace = true}
+flotilla-schema-derive = {workspace = true}
+serde = {workspace = true, features = ["derive", "rc"]}
+serde_json = {workspace = true}
+
+[dev-dependencies]
+# Test-only feature anchor: match the workspace's test context for tokio, which the protocol reaches.
+tokio = {workspace = true, features = ["full", "test-util"]}
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+flotilla-build-features = {workspace = true}
+flotilla-build-features-async = {workspace = true}
+flotilla-build-features-base = {workspace = true}
+flotilla-build-features-os = {workspace = true}
+flotilla-build-features-tracing = {workspace = true}
+flotilla-build-features-types = {workspace = true}

@@ -1,4 +1,7 @@
+# The one compiler pin of the tree (#4791). Projects that had none build on it too.
+
 [toolchain]
 channel = "1.99.0"
 profile = "minimal"
 components = ["rustfmt", "clippy", "llvm-tools-preview"]
+targets = ["wasm32-unknown-unknown"]

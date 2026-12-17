@@ -1,0 +1,9 @@
+[package]
+name = "terminal-screen"
+version = "0.1.0"
+edition = "2021"
+description = "Pure structural analysis and CSS-like queries of terminal cell snapshots"
+license = "Apache-2.0 OR MIT"
+
+[dependencies]
+regex = {workspace = true, features = ["std", "perf", "unicode-perl", "unicode-case"]}

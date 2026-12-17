@@ -1,0 +1,36 @@
+[package]
+name = "rigging-replay-testkit"
+version = "0.1.0"
+publish = false
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/flotilla-org/rigging"
+
+[dependencies]
+rigging-process = {workspace = true}
+rigging-http-client = {workspace = true, default-features = true}
+rigging-tls = {workspace = true}
+tracing-subscriber.workspace = true
+tracing-subscriber.features = ["fmt"]
+axum.workspace = true
+axum.features = ["http1", "tokio", "json"]
+tokio = {workspace = true, features = ["full"]}
+serde = {workspace = true, features = ["derive"]}
+async-trait = {workspace = true}
+tracing = {workspace = true, default-features = true}
+reqwest = {workspace = true, features = ["charset", "http2", "json", "system-proxy"]}
+http = {workspace = true}
+bytes = {workspace = true}
+serde_norway.workspace = true
+url = {workspace = true}
+
+[lints.clippy]
+absolute_paths = "warn"
+
+[dev-dependencies]
+hegeltest.workspace = true
+tempfile = {workspace = true}
+tokio = {workspace = true, features = ["full", "test-util"]}
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = {workspace = true}

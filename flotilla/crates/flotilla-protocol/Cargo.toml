@@ -1,0 +1,50 @@
+[package]
+name = "flotilla-protocol"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0 OR MIT"
+
+[features]
+# Keep helper features uniform across build/workspace/package commands on stable.
+default = []
+
+[dependencies]
+flotilla-address = {workspace = true}
+flotilla-agent-connector = {workspace = true}
+flotilla-connector-claude-code = {workspace = true}
+flotilla-connector-codex = {workspace = true}
+flotilla-connector-dummy = {workspace = true}
+flotilla-schema = {workspace = true}
+base64 = {workspace = true}
+bon = {workspace = true}
+chrono = {workspace = true, features = ["serde"]}
+serde = {workspace = true, features = ["derive", "rc"]}
+serde_json = {workspace = true}
+indexmap = {workspace = true, features = ["serde"]}
+gethostname = {workspace = true}
+tracing = {workspace = true, default-features = true}
+url = {workspace = true}
+percent-encoding = {workspace = true}
+uuid = {workspace = true, features = ["v4", "serde"]}
+tokio = {workspace = true, features = ["io-util"]}
+
+[dev-dependencies]
+hegeltest = {workspace = true}
+tokio = {workspace = true, features = ["full", "test-util"]}
+serde_yml = {workspace = true}
+tempfile = {workspace = true}
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+flotilla-build-features = {workspace = true}
+flotilla-build-features-async = {workspace = true}
+flotilla-build-features-base = {workspace = true}
+flotilla-build-features-os = {workspace = true}
+flotilla-build-features-tracing = {workspace = true}
+flotilla-build-features-types = {workspace = true}

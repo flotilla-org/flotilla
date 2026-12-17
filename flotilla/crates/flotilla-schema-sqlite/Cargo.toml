@@ -1,0 +1,48 @@
+[package]
+name = "flotilla-schema-sqlite"
+version = "0.1.0"
+edition = "2021"
+description = "The rusqlite runtime for flotilla-schema: shared tables, generated statements, interning and identities"
+license = "Apache-2.0 OR MIT"
+
+[dependencies]
+serde = {workspace = true, features = ["derive", "rc"]}
+flotilla-cbor = {workspace = true}
+flotilla-schema = {workspace = true}
+rigging-condition = {workspace = true}
+rusqlite = {workspace = true, default-features = true, features = ["bundled", "functions", "hooks"]}
+thiserror = {workspace = true}
+tracing = {workspace = true, default-features = true}
+
+[dev-dependencies]
+flotilla-quint-testkit = {workspace = true}
+flotilla-log-testkit = {workspace = true}
+serde_json = {workspace = true}
+flotilla-address = {workspace = true}
+tempfile = {workspace = true}
+chrono = {workspace = true, features = ["clock", "serde"]}
+# The engine's machine declarations are the integration tests' stored kinds (#3319); dev-only.
+flotilla-state-machines = {workspace = true}
+hegeltest = {workspace = true}
+flotilla-schema-sqlite-testkit = {workspace = true}
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+flotilla-build-features = {workspace = true}
+flotilla-build-features-base = {workspace = true}
+flotilla-build-features-hmac = {workspace = true}
+flotilla-build-features-os = {workspace = true}
+flotilla-build-features-sqlite = {workspace = true}
+flotilla-build-features-tracing = {workspace = true}
+flotilla-build-features-types = {workspace = true}
+
+# Hegel reaches libc in tests; match the workspace test feature context.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+libc.workspace = true
+libc.features = ["extra_traits"]

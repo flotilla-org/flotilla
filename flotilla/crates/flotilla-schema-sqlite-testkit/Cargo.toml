@@ -1,0 +1,35 @@
+[package]
+name = "flotilla-schema-sqlite-testkit"
+version = "0.1.0"
+edition = "2021"
+description = "Dev-only stored-kind fixtures: the engine kinds and synthetic kinds, generated to cover every variant, for the store's and the table reads' tests"
+license = "Apache-2.0 OR MIT"
+
+[dependencies]
+chrono = {workspace = true, features = ["clock", "serde"]}
+flotilla-address = {workspace = true}
+flotilla-schema = {workspace = true}
+flotilla-schema-sqlite = {workspace = true}
+flotilla-state-machines = {workspace = true}
+hegeltest = {workspace = true}
+rusqlite = {workspace = true, default-features = true, features = ["bundled", "functions", "hooks"]}
+serde = {workspace = true, features = ["derive", "rc"]}
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+flotilla-build-features = {workspace = true}
+flotilla-build-features-base = {workspace = true}
+flotilla-build-features-hmac = {workspace = true}
+flotilla-build-features-os = {workspace = true}
+flotilla-build-features-sqlite = {workspace = true}
+flotilla-build-features-tracing = {workspace = true}
+flotilla-build-features-types = {workspace = true}
+# Hegel reaches libc; match the workspace test feature context.
+libc.workspace = true
+libc.features = ["extra_traits"]

@@ -1,0 +1,34 @@
+# Maintenance: see docs/measurements/2747-build-graph.md (Maintaining the feature anchors).
+[package]
+name = "flotilla-build-features-logging"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Static feature selections only; every consumer already uses these dependencies.
+license = "Apache-2.0 OR MIT"
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+lazy_static = {workspace = true, features = ["spin_no_std"]}
+log = {workspace = true, features = ["std"]}
+memchr = {workspace = true}
+once_cell = {workspace = true, features = ["std", "critical-section", "portable-atomic", "race"]}
+regex = {workspace = true, default-features = true}
+regex-automata = {workspace = true, features = ["alloc", "dfa-build", "dfa-onepass", "dfa-search", "hybrid", "meta", "nfa-backtrack", "nfa-pikevm", "nfa-thompson", "perf-inline", "perf-literal", "perf-literal-multisubstring", "perf-literal-substring", "std", "syntax", "unicode", "unicode-age", "unicode-bool", "unicode-case", "unicode-gencat", "unicode-perl", "unicode-script", "unicode-segment", "unicode-word-boundary"]}
+regex-syntax = {workspace = true}
+serde = {workspace = true, features = ["alloc", "derive", "rc"]}
+serde_core = {workspace = true, features = ["alloc", "rc"]}
+serde_json = {workspace = true, features = ["alloc", "float_roundtrip", "raw_value"]}
+smallvec = {workspace = true, features = ["const_generics", "const_new"]}
+tracing = {workspace = true, default-features = true, features = ["log"]}
+tracing-core = {workspace = true}
+tracing-subscriber = {workspace = true, features = ["env-filter", "json"]}
+
+[dependencies]
+flotilla-build-features = {workspace = true}
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"

@@ -1,0 +1,83 @@
+[package]
+name = "portholed"
+version = "0.0.0"
+default-run = "portholed"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/flotilla-org/porthole"
+
+[dependencies]
+async-stream = {workspace = true}
+async-trait = {workspace = true}
+axum = {workspace = true, features = ["http1", "json", "tokio", "matched-path", "query"]}
+bytes = {workspace = true}
+futures-core = {workspace = true}
+hyper = {workspace = true, features = ["http1", "client", "server"]}
+hyper-util = {workspace = true, features = ["client-legacy", "http1", "tokio"]}
+porthole-core = {workspace = true}
+porthole-protocol = {workspace = true}
+porthole-transport = {workspace = true}
+jackstay-graph = {workspace = true}
+jackstay-bridge = {workspace = true}
+rusqlite = {workspace = true, default-features = true, features = ["bundled"]}
+serde = {workspace = true, features = ["derive"]}
+serde_json = {workspace = true}
+sha2 = {workspace = true}
+hex = {workspace = true}
+subtle = {workspace = true}
+thiserror = {workspace = true}
+tokio = {workspace = true, features = ["full"]}
+tower = {workspace = true, default-features = true}
+tracing = {workspace = true, default-features = true}
+tracing-subscriber = {workspace = true, features = ["env-filter"]}
+uuid = {workspace = true, features = ["v4", "serde"]}
+base64 = {workspace = true}
+jackstay = {workspace = true}
+
+[target.'cfg(target_os = "macos")'.dependencies]
+porthole-adapter-macos = {workspace = true}
+# Native IOSurface/Metal capture + XPC attach server (the feature unions onto
+# the base Jackstay dependency on macOS).
+jackstay = {workspace = true, features = ["backend-macos"]}
+
+[target.'cfg(target_os = "linux")'.dependencies]
+porthole-adapter-kwin = {workspace = true}
+# Native dmabuf/DRM/PipeWire attach path for Linux.
+jackstay = {workspace = true, features = ["backend-linux"]}
+zbus = {workspace = true, features = ["tokio"]}
+
+[target.'cfg(windows)'.dependencies]
+porthole-adapter-windows = {workspace = true}
+# Windows.Graphics.Capture handoff (#186): Porthole creates the capture item
+# for an authorized window and Jackstay's D3D11 backend runs the session.
+jackstay = {workspace = true, features = ["backend-windows"]}
+# Same windows-rs release as Jackstay's backend; only names its HWND and
+# capture item types.
+windows = {workspace = true, features = ["Graphics_Capture", "Win32_Foundation"]}
+
+[dev-dependencies]
+tempfile = {workspace = true}
+porthole = {workspace = true}
+
+[target.'cfg(windows)'.dev-dependencies]
+# A test-owned window for the ignored live native capture test; QPC for the
+# consumer example.
+windows = {workspace = true, features = ["Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Performance", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"]}
+# The native capture consumer example saves non-uniform frames as PNGs (#189).
+image = {workspace = true, features = ["png"]}
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+porthole-adapter-macos = {workspace = true}
+jackstay = {workspace = true, features = ["backend-macos"]}
+
+[[bin]]
+name = "portholed"
+path = "src/main.rs"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy.all]
+level = "warn"
+priority = -1

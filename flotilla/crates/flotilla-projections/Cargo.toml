@@ -1,0 +1,71 @@
+[package]
+name = "flotilla-projections"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0 OR MIT"
+
+[features]
+default = []
+aws-lc-provider = ["rigging-tls/aws-lc-provider"]
+skip-no-sandbox-tests = ["flotilla-store/skip-no-sandbox-tests"]
+
+[dependencies]
+flotilla-address = {workspace = true}
+flotilla-observation = {workspace = true}
+flotilla-change-request = {workspace = true}
+sysinfo = {workspace = true}
+flotilla-config = {workspace = true}
+flotilla-manifest = {workspace = true}
+serde = {workspace = true, features = ["derive", "rc"]}
+flotilla-forge-github = {workspace = true}
+flotilla-issue-tracker = {workspace = true}
+flotilla-provider-runtime = {workspace = true}
+rigging-tls = {workspace = true}
+flotilla-store = {workspace = true}
+flotilla-read-surface = {workspace = true}
+flotilla-daemon-api = {workspace = true}
+flotilla-charter = {workspace = true}
+flotilla-protocol = {workspace = true}
+flotilla-resources = {workspace = true}
+async-trait = {workspace = true}
+flotilla-verbs = {workspace = true}
+bon = {workspace = true}
+tokio = {workspace = true, features = ["full"]}
+tracing = {workspace = true, default-features = true}
+serde_json = {workspace = true}
+chrono = {workspace = true, features = ["clock"]}
+uuid = {workspace = true, features = ["v4"]}
+futures = {workspace = true}
+tokio-util = {workspace = true, features = ["rt"]}
+
+[build-dependencies]
+flotilla-presentation-bake = {workspace = true}
+
+[dev-dependencies]
+flotilla-engine-convoys-testkit = {workspace = true}
+flotilla-provisioning-testkit = {workspace = true}
+flotilla-github-providers = {workspace = true}
+flotilla-protocol-testkit = {workspace = true}
+flotilla-store-testkit = {workspace = true}
+tokio = {workspace = true, features = ["full", "test-util"]}
+tempfile = {workspace = true}
+hegeltest = {workspace = true}
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+flotilla-build-features = {workspace = true}
+flotilla-build-features-async = {workspace = true}
+flotilla-build-features-base = {workspace = true}
+flotilla-build-features-hmac = {workspace = true}
+flotilla-build-features-http = {workspace = true}
+flotilla-build-features-os = {workspace = true}
+flotilla-build-features-signing = {workspace = true}
+flotilla-build-features-sqlite = {workspace = true}
+flotilla-build-features-tracing = {workspace = true}
+flotilla-build-features-types = {workspace = true}

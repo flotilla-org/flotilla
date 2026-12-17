@@ -1,0 +1,26 @@
+[package]
+name = "binnacle-integration-tests"
+description = "Cross-crate tests and the described tables example"
+publish = false
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/flotilla-org/binnacle"
+
+[dev-dependencies]
+binnacle-chart.workspace = true
+binnacle-core.workspace = true
+binnacle-described.workspace = true
+binnacle-described-http.workspace = true
+binnacle-format.workspace = true
+binnacle-layout.workspace = true
+binnacle-memory.workspace = true
+binnacle-ratatui = {workspace = true, features = ["described", "clap"]}
+binnacle-testkit = {workspace = true, features = ["fake-tables"]}
+hegeltest.workspace = true
+insta.workspace = true
+ratatui.workspace = true
+ratatui.default-features = true
+rigging-verbs.workspace = true
+serde_json.workspace = true
+unicode-width.workspace = true

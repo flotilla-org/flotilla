@@ -1,0 +1,798 @@
+//! Tables for the native table control: canned ones (#506), binnacle
+//! In-Memory Table Sources over data generated here, as binnacle's ratatui
+//! demo (`binnacle-demo`) has them, described ones (#529), read live
+//! from a server by their link, and given ones: plain-text cells, as a
+//! Rich Text table Embed has them (#561). Each is a Table Source and the text its
+//! cells draw; the Grid over it is the host's, which pumps it each frame.
+
+mod described;
+mod menu;
+mod opens;
+mod provider;
+mod readiness;
+mod subjects;
+mod watcher;
+
+pub use described::{Link, Wake};
+pub use menu::{Chip, MenuValue, MenuView};
+pub use provider::{route, Binding, Provider, Route, NO_HOME, NO_LOCAL, OVER_SSH};
+pub use readiness::{readiness, Observed, KEY_READINESS, UNKNOWN};
+pub use subjects::{Subject, Subjects, TableId, KEY_BADGES, KEY_PARENT, KEY_STATE, SOURCE};
+
+use std::borrow::Cow;
+use std::ops::Range;
+use std::time::Duration;
+
+use binnacle_core::{
+    Axis, AxisConfig, Distinct, DistinctQuery, Effect, FindDirection, FindMatch, FindQuery, Grid, ItemKind, Key, Located, Outline,
+    Position, Scalar, Stamped, Support, TextQuery, TextSupport, ViewSpec, Viewport,
+};
+use binnacle_memory::column_filter::value_label;
+use binnacle_memory::copy::{gather, CopyText};
+use binnacle_memory::{pump, FindCount, FindStep, IdentitySource, MemorySource, Moved, PumpSource, Viewed};
+
+/// The tables, by the name a host opens them with.
+pub const NAMES: [&str; 3] = ["records", "huge", "live"];
+
+/// What a tab over the table `name` names says: a described table's table
+/// name (`convoys`), not its link; a canned table's own name.
+pub fn title(name: &str) -> String {
+    Link::parse(name).map_or_else(|| name.to_owned(), |link| link.table)
+}
+
+/// The host's measures, in its unit (pixels): a line of text and the width
+/// of a digit, which the tables' default sizes are counted in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Metrics {
+    pub line: f32,
+    pub digit: f32,
+}
+
+impl Metrics {
+    /// These measures at least a pixel each: the Grid needs positive sizes,
+    /// whatever the host measured.
+    fn positive(self) -> Metrics {
+        Metrics { line: self.line.max(1.0), digit: self.digit.max(1.0) }
+    }
+}
+
+const RECORDS: usize = 1000;
+/// The most records the source hides, fewer than the Grid's own cap.
+const RECORD_HIDE_CAP: usize = 100;
+const HEADERS: [&str; 6] = ["id", "name", "weight", "crew", "port", "shipped"];
+
+const HUGE_ROWS: u64 = 1_000_000_000_000_000;
+const HUGE_COLS: u64 = 12;
+
+const TICKERS: usize = 200;
+/// The live table lists a new ticker every this many ticks, up to [`LISTED`].
+const LISTING: u32 = 8;
+const LISTED: usize = 240;
+const TICKER_HEADERS: [&str; 3] = ["ticker", "price", "load"];
+const TICK: Duration = Duration::from_millis(250);
+/// The most missed ticks [`Table::tick`] replays at once.
+const CATCH_UP: u32 = 4;
+
+const NAMES_: [&str; 8] = ["anchor", "bosun", "capstan", "davit", "ensign", "fathom", "galley", "hawser"];
+const PORTS: [&str; 9] = ["Aberdeen", "Bergen", "Cádiz", "Dunedin", "Esbjerg", "Funchal", "Gdańsk", "Halifax", "Île d'Yeu"];
+
+struct Record {
+    id: i64,
+    name: String,
+    /// Missing for every seventh record, to show nulls.
+    weight: Option<f64>,
+    crew: i64,
+    /// Missing for every eleventh record.
+    port: Option<&'static str>,
+    /// When it shipped, a day in 2024 in milliseconds since the Unix epoch;
+    /// missing for every thirteenth record.
+    shipped: Option<i64>,
+}
+
+impl Record {
+    fn generate(i: usize) -> Record {
+        // A cheap scramble so the columns are not already in order.
+        let h = (i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40;
+        Record {
+            id: i as i64,
+            name: format!("{} {}", NAMES_[(h % 8) as usize], h % 97),
+            weight: (!i.is_multiple_of(7)).then(|| (h % 10_000) as f64 / 10.0),
+            crew: (h % 13) as i64,
+            port: (!i.is_multiple_of(11)).then(|| PORTS[((h >> 4) % 9) as usize]),
+            shipped: (!i.is_multiple_of(13)).then(|| {
+                let Scalar::Date(start) = Scalar::date(2024, 1, 1) else { unreachable!("a date") };
+                start + ((h >> 8) % 366) as i64 * 86_400_000
+            }),
+        }
+    }
+}
+
+/// A row of the live table.
+struct Ticker {
+    name: String,
+    price: f64,
+    /// Between 0 and 1.
+    load: f64,
+}
+
+/// Tickers whose values change every [`TICK`].
+struct Live {
+    rows: Vec<Ticker>,
+    source: Box<MemorySource<Ticker>>,
+    /// A xorshift state, so runs repeat.
+    seed: u64,
+    /// When the next tick is due, on the host's clock.
+    next: Duration,
+    since_listing: u32,
+}
+
+impl Live {
+    fn new() -> Live {
+        let mut live = Live {
+            rows: Vec::new(),
+            source: Box::new(
+                MemorySource::<Ticker>::new(TICKERS, TICKER_HEADERS.len())
+                    .bytes_column(Key(0), |t| Some(Cow::Borrowed(t.name.as_bytes())))
+                    .f64_column(Key(1), |t| Some(t.price))
+                    .f64_column(Key(2), |t| Some(t.load)),
+            ),
+            seed: 0x2545_F491_4F6C_DD1D,
+            next: Duration::ZERO,
+            since_listing: 0,
+        };
+        live.rows = (0..TICKERS).map(|i| live.ticker(i)).collect();
+        live
+    }
+
+    fn ticker(&mut self, i: usize) -> Ticker {
+        Ticker { name: format!("{} {}", NAMES_[i % 8].to_uppercase(), i / 8), price: 10.0 + self.random() * 990.0, load: self.random() }
+    }
+
+    /// A number in `0..1`.
+    fn random(&mut self) -> f64 {
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 7;
+        self.seed ^= self.seed << 17;
+        (self.seed >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    /// Moves about a quarter of the tickers, now and then lists a new one,
+    /// and tells the Grid what changed.
+    fn tick(&mut self, grid: &mut Grid) {
+        for i in 0..self.rows.len() {
+            if self.random() >= 0.25 {
+                continue;
+            }
+            let (step, load) = (self.random() - 0.5, self.random() - 0.5);
+            let t = &mut self.rows[i];
+            t.price = (t.price * (1.0 + step * 0.04)).max(0.01);
+            t.load = (t.load + load * 0.2).clamp(0.0, 1.0);
+            for col in [Key(1), Key(2)] {
+                for (axis, notice) in self.source.changed(&self.rows, i, col) {
+                    grid.notify(axis, notice);
+                }
+            }
+        }
+        self.since_listing += 1;
+        if self.since_listing >= LISTING && self.rows.len() < LISTED {
+            self.since_listing = 0;
+            let ticker = self.ticker(self.rows.len());
+            self.rows.push(ticker);
+            for (axis, notice) in self.source.appended(&self.rows, &[]) {
+                grid.notify(axis, notice);
+            }
+        }
+    }
+}
+
+/// The huge table: Keys are Positions on both axes, and nothing sorts.
+struct Huge {
+    rows: IdentitySource,
+    cols: IdentitySource,
+}
+
+impl Huge {
+    fn axis(&self, axis: Axis) -> &IdentitySource {
+        match axis {
+            Axis::Rows => &self.rows,
+            Axis::Cols => &self.cols,
+        }
+    }
+}
+
+impl PumpSource for Huge {
+    fn locate(&mut self, axis: Axis, key: Key) -> Located {
+        self.axis(axis).locate(key)
+    }
+}
+
+/// How far either side of the Gap between two headers a press grabs their
+/// border, in the host's points: as binnacle's web host does for a fine
+/// pointer. Rows have no Gap, so without it they could not be resized.
+const BORDER_GRAB: f32 = 3.0;
+
+/// A Grid for a table, its borders grabbed [`BORDER_GRAB`] either side.
+fn new_grid(rows: AxisConfig, cols: AxisConfig) -> Grid {
+    let mut grid = Grid::new(rows, cols);
+    grid.set_border_grab(BORDER_GRAB);
+    grid
+}
+
+/// A given table's columns size to their text, within these many digits.
+const CELLS_MIN_DIGITS: f32 = 4.0;
+const CELLS_MAX_DIGITS: f32 = 40.0;
+
+/// A given table's cells, the header row apart.
+struct Cells {
+    header: Vec<String>,
+    rows: Vec<Vec<String>>,
+    right: Vec<bool>,
+    source: Box<MemorySource<Vec<String>>>,
+}
+
+enum Kind {
+    Records { rows: Vec<Record>, source: Box<MemorySource<Record>> },
+    Cells(Cells),
+    Huge(Huge),
+    Live(Live),
+    Described(Box<described::Described>),
+}
+
+/// A canned table: its Table Source and the text its cells draw.
+pub struct Table {
+    kind: Kind,
+    /// The measures its Grid's sizes are in, as last set.
+    metrics: Metrics,
+    find: Find,
+    /// The rows' quick filter of the last View Spec asked for.
+    quick: Option<TextQuery>,
+    /// The column menu, while open.
+    menu: Option<menu::Menu>,
+    /// The text of the last copy, until the host takes it.
+    copied: Option<String>,
+    note: Option<Note>,
+}
+
+/// How long the status line says a copy failed.
+const NOTE: Duration = Duration::from_secs(4);
+
+/// What the status line says for a while: its `until` is set at the first
+/// tick after it, as only a tick knows the host's clock.
+struct Note {
+    text: String,
+    until: Option<Duration>,
+}
+
+/// What a `CopyRequested` Effect names.
+struct Copy {
+    rows: Vec<Range<Position>>,
+    cols: Vec<Range<Position>>,
+    row_labels: bool,
+}
+
+/// How many Positions `runs` hold.
+fn count(runs: &[Range<Position>]) -> u64 {
+    runs.iter().map(|r| r.end.saturating_sub(r.start)).sum()
+}
+
+/// `n` with its thousands apart: 1,000,000.
+fn thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i != 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+impl CopyText for Table {
+    fn cell(&self, row: Key, col: Key) -> String {
+        Table::cell(self, row, col).text
+    }
+
+    fn group_label(&self, _: Key, outline: &Outline) -> String {
+        let value = outline.group.as_ref().map_or("", |g| value_label(&g.value));
+        match outline.kind {
+            ItemKind::GrandTotal => "Grand total".into(),
+            ItemKind::Subtotal => format!("{value} total"),
+            _ => value.into(),
+        }
+    }
+
+    fn row_header(&self, row: Key, position: Position) -> String {
+        self.header(Axis::Rows, row, position)
+    }
+}
+
+/// What the host's find bar shows: the Find Query in force, the last
+/// step's place among the matches, and the count, kept until the query or
+/// the data changes.
+#[derive(Default)]
+struct Find {
+    query: Option<FindQuery>,
+    step: Option<FindStep>,
+    count: Option<FindCount>,
+}
+
+/// Where the last find step landed among the matches, as the find bar says
+/// it: its 0-based `index` if the source gave one, and whether it wrapped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stepped {
+    pub index: Option<u64>,
+    pub wrapped: bool,
+}
+
+/// A Table Source that keeps what its last find step found, which
+/// [`pump`] answers the Grid with but does not hand on.
+///
+/// It forwards every `PumpSource` method by hand. A method binnacle adds
+/// with a default body would answer with that default instead of the
+/// wrapped source's: add it here when the pin moves.
+struct Recording<'a, S: ?Sized> {
+    source: &'a mut S,
+    step: &'a std::cell::Cell<Option<FindStep>>,
+}
+
+impl<S: PumpSource + ?Sized> PumpSource for Recording<'_, S> {
+    fn view(&mut self, spec: &ViewSpec) -> Viewed {
+        self.source.view(spec)
+    }
+    fn support(&mut self, axis: Axis, key: Key) -> Support {
+        self.source.support(axis, key)
+    }
+    fn quick_filter(&mut self, axis: Axis) -> Option<TextSupport> {
+        self.source.quick_filter(axis)
+    }
+    fn hide_support(&mut self, axis: Axis) -> bool {
+        self.source.hide_support(axis)
+    }
+    fn hide_cap(&mut self, axis: Axis) -> Option<usize> {
+        self.source.hide_cap(axis)
+    }
+    fn distinct(&mut self, axis: Axis, key: Key, query: &DistinctQuery) -> Option<Distinct> {
+        self.source.distinct(axis, key, query)
+    }
+    fn locate(&mut self, axis: Axis, key: Key) -> Located {
+        self.source.locate(axis, key)
+    }
+    fn find_support(&mut self) -> Option<TextSupport> {
+        self.source.find_support()
+    }
+    fn find_next(&mut self, query: &FindQuery, from: Option<FindMatch>, direction: FindDirection) -> Option<FindStep> {
+        let step = self.source.find_next(query, from, direction);
+        self.step.set(step);
+        step
+    }
+    fn ancestors(&mut self, axis: Axis, key: Key) -> Vec<Key> {
+        self.source.ancestors(axis, key)
+    }
+    fn fits(&mut self, axis: Axis, key: Key) -> bool {
+        self.source.fits(axis, key)
+    }
+    fn movable(&mut self, axis: Axis) -> Option<bool> {
+        self.source.movable(axis)
+    }
+    fn move_items(&mut self, axis: Axis, keys: &[Key], to: Position) -> Result<Moved, String> {
+        self.source.move_items(axis, keys, to)
+    }
+}
+
+/// Where a cell's text sits across it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Align {
+    Left,
+    Right,
+}
+
+/// A cell's text and how it aligns.
+pub struct Cell {
+    pub text: String,
+    pub align: Align,
+}
+
+fn records_source(rows: &[Record]) -> MemorySource<Record> {
+    MemorySource::<Record>::new(rows.len(), HEADERS.len())
+        .i64_column(Key(0), |r| Some(r.id))
+        .bytes_column(Key(1), |r| Some(Cow::Borrowed(r.name.as_bytes())))
+        .f64_column(Key(2), |r| r.weight)
+        .i64_column(Key(3), |r| Some(r.crew))
+        .bytes_column(Key(4), |r| r.port.map(|p| Cow::Borrowed(p.as_bytes())))
+        .date_column(Key(5), |r| r.shipped)
+        // The quick filter searches the weight as drawn.
+        .text_column(Key(2), |r| Some(r.weight.map_or("-".into(), |w| format!("{w:.1}").into())))
+}
+
+impl Table {
+    fn new(kind: Kind, metrics: Metrics) -> Table {
+        Table { kind, metrics, find: Find::default(), quick: None, menu: None, copied: None, note: None }
+    }
+
+    /// The table named `name` (one of [`NAMES`]) and a Grid set up for it,
+    /// sized in `metrics`.
+    pub fn open(name: &str, metrics: Metrics) -> Option<(Table, Grid)> {
+        let line = metrics.line;
+        let digit = metrics.digit;
+        match name {
+            "records" => {
+                let rows: Vec<Record> = (0..RECORDS).map(Record::generate).collect();
+                let source = records_source(&rows);
+                let mut grid = new_grid(
+                    AxisConfig::new(rows.len() as u64, line).header(line),
+                    AxisConfig::new(HEADERS.len() as u64, 14.0 * digit).header(5.0 * digit).gap(1.0),
+                );
+                for axis in Axis::ALL {
+                    grid.set_quick_filter_support(axis, source.quick_filter(axis));
+                    grid.set_hide_support(axis, source.hide_support(axis));
+                }
+                grid.set_hide_cap(Axis::Rows, RECORD_HIDE_CAP);
+                grid.set_find_support(source.find_support());
+                for c in 0..HEADERS.len() as u64 {
+                    grid.set_support(Axis::Rows, Key(c), source.support(Axis::Rows, Key(c)));
+                }
+                // The ids take no conditions.
+                let id = source.support(Axis::Rows, Key(0)).with_text(None).with_one_of(false).with_compare(None);
+                grid.set_support(Axis::Rows, Key(0), id);
+                let kind = Kind::Records { rows, source: Box::new(source) };
+                Some((Table::new(kind, metrics), grid))
+            }
+            "huge" => {
+                let digits = HUGE_ROWS.to_string().len() as f32;
+                let mut grid = new_grid(
+                    AxisConfig::new(HUGE_ROWS, line).header(line),
+                    AxisConfig::new(HUGE_COLS, (digits + 4.0) * digit).header((digits + 1.0) * digit).gap(1.0),
+                );
+                for c in 0..HUGE_COLS {
+                    let none = Support::default().with_sort(false).with_text(None);
+                    grid.set_support(Axis::Rows, Key(c), none);
+                }
+                let kind = Kind::Huge(Huge { rows: IdentitySource::new(HUGE_ROWS), cols: IdentitySource::new(HUGE_COLS) });
+                Some((Table::new(kind, metrics), grid))
+            }
+            "live" => {
+                let grid = new_grid(
+                    AxisConfig::new(TICKERS as u64, line).header(line),
+                    AxisConfig::new(TICKER_HEADERS.len() as u64, 12.0 * digit).header(5.0 * digit).gap(1.0),
+                );
+                Some((Table::new(Kind::Live(Live::new()), metrics), grid))
+            }
+            _ => None,
+        }
+    }
+
+    /// A table of `header` and `rows` of plain text, its columns sized to
+    /// their text and those `right` aligned to the right. It has no row
+    /// numbers. Short rows read as empty cells.
+    pub fn from_cells(header: Vec<String>, rows: Vec<Vec<String>>, right: Vec<bool>, metrics: Metrics) -> (Table, Grid) {
+        let metrics = metrics.positive();
+        let columns = header.len().max(rows.iter().map(Vec::len).max().unwrap_or(0));
+        let mut source = MemorySource::<Vec<String>>::new(rows.len(), columns);
+        for c in 0..columns {
+            source = source.bytes_column(Key(c as u64), move |r: &Vec<String>| r.get(c).map(|t| Cow::Borrowed(t.as_bytes())));
+        }
+        let mut grid = new_grid(
+            AxisConfig::new(rows.len() as u64, metrics.line).header(metrics.line),
+            AxisConfig::new(columns as u64, 14.0 * metrics.digit).gap(1.0),
+        );
+        for c in 0..columns {
+            let longest = std::iter::once(header.get(c)).chain(rows.iter().map(|r| r.get(c))).flatten().map(|t| t.chars().count()).max();
+            // Characters, not columns: wide and combining characters make it
+            // an approximation, near enough for a column's starting width.
+            // Two digits of padding, as the View draws cells.
+            let digits = (longest.unwrap_or(0) as f32 + 2.0).clamp(CELLS_MIN_DIGITS, CELLS_MAX_DIGITS);
+            grid.set_size(Axis::Cols, Key(c as u64), digits * metrics.digit);
+        }
+        for axis in Axis::ALL {
+            grid.set_quick_filter_support(axis, source.quick_filter(axis));
+        }
+        grid.set_find_support(source.find_support());
+        for c in 0..columns as u64 {
+            grid.set_support(Axis::Rows, Key(c), source.support(Axis::Rows, Key(c)));
+        }
+        let kind = Kind::Cells(Cells { header, rows, right, source: Box::new(source) });
+        (Table::new(kind, metrics), grid)
+    }
+
+    /// The described table at `link` and an empty Grid for it, sized in
+    /// `metrics`, its dates drawn `utc_offset` seconds east of UTC. `wake`
+    /// is called from another thread whenever data comes; the host then
+    /// draws a frame, which takes it in. `None` if no thread could start.
+    pub fn open_described(link: &Link, metrics: Metrics, utc_offset: i32, wake: Wake) -> Option<(Table, Grid)> {
+        let described = described::Described::open(link, utc_offset, wake).ok()?;
+        let grid = new_grid(
+            AxisConfig::new(0, metrics.line).header(metrics.line),
+            AxisConfig::new(0, 14.0 * metrics.digit).header(5.0 * metrics.digit).gap(1.0),
+        );
+        Some((Table::new(Kind::Described(Box::new(described)), metrics), grid))
+    }
+
+    /// Resizes `grid` for new `metrics`, as when the host's text size
+    /// changes: rows and the column header band by the change in the line,
+    /// columns and the row header band by the change in the digit, Size
+    /// Overrides (a user's and a given table's) as well as defaults. The
+    /// first row and column shown stay first.
+    pub fn set_metrics(&mut self, grid: &mut Grid, metrics: Metrics) {
+        let metrics = metrics.positive();
+        let old = std::mem::replace(&mut self.metrics, metrics);
+        // The Rows axis's header band is the column headers, a line high;
+        // the Cols axis's is the row numbers, counted in digits.
+        for (axis, scale) in [(Axis::Rows, metrics.line / old.line), (Axis::Cols, metrics.digit / old.digit)] {
+            if scale == 1.0 {
+                continue;
+            }
+            let overrides: Vec<_> = grid.size_overrides(axis).collect();
+            for (key, size) in overrides {
+                grid.set_size(axis, key, size * scale);
+            }
+            grid.set_default_size(axis, grid.default_size(axis) * scale);
+            grid.set_header(axis, grid.header(axis) * scale);
+        }
+    }
+
+    /// What the host shows about the table above it, if anything: a
+    /// described table connecting, loading, retrying or failed, or partly
+    /// shown; first, for a few seconds, a copy that failed.
+    pub fn status(&self) -> Option<String> {
+        if let Some(note) = &self.note {
+            return Some(note.text.clone());
+        }
+        match &self.kind {
+            Kind::Described(d) => d.status(),
+            _ => None,
+        }
+    }
+
+    /// The text of the last copy, to put on the clipboard: once, then `None`
+    /// until the next.
+    pub fn take_copy(&mut self) -> Option<String> {
+        self.copied.take()
+    }
+
+    /// Advances the table's own clock to `now` (the host's, from any fixed
+    /// start), telling `grid` what changed. Returns how long until it
+    /// changes again by itself, or `None` if it never does.
+    /// A described table takes in what came from its server.
+    pub fn tick(&mut self, grid: &mut Grid, now: Duration) -> Option<Duration> {
+        let note = self.note.as_mut().and_then(|note| {
+            let until = *note.until.get_or_insert(now + NOTE);
+            until.checked_sub(now).filter(|left| !left.is_zero())
+        });
+        if note.is_none() {
+            self.note = None;
+        }
+        let wake = self.tick_kind(grid, now);
+        match (note, wake) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    fn tick_kind(&mut self, grid: &mut Grid, now: Duration) -> Option<Duration> {
+        let live = match &mut self.kind {
+            Kind::Live(live) => live,
+            Kind::Described(d) => {
+                // What came may change what matches: count again.
+                let (wake, changed) = d.tick(grid);
+                if changed {
+                    self.find.count = None;
+                }
+                return wake;
+            }
+            _ => return None,
+        };
+        // A first call, or one after a long gap (a hidden tab, a sleep),
+        // starts the clock again rather than replaying every missed tick:
+        // the values are random, so nothing shown depends on them.
+        if live.next.is_zero() || now.saturating_sub(live.next) > CATCH_UP * TICK {
+            live.next = now + TICK;
+        }
+        while live.next <= now {
+            live.tick(grid);
+            live.next += TICK;
+            self.find.count = None;
+        }
+        Some(live.next - now)
+    }
+
+    /// Answers the Effects the source answers (View Specs, Locates, moves,
+    /// find steps) and copies, and hands every other one to `pass_on`, in
+    /// order. A Find Query that changes is kept for [`Table::find_count`]
+    /// and [`Table::find_marks`], and passed on too. A copy's text waits
+    /// for [`Table::take_copy`]; past binnacle's `COPY_LIMIT` cells nothing
+    /// is copied, and the status line says so.
+    pub fn pump(&mut self, grid: &mut Grid, mut pass_on: impl FnMut(Stamped)) {
+        let find = &mut self.find;
+        let quick = &mut self.quick;
+        let mut copy = None;
+        // The last step answered, unless a new query came after it.
+        let step = std::cell::Cell::new(None);
+        let mut seen = |_: &mut Grid, stamped: Stamped| match &stamped.effect {
+            // A View Spec can change which cells are shown: count again.
+            Effect::ViewRequested { spec, .. } => {
+                find.count = None;
+                *quick = spec.rows.filter.quick.clone();
+            }
+            Effect::Locate { .. } | Effect::MoveRequested { .. } | Effect::FindStepRequested { .. } => {}
+            Effect::CopyRequested { rows, cols, row_labels, .. } => {
+                // The last of a pump's copies stands, as the last the user asked for.
+                copy = Some(Copy { rows: rows.clone(), cols: cols.clone(), row_labels: *row_labels });
+            }
+            Effect::FindRequested { query } => {
+                *find = Find { query: query.clone(), step: None, count: None };
+                step.set(None);
+                pass_on(stamped);
+            }
+            _ => pass_on(stamped),
+        };
+        let recording = |source: &mut dyn PumpSource, grid: &mut Grid, seen: &mut dyn FnMut(&mut Grid, Stamped)| {
+            pump(grid, &mut Recording { source, step: &step }, seen)
+        };
+        match &mut self.kind {
+            Kind::Records { rows, source } => recording(&mut source.over(rows), grid, &mut seen),
+            Kind::Cells(Cells { rows, source, .. }) => recording(&mut source.over(rows), grid, &mut seen),
+            Kind::Huge(huge) => recording(huge, grid, &mut seen),
+            Kind::Live(Live { rows, source, .. }) => recording(&mut source.over(rows), grid, &mut seen),
+            Kind::Described(d) => {
+                recording(&mut d.source, grid, &mut seen);
+                d.serve();
+            }
+        }
+        if let Some(step) = step.get() {
+            self.find.step = Some(step);
+        }
+        if let Some(copy) = copy {
+            self.copy(grid, &copy);
+        }
+    }
+
+    fn copy(&mut self, grid: &Grid, copy: &Copy) {
+        let Some(copied) = gather(&copy.rows, &copy.cols, copy.row_labels, |axis, run| self.window(axis, run)) else {
+            let cells = count(&copy.rows).saturating_mul(count(&copy.cols));
+            self.copied = None;
+            self.note = Some(Note { text: format!("Too many cells to copy ({})", thousands(cells)), until: None });
+            return;
+        };
+        self.copied = Some(copied.text(self, grid.applied_view().grouping.as_ref()));
+        self.note = None;
+    }
+
+    /// Whether the rows' quick filter last asked for is the one `grid`
+    /// applies: not when the source left it out (an invalid regex, say),
+    /// keeping the one before.
+    pub fn quick_filter_applied(&self, grid: &Grid) -> bool {
+        grid.applied_view().rows.filter.quick == self.quick
+    }
+
+    /// Whether the host fits the columns to their first values shown: a
+    /// described table's, which come with no widths, and the canned records
+    /// standing in for one. The other canned tables size their own.
+    pub fn fits_columns(&self) -> bool {
+        matches!(self.kind, Kind::Described(_) | Kind::Records { .. })
+    }
+
+    /// Where the last find step landed among the matches of the Find Query
+    /// in force, or `None` before a step since the query changed.
+    pub fn find_stepped(&self) -> Option<Stepped> {
+        self.find.step.as_ref().map(|s| Stepped { index: s.index, wrapped: s.wrapped })
+    }
+
+    /// How many cells match the Find Query in force, counted once until the
+    /// query or the data changes; `None` while find is closed.
+    pub fn find_count(&mut self) -> Option<FindCount> {
+        let query = self.find.query.as_ref()?;
+        if self.find.count.is_none() {
+            self.find.count = Some(match &mut self.kind {
+                Kind::Records { rows, source } => source.find_count(rows, query),
+                Kind::Cells(Cells { rows, source, .. }) => source.find_count(rows, query),
+                Kind::Live(Live { rows, source, .. }) => source.find_count(rows, query),
+                Kind::Described(d) => d.source.find_count(query),
+                Kind::Huge(_) => FindCount::default(),
+            });
+        }
+        self.find.count
+    }
+
+    /// Which cells of the block `rows` by `cols` match the Find Query in
+    /// force, row by row; all `false` while find is closed.
+    pub fn find_marks(&mut self, rows: &[Key], cols: &[Key]) -> Vec<bool> {
+        let Some(query) = &self.find.query else {
+            return vec![false; rows.len() * cols.len()];
+        };
+        match &mut self.kind {
+            Kind::Records { rows: data, source } => source.find_marks(data, rows, cols, query),
+            Kind::Cells(Cells { rows: data, source, .. }) => source.find_marks(data, rows, cols, query),
+            Kind::Live(Live { rows: data, source, .. }) => source.find_marks(data, rows, cols, query),
+            Kind::Described(d) => d.source.find_marks(rows, cols, query),
+            Kind::Huge(_) => vec![false; rows.len() * cols.len()],
+        }
+    }
+
+    /// Starts `grid`'s frame for `viewport` and fills the Windows it asks for.
+    pub fn fill(&mut self, grid: &mut Grid, viewport: Viewport) {
+        for (axis, range) in grid.begin_frame(viewport) {
+            let (keys, _) = self.window(axis, range.clone());
+            grid.set_window(axis, range.start, &keys);
+        }
+    }
+
+    /// The Keys at `range` on `axis`, and their outlines where it is grouped.
+    fn window(&mut self, axis: Axis, range: Range<u64>) -> (Vec<Key>, Option<Vec<Outline>>) {
+        match &mut self.kind {
+            Kind::Records { source, .. } => (source.window(axis, range), None),
+            Kind::Cells(cells) => (cells.source.window(axis, range), None),
+            Kind::Huge(huge) => (huge.axis(axis).window(range), None),
+            Kind::Live(live) => (live.source.window(axis, range), None),
+            Kind::Described(d) => {
+                let window = d.source.window(axis, range);
+                (window.keys, window.outlines)
+            }
+        }
+    }
+
+    /// The cell at `row` and `col`, by their Keys.
+    pub fn cell(&self, row: Key, col: Key) -> Cell {
+        let right = |text: String| Cell { text, align: Align::Right };
+        let left = |text: String| Cell { text, align: Align::Left };
+        match &self.kind {
+            Kind::Records { rows, .. } => {
+                let Some(r) = rows.get(row.0 as usize) else {
+                    return left(String::new());
+                };
+                match col.0 {
+                    0 => right(r.id.to_string()),
+                    1 => left(r.name.clone()),
+                    2 => right(r.weight.map_or_else(|| "-".into(), |w| format!("{w:.1}"))),
+                    3 => right(r.crew.to_string()),
+                    4 => left(r.port.unwrap_or_default().to_string()),
+                    _ => left(r.shipped.map(|d| Scalar::Date(d).to_string()).unwrap_or_default()),
+                }
+            }
+            Kind::Cells(cells) => {
+                let text = cells.rows.get(row.0 as usize).and_then(|r| r.get(col.0 as usize)).cloned().unwrap_or_default();
+                Cell { text, align: if cells.right.get(col.0 as usize) == Some(&true) { Align::Right } else { Align::Left } }
+            }
+            Kind::Huge(_) => right(format!("r{}c{}", row.0, col.0)),
+            Kind::Described(d) => d.cell(row, col),
+            Kind::Live(live) => {
+                let Some(t) = live.rows.get(row.0 as usize) else {
+                    return left(String::new());
+                };
+                match col.0 {
+                    0 => left(t.name.clone()),
+                    1 => right(format!("{:.2}", t.price)),
+                    _ => right(format!("{:.0}%", t.load * 100.0)),
+                }
+            }
+        }
+    }
+
+    /// The header of the item with `key` at `position` on `axis`: a column's
+    /// name, or a row's number.
+    pub fn header(&self, axis: Axis, key: Key, position: u64) -> String {
+        match (axis, &self.kind) {
+            (_, Kind::Described(d)) => d.header(axis, key, position),
+            (Axis::Cols, Kind::Cells(cells)) => cells.header.get(key.0 as usize).cloned().unwrap_or_default(),
+            (Axis::Cols, Kind::Records { .. }) => HEADERS.get(key.0 as usize).copied().unwrap_or_default().into(),
+            (Axis::Cols, Kind::Huge(_)) => format!("col {}", key.0),
+            (Axis::Cols, Kind::Live(_)) => TICKER_HEADERS.get(key.0 as usize).copied().unwrap_or_default().into(),
+            (Axis::Rows, Kind::Huge(_)) => position.saturating_add(1).to_string(),
+            (Axis::Rows, _) => key.0.to_string(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::thousands;
+
+    #[test]
+    fn thousands_are_set_apart_by_commas() {
+        let cases = [(0, "0"), (999, "999"), (1000, "1,000"), (123_456, "123,456"), (1_000_000, "1,000,000")];
+        for (n, want) in cases {
+            assert_eq!(thousands(n), want);
+        }
+        assert_eq!(thousands(u64::MAX), "18,446,744,073,709,551,615");
+    }
+}

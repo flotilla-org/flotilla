@@ -24,6 +24,11 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       should_run: ${{ steps.check.outputs.should_run }}
+    defaults:
+      run:
+        working-directory: flotilla
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/flotilla/target  # <project>/target, from any directory (#4791)
     steps:
       - uses: actions/checkout@v7
         with:
@@ -47,11 +52,15 @@ jobs:
     runs-on: ubuntu-latest
     env:
       HEGEL_DEFAULT_PROFILE: nightly
+      CARGO_TARGET_DIR: ${{ github.workspace }}/flotilla/target  # <project>/target, from any directory (#4791)
+    defaults:
+      run:
+        working-directory: flotilla
     steps:
       - uses: actions/checkout@v7
       - name: Set up pinned Rust
         id: rust-pin
-        uses: ./ci/toolchain/action
+        uses: ./flotilla/ci/toolchain/action
       - uses: taiki-e/install-action@cargo-llvm-cov
       - uses: actions/cache@v4
         with:
@@ -59,15 +68,15 @@ jobs:
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
-            target/
+            flotilla/target/
           key: ${{ runner.os }}-cargo-coverage-v3-${{ steps.rust-pin.outputs.version }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-coverage-v3-${{ steps.rust-pin.outputs.version }}-
       - name: Generate coverage report
         run: |
           # Line coverage only; branch coverage is intentionally disabled.
-          cargo llvm-cov --workspace --html --locked --remap-path-prefix
-          cargo llvm-cov --workspace --json --no-run --locked --output-path target/llvm-cov/html/coverage.json
+          cargo llvm-cov $(python3 "$GITHUB_WORKSPACE/flotilla/ci/affected/selection.py" --all --project flotilla) --html --locked --remap-path-prefix
+          cargo llvm-cov $(python3 "$GITHUB_WORKSPACE/flotilla/ci/affected/selection.py" --all --project flotilla) --json --no-run --locked --output-path target/llvm-cov/html/coverage.json
       - name: Add badge JSON
         run: |
           PERCENT=$(jq -r '.data[0].totals.lines.percent | floor' target/llvm-cov/html/coverage.json)
@@ -81,7 +90,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: coverage-site
-          path: target/llvm-cov/html/
+          path: flotilla/target/llvm-cov/html/
       - name: Remove incremental state before caching
         if: always()
         run: |
@@ -94,18 +103,23 @@ jobs:
     needs: check-changes
     if: needs.check-changes.outputs.should_run == 'true'
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: flotilla
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/flotilla/target  # <project>/target, from any directory (#4791)
     steps:
       - uses: actions/checkout@v7
       - name: Set up pinned Rust
         id: rust-pin
-        uses: ./ci/toolchain/action
+        uses: ./flotilla/ci/toolchain/action
       - uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
-            target/
+            flotilla/target/
           key: ${{ runner.os }}-cargo-bench-v1-${{ steps.rust-pin.outputs.version }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-bench-v1-${{ steps.rust-pin.outputs.version }}-

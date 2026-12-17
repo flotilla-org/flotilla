@@ -1,0 +1,28 @@
+[package]
+name = "rigging-http-serve"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/flotilla-org/rigging"
+
+[dependencies]
+axum = {workspace = true, default-features = true}
+hyper = {workspace = true, features = ["server", "http1"]}
+hyper-util = {workspace = true, features = ["tokio", "service"]}
+tokio = {workspace = true, features = ["net", "rt", "time"]}
+sha2 = {workspace = true}
+subtle = {workspace = true}
+getrandom = {workspace = true}
+tempfile = {workspace = true}
+libc = {workspace = true}
+
+[target.'cfg(windows)'.dependencies]
+rigging-stream = {workspace = true}
+
+[dev-dependencies]
+axum = {workspace = true, default-features = true, features = ["ws"]}
+rigging-stream = {workspace = true}
+tokio = {workspace = true, features = ["macros", "rt-multi-thread", "io-util", "sync"]}
+
+[lints.clippy]
+absolute_paths = "warn"

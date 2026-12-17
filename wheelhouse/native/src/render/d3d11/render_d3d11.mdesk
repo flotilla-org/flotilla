@@ -1,0 +1,83 @@
+// Copyright (c) Epic Games Tools
+// Copyright (c) 2026 Robert Wittams
+// Licensed under the MIT license (https://opensource.org/license/mit/)
+
+////////////////////////////////
+//~ rjf: Pipeline Tables
+
+// Every shader is generated from native/src/shaders/*.slang into
+// shaders/generated/core_shaders_hlsl.h (tools/generate-shaders.py), with
+// entry points vs_main and fs_main.
+@table(name, source, ilay_table)
+R_D3D11_VShadTable:
+{
+  {Rect                r_core_rect_vs_hlsl                     r_d3d11_g_rect_ilay_elements }
+  {Blur                r_core_blur_vs_hlsl                     0                            }
+  {Mesh                r_core_mesh_vs_hlsl                     r_d3d11_g_mesh_ilay_elements }
+  {Geo3DComposite      r_core_composite_vs_hlsl                0                            }
+  {Finalize            r_core_finalize_vs_hlsl                 0                            }
+  {FinalizeAlpha       r_core_finalize_alpha_vs_hlsl           0                            }
+}
+
+@table(name, source)
+R_D3D11_PShadTable:
+{
+  {Rect                r_core_rect_fs_hlsl     }
+  {Blur                r_core_blur_fs_hlsl     }
+  {Mesh                r_core_mesh_fs_hlsl     }
+  {Geo3DComposite      r_core_composite_fs_hlsl}
+  {Finalize            r_core_finalize_fs_hlsl }
+  {FinalizeAlpha       r_core_finalize_alpha_fs_hlsl}
+}
+
+////////////////////////////////
+//~ rjf: Table Generators
+
+@enum R_D3D11_VShadKind:
+{
+  @expand(R_D3D11_VShadTable a) `$(a.name)`,
+  COUNT,
+}
+
+@enum R_D3D11_PShadKind:
+{
+  @expand(R_D3D11_PShadTable a) `$(a.name)`,
+  COUNT,
+}
+
+@c_file @data(`String8*`)
+r_d3d11_g_vshad_kind_source_table:
+{
+  @expand(R_D3D11_VShadTable a) `&$(a.source)`;
+}
+
+@c_file @data(String8)
+r_d3d11_g_vshad_kind_source_name_table:
+{
+  @expand(R_D3D11_VShadTable a) `str8_lit_comp("$(a.source)")`;
+}
+
+@c_file @data(`D3D11_INPUT_ELEMENT_DESC *`)
+r_d3d11_g_vshad_kind_elements_ptr_table:
+{
+  @expand(R_D3D11_VShadTable a) `$(a.ilay_table)`;
+}
+
+@c_file @data(U64)
+r_d3d11_g_vshad_kind_elements_count_table:
+{
+  @expand(R_D3D11_VShadTable a) `$(a.ilay_table != 0 -> "ArrayCount("..a.ilay_table..")") $(a.ilay_table == 0 -> "0")`;
+}
+
+@c_file @data(`String8*`)
+r_d3d11_g_pshad_kind_source_table:
+{
+  @expand(R_D3D11_PShadTable a) `&$(a.source)`;
+}
+
+@c_file @data(String8)
+r_d3d11_g_pshad_kind_source_name_table:
+{
+  @expand(R_D3D11_PShadTable a) `str8_lit_comp("$(a.source)")`;
+}
+

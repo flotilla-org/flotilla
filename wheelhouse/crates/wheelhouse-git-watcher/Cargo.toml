@@ -1,0 +1,12 @@
+[package]
+name = "wheelhouse-git-watcher"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+serde_json = {workspace = true}
+
+[dev-dependencies]
+wheelhouse-core = {workspace = true}
+wheelhouse-terminal = {workspace = true}

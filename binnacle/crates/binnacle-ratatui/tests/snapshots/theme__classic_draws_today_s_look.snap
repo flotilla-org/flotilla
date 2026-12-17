@@ -1,0 +1,63 @@
+---
+source: crates/binnacle-ratatui/tests/theme.rs
+expression: "both_ways(Theme::classic(), stripe)"
+---
+--- classic
+   l 0 │col 1▲│col 2~│col 3 │
+3  c0   r2c1   r2c2   r2c3   │
+4  c0   r3c1   r3c2   r3c3   █
+5  c0   r4c1   r4c2   r4c3   █
+6  c0   r5c1   r5c2   r5c3   │
+7  c0   r6c1   r6c2   r6c3   │
+8       …      …      …      │
+   ─█████████████████████────
+
+aaabbbbcbbbbbbcddddddceeeeeecb
+bbbaaaaaaaaaaaaaaaaaaaaaaaaaac
+bbbaaaaaaaaaaaaaaaaaaaaaaaaaaf
+ggghhhhahhhhhhahhhhhhahhhhhhaf
+bbbaaaaahhhhhhahhhhhhaaaaaaaac
+bbbaaaaahhhhhhaiiiiiiaaaaaaaac
+bbbaaaaaaaaaaaaaaaaaaaaaaaaaac
+aaacfffffffffffffffffffffcccca
+
+a: fg Reset bg Reset
+b: fg Reset bg Reset BOLD
+c: fg DarkGray bg Reset
+d: fg #8C8228 bg Reset BOLD
+e: fg Reset bg Reset BOLD | UNDERLINED
+f: fg Gray bg Reset
+g: fg Reset bg DarkGray BOLD
+h: fg Reset bg DarkGray
+i: fg Reset bg Reset REVERSED
+
+--- inverted headers, zebra
+   l 0 │col 1▲│col 2~│col 3 │
+3  c0   r2c1   r2c2   r2c3   │
+4  c0   r3c1   r3c2   r3c3   █
+5  c0   r4c1   r4c2   r4c3   █
+6  c0   r5c1   r5c2   r5c3   │
+7  c0   r6c1   r6c2   r6c3   │
+8       …      …      …      │
+   ─█████████████████████────
+
+aaabbbbcbbbbbbcddddddceeeeeecf
+bbbaaaaaaaaaaaaaaaaaaaaaaaaaac
+bbbggggggggggggggggggggggggggh
+iiijjjjajjjjjjajjjjjjajjjjjjah
+bbbgggggjjjjjjgjjjjjjggggggggc
+bbbaaaaajjjjjjakkkkkkaaaaaaaac
+bbbggggggggggggggggggggggggggc
+aaachhhhhhhhhhhhhhhhhhhhhcccca
+
+a: fg Reset bg Reset
+b: fg Reset bg Reset BOLD | REVERSED
+c: fg DarkGray bg Reset
+d: fg #8C8228 bg Reset BOLD | REVERSED
+e: fg Reset bg Reset BOLD | UNDERLINED | REVERSED
+f: fg Reset bg Reset BOLD
+g: fg Reset bg 235
+h: fg Gray bg Reset
+i: fg Reset bg DarkGray BOLD | REVERSED
+j: fg Reset bg DarkGray
+k: fg Reset bg Reset REVERSED

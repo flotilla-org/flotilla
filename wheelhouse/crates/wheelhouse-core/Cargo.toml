@@ -1,0 +1,17 @@
+[package]
+name = "wheelhouse-core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+foldhash = {workspace = true}
+kdl = {workspace = true}
+serde = {workspace = true, features = ["derive", "rc"]}
+serde_json = {workspace = true}
+unicode-width.workspace = true
+wheelhouse-stream.workspace = true
+
+[dev-dependencies]
+hegeltest = {workspace = true}
+insta = {workspace = true}

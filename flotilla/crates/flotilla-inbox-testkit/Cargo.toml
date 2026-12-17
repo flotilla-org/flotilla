@@ -1,0 +1,29 @@
+[package]
+name = "flotilla-inbox-testkit"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0 OR MIT"
+
+[dependencies]
+flotilla-quint-testkit = {workspace = true}
+serde_json = {workspace = true}
+flotilla-address = {workspace = true}
+flotilla-schema = {workspace = true}
+flotilla-state-machines = {workspace = true}
+async-trait = {workspace = true}
+tokio = {workspace = true, features = ["full"]}
+futures = {workspace = true}
+flotilla-inbox = {workspace = true}
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"
+
+[dev-dependencies]
+tokio = {workspace = true, features = ["full", "test-util"]}
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+flotilla-build-features-async = {workspace = true}

@@ -1,0 +1,63 @@
+[package]
+name = "flotilla-executor"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0 OR MIT"
+
+[features]
+default = []
+skip-no-sandbox-tests = ["flotilla-store/skip-no-sandbox-tests", "flotilla-cloud-agent/skip-no-sandbox-tests", "flotilla-ai-utility/skip-no-sandbox-tests"]
+
+[dependencies]
+flotilla-config = {workspace = true}
+flotilla-environment = {workspace = true}
+flotilla-ai-utility = {workspace = true}
+flotilla-change-request = {workspace = true}
+flotilla-issue-tracker = {workspace = true}
+flotilla-forge-github = {workspace = true}
+flotilla-vcs = {workspace = true}
+flotilla-terminal = {workspace = true}
+flotilla-cloud-agent = {workspace = true}
+flotilla-discovery = {workspace = true}
+flotilla-discovery-api = {workspace = true}
+flotilla-provider-runtime = {workspace = true}
+flotilla-store = {workspace = true}
+flotilla-read-surface = {workspace = true}
+flotilla-paths = {workspace = true}
+flotilla-daemon-api = {workspace = true}
+flotilla-protocol = {workspace = true}
+flotilla-resources = {workspace = true}
+tokio = {workspace = true, features = ["full"]}
+serde_json = {workspace = true}
+async-trait = {workspace = true}
+bon = {workspace = true}
+tracing = {workspace = true, default-features = true}
+serde_yml = {workspace = true}
+tokio-util = {workspace = true, features = ["rt"]}
+uuid = {workspace = true, features = ["v4"]}
+
+[dev-dependencies]
+flotilla-github-providers = {workspace = true}
+flotilla-build-features-logging = {workspace = true}
+flotilla-protocol-testkit = {workspace = true}
+flotilla-replay-testkit = {workspace = true}
+flotilla-discovery-testkit = {workspace = true}
+tokio = {workspace = true, features = ["full", "test-util"]}
+hegeltest = {workspace = true}
+tempfile = {workspace = true}
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+flotilla-build-features = {workspace = true}
+flotilla-build-features-async = {workspace = true}
+flotilla-build-features-base = {workspace = true}
+flotilla-build-features-http = {workspace = true}
+flotilla-build-features-os = {workspace = true}
+flotilla-build-features-tracing = {workspace = true}
+flotilla-build-features-types = {workspace = true}

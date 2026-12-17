@@ -1,0 +1,34 @@
+[package]
+name = "flotilla-engine-convoys-testkit"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Dev-only: the engine Convoy path at a home over a decided store, served as the backend's Convoy, and launches admitted on it"
+license = "Apache-2.0 OR MIT"
+
+[dependencies]
+flotilla-address = {workspace = true}
+flotilla-engine-convoys = {workspace = true}
+flotilla-engine-store = {workspace = true}
+flotilla-engine-messages = {workspace = true}
+flotilla-engine-messages-testkit = {workspace = true}
+flotilla-provisioning-testkit = {workspace = true}
+flotilla-protocol = {workspace = true}
+flotilla-resources = {workspace = true}
+flotilla-schema-sqlite = {workspace = true}
+flotilla-store = {workspace = true}
+flotilla-read-surface = {workspace = true}
+flotilla-store-testkit = {workspace = true}
+tempfile = {workspace = true}
+tokio = {workspace = true, features = ["full"]}
+chrono = {workspace = true, features = ["clock"]}
+
+[dev-dependencies]
+tokio = {workspace = true, features = ["full", "test-util"]}
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"

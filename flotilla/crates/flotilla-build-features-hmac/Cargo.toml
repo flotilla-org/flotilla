@@ -1,0 +1,26 @@
+# Maintenance: see docs/measurements/2747-build-graph.md (Maintaining the feature anchors).
+[package]
+name = "flotilla-build-features-hmac"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Static feature selections only; every consumer already uses these dependencies.
+license = "Apache-2.0 OR MIT"
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+digest = {workspace = true, features = ["mac", "oid", "std"]}
+generic-array = {workspace = true, features = ["more_lengths", "zeroize"]}
+typenum = {workspace = true, features = ["const-generics"]}
+hmac = {workspace = true, features = ["reset"]}
+subtle = {workspace = true}
+zeroize = {workspace = true, features = ["derive"]}
+
+[dependencies]
+flotilla-build-features = {workspace = true}
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"

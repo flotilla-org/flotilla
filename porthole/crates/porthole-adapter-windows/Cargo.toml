@@ -1,0 +1,33 @@
+[package]
+name = "porthole-adapter-windows"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/flotilla-org/porthole"
+
+[dependencies]
+porthole-core = {workspace = true}
+async-trait.workspace = true
+tokio.workspace = true
+tokio.features = ["full"]
+regex.workspace = true
+regex.default-features = true
+image.workspace = true
+image.features = ["png"]
+uuid.workspace = true
+uuid.features = ["v4", "serde"]
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = {workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Storage_Xps", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_HiDpi", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_System_SystemInformation", "Win32_System_RemoteDesktop", "Win32_System_StationsAndDesktops", "Win32_Security"]}
+
+[target.'cfg(windows)'.dev-dependencies]
+# QPC timestamps in the capture fixture's event log (#189).
+windows-sys = {workspace = true, features = ["Win32_System_Performance"]}
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy.all]
+level = "warn"
+priority = -1

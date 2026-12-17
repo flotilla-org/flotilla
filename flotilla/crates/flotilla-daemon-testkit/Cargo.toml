@@ -1,0 +1,61 @@
+[package]
+name = "flotilla-daemon-testkit"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0 OR MIT"
+
+[dependencies]
+# The Fearnought server and its test feeder, built for the tests that run them, and the Tender
+# daemon their publications go to.
+fearnought = {workspace = true}
+tender = {workspace = true}
+tender-types = {workspace = true}
+rigging-process = {workspace = true}
+reqwest = {workspace = true, features = ["rustls-no-provider"]}
+flotilla-agent-connector = {workspace = true}
+flotilla-config = {workspace = true}
+flotilla-daemon-api = {workspace = true}
+flotilla-discovery = {workspace = true}
+flotilla-discovery-api = {workspace = true}
+flotilla-discovery-testkit = {workspace = true}
+flotilla-dummy-fleet = {workspace = true}
+flotilla-engine-convoys-testkit = {workspace = true}
+flotilla-client = {workspace = true}
+flotilla-agent = {workspace = true}
+flotilla-core = {workspace = true}
+flotilla-forgejo-providers = {workspace = true}
+flotilla-github-providers = {workspace = true}
+flotilla-protocol = {workspace = true}
+flotilla-provider-runtime = {workspace = true}
+flotilla-provisioning-testkit = {workspace = true}
+flotilla-resources = {workspace = true}
+flotilla-schema = {workspace = true}
+flotilla-schema-sqlite = {workspace = true}
+flotilla-session-log-shipper = {workspace = true}
+flotilla-store = {workspace = true}
+flotilla-transport = {workspace = true}
+tokio = {workspace = true, features = ["full"]}
+async-trait = {workspace = true}
+futures = {workspace = true}
+bon = {workspace = true}
+serde = {workspace = true, features = ["derive", "rc"]}
+serde_json = {workspace = true}
+tempfile = {workspace = true}
+toml = {workspace = true}
+object_store = {workspace = true, features = ["aws"]}
+chrono = {workspace = true, features = ["clock"]}
+rusqlite = {workspace = true, default-features = true, features = ["bundled"]}
+uuid = {workspace = true, features = ["v4"]}
+
+flotilla-daemon = {workspace = true}
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"
+
+[dev-dependencies]
+tokio = {workspace = true, features = ["full", "test-util"]}

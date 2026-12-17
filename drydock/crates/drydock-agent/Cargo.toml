@@ -1,0 +1,62 @@
+[package]
+name = "drydock-agent"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+async-trait = {workspace = true}
+base64 = {workspace = true}
+drydock-transport = {workspace = true}
+drydock-protocol = {workspace = true}
+axum = {workspace = true, features = ["http2", "tokio", "json", "query"]}
+flate2 = {workspace = true}
+futures-util = {workspace = true, features = ["std"]}
+http-body = {workspace = true}
+percent-encoding = {workspace = true}
+rustix = {workspace = true, features = ["fs", "process"]}
+serde_urlencoded = {workspace = true}
+tar.workspace = true
+tokio-util = {workspace = true, features = ["codec", "io", "io-util"]}
+bytes = {workspace = true}
+http = {workspace = true}
+hickory-proto = {workspace = true}
+http-body-util = {workspace = true}
+libc = {workspace = true}
+serde.workspace = true
+serde.features = ["derive"]
+serde_json.workspace = true
+serde_json.features = ["raw_value"]
+sha2.workspace = true
+# SO_MARK and original-destination APIs require the all feature.
+socket2 = {workspace = true, features = ["all"]}
+tempfile = {workspace = true}
+tokio = {workspace = true, features = ["rt-multi-thread", "macros", "io-util", "io-std", "net", "process", "sync", "fs", "time"]}
+tracing = {workspace = true, features = ["std"]}
+tracing-subscriber = {workspace = true, features = ["env-filter"]}
+headers = {workspace = true}
+thiserror = {workspace = true}
+getrandom = {workspace = true}
+tower-http = {workspace = true, features = ["catch-panic"]}
+hyper = {workspace = true, features = ["client", "server", "http1"]}
+hyper-util = {workspace = true, features = ["tokio"]}
+rustls = {workspace = true, features = ["ring", "std", "tls12"]}
+rustls-native-certs = {workspace = true}
+tokio-rustls = {workspace = true, features = ["ring", "tls12"]}
+url = {workspace = true}
+webpki-root-certs = {workspace = true}
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = {workspace = true, features = ["param", "thread", "time"]}
+tokio-vsock = {workspace = true}
+
+[target.'cfg(target_os = "macos")'.dependencies]
+rustix = {workspace = true, features = ["event"]}
+
+[dev-dependencies]
+# The WebSocket dialer, for the tunnel_check example only.
+drydock-transport = {workspace = true, features = ["websocket"]}
+async-trait = {workspace = true}
+tokio = {workspace = true, features = ["test-util"]}
+hegeltest = {workspace = true}
+tokio-rustls = {workspace = true, features = ["ring", "tls12"]}

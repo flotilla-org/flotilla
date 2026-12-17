@@ -1,0 +1,45 @@
+# Maintenance: see docs/measurements/2747-build-graph.md (Maintaining the feature anchors).
+[package]
+name = "flotilla-build-features-base"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Static feature selections only; every consumer already uses these dependencies.
+license = "Apache-2.0 OR MIT"
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+futures-executor = {workspace = true}
+libc = {workspace = true, features = ["extra_traits"]}
+futures-core = {workspace = true}
+futures-io = {workspace = true}
+futures-channel = {workspace = true, features = ["sink"]}
+futures-sink = {workspace = true}
+futures-util = {workspace = true, default-features = true, features = ["channel", "io", "sink"]}
+slab = {workspace = true}
+digest = {workspace = true, features = ["mac", "oid", "std"]}
+generic-array = {workspace = true, features = ["more_lengths", "zeroize"]}
+# drydock's websocket transport: tungstenite takes rand 0.10 (getrandom 0.4) and sha1 0.11 (hybrid-array, typenum const generics).
+getrandom04 = {workspace = true, features = ["std", "sys_rng"]}
+typenum = {workspace = true, features = ["const-generics"]}
+memchr = {workspace = true}
+serde = {workspace = true, features = ["alloc", "derive", "rc"]}
+serde_core = {workspace = true, features = ["alloc", "rc"]}
+serde_json = {workspace = true, features = ["alloc", "float_roundtrip", "raw_value"]}
+sha2 = {workspace = true, features = ["oid"]}
+subtle = {workspace = true}
+zerocopy = {workspace = true, features = ["derive", "simd"]}
+zeroize = {workspace = true, features = ["derive"]}
+
+# sha2's Apple Silicon cpufeatures path reaches libc without default/std.
+[target.'cfg(all(target_arch = "aarch64", target_os = "macos"))'.dependencies]
+libc = {workspace = true, features = ["extra_traits"]}
+
+[dependencies]
+flotilla-build-features = {workspace = true}
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"

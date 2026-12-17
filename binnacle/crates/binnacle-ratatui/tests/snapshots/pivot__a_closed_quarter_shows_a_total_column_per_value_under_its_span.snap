@@ -1,0 +1,12 @@
+---
+source: crates/binnacle-ratatui/tests/pivot.rs
+expression: text(&drawn)
+---
+|Σ v quarter → ▸ Q1     │         │▾ Q2     │      › All sum(…│All count |
+|region        Q1 sum(w…│Q1 count │sum(weig…│count            │          |
+|  North       9         2         4         1      ║13        3        █|
+|  South       16        1         2         1      ║18        2        █|
+|                                                   ║                   █|
+|              ═════════════════════════════════════╬═══════════════════█|
+|Grand total   25        3         6         2      ║31        5        █|
+|              ██████████████████████████████████████████████████████─── |

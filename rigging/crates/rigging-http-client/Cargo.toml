@@ -1,0 +1,29 @@
+[package]
+name = "rigging-http-client"
+version = "0.1.0"
+publish = false
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/flotilla-org/rigging"
+
+[features]
+default = ["tls"]
+# HTTPS through rigging-tls; `local` needs neither.
+tls = ["dep:rigging-tls", "reqwest/rustls-no-provider"]
+
+[dependencies]
+async-trait.workspace = true
+tokio.workspace = true
+tokio.features = ["full"]
+reqwest = {workspace = true, features = ["charset", "http2", "json", "system-proxy"]}
+http.workspace = true
+bytes.workspace = true
+rigging-process = {workspace = true}
+rigging-tls = {workspace = true, optional = true}
+
+[lints.clippy]
+absolute_paths = "warn"
+
+[dev-dependencies]
+tokio = {workspace = true, features = ["full", "macros", "rt-multi-thread", "net", "io-util"]}
+tempfile.workspace = true

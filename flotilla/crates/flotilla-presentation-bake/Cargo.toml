@@ -1,0 +1,29 @@
+[package]
+name = "flotilla-presentation-bake"
+version = "0.1.0"
+edition = "2021"
+description = "The build step baking a crate's verbs/*.yaml and views/*.json into deterministic CBOR (flotilla-presentation)"
+
+# A build-dependency only: a crate presenting verbs or views calls `bake()` from its build script.
+license = "Apache-2.0 OR MIT"
+[dependencies]
+binnacle-layout = {workspace = true}
+flotilla-cbor = {workspace = true}
+flotilla-presentation = {workspace = true}
+serde = {workspace = true, features = ["derive", "rc"]}
+serde_yml = {workspace = true}
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+flotilla-build-features = {workspace = true}
+flotilla-build-features-types = {workspace = true}
+hashbrown = {workspace = true, features = ["raw-entry"]}
+indexmap = {workspace = true, features = ["serde"]}
+memchr = {workspace = true}
+serde_json = {workspace = true, features = ["alloc", "float_roundtrip", "raw_value"]}

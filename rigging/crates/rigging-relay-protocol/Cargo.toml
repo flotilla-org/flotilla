@@ -1,0 +1,17 @@
+[package]
+name = "rigging-relay-protocol"
+version = "0.1.0"
+publish = false
+description = "Wire types of the webhook relay: stream frames, the consumer ack, admin bodies and source configuration"
+
+# Read by the relay Worker (wasm32) and by every daemon that consumes its stream.
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/flotilla-org/rigging"
+[dependencies]
+serde.workspace = true
+serde.features = ["derive"]
+serde_json = {workspace = true}
+
+[lints.clippy]
+absolute_paths = "warn"

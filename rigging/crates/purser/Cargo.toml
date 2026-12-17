@@ -1,0 +1,49 @@
+[package]
+name = "purser"
+version = "0.1.0"
+publish = false
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/flotilla-org/rigging"
+
+[dependencies]
+purser-types = {workspace = true}
+rigging-http-serve = {workspace = true}
+rigging-http-wire = {workspace = true}
+tokio = {workspace = true, features = ["full"]}
+tracing = {workspace = true, default-features = true}
+tracing-subscriber = {workspace = true, features = ["fmt"]}
+serde = {workspace = true, features = ["derive"]}
+serde_json = {workspace = true}
+clap = {workspace = true, features = ["derive"]}
+toml = {version = "1"}
+sha2 = {workspace = true}
+axum = {workspace = true, features = ["http1", "tokio", "json", "query"]}
+futures-util = {workspace = true, default-features = true}
+http = {workspace = true}
+bytes = {workspace = true}
+uuid = {workspace = true, features = ["v4"]}
+rustls = {workspace = true, features = ["ring", "std", "tls12"]}
+hyper = {workspace = true, features = ["server", "client", "http1", "http2"]}
+hyper-util = {workspace = true, features = ["tokio"]}
+http-body-util = {workspace = true}
+tokio-rustls = {workspace = true, features = ["ring", "tls12"]}
+rcgen = {workspace = true, features = ["crypto", "ring", "pem", "x509-parser"]}
+webpki-roots = {workspace = true}
+time = {workspace = true}
+base64 = {workspace = true}
+subtle = {workspace = true}
+getrandom = {workspace = true, features = ["std"]}
+
+[dev-dependencies]
+tempfile = {workspace = true}
+tokio = {workspace = true, features = ["full", "test-util"]}
+hyper-util = {workspace = true, features = ["tokio", "server-auto", "http1", "http2"]}
+tracing-subscriber = {workspace = true, features = ["fmt"]}
+
+[[bin]]
+name = "purser"
+path = "src/main.rs"
+
+[lints.clippy]
+absolute_paths = "warn"

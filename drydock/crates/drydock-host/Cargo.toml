@@ -1,0 +1,82 @@
+[package]
+name = "drydock-host"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+drydock-provider = {workspace = true}
+drydock-oci = {workspace = true}
+drydock-transport = {workspace = true, features = ["websocket"]}
+reqwest = {workspace = true, features = ["json", "query"]}
+sha2.workspace = true
+libc = {workspace = true}
+rigging-paths.workspace = true
+rigging-process.workspace = true
+drydock-protocol = {workspace = true}
+futures = {workspace = true}
+rigging-http-client.workspace = true
+rigging-http-client.default-features = true
+rigging-http-serve.workspace = true
+rigging-stream.workspace = true
+rigging-ssh.workspace = true
+async-trait = {workspace = true}
+axum = {workspace = true, default-features = true}
+serde.workspace = true
+serde.features = ["derive"]
+serde_json.workspace = true
+serde_json.features = ["raw_value"]
+tokio = {workspace = true, features = ["rt-multi-thread", "macros", "sync", "net", "io-util", "time", "signal", "process", "fs"]}
+chrono = {workspace = true, default-features = true, features = ["serde"]}
+url = {workspace = true}
+base64 = {workspace = true}
+data-encoding = {workspace = true}
+tar.workspace = true
+bytes = {workspace = true}
+http.workspace = true
+http-body-util = {workspace = true}
+hyper = {workspace = true, features = ["client", "http1"]}
+hyper-util = {workspace = true, features = ["tokio"]}
+rustls = {workspace = true, features = ["ring", "std", "tls12"]}
+tokio-rustls = {workspace = true, features = ["ring", "tls12"]}
+tracing = {workspace = true, default-features = true}
+tokio-util = {workspace = true, features = ["io"]}
+tracing-subscriber = {workspace = true, features = ["env-filter"]}
+# Sail's image builder is gRPC only.
+prost = {workspace = true}
+tonic = {workspace = true, features = ["channel", "codegen", "tls-ring", "tls-native-roots"]}
+tonic-prost = {workspace = true}
+drydock-client = {workspace = true}
+
+# The VM modules' bases: gzip layers, the guest's init configuration and
+# the kernel fragment.
+drydock-init = {workspace = true}
+flate2 = {workspace = true}
+tempfile = {workspace = true}
+
+# The Hyper-V module's VHDX files: their GUIDs and checksums.
+uuid = {workspace = true, features = ["v4"]}
+crc32c = {workspace = true}
+
+# The Hyper-V module: HCS, Hyper-V sockets and the account's SID.
+[target.'cfg(windows)'.dependencies]
+windows-sys = {workspace = true, features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_Security", "Win32_System_HostComputeSystem", "Win32_System_Hypervisor", "Win32_System_LibraryLoader"]}
+
+# The Firecracker module: systemd over D-Bus.
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = {version = "6", default-features = false, features = ["tokio", "proxy"]}
+
+[dev-dependencies]
+base64 = {workspace = true}
+drydock = {workspace = true}
+tokio = {workspace = true, features = ["process", "test-util"]}
+rigging-tls.workspace = true
+rigging-replay-testkit.workspace = true
+tempfile = {workspace = true}
+reqwest = {workspace = true, features = ["json", "stream", "query"]}
+hegeltest = {workspace = true}
+http.workspace = true
+bytes = {workspace = true}
+drydock-agent = {workspace = true}
+# An independent reader of the VHDX files the Hyper-V module writes.
+vhdx-reader = {workspace = true}

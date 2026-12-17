@@ -1,0 +1,44 @@
+[package]
+name = "flotilla-engine-store"
+version = "0.1.0"
+edition = "2021"
+description = "The ADR 0064 engine's storage port: Log and ReceiptLog over flotilla-schema-sqlite, one transaction per write"
+license = "Apache-2.0 OR MIT"
+
+[dependencies]
+flotilla-cbor = {workspace = true}
+flotilla-schema = {workspace = true}
+flotilla-schema-sqlite = {workspace = true}
+flotilla-state-machines = {workspace = true}
+futures = {workspace = true}
+imbl = {workspace = true}
+rusqlite = {workspace = true, default-features = true, features = ["bundled", "functions", "hooks"]}
+serde = {workspace = true, features = ["derive", "rc"]}
+tokio = {workspace = true, features = ["full"]}
+tracing = {workspace = true, default-features = true}
+
+[dev-dependencies]
+tokio = {workspace = true, features = ["full", "test-util"]}
+flotilla-quint-testkit = {workspace = true}
+hegeltest = {workspace = true}
+serde_json = {workspace = true}
+tempfile = {workspace = true}
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+flotilla-build-features = {workspace = true}
+flotilla-build-features-async = {workspace = true}
+flotilla-build-features-base = {workspace = true}
+flotilla-build-features-hmac = {workspace = true}
+flotilla-build-features-os = {workspace = true}
+flotilla-build-features-sqlite = {workspace = true}
+flotilla-build-features-tracing = {workspace = true}
+flotilla-build-features-types = {workspace = true}
+# imbl's maps take rand_core 0.9; the workspace builds it with these features elsewhere.
+rand_core = {version = "0.9", default-features = false, features = ["os_rng", "std"]}

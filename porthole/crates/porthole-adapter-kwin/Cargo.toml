@@ -1,0 +1,28 @@
+[package]
+name = "porthole-adapter-kwin"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/flotilla-org/porthole"
+
+[dependencies]
+async-trait = {workspace = true}
+futures-util = {workspace = true, default-features = true}
+image = {workspace = true, features = ["png"]}
+porthole-core = {workspace = true}
+regex = {workspace = true, default-features = true}
+serde = {workspace = true, features = ["derive"]}
+serde_json = {workspace = true}
+thiserror = {workspace = true}
+tokio = {workspace = true, features = ["full"]}
+tracing = {workspace = true, default-features = true}
+uuid = {workspace = true, features = ["v4", "serde"]}
+zbus = {workspace = true, features = ["tokio"]}
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy.all]
+level = "warn"
+priority = -1

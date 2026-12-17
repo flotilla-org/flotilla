@@ -1,0 +1,35 @@
+{
+  "profiles": {
+    "moonlight": {
+      "hidden": true,
+      "target": "$HOME/dev/moonlight-qt/app/Moonlight.app/Contents/MacOS/Moonlight",
+      "env": {
+        "SDL_RENDER_DRIVER": "software",
+        "VT_FORCE_METAL": "0",
+        "VT_FORCE_INDIRECT": "1"
+      }
+    },
+    "moonlight.steam": {
+      "extends": [
+        "moonlight",
+        "adapter.sdl2_preload",
+        "runtime.fullscreen_file"
+      ],
+      "args": [
+        "stream",
+        "polaris-feta",
+        "Steam Big Picture",
+        "--display-mode",
+        "windowed",
+        "--absolute-mouse",
+        "--capture-system-keys",
+        "never",
+        "--video-decoder",
+        "hardware",
+        "--video-codec",
+        "HEVC",
+        "--no-hdr"
+      ]
+    }
+  }
+}

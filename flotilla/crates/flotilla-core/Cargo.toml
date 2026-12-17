@@ -1,0 +1,125 @@
+[package]
+name = "flotilla-core"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0 OR MIT"
+
+[features]
+default = []
+aws-lc-provider = ["rigging-tls/aws-lc-provider"]
+skip-no-sandbox-tests = ["flotilla-executor/skip-no-sandbox-tests", "flotilla-store/skip-no-sandbox-tests", "flotilla-cloud-agent/skip-no-sandbox-tests", "flotilla-ai-utility/skip-no-sandbox-tests"]
+
+[dependencies]
+flotilla-admission = {workspace = true}
+flotilla-crew = {workspace = true}
+flotilla-schema-sqlite = {workspace = true}
+flotilla-schema = {workspace = true}
+flotilla-engine-store = {workspace = true}
+flotilla-engine-convoys = {workspace = true}
+flotilla-engine-messages = {workspace = true}
+flotilla-provisioning = {workspace = true}
+rusqlite = {workspace = true, default-features = true, features = ["bundled", "functions", "hooks"]}
+flotilla-state-machines = {workspace = true}
+flotilla-address = {workspace = true}
+flotilla-messaging = {workspace = true}
+flotilla-observation = {workspace = true}
+flotilla-projections = {workspace = true}
+flotilla-executor = {workspace = true}
+flotilla-capability-contract = {workspace = true}
+flotilla-config = {workspace = true}
+flotilla-forge-forgejo = {workspace = true}
+flotilla-environment = {workspace = true}
+flotilla-ai-utility = {workspace = true}
+flotilla-change-request = {workspace = true}
+flotilla-issue-tracker = {workspace = true}
+flotilla-forge-github = {workspace = true}
+flotilla-vcs = {workspace = true}
+flotilla-charter = {workspace = true}
+flotilla-terminal = {workspace = true}
+flotilla-cloud-agent = {workspace = true}
+flotilla-agent = {workspace = true}
+flotilla-discovery = {workspace = true}
+flotilla-discovery-api = {workspace = true}
+flotilla-provider-runtime = {workspace = true}
+rigging-tls = {workspace = true}
+flotilla-store = {workspace = true}
+flotilla-read-surface = {workspace = true}
+flotilla-paths = {workspace = true}
+flotilla-daemon-api = {workspace = true}
+flotilla-manifest = {workspace = true}
+flotilla-protocol = {workspace = true}
+flotilla-resources = {workspace = true}
+tokio = {workspace = true, features = ["full"]}
+serde = {workspace = true, features = ["derive", "rc"]}
+serde_json = {workspace = true}
+async-trait = {workspace = true}
+bon = {workspace = true}
+tracing = {workspace = true, default-features = true}
+indexmap = {workspace = true}
+reqwest = {workspace = true, features = ["rustls-no-provider", "charset", "http2", "json", "system-proxy"]}
+http = {workspace = true}
+bytes = {workspace = true}
+minijinja.workspace = true
+serde_yml = {workspace = true}
+futures.workspace = true
+url = {workspace = true}
+chrono = {workspace = true, features = ["clock"]}
+sysinfo = {workspace = true}
+tokio-util = {workspace = true, features = ["rt"]}
+uuid = {workspace = true, features = ["v4"]}
+sha2 = {workspace = true}
+ed25519-dalek = {workspace = true, features = ["rand_core"]}
+rand_core = {workspace = true, default-features = true, features = ["getrandom"]}
+
+[target.'cfg(unix)'.dependencies]
+libc = {workspace = true, features = ["extra_traits"]}
+
+[dev-dependencies]
+flotilla-engine-convoys-testkit = {workspace = true}
+flotilla-engine-messages-testkit = {workspace = true}
+flotilla-inbox = {workspace = true}
+flotilla-provisioning-testkit = {workspace = true}
+rigging-replay-testkit = {workspace = true}
+flotilla-forgejo-providers = {workspace = true}
+flotilla-github-providers = {workspace = true}
+flotilla-build-features-http-server = {workspace = true}
+flotilla-build-features-logging = {workspace = true}
+flotilla-protocol-testkit = {workspace = true}
+flotilla-replay-testkit = {workspace = true}
+flotilla-store-testkit = {workspace = true}
+flotilla-discovery-testkit = {workspace = true}
+tokio = {workspace = true, features = ["full", "test-util"]}
+axum = {workspace = true, features = ["http1", "tokio", "json"]}
+hegeltest = {workspace = true}
+flotilla-protocol = {workspace = true}
+flotilla-resources = {workspace = true}
+tempfile = {workspace = true}
+insta = {workspace = true}
+flotilla-log-testkit = {workspace = true}
+
+[[example]]
+name = "environment_checkout"
+test = false
+
+[[example]]
+name = "list_sessions"
+test = false
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+flotilla-build-features = {workspace = true}
+flotilla-build-features-async = {workspace = true}
+flotilla-build-features-base = {workspace = true}
+flotilla-build-features-hmac = {workspace = true}
+flotilla-build-features-http = {workspace = true}
+flotilla-build-features-os = {workspace = true}
+flotilla-build-features-signing = {workspace = true}
+flotilla-build-features-sqlite = {workspace = true}
+flotilla-build-features-tracing = {workspace = true}
+flotilla-build-features-types = {workspace = true}

@@ -1,0 +1,36 @@
+# #2951 ruling 2: the traits a harness connector implements, value types and
+# the transport router. No resource types and no store (ci/build-graph/check.py).
+[package]
+name = "flotilla-agent-connector"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0 OR MIT"
+
+[dependencies]
+async-trait = {workspace = true}
+chrono = {workspace = true, features = ["clock", "serde"]}
+serde = {workspace = true, features = ["derive", "rc"]}
+
+[dev-dependencies]
+libc = {workspace = true, features = ["extra_traits"]}
+hegeltest = {workspace = true}
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+flotilla-build-features = {workspace = true}
+flotilla-build-features-base = {workspace = true}
+flotilla-build-features-types = {workspace = true}
+
+# hegeltest reaches smallvec; select the base layer's features for it.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+libc.workspace = true
+libc.features = ["extra_traits"]
+smallvec = {workspace = true, features = ["const_generics", "const_new"]}
+
+# Hegel reaches libc in tests; match the workspace test feature context.

@@ -1,0 +1,30 @@
+[package]
+name = "fearnought"
+version = "0.1.0"
+description = "The Agent View server: serves the conversations its stdio feeders write, on a Local Endpoint"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+axum = {workspace = true, features = ["http1", "json", "query", "tokio"]}
+conversation-events.workspace = true
+futures-util.workspace = true
+futures-util.default-features = true
+rigging-http-wire.workspace = true
+serde = {workspace = true, features = ["derive", "rc"]}
+serde_json.workspace = true
+tokio = {workspace = true, features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"]}
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+rigging-http-serve.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rigging-process.workspace = true
+
+[dev-dependencies]
+hegeltest = {workspace = true}
+fearnought-client.workspace = true
+reqwest = {workspace = true}
+rigging-http-client.workspace = true
+

@@ -1,0 +1,24 @@
+[package]
+name = "porthole-transport"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/flotilla-org/porthole"
+
+[dependencies]
+axum = {workspace = true, features = ["http1", "json", "tokio", "matched-path", "query"]}
+bytes = {workspace = true}
+http-body-util = {workspace = true}
+hyper = {workspace = true, features = ["http1", "client", "server"]}
+hyper-util = {workspace = true, features = ["client-legacy", "http1", "tokio", "server-auto", "service"]}
+tokio = {workspace = true, features = ["full"]}
+tower = {workspace = true, default-features = true}
+tracing = {workspace = true, default-features = true}
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy.all]
+level = "warn"
+priority = -1

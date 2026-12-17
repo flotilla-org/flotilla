@@ -1,0 +1,35 @@
+[package]
+name = "wheelhouse-ffi"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib", "staticlib", "cdylib"]
+
+[features]
+default = ["json"]
+json = ["dep:serde_json"]
+
+[dependencies]
+wheelhouse-core = {workspace = true}
+fearnought-client.workspace = true
+conversation-events.workspace = true
+wheelhouse-rich-text.workspace = true
+wheelhouse-tables.workspace = true
+binnacle-core.workspace = true
+binnacle-memory.workspace = true
+binnacle-ffi.workspace = true
+wheelhouse-text.workspace = true
+tender-types.workspace = true
+serde_json = {workspace = true, optional = true}
+
+[dev-dependencies]
+wheelhouse-testkit.workspace = true
+hegeltest = {workspace = true}
+fearnought.workspace = true
+tokio = {workspace = true, features = ["rt", "macros", "sync"]}
+
+[[bench]]
+name = "text"
+harness = false

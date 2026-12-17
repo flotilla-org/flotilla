@@ -1,0 +1,22 @@
+[package]
+name = "wheelhouse-rich-text"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+
+[dependencies]
+wheelhouse-stream.workspace = true
+wheelhouse-surface.workspace = true
+conversation-events.workspace = true
+serde.workspace = true
+serde.features = ["derive"]
+serde_json.workspace = true
+# Markdown ingest, and its HTML copy.
+pulldown-cmark = {workspace = true, features = ["html"]}
+regex = {workspace = true, features = ["std", "unicode"]}
+
+[dev-dependencies]
+wheelhouse-testkit.workspace = true
+hegeltest = {workspace = true}
+insta = {workspace = true}

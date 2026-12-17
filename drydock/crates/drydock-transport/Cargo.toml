@@ -1,0 +1,45 @@
+[package]
+name = "drydock-transport"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[features]
+# The WebSocket dialer and tunnel stream, for modules whose provider relays a
+# guest TCP port over a WebSocket. Off by default, so the agent carries no
+# WebSocket or TLS client of its own.
+websocket = ["dep:tokio-tungstenite", "dep:futures-util", "dep:rustls", "dep:rustls-platform-verifier", "dep:tokio-rustls"]
+
+[dependencies]
+async-trait = {workspace = true}
+axum = {workspace = true, features = ["http1", "http2", "tokio"]}
+bytes = {workspace = true}
+getrandom = {workspace = true}
+sha2.workspace = true
+http-body-util = {workspace = true}
+hyper = {workspace = true, features = ["client", "server", "http1", "http2"]}
+hyper-util = {workspace = true, features = ["tokio", "service", "server-auto"]}
+tokio = {workspace = true, features = ["io-util", "net", "rt", "sync", "time", "macros", "process", "fs"]}
+tempfile = {workspace = true}
+futures-util = {workspace = true, features = ["sink"], optional = true}
+rustls = {workspace = true, features = ["ring", "std", "tls12"], optional = true}
+rustls-platform-verifier = {workspace = true, optional = true}
+tokio-rustls = {workspace = true, features = ["ring", "tls12"], optional = true}
+tokio-tungstenite = {workspace = true, features = ["handshake"], optional = true}
+tracing = {workspace = true, features = ["std"]}
+
+[target.'cfg(target_os = "linux")'.dependencies]
+tokio-vsock = {workspace = true}
+
+[dev-dependencies]
+tokio = {workspace = true, features = ["rt-multi-thread", "test-util"]}
+futures = {workspace = true}
+hegeltest = {workspace = true}
+
+[[test]]
+name = "websocket"
+required-features = ["websocket"]
+
+[[test]]
+name = "upgrade"
+required-features = ["websocket"]

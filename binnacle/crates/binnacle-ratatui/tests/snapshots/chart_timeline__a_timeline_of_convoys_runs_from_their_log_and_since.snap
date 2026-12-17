@@ -1,0 +1,18 @@
+---
+source: crates/binnacle-ratatui/tests/chart_timeline.rs
+assertion_line: 163
+expression: "drawn(fleet(), fleet_log(), (60, 6), |_| {})"
+---
+alpha   ██running████████running████████████████████████████
+bravo   running██████████████████████████████████████failed█
+charlie     idle████████████████████████████████████████████
+delta   idle██████████████████████████stalled███████████████
+                                                            
+        10:00 10:10    10:20    10:30   10:40    10:50 11:00
+
+........33oooooooowwwwwwwooooooooooooooooooooooooooooooooooo
+........oooooooooooooooooooooooooooooooooooooooooooooccccccc
+............333333333333333333333333333333333333333333333333
+........333333333333333333333333333333wwwwwwwwwwwwwwwwwwwwww
+............................................................
+............................................................

@@ -1,0 +1,39 @@
+[package]
+name = "wheelhouse-text"
+version = "0.1.0"
+description = "Native paragraph layout over parley and fontique"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[features]
+default = ["complex-scripts"]
+# Line breaking for Thai, Lao, Khmer and Burmese (ICU4X's dictionaries and
+# LSTM models, about 3 MB): without it, those scripts break only where a
+# word overflows the line.
+complex-scripts = ["parley/complex-scripts"]
+
+[dependencies]
+# Pinned: the layout's cluster model (one cluster per grapheme) is 0.12's.
+parley = {workspace = true, features = ["std"]}
+# fontconfig is opened at run time, so native links nothing new on Linux.
+fontique = {workspace = true, features = ["fontconfig-dlopen"]}
+read-fonts = {workspace = true}
+
+[dev-dependencies]
+hegeltest = {workspace = true}
+insta.workspace = true
+
+# The parity test (tests/parity.rs) asks each platform's own fallback; these
+# are the versions fontique already builds with.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-core-foundation = {workspace = true, features = ["std", "CFBase", "CFString", "CFURL", "CFCGTypes"]}
+objc2-core-text = {workspace = true, features = ["std", "CTFont", "CTFontDescriptor"]}
+
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+windows = {workspace = true, features = ["Win32_Graphics_DirectWrite"]}
+# `#[implement]` names it.
+windows-core = {workspace = true}
+
+[[bench]]
+name = "layout"
+harness = false

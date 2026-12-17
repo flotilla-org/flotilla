@@ -1,0 +1,12 @@
+[package]
+name = "wheelhouse-testkit"
+version = "0.1.0"
+publish = false
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+conversation-events.workspace = true
+hegeltest = {workspace = true}
+wheelhouse-core.workspace = true
+wheelhouse-rich-text.workspace = true

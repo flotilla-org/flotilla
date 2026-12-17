@@ -1,0 +1,16 @@
+---
+source: crates/binnacle-ratatui/tests/row_menu.rs
+expression: screen
+---
+    name        │port        │crew        │
+1   r0c0         r0c1         r0c2               █
+2   r1c0         r1c1         r1c2               █
+3   ┌─ Row 2 ──────────────────────────────┐     █
+4   │▸n Open notes                         │     █
+5   │ t Track                              │     █
+6   │ a Abandon (state is running)         │     █
+    │ e Explain (broken: no params)        │     █
+    │ ↑↓ Enter  Esc close                  │     █
+    └──────────────────────────────────────┘     █
+                                                 █
+                                                 █

@@ -1,0 +1,22 @@
+[package]
+name = "binnacle-described-http"
+description = "An optional HTTP transport for binnacle-described: serves a Described Table source's watch requests"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/flotilla-org/binnacle"
+
+[dependencies]
+binnacle-described.workspace = true
+bytes = {workspace = true}
+http-body-util = {workspace = true}
+hyper = {workspace = true, features = ["client", "http1"]}
+hyper-util = {workspace = true, features = ["tokio"]}
+tokio = {workspace = true, features = ["rt", "net", "time", "sync", "io-util"]}
+
+[dev-dependencies]
+binnacle-core.workspace = true
+binnacle-memory.workspace = true
+binnacle-testkit = {workspace = true, features = ["fake-tables"]}
+serde_json.workspace = true
+tokio = {workspace = true, features = ["rt", "net", "time", "sync", "io-util", "macros"]}

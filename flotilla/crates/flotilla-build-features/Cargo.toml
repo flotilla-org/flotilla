@@ -1,0 +1,40 @@
+# Maintenance: see docs/measurements/2747-build-graph.md (Maintaining the feature anchors).
+[package]
+name = "flotilla-build-features"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Host proc-macro features shared by the static layer anchors.
+license = "Apache-2.0 OR MIT"
+[build-dependencies]
+proc-macro2 = {workspace = true}
+quote = {workspace = true}
+# #4263: flotilla-tui's crokey proc macro takes crossterm on the host, and through parking_lot these.
+# Purser's certificate parsing (x509-parser, through rcgen) takes displaydoc with `std`.
+displaydoc = {workspace = true}
+libc = {workspace = true, features = ["extra_traits"]}
+# A build script baking verb and view files (flotilla-presentation-bake) takes serde, serde_json
+# and serde_yml's maps on the host, with the features the target selects.
+serde = {workspace = true, features = ["alloc", "derive", "rc"]}
+serde_core = {workspace = true, features = ["alloc", "rc"]}
+serde_json = {workspace = true, features = ["alloc", "float_roundtrip", "raw_value"]}
+memchr = {workspace = true}
+hashbrown = {workspace = true, features = ["raw-entry"]}
+# indexmap 2.15 takes hashbrown 0.17 beside 0.16.
+hashbrown017 = {workspace = true, features = ["default", "raw-entry"]}
+indexmap = {workspace = true, features = ["serde"]}
+log = {workspace = true, features = ["std"]}
+smallvec = {workspace = true, features = ["const_generics", "const_new"]}
+syn = {workspace = true, features = ["extra-traits", "fold", "full", "visit", "visit-mut"]}
+# syn 3 is a second major beside syn 2: async-trait and other host proc-macros take it, and
+# binnacle's layout schema derives (schemars_derive, serde_derive_internals, ref-cast-impl) select
+# `default` and `derive`.
+syn3 = {workspace = true, features = ["clone-impls", "default", "derive", "extra-traits", "fold", "full", "parsing", "printing", "proc-macro", "visit", "visit-mut"]}
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"

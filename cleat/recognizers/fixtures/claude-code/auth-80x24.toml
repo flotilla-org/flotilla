@@ -1,0 +1,55 @@
+# Executable expectations for every recorded marker.
+# Recorded harness: Claude Code 2.1.303
+
+[[marker]]
+name = "empty"
+state = "idle"
+agree_osc = true
+[[marker.role]]
+role = "composer"
+value = ""
+
+[[marker]]
+name = "draft"
+state = "idle"
+agree_osc = true
+[[marker.role]]
+role = "composer"
+value = "Describe the throwaway file."
+
+[[marker]]
+name = "working"
+state = "working"
+agree_osc = true
+[[marker.role]]
+role = "composer"
+value = ""
+[[marker.role]]
+role = "status"
+value = ""
+
+[[marker]]
+name = "done"
+state = "done"
+agree_osc = true
+[[marker.role]]
+role = "composer"
+value = ""
+
+[[marker]]
+name = "approval"
+state = "blocked"
+agree_osc = true
+[[marker.role]]
+role = "dialog"
+value = ""
+kind = "approval"
+
+[[marker]]
+name = "question"
+state = "blocked"
+agree_osc = true
+[[marker.role]]
+role = "dialog"
+value = ""
+kind = "question"

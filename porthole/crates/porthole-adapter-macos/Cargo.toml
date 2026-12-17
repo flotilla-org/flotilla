@@ -1,0 +1,39 @@
+[package]
+name = "porthole-adapter-macos"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/flotilla-org/porthole"
+
+[dependencies]
+async-trait = {workspace = true}
+porthole-core = {workspace = true}
+porthole-protocol = {workspace = true}
+regex = {workspace = true, default-features = true}
+serde_json = {workspace = true}
+thiserror = {workspace = true}
+tokio = {workspace = true, features = ["full"]}
+tracing = {workspace = true, default-features = true}
+image = {workspace = true, features = ["png"]}
+bytes = {workspace = true}
+
+[target.'cfg(target_os = "macos")'.dependencies]
+jackstay = {workspace = true, features = ["backend-macos"]}
+core-graphics = {workspace = true, features = ["elcapitan", "highsierra"]}
+core-foundation = {workspace = true}
+libc = {workspace = true}
+objc2 = {workspace = true}
+block2 = {workspace = true}
+objc2-foundation = {workspace = true}
+objc2-app-kit = {workspace = true, features = ["NSGraphics", "NSRunningApplication", "NSScreen", "NSWorkspace", "libc", "block2"]}
+
+[target.'cfg(target_os = "macos")'.build-dependencies]
+cc = {workspace = true}
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy.all]
+level = "warn"
+priority = -1

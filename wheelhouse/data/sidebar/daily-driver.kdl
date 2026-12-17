@@ -1,0 +1,309 @@
+version 1
+
+// Flotilla's entities are what flotillad's described tables say
+// (crates/wheelhouse-tables): each named by its address, with its parents
+// in `subject.parent`, its state in `subject.state` as the table has it,
+// and its caption and badges. Git's and Wheelhouse's own entities keep
+// their producers' facts.
+
+// Workspace subjects: each opens a workspace whether or not its provider has
+// published how to fill it yet; its Slots show what can't connect as
+// unavailable and fill in as it does (docs/design/subject-workspaces.md).
+//
+// A kind with a template arranges its workspaces by Workspace Layout
+// (docs/core/sidebar-design/workspace-layouts.md): matchers place
+// Slots by role, and what no matcher takes is unplaced, offered as "Show …"
+// in the tab strip's + menu. A block that closes a block needs a `;`.
+//
+// A kind's `strip` lists what its workspace's tool strip shows besides its
+// subject, layouts and Views (docs/core/sidebar-design/tool-strip.md):
+// the related workspaces and the linked items, each section a list of
+// placement loops with the subject bound by its kind's name. A subject's
+// parents are references (`subject.parent`), which `in=` follows up and a
+// match follows down.
+// No shell: a project spans repositories and may have no checkout on this
+// machine, so it has no {checkout.path} to open one in.
+workspace kind="project" {
+  layout "tui-and-shell" {
+    split axis="row" {
+      tabs id="main" weight=3 { slots role="tui"; slots role="agent"; };
+      tabs id="side" weight=2 { slots role="files"; slots role="shell"; slots rest=true; };
+    };
+  }
+  strip {
+    related {
+      for "convoy" kind="convoy" visibility="wheelhouse/strip-active" { match "subject.parent" of="project"; order "display.label"; };
+    };
+  }
+}
+workspace kind="convoy" {
+  layout "agents-and-overview" {
+    split axis="row" {
+      tabs id="agents" weight=3 { slots role="agent"; };
+      tabs id="overview" weight=2 { slots role="overview"; slots rest=true; };
+    };
+  }
+  layout "live-only" {
+    hide { slots role="agent" { match "subject.state" value="Ended"; }; };
+    split axis="row" {
+      tabs id="agents" weight=3 { slots role="agent"; };
+      tabs id="overview" weight=2 { slots role="overview"; slots rest=true; };
+    };
+  }
+  strip {
+    related {
+      for "project" kind="project" in="subject.parent" of="convoy";
+      for "session" kind="session" { match "subject.parent" of="convoy"; order "display.label"; };
+    };
+    linked {
+      for "cr" kind="cr" { match "subject.parent" of="convoy"; order "display.label"; };
+      for "issue" kind="issue" { match "subject.parent" of="convoy"; order "display.label"; };
+    };
+  }
+}
+// An agent session: its agent on the left, its other opens beside it.
+workspace kind="session" {
+  layout "agent-and-files" {
+    split axis="row" {
+      tabs id="agents" weight=3 { slots role="agent"; };
+      tabs id="files" weight=2 { slots role="files"; slots rest=true; };
+    };
+  }
+  strip {
+    related {
+      for "convoy" kind="convoy" in="subject.parent" of="session";
+    };
+  }
+}
+
+// A project workspace's strip leaves finished convoys out. Nothing sets
+// strip-finished: the sidebar's levels choose what they show for themselves
+// (sidebar-rules.md, decision 12).
+display-variable "strip-finished" type="bool" default=false label="Strip: finished" icon="F" persist=false
+
+visibility "wheelhouse/strip-active" {
+  when kind="convoy" visible-when="strip-finished" { match "subject.state" value="Landed"; }
+  when kind="convoy" visible-when="strip-finished" { match "subject.state" value="Abandoned"; }
+}
+
+// The sidebar is one tree, drawn by rules (docs/design/sidebar-rules.md):
+// it starts from its roots, and a node's children are the entities whose
+// parent links name it (a subject's `subject.parent`; a local group's
+// `.section`, a workspace's or reference's `.group`, and the project a local
+// workspace lives with). Each child is placed by the first entry of its
+// parent's rule that lists its kind and whose matches it meets (none: not
+// shown), or by the default rule when no entry lists it; it takes its
+// template and children from its own rule, the first that matches it, else
+// the default. A subject under several parents is home under the first by
+// address, and a reference under the others. An open subject whose parent
+// isn't shown sits at the top, a local one in the default group.
+region "tree" root-template="wheelhouse/projects" form="compact" roots="tree" default-host="sidebar" order=10
+
+template "wheelhouse/projects" slot="compact" node-kind="entity" {
+  field "label" source="literal" value="Projects"
+}
+
+roots "tree" {
+  kind "project" order="display.label"
+}
+rule "project" kind="project" {
+  role "card"
+  apply-template "project/native"
+  // Each level's view menu turns on what its entries hide
+  // (sidebar-rules.md, decisions 10 and 12). An open subject shows whatever
+  // they say, with the line of parents up to it.
+  children {
+    sort "display.label" label="name"
+    sort "subject.state" label="state"
+    kind "convoy" collapsed=true order="display.label" {
+      hide "finished" { match "subject.state" value="Landed"; }
+      hide "finished" { match "subject.state" value="Abandoned"; }
+    }
+  }
+}
+// A convoy's row is its workspace. The change requests and issues it links
+// are its chips; its running sessions and its sub-convoys are rows under it.
+rule "convoy" kind="convoy" {
+  role "row"
+  apply-template "convoy/native"
+  children {
+    kind "cr" role="chip" inline=true tier="medium" order="display.label"
+    kind "issue" role="chip" inline=true tier="medium" order="display.label" {
+      hide "issues" shown=true one="issue"
+    }
+    // Running sessions only: the tables keep ended ones.
+    kind "session" order="display.label" {
+      match "subject.state" value="Live"
+    }
+    kind "convoy" collapsed=true order="display.label" {
+      hide "finished" { match "subject.state" value="Landed"; }
+      hide "finished" { match "subject.state" value="Abandoned"; }
+    }
+  }
+}
+rule "session" kind="session" {
+  apply-template "session/native"
+}
+rule "cr" kind="cr" {
+  apply-template "cr/native"
+}
+rule "issue" kind="issue" {
+  apply-template "link/native"
+}
+// Anything no rule names (a local workspace, a reference), and any child no
+// entry lists: a row, local workspaces in their tab order.
+default {
+  role "row"
+  apply-template "wheelhouse/entry"
+  order ".position" natural=true
+  order "display.label"
+}
+
+template "project/native" {
+  field "label" key="display.label"
+  use "wheelhouse/subject-chip"
+}
+template "convoy/native" {
+  field "label" key="display.label"
+  field "kind" key="entity.kind"
+  field "status" key="status.state"
+  use "wheelhouse/subject-chip"
+}
+template "session/native" {
+  field "label" key="display.label"
+  field "kind" key="entity.kind"
+  field "status" key="status.state"
+  use "wheelhouse/subject-chip"
+}
+// A change request's chip is coloured by its readiness, which Wheelhouse
+// derives from what its change_request row observed (wheelhouse-tables'
+// readiness.rs): unknown until a row observes it.
+template "cr/native" {
+  field "label" key="display.label"
+  field "kind" key="entity.kind"
+  use "wheelhouse/chip-presentation"
+  field "readiness" key="change_request.readiness" presents="status"
+}
+template "link/native" {
+  field "label" key="display.label"
+  field "kind" key="entity.kind"
+  use "wheelhouse/chip-presentation"
+}
+template "wheelhouse/entry" {
+  field "label" key="display.label"
+  field "kind" key="entity.kind"
+  field "status" key="status.state"
+  use "wheelhouse/chip-presentation"
+  field "activity" key="status.state" presents="status"
+}
+
+// Values native rows and chips present by meaning (presents=), not as
+// fields. icon-override is local template policy, a fallback: the first
+// icon with a value wins, so presentation.icon does.
+fragment "wheelhouse/chip-presentation" {
+  field "icon" key="presentation.icon" presents="icon"
+  field "icon-override" source="literal" value="" presents="icon"
+}
+// A table subject's chip, coloured by its state. Its row's `status` is
+// `status.state`, which the core sets to "ended" on a subject its rows
+// left while a workspace keeps it, and which outranks its state.
+fragment "wheelhouse/subject-chip" {
+  use "wheelhouse/chip-presentation"
+  field "activity" key="subject.state" presents="status"
+}
+
+// Detail fields are independent of the compact row composition.
+fragment "wheelhouse/hover-header" {
+  field "identity" structured-only=true section="header" role="identity" key="entity.id"
+  field "label" structured-only=true section="header" role="title" key="display.label"
+  field "related" structured-only=true section="related" role="relation" key="related.entities"
+}
+fragment "wheelhouse/subject-details" {
+  use "wheelhouse/hover-header"
+  field "badge" structured-only=true section="header" role="state" key="subject.state"
+  field "parent" structured-only=true section="related" role="relation" key="subject.parent"
+  field "status" section="facts" role="fact" label="Status" key="subject.state" prefix="Status: "
+  field "badges" section="facts" role="fact" label="Badges" key="card.badges"
+}
+template "project/detail" slot="detail" node-kind="entity" {
+  use "wheelhouse/subject-details"
+}
+template "convoy/detail" slot="detail" node-kind="entity" {
+  use "wheelhouse/subject-details"
+}
+template "session/detail" slot="detail" node-kind="entity" {
+  use "wheelhouse/subject-details"
+}
+template "cr/detail" slot="detail" node-kind="entity" {
+  use "wheelhouse/subject-details"
+  field "readiness" section="facts" role="fact" label="Readiness" key="change_request.readiness" prefix="Readiness: "
+}
+template "issue/detail" slot="detail" node-kind="entity" {
+  use "wheelhouse/subject-details"
+}
+
+// Host-independent git producer contract, shared with andamento-git.kdl.
+region "git" root-template="wheelhouse/git" form="compact" placement="git" default-host="sidebar" order=40
+template "wheelhouse/git" slot="compact" node-kind="entity" {
+  field "label" source="literal" value="Git"
+}
+placement "git" {
+  for "repo" kind="repo" layout="fields" tier="medium" {
+    order "display.label"
+    apply-template "repo/native"
+  }
+}
+template "repo/native" {
+  field "label" class="required" key="display.label"
+  for "worktree" kind="worktree" layout="fields" tier="short" {
+    match "git.repo" of="repo"
+    order "git.root"
+    apply-template "worktree/native"
+  }
+}
+template "worktree/native" {
+  field "label" class="optional" key="display.label"
+  field "branch" class="required" key="git.branch"
+  field "dirty" class="required" key="git.dirty" prefix="dirty:"
+  field "ahead" class="priority" priority=20 key="git.ahead" prefix="↑"
+  field "behind" class="priority" priority=20 key="git.behind" prefix="↓"
+}
+template "worktree/detail" slot="detail" node-kind="entity" {
+  use "wheelhouse/hover-header"
+  field "badge" structured-only=true section="header" role="state" key="status.state"
+  field "root" section="facts" role="fact" label="Path" key="git.root" prefix="Path: "
+  field "branch" section="facts" role="fact" label="Branch" key="git.branch" prefix="Branch: "
+  field "dirty" section="facts" role="fact" label="Dirty" key="git.dirty" prefix="Dirty: "
+  field "upstream" section="facts" role="fact" label="Upstream" key="git.upstream" prefix="Upstream: "
+}
+
+// Sections and groups people make (drag-model.md, "Sections and groups as
+// data"). Wheelhouse publishes them; each .section is its own sidebar section.
+// A group's workspaces and references share one entry, so one order.
+region "local" root-template="local/title" form="compact" roots="local" default-host="sidebar" order=50
+template "local/title" slot="compact" node-kind="entity" {
+  field "label" source="literal" value="Local"
+}
+roots "local" {
+  kind ".section" order=".position" natural=true
+}
+rule "section" kind=".section" {
+  role "section"
+  apply-template "section/local"
+  children {
+    kind ".group" order=".position" natural=true
+  }
+}
+rule "group" kind=".group" {
+  role "card"
+  apply-template "group/local"
+  children {
+    any order=".position" natural=true
+  }
+}
+template "section/local" {
+  field "label" key="display.label"
+}
+template "group/local" {
+  field "label" key="display.label"
+}

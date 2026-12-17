@@ -1,0 +1,23 @@
+[package]
+name = "drydock-oci"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+drydock-protocol = {workspace = true}
+rigging-http-client.workspace = true
+rigging-http-client.default-features = true
+reqwest.workspace = true
+http.workspace = true
+sha2.workspace = true
+serde_json.workspace = true
+serde_json.features = ["raw_value"]
+base64 = {workspace = true}
+bytes = {workspace = true}
+chrono = {workspace = true, default-features = true}
+
+[dev-dependencies]
+async-trait = {workspace = true}
+hegeltest = {workspace = true}
+tokio = {workspace = true, features = ["macros", "rt"]}

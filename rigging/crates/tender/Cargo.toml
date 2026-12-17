@@ -1,0 +1,62 @@
+[package]
+name = "tender"
+version = "0.1.0"
+publish = false
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/flotilla-org/rigging"
+
+[dependencies]
+rigging-stream = {workspace = true}
+tender-types = {workspace = true}
+tokio = {workspace = true, features = ["full"]}
+async-trait = {workspace = true}
+tracing = {workspace = true, default-features = true}
+serde = {workspace = true, features = ["derive"]}
+serde_json = {workspace = true}
+ed25519-dalek = {workspace = true, features = ["rand_core"]}
+# ed25519-dalek 2 takes rand_core 0.6, beside the 0.9 other crates use.
+rand_core = {workspace = true, default-features = true, features = ["getrandom"]}
+sha2 = {workspace = true}
+tempfile = {workspace = true}
+tracing-subscriber = {workspace = true, features = ["fmt"]}
+
+rigging-ssh = {workspace = true}
+rigging-http-serve = {workspace = true}
+rigging-http-wire = {workspace = true}
+rigging-paths = {workspace = true}
+rigging-process = {workspace = true}
+clap = {workspace = true, features = ["derive"]}
+axum = {workspace = true, features = ["http1", "tokio", "json"]}
+toml = {version = "1"}
+rigging-http-client = {workspace = true}
+reqwest = {workspace = true}
+futures-util = {workspace = true, default-features = true}
+
+[target.'cfg(unix)'.dependencies]
+libc = {workspace = true}
+
+[dev-dependencies]
+tokio = {workspace = true, features = ["full", "test-util"]}
+hegeltest.workspace = true
+rigging-http-client = {workspace = true}
+reqwest = {workspace = true}
+http = {workspace = true}
+flotilla-cbor = {workspace = true}
+rigging-process = {workspace = true}
+
+[features]
+# Dedicated provisioned Linux CI job; normal contracts need neither cleat nor sshd.
+ssh-cleat-proof = []
+
+[[bin]]
+name = "tender"
+path = "src/main.rs"
+
+[[test]]
+name = "ssh_cleat"
+path = "tests/ssh_cleat.rs"
+required-features = ["ssh-cleat-proof"]
+
+[lints.clippy]
+absolute_paths = "warn"

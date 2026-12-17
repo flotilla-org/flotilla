@@ -1,0 +1,82 @@
+[package]
+name = "flotilla-crew"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0 OR MIT"
+
+[dependencies]
+flotilla-tracing = {workspace = true}
+flotilla-address = {workspace = true}
+flotilla-agent = {workspace = true}
+flotilla-capability-contract = {workspace = true}
+flotilla-change-request = {workspace = true}
+flotilla-config = {workspace = true}
+flotilla-daemon-api = {workspace = true}
+flotilla-environment = {workspace = true}
+flotilla-messaging = {workspace = true}
+flotilla-observation = {workspace = true}
+flotilla-paths = {workspace = true}
+flotilla-protocol = {workspace = true}
+flotilla-verbs = {workspace = true}
+flotilla-provider-runtime = {workspace = true}
+flotilla-resources = {workspace = true}
+flotilla-store = {workspace = true}
+flotilla-terminal = {workspace = true}
+flotilla-vcs = {workspace = true}
+tokio = {workspace = true, features = ["full"]}
+tokio-util = {workspace = true, features = ["rt"]}
+serde = {workspace = true, features = ["derive", "rc"]}
+serde_json = {workspace = true}
+async-trait = {workspace = true}
+bon = {workspace = true}
+tracing = {workspace = true, default-features = true}
+futures = {workspace = true}
+chrono = {workspace = true, features = ["clock"]}
+uuid = {workspace = true, features = ["v4"]}
+sha2 = {workspace = true}
+
+[build-dependencies]
+flotilla-presentation-bake = {workspace = true}
+
+[dev-dependencies]
+flotilla-engine-convoys-testkit = {workspace = true}
+flotilla-schema-sqlite = {workspace = true}
+flotilla-engine-messages = {workspace = true}
+flotilla-engine-messages-testkit = {workspace = true}
+flotilla-provisioning-testkit = {workspace = true}
+flotilla-provisioning = {workspace = true}
+flotilla-discovery-api = {workspace = true}
+flotilla-forge-github = {workspace = true}
+flotilla-protocol-testkit = {workspace = true}
+flotilla-replay-testkit = {workspace = true}
+flotilla-read-surface = {workspace = true}
+flotilla-store-testkit = {workspace = true}
+rigging-tls = {workspace = true}
+tokio = {workspace = true, features = ["full", "test-util"]}
+hegeltest = {workspace = true}
+rstest = {workspace = true}
+indexmap = {workspace = true}
+tempfile = {workspace = true}
+insta = {workspace = true}
+flotilla-log-testkit = {workspace = true}
+flotilla-build-features-http-server = {workspace = true}
+flotilla-build-features-logging = {workspace = true}
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+flotilla-build-features = {workspace = true}
+flotilla-build-features-async = {workspace = true}
+flotilla-build-features-base = {workspace = true}
+flotilla-build-features-hmac = {workspace = true}
+flotilla-build-features-http = {workspace = true}
+flotilla-build-features-os = {workspace = true}
+flotilla-build-features-signing = {workspace = true}
+flotilla-build-features-sqlite = {workspace = true}
+flotilla-build-features-tracing = {workspace = true}
+flotilla-build-features-types = {workspace = true}

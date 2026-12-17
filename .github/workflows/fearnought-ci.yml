@@ -1,0 +1,85 @@
+name: 'fearnought: CI'
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fearnought-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  select:
+    name: 'fearnought: select'
+    runs-on: ubuntu-latest
+    outputs:
+      selected: ${{ steps.gate.outputs.selected }}
+      packages: ${{ steps.gate.outputs.packages }}
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: gate
+        env:
+          EVENT: ${{ github.event_name }}
+        run: bash flotilla/ci/affected/select-project.sh fearnought
+
+  rust:
+    name: 'fearnought: Rust / ${{ matrix.os }}'
+    needs: select
+    if: needs.select.outputs.selected == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # The client has Unix-socket and named-pipe paths.
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        working-directory: fearnought
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/fearnought/target  # <project>/target, from any directory (#4791)
+    steps:
+      - uses: actions/checkout@v4
+      # The workspace arrives with flotilla-org/wheelhouse#782; until then these steps skip.
+      - name: Install the pinned toolchain
+        if: hashFiles('Cargo.toml') != ''
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Format
+        if: hashFiles('Cargo.toml') != '' && runner.os == 'Linux'
+        run: cargo fmt ${{ needs.select.outputs.packages }} --check
+      - name: Clippy
+        if: hashFiles('Cargo.toml') != ''
+        run: cargo clippy ${{ needs.select.outputs.packages }} --all-targets --locked -- -D warnings
+      - name: Test
+        if: hashFiles('Cargo.toml') != ''
+        run: cargo test ${{ needs.select.outputs.packages }} --locked
+
+  feeders:
+    name: 'fearnought: Feeders'
+    needs: select
+    if: needs.select.outputs.selected == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: fearnought
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/fearnought/target  # <project>/target, from any directory (#4791)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: bash ci/test-feeders.sh

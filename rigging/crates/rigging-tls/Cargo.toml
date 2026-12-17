@@ -1,0 +1,18 @@
+[package]
+name = "rigging-tls"
+version = "0.1.0"
+publish = false
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/flotilla-org/rigging"
+[features]
+default = []
+aws-lc-provider = ["rustls/aws_lc_rs"]
+[dependencies]
+reqwest = {workspace = true, features = ["rustls-no-provider"]}
+rustls = {workspace = true, features = ["ring"]}
+[lints.clippy]
+absolute_paths = "warn"
+
+[dev-dependencies]
+tokio = {workspace = true, features = ["full", "test-util"]}

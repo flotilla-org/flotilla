@@ -1,0 +1,28 @@
+# Maintenance: see docs/measurements/2747-build-graph.md (Maintaining the feature anchors).
+[package]
+name = "flotilla-build-features-async"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Static feature selections only; every consumer already uses these dependencies.
+license = "Apache-2.0 OR MIT"
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+libc = {workspace = true, features = ["extra_traits"]}
+log = {workspace = true, features = ["std"]}
+mio = {workspace = true, features = ["net", "os-ext", "os-poll"]}
+smallvec = {workspace = true, features = ["const_generics", "const_new"]}
+tokio = {workspace = true, features = ["full"]}
+
+[dependencies]
+flotilla-build-features = {workspace = true}
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"
+
+[dev-dependencies]
+tokio = {workspace = true, features = ["full", "test-util"]}

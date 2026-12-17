@@ -1,0 +1,36 @@
+[package]
+name = "flotilla-vessel-delivery"
+version = "0.1.0"
+edition = "2021"
+description = "Vessel delivery (#3956): the lowering vocabulary, the pure planner and the one executor over the vessel agent"
+license = "Apache-2.0 OR MIT"
+
+[dependencies]
+async-trait = {workspace = true}
+flotilla-environment = {workspace = true}
+tracing = {workspace = true, default-features = true}
+
+[dev-dependencies]
+flotilla-provider-runtime = {workspace = true}
+flotilla-resources = {workspace = true}
+hegeltest = {workspace = true}
+tempfile = {workspace = true}
+# `test-util` is unused here, but keeps the test-graph tokio features aligned with the
+# workspace for ci/build-graph/check.py.
+tokio = {workspace = true, features = ["full", "macros", "rt", "test-util"]}
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"
+
+[target.'cfg(not(target_arch = "wasm32"))'.build-dependencies]
+proc-macro2 = {workspace = true, features = ["default", "proc-macro"]}
+quote = {workspace = true, features = ["default", "proc-macro"]}
+syn = {workspace = true, features = ["extra-traits", "fold", "full", "visit", "visit-mut"]}
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+libc = {workspace = true, features = ["extra_traits"]}
+smallvec = {workspace = true, features = ["const_generics", "const_new"]}
