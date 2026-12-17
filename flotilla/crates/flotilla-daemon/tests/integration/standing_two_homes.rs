@@ -153,10 +153,7 @@ async fn live_generations(daemon: &TestDaemon, ensure: &str) -> Vec<Generation> 
         .await
         .into_iter()
         .filter(|convoy| ensured_from(convoy, ensure) && live(convoy))
-        .map(|convoy| {
-            let home = convoy.metadata.annotations.get(ORIGIN_ROOT_ANNOTATION).cloned().unwrap_or_else(|| daemon.home());
-            (convoy.metadata.name, home)
-        })
+        .map(|convoy| generation_of(daemon, &convoy))
         .collect();
     names.sort();
     names.dedup();
