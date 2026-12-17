@@ -121,9 +121,10 @@ async fn assert_independent_placement_snapshots(factory: &dyn EnsureScenarioCont
     first.reconcile_convoy_ensures_once("flotilla").await.expect("first admission");
     if replica_before_admission {
         replicate(&first, &second);
-        // The first origin's live launch holds the role wherever it is seen.
-        let refused = second.reconcile_convoy_ensures_once("flotilla").await.expect_err("a second live launch of the role");
-        assert!(refused.contains("already exists"), "{refused}");
+        // The first origin's live launch holds the role wherever it is seen: no second launch is
+        // admitted beside it (#4861).
+        second.reconcile_convoy_ensures_once("flotilla").await.expect("the role is held");
+        assert!(second_reads.listed::<ResourceConvoy>().local("flotilla").await.expect("second convoys").is_empty(), "no second launch");
         return;
     }
     second.reconcile_convoy_ensures_once("flotilla").await.expect("second admission");

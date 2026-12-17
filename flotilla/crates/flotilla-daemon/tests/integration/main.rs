@@ -25,6 +25,7 @@ mod project_home;
 mod project_rekey;
 mod reconciled_remote_turn;
 mod session_logs;
+mod standing_two_homes;
 mod test_daemon;
 #[path = "../../../../tests/support/integration_modules.rs"]
 mod test_module_registration;

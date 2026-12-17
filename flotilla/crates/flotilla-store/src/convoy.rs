@@ -114,11 +114,38 @@ impl<'a> ConvoyName<'a> {
         }
     }
 
+    /// The record names this name may name by name: a launch `<role>#<n>` in a project is named
+    /// by its role's address (`project:P/convoy:R#n`), so that record answers first, then the
+    /// record of the name itself (#4861). Any other name is its one record.
+    pub fn records(&self) -> Vec<String> {
+        let standing = self.project.zip(flotilla_resources::convoy::engine::split_launch(self.name)).and_then(|(project, (of, n))| {
+            // A launch of an address is already named by its record.
+            (!of.contains(':'))
+                .then(|| flotilla_resources::convoy::engine::standing_name(project, of).ok())
+                .flatten()
+                .map(|of| format!("{of}#{n}"))
+        });
+        standing.into_iter().chain([self.name.to_owned()]).collect()
+    }
+
+    /// Every copy of each record [`Self::records`] names, read by name.
+    pub async fn named_copies(
+        &self,
+        convoys: &dyn crate::kind_ports::KindQueried<flotilla_resources::Convoy>,
+        namespace: &str,
+    ) -> Result<Vec<flotilla_resources::ReadResourceObject<flotilla_resources::Convoy>>, String> {
+        let mut copies = Vec::new();
+        for record in self.records() {
+            copies.extend(convoys.get_all(namespace, &record).await.map_err(|error| error.to_string())?);
+        }
+        Ok(copies)
+    }
+
     /// The indexed selection of every convoy this name may answer with: the convoys holding the
     /// role in the project, and the record of that name.
     pub fn query(&self) -> crate::StoreQuery {
         if !self.may_name_role() {
-            return crate::StoreQuery::names([self.name.to_owned()], true);
+            return crate::StoreQuery::names(self.records(), true);
         }
         let mut labels = BTreeMap::from([(flotilla_resources::ROLE_LABEL.to_owned(), self.name.to_owned())]);
         if let Some(project) = self.project {
@@ -200,8 +227,10 @@ impl<'a> ConvoyName<'a> {
             if !ended.is_empty() {
                 ended
             } else {
-                let named =
-                    |identity: &ConvoyIdentity<'_>| identity.record == self.name && (self.project.is_none() || in_project(identity));
+                let records = self.records();
+                let named = |identity: &ConvoyIdentity<'_>| {
+                    records.iter().any(|record| record == identity.record) && (self.project.is_none() || in_project(identity))
+                };
                 identities.iter().enumerate().filter(|(_, identity)| named(identity)).map(|(index, _)| index).collect()
             }
         };
@@ -242,7 +271,7 @@ impl<'a> ConvoyName<'a> {
         }
         // A launch's name is placed by its record, read by name: no launch is read by its role.
         let mut rows = if !self.may_name_role() {
-            convoys.get_all(namespace, self.name).await.map_err(|error| error.to_string())?
+            self.named_copies(convoys, namespace).await?
         } else {
             convoys.query(namespace, &self.query()).await.map_err(|error| error.to_string())?
         };
@@ -305,7 +334,7 @@ impl<'a> ConvoyName<'a> {
         if let Some(selected) = self.select(&rows)? {
             return Ok(Some(selected.clone()));
         }
-        let copies = convoys.get_all(namespace, self.name).await.map_err(|error| error.to_string())?;
+        let copies = self.named_copies(convoys, namespace).await?;
         Ok(self.select(&copies)?.cloned())
     }
 }
@@ -589,6 +618,30 @@ mod lookup_tests {
         ] {
             assert_eq!(lookup(&identities, address), Ok(record.map(str::to_owned)), "{address}");
         }
+    }
+
+    // Behaviour (#4861): while two live launches hold one standing role, the role's address is
+    // refused naming each launch's record, and each name the refusal or a row prints names its
+    // launch back: the record as listed, the launch's canonical address (`R%23<n>` under its
+    // project) and `R#<n>@P`, which that address is sent as.
+    #[test]
+    fn each_launch_of_a_role_held_twice_is_named_by_what_is_printed_of_it() {
+        let (one, two) = ("project:wheelhouse/convoy:governor#26222", "project:wheelhouse/convoy:governor#6641");
+        let identities = [holder(one, "governor", "wheelhouse", false), holder(two, "governor", "wheelhouse", false)];
+        let refused = lookup(&identities, "project:wheelhouse/convoy:governor").unwrap_err();
+        assert_eq!(refused, format!("convoy `governor@wheelhouse` is held by several records; name one by its record: {one}, {two}"));
+        for (record, n) in [(one, "26222"), (two, "6641")] {
+            let typed = [record.to_owned(), format!("governor#{n}@wheelhouse")];
+            for name in &typed {
+                let selected = ConvoyName::parse(name).select_indices(&identities).unwrap();
+                assert_eq!(selected.iter().map(|index| identities[*index].record).collect::<Vec<_>>(), [record], "{name}");
+            }
+            assert_eq!(lookup(&identities, &format!("project:wheelhouse/convoy:governor%23{n}")), Ok(Some(record.to_owned())));
+            // Under another project the launch names nothing.
+            assert_eq!(lookup(&identities, &format!("project:other/convoy:governor%23{n}")), Ok(None));
+        }
+        assert_eq!(ConvoyName::parse("governor#6641@wheelhouse").records(), [two, "governor#6641"]);
+        assert_eq!(ConvoyName::parse("governor@wheelhouse").records(), ["governor"]);
     }
 
     // Behaviour (#4272): a record named like a role does not answer for that role while a convoy
