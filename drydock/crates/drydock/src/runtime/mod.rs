@@ -306,6 +306,14 @@ impl Runtime {
     pub async fn credential(&self, p: &str, value: Secret) -> Result<()> {
         let instance = self.instance(p).await?;
         let mut auth = instance.auth.recover();
+        // A rejected credential stays rejected until a different one arrives: the
+        // same value again would only be sent back to the vendor to be refused.
+        // The host supervisor redelivers a credential whose provider reports it
+        // missing on every refresh, which polled a rejecting vendor once a
+        // second (#4862).
+        if auth.rejected && auth.credentials.token() == Some(&value) {
+            return Ok(());
+        }
         let before = instance.readiness(&auth);
         self.diagnostic_secrets.recover().remember(p, value.clone());
         auth.credentials = Credentials::new(Some(value));

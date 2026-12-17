@@ -480,6 +480,46 @@ mod operation_tests {
         host.shutdown(async {}).await;
     }
 
+    // Polling at edges (#4862): once the vendor rejects the held credential,
+    // delivering the same value again neither clears the rejection nor wakes the
+    // observer, so no call reaches the vendor; a different value resumes calls.
+    #[tokio::test(start_paused = true)]
+    async fn a_rejected_credential_redelivered_unchanged_stays_rejected() {
+        let host = Runtime::new(reference::registry());
+        let config = serde_json::from_value(serde_json::json!({
+            "providers": {"a": {"module":"reference", "settings":{}}}
+        }))
+        .unwrap();
+        host.configure(ConfigUpdate::Replace(config)).await.unwrap();
+        for task in host.tasks.recover().drain(..) {
+            task.abort();
+        }
+        host.credential("a", Secret::new("token")).await.unwrap();
+        let instance = host.instance("a").await.unwrap();
+        let rejected: Result<()> = instance
+            .call_with_budget(Gate::List, true, None, |_, _| async { Err(ProtocolError::CredentialRejected { reason: "rejected".into() }) })
+            .await;
+        assert!(matches!(rejected, Err(ProtocolError::CredentialRejected { .. })));
+        let mut changes = instance.credential_changes.subscribe();
+        changes.mark_unchanged();
+
+        for _ in 0..3 {
+            host.credential("a", Secret::new("token")).await.unwrap();
+            assert!(!changes.has_changed().unwrap(), "an unchanged credential must not wake the observer");
+            let result: Result<()> = instance
+                .call_with_budget(Gate::List, true, None, |_, _| async { panic!("a rejected credential must not reach the vendor") })
+                .await;
+            assert!(matches!(result, Err(ProtocolError::CredentialRejected { .. })), "{result:?}");
+        }
+
+        host.credential("a", Secret::new("replacement")).await.unwrap();
+        assert!(changes.has_changed().unwrap());
+        assert!(!instance.auth.recover().rejected);
+        let resumed: Result<()> = instance.call_with_budget(Gate::List, true, None, |_, _| async { Ok(()) }).await;
+        assert!(resumed.is_ok(), "{resumed:?}");
+        host.shutdown(async {}).await;
+    }
+
     #[test]
     fn active_shared_values_do_not_consume_history() {
         let mut secrets = DiagnosticSecrets::default();
