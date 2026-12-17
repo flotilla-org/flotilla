@@ -107,8 +107,10 @@ missed. It appends its status to `$FLEET_ROOT/follow-status.log` instead of
 posting to ntfy. `fleet-install
 channel <name>` and `status` read the same directory. The staging lane follows
 this way ([Staging lane](staging-lane.md)). An installer older than these keys
-refuses the configuration, so a host following a source directory must not be
-rolled back below the generation that introduced them while its follower runs.
+refuses the configuration. Before rolling such a host back below the generation
+that introduced them, disable its follower (`systemctl --user disable --now
+fleet-follow.service`): the older installer starts an enabled follower after it
+installs, and that follower fails on every restart.
 
 `after_install` runs after each `HEALTHY` follower install, with
 `FLEET_GENERATION`, `FLEET_CHANNEL` and `FLEET_SEQUENCE` set. Its exit status and

@@ -42,11 +42,15 @@ minutes):
 1. the daemon answers and names its local Host;
 2. the peer's Host is replicated here, and this one there;
 3. the seed host (b3) applies the dummy catalog once (the `fleet` Project, the
-   dummy forge and repository, the workflows; not its standing governor), and
-   every host applies a `dummy-crews-<host>` FulfilmentKind placing on itself;
-4. a `dummy-coder` convoy is dispatched on `fleet` onto that kind;
+   dummy forge and repository, the workflows; not its standing governor), with
+   its plain FulfilmentKind as `dummy-crews-<seed host>`;
+4. a `dummy-coder` convoy is dispatched on `fleet` onto that kind. Crews run on
+   the seed host only: each daemon's dummy forge is its own, and the Forge's home
+   (the seed host) observes its own, so a crew elsewhere would open its change
+   request where nobody observes it;
 5. its crew opens a change request on the dummy forge, the change request
-   merges, and the convoy reaches phase `Landed`;
+   merges, and the convoy reaches phase `Landed` with disposition `merged`, a kept
+   `pr` promise, and the seed host observing that change request merged;
 6. the peer holds a replica of the convoy, `Landed`.
 
 Each run writes `~/staging-lane/results/<time>-<host>.json`.
@@ -74,9 +78,11 @@ Run the scenario by hand with `ssh b3 '~/staging-lane/bin/scenario'`.
 
 ## Mixed builds and rollback
 
-The lane can hold one host on an older generation: install it by name with that
-generation's own installer (`fleet-install --from ~/staging-lane/source/packages
-<generation>`) and leave its follower stopped, since an installer older than
-`source_dir` refuses the follow configuration. Roll a host back with
-`fleet-install --rollback --reason WHY` or a named install of the older
-generation, over the store the newer build wrote; then run the scenario.
+The lane can hold one host on an older generation: disable its follower
+(`systemctl --user disable --now fleet-follow.service`), since an installer older
+than `source_dir` refuses the follow configuration, then install the generation by
+name with its own installer (`fleet-install --rollback --reason WHY --from
+~/staging-lane/source/packages <generation>`). To rejoin, install the channel with
+a current installer (`~/staging-lane/bin/installer/fleet-install channel
+staging`), then `systemctl --user enable --now fleet-follow.service`. A rollback runs
+over the store the newer build wrote; run the scenario after it on both hosts.
