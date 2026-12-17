@@ -413,13 +413,6 @@ class FollowTests(unittest.TestCase):
             staged.replace(source / "channels/dev.json")
         return move
 
-    def wait_for(self, predicate, what):
-        for _ in range(WAIT * 10):
-            if predicate():
-                return
-            threading.Event().wait(0.1)
-        self.fail(f"timed out waiting for {what}")
-
     def test_follower_reads_a_local_source_directory_and_runs_its_after_install_command(self):
         marker = self.home / "after-install.log"
         hook = self.home / "after-install"
@@ -430,22 +423,34 @@ class FollowTests(unittest.TestCase):
         output = self.install("channel", "dev")
         self.assertIn(f"channel dev sequence 1 names {GENERATION_ONE}", output)
         self.assertEqual(self.current(), GENERATION_ONE)
-        follower = self.follow()
-        self.wait_for(lambda: "following channel dev on" in Path(follower.log.name).read_text(), "the follower to start")
+        follower = subprocess.Popen([INSTALLER, "follow", "dev"], env=self.environment(), stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, text=True)
+        self.followers.append(follower)
+        lines = queue.Queue()
+        threading.Thread(target=lambda: [lines.put(line) for line in follower.stdout], daemon=True).start()
+
+        def until(text):
+            seen = []
+            while text not in (line := lines.get(timeout=WAIT)):
+                seen.append(line)
+            return seen
+
+        until("following channel dev on")
         move(2, GENERATION_TWO)
         # Moving the file alone wakes nothing: the publisher signals the follower.
         follower.send_signal(signal.SIGUSR1)
+        # It installs, then runs the new generation's installer, which follows again.
+        until("following channel dev on")
         status = self.fleet_root / "follow-status.log"
-        self.wait_for(lambda: status.exists() and "HEALTHY" in status.read_text(), "the follower's status")
         self.assertEqual(self.current(), GENERATION_TWO)
         self.assertIn(f"HEALTHY: generation {GENERATION_TWO} from channel dev sequence 2 is installed", status.read_text())
         self.assertIn("passed:\nscenario passed", status.read_text())
         self.assertEqual(marker.read_text(), f"dev 2 {GENERATION_TWO}\n")
         self.assertTrue(self.stand_in.reads.empty())
         self.assertTrue(self.stand_in.posts.empty())
-        # Terminated, the follower stops its source stream as it does an ntfy stream.
         follower.terminate()
         follower.wait(timeout=WAIT)
+        follower.stdout.close()
 
     def test_hold_file_pauses_following_until_released(self):
         self.install_from_channel(1, GENERATION_ONE)
