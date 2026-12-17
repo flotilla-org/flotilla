@@ -217,6 +217,14 @@ def inspect_inner_tar(tar_bytes, platform, sources):
                 sources,
                 f"{platform} candidate manifest",
             )
+            # Every raclette release tool, so a stale copy refuses here, before anything is
+            # published, rather than at finalization (#4862).
+            try:
+                validation.require_current_release_tools(
+                    manifest, "lab-fleet-promote", __file__,
+                    ("lab-fleet-promote-follow", "lab-fleet-finalize-darwin"), sources["flotilla"])
+            except validation.ValidationError as error:
+                raise PromotionError(str(error)) from error
             protocol_version = manifest.get("peer_protocol_version")
             if not isinstance(protocol_version, int) or isinstance(protocol_version, bool) or protocol_version <= 0:
                 raise PromotionError(f"{platform} candidate has an invalid peer_protocol_version")

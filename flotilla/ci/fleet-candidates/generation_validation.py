@@ -1134,26 +1134,24 @@ def release_tool_digests(directory):
     return {name: hashlib.sha256((directory / name).read_bytes()).hexdigest() for name in RELEASE_TOOLS}
 
 
-def stale_release_tools(manifest, directory, names):
-    """Each of `names` in `directory` whose bytes differ from the candidate's record.
+def stale_release_tools(manifest, installed):
+    """Each installed release tool whose bytes differ from the candidate's record.
 
-    A candidate built before the record existed (no `release_tools`) is not
-    checked: an empty list. A named tool missing from `directory` is stale only
-    when it is the running tool or this module; the others are checked when the
-    host has them.
+    `installed` maps a tool name to `(path, required)`. A candidate built before
+    the record existed (no `release_tools`) is not checked. A missing tool is
+    stale only when `required`; the others are checked where the host has them.
     """
     recorded = manifest.get("release_tools") if isinstance(manifest, dict) else None
     if recorded is None:
         return []
     if not isinstance(recorded, dict):
         raise ValidationError("candidate release_tools must be an object")
-    directory = Path(directory)
     stale = []
-    for name, required in names:
+    for name, (path, required) in installed.items():
         want = recorded.get(name)
         if not isinstance(want, str) or not DIGEST_PATTERN.fullmatch(want):
             raise ValidationError(f"candidate release_tools has no digest for {name}")
-        path = directory / name
+        path = Path(path)
         if not path.is_file():
             if required:
                 stale.append(f"{path}: missing, candidate sha256={want}")
@@ -1164,12 +1162,14 @@ def stale_release_tools(manifest, directory, names):
     return stale
 
 
-def require_current_release_tools(manifest, running, others=(), commit=None):
-    """Refuse when `running` (a tool's own `__file__`), this module, or `others`
-    beside it differ from the tools the candidate was built with."""
+def require_current_release_tools(manifest, tool, running, others=(), commit=None):
+    """Refuse when the running tool (`tool`, at `running`), this module, or the
+    `others` installed beside the tool differ from the tools the candidate was
+    built with (#4862)."""
     running = Path(running).resolve()
-    names = [(running.name, True), ("generation_validation.py", True)] + [(name, False) for name in others]
-    stale = stale_release_tools(manifest, running.parent, names)
+    installed = {tool: (running, True), "generation_validation.py": (Path(__file__).resolve(), True)}
+    installed.update({name: (running.parent / name, False) for name in others})
+    stale = stale_release_tools(manifest, installed)
     if stale:
         source = f"flotilla {commit}" if commit else "the candidate's flotilla commit"
         raise ValidationError(

@@ -467,6 +467,10 @@ export FLEET_RJW_SKILLS_SHA="$rjw_skills_sha"
 export FLEET_PROTOCOL_VERSION="$protocol_version"
 # The built source's guest composition declaration (#3874), embedded in the catalog.
 export FLEET_GUEST_LAYERS="$flotilla_root/stdlib/guest-layers"
+# The release tools at the built commit, which promote, sign and finalize check their host's
+# copies against before they process this candidate (#4862).
+FLEET_RELEASE_TOOLS="$(python3 "$(dirname "$0")/generation_validation.py" release-tools "$flotilla_root/ci/fleet-candidates")"
+export FLEET_RELEASE_TOOLS
 python3 - <<'PY'
 import hashlib
 import json
@@ -515,6 +519,7 @@ manifest = {
     "guest_tools_cohort": cohort,
     "peer_protocol_version": int(os.environ["FLEET_PROTOCOL_VERSION"]),
     "signed": False,
+    "release_tools": json.loads(os.environ["FLEET_RELEASE_TOOLS"]),
     "files": files,
 }
 (bundle / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
