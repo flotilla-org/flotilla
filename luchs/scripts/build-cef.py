@@ -98,8 +98,9 @@ def main():
             '-j', str(args.jobs),
         ], check=True)
     env = dict(os.environ, CEF_ROOT=str(sdk), CEF_WRAPPER_LIB=str(wrapper))
+    # Only luchs: in the monorepo tree the workspace holds every project.
     subprocess.run([
-        'cargo', 'build', '--release', '--locked', '--features', 'cef',
+        'cargo', 'build', '--release', '--locked', '-p', 'luchs', '--features', 'cef',
         '--target-dir', str(args.target_dir),
     ], cwd=ROOT, env=env, check=True)
     contents = bundle / 'Contents'
