@@ -599,10 +599,10 @@ validator and the bootstrap the same way before it signs. A refusal names each
 stale file, both digests and the commit to reinstall from. Candidates built
 before the record are not checked.
 
-The read-only gate hashes raclette's `/usr/local/sbin/lab-fleet-promote`,
-`lab-fleet-finalize-darwin`, and `generation_validation.py` via
+The read-only gate hashes raclette's `/usr/local/sbin/lab-release-bootstrap`,
+`lab-fleet-promote-follow`, and `generation_validation.py` via
 `ssh silo 'qm guest exec 106 ...'`, and comte's
-`~/.local/libexec/lab-darwin-sign` and `generation_validation.py` via `ssh comte`.
+`~/.local/libexec/lab-release-bootstrap` via `ssh comte`.
 Each must match `ci/fleet-candidates/` in the generation source checkout.
 A refusal names the remote file and installed and generation SHA256 values.
 Missing files and remote failures refuse too. SSH uses a ten-second connect

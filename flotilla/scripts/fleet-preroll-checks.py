@@ -97,8 +97,8 @@ def check_cleat_pairing(root, generation, manifest, git):
 def check(root, generation, run, manifest=None, git=cleat_pairing.git_run):
     errors = check_cleat_pairing(root, generation, manifest, git) if manifest else []
     for host, names, directory in [
-        ('raclette', ['lab-fleet-promote', 'lab-fleet-promote-follow', 'lab-fleet-finalize-darwin', 'generation_validation.py'], '/usr/local/sbin/'),
-        ('comte', ['lab-darwin-sign', 'generation_validation.py'], '~/.local/libexec/'),
+        ('raclette', ['lab-release-bootstrap', 'lab-fleet-promote-follow', 'generation_validation.py'], '/usr/local/sbin/'),
+        ('comte', ['lab-release-bootstrap'], '~/.local/libexec/'),
     ]:
         # Operator-owned lab tools are only read: never repaired.
         errors += check_files(host, [root / 'ci/fleet-candidates' / n for n in names],

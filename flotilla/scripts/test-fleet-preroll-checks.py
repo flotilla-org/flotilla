@@ -24,8 +24,8 @@ class Refusals(unittest.TestCase):
     # Contract: matching copies pass; every installed lab file drift refuses and names both hashes.
     def test_lab_matrix(self):
         self.assertEqual(self.run_check(), [])
-        for host, names in [('raclette', ['lab-fleet-promote', 'lab-fleet-promote-follow', 'lab-fleet-finalize-darwin', 'generation_validation.py']),
-                            ('comte', ['lab-darwin-sign', 'generation_validation.py'])]:
+        for host, names in [('raclette', ['lab-release-bootstrap', 'lab-fleet-promote-follow', 'generation_validation.py']),
+                            ('comte', ['lab-release-bootstrap'])]:
             for name in names:
                 with self.subTest(host=host, name=name):
                     errors = self.run_check((host, name))
@@ -138,9 +138,9 @@ class Refusals(unittest.TestCase):
             fixture = Path(directory)
             files = {
                 'raclette': [('usr/local/sbin/' + name, ROOT / 'ci/fleet-candidates' / name) for name in
-                             ['lab-fleet-promote', 'lab-fleet-promote-follow', 'lab-fleet-finalize-darwin', 'generation_validation.py']],
+                             ['lab-release-bootstrap', 'lab-fleet-promote-follow', 'generation_validation.py']],
                 'comte': [('.local/libexec/' + name, ROOT / 'ci/fleet-candidates' / name) for name in
-                          ['lab-darwin-sign', 'generation_validation.py']],
+                          ['lab-release-bootstrap']],
             }
             for host, pairs in files.items():
                 for name, source in pairs:
@@ -166,10 +166,10 @@ class Refusals(unittest.TestCase):
                 return subprocess.run(command, text=True, capture_output=True)
             result = invoke()
             self.assertEqual(result.returncode, 0, result.stderr)
-            (fixture / 'comte/.local/libexec/lab-darwin-sign').write_bytes(b'old signer')
+            (fixture / 'comte/.local/libexec/lab-release-bootstrap').write_bytes(b'old bootstrap')
             result = invoke()
             self.assertEqual(result.returncode, 1)
-            self.assertIn('lab-darwin-sign: installed sha256=', result.stderr)
+            self.assertIn('lab-release-bootstrap: installed sha256=', result.stderr)
 
 
 if __name__ == '__main__':
