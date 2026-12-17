@@ -48,9 +48,15 @@ def cli(*args, timeout=60):
 
 
 def peer_cli(peer, *args, timeout=60):
-    command = " ".join(shlex.quote(part) for part in ["env", "FLOTILLA_CONTAINED_HOST_DAEMON=1", "~/.local/bin/flotilla", "--json", *args])
-    return run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", peer, command.replace("'~/.local/bin/flotilla'", "~/.local/bin/flotilla")],
-               timeout=timeout)
+    command = " ".join(["FLOTILLA_CONTAINED_HOST_DAEMON=1", "~/.local/bin/flotilla", "--json", *(shlex.quote(part) for part in args)])
+    return run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", peer, command], timeout=timeout)
+
+
+def named(lister, kind, name):
+    """The record of `kind` called `name` this daemon holds, its own or a replica, or None."""
+    code, out, _ = lister("resource", "list", kind)
+    found = [record["object"] for record in records(out) if record["object"]["metadata"]["name"] == name] if code == 0 else []
+    return found[0] if found else None
 
 
 def records(output):
@@ -112,22 +118,16 @@ class Scenario:
             return names[0] if len(names) == 1 else None
         self.peer_host = until(self.deadline, peer_host, f"the peer {peer}'s local Host")
 
-        def holds(lister, name):
-            def check():
-                code, out, _ = lister("resource", "get", "Host", name, "--include-replicas")
-                return code == 0 and any(record["object"]["metadata"]["name"] == name for record in records(out))
-            return check
-        until(self.deadline, holds(cli, self.peer_host), f"a replica of the peer's Host {self.peer_host} here")
-        until(self.deadline, holds(lambda *args: peer_cli(peer, *args), self.host), f"a replica of this Host {self.host} on {peer}")
+        until(self.deadline, lambda: named(cli, "Host", self.peer_host), f"a replica of the peer's Host {self.peer_host} here")
+        until(self.deadline, lambda: named(lambda *args: peer_cli(peer, *args), "Host", self.host),
+              f"a replica of this Host {self.host} on {peer}")
         return f"{self.host} <-> {self.peer_host}"
 
     def seed(self):
         kind = f"dummy-crews-{self.lane['name']}"
         applied = []
-        code, out, _ = cli("resource", "get", "FulfilmentKind", kind, "--include-replicas")
-        have_kind = code == 0 and bool(records(out))
-        code, out, _ = cli("resource", "get", "Project", FLEET_PROJECT, "--include-replicas")
-        have_project = code == 0 and bool(records(out))
+        have_kind = named(cli, "FulfilmentKind", kind) is not None
+        have_project = named(cli, "Project", FLEET_PROJECT) is not None
         if (self.lane.get("seed") and not have_project) or not have_kind:
             emitter = self.catalog_emitter()
             with tempfile.TemporaryDirectory(prefix="lane-catalog.") as directory:
@@ -137,7 +137,9 @@ class Scenario:
                 for path in out.split():
                     document = json.loads(Path(path).read_text())
                     if document["kind"] == "FulfilmentKind":
-                        if have_kind:
+                        # Only the plain per-vessel kind, renamed per host; a kind granting more
+                        # (the feeder or cloud kinds) is not the minimal fulfilment admission takes.
+                        if have_kind or document["metadata"]["name"] != "dummy-crews":
                             continue
                         document["metadata"]["name"] = kind
                         Path(path).write_text(json.dumps(document))
@@ -149,15 +151,9 @@ class Scenario:
                     if code:
                         raise StepFailed(f"applying {document['kind']} {document['metadata']['name']} failed: {err.strip()}")
                     applied.append(f"{document['kind']}/{document['metadata']['name']}")
-
-        def ready():
-            code, out, _ = cli("resource", "get", "Host", self.host)
-            for record in records(out):
-                facts = ((record["object"].get("status") or {}).get("fulfilment_facts") or {}).get(kind) or {}
-                if "dummy" in (facts.get("harnesses") or {}):
-                    return True
-            return False
-        until(self.deadline, ready, f"Host {self.host} reporting the dummy harness for {kind}")
+        # The non-seed host waits for the seed host's catalog to replicate here.
+        until(self.deadline, lambda: named(cli, "Project", FLEET_PROJECT), f"the {FLEET_PROJECT} Project here")
+        until(self.deadline, lambda: named(cli, "WorkflowTemplate", TEMPLATE), f"the {TEMPLATE} WorkflowTemplate here")
         self.kind = kind
         return f"applied {', '.join(applied) or 'nothing (already seeded)'}"
 
@@ -174,16 +170,24 @@ class Scenario:
     def dispatch(self):
         stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d%H%M%S")
         self.convoy = f"lane-{self.lane['name']}-{stamp}"
-        code, out, err = cli("convoy", self.convoy, "create", "--template", TEMPLATE, "--project", FLEET_PROJECT,
-                             "--ref", f"dummy/{self.convoy}", "--fulfilment", self.kind, timeout=120)
-        if code:
-            raise StepFailed(f"convoy create refused: {(err or out).strip()[-600:]}")
+        refusal = []
+
+        def create():
+            code, out, err = cli("convoy", self.convoy, "create", "--template", TEMPLATE, "--project", FLEET_PROJECT,
+                                 "--ref", f"dummy/{self.convoy}", "--fulfilment", self.kind, timeout=120)
+            if code == 0 or named(cli, "Convoy", self.convoy):
+                return True
+            refusal[:] = [(err or out).strip()[-600:]]
+            return False
+        try:
+            until(min(self.deadline, time.monotonic() + 180), create, f"convoy {self.convoy} created", interval=10)
+        except StepFailed as error:
+            raise StepFailed(f"{error}; last refusal: {refusal[0] if refusal else '-'}") from None
         return self.convoy
 
     def convoy_status(self, lister):
-        code, out, _ = lister("resource", "get", "Convoy", self.convoy, "--include-replicas")
-        found = records(out) if code == 0 else []
-        return (found[0]["object"].get("status") or {}) if found else None
+        record = named(lister, "Convoy", self.convoy)
+        return (record.get("status") or {}) if record else None
 
     def lands(self):
         def landed():

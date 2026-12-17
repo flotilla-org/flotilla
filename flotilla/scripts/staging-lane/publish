@@ -35,17 +35,20 @@ done
 here=$(cd "$(dirname "$0")" && pwd)
 flotilla_root=$(cd "$here/../.." && pwd)
 
+# No macOS metadata in the archives when publishing from a Mac (bsdtar).
+tar_flags=()
+if tar --version 2>/dev/null | grep -q bsdtar; then tar_flags=(--no-xattrs --no-mac-metadata); fi
 started=$(date +%s)
 for host in $hosts; do
   ssh -o BatchMode=yes "$host" 'mkdir -p ~/staging-lane/source/packages ~/staging-lane/source/channels ~/staging-lane/bin/installer'
   if ! ssh -o BatchMode=yes "$host" "test -f ~/staging-lane/source/packages/$generation/generation.json"; then
-    tar -C "$packages" -cf - "$generation" \
+    tar ${tar_flags[@]+"${tar_flags[@]}"} -C "$packages" -cf - "$generation" \
       | ssh -o BatchMode=yes "$host" "rm -rf ~/staging-lane/source/packages/.incoming && mkdir ~/staging-lane/source/packages/.incoming \
           && tar -C ~/staging-lane/source/packages/.incoming -xf - && mv ~/staging-lane/source/packages/.incoming/$generation ~/staging-lane/source/packages/ \
           && rmdir ~/staging-lane/source/packages/.incoming"
   fi
   # The lane's scripts and the installer a first install runs, from the checkout publishing.
-  tar -C "$flotilla_root" -cf - scripts/staging-lane scripts/fleet-install ci/fleet-candidates/generation_validation.py \
+  tar ${tar_flags[@]+"${tar_flags[@]}"} -C "$flotilla_root" -cf - scripts/staging-lane scripts/fleet-install ci/fleet-candidates/generation_validation.py \
     | ssh -o BatchMode=yes "$host" 'rm -rf ~/staging-lane/.bin && mkdir ~/staging-lane/.bin && tar -C ~/staging-lane/.bin -xf - \
         && cp ~/staging-lane/.bin/scripts/staging-lane/* ~/staging-lane/bin/ \
         && cp ~/staging-lane/.bin/scripts/fleet-install ~/staging-lane/.bin/ci/fleet-candidates/generation_validation.py ~/staging-lane/bin/installer/ \
