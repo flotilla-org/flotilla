@@ -9,6 +9,7 @@ services:
       args:
         FLOTILLA_BIN_DIR: ${FLOTILLA_BIN_DIR:-target/release}
         FLOTILLA_PROJECT_DIR: ${FLOTILLA_PROJECT_DIR:-.}
+        FLOTILLA_TREE_COMMIT: ${FLOTILLA_TREE_COMMIT:-}
     hostname: node-a
     volumes:
       - shared-keys:/shared-keys
@@ -23,6 +24,7 @@ services:
       args:
         FLOTILLA_BIN_DIR: ${FLOTILLA_BIN_DIR:-target/release}
         FLOTILLA_PROJECT_DIR: ${FLOTILLA_PROJECT_DIR:-.}
+        FLOTILLA_TREE_COMMIT: ${FLOTILLA_TREE_COMMIT:-}
     hostname: node-b
     volumes:
       - shared-keys:/shared-keys

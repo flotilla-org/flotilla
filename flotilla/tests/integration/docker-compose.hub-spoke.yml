@@ -14,6 +14,7 @@ services:
       args:
         FLOTILLA_BIN_DIR: ${FLOTILLA_BIN_DIR:-target/release}
         FLOTILLA_PROJECT_DIR: ${FLOTILLA_PROJECT_DIR:-.}
+        FLOTILLA_TREE_COMMIT: ${FLOTILLA_TREE_COMMIT:-}
     image: flotilla-base
 
   workstation:

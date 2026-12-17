@@ -33,6 +33,10 @@ links (the `fearnought` pin):
 - For a Git dependency: its repository, the commit `Cargo.lock` holds, and an
   empty directory (the repository's root).
 - For a package of the workspace, as in the monorepo tree (#4791):
-  flotilla-org/flotilla, the tree's last commit that touched the package,
-  anything it compiles, or `Cargo.lock`, and the package's project directory
-  with a trailing slash (`fearnought/`).
+  flotilla-org/flotilla, the tree commit `FLOTILLA_TREE_COMMIT` names, else the
+  tree's last commit that touched the package, anything it compiles, or
+  `Cargo.lock`, and the package's project directory with a trailing slash
+  (`fearnought/`). A build from a tree without its Git history names the
+  commit it compiles in `FLOTILLA_TREE_COMMIT` (#4859): the Docker integration
+  image's build and the fleet candidate build both do; without either, the
+  build fails naming the variable.

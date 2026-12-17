@@ -20,8 +20,34 @@ env:
   GIT_SSH_COMMAND: "ssh -o BatchMode=yes -o ConnectTimeout=5 -o ConnectionAttempts=1"
 
 jobs:
+  # Cleat's selection, as the GitHub workflows gate theirs (#4859). The mirror runs this on every
+  # push to the tree's main, so a push compares with its previous head (a pull request with its
+  # base): the Darwin job runs only when the push changed cleat's inputs or this workflow. The
+  # gate asks Cargo for the workspace's graph, and only the Darwin runner has Cargo.
+  select:
+    name: 'cleat: select'
+    runs-on: darwin-aarch64
+    timeout-minutes: 10
+    outputs:
+      selected: ${{ steps.gate.outputs.selected }}
+    steps:
+      - name: Check out the repository
+        uses: https://data.forgejo.org/actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - id: gate
+        shell: bash
+        env:
+          EVENT: ${{ forgejo.event_name }}
+          BASE: ${{ forgejo.event_name == 'pull_request' && forgejo.event.pull_request.base.sha || forgejo.event.before }}
+        run: bash flotilla/ci/affected/select-project.sh cleat
+
   darwin:
     name: 'cleat: Darwin build and test'
+    needs: select
+    if: needs.select.outputs.selected == 'true'
     runs-on: darwin-aarch64
     timeout-minutes: 90
     defaults:
