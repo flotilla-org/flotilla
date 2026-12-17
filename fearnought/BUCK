@@ -1,0 +1,2 @@
+load(":rust_crates.bzl", "rust_crates")
+rust_crates()

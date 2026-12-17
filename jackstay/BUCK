@@ -1,0 +1,10 @@
+load(":rust_crates.bzl", "rust_crates")
+rust_crates()
+
+cxx_library(
+    name = "jackstay-c",
+    exported_headers = {h.removeprefix("crates/jackstay/include/"): h for h in glob(["crates/jackstay/include/*.h"])},
+    header_namespace = "",
+    exported_deps = [":jackstay"],
+    visibility = ["PUBLIC"],
+)

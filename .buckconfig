@@ -1,0 +1,31 @@
+# Stage 2 kill-check 1 (#4863). Not for merge.
+[cells]
+root = .
+prelude = prelude
+toolchains = toolchains
+none = none
+
+[cell_aliases]
+config = prelude
+ovr_config = prelude
+fbcode = none
+fbsource = none
+fbcode_macros = none
+buck = none
+
+# The prelude bundled in the pinned buck2 binary (nixpkgs buck2 2026-11-01,
+# buck2 commit e8edae33cd7cbc6d042c58bb55a2a900ac6ad489).
+[external_cells]
+prelude = bundled
+
+[parser]
+target_platform_detector_spec = target:root//...->prelude//platforms:default
+
+[build]
+execution_platforms = prelude//platforms:default
+
+[project]
+ignore = .git, target, build, **/node_modules, **/target, **/.hegel
+
+[buck2]
+file_watcher = notify
