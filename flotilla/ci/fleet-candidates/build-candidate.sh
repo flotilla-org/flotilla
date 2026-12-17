@@ -85,6 +85,9 @@ build_typescript_host() {
     mkdir -p "$(dirname "$destination")"
     cp -R "$scratch/unpacked/package" "$destination"
     rm -rf "$destination/node_modules/.bin"
+    # pnpm's install-state files record when the install ran; node never reads them, and
+    # leaving them would make the drydock-host component differ on every build.
+    rm -f "$destination/node_modules/.modules.yaml" "$destination/node_modules/.pnpm-workspace-state-v1.json"
   )
 }
 
