@@ -1644,8 +1644,6 @@ FOLLOW_DEFAULTS = {
     # FLEET_CHANNEL and FLEET_SEQUENCE set; its exit status is posted with the result. Empty runs none.
     "after_install": "",
 }
-# How often a follower reading a local `source_dir` looks at its channel file: a stat, no network.
-SOURCE_DIR_POLL_SECONDS = 2
 # ntfy sends a keepalive every 45 seconds by default: a stream silent for longer has dropped.
 NTFY_SILENCE_SECONDS = 150
 NTFY_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -1765,26 +1763,6 @@ def copy_channel(source, destination, etag=""):
         return signature
     except OSError as error:
         raise ValidationError(f"channel file {source} cannot be read: {error}") from error
-
-
-def source_dir_events(path, interval=SOURCE_DIR_POLL_SECONDS):
-    """As ntfy_events, for a channel file in a local source directory: ("open", None) at once, then
-    ("message", signature) each time the file is replaced or changed."""
-    def signature():
-        try:
-            return file_signature(path)
-        except FileNotFoundError:
-            return ""
-    last = signature()
-    parent = os.getppid()
-    yield "open", None
-    # The follower reading this stream is the parent: once it is gone, so is the stream.
-    while os.getppid() == parent:
-        time.sleep(interval)
-        current = signature()
-        if current != last:
-            last = current
-            yield "message", re.sub(r"[^A-Za-z0-9_-]", "_", current)[:64] or "removed"
 
 
 def validate_channel(document, name):
@@ -2263,12 +2241,6 @@ def main():
     helper.add_argument("source")
     helper.add_argument("destination")
     helper.add_argument("etag_file", nargs="?", default="")
-    helper = sub.add_parser("source-stream")
-    helper.add_argument("path")
-    helper = sub.add_parser("components")
-    helper.add_argument("release")
-    helper = sub.add_parser("component-digests")
-    helper.add_argument("manifest")
     helper = sub.add_parser("component-diff")
     helper.add_argument("current")
     helper.add_argument("incoming")
@@ -2373,14 +2345,6 @@ def main():
             etag = etag_path.read_text().strip() if etag_path and etag_path.exists() else ""
             copied = copy_channel(args.source, args.destination, etag)
             print("304" if copied is None else f"200 {copied}")
-        elif args.command == "source-stream":
-            for kind, message_id in source_dir_events(args.path):
-                print(kind if message_id is None else f"{kind} {message_id}", flush=True)
-        elif args.command == "components":
-            print(json.dumps(release_components(args.release), indent=2, sort_keys=True))
-        elif args.command == "component-digests":
-            print(json.dumps(component_digests(json.loads(Path(args.manifest).read_text()).get("files") or []),
-                             indent=2, sort_keys=True))
         elif args.command == "component-diff":
             changed, unchanged = component_diff(args.current, args.incoming)
             print("changed", *changed)

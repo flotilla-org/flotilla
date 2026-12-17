@@ -2,15 +2,16 @@
 """The staging lane's scenario: the health signal for one install, driven from outside.
 
 Everything goes through the installed `flotilla` CLI against this host's daemon, and the peer's
-through ssh, as an operator would. Steps, each with a deadline:
+through ssh, as an operator would. Nothing polls: each wait is `flotilla wait`, or a list
+followed by a watch from its cursor, and each has a deadline. Steps:
 
 1. this daemon answers and names its local Host;
 2. the peer's Host is replicated here, and this Host there (replication both ways);
 3. the dummy fleet is seeded: on the seed host the dummy catalog (without its standing governor),
    on every host a `dummy-crews-<host>` FulfilmentKind placing dummy vessels on itself;
 4. a `dummy-coder` convoy is dispatched on the Fleet project onto this host's FulfilmentKind;
-5. its crew opens a change request on the dummy forge and the convoy lands (phase Landed),
-   which needs the change request merged;
+5. its crew opens a change request on the dummy forge and the convoy lands (phase Landed,
+   disposition merged, its `pr` promise kept by an accepted change request);
 6. the peer holds a replica of the convoy, Landed.
 
 Writes ~/staging-lane/results/<time>-<host>.json with each step's outcome and exits 0 only if
@@ -19,8 +20,9 @@ every step passed.
 import argparse
 import datetime
 import json
+import math
 import os
-import re
+import selectors
 import shlex
 import subprocess
 import sys
@@ -32,56 +34,90 @@ LANE = Path.home() / "staging-lane"
 FLOTILLA = str(Path.home() / ".local/bin/flotilla")
 FLEET_PROJECT = "fleet"
 TEMPLATE = "dummy-coder"
-
-
-LAUNCH = re.compile(r"convoy-[0-9a-f]{32}#[0-9]+")
+# The catalog's plain per-vessel kind; the lane applies it under a per-host name.
+CATALOG_KIND = "dummy-crews"
+ROLE_LABEL = "flotilla.work/role"
+ENV = {**os.environ, "FLOTILLA_CONTAINED_HOST_DAEMON": "1"}
 
 
 class StepFailed(Exception):
     pass
 
 
-def run(argv, timeout=60):
-    result = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
-                            env={**os.environ, "FLOTILLA_CONTAINED_HOST_DAEMON": "1"})
-    return result.returncode, result.stdout, result.stderr
+class Daemon:
+    """The `flotilla` CLI against one host's daemon: this one, or the peer's over ssh."""
 
+    def __init__(self, peer=None):
+        self.peer = peer
 
-def cli(*args, timeout=60):
-    return run([FLOTILLA, "--json", *args], timeout=timeout)
+    def argv(self, args, limit):
+        # Every call is bounded where it runs: `timeout` ends a remote watch when ssh cannot.
+        command = ["timeout", str(max(1, math.ceil(limit))), FLOTILLA if not self.peer else "~/.local/bin/flotilla", "--json", *args]
+        if not self.peer:
+            return command
+        remote = " ".join(part if part.startswith("~/") else shlex.quote(part) for part in command)
+        return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", self.peer, f"FLOTILLA_CONTAINED_HOST_DAEMON=1 {remote}"]
 
+    def run(self, *args, limit=60):
+        result = subprocess.run(self.argv(args, limit), capture_output=True, text=True, timeout=limit + 15,
+                                stdin=subprocess.DEVNULL, env=ENV)
+        return result.returncode, result.stdout, result.stderr
 
-def peer_cli(peer, *args, timeout=60):
-    command = " ".join(["FLOTILLA_CONTAINED_HOST_DAEMON=1", "~/.local/bin/flotilla", "--json", *(shlex.quote(part) for part in args)])
-    return run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", peer, command], timeout=timeout)
+    def listed(self, kind):
+        """Every record of `kind` this daemon holds (its own and replicas), and the list's cursor."""
+        code, out, err = self.run("resource", "list", kind)
+        if code:
+            raise StepFailed(f"resource list {kind}{self.where()}: {(err or out).strip()[-400:]}")
+        document = json.loads(out)
+        return [record["object"] for record in document.get("records", []) if record.get("object")], document["cursor"]
 
+    def await_record(self, kind, matches, deadline, what):
+        """The first record of `kind` for which `matches` holds: listed now, or seen by a watch from the list's cursor."""
+        objects, cursor = self.listed(kind)
+        for item in objects:
+            if matches(item):
+                return item
+        return self.watch(kind, cursor, matches, deadline, what)
 
-def named(lister, kind, name):
-    """The record of `kind` called `name` this daemon holds, its own or a replica, or None."""
-    code, out, _ = lister("resource", "list", kind)
-    found = [record["object"] for record in records(out) if record["object"]["metadata"]["name"] == name] if code == 0 else []
-    return found[0] if found else None
-
-
-def records(output):
-    try:
-        return [record for record in json.loads(output).get("records", []) if record.get("object")]
-    except (json.JSONDecodeError, AttributeError):
-        return []
-
-
-def until(deadline, check, what, interval=2):
-    last = None
-    while True:
+    def watch(self, kind, cursor, matches, deadline, what):
+        limit = deadline - time.monotonic()
+        if limit <= 0:
+            raise StepFailed(f"{what}{self.where()}: not by the deadline")
+        process = subprocess.Popen(self.argv(["resource", "watch", kind, "--include-replicas", "--from-cursor", cursor], limit),
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, text=True, env=ENV)
+        selector = selectors.DefaultSelector()
+        selector.register(process.stdout, selectors.EVENT_READ)
         try:
-            value = check()
-        except subprocess.TimeoutExpired as error:
-            value, last = None, f"timed out: {error}"
-        if value:
-            return value
-        if time.monotonic() >= deadline:
-            raise StepFailed(f"{what}: not by the deadline{f' ({last})' if last else ''}")
-        time.sleep(interval)
+            while (remaining := deadline - time.monotonic()) > 0:
+                if not selector.select(remaining):
+                    break
+                line = process.stdout.readline()
+                if not line:
+                    break
+                for record in json.loads(line).get("records", []):
+                    item = record.get("object")
+                    if item and record.get("type") != "DELETED" and matches(item):
+                        return item
+            raise StepFailed(f"{what}{self.where()}: not by the deadline")
+        finally:
+            selector.close()
+            process.kill()
+            process.wait()
+
+    def wait(self, leaf, deadline, what):
+        limit = deadline - time.monotonic()
+        if limit <= 0:
+            raise StepFailed(f"{what}{self.where()}: not by the deadline")
+        code, out, err = self.run("wait", "--for", leaf, "--timeout", str(math.ceil(limit)), limit=limit)
+        if code:
+            raise StepFailed(f"{what}{self.where()}: {(err or out).strip()[-400:]}")
+
+    def where(self):
+        return f" on {self.peer}" if self.peer else ""
+
+
+def named(name):
+    return lambda item: item["metadata"]["name"] == name
 
 
 class Scenario:
@@ -89,6 +125,8 @@ class Scenario:
         self.lane = lane
         self.generation = generation
         self.deadline = time.monotonic() + deadline
+        self.here = Daemon()
+        self.there = Daemon(lane["peer"])
         self.steps = []
         self.launch = None
         self.started = datetime.datetime.now(datetime.timezone.utc)
@@ -98,68 +136,66 @@ class Scenario:
         try:
             detail = function()
             self.steps.append({"step": name, "passed": True, "seconds": round(time.monotonic() - began, 1), "detail": detail})
-            print(f"scenario: {name}: passed ({self.steps[-1]['seconds']}s) {detail if isinstance(detail, str) else ''}", flush=True)
-        except (StepFailed, subprocess.TimeoutExpired, OSError) as error:
+            print(f"scenario: {name}: passed ({self.steps[-1]['seconds']}s) {detail}", flush=True)
+        except (StepFailed, subprocess.TimeoutExpired, OSError, ValueError, KeyError) as error:
             self.steps.append({"step": name, "passed": False, "seconds": round(time.monotonic() - began, 1), "detail": str(error)})
             print(f"scenario: {name}: FAILED: {error}", flush=True)
-            raise
+            raise StepFailed(str(error)) from error
 
-    def local_host(self):
-        def host():
-            code, out, _ = cli("resource", "list", "Host", "--local-only")
-            names = [record["object"]["metadata"]["name"] for record in records(out)] if code == 0 else []
-            return names[0] if len(names) == 1 else None
-        self.host = until(self.deadline, host, "this daemon's local Host")
-        code, out, err = run([FLOTILLA, "--version"])
+    @staticmethod
+    def local_host(daemon):
+        code, out, err = daemon.run("resource", "list", "Host", "--local-only")
+        names = [record["object"]["metadata"]["name"] for record in json.loads(out).get("records", []) if record.get("object")] if code == 0 else []
+        if len(names) != 1:
+            raise StepFailed(f"no single local Host{daemon.where()}: {(err or out).strip()[-400:]}")
+        return names[0]
+
+    def daemon(self):
+        self.host = self.local_host(self.here)
+        _, out, _ = self.here.run("--version")
         self.version = out.strip()
         return f"{self.host} ({self.version})"
 
     def replication(self):
-        peer = self.lane["peer"]
-
-        def peer_host():
-            code, out, _ = peer_cli(peer, "resource", "list", "Host", "--local-only")
-            names = [record["object"]["metadata"]["name"] for record in records(out)] if code == 0 else []
-            return names[0] if len(names) == 1 else None
-        self.peer_host = until(self.deadline, peer_host, f"the peer {peer}'s local Host")
-
-        until(self.deadline, lambda: named(cli, "Host", self.peer_host), f"a replica of the peer's Host {self.peer_host} here")
-        until(self.deadline, lambda: named(lambda *args: peer_cli(peer, *args), "Host", self.host),
-              f"a replica of this Host {self.host} on {peer}")
+        self.peer_host = self.local_host(self.there)
+        self.here.await_record("Host", named(self.peer_host), self.deadline, f"a replica of the peer's Host {self.peer_host}")
+        self.there.await_record("Host", named(self.host), self.deadline, f"a replica of this Host {self.host}")
         return f"{self.host} <-> {self.peer_host}"
 
     def seed(self):
-        kind = f"dummy-crews-{self.lane['name']}"
+        self.kind = f"dummy-crews-{self.lane['name']}"
+        kinds, _ = self.here.listed("FulfilmentKind")
+        projects, _ = self.here.listed("Project")
+        have_kind = any(item["metadata"]["name"] == self.kind for item in kinds)
+        seeding = self.lane.get("seed") and not any(item["metadata"]["name"] == FLEET_PROJECT for item in projects)
         applied = []
-        have_kind = named(cli, "FulfilmentKind", kind) is not None
-        have_project = named(cli, "Project", FLEET_PROJECT) is not None
-        if (self.lane.get("seed") and not have_project) or not have_kind:
-            emitter = self.catalog_emitter()
+        if seeding or not have_kind:
             with tempfile.TemporaryDirectory(prefix="lane-catalog.") as directory:
-                code, out, err = run([emitter, "--host-ref", self.host, "--out-dir", directory])
-                if code:
-                    raise StepFailed(f"dummy-fleet-catalog failed: {err.strip()}")
-                for path in out.split():
+                result = subprocess.run([self.catalog_emitter(), "--host-ref", self.host, "--out-dir", directory],
+                                        capture_output=True, text=True, timeout=60)
+                if result.returncode:
+                    raise StepFailed(f"dummy-fleet-catalog failed: {result.stderr.strip()}")
+                for path in result.stdout.split():
                     document = json.loads(Path(path).read_text())
-                    if document["kind"] == "FulfilmentKind":
+                    kind, name = document["kind"], document["metadata"]["name"]
+                    if kind == "FulfilmentKind":
                         # Only the plain per-vessel kind, renamed per host; a kind granting more
                         # (the feeder or cloud kinds) is not the minimal fulfilment admission takes.
-                        if have_kind or document["metadata"]["name"] != "dummy-crews":
+                        if have_kind or name != CATALOG_KIND:
                             continue
-                        document["metadata"]["name"] = kind
+                        document["metadata"]["name"] = self.kind
                         Path(path).write_text(json.dumps(document))
-                    elif not self.lane.get("seed") or have_project or document["kind"] == "ConvoyEnsure":
+                    elif not seeding or kind == "ConvoyEnsure":
                         # The standing governor is a long runner the lane does not want; the rest
                         # is applied once, by the seed host.
                         continue
-                    code, _, err = cli("resource", "apply", "--file", path)
+                    code, _, err = self.here.run("resource", "apply", "--file", path)
                     if code:
-                        raise StepFailed(f"applying {document['kind']} {document['metadata']['name']} failed: {err.strip()}")
-                    applied.append(f"{document['kind']}/{document['metadata']['name']}")
-        # The non-seed host waits for the seed host's catalog to replicate here.
-        until(self.deadline, lambda: named(cli, "Project", FLEET_PROJECT), f"the {FLEET_PROJECT} Project here")
-        until(self.deadline, lambda: named(cli, "WorkflowTemplate", TEMPLATE), f"the {TEMPLATE} WorkflowTemplate here")
-        self.kind = kind
+                        raise StepFailed(f"applying {kind} {document['metadata']['name']} failed: {err.strip()}")
+                    applied.append(f"{kind}/{document['metadata']['name']}")
+        # A host that does not seed waits for the seed host's catalog to replicate here.
+        self.here.await_record("Project", named(FLEET_PROJECT), self.deadline, f"the {FLEET_PROJECT} Project")
+        self.here.await_record("WorkflowTemplate", named(TEMPLATE), self.deadline, f"the {TEMPLATE} WorkflowTemplate")
         return f"applied {', '.join(applied) or 'nothing (already seeded)'}"
 
     def catalog_emitter(self):
@@ -175,45 +211,23 @@ class Scenario:
     def dispatch(self):
         stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d%H%M%S")
         self.convoy = f"lane-{self.lane['name']}-{stamp}"
-        refusal = []
-
-        def create():
-            code, out, err = cli("convoy", self.convoy, "create", "--template", TEMPLATE, "--project", FLEET_PROJECT,
-                                 "--ref", f"dummy/{self.convoy}", "--fulfilment", self.kind, timeout=120)
-            if code == 0:
-                launch = LAUNCH.search(out)
-                self.launch = launch.group(0) if launch else None
-                return True
-            refusal[:] = [(err or out).strip()[-600:]]
-            return False
-        try:
-            until(min(self.deadline, time.monotonic() + 180), create, f"convoy {self.convoy} created", interval=10)
-        except StepFailed as error:
-            raise StepFailed(f"{error}; last refusal: {refusal[0] if refusal else '-'}") from None
-        if not self.launch:
-            # The launch is the active Convoy labelled with this role; a landed one leaves the list.
-            def active():
-                code, out, _ = cli("resource", "list", "Convoy")
-                for record in records(out) if code == 0 else []:
-                    if record["object"]["metadata"].get("labels", {}).get("flotilla.work/role") == self.convoy:
-                        return record["object"]["metadata"]["name"]
-                return None
-            self.launch = until(min(self.deadline, time.monotonic() + 60), active, f"the launch of {self.convoy}", interval=0.5)
+        # The launch is named by admission, not by its role: watch for it from a cursor taken first.
+        _, cursor = self.here.listed("Convoy")
+        code, out, err = self.here.run("convoy", self.convoy, "create", "--template", TEMPLATE, "--project", FLEET_PROJECT,
+                                       "--ref", f"dummy/{self.convoy}", "--fulfilment", self.kind, limit=120)
+        if code:
+            raise StepFailed(f"convoy create refused: {(err or out).strip()[-600:]}")
+        launch = self.here.watch("Convoy", cursor, lambda item: item["metadata"].get("labels", {}).get(ROLE_LABEL) == self.convoy,
+                                 min(self.deadline, time.monotonic() + 60), f"the launch of {self.convoy}")
+        self.launch = launch["metadata"]["name"]
         return f"{self.convoy} as {self.launch}"
 
-    def convoy_status(self, lister):
-        # A launch is read by its name: once ended it is no longer listed.
-        code, out, _ = lister("resource", "get", "Convoy", self.launch)
-        found = records(out) if code == 0 else []
-        return (found[0]["object"].get("status") or {}) if found else None
-
     def lands(self):
-        def landed():
-            status = self.convoy_status(cli) or {}
-            if status.get("phase") in ("Failed", "Abandoned"):
-                raise StepFailed(f"convoy {self.convoy} ended {status.get('phase')}: {status.get('message')}")
-            return status if status.get("phase") == "Landed" else None
-        status = until(self.deadline, landed, f"convoy {self.launch} Landed")
+        self.here.wait(f"convoy/{self.launch} .status.phase == Landed", self.deadline, f"convoy {self.launch} Landed")
+        code, out, err = self.here.run("resource", "get", "Convoy", self.launch)
+        if code:
+            raise StepFailed(f"reading {self.launch}: {(err or out).strip()[-400:]}")
+        status = json.loads(out)["records"][0]["object"].get("status") or {}
         self.convoy_record = status
         if status.get("disposition") != "merged":
             raise StepFailed(f"convoy {self.launch} Landed with disposition {status.get('disposition')}, not merged")
@@ -226,19 +240,17 @@ class Scenario:
         return f"{self.launch} Landed, merged {', '.join(merged)}"
 
     def peer_replica(self):
-        peer = self.lane["peer"]
-        until(self.deadline, lambda: (self.convoy_status(lambda *args: peer_cli(peer, *args)) or {}).get("phase") == "Landed",
-              f"{peer}'s replica of {self.launch} Landed")
-        return f"{peer} holds {self.launch} Landed"
+        self.there.wait(f"convoy/{self.launch} .status.phase == Landed", self.deadline, f"the replica of {self.launch} Landed")
+        return f"{self.lane['peer']} holds {self.launch} Landed"
 
     def run(self):
         passed = False
         try:
-            for name, function in (("daemon", self.local_host), ("replication", self.replication), ("seed", self.seed),
+            for name, function in (("daemon", self.daemon), ("replication", self.replication), ("seed", self.seed),
                                    ("dispatch", self.dispatch), ("lands", self.lands), ("peer-replica", self.peer_replica)):
                 self.step(name, function)
             passed = True
-        except (StepFailed, subprocess.TimeoutExpired, OSError):
+        except StepFailed:
             pass
         result = {
             "host": self.lane["name"],

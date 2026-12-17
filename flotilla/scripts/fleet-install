@@ -70,6 +70,8 @@ FOLLOWED_CHANNEL=""
 # Set by the component comparison at activation: Tender's binary is the one running, so it is not restarted.
 TENDER_UNCHANGED=0
 STREAM_PID=""
+# The sleeper a source-directory follower waits on until signalled.
+WAKE_PID=""
 DARWIN_RECOVERY_GENERATION=""
 CONFIRMATION_PID=""
 CONFIRMATION_LOG=""
@@ -111,6 +113,7 @@ cleanup() {
   fi
   end_darwin_install_window
   [[ -z "$STREAM_PID" ]] || kill "$STREAM_PID" 2>/dev/null || true
+  [[ -z "$WAKE_PID" ]] || kill "$WAKE_PID" 2>/dev/null || true
   [[ -z "$WORK_DIR" ]] || rm -rf -- "$WORK_DIR"
   if ((INSTALL_LOCK_HELD)); then
     python3 "$GENERATION_VALIDATOR" release-lock -- "$INSTALL_LOCK_PATH" "$INSTALL_LOCK_OWNER"
@@ -524,20 +527,19 @@ follow_channel() {
   PLATFORM="$(host_platform)"
   load_follow_config
   make_work_dir
+  if [[ -n "${FOLLOW_SOURCE_DIR:-}" ]]; then
+    follow_source_dir "$name"
+    return
+  fi
   [[ ! -f "$FOLLOW_SINCE" ]] || since="$(<"$FOLLOW_SINCE")"
   mkfifo "$WORK_DIR/stream"
-  if [[ -n "${FOLLOW_SOURCE_DIR:-}" ]]; then
-    # A local source directory has no ntfy topic: the channel file changing is the message.
-    python3 "$GENERATION_VALIDATOR" source-stream -- "$FOLLOW_SOURCE_DIR/channels/$name.json" >"$WORK_DIR/stream" &
-  else
-    python3 "$GENERATION_VALIDATOR" ntfy-stream -- "$FOLLOW_NTFY_URL" "$FOLLOW_CHANNELS_TOPIC" "$FOLLOW_NTFY_TOKEN_FILE" "$since" \
-      >"$WORK_DIR/stream" &
-  fi
+  python3 "$GENERATION_VALIDATOR" ntfy-stream -- "$FOLLOW_NTFY_URL" "$FOLLOW_CHANNELS_TOPIC" "$FOLLOW_NTFY_TOKEN_FILE" "$since" \
+    >"$WORK_DIR/stream" &
   STREAM_PID=$!
   exec 7<"$WORK_DIR/stream"
   # Reading only once subscribed means a move published meanwhile still arrives as a message.
   IFS= read -r line <&7 && [[ "$line" == open ]] || die "the $FOLLOW_CHANNELS_TOPIC stream did not open"
-  printf 'fleet-install: following channel %s on %s\n' "$name" "${FOLLOW_SOURCE_DIR:-$FOLLOW_CHANNELS_TOPIC}"
+  printf 'fleet-install: following channel %s on %s\n' "$name" "$FOLLOW_CHANNELS_TOPIC"
   while true; do
     result=0
     follow_step "$name" || result=$?
@@ -549,7 +551,40 @@ follow_channel() {
     fi
     ((result == 0)) || exit "$result"
     IFS= read -r line <&7 || die "the $FOLLOW_CHANNELS_TOPIC stream dropped"
-    [[ -n "${FOLLOW_SOURCE_DIR:-}" || "$line" != message\ * ]] || printf '%s\n' "${line#message }" >"$FOLLOW_SINCE"
+    [[ "$line" != message\ * ]] || printf '%s\n' "${line#message }" >"$FOLLOW_SINCE"
+  done
+}
+
+# Follows a local source directory. Whoever moves its channel file wakes the follower with
+# SIGUSR1 (`systemctl --user kill --kill-who=main --signal=SIGUSR1 fleet-follow.service`);
+# each start reads the channel too, so a move while the follower was down is not missed. A
+# signal during a step is held until the step's current command ends, then repeats the step.
+follow_source_dir() {
+  local name="$1" result
+  FOLLOW_WOKEN=0
+  WAKE_PID=""
+  trap 'FOLLOW_WOKEN=1; [[ -z "$WAKE_PID" ]] || kill "$WAKE_PID" 2>/dev/null || true' USR1
+  printf 'fleet-install: following channel %s on %s\n' "$name" "$FOLLOW_SOURCE_DIR"
+  while true; do
+    FOLLOW_WOKEN=0
+    result=0
+    follow_step "$name" || result=$?
+    if ((result == 10)); then
+      rm -rf -- "$WORK_DIR"
+      WORK_DIR=""
+      exec "$CURRENT_LINK/install.sh" follow "$name"
+    fi
+    ((result == 0)) || exit "$result"
+    # Block until woken: `wait` returns when the trap runs, and the trap ends the sleeper.
+    while ((!FOLLOW_WOKEN)); do
+      sleep 2147483647 &
+      WAKE_PID=$!
+      ((!FOLLOW_WOKEN)) || kill "$WAKE_PID" 2>/dev/null || true
+      wait "$WAKE_PID" 2>/dev/null || true
+      kill "$WAKE_PID" 2>/dev/null || true
+      wait "$WAKE_PID" 2>/dev/null || true
+      WAKE_PID=""
+    done
   done
 }
 

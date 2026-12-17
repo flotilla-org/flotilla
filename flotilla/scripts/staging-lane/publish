@@ -4,8 +4,8 @@
 # Copies PACKAGES/<generation>/ to each host's ~/staging-lane/source/packages/, refreshes the
 # lane's scripts there (~/staging-lane/bin, from this checkout), then writes
 # ~/staging-lane/source/channels/<channel>.json on every host at one sequence above the highest
-# any of them holds. Each host's follower (fleet-install follow, with `source_dir` set) sees its
-# channel file change and installs; its `after_install` runs the lane's scenario.
+# any of them holds, and wakes each host's follower (fleet-install follow, with `source_dir` set)
+# with SIGUSR1. The follower installs; its `after_install` runs the lane's scenario.
 #
 # Usage:
 #   publish --packages DIR --generation NAME --hosts "b3 b5" [--channel staging] [--no-move]
@@ -83,4 +83,10 @@ for host in $hosts; do
   printf '%s\n' "$document" | ssh -o BatchMode=yes "$host" \
     "cat >~/staging-lane/source/channels/.$channel.json.new && mv ~/staging-lane/source/channels/.$channel.json.new ~/staging-lane/source/channels/$channel.json"
   echo "publish: $host channel $channel sequence $sequence names $generation"
+  # The move is the follower's event: wake it. A follower that is not running reads the channel when it starts.
+  if ssh -o BatchMode=yes "$host" 'systemctl --user kill --kill-who=main --signal=SIGUSR1 fleet-follow.service' 2>/dev/null; then
+    echo "publish: $host follower woken"
+  else
+    echo "publish: $host has no running follower; it reads the channel when it starts"
+  fi
 done

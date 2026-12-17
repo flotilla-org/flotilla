@@ -100,9 +100,11 @@ Token files hold one token and have mode `0600`. ntfy is called with
 
 With `source_dir` set, the follower reads `<source_dir>/channels/<channel>.json`
 and installs from `<source_dir>/packages/<generation>/` (laid out as `--from`
-reads it), and needs no token. It wakes on the channel file being replaced,
-which it notices with a stat every two seconds, and appends its status to
-`$FLEET_ROOT/follow-status.log` instead of posting to ntfy. `fleet-install
+reads it), and needs no token. Whoever moves the channel file wakes it with SIGUSR1
+(`systemctl --user kill --kill-who=main --signal=SIGUSR1 fleet-follow.service`);
+it also reads the channel each time it starts, so a move while it was down is not
+missed. It appends its status to `$FLEET_ROOT/follow-status.log` instead of
+posting to ntfy. `fleet-install
 channel <name>` and `status` read the same directory. The staging lane follows
 this way ([Staging lane](staging-lane.md)). An installer older than these keys
 refuses the configuration, so a host following a source directory must not be

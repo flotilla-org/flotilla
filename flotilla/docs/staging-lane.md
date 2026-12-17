@@ -27,15 +27,17 @@ scripts/staging-lane/publish --packages <work>/packages --generation <name> --ho
 
 The lane follows with no tokens: `source_dir` is `~/staging-lane/source`, which
 holds `channels/staging.json` and `packages/<generation>/`. `publish` writes the
-channel one sequence above the highest any host holds, atomically. Each host's
-`fleet-follow.service` sees the file change, installs the generation through
+channel one sequence above the highest any host holds, atomically, then wakes each
+host's `fleet-follow.service` with SIGUSR1. The follower installs the generation through
 `fleet-install` (components unchanged since the current release are shared and
 an unchanged Tender is left running), then runs the scenario.
 
 ## The scenario
 
 `scenario` drives only the installed `flotilla` CLI, here and on the peer over
-ssh. Each step has a deadline (the whole run defaults to 15 minutes):
+ssh. It does not poll: it waits with `flotilla wait`, or lists a kind and watches
+from the list's cursor. Each step has a deadline (the whole run defaults to 15
+minutes):
 
 1. the daemon answers and names its local Host;
 2. the peer's Host is replicated here, and this one there;

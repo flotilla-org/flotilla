@@ -11,6 +11,7 @@ import json
 import os
 import plistlib
 import queue
+import signal
 import subprocess
 import tempfile
 import threading
@@ -430,7 +431,10 @@ class FollowTests(unittest.TestCase):
         self.assertIn(f"channel dev sequence 1 names {GENERATION_ONE}", output)
         self.assertEqual(self.current(), GENERATION_ONE)
         follower = self.follow()
+        self.wait_for(lambda: "following channel dev on" in Path(follower.log.name).read_text(), "the follower to start")
         move(2, GENERATION_TWO)
+        # Moving the file alone wakes nothing: the publisher signals the follower.
+        follower.send_signal(signal.SIGUSR1)
         status = self.fleet_root / "follow-status.log"
         self.wait_for(lambda: status.exists() and "HEALTHY" in status.read_text(), "the follower's status")
         self.assertEqual(self.current(), GENERATION_TWO)

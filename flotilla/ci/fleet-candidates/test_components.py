@@ -91,8 +91,6 @@ class ComponentTests(unittest.TestCase):
 
     def test_a_component_only_one_release_ships_is_changed(self):
         write_release(self.root / "old")
-        new = dict(PAYLOAD)
-        del new["bin/tender"]
         write_release(self.root / "new")
         (self.root / "new/bin/tender").unlink()
         manifest = json.loads((self.root / "new/manifest.json").read_text())
@@ -149,18 +147,6 @@ class SourceDirectoryTests(unittest.TestCase):
         replacement.replace(source)
         self.assertIsNotNone(validation.copy_channel(source, self.root / "copy.json", signature))
         self.assertEqual((self.root / "copy.json").read_text(), '{"sequence": 2}')
-
-    def test_stream_opens_then_reports_each_replacement(self):
-        source = self.root / "staging.json"
-        source.write_text("1")
-        events = validation.source_dir_events(source, interval=0)
-        self.assertEqual(next(events), ("open", None))
-        replacement = self.root / "staging.json.new"
-        replacement.write_text("22")
-        replacement.replace(source)
-        kind, message = next(events)
-        self.assertEqual(kind, "message")
-        self.assertRegex(message, r"^[A-Za-z0-9_-]{1,64}$")
 
     def test_follow_config_accepts_a_source_directory_and_an_after_install_command(self):
         config = self.root / "fleet-follow.json"

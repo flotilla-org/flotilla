@@ -84,7 +84,7 @@ def main():
         "size_bytes": len(archive_bytes),
         "peer_protocol_version": protocol,
         "actions_artifact": {"name": "staging-lane", "id": args.run},
-        "components": manifest.get("components") or validation.component_digests(manifest["files"]),
+        "components": manifest["components"],
     }
     generation = promote.generation_id(run, sources)
     document = promote.build_generation_manifest(run, sources, [candidate], generation)
