@@ -439,8 +439,9 @@ impl MessageDelivery {
             Err(_) => self.causes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).all = true,
         }
         // A deferred session's retry wakes a pass of its own, which starts turns and nothing else
-        // that waits on time.
-        let retry = self.deferred.values().filter_map(|deferral| deferral.until).min();
+        // that waits on time. While delivery waits on the roles a pass starts no turn, so a retry
+        // wakes none: it comes due at the pass the roles' return wakes (#4875 review).
+        let retry = self.roles.as_ref().and(self.deferred.values().filter_map(|deferral| deferral.until).min());
         result.map(|next| {
             let retry = retry.map(|at| at.saturating_duration_since(tokio::time::Instant::now()));
             [next, retry].into_iter().flatten().min()

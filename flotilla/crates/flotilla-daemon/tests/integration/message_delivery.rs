@@ -141,6 +141,99 @@ async fn a_session_that_keeps_refusing_its_turn_is_offered_it_at_a_backoff() {
     assert_eq!(counts.turns_received, 0, "nothing was typed: {counts:?}");
 }
 
+// Behaviour (#4875 review): a session refused its turn and waiting out its backoff, when the
+// FleetDesignation then goes missing, leaves delivery waiting on the designation: a retry that
+// comes due meanwhile wakes no pass loop, and delivery passes a bounded number of times. The
+// designation's return offers the retry.
+#[tokio::test(start_paused = true)]
+async fn a_retry_due_while_delivery_waits_on_the_fleet_designation_does_not_spin() {
+    // Each delivery pass as it closes, from the daemon's start: its tasks keep the dispatcher
+    // they were spawned under.
+    let logs = flotilla_log_testkit::Logs::default();
+    let writer = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_env_filter(tracing_subscriber::EnvFilter::new("flotilla_daemon::runtime::primitives=info"))
+        .with_span_events(tracing_subscriber::fmt::format::FmtSpan::CLOSE)
+        .with_writer(move || writer.clone())
+        .finish();
+    let dispatch = flotilla_log_testkit::dispatch(subscriber);
+    let _logs = tracing::dispatcher::set_default(&dispatch);
+    let passes = {
+        let logs = logs.clone();
+        move || logs.lines().iter().filter(|line| line.contains("message_delivery.pass") && line.contains("close")).count()
+    };
+
+    let fleet = TestDaemon::builder().agent("stall_rate = 1.0").terminal("refusal_rate = 1.0").resync(RESYNC).start().await;
+    let name = stalled_coder(&fleet).await;
+    let project = flotilla_address::Address::project("fleet").expect("the fleet project");
+    let inbox = flotilla_resources::convoy::engine::seat_address(&project, &name, "coder").expect("the coder's seat");
+    let before = fleet.counts().submissions_refused;
+    let applied = fleet
+        .execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document: operator_message("refused", &inbox.to_string()) })
+        .await;
+    assert!(!matches!(applied, CommandValue::Error { .. }), "the message is admitted: {applied:?}");
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while fleet.counts().submissions_refused == before {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the turn is refused");
+    // Within the first backoff, so the retry comes due while delivery waits.
+    let removed = fleet
+        .execute(CommandAction::ResourceDelete {
+            namespace: NAMESPACE.into(),
+            kind: "FleetDesignation".into(),
+            name: flotilla_resources::FLEET_DESIGNATION_NAME.into(),
+            replica_origin: None,
+        })
+        .await;
+    assert!(!matches!(removed, CommandValue::Error { .. }), "{removed:?}");
+
+    let window = Duration::from_secs(5 * 60);
+    let start = passes();
+    // Event-driven passes over five quiet minutes: far fewer than a loop makes in moments.
+    let bound = start + 100;
+    // A loop keeps the runtime busy, so virtual time would stand still and the window never
+    // close: the passes are watched off the runtime, and passing the bound ends the window.
+    let watching = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (spun, past) = tokio::sync::oneshot::channel();
+    let watcher = {
+        let (passes, watching) = (passes.clone(), std::sync::Arc::clone(&watching));
+        std::thread::spawn(move || {
+            while watching.load(std::sync::atomic::Ordering::SeqCst) {
+                if passes() > bound {
+                    let _ = spun.send(());
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        })
+    };
+    let spun = tokio::select! {
+        () = tokio::time::sleep(window) => false,
+        Ok(()) = past => true,
+    };
+    watching.store(false, std::sync::atomic::Ordering::SeqCst);
+    watcher.join().expect("the watcher");
+    assert!(!spun, "past {} delivery passes before {window:?} passed", bound - start);
+    assert_eq!(fleet.counts().submissions_refused, before + 1, "no turn is offered while delivery waits: {:?}", fleet.counts());
+
+    // The designation's return ends the wait, and the due retry is offered.
+    let designation =
+        flotilla_resources::FleetDesignationSpec { fleet: Some("lab".into()), project: "fleet".into(), image_cache: None };
+    fleet.apply::<flotilla_resources::FleetDesignation>(flotilla_resources::FLEET_DESIGNATION_NAME, designation).await;
+    tokio::time::timeout(REFUSED_BACKOFF_CAP, async {
+        while fleet.counts().submissions_refused == before + 1 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the retry is offered once the designation returns");
+}
+
 // Behaviour (#4869): messages waiting in a person's bound inbox past the unbound threshold are not
 // undeliverable, and the sweeps that follow do not try to drop them pass after pass: later passes
 // log no refused drop, and the messages wait on.
