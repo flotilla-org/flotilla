@@ -1,0 +1,37 @@
+# Kill-check 3 (#4864): rusqlite's bundled SQLite, compiled by Buck as a
+# cxx_library instead of by the build script's `cc` call. The flags are the
+# ones libsqlite3-sys 0.35.0's build.rs passes for the `bundled` feature on
+# a non-Windows, non-WASI target.
+buildscript.run = false
+
+[env]
+OUT_DIR = "$(location //third-party/fixups/libsqlite3-sys:out_dir)"
+
+[[cxx_library]]
+name = "sqlite3"
+srcs = ["sqlite3/sqlite3.c"]
+headers = ["sqlite3/*.h"]
+preferred_linkage = "static"
+compiler_flags = ["-w"]
+preprocessor_flags = [
+    "-DSQLITE_CORE",
+    "-DSQLITE_DEFAULT_FOREIGN_KEYS=1",
+    "-DSQLITE_ENABLE_API_ARMOR",
+    "-DSQLITE_ENABLE_COLUMN_METADATA",
+    "-DSQLITE_ENABLE_DBSTAT_VTAB",
+    "-DSQLITE_ENABLE_FTS3",
+    "-DSQLITE_ENABLE_FTS3_PARENTHESIS",
+    "-DSQLITE_ENABLE_FTS5",
+    "-DSQLITE_ENABLE_JSON1",
+    "-DSQLITE_ENABLE_LOAD_EXTENSION=1",
+    "-DSQLITE_ENABLE_MEMORY_MANAGEMENT",
+    "-DSQLITE_ENABLE_RTREE",
+    "-DSQLITE_ENABLE_STAT4",
+    "-DSQLITE_SOUNDEX",
+    "-DSQLITE_THREADSAFE=1",
+    "-DSQLITE_USE_URI",
+    "-DHAVE_USLEEP=1",
+    "-DHAVE_ISNAN",
+    "-D_POSIX_THREAD_SAFE_FUNCTIONS",
+    "-DHAVE_LOCALTIME_R",
+]

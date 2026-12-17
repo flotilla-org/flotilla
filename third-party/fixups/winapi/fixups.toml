@@ -1,0 +1,3 @@
+# Kill-check 3 (#4864): Windows only; not exercised on Linux. Buck2's own
+# fixup links each system import library from a Windows toolchain cell.
+buildscript.run = true

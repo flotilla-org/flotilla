@@ -1,0 +1,2 @@
+# Windows GNU import libraries; Buck builds Windows only for MSVC, so the script never runs.
+buildscript.run = false

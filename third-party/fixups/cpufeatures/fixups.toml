@@ -1,0 +1,2 @@
+# Kill-check 3 (#4864): run the build script as Cargo would.
+buildscript.run = true

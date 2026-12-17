@@ -1,0 +1,51 @@
+# The toolchains Buck builds the tree with (#4884): the host's C toolchain and
+# python3, rustup's rustc (1.99.0 from rust-toolchain.toml), and the pinned Zig
+# Buck fetches itself. Crew vessels have no /nix (kill-check 3, #4864); moving
+# these to the pinned nixpkgs is later work.
+#
+# The C tools are absolute paths: the prelude's shim for build scripts' `cc`
+# runs the compiler without a PATH search.
+load("@prelude//tests:test_toolchain.bzl", "noop_test_toolchain")
+load("@prelude//toolchains:cxx.bzl", "system_cxx_toolchain")
+load("@prelude//toolchains:genrule.bzl", "system_genrule_toolchain")
+load("@prelude//toolchains:python.bzl", "remote_python_toolchain", "system_python_bootstrap_toolchain")
+load("@prelude//toolchains:remote_test_execution.bzl", "remote_test_execution_toolchain")
+load("@prelude//toolchains:rust.bzl", "system_rust_toolchain")
+load("@prelude//toolchains:zip_file.bzl", "zip_file_toolchain")
+load(":zig.bzl", "zig_toolchain")
+
+system_cxx_toolchain(
+    name = "cxx",
+    compiler = "/usr/bin/gcc",
+    cxx_compiler = "/usr/bin/g++",
+    linker = "/usr/bin/g++",
+    compiler_type = "gcc",
+    archiver = "/usr/bin/ar",
+    visibility = ["PUBLIC"],
+)
+
+system_genrule_toolchain(name = "genrule", visibility = ["PUBLIC"])
+
+remote_python_toolchain(name = "python", bootstrap = False, visibility = ["PUBLIC"])
+
+system_python_bootstrap_toolchain(name = "python_bootstrap", visibility = ["PUBLIC"])
+
+system_rust_toolchain(
+    name = "rust",
+    default_edition = "2021",
+    visibility = ["PUBLIC"],
+)
+
+remote_test_execution_toolchain(name = "remote_test_execution", visibility = ["PUBLIC"])
+
+noop_test_toolchain(name = "test", visibility = ["PUBLIC"])
+
+zip_file_toolchain(name = "zip_file", visibility = ["PUBLIC"])
+
+# Zig 0.16.0, the version and checksum cleat/tools/ghostty-toolchain.toml pins.
+zig_toolchain(
+    name = "zig",
+    version = "0.16.0",
+    sha256 = "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00",
+    visibility = ["PUBLIC"],
+)

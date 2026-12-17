@@ -1,0 +1,453 @@
+#!/usr/bin/env python3
+"""Write one BUCK file per project for its first-party Rust crates (#4884).
+
+Run through buck/regenerate.sh, which supplies the inputs. Reads `cargo
+metadata` and writes, for every workspace member, for x86_64-unknown-linux-gnu:
+
+- a `rust_library` (or proc macro) for its library target, named after the
+  package;
+- a `rust_binary` per binary target, `<package>-bin-<bin>`;
+- a `rust_test` per test Cargo runs: `<package>-unittest` for the library's
+  unit tests, `<package>-bin-<bin>-unittest` for a binary's, and
+  `<package>-test-<name>` per integration test;
+- for a build script, a `rust_binary` of it and a `buildscript_run` of it,
+  whose rustc flags and OUT_DIR feed every target of the package.
+
+One package per project (flotilla/BUCK, cleat/BUCK, ...) rather than per crate,
+because crates `include_str!` files elsewhere in their project (docs/,
+stdlib/, ci/), and Buck sources must sit in the package.
+
+Build scripts are hermetic: each runs in a directory holding only its
+declared inputs (its crate's files, plus BUILDSCRIPT_INPUTS below), laid out
+as in the tree, so `../../stdlib` from a crate resolves as it does under
+Cargo. Build scripts that read Git or call Cargo take those values from Buck
+instead (BUILDSCRIPT_ENV), as FLOTILLA_TREE_COMMIT does for Docker builds.
+
+Usage: gen_first_party.py meta.json renames.json meta-all-features.json
+"""
+import collections
+import glob as globmod
+import json
+import os
+import re
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+meta = json.load(open(sys.argv[1]))
+renames = json.load(open(sys.argv[2]))
+everything = json.load(open(sys.argv[3]))["packages"]
+pk = {p["id"]: p for p in meta["packages"]}
+for extra_pkg in everything:
+    pk.setdefault(extra_pkg["id"], extra_pkg)
+ws = set(meta["workspace_members"])
+res = {n["id"]: n for n in meta["resolve"]["nodes"]}
+
+# --- per-crate configuration ---------------------------------------------------
+
+# Features beyond the default resolution, as the release builds pass them.
+EXTRA_FEATURES = {"cleat": ["ghostty-vt"]}
+# Native libraries a crate links that Buck builds.
+EXTRA_DEPS = {"cleat": ["//cleat/ghostty:ghostty-vt"]}
+# Crates whose build script's link directives Buck replaces with EXTRA_DEPS.
+BUILDSCRIPT_LINKS_BY_BUCK = {"cleat"}
+
+# Files a build script reads beyond its own crate, tree-relative. Each is a
+# declared input of that script's run, so editing it reruns the script.
+BUILDSCRIPT_INPUTS = {
+    "cleat": ["cleat/tools/conpty.toml", "cleat/tools/conpty-LICENSE.txt"],
+    "flotilla-resources": ["Cargo.lock", "flotilla/stdlib/image-layers/**"],
+    "wheelhouse-arrangement-oracle": ["wheelhouse/native/src/**", "wheelhouse/crates/wheelhouse-ffi/include/**"],
+    "wheelhouse-glyph-cache": ["wheelhouse/native/src/**"],
+}
+
+# What a build script reads from Git or Cargo under Cargo comes from Buck:
+# the tree commit is stamped with `-c flotilla.tree_commit=<sha>` (an unstamped
+# build names the all-zero commit), and the binaries' build id is a digest of
+# the sources they compile (`:flotilla-build-id`), unless stamped with
+# `-c flotilla.build_id=<id>`.
+TREE_COMMIT = 'read_config("flotilla", "tree_commit", "") or "0000000000000000000000000000000000000000"'
+BUILD_ID_ENV = {
+    "FLOTILLA_BUILD_ID": 'read_config("flotilla", "build_id", "")',
+    "FLOTILLA_BUILD_ID_FILE": '"$(location :flotilla-build-id)"',
+}
+BUILDSCRIPT_ENV = {
+    "cleat": {
+        "CLEAT_GHOSTTY_PREFIX": '"$(location //cleat/ghostty:ghostty-vt-install)"',
+        "CLEAT_GIT_SHA": 'read_config("flotilla", "tree_commit", "") or "unknown"',
+        "CLEAT_GIT_DIRTY": '"unknown"',
+    },
+    "flotilla": BUILD_ID_ENV,
+    "flotilla-tui": BUILD_ID_ENV,
+    "flotilla-table": BUILD_ID_ENV,
+    "flotilla-resources": {"FLOTILLA_TREE_COMMIT": TREE_COMMIT},
+}
+# The binaries that share one build id (flotilla/crates/build_identity.rs).
+BUILD_ID_BINARIES = ["flotilla", "flotilla-tui", "flotilla-table"]
+
+# Sources of a crate whose directory is its project's root (flotilla), which
+# would otherwise take the whole project.
+ROOT_CRATE_SRCS = ["src/**", "assets/**", "build.rs", "Cargo.toml"]
+
+TRIPLE = "x86_64-unknown-linux-gnu"
+
+# --- cfg evaluation for the target ---------------------------------------------
+CFG = set()
+for line in subprocess.run(["rustc", "--print", "cfg", "--target", TRIPLE], capture_output=True, text=True, check=True).stdout.splitlines():
+    CFG.add(line.replace('"', ""))
+
+
+def cfg_true(expr):
+    if expr is None:
+        return True
+    if not expr.startswith("cfg("):
+        return expr == TRIPLE
+    toks = re.findall(r'[A-Za-z_][A-Za-z0-9_]*|"[^"]*"|[(),=]', expr[4:-1])
+    pos = 0
+
+    def parse():
+        nonlocal pos
+        t = toks[pos]
+        pos += 1
+        if t in ("all", "any", "not") and pos < len(toks) and toks[pos] == "(":
+            pos += 1
+            vals = []
+            while toks[pos] != ")":
+                vals.append(parse())
+                if toks[pos] == ",":
+                    pos += 1
+            pos += 1
+            return all(vals) if t == "all" else any(vals) if t == "any" else not vals[0]
+        if pos < len(toks) and toks[pos] == "=":
+            pos += 1
+            v = toks[pos].strip('"')
+            pos += 1
+            return f"{t}={v}" in CFG
+        return t in CFG
+
+    return parse()
+
+
+# --- layout ----------------------------------------------------------------------
+def rel(path):
+    return os.path.relpath(path, ROOT)
+
+
+def project_of(p):
+    return rel(os.path.dirname(p["manifest_path"])).split(os.sep)[0]
+
+
+def label(pid):
+    p = pk[pid]
+    if pid in ws:
+        return f"//{project_of(p)}:{p['name']}"
+    return f"//third-party:{renames[p['name'] + ' ' + p['version']]}"
+
+
+# flotilla-resources also needs the project directory of each package a stdlib
+# layer names in a `{source-…:<package>}` token, which Cargo would tell it.
+_tokens = set()
+for _dir, _, _files in os.walk(os.path.join(ROOT, "flotilla/stdlib/image-layers")):
+    for _f in _files:
+        try:
+            _tokens.update(re.findall(r"\{source-[a-z]+:([A-Za-z0-9_-]+)\}", open(os.path.join(_dir, _f), encoding="utf-8").read()))
+        except UnicodeDecodeError:
+            pass
+_dirs = {pk[i]["name"]: project_of(pk[i]) + "/" for i in ws}
+BUILDSCRIPT_ENV["flotilla-resources"]["FLOTILLA_TREE_DIRECTORIES"] = json.dumps(
+    ",".join(f"{t}={_dirs[t]}" for t in sorted(_tokens) if t in _dirs))
+
+
+def lib_target(p):
+    for t in p["targets"]:
+        if any(k in t["kind"] for k in ("lib", "rlib", "cdylib", "staticlib", "proc-macro", "dylib")):
+            return t
+    return None
+
+
+MEMBER_DIRS = sorted(os.path.dirname(pk[i]["manifest_path"]) for i in ws)
+# Literal paths a source names: include!/include_str!/include_bytes! and
+# #[path] relative to the file, `concat!(env!("CARGO_MANIFEST_DIR"), "/...")`
+# and any other "../..." literal relative to the crate (a test reading a
+# fixture beside its crate).
+FILE_RELATIVE_RE = re.compile(r'(?:include(?:_str|_bytes)?!\s*\(\s*"([^"]+)"|#\[path\s*=\s*"([^"]+)"\])')
+CRATE_RELATIVE_RE = re.compile(r'"/?(\.\./[^"\s{}]*)"')
+
+
+def outside_paths(crate_dir, proj_dir, owned):
+    """Package-relative paths a crate's sources name outside what `owned` covers."""
+    found = set()
+    for dirpath, dirnames, filenames in os.walk(crate_dir):
+        dirnames[:] = [d for d in dirnames if d not in ("target", "node_modules") and os.path.join(dirpath, d) not in MEMBER_DIRS]
+        for f in filenames:
+            if not f.endswith(".rs"):
+                continue
+            src = os.path.join(dirpath, f)
+            try:
+                text = open(src, encoding="utf-8").read()
+            except UnicodeDecodeError:
+                continue
+            candidates = [os.path.join(dirpath, m.group(1) or m.group(2)) for m in FILE_RELATIVE_RE.finditer(text)]
+            candidates += [os.path.join(crate_dir, m.group(1)) for m in CRATE_RELATIVE_RE.finditer(text)]
+            for target in candidates:
+                target = os.path.normpath(target)
+                if not target.startswith(proj_dir + os.sep) or not os.path.exists(target) or owned(target):
+                    continue
+                if target.endswith(".rs"):
+                    # A module pulled in by #[path] brings its own submodules.
+                    target = os.path.dirname(target)
+                found.add(os.path.relpath(target, proj_dir))
+    out = []
+    for path in sorted(found):
+        out.append(path + "/**" if os.path.isdir(os.path.join(proj_dir, path)) else path)
+    return out
+
+
+def q(s):
+    return json.dumps(s)
+
+
+def fmt_list(items, indent="    "):
+    if not items:
+        return "[]"
+    return "[\n" + "".join(f"{indent}    {q(i)},\n" for i in items) + f"{indent}]"
+
+
+def fmt_dict(d, indent="    ", raw=False):
+    if not d:
+        return "{}"
+    return "{\n" + "".join(f"{indent}    {q(k)}: {v if raw else q(v)},\n" for k, v in sorted(d.items())) + f"{indent}}}"
+
+
+def glob_expr(includes, excludes):
+    if not includes:
+        return "[]"
+    return f"glob({json.dumps(includes)}" + (f", exclude = {json.dumps(excludes)}" if excludes else "") + ")"
+
+
+# --- generation ------------------------------------------------------------------
+out = collections.defaultdict(list)
+summary = collections.Counter()
+for pid in sorted(ws, key=lambda i: pk[i]["name"]):
+    p = pk[pid]
+    name = p["name"]
+    proj = project_of(p)
+    proj_dir = os.path.join(ROOT, proj)
+    crate_dir = os.path.dirname(p["manifest_path"])
+    cdir = os.path.relpath(crate_dir, proj_dir)
+    prefix = "" if cdir == "." else cdir + "/"
+    node = res[pid]
+    features = sorted(set(node["features"]) | set(EXTRA_FEATURES.get(name, [])))
+
+    normal, build, dev = {}, {}, {}
+    for d in node["deps"]:
+        for k in d["dep_kinds"]:
+            if not cfg_true(k["target"]):
+                continue
+            {"normal": normal, "build": build, "dev": dev}[k["kind"] or "normal"][d["pkg"]] = d["name"]
+    for extra in EXTRA_FEATURES.get(name, []):
+        # Optional deps a feature enables that the default resolution left out.
+        for dep in p["dependencies"]:
+            if dep["optional"] and f"dep:{dep['name']}" in p["features"].get(extra, []):
+                want = dep["req"].lstrip("^=~ ")
+                for c in everything:
+                    if c["name"] == dep["name"] and c["id"] not in ws and c["version"].startswith(want):
+                        normal[c["id"]] = dep["name"].replace("-", "_")
+
+    def dep_attrs(deps):
+        plain, named = [], {}
+        for dpid, extern in sorted(deps.items(), key=lambda kv: label(kv[0])):
+            lt = lib_target(pk[dpid])
+            natural = (lt["name"] if lt else pk[dpid]["name"]).replace("-", "_")
+            if extern != natural:
+                named[extern] = label(dpid)
+            else:
+                plain.append(label(dpid))
+        return plain, named
+
+    nested = [os.path.relpath(d, proj_dir) + "/**" for d in MEMBER_DIRS if d.startswith(crate_dir + os.sep)]
+    junk = [f"{prefix}target/**", f"{prefix}**/node_modules/**"]
+    if prefix == "":
+        lib_in = list(ROOT_CRATE_SRCS)
+        test_in = lib_in + ["tests/**"]
+        owned_lib = lambda t: any(t.startswith(os.path.join(crate_dir, s.rstrip("*").rstrip("/"))) for s in ROOT_CRATE_SRCS)
+    else:
+        lib_in = [f"{prefix}**"]
+        test_in = lib_in
+        owned_lib = lambda t: t.startswith(crate_dir + os.sep) and not any(t.startswith(d + os.sep) for d in MEMBER_DIRS if d != crate_dir)
+    lib_ex = junk + nested + ([f"{prefix}tests/**", f"{prefix}benches/**"] if prefix else [])
+    test_ex = junk + nested
+    extra = outside_paths(crate_dir, proj_dir, owned_lib)
+    lib_srcs = glob_expr(lib_in + extra, lib_ex)
+    test_srcs = glob_expr(test_in + extra, test_ex)
+
+    env = {
+        "CARGO_MANIFEST_DIR": cdir,
+        "CARGO_PKG_NAME": name,
+        "CARGO_PKG_VERSION": p["version"],
+        "CARGO_PKG_AUTHORS": ":".join(p.get("authors") or []),
+        "CARGO_PKG_DESCRIPTION": p.get("description") or "",
+        "CARGO_PKG_REPOSITORY": p.get("repository") or "",
+        "CARGO_PKG_HOMEPAGE": p.get("homepage") or "",
+        "CARGO_PKG_LICENSE": p.get("license") or "",
+        "CARGO_PKG_RUST_VERSION": p.get("rust_version") or "",
+        # Cargo itself, for the few tests that run it (they cannot run sandboxed).
+        "CARGO": "cargo",
+    }
+    version = p["version"].split("+")[0]
+    core, _, pre = version.partition("-")
+    for i, part in enumerate(["MAJOR", "MINOR", "PATCH"]):
+        env[f"CARGO_PKG_VERSION_{part}"] = core.split(".")[i]
+    env["CARGO_PKG_VERSION_PRE"] = pre
+
+    rules = out[proj]
+    bs = next((t for t in p["targets"] if "custom-build" in t["kind"]), None)
+    rustc_flags = []
+    if bs:
+        summary["build scripts"] += 1
+        bplain, bnamed = dep_attrs(build)
+        inputs = BUILDSCRIPT_INPUTS.get(name, [])
+        tree_prefix = rel(crate_dir) + "/"
+        local_inputs = [i for i in inputs if i.startswith(proj + "/")]
+        manifest = f"{{{q(tree_prefix)} + f.removeprefix({q(prefix)}): f for f in {glob_expr(lib_in, lib_ex)}}}"
+        if local_inputs:
+            manifest += f' | {{{q(proj + "/")} + f: f for f in glob({json.dumps([i[len(proj) + 1:] for i in local_inputs])})}}'
+        for i in inputs:
+            if not i.startswith(proj + "/"):
+                manifest += f' | {{{q(i)}: "//:{i}"}}'
+        bs_srcs = lib_srcs
+        if local_inputs:
+            bs_srcs += " + glob(" + json.dumps([i[len(proj) + 1:] for i in local_inputs]) + ")"
+        rules.append(f"""rust_binary(
+    name = {q(name + '-build-script-build')},
+    srcs = {bs_srcs},
+    crate = "build_script_build",
+    crate_root = {q(os.path.relpath(bs['src_path'], proj_dir))},
+    edition = {q(bs['edition'])},
+    features = {fmt_list(features)},
+    env = {fmt_dict(env)},
+    deps = {fmt_list(bplain)},
+    named_deps = {fmt_dict(bnamed)},
+)
+
+# Runs the script in its crate's directory, within a tree of its declared
+# inputs only.
+command_alias(
+    name = {q(name + '-build-script-in-crate')},
+    exe = "//buck:in-crate",
+    args = [{q(rel(crate_dir))}, "$(exe :{name}-build-script-build)"],
+    # buildscript_run takes the script as one path: a trampoline.
+    run_using_single_arg = True,
+)
+
+buildscript_run(
+    name = {q(name + '-build-script-run')},
+    package_name = {q(name)},
+    buildscript_rule = {q(':' + name + '-build-script-in-crate')},
+    manifest_files = {manifest},
+    features = {fmt_list(features)},
+    env = {fmt_dict({k: q(v) for k, v in env.items() if k != 'CARGO_MANIFEST_DIR'} | BUILDSCRIPT_ENV.get(name, {}), raw=True)},
+    version = {q(p['version'])},
+    rustc_link_lib = {name not in BUILDSCRIPT_LINKS_BY_BUCK},
+    rustc_link_search = {name not in BUILDSCRIPT_LINKS_BY_BUCK},
+)
+""")
+        env = dict(env, OUT_DIR=f"$(location :{name}-build-script-run[out_dir])")
+        rustc_flags = [f"@$(location :{name}-build-script-run[rustc_flags])"]
+
+    plain, named = dep_attrs(normal)
+    plain += EXTRA_DEPS.get(name, [])
+    dplain, dnamed = dep_attrs({k: v for k, v in dev.items() if k not in normal})
+    tplain, tnamed = sorted(set(plain + dplain)), dict(named, **dnamed)
+
+    def enabled(t):
+        return all(f in features for f in t.get("required-features") or [])
+
+    bins = [t for t in p["targets"] if "bin" in t["kind"] and enabled(t)]
+    # Cargo gives integration tests and benches the package's binaries.
+    bin_env = {f"CARGO_BIN_EXE_{t['name']}": f"$(location :{name}-bin-{t['name']})" for t in bins}
+    lt = lib_target(p)
+
+    def target(rule, tname, t, deps, ndeps, srcs, tenv, extra="", flags=None):
+        rules.append(f"""{rule}(
+    name = {q(tname)},
+    srcs = {srcs},
+    crate = {q(t['name'].replace('-', '_'))},
+    crate_root = {q(os.path.relpath(t['src_path'], proj_dir))},
+    edition = {q(t['edition'])},
+    features = {fmt_list(features)},
+    env = {fmt_dict(tenv)},
+    rustc_flags = {fmt_list(rustc_flags + (flags or []))},
+    deps = {fmt_list(deps)},
+    named_deps = {fmt_dict(ndeps)},{extra}
+    visibility = ["PUBLIC"],
+)
+""")
+
+    incremental = "\n    incremental_enabled = incremental(),"
+    if lt:
+        summary["libraries"] += 1
+        proc = "proc-macro" in lt["kind"]
+        target("rust_library", name, lt, plain, named, lib_srcs, dict(env, CARGO_CRATE_NAME=lt["name"].replace("-", "_")),
+               ("\n    proc_macro = True," if proc else "") + incremental)
+        if lt.get("test", True):
+            summary["tests"] += 1
+            # A proc macro's unit tests are an ordinary crate that still uses `proc_macro`.
+            target("rust_test", name + "-unittest", lt, tplain, tnamed, test_srcs, dict(env, CARGO_CRATE_NAME=lt["name"].replace("-", "_")), incremental,
+                   flags=["--extern=proc_macro"] if proc else None)
+    own = [f":{name}"] if lt else []
+    for t in bins:
+        summary["binaries"] += 1
+        benv = dict(env, CARGO_BIN_NAME=t["name"], CARGO_CRATE_NAME=t["name"].replace("-", "_"))
+        target("rust_binary", f"{name}-bin-{t['name']}", t, plain + own, named, lib_srcs, benv, incremental)
+        if t.get("test", True):
+            summary["tests"] += 1
+            target("rust_test", f"{name}-bin-{t['name']}-unittest", t, sorted(set(tplain + own)), tnamed, test_srcs, dict(benv, **bin_env), incremental)
+    for t in p["targets"]:
+        if "test" not in t["kind"] or not enabled(t):
+            continue
+        summary["tests"] += 1
+        # Cargo's scratch directory for integration tests; any writable one will do.
+        tenv = dict(env, CARGO_CRATE_NAME=t["name"].replace("-", "_"), CARGO_TARGET_TMPDIR="/tmp", **bin_env)
+        framework = "" if t.get("harness", True) else "\n    framework = False,"
+        target("rust_test", f"{name}-test-{t['name']}", t, sorted(set(tplain + own)), tnamed, test_srcs, tenv, framework + incremental)
+
+# The binaries' build id: a digest of every first-party source they compile
+# and of the lock, as flotilla/crates/build_identity.rs computes under Cargo.
+closure, todo = set(), [i for i in ws if pk[i]["name"] in BUILD_ID_BINARIES]
+while todo:
+    cur = todo.pop()
+    if cur in closure:
+        continue
+    closure.add(cur)
+    for d in res[cur]["deps"]:
+        if d["pkg"] in ws and any((k["kind"] or "normal") in ("normal", "build") and cfg_true(k["target"]) for k in d["dep_kinds"]):
+            todo.append(d["pkg"])
+inputs = sorted(f"//{project_of(pk[i])}:{pk[i]['name']}-srcs" for i in closure)
+for i in closure:
+    p = pk[i]
+    proj = project_of(p)
+    cdir = os.path.relpath(os.path.dirname(p["manifest_path"]), os.path.join(ROOT, proj))
+    srcs = ROOT_CRATE_SRCS if cdir == "." else [f"{cdir}/Cargo.toml", f"{cdir}/build.rs", f"{cdir}/src/**"]
+    out[proj].append(f"""filegroup(
+    name = {q(p['name'] + '-srcs')},
+    srcs = glob({json.dumps(srcs)}),
+    visibility = ["//flotilla/..."],
+)
+""")
+out["flotilla"].append(f"""genrule(
+    name = "flotilla-build-id",
+    srcs = {fmt_list(inputs + ["//:Cargo.lock", "//:Cargo.toml"])},
+    out = "build-id",
+    cmd = "(cd $SRCDIR && find . -type f -o -type l | LC_ALL=C sort | xargs sha256sum) | sha256sum | cut -c1-16 | sed 's/^/buck+/' > $OUT",
+)
+""")
+
+HEADER = """# @generated by buck/regenerate.sh from `cargo metadata` (#4884). Do not edit.
+load("@prelude//rust:cargo_buildscript.bzl", "buildscript_run")
+load("//buck:defs.bzl", "incremental")
+"""
+for proj, rules in sorted(out.items()):
+    with open(os.path.join(ROOT, proj, "BUCK"), "w") as f:
+        f.write(HEADER + "\n" + "\n".join(rules))
+print(json.dumps(dict(summary, projects=len(out))), file=sys.stderr)

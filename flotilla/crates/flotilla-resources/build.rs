@@ -13,7 +13,9 @@
 //!   tree commit `FLOTILLA_TREE_COMMIT` names, else at the last commit that touched the
 //!   package, anything it compiles, or the lock, and the package's project directory
 //!   (`fearnought/`). A build from a tree without its history (the Docker build, the fleet
-//!   candidate build) names the commit it compiles in `FLOTILLA_TREE_COMMIT` (#4859).
+//!   candidate build) names the commit it compiles in `FLOTILLA_TREE_COMMIT` (#4859). A builder
+//!   that also names the package's project directory in `FLOTILLA_TREE_DIRECTORIES` (Buck,
+//!   #4884) runs neither Cargo nor Git.
 //!
 //! In the tree, reading the commit from Git, the script also reruns whenever HEAD moves (a
 //! commit, checkout, reset or ref-only update), so an incremental build never embeds a stale
@@ -47,6 +49,7 @@ fn main() {
         .unwrap_or_else(|| panic!("no Cargo.lock above {}", manifest_dir.display()));
     println!("cargo::rerun-if-changed={}", lock_path.display());
     println!("cargo::rerun-if-env-changed={}", tree_commit::TREE_COMMIT_VARIABLE);
+    println!("cargo::rerun-if-env-changed={DIRECTORIES_VARIABLE}");
     let lock = std::fs::read_to_string(&lock_path).unwrap_or_else(|error| panic!("read {}: {error}", lock_path.display()));
     let mut sources = Sources { lock, root: lock_path.parent().expect("a lock has a directory").to_owned(), resolved: BTreeMap::new() };
     let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR"));
@@ -144,6 +147,15 @@ impl Sources {
     /// A package of this workspace: the tree's repository at the last commit touching the package,
     /// the in-tree packages it compiles for this target, or the lock.
     fn tree_source(&self, package: &str) -> Result<Source, String> {
+        let given = std::env::var(tree_commit::TREE_COMMIT_VARIABLE).ok();
+        // A builder that names the tree commit and the package's project directory (Buck, #4884)
+        // needs neither Cargo nor Git.
+        if let Some(directory) = given_directory(package) {
+            let commit = tree_commit::tree_commit(package, given.as_deref(), || {
+                Err(format!("{DIRECTORIES_VARIABLE} names package `{package}`, so its builder names the commit too"))
+            })?;
+            return Ok(Source { repository: TREE_REPOSITORY.to_owned(), commit, directory });
+        }
         let target = std::env::var("TARGET").map_err(|error| format!("Cargo sets TARGET: {error}"))?;
         let args = [
             "tree",
@@ -174,7 +186,6 @@ impl Sources {
             paths.push(if relative.is_empty() { ".".to_owned() } else { relative });
         }
         let directory = directory.ok_or_else(|| format!("package `{package}` is not in this workspace"))?.unwrap_or_default();
-        let given = std::env::var(tree_commit::TREE_COMMIT_VARIABLE).ok();
         let commit = tree_commit::tree_commit(package, given.as_deref(), || {
             // The commit read here moves with HEAD: rerun when HEAD moves, not only when these paths change.
             let git = |args: &[&str]| {
@@ -191,6 +202,16 @@ impl Sources {
         })?;
         Ok(Source { repository: TREE_REPOSITORY.to_owned(), commit, directory })
     }
+}
+
+/// Names each workspace package's project directory, as `<package>=<directory>/` pairs separated
+/// by commas, for a builder that runs this script without Cargo (Buck, #4884).
+const DIRECTORIES_VARIABLE: &str = "FLOTILLA_TREE_DIRECTORIES";
+
+/// `package`'s project directory, with its trailing `/`, as `FLOTILLA_TREE_DIRECTORIES` names it.
+fn given_directory(package: &str) -> Option<String> {
+    let directories = std::env::var(DIRECTORIES_VARIABLE).ok()?;
+    directories.split(',').find_map(|pair| pair.split_once('=').filter(|(name, _)| *name == package).map(|(_, directory)| directory.to_owned()))
 }
 
 /// The repository and commit of `package`'s Git source in `lock`: `git+<repository>[?query]#<commit>`.
