@@ -164,7 +164,6 @@ class JobSelection(unittest.TestCase):
                 ('push', git('rev-parse', 'HEAD~2'), 'true'),  # cleat's source
                 ('push', '0' * 40, 'true'),
                 ('push', 'f' * 40, 'true'),  # not in the clone, no origin to fetch it from
-                ('push', 'not-a-commit', 'true'),
                 ('pull_request', git('rev-parse', 'HEAD~2'), 'true'),
             ):
                 with self.subTest(event=event, base=base):

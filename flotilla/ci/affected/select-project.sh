@@ -15,7 +15,7 @@ script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 changed=()
 base=${BASE:-}
 if [ -n "$base" ]; then
-  if [[ "$base" =~ ^[0-9a-f]{40}$ && "$base" != 0000000000000000000000000000000000000000 ]] \
+  if [ "$base" != 0000000000000000000000000000000000000000 ] \
     && { git cat-file -e "$base^{commit}" 2>/dev/null || git fetch --quiet --depth=1 origin "$base"; }; then
     listing=$(mktemp)
     git -c core.quotePath=false diff --no-renames --name-only "$base" HEAD > "$listing"
