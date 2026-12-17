@@ -1,0 +1,30 @@
+[zig]
+version = "0.16.0"
+
+# The fork retains the virtual-placement C API, temporary-file read/deletion
+# policy, raw-file reads without S, empty-source renderer guard, and simdutf
+# MSVC initialization fix. Windows import libraries expose only the public API.
+# Ordinary relative placements now come from upstream. Scoped history capture
+# adds explicit-screen tracked origins without consuming live render dirtiness.
+# Clipboard writes expose whether success requires completed host I/O.
+# Audit all used C bindings whenever this pin changes; headers and option
+# semantics are not stable. See docs/ghostty-migration-2026-09.md and
+# docs/ghostty-repin-2026-10.md for the rebased-head audit.
+[ghostty]
+repo = "https://github.com/rjwittams/ghostty.git"
+ref = "1d7fb7a15838b82244a067bdaf7c8e4ed8130127"
+# -Doptimize matters: zig defaults to Debug, and a Debug libghostty-vt feeds
+# scroll-heavy output at ~KB/s — slow enough to wedge session actors behind
+# PTY floods. ReleaseSafe keeps bounds checks on untrusted terminal input.
+# -Dcpu=baseline: zig otherwise targets the build machine's CPU, so a cached
+# libghostty-vt can die with an illegal instruction on another runner or host.
+build_step = "-Demit-lib-vt=true -Dsimd=true -Doptimize=ReleaseSafe -Dcpu=baseline"
+
+# SHA-256 from the Zig release index.
+[zig_sha256]
+aarch64-macos = "b23d70deaa879b5c2d486ed3316f7eaa53e84acf6fc9cc747de152450d401489"
+x86_64-macos = "0387557ed1877bc6a2e1802c8391953baddba76081876301c522f52977b52ba7"
+aarch64-linux = "ea4b09bfb22ec6f6c6ceac57ab63efb6b46e17ab08d21f69f3a48b38e1534f17"
+x86_64-linux = "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00"
+aarch64-windows = "aee38316ee4111717900f45dd3130145c39289e105541d737eb8c5ed653c78ef"
+x86_64-windows = "68659eb5f1e4eb1437a722f1dd889c5a322c9954607f5edcf337bc3684a75a7e"

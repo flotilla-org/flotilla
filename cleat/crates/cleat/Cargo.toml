@@ -1,0 +1,54 @@
+[package]
+name = "cleat"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+build = "build.rs"
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[features]
+ghostty-vt = ["dep:png"]
+# Internal fault injection for daemon C ABI integration tests; never enable in consumers.
+test-image-link-refusal = []
+
+[dependencies]
+bitflags = { version = "2", features = ["serde"] }
+clap = { version = "4", features = ["derive", "env"] }
+comfy-table = "7"
+http = "1"
+httparse = "1"
+humantime = "2"
+libc = "0.2"
+nix = { version = "0.31.2", features = ["event", "fs", "poll", "process", "signal", "socket", "uio", "term"] }
+png = { version = "0.17", optional = true }
+postcard = { version = "1", features = ["alloc"] }
+semver = "1"
+serde = { workspace = true }
+serde_json = { workspace = true }
+sysinfo = "0.38"
+terminal-screen = { path = "../terminal-screen" }
+toml = "0.8"
+unicode-width = "0.2"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_IO",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+hegeltest = "=0.48.1"
+tempfile = "3"
+
+[target.'cfg(windows)'.dev-dependencies]
+# CommandLineToArgvW checks argv quoting against the Windows parser.
+windows-sys = { version = "0.61.2", features = ["Win32_UI_Shell"] }
