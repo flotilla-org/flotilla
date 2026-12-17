@@ -485,11 +485,11 @@ bundle = Path(os.environ["FLEET_BUNDLE"])
 cohort = os.environ.get("GITHUB_RUN_ID") or os.environ.get("FORGEJO_RUN_ID")
 if not cohort:
     raise SystemExit("candidate build requires its Actions run identity")
+import sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(bundle))
+import generation_validation
 if os.environ["FLEET_PLATFORM"] == "linux-x86_64-gnu2.36":
-    import sys
-    sys.dont_write_bytecode = True
-    sys.path.insert(0, str(bundle))
-    import generation_validation
     generation_validation.produce_guest_tools(bundle, {
         "flotilla": os.environ["FLEET_FLOTILLA_SHA"],
         "cleat": os.environ["FLEET_CLEAT_SHA"],
@@ -524,6 +524,8 @@ manifest = {
     "signed": False,
     "release_tools": json.loads(os.environ["FLEET_RELEASE_TOOLS"]),
     "files": files,
+    # Each component's content digest, so a host installs and restarts only what changed.
+    "components": generation_validation.component_digests(files),
 }
 (bundle / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
 PY

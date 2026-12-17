@@ -19,6 +19,9 @@ readonly DAEMON_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/flotilla"
 readonly DAEMON_INSTALL_MARKER="$DAEMON_CONFIG_DIR/run/install-in-progress"
 readonly DAEMON_INSTALL_WINDOW_LOCK="$DAEMON_CONFIG_DIR/run/install-window.lock"
 readonly ROLL_LOG="$DAEMON_CONFIG_DIR/fleet-rolls.log"
+# One tab-separated line per install step that compared components: what changed, and what the
+# install skipped because it did not. Kept apart from ROLL_LOG, whose seven columns readers require.
+readonly COMPONENT_LOG="$DAEMON_CONFIG_DIR/fleet-components.log"
 readonly DAEMON_SOCKET="$DAEMON_CONFIG_DIR/run/flotilla.sock"
 readonly LAUNCH_LOG_DIR="$HOME/Library/Logs/flotilla"
 readonly RELEASES_DIR="$FLEET_ROOT/releases"
@@ -64,6 +67,8 @@ DAEMON_SERVICE_DISABLED=0
 TENDER_SERVICE_DISABLED=0
 FOLLOW_SERVICE_DISABLED=0
 FOLLOWED_CHANNEL=""
+# Set by the component comparison at activation: Tender's binary is the one running, so it is not restarted.
+TENDER_UNCHANGED=0
 STREAM_PID=""
 DARWIN_RECOVERY_GENERATION=""
 CONFIRMATION_PID=""
@@ -279,8 +284,17 @@ load_follow_config() {
       canary_push_url) FOLLOW_CANARY_PUSH_URL="$value" ;;
       canary_deploy_key) FOLLOW_CANARY_DEPLOY_KEY="$value" ;;
       canary_known_hosts) FOLLOW_CANARY_KNOWN_HOSTS="$value" ;;
+      source_dir) FOLLOW_SOURCE_DIR="$value" ;;
+      after_install) FOLLOW_AFTER_INSTALL="$value" ;;
     esac
   done <<<"$config"
+}
+
+# A follower configured with `source_dir` reads its channel and generations from that local
+# directory, laid out as `--from` reads them, instead of Forgejo.
+use_follow_source() {
+  load_follow_config
+  [[ -z "${FOLLOW_SOURCE_DIR:-}" ]] || SOURCE_DIR="$FOLLOW_SOURCE_DIR/packages"
 }
 
 require_channel_name() {
@@ -296,6 +310,10 @@ followed_channel() {
 fetch_channel() {
   local name="$1" destination="$2" etag_file="${3:-}" url
   load_follow_config
+  if [[ -n "${FOLLOW_SOURCE_DIR:-}" ]]; then
+    python3 "$GENERATION_VALIDATOR" channel-copy -- "$FOLLOW_SOURCE_DIR/channels/$name.json" "$destination" ${etag_file:+"$etag_file"}
+    return
+  fi
   url="$(python3 "$GENERATION_VALIDATOR" channel-url -- "$FLEET_API_URL" "$FOLLOW_CONFIG" "$name")" || return 1
   python3 "$GENERATION_VALIDATOR" channel-fetch -- "$url" "$FOLLOW_CHANNEL_TOKEN_FILE" "$destination" ${etag_file:+"$etag_file"}
 }
@@ -361,6 +379,10 @@ follow_without_installing() {
 
 post_follow_status() {
   local title="$1" body="$2"
+  if [[ -n "${FOLLOW_SOURCE_DIR:-}" ]]; then
+    { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$title"; cat "$body"; } >>"$FLEET_ROOT/follow-status.log"
+    return 0
+  fi
   python3 "$GENERATION_VALIDATOR" ntfy-publish -- "$FOLLOW_NTFY_URL" "$FOLLOW_STATUS_TOPIC" "$FOLLOW_NTFY_TOKEN_FILE" "$title" "$body" \
     || printf 'fleet-install: could not post the result to %s\n' "$FOLLOW_STATUS_TOPIC" >&2
 }
@@ -408,6 +430,7 @@ follow_step() {
     "$CHANNEL_GENERATION" "$CHANNEL_MANIFEST_SHA256" "$name" "$CHANNEL_SEQUENCE" 7<&- </dev/null 2>&1 | tee "$log"; then
     printf '%s: HEALTHY: generation %s from channel %s sequence %s is installed\n' \
       "$host" "$CHANNEL_GENERATION" "$name" "$CHANNEL_SEQUENCE" >"$body"
+    run_after_install "$name" "$log" "$body"
   else
     result=$?
     {
@@ -418,6 +441,21 @@ follow_step() {
   fi
   post_follow_status "fleet-install $host" "$body"
   return 10
+}
+
+# The configured `after_install` command, after a healthy install: its result joins the status.
+run_after_install() {
+  local name="$1" log="$2" body="$3" result=0
+  [[ -n "${FOLLOW_AFTER_INSTALL:-}" ]] || return 0
+  printf 'fleet-install: running %s after installing %s\n' "$FOLLOW_AFTER_INSTALL" "$CHANNEL_GENERATION"
+  FLEET_GENERATION="$CHANNEL_GENERATION" FLEET_CHANNEL="$name" FLEET_SEQUENCE="$CHANNEL_SEQUENCE" \
+    "$FOLLOW_AFTER_INSTALL" 7<&- </dev/null >"$log.after" 2>&1 || result=$?
+  cat "$log.after"
+  if ((result)); then
+    { printf 'after_install %s FAILED (exit %s):\n' "$FOLLOW_AFTER_INSTALL" "$result"; tail -n 40 "$log.after"; } >>"$body"
+  else
+    { printf 'after_install %s passed:\n' "$FOLLOW_AFTER_INSTALL"; tail -n 5 "$log.after"; } >>"$body"
+  fi
 }
 
 # A canary runner's reading of its `from` channel. A generation not yet probed here is staged,
@@ -487,13 +525,18 @@ follow_channel() {
   make_work_dir
   [[ ! -f "$FOLLOW_SINCE" ]] || since="$(<"$FOLLOW_SINCE")"
   mkfifo "$WORK_DIR/stream"
-  python3 "$GENERATION_VALIDATOR" ntfy-stream -- "$FOLLOW_NTFY_URL" "$FOLLOW_CHANNELS_TOPIC" "$FOLLOW_NTFY_TOKEN_FILE" "$since" \
-    >"$WORK_DIR/stream" &
+  if [[ -n "${FOLLOW_SOURCE_DIR:-}" ]]; then
+    # A local source directory has no ntfy topic: the channel file changing is the message.
+    python3 "$GENERATION_VALIDATOR" source-stream -- "$FOLLOW_SOURCE_DIR/channels/$name.json" >"$WORK_DIR/stream" &
+  else
+    python3 "$GENERATION_VALIDATOR" ntfy-stream -- "$FOLLOW_NTFY_URL" "$FOLLOW_CHANNELS_TOPIC" "$FOLLOW_NTFY_TOKEN_FILE" "$since" \
+      >"$WORK_DIR/stream" &
+  fi
   STREAM_PID=$!
   exec 7<"$WORK_DIR/stream"
   # Reading only once subscribed means a move published meanwhile still arrives as a message.
   IFS= read -r line <&7 && [[ "$line" == open ]] || die "the $FOLLOW_CHANNELS_TOPIC stream did not open"
-  printf 'fleet-install: following channel %s on %s\n' "$name" "$FOLLOW_CHANNELS_TOPIC"
+  printf 'fleet-install: following channel %s on %s\n' "$name" "${FOLLOW_SOURCE_DIR:-$FOLLOW_CHANNELS_TOPIC}"
   while true; do
     result=0
     follow_step "$name" || result=$?
@@ -505,7 +548,7 @@ follow_channel() {
     fi
     ((result == 0)) || exit "$result"
     IFS= read -r line <&7 || die "the $FOLLOW_CHANNELS_TOPIC stream dropped"
-    [[ "$line" != message\ * ]] || printf '%s\n' "${line#message }" >"$FOLLOW_SINCE"
+    [[ -n "${FOLLOW_SOURCE_DIR:-}" || "$line" != message\ * ]] || printf '%s\n' "${line#message }" >"$FOLLOW_SINCE"
   done
 }
 
@@ -890,7 +933,13 @@ restart_linux_daemon_service() {
   # changes and publishers publish again. It has its own disabled flag, so flotillad's dev
   # mode does not keep it from restarting. A generation without it leaves the service alone.
   if ((!TENDER_SERVICE_DISABLED)) && generation_ships_tender; then
-    systemctl --user restart tender.service
+    if ((TENDER_UNCHANGED)); then
+      # The same Tender bytes: keep the running instance and its API publications. Start it only
+      # if it is not running.
+      systemctl --user start tender.service
+    else
+      systemctl --user restart tender.service
+    fi
   fi
   if ((DAEMON_SERVICE_DISABLED)); then
     printf 'fleet-install: preserving flotillad dev mode; systemd user unit remains disabled\n'
@@ -1437,6 +1486,35 @@ check_candidate_config() {
   "$candidate" --config-dir "$DAEMON_CONFIG_DIR" --state-dir "$DAEMON_STATE_DIR" --check-config 9>&-
 }
 
+# Compares the replaced release's components with the incoming one's, says what changed and what
+# this activation skips because it did not, and records it. Only Linux skips anything yet: Tender
+# keeps running when its binary is unchanged. A release from before component digests is compared
+# by its manifest's files, which every generation has.
+compare_components() {
+  local replaced="$1" generation="$2" diff changed unchanged skipped=""
+  TENDER_UNCHANGED=0
+  [[ -n "$replaced" && "$replaced" != "$generation" && -f "$RELEASES_DIR/$replaced/manifest.json" ]] || return 0
+  if ! diff="$(python3 "$GENERATION_VALIDATOR" component-diff -- "$RELEASES_DIR/$replaced" "$RELEASES_DIR/$generation")"; then
+    printf 'fleet-install: could not compare components with %s; installing every component\n' "$replaced" >&2
+    return 0
+  fi
+  changed="$(sed -n 's/^changed *//p' <<<"$diff")"
+  unchanged="$(sed -n 's/^unchanged *//p' <<<"$diff")"
+  if [[ "$PLATFORM" == linux-* && " $unchanged " == *" tender "* ]]; then
+    TENDER_UNCHANGED=1
+    skipped="tender-restart"
+  fi
+  printf 'fleet-install: components changed: %s; unchanged: %s; skipped: %s\n' "${changed:-none}" "${unchanged:-none}" "${skipped:-none}"
+  record_components "$generation" "$replaced" activate "changed=${changed// /,}" "unchanged=${unchanged// /,}" "skipped=$skipped"
+}
+
+record_components() {
+  mkdir -p "$DAEMON_CONFIG_DIR" || return 0
+  local IFS=$'\t'
+  printf '%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >>"$COMPONENT_LOG" \
+    || printf 'fleet-install: could not record components in %s\n' "$COMPONENT_LOG" >&2
+}
+
 # An offline install without --start: the links switch and the stopped service is pointed at the
 # new generation, and nothing starts it.
 install_without_starting() {
@@ -1490,6 +1568,7 @@ activate_staged_generation() {
   prepare_darwin_daemon_service
   local replaced
   replaced="$(current_generation)"
+  compare_components "$replaced" "$generation"
   if ((OFFLINE && !START_DAEMON)); then
     install_without_starting "$generation"
     end_darwin_install_window
@@ -1696,10 +1775,24 @@ install_generation() {
   [[ "$actual" == "$expected" ]] || die "archive digest mismatch for $generation: expected $expected, got $actual"
   mkdir -p "$unpack"
   extract_and_verify "$archive" "$unpack" "$outer"
+  share_unchanged_components "$old" "$generation" "$unpack/release"
   mv "$unpack/release" "$RELEASES_DIR/$generation"
   chmod -R a-w "$RELEASES_DIR/$generation"
   finish_staging "$generation" "$rollback_generation" "$confirmation_token"
   ((CANARY_ONLY)) || printf 'fleet-install: generation %s is installed\n' "$generation"
+}
+
+# The files of a component whose digest matches the installed release's are hard links to that
+# release's verified files, not a second copy: only changed components take new space.
+share_unchanged_components() {
+  local old="$1" generation="$2" staged="$3" shared
+  [[ -n "$old" && -f "$RELEASES_DIR/$old/manifest.json" ]] || return 0
+  if shared="$(python3 "$GENERATION_VALIDATOR" share-unchanged -- "$RELEASES_DIR/$old" "$staged")"; then
+    printf 'fleet-install: components shared with %s: %s\n' "$old" "${shared:-none}"
+    record_components "$generation" "$old" stage "shared=${shared// /,}"
+  else
+    printf 'fleet-install: could not share unchanged components with %s; keeping full copies\n' "$old" >&2
+  fi
 }
 
 # The channel row appears only on a host that installs from a channel; it names what the channel
@@ -1743,6 +1836,7 @@ rollback() {
   make_work_dir
   verify_installed_release "$RELEASES_DIR/$previous" "$RELEASES_DIR/$previous/.generation.json"
   printf 'fleet-install: %s -> %s (rollback)\n' "$current" "$previous"
+  compare_components "$current" "$previous"
   prepare_linux_daemon_service
   prepare_darwin_daemon_service
   daemon_preflight "$previous"
@@ -1864,6 +1958,7 @@ main() {
   if [[ "${1:-}" == channel ]]; then
     [[ $# -eq 2 ]] || usage
     PLATFORM="$(host_platform)"
+    use_follow_source
     install_channel "$2"
     return
   fi
@@ -1872,6 +1967,7 @@ main() {
     require_channel_name "$4"
     [[ "$5" =~ ^[0-9]+$ ]] || usage
     PLATFORM="$(host_platform)"
+    use_follow_source
     install_generation "$2" "$3" "$4" "$5"
     return
   fi
@@ -1882,6 +1978,7 @@ main() {
     PLATFORM="$(host_platform)"
     CANARY_ONLY=1
     PINNED_STATE="$CANARY_STATE"
+    use_follow_source
     install_generation "$2" "$3" "$4" "$5"
     return
   fi
@@ -1917,6 +2014,7 @@ main() {
   case "$1" in
     status)
       READ_ONLY=1
+      use_follow_source
       show_status
       ;;
     --prune-dry-run) prune_generations 1 ;;

@@ -476,6 +476,9 @@ def repackage_guest_tools(candidates, sources, cohort):
         manifest = manifests[platform]
         manifest['files'] = [{'path': path, 'sha256': hashlib.sha256(content).hexdigest(), 'size_bytes': len(content)}
                              for path, content in sorted(contents.items())]
+        # The guest payload just added belongs to a component too: digest the files as shipped.
+        manifest['components'] = validation.component_digests(manifest['files'])
+        candidate['components'] = manifest['components']
         contents['manifest.json'] = (json.dumps(manifest, indent=2, sort_keys=True) + '\n').encode()
         output = io.BytesIO()
         with gzip.GzipFile(fileobj=output, mode='wb', mtime=0, compresslevel=validation.ARCHIVE_GZIP_LEVEL) as compressed, \
@@ -578,6 +581,9 @@ def build_generation_manifest(run, sources, candidates, generation):
                 "signed": False,
                 "actions_artifact": candidate["actions_artifact"],
                 **({"native_candidate_sha256": candidate["native_candidate_sha256"]} if "native_candidate_sha256" in candidate else {}),
+                # Each component's content digest in the published archive; installers read them
+                # from the release manifest, so a generation without them installs unchanged.
+                **({"components": candidate["components"]} if "components" in candidate else {}),
                 "state": (
                     "installable-internal"
                     if candidate["platform"] == "linux-x86_64-gnu2.36"

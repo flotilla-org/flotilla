@@ -750,6 +750,8 @@ def main():
             },
             "files": file_manifest(stage),
         }
+        # Signing changes the binaries' bytes, so the components are digested as signed.
+        signed_manifest["components"] = validation.component_digests(signed_manifest["files"])
         manifest_bytes = (json.dumps(signed_manifest, indent=2, sort_keys=True) + "\n").encode()
         (stage / "manifest.json").write_bytes(manifest_bytes)
         signed_archive = build_archive(stage)

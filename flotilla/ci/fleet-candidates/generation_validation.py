@@ -735,6 +735,106 @@ def sibling_paths(paths):
     return sorted(str(path) for path in paths if is_sibling(str(path)))
 
 
+# A generation's payload, grouped into the components a host installs and restarts separately.
+# Every path belongs to exactly one: the first whose rule matches, else `other`. flotilla's CLI,
+# daemon, vessel CLI and siblings are one component, since the siblings must match the CLI's build.
+COMPONENT_NAMES = ("flotilla", "tender", "cleat", "drydock-agent", "drydock-host", "skills", "codex-home",
+                   "guest-tools", "installer", "other")
+INSTALLER_PAYLOAD = {"install.sh", "generation_validation.py"} | CANARY_PAYLOAD
+
+
+def component_of(path):
+    """The component generation-relative `path` belongs to."""
+    pure = PurePosixPath(path)
+    if path in {"bin/flotilla", "bin/flotillad", "bin/flotilla-vessel"} or is_sibling(path):
+        return "flotilla"
+    if path == "bin/tender":
+        return "tender"
+    if path == "bin/cleat" or pure.parts[:1] == ("lib",) or pure.parts[:2] == ("share", "terminfo"):
+        return "cleat"
+    if path == "bin/drydock-agent":
+        return "drydock-agent"
+    if path in {"bin/drydock-host", TYPESCRIPT_HOST_WRAPPER} or path.startswith(TYPESCRIPT_HOST_TREE + "/"):
+        return "drydock-host"
+    if pure.parts[:3] == SKILLS_PREFIX:
+        return "skills"
+    if pure.parts[:3] == CODEX_HOME_PREFIX:
+        return "codex-home"
+    if path.startswith(GUEST_PREFIX + "/"):
+        return "guest-tools"
+    if path in INSTALLER_PAYLOAD:
+        return "installer"
+    return "other"
+
+
+def component_digests(files):
+    """Each component's content digest over a release manifest's `files` entries.
+
+    The digest is the sha256 of the component's sorted `path<TAB>sha256<TAB>size` lines, so it
+    changes exactly when one of its files is added, removed or changed. A component the release
+    does not ship is absent. Any generation's manifest has `files`, so this reads old ones too.
+    """
+    lines = {}
+    for entry in files:
+        if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
+            raise ValidationError("release manifest file entries must name a path")
+        path = entry["path"]
+        lines.setdefault(component_of(path), []).append(f"{path}\t{entry.get('sha256')}\t{entry.get('size_bytes')}\n")
+    return {
+        name: {"sha256": hashlib.sha256("".join(sorted(lines[name])).encode()).hexdigest(), "files": len(lines[name])}
+        for name in COMPONENT_NAMES if name in lines
+    }
+
+
+def release_components(root):
+    """A release's component digests, computed from its `manifest.json` (recorded ones must agree)."""
+    manifest = json.loads((Path(root) / "manifest.json").read_text())
+    computed = component_digests(manifest.get("files") or [])
+    recorded = manifest.get("components")
+    if recorded is not None and recorded != computed:
+        raise ValidationError(f"release {root} records component digests that differ from its files")
+    return computed
+
+
+def component_diff(current, incoming):
+    """(changed, unchanged) component names between two releases; a component only one ships is changed."""
+    old = release_components(current) if current and (Path(current) / "manifest.json").is_file() else {}
+    new = release_components(incoming)
+    names = [name for name in COMPONENT_NAMES if name in old or name in new]
+    changed = [name for name in names if old.get(name, {}).get("sha256") != new.get(name, {}).get("sha256")]
+    return changed, [name for name in names if name not in changed]
+
+
+def share_unchanged(current, incoming):
+    """Replace each file of an unchanged component in the staged `incoming` release with a hard link
+    to the same file of the installed `current` one, after checking the current file's bytes still
+    match its digest. Prints the components shared; a file that cannot be shared stays a copy."""
+    current, incoming = Path(current), Path(incoming)
+    _, unchanged = component_diff(current, incoming)
+    manifest = json.loads((incoming / "manifest.json").read_text())
+    shared = []
+    for name in unchanged:
+        entries = [entry for entry in manifest["files"] if component_of(entry["path"]) == name]
+        linked = 0
+        for entry in entries:
+            source, target = current / entry["path"], incoming / entry["path"]
+            try:
+                if (not source.is_file() or source.is_symlink() or source.stat().st_size != entry["size_bytes"]
+                        or hashlib.sha256(source.read_bytes()).hexdigest() != entry["sha256"]):
+                    continue
+                temporary = target.with_name(f".{target.name}.shared")
+                if os.stat(source).st_mode & 0o111 != target.stat().st_mode & 0o111:
+                    continue
+                os.link(source, temporary)
+                os.replace(temporary, target)
+                linked += 1
+            except OSError:
+                continue
+        if entries and linked == len(entries):
+            shared.append(name)
+    print(" ".join(shared))
+
+
 def sibling_allowlist(source):
     """The commands `flotilla` hands to siblings, read from the text of `sibling.rs`."""
     commands = []
@@ -1084,6 +1184,7 @@ def validate_release(root, outer, platform):
     except ValueError as error:
         raise ValidationError(str(error)) from error
     validate_skill_bundle(json.loads((root / "share/flotilla/skills/.flotilla-sources.json").read_text()), sources)
+    release_components(root)
     # Present only from the generation that introduced it onward; a rollback
     # target predating it is still a valid release. See REQUIRED_PAYLOAD.
     codex_home = root.joinpath(*CODEX_HOME_PREFIX)
@@ -1535,7 +1636,16 @@ FOLLOW_DEFAULTS = {
     "channel_repository": "lab/fleet-channels",
     "channel_ref": "main",
     "hold_file": "~/.config/flotilla/fleet-follow.hold",
+    # A local directory the channel and its generations are read from instead of Forgejo and ntfy:
+    # `channels/<channel>.json` and `packages/<generation>/` laid out as `--from` reads them. Empty
+    # (the default) reads Forgejo. A staging lane's publisher writes it (scripts/staging-lane).
+    "source_dir": "",
+    # An executable run after each healthy install the follower makes, with FLEET_GENERATION,
+    # FLEET_CHANNEL and FLEET_SEQUENCE set; its exit status is posted with the result. Empty runs none.
+    "after_install": "",
 }
+# How often a follower reading a local `source_dir` looks at its channel file: a stat, no network.
+SOURCE_DIR_POLL_SECONDS = 2
 # ntfy sends a keepalive every 45 seconds by default: a stream silent for longer has dropped.
 NTFY_SILENCE_SECONDS = 150
 NTFY_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -1577,7 +1687,7 @@ def follow_config(path):
             raise ValidationError(f"follow configuration {path} has an invalid {key}")
         values[key] = value
     for key in values:
-        if key.endswith("_file"):
+        if key.endswith("_file") or (key in ("source_dir", "after_install") and values[key]):
             values[key] = os.path.expanduser(values[key])
     if canary is not None:
         if not isinstance(canary, dict) or set(canary) != set(CANARY_KEYS):
@@ -1637,6 +1747,44 @@ def fetch_channel(url, token, destination, etag=""):
         raise ValidationError(f"channel request {url} returned HTTP {error.code}") from error
     except (urllib.error.URLError, OSError) as error:
         raise ValidationError(f"channel request {url} failed: {error}") from error
+
+
+def file_signature(path):
+    info = os.stat(path)
+    return f"{info.st_ino}-{info.st_size}-{info.st_mtime_ns}"
+
+
+def copy_channel(source, destination, etag=""):
+    """Reads a channel file from a local source directory; returns its signature, or None when it
+    is unchanged since `etag` (the signature last read)."""
+    try:
+        signature = file_signature(source)
+        if etag and signature == etag:
+            return None
+        Path(destination).write_bytes(Path(source).read_bytes())
+        return signature
+    except OSError as error:
+        raise ValidationError(f"channel file {source} cannot be read: {error}") from error
+
+
+def source_dir_events(path, interval=SOURCE_DIR_POLL_SECONDS):
+    """As ntfy_events, for a channel file in a local source directory: ("open", None) at once, then
+    ("message", signature) each time the file is replaced or changed."""
+    def signature():
+        try:
+            return file_signature(path)
+        except FileNotFoundError:
+            return ""
+    last = signature()
+    parent = os.getppid()
+    yield "open", None
+    # The follower reading this stream is the parent: once it is gone, so is the stream.
+    while os.getppid() == parent:
+        time.sleep(interval)
+        current = signature()
+        if current != last:
+            last = current
+            yield "message", re.sub(r"[^A-Za-z0-9_-]", "_", current)[:64] or "removed"
 
 
 def validate_channel(document, name):
@@ -2111,6 +2259,22 @@ def main():
     helper.add_argument("topic")
     helper.add_argument("token_file")
     helper.add_argument("since", nargs="?", default="")
+    helper = sub.add_parser("channel-copy")
+    helper.add_argument("source")
+    helper.add_argument("destination")
+    helper.add_argument("etag_file", nargs="?", default="")
+    helper = sub.add_parser("source-stream")
+    helper.add_argument("path")
+    helper = sub.add_parser("components")
+    helper.add_argument("release")
+    helper = sub.add_parser("component-digests")
+    helper.add_argument("manifest")
+    helper = sub.add_parser("component-diff")
+    helper.add_argument("current")
+    helper.add_argument("incoming")
+    helper = sub.add_parser("share-unchanged")
+    helper.add_argument("current")
+    helper.add_argument("incoming")
     helper = sub.add_parser("ntfy-publish")
     for argument in ("url", "topic", "token_file", "title", "body_file"):
         helper.add_argument(argument)
@@ -2204,6 +2368,25 @@ def main():
         elif args.command == "ntfy-stream":
             for kind, message_id in ntfy_events(args.url, args.topic, read_secret(args.token_file), args.since):
                 print(kind if message_id is None else f"{kind} {message_id}", flush=True)
+        elif args.command == "channel-copy":
+            etag_path = Path(args.etag_file) if args.etag_file else None
+            etag = etag_path.read_text().strip() if etag_path and etag_path.exists() else ""
+            copied = copy_channel(args.source, args.destination, etag)
+            print("304" if copied is None else f"200 {copied}")
+        elif args.command == "source-stream":
+            for kind, message_id in source_dir_events(args.path):
+                print(kind if message_id is None else f"{kind} {message_id}", flush=True)
+        elif args.command == "components":
+            print(json.dumps(release_components(args.release), indent=2, sort_keys=True))
+        elif args.command == "component-digests":
+            print(json.dumps(component_digests(json.loads(Path(args.manifest).read_text()).get("files") or []),
+                             indent=2, sort_keys=True))
+        elif args.command == "component-diff":
+            changed, unchanged = component_diff(args.current, args.incoming)
+            print("changed", *changed)
+            print("unchanged", *unchanged)
+        elif args.command == "share-unchanged":
+            share_unchanged(args.current, args.incoming)
         elif args.command == "ntfy-publish":
             ntfy_publish(args.url, args.topic, read_secret(args.token_file), args.title, Path(args.body_file).read_bytes())
         elif args.command == "darwin-payload":

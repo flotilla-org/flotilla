@@ -394,6 +394,55 @@ class FollowTests(unittest.TestCase):
         self.assertTrue(self.stand_in.posts.empty())
         self.assertEqual(Path(f"{self.home}.canary.log").read_text().count("\n"), 1)
 
+    def source_dir(self, after_install=None):
+        """Makes this host follow from a local source directory (a staging lane's), with no Forgejo or ntfy."""
+        source = self.home / "lane-source"
+        (source / "channels").mkdir(parents=True)
+        (source / "packages").symlink_to(FIXTURES)
+        config = {"source_dir": str(source)}
+        if after_install:
+            config["after_install"] = str(after_install)
+        (self.home / ".config/flotilla/fleet-follow.json").write_text(json.dumps(config))
+        for name in ("fleet-reader-token", "fleet-channel-token", "fleet-ntfy-token"):
+            (self.home / ".config/flotilla" / name).unlink()
+
+        def move(sequence, generation):
+            staged = source / "channels/.dev.json.new"
+            staged.write_text(json.dumps(channel(sequence, generation)))
+            staged.replace(source / "channels/dev.json")
+        return move
+
+    def wait_for(self, predicate, what):
+        for _ in range(WAIT * 10):
+            if predicate():
+                return
+            threading.Event().wait(0.1)
+        self.fail(f"timed out waiting for {what}")
+
+    def test_follower_reads_a_local_source_directory_and_runs_its_after_install_command(self):
+        marker = self.home / "after-install.log"
+        hook = self.home / "after-install"
+        hook.write_text(f'#!/bin/sh\necho "$FLEET_CHANNEL $FLEET_SEQUENCE $FLEET_GENERATION" >>"{marker}"\necho scenario passed\n')
+        hook.chmod(0o755)
+        move = self.source_dir(after_install=hook)
+        move(1, GENERATION_ONE)
+        output = self.install("channel", "dev")
+        self.assertIn(f"channel dev sequence 1 names {GENERATION_ONE}", output)
+        self.assertEqual(self.current(), GENERATION_ONE)
+        follower = self.follow()
+        move(2, GENERATION_TWO)
+        status = self.fleet_root / "follow-status.log"
+        self.wait_for(lambda: status.exists() and "HEALTHY" in status.read_text(), "the follower's status")
+        self.assertEqual(self.current(), GENERATION_TWO)
+        self.assertIn(f"HEALTHY: generation {GENERATION_TWO} from channel dev sequence 2 is installed", status.read_text())
+        self.assertIn("passed:\nscenario passed", status.read_text())
+        self.assertEqual(marker.read_text(), f"dev 2 {GENERATION_TWO}\n")
+        self.assertTrue(self.stand_in.reads.empty())
+        self.assertTrue(self.stand_in.posts.empty())
+        # Terminated, the follower stops its source stream as it does an ntfy stream.
+        follower.terminate()
+        follower.wait(timeout=WAIT)
+
     def test_hold_file_pauses_following_until_released(self):
         self.install_from_channel(1, GENERATION_ONE)
         hold = self.home / ".config/flotilla/fleet-follow.hold"
