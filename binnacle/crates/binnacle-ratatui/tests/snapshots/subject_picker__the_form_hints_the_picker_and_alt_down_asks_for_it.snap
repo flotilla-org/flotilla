@@ -1,0 +1,18 @@
+---
+source: crates/binnacle-ratatui/tests/subject_picker.rs
+expression: text(&buf)
+---
+
+
+
+
+
+
+
+
+
+
+ Resume
+ > Note:
+   Vessel:   Alt+↓ pick
+ ↑↓ field  ←→ choose  Enter submit  Esc cancel

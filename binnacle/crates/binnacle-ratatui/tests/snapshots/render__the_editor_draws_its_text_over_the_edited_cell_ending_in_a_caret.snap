@@ -1,0 +1,10 @@
+---
+source: crates/binnacle-ratatui/tests/render.rs
+assertion_line: 329
+expression: text(&buf)
+---
+      0   │col 1   │col 2   │
+1    0     r0c1     r0c2     █
+2    0     r1c1     r1c2     │
+3    0     ng name▏ r2c2     │
+     ─███████────────────────

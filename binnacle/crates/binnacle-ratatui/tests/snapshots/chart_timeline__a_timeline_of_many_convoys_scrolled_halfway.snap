@@ -1,0 +1,22 @@
+---
+source: crates/binnacle-ratatui/tests/chart_timeline.rs
+assertion_line: 180
+expression: scrolled
+---
+c196                                       ██████│
+c197                                            █│
+c198     stalled█████████████████████████████████│
+c199           failed████████████████████████████┃
+c200                running██████████████████████│
+c201                     idle████████████████████│
+c202                          stalled████████████│
+     10:00    10:15      10:30      10:45   11:00 
+
+...........................................oooooon
+................................................3n
+.........wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwn
+...............cccccccccccccccccccccccccccccccccc.
+....................ooooooooooooooooooooooooooooon
+.........................333333333333333333333333n
+..............................wwwwwwwwwwwwwwwwwwwn
+..................................................

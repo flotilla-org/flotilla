@@ -1,0 +1,41 @@
+[package]
+name = "binnacle-ratatui"
+description = "ratatui adapter and demo for the binnacle Grid"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+# `CliTable` for a Described Table.
+described = ["binnacle-cli/described"]
+# A ready-made `clap` argument group for the CLI flags.
+clap = ["binnacle-cli/clap"]
+
+[dependencies]
+binnacle-chart.workspace = true
+binnacle-cli.workspace = true
+binnacle-core.workspace = true
+binnacle-format.workspace = true
+binnacle-group.workspace = true
+binnacle-layout.workspace = true
+binnacle-memory.workspace = true
+ratatui.workspace = true
+serde_json.workspace = true
+unicode-segmentation.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+# Restores the terminal on SIGINT, SIGTERM and SIGHUP in the inline table.
+signal-hook = "0.3"
+
+[dev-dependencies]
+binnacle-described.workspace = true
+binnacle-described-http.workspace = true
+binnacle-testkit = { workspace = true, features = ["fake-tables"] }
+hegeltest.workspace = true
+insta.workspace = true
+unicode-width.workspace = true
+
+[[example]]
+name = "bar-chart"
+path = "examples/bar_chart.rs"

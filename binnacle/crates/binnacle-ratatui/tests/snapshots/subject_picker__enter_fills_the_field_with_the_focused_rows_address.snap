@@ -1,0 +1,16 @@
+---
+source: crates/binnacle-ratatui/tests/subject_picker.rs
+expression: "draw(&mut picker, &mut source)"
+---
+
+
+    ┌ Pick a vessel ───────────────────────┐
+    │  name     ▲│state     │              │
+    │1 aft        done                    █│
+    │2 bow        open                    █│
+    │3 keel       open                    █│
+    │4 work       open                    █│
+    │                                     █│
+    │                                     █│
+    │4 rows | Enter pick  s sort  m menu  ^│
+    └──────────────────────────────────────┘
