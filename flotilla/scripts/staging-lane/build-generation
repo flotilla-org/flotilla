@@ -55,7 +55,7 @@ mkdir -p "$work/orch"
 git -C "$repo" archive "$commit" | tar -x -C "$work/orch"
 
 export FLEET_FLOTILLA_SHA="$commit" FLEET_MATTPOCOCK_SKILLS_SHA="$mattpocock" FLEET_RJW_SKILLS_SHA="$rjw"
-export FLEET_ZIG_PACKAGE_MIRROR= FORGEJO_RUN_ID="$run" CARGO_TARGET_DIR="$work/target"
+export FLEET_ZIG_PACKAGE_MIRROR='' FORGEJO_RUN_ID="$run" CARGO_TARGET_DIR="$work/target"
 unset FLEET_CLEAT_SHA GITHUB_RUN_ID
 mkdir -p "$work/cand"
 (cd "$work/cand" && "$work/orch/flotilla/ci/fleet-candidates/build-candidate.sh")
