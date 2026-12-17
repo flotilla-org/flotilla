@@ -516,7 +516,7 @@ def validate_derivative(
             "entitlements": True,
         }:
             raise FinalizationError(f"signing attestation has an invalid verification result: {path}")
-    return signing
+    return signing, validation.component_digests(signed_manifest.get("files") or [])
 
 
 def validate_linux_metadata(metadata, sources, linux):
@@ -658,7 +658,7 @@ def main():
     certificate = get_bytes(f"{signed_root}/signing-certificate.pem", read_auth)
     trusted_certificate = read_file(args.trusted_certificate_file, "trusted certificate")
     entitlements = read_file(args.expected_entitlements_file, "expected entitlements")
-    signing = validate_derivative(
+    signing, darwin_components = validate_derivative(
         marker,
         parse_json(attestation_bytes, "signing attestation"),
         args.source_generation,
@@ -710,6 +710,7 @@ def main():
                 "source_artifact": darwin["artifact"],
                 "source_artifact_sha256": darwin["sha256"],
                 "signing": signing,
+                "components": darwin_components,
             },
         },
     }

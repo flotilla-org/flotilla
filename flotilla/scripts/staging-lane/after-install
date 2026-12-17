@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# The staging lane follower's `after_install` command: run the lane's scenario against the
+# generation just installed. Its exit status is the lane's health signal for that install.
+#
+# `publish` wakes every lane host at once, so the peer is usually installing the same generation,
+# restarting its daemon, while this host is ready. Before the scenario this follows the peer's
+# follower journal until it reports that generation installed (up to 10 minutes; the journal's
+# recent lines are read too, so an install that already finished counts). A peer that is held or
+# follows something else never reports it; the scenario then runs anyway and says what it finds.
+set -uo pipefail
+
+lane="$HOME/staging-lane/lane.json"
+generation="${FLEET_GENERATION:-}"
+if [[ -n $generation ]]; then
+  peer=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["peer"])' "$lane")
+  # Read on the peer: the journal from 30 minutes back, then new lines, until the line appears;
+  # then the journal reader is stopped rather than left until its next line.
+  if ssh -o BatchMode=yes "$peer" bash -s -- "$generation" <<'PEER' >/dev/null; then
+exec 3< <(exec timeout 600 journalctl --user -u fleet-follow.service --since -30min -f -o cat)
+reader=$!
+grep -m1 -qF "generation $1 is installed" <&3
+found=$?
+kill "$reader" 2>/dev/null
+exit "$found"
+PEER
+    echo "after-install: $peer has installed $generation"
+  else
+    echo "after-install: $peer did not report installing $generation within 10 minutes; running the scenario anyway"
+  fi
+fi
+exec "$(dirname "$0")/scenario" --lane "$lane" --generation "$generation"
