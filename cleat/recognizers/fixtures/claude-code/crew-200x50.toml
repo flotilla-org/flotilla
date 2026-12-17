@@ -1,0 +1,51 @@
+# Executable expectations for every recorded marker.
+# Recorded harness: Claude Code 2.1.337 under flotilla crew settings at 200x50
+# (bypass permissions footer, prompt suggestions off). No OSC 7501 is emitted.
+# From `done-panel` on, the diff panel is open: its `│` divider runs down the
+# right of the transcript and ends on the composer's top rule (#4868).
+# Each completed turn admits a turn delivery guarded by `--if composer[value='']`.
+
+[[marker]]
+name = "empty"
+state = "idle"
+[[marker.role]]
+role = "composer"
+value = ""
+
+[[marker]]
+name = "done"
+state = "done"
+guards = ["composer[value='']"]
+[[marker.role]]
+role = "composer"
+value = ""
+
+[[marker]]
+name = "done-panel"
+state = "done"
+guards = ["composer[value='']"]
+[[marker.role]]
+role = "composer"
+value = ""
+
+[[marker]]
+name = "draft-panel"
+state = "idle"
+[[marker.role]]
+role = "composer"
+value = "Describe the throwaway file."
+
+[[marker]]
+name = "cleared-panel"
+state = "done"
+[[marker.role]]
+role = "composer"
+value = ""
+
+[[marker]]
+name = "done-no-changes"
+state = "done"
+guards = ["composer[value='']"]
+[[marker.role]]
+role = "composer"
+value = ""

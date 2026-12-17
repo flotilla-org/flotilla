@@ -45,8 +45,12 @@ roles (`frame`, `enclosure`, `zone`, `group`, `block`, `gap`). No corner-matched
 box detector or per-row band detector remains. `GraphParams` defaults are
 heuristic; `GraphSegmenter::new` checks custom weights and threshold ordering.
 Confidence measures boundary/internal cost margin, not semantic certainty.
+Adjacent wall cells join only where both glyphs' lines reach each other: a
+straight or half box line (`─`, `│`, `╴`, …) reaches only along its own axis,
+so a `│` divider ending on a `─` rule leaves the rule a frame of its own.
+Corners, junctions, ASCII walls and embedded titles reach all four neighbours.
 Known limits include unstructured screen-reader layouts, paragraph chaining,
-partial dividers and touching frames. Weights are not calibrated to ground truth.
+partial dividers and touching frames joined through corners or junctions. Weights are not calibrated to ground truth.
 See the [spike evidence](../../docs/spikes/graph-segmentation.md).
 
 Row slices retain `index`, `index-from-bottom`, `slice-col`, `soft-wrap`,

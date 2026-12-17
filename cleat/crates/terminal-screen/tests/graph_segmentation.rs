@@ -87,9 +87,12 @@ fn inset_box_composer() {
     let inner = t.region_at(5, 3, RegionKind::Enclosure).unwrap();
     let outer = t.region_at(3, 1, RegionKind::Enclosure).unwrap();
     assert_ne!(inner, outer);
-    // The inner frame touches the outer bottom border, so both frames are one
-    // wall component; the inner enclosure nests under the outer by surround rays.
-    assert_eq!(t.regions[inner].parent, Some(outer));
+    // The inner bottom border lies on the outer one, but parallel `─` rows do
+    // not join, so each box keeps its own frame: the inner enclosure hangs under
+    // its frame, which hangs under the outer enclosure.
+    let inner_frame = t.regions[inner].parent.unwrap();
+    assert!(t.regions[inner_frame].is(RegionKind::Frame));
+    assert_eq!(t.regions[inner_frame].parent, Some(outer));
     let innermost = "enclosure:has(cursor):not(:has(enclosure))";
     assert_eq!(sel_text(&g, &t, innermost), vec![" > draft probe           "]);
     println!("  {innermost} -> {:?}", sel_text(&g, &t, innermost));
@@ -225,6 +228,31 @@ fn claude_like_and_codex_like() {
     assert_eq!(sel_text(&g, &t, "block:has(cursor)"), vec!["› draft probe "]);
     println!("  block:has(cursor) -> {:?}", sel_text(&g, &t, "block:has(cursor)"));
     println!("  group:has(cursor) -> {:?}", sel_text(&g, &t, "group:has(cursor)"));
+}
+
+// Claude Code's diff panel (#4868): a `│` divider ends on the composer's top
+// rule without a junction glyph. The rule stays its own frame, directly before
+// the composer, instead of becoming the floor of a frame around the panels.
+#[test]
+fn divider_ending_on_a_rule_keeps_the_rule_separate() {
+    let lines = [
+        "● Done.                  │ No changes this session  ",
+        "                         │                          ",
+        "✻ Done 1:42 PM           │                          ",
+        "────────────────────────────────────────────────────",
+        "❯                                                   ",
+        "────────────────────────────────────────────────────",
+        "  ⏵⏵ bypass permissions on (shift+tab to cycle)    ",
+    ];
+    let g = grid(&lines, &[], Some((2, 4)));
+    let t = seg(&g);
+    show("divider ending on a rule", &g, &t);
+    check_leaves_partition(&t);
+    let rule = t.region_at(0, 3, RegionKind::Frame).unwrap();
+    assert_eq!(t.regions[rule].bounds.height, 1);
+    assert_ne!(t.region_at(25, 0, RegionKind::Frame), Some(rule));
+    let composer = r"screen > region:matches(/^─+$/) + region:has(cursor):matches(/^❯\s*$/) + region:matches(/^─+$/)";
+    assert_eq!(sel_text(&g, &t, composer).len(), 1);
 }
 
 fn filled(cols: u16, rows: u16, f: impl Fn(u16, u16) -> (char, Style)) -> ScreenGrid {

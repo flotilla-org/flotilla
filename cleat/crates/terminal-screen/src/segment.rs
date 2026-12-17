@@ -478,6 +478,23 @@ fn is_box_glyph(c: char) -> bool {
     ('\u{2500}'..='\u{257f}').contains(&c)
 }
 
+/// Whether a wall glyph's line reaches the neighbouring cell in direction
+/// `(dc, dr)`. Straight and half box lines reach only along their own axis, so a
+/// `│` that ends on a `─` rule below it does not fuse the two into one frame.
+/// Every other wall glyph (corners, junctions, ASCII, embedded titles) reaches
+/// all four neighbours.
+fn wall_reaches(c: Option<char>, dc: i8, dr: i8) -> bool {
+    match c {
+        Some('─' | '━' | '═' | '╌' | '╍' | '┄' | '┅' | '┈' | '┉' | '╼' | '╾') => dr == 0,
+        Some('│' | '┃' | '║' | '╎' | '╏' | '┆' | '┇' | '┊' | '┋' | '╽' | '╿') => dc == 0,
+        Some('╴' | '╸') => (dc, dr) == (-1, 0),
+        Some('╶' | '╺') => (dc, dr) == (1, 0),
+        Some('╵' | '╹') => (dc, dr) == (0, -1),
+        Some('╷' | '╻') => (dc, dr) == (0, 1),
+        _ => true,
+    }
+}
+
 fn is_blank(cell: &Cell) -> bool {
     match cell.width {
         CellWidth::SpacerHead => true,
@@ -796,7 +813,11 @@ impl GraphSegmenter {
             let (wa, wb) = (fa.class == Class::Wall, fb.class == Class::Wall);
             if wa || wb {
                 if wa && wb {
-                    edges.push(Edge { a: a as u32, b: b as u32, w: 0.0, why: reason::WALL });
+                    let (dc, dr) = if vertical { (0, 1) } else { (1, 0) };
+                    let glyph = |i: usize| single_char(&grid.cells()[i]);
+                    if wall_reaches(glyph(a), dc, dr) && wall_reaches(glyph(b), -dc, -dr) {
+                        edges.push(Edge { a: a as u32, b: b as u32, w: 0.0, why: reason::WALL });
+                    }
                 } else {
                     wall_adj.push((a as u32, b as u32));
                 }
