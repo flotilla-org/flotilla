@@ -19,7 +19,7 @@ use flotilla_state_machines::{
     machines::{
         awaiting_reply::{AwaitingReply, AwaitingReplyState},
         convoy::{Convoy, ConvoyLabel},
-        message::{Deliver, DropReason, Expectation, Message, MessageState, Receipts, Settle, Settlement, Supersedes},
+        message::{Deliver, DropReason, Expectation, InboxBinding, Message, MessageState, Receipts, Settle, Settlement, Supersedes},
     },
     Ref, Resource, Source,
 };
@@ -355,15 +355,25 @@ impl MessagePrimitives {
         self.dead_letters.learn(&roles);
         let inbox = self.inbox();
         for name in index.open().map(str::to_owned).collect::<Vec<_>>() {
-            let Some(message) = timed!(times.inbox, inbox.get_async(&name).await).map_err(|error| error.to_string())? else { continue };
+            let Some((message, binding)) =
+                timed!(times.inbox, inbox.get_with_binding_async(&name).await).map_err(|error| error.to_string())?
+            else {
+                continue;
+            };
             let spec = message.spec().clone();
             let state = message.state().clone();
             if let Some(deadline) = spec.deadline {
                 report.due_at(deadline.saturating_add(1), now);
             }
-            if state == MessageState::Pending {
+            // While its inbox is unbound, since when: a bound inbox's message is never undeliverable,
+            // so its drop is not tried, pass after pass (#4869); its unbinding rebinds and sweeps.
+            let unbound = match binding {
+                Some(InboxBinding::Unbound { since }) if state == MessageState::Pending => Some(since.max(message.since())),
+                _ => None,
+            };
+            if let Some(since) = unbound {
                 // Dropped as undeliverable once strictly past the threshold.
-                report.due_at(message.since().saturating_add(spec.unbound_after).saturating_add(1), now);
+                report.due_at(since.saturating_add(spec.unbound_after).saturating_add(1), now);
             }
             if state == MessageState::Pending {
                 if let Some((receiver, transport)) = timed!(times.receipts, self.committed_receipt(&name))? {
@@ -496,12 +506,12 @@ impl MessagePrimitives {
                     report.awaiting_heard.insert(receiver.host.to_string());
                 }
             }
-            // A bound inbox refuses this every pass by design, so it is not counted.
-            if state == MessageState::Pending
-                && now.since(message.since()) > spec.unbound_after
-                && drop_message(inbox, &name, DropReason::Undeliverable).await
-            {
-                report.undeliverable += 1;
+            if unbound.is_some_and(|since| now.since(since) > spec.unbound_after) {
+                if drop_message(inbox, &name, DropReason::Undeliverable).await {
+                    report.undeliverable += 1;
+                } else {
+                    index.refused(&name, "drop(undeliverable)");
+                }
             }
         }
         timed!(times.refresh, index.refresh_off_thread(self).await)?;
