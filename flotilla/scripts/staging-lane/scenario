@@ -20,6 +20,7 @@ import argparse
 import datetime
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -31,6 +32,9 @@ LANE = Path.home() / "staging-lane"
 FLOTILLA = str(Path.home() / ".local/bin/flotilla")
 FLEET_PROJECT = "fleet"
 TEMPLATE = "dummy-coder"
+
+
+LAUNCH = re.compile(r"convoy-[0-9a-f]{32}#[0-9]+")
 
 
 class StepFailed(Exception):
@@ -86,6 +90,7 @@ class Scenario:
         self.generation = generation
         self.deadline = time.monotonic() + deadline
         self.steps = []
+        self.launch = None
         self.started = datetime.datetime.now(datetime.timezone.utc)
 
     def step(self, name, function):
@@ -175,7 +180,9 @@ class Scenario:
         def create():
             code, out, err = cli("convoy", self.convoy, "create", "--template", TEMPLATE, "--project", FLEET_PROJECT,
                                  "--ref", f"dummy/{self.convoy}", "--fulfilment", self.kind, timeout=120)
-            if code == 0 or named(cli, "Convoy", self.convoy):
+            if code == 0:
+                launch = LAUNCH.search(out)
+                self.launch = launch.group(0) if launch else None
                 return True
             refusal[:] = [(err or out).strip()[-600:]]
             return False
@@ -183,11 +190,22 @@ class Scenario:
             until(min(self.deadline, time.monotonic() + 180), create, f"convoy {self.convoy} created", interval=10)
         except StepFailed as error:
             raise StepFailed(f"{error}; last refusal: {refusal[0] if refusal else '-'}") from None
-        return self.convoy
+        if not self.launch:
+            # The launch is the active Convoy labelled with this role; a landed one leaves the list.
+            def active():
+                code, out, _ = cli("resource", "list", "Convoy")
+                for record in records(out) if code == 0 else []:
+                    if record["object"]["metadata"].get("labels", {}).get("flotilla.work/role") == self.convoy:
+                        return record["object"]["metadata"]["name"]
+                return None
+            self.launch = until(min(self.deadline, time.monotonic() + 60), active, f"the launch of {self.convoy}", interval=0.5)
+        return f"{self.convoy} as {self.launch}"
 
     def convoy_status(self, lister):
-        record = named(lister, "Convoy", self.convoy)
-        return (record.get("status") or {}) if record else None
+        # A launch is read by its name: once ended it is no longer listed.
+        code, out, _ = lister("resource", "get", "Convoy", self.launch)
+        found = records(out) if code == 0 else []
+        return (found[0]["object"].get("status") or {}) if found else None
 
     def lands(self):
         def landed():
@@ -195,18 +213,23 @@ class Scenario:
             if status.get("phase") in ("Failed", "Abandoned"):
                 raise StepFailed(f"convoy {self.convoy} ended {status.get('phase')}: {status.get('message')}")
             return status if status.get("phase") == "Landed" else None
-        status = until(self.deadline, landed, f"convoy {self.convoy} Landed")
+        status = until(self.deadline, landed, f"convoy {self.launch} Landed")
         self.convoy_record = status
-        text = json.dumps(status)
-        if "forge.dummy.invalid" not in text and "change_request" not in text and "pr" not in text:
-            raise StepFailed("the Landed convoy's status names no change request")
-        return f"{self.convoy} Landed"
+        if status.get("disposition") != "merged":
+            raise StepFailed(f"convoy {self.launch} Landed with disposition {status.get('disposition')}, not merged")
+        merged = [submission["reference"]
+                  for roles in (status.get("promises") or {}).values() for promises in roles.values() for promise in promises
+                  if promise.get("kind") == "pr" and promise.get("state") == "kept"
+                  for submission in promise.get("submissions") or [] if (submission.get("verdict") or {}).get("accepted")]
+        if not merged:
+            raise StepFailed(f"convoy {self.launch} Landed with no kept pr promise")
+        return f"{self.launch} Landed, merged {', '.join(merged)}"
 
     def peer_replica(self):
         peer = self.lane["peer"]
         until(self.deadline, lambda: (self.convoy_status(lambda *args: peer_cli(peer, *args)) or {}).get("phase") == "Landed",
-              f"{peer}'s replica of {self.convoy} Landed")
-        return f"{peer} holds {self.convoy} Landed"
+              f"{peer}'s replica of {self.launch} Landed")
+        return f"{peer} holds {self.launch} Landed"
 
     def run(self):
         passed = False
@@ -227,6 +250,7 @@ class Scenario:
             "passed": passed,
             "steps": self.steps,
             "convoy": getattr(self, "convoy", None),
+            "launch": self.launch,
             "convoy_status": getattr(self, "convoy_record", None),
         }
         results = LANE / "results"
