@@ -1,0 +1,154 @@
+# rigging
+
+Shared leaf crates for the flotilla-org projects: flotilla, cleat, porthole,
+jackstay, wheelhouse, binnacle and the rest. The rules and their reasons are in
+[flotilla ADR 0068](https://github.com/flotilla-org/flotilla/blob/main/docs/adr/0068-shared-crates-live-in-rigging-and-http-uses-axum.md).
+
+## Rules
+
+- **Rigging depends on no project crate.** Projects depend on rigging, never the
+  other way round, and never on each other's internals. `ci/no_project_deps.py`
+  enforces this in CI.
+- **A crate moves here when a second project needs it.** Until then it stays in
+  the project that owns it.
+- **Each consumer declares rigging once,** in its workspace `Cargo.toml`
+  `[workspace.dependencies]`, as `git = "https://github.com/flotilla-org/rigging",
+  branch = "main"`, written exactly so. Its crates use `workspace = true`, and
+  its `Cargo.lock` holds the commit. Never declare a `rev`: Cargo treats each rev
+  as a separate source, so a library and an application that both use rigging
+  would build two copies with incompatible types, and every rigging change would
+  need a pin-only PR in each library before the application could move. With one
+  shared declaration, the application's lockfile chooses the commit for the whole
+  build, and moving it is `cargo update -p <crate>` (or `--precise <commit>`) in
+  that one repository. The same applies to depending on drydock, binnacle and
+  the other project libraries. Rigging keeps no list of its consumers.
+- **HTTP serving uses axum** (hyper 1, tower 0.5) in every tokio project, and
+  HTTP clients use reqwest.
+- **Crates take the `rigging-` prefix,** except named components with their own
+  glossary entry, such as `tender`.
+- Publishing to a Cargo registry with semver versions comes later.
+
+## Crates
+
+| Crate | What it is |
+|---|---|
+| `rigging-stream` | Shared Tokio `RawStream` and `ByteStream` types, and Local Endpoints for this account alone: Unix sockets, or named pipes on Windows |
+| `rigging-ssh` | SSH session port with ambient/pinned OpenSSH Unix forwards and exec; on Windows, ambient exec and `ssh -W` streams without a master |
+| `tender` | Publication (scope + name), discovery, Binding and raw-stream contracts, with in-memory and SSH adapters and authenticated relays, and the per-account `tender` daemon with its control API |
+| `tender-types` | Tender's client types: publication identity, Binding state, control API bodies and the identity-to-Local-Endpoint rule; serde and sha2 only |
+| `purser` | The vessel egress proxy: `CONNECT` with per-client destination policy, TLS ended under minted leaves for named destinations, credentials injected from outside the harness; and its driver. Unix only |
+| `purser-types` | Purser's control API bodies and a client for its socket |
+| `rigging-http-serve` | Local axum serving on Unix sockets, loopback TCP and Windows named pipes with typed callers and authentication |
+| `rigging-http-wire` | HTTP wire rules for axum routes: `Accept` negotiation, JSON and CBOR bodies, limits, 406/413/415 |
+| `flotilla-cbor` | The stack's CBOR profile: deterministic writers, safe readers, limits and framing |
+| `rigging-tls` | Rustls provider selection and reqwest builders with a default User-Agent |
+| `rigging-paths` | Application-named XDG config, data, state and cache directories, and the per-user runtime directory (a pipe-name prefix on Windows) |
+| `rigging-process` | Command execution, line-by-line reads of never-ending commands, environment variables, bounded filesystem probes, scan cache, binary/version probes and, on Windows, this process's account SID |
+| `rigging-http-client` | Streaming HTTP execution; `restricted` for explicit proxy/CA without redirects, retries or ambient proxy; `local` for a Local Endpoint's socket or named pipe; default `tls` feature (Rustls via `rigging-tls`) gates `new` and `restricted` |
+| `rigging-condition` | One condition language, a strict CEL subset: parser, canonical printer, checker, three-valued evaluator, SQLite translation and conformance corpus; builds for wasm32 |
+| `rigging-verbs` | The shared client model of flotilla's verbs: invoke wire types, the catalogue from the `verbs` and `verbs_params` tables, `when` applicability through `rigging-condition`, confirm text and invocation ids; builds for wasm32 |
+| `rigging-relay-protocol` | Webhook relay wire types: stream frames, the consumer ack, admin bodies and per-source configuration; serde only, builds for wasm32 |
+| `rigging-replay-testkit` | Dev-only record/replay sessions, masks, YAML fixtures, mock runners and axum HTTP stand-ins |
+
+## Application paths and companions
+
+`rigging_paths::PathPolicy::from_env("drydock", &env)` resolves `DRYDOCK_ROOT`
+first (`<root>/config`, `data`, `state`, `cache`), then each `XDG_*_HOME`
+with `/drydock` appended, then the corresponding XDG default below `HOME`.
+This policy also applies on macOS. Hyphens become underscores in the root
+override name (`my-app` uses `MY_APP_ROOT`); directory names retain the hyphens.
+Names such as `my-app` and `my_app` share that override.
+Path environment reads use `rigging_process::EnvVars::get_os` to preserve
+non-UTF-8 paths; OS-backed implementations must override that accessor.
+use `ProcessEnvVars` for the local process. Missing HOME is an error only when
+needed for a default, unlike Flotilla's fallback to `dirs::home_dir`.
+Empty root overrides and empty HOME values needed for defaults are errors.
+Empty or relative XDG bases are ignored in favor of the defaults. Resolution neither creates directories nor parses config.
+
+`rigging_process::resolve_sibling_binary("drydockd", "DRYDOCKD_BIN", &env,
+std::env::current_exe, |path| path.is_file())` returns a nonempty override verbatim (an empty override is unset),
+otherwise probes beside the executable, then above `deps/` for Cargo test
+binaries. Supply the platform's filename suffix explicitly. It does not search
+PATH or check executable permissions; spawning remains the application's job.
+The file probe must use `is_file()`, so directories cannot shadow companions.
+The executable and filesystem probes are injected for isolated tests.
+On Linux, `current_exe` resolves symlinks; on macOS it may report the symlink
+path. Lookup uses only the directory returned by that probe, not both locations.
+
+## Runtime and replay seams
+
+`ProcessCommandRunner` executes local processes without project policy. A consumer
+that needs a pre-spawn check constructs `ProcessRunner::new(guard)` with a
+`CommandGuard`. The guard runs before every subprocess spawn, including streams,
+existence probes, deadlines and long-lived commands. Flotilla keeps its Git
+configuration guard and helper/atomic-write shell scripts in its own runtime
+crate. The guard can supply the consumer's runtime-directory namespace; the
+unconfigured runner uses `rigging`.
+
+Command and HTTP replay use the same `ChannelLabel` types (reexported by the HTTP
+crate). `ChannelRequest::Extra { namespace, key }` and
+`ChannelLabel::Extra(namespace, label)` reserve independent FIFO queues for
+consumer-defined channels. HTTP clients use reqwest requests and return standard
+`http::Response<bytes::Bytes>` values.
+
+Use `rigging-replay-testkit` only in `[dev-dependencies]`; its HTTP stand-in starts
+a loopback listener and is test infrastructure. `Session` defaults to command and
+HTTP channels. A consumer can use `Session<MyChannel>` by implementing
+`ExtraChannel`: serde owns the channel's existing YAML fields, `channel_label`
+defines its queue, and `transform` masks/unmasks payload values. Implement the
+extension as a serde internally tagged enum with a `channel` discriminator;
+`Interaction::Extra(value)` is untagged so it adds no YAML wrapper. Labels stay
+stable during masking. This lets Flotilla keep its `gh_api` schema and adapters
+outside rigging while replaying the existing fixtures unchanged.
+
+Sessions preserve flat and multi-round fixture formats, default command exit
+status, per-channel FIFO order, barriers and completion checks. Extra-channel
+adapters use the public `Session::next` and `Session::record` operations; command
+and HTTP wrappers accept the same extended session. Call `finish()` to save a
+recording or reject unconsumed replay interactions. `MockRunner` and
+`http_contract::StandIn` are reusable process/network boundary collaborators.
+
+The Flotilla migration and boundary/build-graph reanchoring are tracked in
+[flotilla#3518](https://github.com/flotilla-org/flotilla/issues/3518).
+
+### Runtime limits and packaging
+
+The four runtime/testkit crates inherit the workspace's Rust 2024 edition and
+repository metadata and are `publish = false`: consumers use pinned Git revisions
+until registry publication and versioning are introduced. Older crates may retain
+their original edition independently.
+
+On Unix, process deadlines terminate a process group, allow
+`COMMAND_TERMINATION_GRACE` for SIGTERM cleanup, then escalate to SIGKILL and reap
+the leader. On non-Unix platforms, timeout cancellation kills only the child
+leader immediately; descendants are not supervised as a group. The non-Unix
+`sysinfo` free-space implementation is selected by the target platform. Unix
+subprocess scenarios do not validate Windows behavior.
+
+HTTP `execute` buffers an unlimited body and returns non-2xx responses normally.
+`execute_to_file` streams successful bodies, leaves existing destinations alone
+on non-2xx responses, and can leave a truncated/partial destination on I/O or
+stream errors. Use a temporary destination and publish it after success when an
+atomic file is required. Constructors document their TLS/client initialization
+panics. Transport errors retain the extracted `String` signatures for consumer
+and replay compatibility.
+
+The replay testkit uses `serde_norway` for YAML (rather than the source project's
+`serde_yml` 0.0.12, affected by
+[RUSTSEC-2025-0068](https://rustsec.org/advisories/RUSTSEC-2025-0068)). Existing
+fixture fields and flat/multi-round formats remain readable. The binary-resolution
+probe has a neutral shell marker by default; `resolve_binary_path_with_marker`
+lets consumers preserve their recorded argv marker without editing fixtures.
+
+## Gates
+
+```bash
+python3 ci/no_project_deps.py
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+```
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option, as flotilla and cleat are.

@@ -1,0 +1,19 @@
+[package]
+name = "rigging-verbs"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "The shared client model of flotilla's verbs: wire types, the catalogue from the verbs tables, `when` applicability and confirm text"
+
+# No I/O and no project dependencies (ADR 0068 §3); it builds for
+# wasm32-unknown-unknown so binnacle's web build can take it.
+[dependencies]
+rigging-condition = { path = "../rigging-condition" }
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true
