@@ -814,15 +814,13 @@ pub fn check_fixture(
                     recognizer.inspect.observation.source
                 ));
             }
-            // Guards see the tree a guarded send sees: the frame with its roles
-            // attached. Every referenced role must be present, as when the guard
-            // is the evidence that clears an open controller fence.
-            let mut guarded = tree.as_ref().unwrap().clone();
-            attach_roles(&mut guarded, &recognizer.inspect.observation.roles)?;
+            // Guards see the tree a guarded send sees: `evaluate` attached the
+            // roles to `annotated`. Every referenced role must be present, as when
+            // the guard is the evidence that clears an open controller fence.
             for guard in &expected.guards {
                 let selector =
                     terminal_screen::Selector::parse(guard).map_err(|e| format!("{}: guard {guard}: {e}", expectations.display()))?;
-                crate::host::submission::evaluate_selector(&selector, &guarded, true)
+                crate::host::submission::evaluate_selector(&selector, &annotated, true)
                     .map_err(|e| format!("{} marker {}: guard {guard} refused: {} ({})", cast.display(), event.data, e.reason, e.error))?;
             }
         }
