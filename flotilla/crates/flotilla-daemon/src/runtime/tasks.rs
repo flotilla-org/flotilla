@@ -421,6 +421,7 @@ pub(super) fn spawn_manifest_reconciler_task(
     daemon: Arc<InProcessDaemon>,
     namespace: String,
     manifests: flotilla_config::ResourceManifestsConfig,
+    follow_cache: std::path::PathBuf,
     interval: Duration,
     supervision: ControllerSupervision,
     runtime_health: RuntimeHealth,
@@ -430,6 +431,7 @@ pub(super) fn spawn_manifest_reconciler_task(
             let daemon = Arc::clone(&daemon);
             let namespace = namespace.clone();
             let manifests = manifests.clone();
+            let follow_cache = follow_cache.clone();
             async move {
                 let roots = daemon.manifest_roots();
                 materialize_bound_manifest_root(&*roots, &namespace, &manifests).await.map_err(ResourceError::other)?;
@@ -443,6 +445,7 @@ pub(super) fn spawn_manifest_reconciler_task(
                     .with_declared_source(manifests.source, manifests.reconciler_root)
                     .with_binding(manifests.binding)
                     .with_vcs(vcs)
+                    .with_follow_cache(follow_cache)
                     .run(interval)
                     .await
             }

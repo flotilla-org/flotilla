@@ -55,7 +55,8 @@ impl OperatorReconciler for RuntimeOperatorReconciler {
                         .with_declared_source(manifests.source.clone(), manifests.reconciler_root.clone())
                         .with_binding(manifests.binding.clone())
                         .with_vcs(if manifests.binding.is_some() { self.state.daemon.local_charter_vcs()? }
-                            else { self.state.daemon.local_vcs_for_checkout(&manifests.dir).await? });
+                            else { self.state.daemon.local_vcs_for_checkout(&manifests.dir).await? })
+                        .with_follow_cache(crate::resource_manifest::manifest_follow_cache(self.state.config.state_dir().as_path()));
                 let report = reconciler.reconcile_once().await?;
                 Ok(format!(
                     "manifest root {name}: {} created, {} updated, {} unchanged, {} errors",

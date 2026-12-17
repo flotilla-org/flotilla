@@ -512,6 +512,7 @@ impl DaemonRuntime {
                     Arc::clone(&daemon),
                     options.namespace.clone(),
                     manifests,
+                    crate::resource_manifest::manifest_follow_cache(config.state_dir().as_path()),
                     MANIFEST_RECONCILE_INTERVAL,
                     options.controller_supervision.clone(),
                     runtime_health.clone(),

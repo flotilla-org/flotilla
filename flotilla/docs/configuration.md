@@ -1004,14 +1004,16 @@ Write-through and branch promotion remain future work; the repository/branch
 binding identifies their eventual destination.
 
 Previous-generation `[manifests]` configurations without `binding`, and ops
-members without `charter_store`, remain readable for one roll under ADR 0047.
-They retain their previous clean-checkout behavior: the root reads the
-checkout's HEAD, and nothing fetches that checkout, so pushed manifest changes
-reach the store only when someone updates it by hand. Such a root logs a
-warning naming this once per daemon start (#4862). Add explicit bindings to
-project-map and ops configurations when rolling this change; the new reader
-then removes the manual working-tree update step. Omit `[manifests]` to disable
-the fleet store.
+members without `charter_store`, remain readable under ADR 0047. An unbound
+`[manifests]` root follows its `source` repository's branch itself (#4862): the
+daemon fetches `source` into its private cache (`<state dir>/manifest-sources`)
+at the branch the checkout at `dir` has checked out, and reads the path of
+`dir` below that checkout's top level. The checkout's HEAD and working tree are
+never read, so pushed manifest changes reach the store without anyone pulling
+the checkout; `source` must therefore be a repository Git can fetch. A local
+directory read as it stands is only an explicit `local_directory` pin. Add
+explicit bindings to project-map and ops configurations when rolling this
+change. Omit `[manifests]` to disable the fleet store.
 
 ## Credential grant permissions
 

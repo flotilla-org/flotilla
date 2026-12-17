@@ -81,7 +81,7 @@ An optional field that an older record omits is not a shim: absent stays absent.
 | Shim | Where | Accepts | Retires when |
 |---|---|---|---|
 | `baseline-annotation-first` | `crates/flotilla-daemon/src/resource_manifest.rs`, `baseline_annotation` | Baselines recorded in definition annotations | No definition carries them |
-| `clean-checkout-manifest-fallback` | `crates/flotilla-daemon/src/resource_manifest.rs` | Unbound clean-checkout manifest configuration | Every declared manifest source has an explicit binding |
+| `clean-checkout-manifest-fallback` | `crates/flotilla-daemon/src/resource_manifest.rs` | Unbound manifest configuration: follows `source` at the checkout's branch and path (#4862) | Every declared manifest source has an explicit binding |
 | `incidental-checkout-loading` | `crates/flotilla-admission/src/project_ops.rs` | Ops members without an explicit charter binding, loaded from a local checkout | Every Project's ops members are bound |
 | `legacy-manifest-state-annotations` | `crates/flotilla-daemon/src/resource_manifest.rs`, `LEGACY_STATE_ANNOTATIONS` | State annotations written before ManifestRoot | No stored definition carries them |
 | `retired-staged-image-layer` | `crates/flotilla-resources/src/image_layer.rs`, `ImageLayerResourceSpec::Retired`, `RetiredImageLayerRecord`; `crates/flotilla-provisioning/src/engine/definitions.rs` | Staged image layer records in stored ImageLayers and ops manifests | No stored ImageLayer or ops manifest holds one |

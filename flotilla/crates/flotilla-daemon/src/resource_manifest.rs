@@ -106,7 +106,24 @@ pub struct ResourceManifestReconciler {
     vcs: Option<Arc<dyn Vcs>>,
     warned_unmanaged: HashSet<ObjectIdentity>,
     warned_drift: HashSet<(ObjectIdentity, String, Option<String>)>,
-    warned_unbound: bool,
+    follow_cache: Option<PathBuf>,
+}
+
+/// The private cache unbound declared roots fetch their sources into, under the daemon's state
+/// directory and never inside a development checkout (#4862).
+pub(crate) fn manifest_follow_cache(state_dir: &Path) -> PathBuf {
+    state_dir.join("manifest-sources")
+}
+
+/// `root`'s path below the top level of the Git checkout holding it, found from the filesystem.
+fn checkout_subpath(root: &Path) -> Result<String, String> {
+    let root = std::fs::canonicalize(root).map_err(|error| format!("manifest checkout {}: {error}", root.display()))?;
+    let top = root
+        .ancestors()
+        .find(|directory| directory.join(".git").exists())
+        .ok_or_else(|| format!("manifest directory {} is not in a Git checkout", root.display()))?;
+    let relative = root.strip_prefix(top).map_err(|error| error.to_string())?;
+    relative.to_str().map(str::to_owned).ok_or_else(|| format!("manifest directory {} is not UTF-8", root.display()))
 }
 
 pub(crate) fn manifest_root_name(host: &str, path: &Path, source: &str) -> String {
@@ -174,7 +191,7 @@ impl ResourceManifestReconciler {
             vcs: None,
             warned_unmanaged: HashSet::new(),
             warned_drift: HashSet::new(),
-            warned_unbound: false,
+            follow_cache: None,
         }
     }
 
@@ -196,6 +213,12 @@ impl ResourceManifestReconciler {
 
     pub fn with_vcs(mut self, vcs: Arc<dyn Vcs>) -> Self {
         self.vcs = Some(vcs);
+        self
+    }
+
+    /// The private object cache an unbound declared root fetches its source into (#4862).
+    pub fn with_follow_cache(mut self, cache: impl Into<PathBuf>) -> Self {
+        self.follow_cache = Some(cache.into());
         self
     }
 
@@ -280,9 +303,14 @@ impl ResourceManifestReconciler {
         let Some(vcs) = self.vcs.as_deref() else {
             return;
         };
-        if matches!(self.binding, Some(CharterSource::Repository { .. })) {
-            if let Err(error) = flotilla_charter::charter_store::retire_unused_caches(&self.root, vcs).await {
-                warn!(root = %self.root.display(), %error, "charter cache retention failed");
+        let cache = match (&self.binding, &self.fixed_revision) {
+            (Some(CharterSource::Repository { .. }), _) => Some(self.root.as_path()),
+            (None, None) => self.follow_cache.as_deref(),
+            _ => None,
+        };
+        if let Some(cache) = cache {
+            if let Err(error) = flotilla_charter::charter_store::retire_unused_caches(cache, vcs).await {
+                warn!(cache = %cache.display(), %error, "charter cache retention failed");
             }
         }
         let delegated = self.root.with_extension("charter-cache");
@@ -298,7 +326,6 @@ impl ResourceManifestReconciler {
             .await
             .map_err(|error| format!("read ManifestRoot: {error}"))?
             .ok_or_else(|| format!("read ManifestRoot: {} is not declared", self.root_name()))?;
-        self.warn_unbound_once();
         let inputs = self.load_inputs().await;
         let (revision, mut files) = match inputs {
             Ok(inputs) => inputs,
@@ -496,53 +523,66 @@ impl ResourceManifestReconciler {
         Ok(report)
     }
 
-    /// An unbound declared root reads whatever its checkout's HEAD is, and nothing fetches that
-    /// checkout: pushed manifest changes never reach the store until someone updates it (#4862).
-    /// A repository binding follows the branch itself, so say so once per reconciler.
-    fn warn_unbound_once(&mut self) {
-        if self.binding.is_some() || self.fixed_revision.is_some() || self.warned_unbound {
-            return;
-        }
-        self.warned_unbound = true;
-        warn!(
-            root = %self.root.display(),
-            source = %self.source,
-            "manifest root reads an unbound checkout that nothing fetches; pushed manifest changes reach it only when \
-             the checkout is updated by hand: bind it with [manifests.binding] kind = \"repository\" to follow its branch"
-        );
-    }
-
     async fn load_inputs(&self) -> Result<(String, Vec<LoadedManifestFile>), String> {
         if let Some(binding) = &self.binding {
-            let snapshot = read_charter_source(binding, &self.root, self.vcs.as_deref()).await?;
-            let files = snapshot
-                .files
-                .into_iter()
-                .filter(|(path, _)| {
-                    Path::new(path)
-                        .extension()
-                        .and_then(|extension| extension.to_str())
-                        .is_some_and(|extension| matches!(extension, "json" | "yaml" | "yml"))
-                })
-                .map(|(path, contents)| {
-                    let path = self.root.join(path);
-                    let parsed = parse_document_contents(&path, &contents);
-                    (path, parsed)
-                })
-                .collect();
-            return Ok((snapshot.revision, files));
+            return self.read_source(binding, &self.root).await;
         }
-        // Shim `clean-checkout-manifest-fallback`: unbound clean-checkout configuration still
-        // reads. Retires when every declared manifest source has an explicit binding.
-        let revision = match &self.fixed_revision {
-            Some(revision) => revision.clone(),
-            None => self.vcs.as_ref().ok_or("manifest VCS provider unavailable")?.clean_revision().await?,
-        };
-        let root = self.root.clone();
-        let files = tokio::task::spawn_blocking(move || load_manifest_files(&root))
+        if let Some(revision) = &self.fixed_revision {
+            let root = self.root.clone();
+            let files = tokio::task::spawn_blocking(move || load_manifest_files(&root))
+                .await
+                .map_err(|error| format!("manifest file loading task failed: {error}"))??;
+            return Ok((revision.clone(), files));
+        }
+        // Shim `clean-checkout-manifest-fallback`: an unbound declared root follows its `source`
+        // repository's branch itself (#4862), fetched into the daemon's private cache; its
+        // checkout names only the branch and the path below its top level, and its working tree
+        // and HEAD are never read. Retires when every declared manifest source has an explicit
+        // binding; a local directory stays available only as an explicit `local_directory` pin.
+        let followed = self.followed_source().await?;
+        let cache = self.follow_cache.as_deref().ok_or("manifest source cache unavailable")?;
+        self.read_source(&followed, cache).await
+    }
+
+    async fn read_source(&self, source: &CharterSource, cache: &Path) -> Result<(String, Vec<LoadedManifestFile>), String> {
+        let snapshot = read_charter_source(source, cache, self.vcs.as_deref()).await?;
+        let files = snapshot
+            .files
+            .into_iter()
+            .filter(|(path, _)| {
+                Path::new(path)
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    .is_some_and(|extension| matches!(extension, "json" | "yaml" | "yml"))
+            })
+            .map(|(path, contents)| {
+                let path = self.root.join(path);
+                let parsed = parse_document_contents(&path, &contents);
+                (path, parsed)
+            })
+            .collect();
+        Ok((snapshot.revision, files))
+    }
+
+    /// The repository source an unbound declared root follows: its `source` URL, at the branch
+    /// its checkout has checked out, below the path of `root` within that checkout.
+    async fn followed_source(&self) -> Result<CharterSource, String> {
+        let vcs = self.vcs.as_ref().ok_or("manifest VCS provider unavailable")?;
+        let path = checkout_subpath(&self.root)?;
+        let branch = vcs
+            .current_branch()
             .await
-            .map_err(|error| format!("manifest file loading task failed: {error}"))??;
-        Ok((revision, files))
+            .map_err(|error| format!("manifest checkout {} has no branch to follow: {error}", self.root.display()))?;
+        let source =
+            CharterSource::Repository { repo: self.source.as_str().into(), branch: branch.trim().into(), path: path.as_str().into() };
+        source.validate().map_err(|error| {
+            format!(
+                "manifest source {} cannot be followed: {error}; bind [manifests.binding] to a repository, \
+                 or pin a local directory with kind = \"local_directory\"",
+                self.source
+            )
+        })?;
+        Ok(source)
     }
 
     /// Delete delegated-charter ImageLayers this root authored that the
@@ -1507,6 +1547,7 @@ mod tests {
     }
 
     fn write(path: &Path, content: &str) {
+        std::fs::create_dir_all(path.parent().expect("manifest parent")).expect("manifest directory");
         std::fs::write(path, content).expect("write manifest");
     }
 
@@ -1615,78 +1656,50 @@ mod tests {
         assert_eq!(object.metadata.annotations.get(MANIFEST_REVISION_ANNOTATION).map(String::as_str), Some("current-revision"));
     }
 
+    // Behaviour (#4862): an unbound declared root follows its source repository's branch. A
+    // commit pushed to the source reaches the store although its checkout was never pulled, and
+    // the checkout's HEAD and uncommitted edits are never read.
     #[tokio::test]
-    async fn clean_manifest_tree_resolves_head_revision() {
-        let dir = committed_manifest_repo();
+    async fn an_unbound_root_follows_its_source_branch_not_its_checkout() {
+        let source = tempfile::tempdir().expect("source repository");
+        git(source.path(), &["init", "-b", "main"]);
+        git(source.path(), &["config", "user.name", "Manifest Test"]);
+        git(source.path(), &["config", "user.email", "manifest-test@example.com"]);
+        write(&source.path().join("manifests/policy.yaml"), &manifest("followed", "first"));
+        git(source.path(), &["add", "."]);
+        git(source.path(), &["commit", "-m", "first"]);
+        let checkout = tempfile::tempdir().expect("operator checkout");
+        git(checkout.path(), &["clone", "--quiet", &source.path().to_string_lossy(), "."]);
+        write(&checkout.path().join("manifests/policy.yaml"), &manifest("followed", "uncommitted"));
+        let cache = tempfile::tempdir().expect("follow cache");
         let backend = EngineReads::open(HOME);
-        let mut reconciler = versioned_reconciler(dir.path(), &backend).await;
+        let mut reconciler = versioned_reconciler(&checkout.path().join("manifests"), &backend).await;
+        reconciler.source = source.path().to_string_lossy().into_owned();
+        reconciler = reconciler.with_follow_cache(cache.path());
+        let pool = || async { backend.keyed::<FulfilmentKind>().get(NAMESPACE, "followed").await.expect("applied").spec.pool };
 
-        reconciler.reconcile_once_for_test().await.expect("clean revision");
-        let applied = backend.keyed::<FulfilmentKind>().get(NAMESPACE, "versioned").await.expect("applied manifest");
-        let revision = git(dir.path(), &["rev-parse", "HEAD"]);
-        assert_eq!(applied.metadata.annotations.get(MANIFEST_REVISION_ANNOTATION).map(String::as_str), Some(revision.as_str()));
-    }
-
-    // Behaviour: an unbound declared root (the clean-checkout shim) says once that nothing fetches
-    // its checkout and names the binding that follows the branch; a bound root says nothing.
-    #[tokio::test]
-    async fn an_unbound_manifest_root_warns_once_that_nothing_follows_its_branch() {
-        let dir = committed_manifest_repo();
-        let backend = EngineReads::open(HOME);
-        let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::WARN);
-        let _logging = tracing::dispatcher::set_default(&dispatch);
-        let mut reconciler = versioned_reconciler(dir.path(), &backend).await;
         reconciler.reconcile_once_for_test().await.expect("first pass");
+        assert_eq!(pool().await, "first");
+
+        write(&source.path().join("manifests/policy.yaml"), &manifest("followed", "pushed"));
+        git(source.path(), &["commit", "-am", "pushed"]);
         reconciler.reconcile_once_for_test().await.expect("second pass");
-        let warnings = || logs.lines().into_iter().filter(|line| line.contains("unbound checkout that nothing fetches")).collect::<Vec<_>>();
-        assert_eq!(warnings().len(), 1, "{}", logs.text());
-        assert!(warnings()[0].contains(r#"kind = "repository""#), "{}", warnings()[0]);
-
-        let source = tempfile::tempdir().expect("source directory");
-        write(&source.path().join("bound.yaml"), &manifest("bound", "bound"));
-        let mut bound = versioned_reconciler(dir.path(), &backend)
-            .await
-            .with_binding(Some(CharterSource::LocalDirectory { directory: source.path().to_string_lossy().into_owned().into() }));
-        bound.reconcile_once_for_test().await.expect("bound pass");
-        assert_eq!(warnings().len(), 1, "{}", logs.text());
+        assert_eq!(pool().await, "pushed");
+        let applied = test_root(&backend).await.status.expect("status").applied_revision.expect("revision");
+        assert_eq!(applied, git(source.path(), &["rev-parse", "HEAD"]));
+        assert_ne!(applied, git(checkout.path(), &["rev-parse", "HEAD"]));
     }
 
     #[tokio::test]
-    async fn dirty_manifest_tree_is_rejected_as_unversioned_input() {
-        let dir = committed_manifest_repo();
-        write(&dir.path().join("untracked.yaml"), &manifest("draft", "uncommitted"));
-        let backend = EngineReads::open(HOME);
-        let mut reconciler = versioned_reconciler(dir.path(), &backend).await;
-
-        let error = reconciler.reconcile_once_for_test().await.expect_err("dirty tree must be rejected");
-
-        assert!(error.contains("changes not represented by a revision"), "{error}");
-    }
-
-    #[tokio::test]
-    async fn ignored_manifest_is_rejected_as_unversioned_input() {
-        let dir = committed_manifest_repo();
-        write(&dir.path().join(".gitignore"), "*.local.yaml\n");
-        git(dir.path(), &["add", ".gitignore"]);
-        git(dir.path(), &["commit", "-m", "ignore local manifests"]);
-        write(&dir.path().join("draft.local.yaml"), &manifest("draft", "ignored"));
-        let backend = EngineReads::open(HOME);
-        let mut reconciler = versioned_reconciler(dir.path(), &backend).await;
-
-        let error = reconciler.reconcile_once_for_test().await.expect_err("ignored manifest must be rejected");
-
-        assert!(error.contains("changes not represented by a revision"), "{error}");
-    }
-
-    #[tokio::test]
-    async fn manifest_tree_outside_git_is_rejected() {
+    async fn an_unbound_root_outside_a_checkout_is_refused() {
         let dir = tempfile::tempdir_in("/tmp").expect("non-git tempdir");
+        let cache = tempfile::tempdir().expect("follow cache");
         let backend = EngineReads::open(HOME);
-        let mut reconciler = versioned_reconciler(dir.path(), &backend).await;
+        let mut reconciler = versioned_reconciler(dir.path(), &backend).await.with_follow_cache(cache.path());
 
-        let error = reconciler.reconcile_once_for_test().await.expect_err("non-repository must be rejected");
+        let error = reconciler.reconcile_once_for_test().await.expect_err("non-repository must be refused");
 
-        assert!(error.contains("checkout status failed"), "{error}");
+        assert!(error.contains("is not in a Git checkout"), "{error}");
     }
 
     #[tokio::test(start_paused = true)]
