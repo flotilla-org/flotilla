@@ -25,8 +25,10 @@ STEPS = {"linux": "Linux UI diagnostics", "macos": "macOS UI diagnostics"}
 
 
 def git_show(base, path):
+    # `./` names the path from ROOT, not from the Git top level: in the monorepo tree
+    # (flotilla-org/flotilla#4791) Wheelhouse, and its rewritten history, sit under wheelhouse/.
     return subprocess.run(
-        ["git", "show", f"{base}:{path}"], cwd=ROOT, check=True, capture_output=True, text=True
+        ["git", "show", f"{base}:./{path}"], cwd=ROOT, check=True, capture_output=True, text=True
     ).stdout
 
 
