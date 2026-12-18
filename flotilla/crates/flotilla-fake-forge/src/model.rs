@@ -649,12 +649,32 @@ impl FakeForge {
     /// Merge an open pull request. A closed or merged one is refused, as
     /// Forgejo answers 405.
     pub fn merge(&self, repo: &RepoRef, number: u64, style: &str, merged_by: Option<String>) -> Result<Item, ForgeError> {
+        self.merge_at(repo, number, style, merged_by, None)
+    }
+
+    /// [`Self::merge`], refused with a conflict unless the pull request's head is still `head`, as
+    /// Forgejo answers 409 to a `head_commit_id` that is no longer the head.
+    pub fn merge_at(
+        &self,
+        repo: &RepoRef,
+        number: u64,
+        style: &str,
+        merged_by: Option<String>,
+        head: Option<&str>,
+    ) -> Result<Item, ForgeError> {
         let (mut inner, now) = self.change();
         let merged_by = match merged_by {
             Some(user) => user,
             None => inner.login(&repo.forge)?,
         };
-        merge_item(inner.pull(repo, number)?, repo, style, merged_by, now)
+        let item = inner.pull(repo, number)?;
+        if let Some(head) = head {
+            let current = &item.pull.as_ref().expect("pull() yields pulls").head_sha;
+            if current != head {
+                return Err(ForgeError::Conflict(format!("{repo}#{number}: head commit {head} is not the head {current}")));
+            }
+        }
+        merge_item(item, repo, style, merged_by, now)
     }
 
     pub fn add_review(&self, repo: &RepoRef, number: u64, review: NewReview) -> Result<Review, ForgeError> {
@@ -724,8 +744,23 @@ impl FakeForge {
     /// Record a new head commit. Earlier reviews become stale, as Forgejo
     /// marks reviews of an outdated commit.
     pub fn push_head(&self, repo: &RepoRef, number: u64) -> Result<Item, ForgeError> {
+        self.push_head_to(repo, number, None)
+    }
+
+    /// [`Self::push_head`] to `sha`, a commit a scenario driver names (one that exists in a real
+    /// repository, so what the pull request holds can be fetched and built), or to a new made-up
+    /// commit.
+    pub fn push_head_to(&self, repo: &RepoRef, number: u64, sha: Option<&str>) -> Result<Item, ForgeError> {
+        if let Some(sha) = sha {
+            if sha.len() != 40 || !sha.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()) {
+                return Err(ForgeError::Invalid(format!("`{sha}` is not a 40-character lowercase commit")));
+            }
+        }
         self.change_pull(repo, number, |pull| {
-            pull.head_sha = commit_sha(&[&pull.head_sha, "push"]);
+            pull.head_sha = match sha {
+                Some(sha) => sha.to_string(),
+                None => commit_sha(&[&pull.head_sha, "push"]),
+            };
             pull.checks = None;
             for review in &mut pull.reviews {
                 review.stale = true;
@@ -750,10 +785,20 @@ impl FakeForge {
     }
 
     pub fn add_comment(&self, repo: &RepoRef, number: u64, user: &str, body: &str) -> Result<Comment, ForgeError> {
+        self.comment_as(repo, number, Some(user), body)
+    }
+
+    /// A comment by `user`, or by the login that owns the forge's token.
+    pub fn comment_as(&self, repo: &RepoRef, number: u64, user: Option<&str>, body: &str) -> Result<Comment, ForgeError> {
         if body.trim().is_empty() {
             return Err(ForgeError::Invalid("a comment needs a body".into()));
         }
         let (mut inner, now) = self.change();
+        let user = match user {
+            Some(user) => user.to_string(),
+            None => inner.login(&repo.forge)?,
+        };
+        let user = user.as_str();
         inner.item(repo, number)?;
         let id = inner.next_id();
         let item = inner.item(repo, number)?;

@@ -222,8 +222,8 @@ impl Call<'_> {
                 return Ok(reply(StatusCode::OK, &forge.dismiss_review(repo, number, id)?));
             }
             PullOp::Push => {
-                self.no_body()?;
-                forge.push_head(repo, number)?
+                let body: PushOption = self.optional_body()?;
+                forge.push_head_to(repo, number, body.sha.as_deref())?
             }
             PullOp::DeleteHead => {
                 self.no_body()?;
@@ -407,6 +407,13 @@ struct PullOption {
     body: Option<String>,
     user: Option<String>,
     draft: Option<bool>,
+}
+
+/// An optional push body: the commit the head moves to.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PushOption {
+    sha: Option<String>,
 }
 
 #[derive(Default, Deserialize)]

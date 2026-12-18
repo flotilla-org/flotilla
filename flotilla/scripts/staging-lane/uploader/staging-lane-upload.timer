@@ -1,0 +1,10 @@
+[Unit]
+Description=Look for new staging lane generations on b3's relay every 30 seconds
+
+[Timer]
+OnBootSec=1min
+OnUnitInactiveSec=30s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,36 @@
+[Unit]
+Description=Upload complete staging lane generations from b3's relay to lab-staging's package store
+# Staging lane S10 (flotilla scripts/staging-lane/uploader). Raclette pulls: it reads b3's
+# ~/staging-lane/upload with its read-only rrsync key and uploads with the staging-publisher token,
+# which writes packages of lab-staging only. Started by staging-lane-upload.timer.
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/lab-fleet-promote/staging-package-write-token
+
+[Service]
+Type=oneshot
+User=lab-promote
+Group=lab-promote
+Environment=HOME=/var/lib/staging-lane-upload
+ExecStart=/usr/local/sbin/staging-lane-upload-pull \
+  --relay flotilla@191.101.80.191 \
+  --identity /var/lib/staging-lane-upload/id_ed25519 \
+  --known-hosts /var/lib/staging-lane-upload/known_hosts \
+  --server-url https://forgejo.lab.flotilla.work \
+  --owner lab-staging --package flotilla-fleet \
+  --token-file /etc/lab-fleet-promote/staging-package-write-token \
+  --username staging-publisher \
+  --state-dir /var/lib/staging-lane-upload/state \
+  --uploader /usr/local/sbin/staging-lane-upload-generation
+TimeoutStartSec=30min
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/staging-lane-upload
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=true

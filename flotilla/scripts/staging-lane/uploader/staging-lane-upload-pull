@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""Upload each complete staging lane generation the relay host holds to the lane's package store.
+
+Raclette runs this from `staging-lane-upload.timer`, as `lab-promote`, which can read the lane's
+package write token (staging lane S10, option (c)): raclette pulls, so nothing pushes to it and no
+credential leaves it. One pass:
+
+1. list the relay's upload directory over the read-only rsync key (`rrsync -ro`); `publish` moves a
+   generation there only once it is whole (`.incoming`, then a rename);
+2. for each generation not yet uploaded, run `staging-lane-upload-generation`, which fetches it,
+   checks the archive's size and sha256 against its generation.json, and uploads the archive, then
+   generation.json, each only if absent (the same bytes already there count as uploaded);
+3. record each success under `--state-dir`; a generation that fails is retried on later passes, up
+   to `--attempts` times, then left alone and logged.
+
+Usage:
+  staging-lane-upload-pull --relay USER@HOST --identity KEY --known-hosts FILE --server-url URL
+    --owner OWNER --package NAME --token-file FILE --username NAME --state-dir DIR --uploader PATH
+    [--attempts 10]
+"""
+
+import argparse
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+GENERATION = re.compile(r"^[0-9]{8}T[0-9]{6}Z-r[0-9]+-f[0-9a-f]+-c[0-9a-f]+$")
+KEEP = 100
+
+
+def log(message):
+    print(f"staging-lane-upload-pull: {message}", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    for name in ("relay", "identity", "known-hosts", "server-url", "owner", "package", "token-file", "username",
+                 "state-dir", "uploader"):
+        parser.add_argument(f"--{name}", required=True)
+    parser.add_argument("--attempts", type=int, default=10)
+    args = parser.parse_args()
+    state = Path(args.state_dir)
+    uploaded, attempts = state / "uploaded", state / "attempts"
+    uploaded.mkdir(parents=True, exist_ok=True)
+    attempts.mkdir(parents=True, exist_ok=True)
+    ssh = f"ssh -i {args.identity} -o IdentitiesOnly=yes -o BatchMode=yes -o UserKnownHostsFile={args.known_hosts}"
+    listing = subprocess.run(["rsync", "--list-only", "-e", ssh, f"{args.relay}:./"], capture_output=True, text=True)
+    if listing.returncode != 0:
+        log(f"cannot list the relay: {listing.stderr.strip()}")
+        return 1
+    names = sorted(line.split()[-1] for line in listing.stdout.splitlines() if line.startswith("d") and GENERATION.match(line.split()[-1]))
+    failed = False
+    for name in names:
+        if (uploaded / name).exists():
+            continue
+        tries_file = attempts / name
+        tries = int(tries_file.read_text()) if tries_file.exists() else 0
+        if tries >= args.attempts:
+            continue
+        result = subprocess.run(
+            [sys.executable, args.uploader, "--generation", name, "--relay", args.relay, "--identity", args.identity,
+             "--known-hosts", args.known_hosts, "--server-url", args.server_url, "--owner", args.owner,
+             "--package", args.package, "--token-file", args.token_file, "--username", args.username],
+            capture_output=True, text=True)
+        sys.stdout.write(result.stdout)
+        if result.returncode == 0:
+            (uploaded / name).write_text("")
+            tries_file.unlink(missing_ok=True)
+            log(f"{name} is in {args.owner}/{args.package}")
+        else:
+            tries += 1
+            tries_file.write_text(str(tries))
+            failed = True
+            log(f"{name}: attempt {tries} of {args.attempts} failed: {result.stderr.strip()[-400:]}"
+                + ("; giving up on it" if tries >= args.attempts else ""))
+    for old in sorted(uploaded.iterdir(), key=lambda p: p.name)[:-KEEP]:
+        old.unlink()
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

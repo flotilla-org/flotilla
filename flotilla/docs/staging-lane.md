@@ -43,14 +43,21 @@ script's help):
    and copies the generation's `dummy-fleet-catalog` to `~/staging-lane/catalog/<generation>/`;
 2. it copies the generation from the build host to the relay host (`upload.relay`,
    b3), into `~/staging-lane/upload/`;
-3. it runs `upload-generation` where the package write token is (`upload.via`). The
-   lab's only such token is raclette's promotion token, so today that is raclette,
-   reached with `qm guest exec` on silo: it pulls the generation from b3 with its own
-   key, which b3 accepts only for a read-only rsync of `~/staging-lane/upload`, and
-   uploads it to `lab/flotilla-fleet`. With a lane token of its own (for example for a
-   `lab/flotilla-staging` package), `upload.via` becomes `ssh` or `local` and the
-   package owner and name change in the configuration; each host's follower then
-   needs `FLEET_INSTALL_OWNER` and `FLEET_INSTALL_PACKAGE` to match;
+3. it waits for raclette to upload it (`upload.via` "pull"). Raclette's
+   `staging-lane-upload.timer` (`scripts/staging-lane/uploader/`, installed by its
+   `install` as root; the units are recorded in project-map under
+   `config/raclette/staging-lane-upload/`) runs `staging-lane-upload-pull` every 30
+   seconds as `lab-promote`: it lists b3's `~/staging-lane/upload` with raclette's own
+   key, which b3 accepts only for a read-only rsync of that directory, and runs
+   `upload-generation` for each generation not yet uploaded, which checks the archive's
+   size and sha256 against its generation.json and uploads it to the lane's own package
+   store, `lab-staging/flotilla-fleet`, as
+   `staging-publisher` with that user's token
+   (`/etc/lab-fleet-promote/staging-package-write-token`, which writes packages of
+   `lab-staging` only). Each lane host's follower reads that store with its existing
+   fleet-reader token (`setup-host --package-owner lab-staging`, which sets
+   `FLEET_INSTALL_OWNER` for the follower). The fleet's store, `lab`, is never written;
+   staging #6 to #8 sit there from before the lane had its own;
 4. it commits `channels/staging.json`, one sequence above both the channel's and the
    highest any lane host has acted on, from the channel host (feta, whose
    `fleet-channel-deploy-key` pushes to `lab/fleet-channels`). It refuses any other
@@ -70,7 +77,8 @@ build host (feta) runs a pass ten minutes after the last one ends. A pass:
 1. tests `staging` if its tip is a commit the lane has not tested yet (a push by
    hand, or a batch whose test did not finish);
 2. otherwise makes a batch: `main`, with every open, non-draft pull request against
-   it whose head's check runs (REST check runs) are all complete and green, merged
+   it whose head's required checks (those `main`'s rulesets require: Format, Clippy
+   and Test; every check run if none are required) are complete and green, merged
    in pull request order. A pull request that conflicts with the batch so far is
    left out and named. When the batch's tree differs from `staging`'s, the driver
    pushes a merge commit to `staging` whose first parent is the old `staging` and
@@ -88,9 +96,42 @@ Each tested commit adds a line to `~/.local/state/staging-lane-driver/batches.js
 on the build host: the commit, the pull requests in it and those left out, the
 generation, the channel mode (`local` or `forgejo`), each host's result and the
 times. With an `ntfy` section in the driver's configuration the pass or fail is
-also posted to that topic. The driver never merges to `main` and never moves any
-channel but `staging`. A failing batch stays failed until the batch changes (a pull
-request is added, updated or closed, or `main` moves); nothing yet bisects it.
+also posted to that topic (`staging-lane`, with the `staging-lane` user's token,
+which writes that topic only). The driver never moves any channel but `staging`.
+
+A commit the lane failed to publish was not tested: it holds nothing, and the next
+pass tries it again, for as long as publishing keeps failing; a publish outage never
+counts against a pull request. A failed build counts as the batch failing only once a
+second pass on the same commit fails too (a fetch during an outage fails a build too). A check or pull request the driver cannot read is never green
+and never merged.
+
+### Promotion
+
+With `"promote": true` a batch that passed on every lane host promotes itself: each
+of its pull requests is squash-merged into `main`, in batch order, naming the head
+the batch tested (`gh pr merge --squash --match-head-commit`), so the forge refuses a
+head that moved as well. A pull request is skipped, with a comment saying why, if it
+is no longer open, is a draft, has a new head, or its checks are no longer green;
+the rest still merge.
+
+A failing batch merges nothing, and its pull requests are held:
+
+- with more than one, the next batch is narrowed to the first half of them; if
+  that passes it promotes, and the rest come back in the batch after; if it fails,
+  it narrows again;
+- a failing batch of one names that pull request the suspect: it gets a comment
+  and stays out of batches until its head changes;
+- a failing batch of none is `main` itself failing.
+
+Holds live in `holds.json` beside `batches.jsonl`. Each promotion and each hold
+adds an entry to `batches.jsonl` and a dated line to the `decisions` file.
+
+The promotion was rehearsed against a fake forge first: `"forge": {"kind":
+"forgejo", ...}` (see `drive --help`) reads, merges and comments on a fake forge's
+pull requests, whose heads are commits of the GitHub repository, while the batches
+are pushed to a branch of their own. That branch starts at `staging`'s tip, so each
+host's installer finds the rehearsal's commits descend from the one it runs; one
+started at `main` is refused as a rollback.
 
 The driver runs on the build host rather than on a lab runner because that host
 already has what each step needs: the build toolchain and a warm target directory,
@@ -106,12 +147,12 @@ tail -n 3 ~/.local/state/staging-lane-driver/batches.jsonl     # each batch's re
 systemctl --user disable --now staging-lane-driver.timer        # stop it
 ```
 
-Until the lane has a package write credential of its own, the driver publishes
-through a local channel: `publish`'s configuration says `"channel": {"mode":
+The driver publishes to the Forgejo channel with `upload.via` "pull": raclette's
+uploader brings the generation from b3's relay to `lab-staging`, and each host runs
+`setup-host --package-owner lab-staging`. A local channel remains for when the
+package store is out of reach: `publish`'s configuration says `"channel": {"mode":
 "local", "source_dir": "~/staging-lane/source"}`, and each host runs `setup-host
 --source-dir /home/flotilla/staging-lane/source` (then restarts its follower).
-Following Forgejo again is the reverse: the Forgejo channel configuration, and
-`setup-host` without `--source-dir`.
 
 ## The shared fake forge
 
@@ -128,10 +169,17 @@ points the dummy forge (`https://forge.dummy.invalid`) at it through
 in `~/.config/flotilla/fake-forge-tokens/dummy`:
 
 ```sh
-setup-host --name staging-b3 --peer b5 --seed \
+setup-host --name staging-b3 --peer b5 --seed --package-owner lab-staging \
+  --shared-forge https://fake-forge.lab.flotilla.work/dummy \
+  --shared-forge-token /home/flotilla/.config/flotilla/fake-forge-tokens/dummy
+setup-host --name staging-b5 --peer b3 --package-owner lab-staging \
   --shared-forge https://fake-forge.lab.flotilla.work/dummy \
   --shared-forge-token /home/flotilla/.config/flotilla/fake-forge-tokens/dummy
 ```
+
+Udder's Caddy serves `fake-forge.lab.flotilla.work` from a site file
+(`/etc/caddy/lab-sites/fake-forge.caddy`, lab network only), so the route survives
+a reload.
 
 ## The scenario
 
