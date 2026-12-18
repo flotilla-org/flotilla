@@ -11,6 +11,7 @@ import json
 import os
 import plistlib
 import queue
+import signal
 import subprocess
 import tempfile
 import threading
@@ -393,6 +394,63 @@ class FollowTests(unittest.TestCase):
         self.ended(follower, events)
         self.assertTrue(self.stand_in.posts.empty())
         self.assertEqual(Path(f"{self.home}.canary.log").read_text().count("\n"), 1)
+
+    def source_dir(self, after_install=None):
+        """Makes this host follow from a local source directory (a staging lane's), with no Forgejo or ntfy."""
+        source = self.home / "lane-source"
+        (source / "channels").mkdir(parents=True)
+        (source / "packages").symlink_to(FIXTURES)
+        config = {"source_dir": str(source)}
+        if after_install:
+            config["after_install"] = str(after_install)
+        (self.home / ".config/flotilla/fleet-follow.json").write_text(json.dumps(config))
+        for name in ("fleet-reader-token", "fleet-channel-token", "fleet-ntfy-token"):
+            (self.home / ".config/flotilla" / name).unlink()
+
+        def move(sequence, generation):
+            staged = source / "channels/.dev.json.new"
+            staged.write_text(json.dumps(channel(sequence, generation)))
+            staged.replace(source / "channels/dev.json")
+        return move
+
+    def test_follower_reads_a_local_source_directory_and_runs_its_after_install_command(self):
+        marker = self.home / "after-install.log"
+        hook = self.home / "after-install"
+        hook.write_text(f'#!/bin/sh\necho "$FLEET_CHANNEL $FLEET_SEQUENCE $FLEET_GENERATION" >>"{marker}"\necho scenario passed\n')
+        hook.chmod(0o755)
+        move = self.source_dir(after_install=hook)
+        move(1, GENERATION_ONE)
+        output = self.install("channel", "dev")
+        self.assertIn(f"channel dev sequence 1 names {GENERATION_ONE}", output)
+        self.assertEqual(self.current(), GENERATION_ONE)
+        follower = subprocess.Popen([INSTALLER, "follow", "dev"], env=self.environment(), stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, text=True)
+        self.followers.append(follower)
+        lines = queue.Queue()
+        threading.Thread(target=lambda: [lines.put(line) for line in follower.stdout], daemon=True).start()
+
+        def until(text):
+            seen = []
+            while text not in (line := lines.get(timeout=WAIT)):
+                seen.append(line)
+            return seen
+
+        until("following channel dev on")
+        move(2, GENERATION_TWO)
+        # Moving the file alone wakes nothing: the publisher signals the follower.
+        follower.send_signal(signal.SIGUSR1)
+        # It installs, then runs the new generation's installer, which follows again.
+        until("following channel dev on")
+        status = self.fleet_root / "follow-status.log"
+        self.assertEqual(self.current(), GENERATION_TWO)
+        self.assertIn(f"HEALTHY: generation {GENERATION_TWO} from channel dev sequence 2 is installed", status.read_text())
+        self.assertIn("passed:\nscenario passed", status.read_text())
+        self.assertEqual(marker.read_text(), f"dev 2 {GENERATION_TWO}\n")
+        self.assertTrue(self.stand_in.reads.empty())
+        self.assertTrue(self.stand_in.posts.empty())
+        follower.terminate()
+        follower.wait(timeout=WAIT)
+        follower.stdout.close()
 
     def test_hold_file_pauses_following_until_released(self):
         self.install_from_channel(1, GENERATION_ONE)

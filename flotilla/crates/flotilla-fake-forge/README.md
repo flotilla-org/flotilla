@@ -39,6 +39,10 @@ login = "rehearsal-crew"                            # optional, default "rehears
 token_file = "/etc/flotilla-fake-forge/tokens/lab"
 ```
 
+- `tls_cert` and `tls_key` are given together. Without both the fake serves plain
+  HTTP, and both listeners must be loopback addresses: a reverse proxy on the same
+  host terminates TLS at `public_url` (`install-fake-forge.sh --user` sets this up;
+  the staging lane runs it behind udder's Caddy, see `docs/staging-lane.md`).
 - Relative paths resolve against the configuration file's directory.
 - Unknown fields are errors.
 - Token files are trimmed and must not be empty. Each forge accepts only its

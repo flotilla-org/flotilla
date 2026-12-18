@@ -91,10 +91,62 @@ Configuration is `~/.config/flotilla/fleet-follow.json` (override the path with
 | `channel_ref` | `main` |
 | `hold_file` | `~/.config/flotilla/fleet-follow.hold` |
 | `canary` | absent; on the canary runner, an object (see [The canary stage](#the-canary-stage)) |
+| `source_dir` | absent; a local directory to follow instead of Forgejo and ntfy (see below) |
+| `after_install` | absent; a command run after each healthy install by the follower |
 
 Token files hold one token and have mode `0600`. ntfy is called with
 `Authorization: Bearer <token>`; the channel is read from
 `$FLEET_INSTALL_API_URL/repos/<channel_repository>/raw/channels/<channel>.json?ref=<channel_ref>`.
+
+With `source_dir` set, the follower reads `<source_dir>/channels/<channel>.json`
+and installs from `<source_dir>/packages/<generation>/` (laid out as `--from`
+reads it), and needs no token. Whoever moves the channel file wakes it with SIGUSR1
+(`systemctl --user kill --kill-who=main --signal=SIGUSR1 fleet-follow.service`);
+it also reads the channel each time it starts, so a move while it was down is not
+missed. It appends its status to `$FLEET_ROOT/follow-status.log` instead of
+posting to ntfy. `fleet-install
+channel <name>` and `status` read the same directory. Tests and a lane without
+Forgejo credentials follow this way; the staging lane follows Forgejo
+([Staging lane](staging-lane.md)). An installer older than these keys
+refuses the configuration. Before rolling such a host back below the generation
+that introduced them, disable its follower (`systemctl --user disable --now
+fleet-follow.service`): the older installer starts an enabled follower after it
+installs, and that follower fails on every restart.
+
+`after_install` runs after each `HEALTHY` follower install, with
+`FLEET_GENERATION`, `FLEET_CHANNEL` and `FLEET_SEQUENCE` set. Its exit status and
+output tail are appended to the status (`after-install passed:` or
+`after-install FAILED:`); it never rolls the host back.
+
+### Components
+
+Each platform's `manifest.json` and its `generation.json` platform entry record
+`components`: per component, the SHA-256 over its files' sorted
+`path, sha256, size` lines, and the number of files. The components are
+`flotilla` (flotilla, flotillad, flotilla-vessel, flotilla-tui and
+flotilla-table, which must match), `tender`, `cleat` (with libghostty-vt and its
+terminfo), `drydock-agent`, `drydock-host` (with the TypeScript host's tree),
+`skills`, `codex-home`, `guest-tools`, `installer` (install.sh, the validator and
+the canary) and `other`. A validator refuses a release whose recorded components
+disagree with its files; one without them (any generation built before the
+field) is computed from its `files`, so every generation can be compared.
+
+An install compares the incoming release's components with the current one's:
+
+- at staging, files of an unchanged component are hard links to the current
+  release's, after each is hashed again and its mode matches; nothing is
+  extracted twice into the store;
+- at activation on Linux, an unchanged `tender` is left running
+  (`systemctl --user start tender.service` instead of a restart);
+- the activation prints `fleet-install: components changed: ...; unchanged: ...;
+  skipped: ...` and both steps append a line to
+  `~/.config/flotilla/fleet-components.log` (time, `stage` or `activate`, the two
+  generations, then the shared, changed, unchanged and skipped lists). A rollback
+  records the same comparison.
+
+The archive is still downloaded whole: a generation is one artifact. flotillad
+restarts on every install, since every build embeds its commit. Older installers
+ignore the field, and this installer reads generations without it.
 
 ### The promote follower and the channel commit
 

@@ -1,5 +1,6 @@
-//! The service's TOML configuration: where it listens, its TLS material, the
-//! admin token, and the forges it serves with their tokens.
+//! The service's TOML configuration: where it listens, its TLS material (or
+//! none, behind a TLS-terminating proxy on loopback), the admin token, and the
+//! forges it serves with their tokens.
 //!
 //! Relative paths resolve against the configuration file's directory, and
 //! every token is read from its own file, trimmed and required non-empty.
@@ -46,8 +47,10 @@ pub struct Config {
     pub public_url: String,
     pub listen: SocketAddr,
     pub admin_listen: SocketAddr,
-    pub tls_cert: PathBuf,
-    pub tls_key: PathBuf,
+    /// The certificate both listeners serve. None serves plain HTTP, which the
+    /// configuration allows only on loopback listeners: a reverse proxy on the
+    /// same host terminates TLS at `public_url`.
+    pub tls: Option<TlsFiles>,
     pub admin_token: String,
     pub auto_merge_after: Option<Duration>,
     pub seed: Option<PathBuf>,
@@ -57,14 +60,21 @@ pub struct Config {
     pub forges: BTreeMap<String, ForgeSettings>,
 }
 
+/// A certificate chain and its private key, PEM.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TlsFiles {
+    pub cert: PathBuf,
+    pub key: PathBuf,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawConfig {
     public_url: String,
     listen: SocketAddr,
     admin_listen: SocketAddr,
-    tls_cert: PathBuf,
-    tls_key: PathBuf,
+    tls_cert: Option<PathBuf>,
+    tls_key: Option<PathBuf>,
     admin_token_file: PathBuf,
     auto_merge_after_secs: Option<u64>,
     seed: Option<PathBuf>,
@@ -100,6 +110,22 @@ impl Config {
                 raw.listen
             )));
         }
+        let tls = match (raw.tls_cert, raw.tls_key) {
+            (Some(cert), Some(key)) => Some(TlsFiles { cert: resolve(cert), key: resolve(key) }),
+            (None, None) => {
+                // Without TLS, only a proxy on this host may reach the listeners.
+                for (name, addr) in [("listen", raw.listen), ("admin_listen", raw.admin_listen)] {
+                    if !addr.ip().is_loopback() {
+                        return Err(StartupError::new(format!(
+                            "`{name}` {addr} is not a loopback address; without `tls_cert` and `tls_key` the fake serves plain HTTP, \
+                             which only a reverse proxy on this host may reach"
+                        )));
+                    }
+                }
+                None
+            }
+            _ => return Err(StartupError::new("give `tls_cert` and `tls_key` together, or neither to serve plain HTTP on loopback")),
+        };
         let auto_merge_after = match raw.auto_merge_after_secs {
             Some(0) => return Err(StartupError::new("`auto_merge_after_secs` must be at least 1; omit it to disable auto-merge")),
             Some(secs) => Some(Duration::from_secs(secs)),
@@ -130,8 +156,7 @@ impl Config {
             public_url,
             listen: raw.listen,
             admin_listen: raw.admin_listen,
-            tls_cert: resolve(raw.tls_cert),
-            tls_key: resolve(raw.tls_key),
+            tls,
             admin_token,
             auto_merge_after,
             seed: raw.seed.map(resolve),

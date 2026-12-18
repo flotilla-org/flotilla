@@ -1,5 +1,11 @@
 # Component manifests and generation schema v2
 
+The v1 generation already records per-component digests of its single archive
+(`components` in `manifest.json` and in each `generation.json` platform entry);
+an install compares them to share unchanged files and leave an unchanged Tender
+running (see `docs/fleet-install.md`, Components). That is not this v2 format,
+which publishes each component as its own artifact.
+
 This is the #1848 ruling's format contract, implemented by
 `generation_validation.py`. Component builds and v2 publication/installation
 are separate follow-on changes (#2763 and #2764); current producers still write

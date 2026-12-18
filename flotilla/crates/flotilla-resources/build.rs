@@ -10,14 +10,19 @@
 //! - a Git dependency (flotilla on its own): its repository and the commit `Cargo.lock`
 //!   holds; the directory is empty, the repository's root;
 //! - a package of this workspace (the monorepo tree, #4791): flotilla-org/flotilla at the
-//!   last commit that touched the package, anything it compiles, or the lock, and the
-//!   package's project directory (`fearnought/`).
+//!   tree commit `FLOTILLA_TREE_COMMIT` names, else at the last commit that touched the
+//!   package, anything it compiles, or the lock, and the package's project directory
+//!   (`fearnought/`). A build from a tree without its history (the Docker build, the fleet
+//!   candidate build) names the commit it compiles in `FLOTILLA_TREE_COMMIT` (#4859).
 //!
-//! In the tree the script also reruns whenever HEAD moves (a commit, checkout, reset or
-//! ref-only update), so an incremental build never embeds a stale commit (#4791, answer 6).
-//! On its own, flotilla's commit comes from the lock, which is already watched, so HEAD is not.
+//! In the tree, reading the commit from Git, the script also reruns whenever HEAD moves (a
+//! commit, checkout, reset or ref-only update), so an incremental build never embeds a stale
+//! commit (#4791, answer 6). On its own, flotilla's commit comes from the lock, which is already
+//! watched, so HEAD is not.
 #[path = "build/head_watch.rs"]
 mod head_watch;
+#[path = "build/tree_commit.rs"]
+mod tree_commit;
 
 use std::{
     collections::BTreeMap,
@@ -41,6 +46,7 @@ fn main() {
         .find(|lock| lock.is_file())
         .unwrap_or_else(|| panic!("no Cargo.lock above {}", manifest_dir.display()));
     println!("cargo::rerun-if-changed={}", lock_path.display());
+    println!("cargo::rerun-if-env-changed={}", tree_commit::TREE_COMMIT_VARIABLE);
     let lock = std::fs::read_to_string(&lock_path).unwrap_or_else(|error| panic!("read {}: {error}", lock_path.display()));
     let mut sources = Sources { lock, root: lock_path.parent().expect("a lock has a directory").to_owned(), resolved: BTreeMap::new() };
     let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR"));
@@ -168,21 +174,21 @@ impl Sources {
             paths.push(if relative.is_empty() { ".".to_owned() } else { relative });
         }
         let directory = directory.ok_or_else(|| format!("package `{package}` is not in this workspace"))?.unwrap_or_default();
-        // The commit read below moves with HEAD: rerun when HEAD moves, not only when these paths change.
-        let git = |args: &[&str]| {
-            run(&self.root, "git".into(), args).ok().map(|output| output.trim().to_owned()).filter(|output| !output.is_empty())
-        };
-        for path in head_watch::head_watch_paths(&self.root, git) {
-            println!("cargo::rerun-if-changed={}", path.display());
-        }
-        paths.sort();
-        paths.dedup();
-        let mut log = vec!["log", "-1", "--format=%H", "--"];
-        log.extend(paths.iter().map(String::as_str));
-        let commit = run(&self.root, "git".into(), &log)?.trim().to_owned();
-        if commit.len() != 40 {
-            return Err(format!("no commit touches package `{package}` in {}", self.root.display()));
-        }
+        let given = std::env::var(tree_commit::TREE_COMMIT_VARIABLE).ok();
+        let commit = tree_commit::tree_commit(package, given.as_deref(), || {
+            // The commit read here moves with HEAD: rerun when HEAD moves, not only when these paths change.
+            let git = |args: &[&str]| {
+                run(&self.root, "git".into(), args).ok().map(|output| output.trim().to_owned()).filter(|output| !output.is_empty())
+            };
+            for path in head_watch::head_watch_paths(&self.root, git) {
+                println!("cargo::rerun-if-changed={}", path.display());
+            }
+            paths.sort();
+            paths.dedup();
+            let mut log = vec!["log", "-1", "--format=%H", "--"];
+            log.extend(paths.iter().map(String::as_str));
+            run(&self.root, "git".into(), &log)
+        })?;
         Ok(Source { repository: TREE_REPOSITORY.to_owned(), commit, directory })
     }
 }

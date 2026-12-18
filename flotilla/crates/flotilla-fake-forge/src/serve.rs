@@ -103,7 +103,7 @@ impl Running {
 /// Bind both listeners and start serving `forge`, with auto-merge when the
 /// configuration enables it.
 pub async fn start(config: &Config, forge: Arc<FakeForge>) -> Result<Running, StartupError> {
-    let acceptor = tls_acceptor(&config.tls_cert, &config.tls_key)?;
+    let acceptor = config.tls.as_ref().map(|tls| tls_acceptor(&tls.cert, &tls.key)).transpose()?;
     let api_listener = bind(config.listen, "Forgejo API").await?;
     let admin_listener = bind(config.admin_listen, "admin API").await?;
     let api_addr = local_addr(&api_listener)?;
@@ -125,7 +125,7 @@ pub async fn start(config: &Config, forge: Arc<FakeForge>) -> Result<Running, St
     if let Some(after) = config.auto_merge_after {
         tasks.spawn(auto_merge(forge, after, stopped));
     }
-    tracing::info!(%api_addr, %admin_addr, public_url = %config.public_url, auto_merge_after = ?config.auto_merge_after, "fake forge serving");
+    tracing::info!(%api_addr, %admin_addr, public_url = %config.public_url, tls = config.tls.is_some(), auto_merge_after = ?config.auto_merge_after, "fake forge serving");
     Ok(Running { api_addr, admin_addr, stop, tasks })
 }
 
@@ -176,7 +176,7 @@ fn local_addr(listener: &TcpListener) -> Result<SocketAddr, StartupError> {
 async fn accept_loop(
     listener_name: &'static str,
     listener: TcpListener,
-    acceptor: TlsAcceptor,
+    acceptor: Option<TlsAcceptor>,
     router: Router,
     mut stopped: watch::Receiver<bool>,
 ) {
@@ -210,10 +210,15 @@ async fn serve_connection(
     listener_name: &'static str,
     stream: TcpStream,
     peer: SocketAddr,
-    acceptor: TlsAcceptor,
+    acceptor: Option<TlsAcceptor>,
     router: Router,
-    mut stopped: watch::Receiver<bool>,
+    stopped: watch::Receiver<bool>,
 ) {
+    let Some(acceptor) = acceptor else {
+        // Plain HTTP on loopback, behind a proxy that terminates TLS.
+        serve_http(listener_name, TokioIo::new(stream), peer, router, stopped).await;
+        return;
+    };
     let tls = match tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
         Ok(Ok(tls)) => tls,
         Ok(Err(error)) => {
@@ -225,7 +230,14 @@ async fn serve_connection(
             return;
         }
     };
-    let connection = http1::Builder::new().serve_connection(TokioIo::new(tls), TowerToHyperService::new(router));
+    serve_http(listener_name, TokioIo::new(tls), peer, router, stopped).await;
+}
+
+async fn serve_http<I>(listener_name: &'static str, io: I, peer: SocketAddr, router: Router, mut stopped: watch::Receiver<bool>)
+where
+    I: hyper::rt::Read + hyper::rt::Write + Unpin + Send + 'static,
+{
+    let connection = http1::Builder::new().serve_connection(io, TowerToHyperService::new(router));
     tokio::pin!(connection);
     let result = tokio::select! {
         result = connection.as_mut() => result,

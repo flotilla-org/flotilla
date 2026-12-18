@@ -26,7 +26,14 @@ def compose_layout(project: Path) -> dict[str, str]:
     if ((project / ".git").exists() or project.name != "flotilla"
             or not (tree / "Cargo.toml").is_file() or not (tree / "cleat").is_dir()):
         return {}
-    return {"FLOTILLA_INTEGRATION_CONTEXT": "../../..", "FLOTILLA_PROJECT_DIR": "flotilla"}
+    layout = {"FLOTILLA_INTEGRATION_CONTEXT": "../../..", "FLOTILLA_PROJECT_DIR": "flotilla"}
+    # The build context has no Git history, so the tree's build names the commit it is (#4859)
+    # for the fearnought layer's source; without a history to read it from, the build says so.
+    head = subprocess.run(["git", "-C", str(tree), "rev-parse", "--verify", "HEAD"],
+                          capture_output=True, text=True, check=False)
+    if head.returncode == 0:
+        layout["FLOTILLA_TREE_COMMIT"] = head.stdout.strip()
+    return layout
 
 
 # Every `docker compose` below inherits these; an explicit setting wins.

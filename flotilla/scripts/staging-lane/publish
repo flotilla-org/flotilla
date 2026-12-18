@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""Publish a staged generation to the staging lane: the package store, then the staging channel.
+
+Each lane host follows `channels/staging.json` on `lab/fleet-channels` like any fleet host does
+(Forgejo for the channel and the packages, ntfy for the wake). Publishing does:
+
+1. refresh the lane's scripts on every lane host (`~/staging-lane/bin`, and the installer a
+   first install runs, `~/staging-lane/bin/installer`), from this checkout, and copy the
+   generation's dummy catalog emitter, built beside it, to `~/staging-lane/catalog/<generation>/`;
+2. copy the generation from the build host to the relay host's `~/staging-lane/upload/`;
+3. run `upload-generation` where the package write token is (`upload.via`), which fetches the
+   generation from the relay and uploads it to the package store;
+4. commit `channels/staging.json`, at one sequence above both the channel's and the highest any
+   lane host has acted on, from the channel host with its deploy key, and push. The push's webhook
+   posts to ntfy, which wakes every follower; the lane's install, then run the scenario
+   (`after_install`).
+
+Usage:
+  publish --config FILE --generation NAME [--no-move]
+
+--no-move stops after step 3. The configuration (JSON) names where each step runs:
+
+  {
+    "hosts": ["b3", "b5"],
+    "build_host": "feta",                      # "" runs on this machine
+    "packages": "/srv/scratch/.../w/packages",  # on the build host
+    "package": {"server_url": "https://forgejo.lab.flotilla.work", "owner": "lab", "name": "flotilla-fleet"},
+    "upload": {
+      "via": "qm",                             # "qm": ssh to a Proxmox host, then `qm guest exec`;
+      "ssh": "silo", "vmid": 106,              # "ssh": ssh to "host"; "local": this machine
+      "relay": "b3", "relay_address": "flotilla@191.101.80.191",
+      "identity": "/var/lib/staging-lane-upload/id_ed25519",
+      "known_hosts": "/var/lib/staging-lane-upload/known_hosts",
+      "token_file": "/etc/lab-fleet-promote/package-write-token",
+      "username_from": "/etc/lab-fleet-promote/promote.env:LAB_FLEET_PROMOTE_PACKAGE_USERNAME"
+    },
+    "channel": {
+      "host": "feta",                          # where the deploy key is; "" runs here
+      "repository": "git@manchego.lab.flotilla.work:lab/fleet-channels.git", "branch": "main",
+      "deploy_key": "~/.config/flotilla/fleet-channel-deploy-key",
+      "known_hosts": "~/.config/flotilla/fleet-channel-known_hosts"
+    }
+  }
+
+The channel step writes `channels/staging.json` and nothing else: it refuses any other channel,
+and refuses to push a commit that touches any other path.
+"""
+
+import argparse
+import hashlib
+import json
+import shlex
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+# The only file publish may change in the channel repository.
+CHANNEL = "staging"
+CHANNEL_PATH = f"channels/{CHANNEL}.json"
+HERE = Path(__file__).resolve().parent
+FLOTILLA_ROOT = HERE.parent.parent
+
+
+def fail(message):
+    print(f"publish: {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+def ssh(host, command, **kwargs):
+    return subprocess.run(["ssh", "-o", "BatchMode=yes", host, command], **kwargs)
+
+
+def on(host, command, **kwargs):
+    """Runs a shell command on host, or here when host is empty."""
+    if host:
+        return ssh(host, command, **kwargs)
+    return subprocess.run(["bash", "-c", command], **kwargs)
+
+
+def refresh_scripts(hosts):
+    flags = ["--no-xattrs", "--no-mac-metadata"] if "bsdtar" in subprocess.run(
+        ["tar", "--version"], capture_output=True, text=True).stdout else []
+    for host in hosts:
+        archive = subprocess.run(
+            ["tar", *flags, "-C", str(FLOTILLA_ROOT), "-cf", "-", "scripts/staging-lane", "scripts/fleet-install",
+             "ci/fleet-candidates/generation_validation.py"], capture_output=True, check=True).stdout
+        ssh(host, "mkdir -p ~/staging-lane/bin/installer && rm -rf ~/staging-lane/.bin && mkdir ~/staging-lane/.bin"
+                  " && tar -C ~/staging-lane/.bin -xf - && cp ~/staging-lane/.bin/scripts/staging-lane/* ~/staging-lane/bin/"
+                  " && cp ~/staging-lane/.bin/scripts/fleet-install ~/staging-lane/.bin/ci/fleet-candidates/generation_validation.py"
+                  " ~/staging-lane/bin/installer/ && rm -rf ~/staging-lane/.bin", input=archive, check=True)
+
+
+def copy_catalog(config, generation):
+    source = shlex.quote(f"{config['packages']}/{generation}/dummy-fleet-catalog")
+    for host in config["hosts"]:
+        target = f"~/staging-lane/catalog/{generation}"
+        on(config["build_host"],
+           f"ssh -o BatchMode=yes {shlex.quote(host)} 'mkdir -p {target}' && scp -q -p {source} {shlex.quote(host)}:{target}/", check=True)
+
+
+def copy_to_relay(config, generation):
+    relay = config["upload"]["relay"]
+    packages = shlex.quote(config["packages"])
+    extract = (f"mkdir -p ~/staging-lane/upload && cd ~/staging-lane/upload && rm -rf .incoming && mkdir .incoming"
+               f" && tar -C .incoming -xf - && rm -rf {generation} && mv .incoming/{generation} . && rmdir .incoming"
+               # Only the generation being published stays on the relay.
+               f" && find . -mindepth 1 -maxdepth 1 ! -name {generation} -exec rm -rf {{}} +")
+    on(config["build_host"],
+       f"tar -C {packages} -cf - {generation}/generation.json {generation}/fleet-candidate-linux-x86_64-gnu2.36.tar.gz"
+       f" | ssh -o BatchMode=yes {shlex.quote(relay)} {shlex.quote(extract)}", check=True)
+
+
+def upload(config, generation):
+    upload = config["upload"]
+    package = config["package"]
+    arguments = [
+        "--generation", generation, "--relay", upload["relay_address"], "--identity", upload["identity"],
+        "--known-hosts", upload["known_hosts"], "--server-url", package["server_url"], "--owner", package["owner"],
+        "--package", package["name"], "--token-file", upload["token_file"],
+        *(["--username-from", upload["username_from"]] if "username_from" in upload else ["--username", upload["username"]]),
+    ]
+    script = (HERE / "upload-generation").read_bytes()
+    via = upload["via"]
+    if via == "local":
+        result = subprocess.run([sys.executable, "-", *arguments], input=script, capture_output=True)
+        output, error, code = result.stdout.decode(), result.stderr.decode(), result.returncode
+    elif via == "ssh":
+        result = ssh(upload["host"], shlex.join(["python3", "-", *arguments]), input=script, capture_output=True)
+        output, error, code = result.stdout.decode(), result.stderr.decode(), result.returncode
+    elif via == "qm":
+        # `qm guest exec` runs it in the VM and answers with JSON; stdin carries the script (under 1 MiB).
+        command = shlex.join(["qm", "guest", "exec", str(upload["vmid"]), "--timeout", "0", "--pass-stdin", "1",
+                              "--", "python3", "-", *arguments])
+        result = ssh(upload["ssh"], command, input=script, capture_output=True)
+        if result.returncode != 0:
+            fail(f"qm guest exec failed: {result.stderr.decode().strip()}")
+        answer = json.loads(result.stdout)
+        output, error, code = answer.get("out-data", ""), answer.get("err-data", ""), answer.get("exitcode", 1)
+    else:
+        fail(f"unknown upload.via {via}")
+    sys.stdout.write(output)
+    if code != 0:
+        fail(f"upload failed (exit {code}): {error.strip()}")
+
+
+def highest_acted_on(hosts):
+    highest = 0
+    for host in hosts:
+        text = ssh(host, "cat ~/.local/opt/flotilla-fleet/channel.json 2>/dev/null || true", capture_output=True, text=True).stdout
+        state = json.loads(text) if text.strip() else {}
+        if state.get("channel") == CHANNEL:
+            highest = max(highest, int(state.get("sequence", 0)))
+    return highest
+
+
+# Runs on the channel host. Arguments: repository, branch, deploy key, known hosts, minimum sequence.
+# Stdin: the channel document without its sequence. Prints the committed sequence.
+COMMIT = r'''
+set -euo pipefail
+repository=$1 branch=$2 key=${3/#\~/$HOME} known=${4/#\~/$HOME} minimum=$5 path=%(path)s
+document=$(cat)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+export GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o BatchMode=yes -o UserKnownHostsFile=$known"
+git clone -q --depth 1 --branch "$branch" "$repository" "$work/channels"
+cd "$work/channels"
+sequence=$(python3 - "$path" "$minimum" "$document" <<'PY'
+import json, os, sys
+path, minimum, document = sys.argv[1], int(sys.argv[2]), json.loads(sys.argv[3])
+current = json.load(open(path))["sequence"] if os.path.exists(path) else 0
+document["sequence"] = max(current + 1, minimum)
+with open(path, "w") as handle:
+    handle.write(json.dumps(document, indent=2, sort_keys=True) + "\n")
+print(document["sequence"])
+PY
+)
+git add -- "$path"
+changed=$(git diff --cached --name-only)
+[[ $changed == "$path" ]] || { echo "publish: refusing to commit paths other than $path: $changed" >&2; exit 1; }
+git -c user.name="staging lane publish" -c user.email="staging-lane@lab.flotilla.work" \
+  commit -q -m "channel staging: sequence $sequence, flotilla $(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["flotilla"][:12])' "$path")"
+[[ $(git diff --name-only HEAD~1 HEAD) == "$path" ]] || { echo "publish: the commit touches more than $path" >&2; exit 1; }
+git push -q origin "HEAD:$branch"
+echo "$sequence"
+''' % {"path": shlex.quote(CHANNEL_PATH)}
+
+
+def move_channel(config, generation, minimum):
+    channel = config["channel"]
+    manifest = on(config["build_host"], f"cat {shlex.quote(config['packages'])}/{generation}/generation.json",
+                  capture_output=True, check=True).stdout
+    document = {
+        "schema": 1,
+        "channel": CHANNEL,
+        "flotilla": json.loads(manifest)["sources"]["flotilla"],
+        "generations": {"linux-x86_64": {"generation": generation, "manifest_sha256": hashlib.sha256(manifest).hexdigest()}},
+    }
+    command = shlex.join(["bash", "-c", COMMIT, "commit", channel["repository"], channel.get("branch", "main"),
+                          channel["deploy_key"], channel["known_hosts"], str(minimum)])
+    result = on(channel["host"], command, input=json.dumps(document), capture_output=True, text=True)
+    if result.returncode != 0:
+        fail(f"channel commit failed: {result.stderr.strip()}")
+    return int(result.stdout.strip().splitlines()[-1])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--config", required=True)
+    parser.add_argument("--generation", required=True)
+    parser.add_argument("--no-move", action="store_true")
+    args = parser.parse_args()
+    config = json.loads(Path(args.config).expanduser().read_text())
+    generation = args.generation
+    if not generation.replace("-", "").isalnum():
+        fail(f"invalid generation {generation}")
+    hosts = config["hosts"]
+
+    started = time.monotonic()
+    refresh_scripts(hosts)
+    copy_catalog(config, generation)
+    copy_to_relay(config, generation)
+    print(f"publish: {config['upload']['relay']} holds {generation} ({time.monotonic() - started:.0f}s)")
+    upload(config, generation)
+    print(f"publish: uploaded in {time.monotonic() - started:.0f}s")
+    if args.no_move:
+        return
+    sequence = move_channel(config, generation, highest_acted_on(hosts) + 1)
+    print(f"publish: channel {CHANNEL} sequence {sequence} names {generation} ({time.monotonic() - started:.0f}s)")
+
+
+if __name__ == "__main__":
+    main()
