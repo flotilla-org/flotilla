@@ -1,0 +1,158 @@
+# Buck2 over the tree's Rust crates
+
+Stage 2 of the monorepo plan (#4791, #4884): Buck2 builds and tests every Rust crate in the
+tree, beside Cargo. Cargo only resolves and fetches: the root `Cargo.toml` and `Cargo.lock`
+stay the source of truth, and the Buck files are generated from them.
+
+## Quick start
+
+```sh
+buck/fetch-tools.sh                      # pinned buck2, reindeer and rust-project into .tools/bin
+export PATH="$PWD/.tools/bin:$PATH"
+buck2 build //...                        # everything that builds on this platform
+buck2 test //cleat/... //flotilla/...    # tests, by project or target
+buck2 run //flotilla:flotilla-bin-flotillad -- --help
+```
+
+Building needs what the Cargo build needs: rustup (the toolchain comes from
+`rust-toolchain.toml`), `gcc`/`g++` in `/usr/bin`, `python3`, and for `jackstay`'s Linux
+backend the PipeWire headers (`libpipewire-0.3-dev`). Buck fetches crates and Zig itself.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `.buckconfig`, `.buckroot`, `.buckversion` | Cells; the prelude pinned to the commit the Buck2 release ships |
+| `toolchains/` | Host C toolchain, rustup's rustc, python, and Zig 0.16.0 as a pinned download |
+| `reindeer.toml`, `third-party/` | Reindeer's output: one rule per third-party crate, fixups under `third-party/fixups/` |
+| `<project>/BUCK` | Generated first-party targets, one package per project |
+| `cleat/ghostty/BUCK` | libghostty-vt built by pinned Zig against pinned package archives, offline |
+| `buck/` | The generators, the build-script wrapper and the scripts below |
+
+## Target names
+
+For a package `p` in project `proj`:
+
+- `//proj:p`: its library (or proc macro);
+- `//proj:p-bin-<bin>`: each binary;
+- `//proj:p-unittest`, `//proj:p-bin-<bin>-unittest`: the library's and binaries' unit tests;
+- `//proj:p-test-<name>`: each integration test (`tests/<name>.rs`).
+
+Third-party crates are `//third-party:<crate>`; a crate the tree uses at two versions has the
+older ones renamed (`base64-0_22`).
+
+## After changing a Cargo.toml or Cargo.lock
+
+```sh
+buck/regenerate.sh            # rewrites third-party/ and every <project>/BUCK
+buck/regenerate.sh --check    # what CI runs: fails if the committed files are stale
+```
+
+It runs `cargo metadata --locked`, writes `third-party/Cargo.toml` (every member's direct
+third-party dependencies, renaming a second version of a name) seeded with the root lock,
+runs `reindeer buckify`, writes `third-party/opt_levels.bzl` (the dev profile's per-package
+`opt-level`s, and opt-level 1 for hegel's engine, which Cargo builds that way in a nested
+build), then `buck/gen_first_party.py`. Features a member forwards to a dependency
+(`complex-scripts = ["parley/complex-scripts"]`) are carried into `third-party/Cargo.toml`.
+A crate whose new build script
+Reindeer cannot place stops it, naming the fixup to add under
+`third-party/fixups/<crate>/fixups.toml`; most are `buildscript.run = true`.
+
+## Build scripts
+
+Third-party build scripts run as Reindeer's fixups say. First-party build scripts run
+hermetically: `buck/in-crate.sh` runs each in its crate's directory inside a tree holding only
+its declared inputs (its crate, plus `BUILDSCRIPT_INPUTS` in `buck/gen_first_party.py`, such as
+`flotilla/stdlib/image-layers/**`), so `../../stdlib` resolves as under Cargo and an
+undeclared read fails rather than going stale.
+
+What those scripts read from Git or Cargo under Cargo comes from Buck instead:
+
+| Script | Under Cargo | Under Buck |
+|---|---|---|
+| `flotilla`, `flotilla-tui`, `flotilla-table` build id | `cargo tree`, `git log`, a hash of the sources | `FLOTILLA_BUILD_ID_FILE`: `//flotilla:flotilla-build-id`, a digest of the sources the binaries compile and the lock |
+| `flotilla-resources` stdlib source tokens | `cargo tree`, `git log` | `FLOTILLA_TREE_COMMIT` from `-c flotilla.tree_commit=<sha>` (all zeros unstamped) and `FLOTILLA_TREE_DIRECTORIES` from the generator |
+| `cleat` build identity | `git log`, `git status` | `CLEAT_STAMP_GIT_SHA` from `-c flotilla.tree_commit=<sha>` (all zeros unstamped, so a drain has a revision to compare), `CLEAT_STAMP_GIT_DIRTY=unknown` |
+
+A release built by Buck stamps the commit: `buck2 build -c flotilla.tree_commit=$(git rev-parse HEAD) ...`.
+Changing the stamp reruns only the scripts that read it.
+
+## Tests
+
+`buck2 test` runs a target's tests with the standard harness. Unlike Cargo, a test runs from
+the tree's root, not its crate's directory. The generator gives every test the run-time
+environment Cargo would:
+
+- `CARGO_MANIFEST_DIR`, the crate's directory relative to the root (at compile time it is an
+  absolute path to the crate's sources, so `env!("CARGO_MANIFEST_DIR")` paths work too);
+- `CARGO_BIN_EXE_<bin>` for the package's binaries, at compile time for integration tests as
+  Cargo does, and at run time for every test, standing in for Cargo leaving the binaries
+  beside the test executable;
+- the `[env]` table of `.cargo/config.toml` (`RUST_MIN_STACK`);
+- `HEGEL_CONFIG`, the project's `hegel.toml`, which hegel otherwise looks for from the
+  working directory up;
+- `INSTA_WORKSPACE_ROOT=.`, so insta finds snapshots without running `cargo metadata`;
+- `SHELL=/bin/bash`: Buck's runner passes none from the caller, and cleat's sessions start
+  `$SHELL`.
+
+A file a test reads through a path the generator cannot see in the source (a computed path)
+is declared in `TEST_INPUTS` in `buck/gen_first_party.py`.
+
+Some tests cannot run under Buck: they run Cargo themselves (`cargo build`, `cargo metadata`,
+`cargo tree`, trybuild), or find another artifact through Cargo's `target/` layout. They are
+listed, with the reason, in [not-under-buck.txt](not-under-buck.txt); the cargo jobs run them.
+
+Which tests run on a pull request:
+
+```sh
+buck/affected_tests.py "$(git merge-base origin/main HEAD)" HEAD
+buck/affected_tests.py --all     # every test target Buck runs
+```
+
+prints the test targets that depend, directly or transitively, on a changed file (Buck's
+`rdeps` over `owner()` of each changed path), less those in `not-under-buck.txt`. A change to
+Buck's own configuration, `.cargo/`, the toolchains, `buck/` or `third-party/` selects every
+test; a changed `<project>/BUCK` selects every test above that project.
+
+Inside a Cleat session, run Buck from an environment without the session's `CLEAT_*`
+variables (a new daemon inherits them), as `cleat/CLAUDE.md` says for Cargo:
+`buck2 kill; env -u CLEAT_SESSION -u CLEAT_DAEMON -u CLEAT_OUTPUT_DAEMON -u CLEAT_RUNTIME_DIR buck2 test ...`.
+
+## rust-analyzer
+
+```sh
+rustup component add rust-src rust-analyzer
+buck/rust-project.sh                  # or: buck/rust-project.sh //cleat/...
+```
+
+writes `rust-project.json` (ignored by Git) for the given patterns, with every first-party
+crate's tests and the build-script outputs Buck generates. Point the editor at it with
+`"rust-analyzer.linkedProjects": ["rust-project.json"]`. For diagnostics on save, use
+`"rust-analyzer.check.overrideCommand": ["rust-project", "check", "--use-clippy=false", "$saved_file"]`
+(the toolchain declares no Clippy, so the default Clippy check finds no diagnostics file).
+Regenerate after adding a crate or a dependency; editing sources needs nothing.
+
+What a trial on `//flotilla/...` (827 crates; about a second to generate) showed:
+
+- rust-analyzer's own analysis reports an edit's type error at the right line, with
+  build-script outputs (`OUT_DIR`, `include!`) and renamed dependencies resolved.
+- A library's `#[cfg(test)]` modules are analysed as part of the library crate, which has no
+  dev-dependencies, so their imports from dev-dependencies were reported unresolved
+  (thousands of reports). The script now leaves `cfg(test)` to the `-unittest` crate; those
+  modules read as inactive in the library, and their errors come from the check on save.
+- The check on save builds every target owning the saved file and returns rustc's
+  diagnostics in about seven seconds for a crate already built. A hard error in a library
+  fails the check outright (its dependent test targets cannot build, so their diagnostics
+  file is missing); warnings and errors in tests and binaries come back as expected.
+
+## Settings
+
+`.buckconfig`'s `[flotilla]` section:
+
+- `tree_commit`: the stamp above.
+- `incremental = true`: rustc's incremental cache for first-party crates, as Cargo's dev
+  profile uses. Such actions run only locally and are not cached remotely; a
+  remote-execution build sets `-c flotilla.incremental=false`.
+
+Remote execution and a shared cache are not configured yet; `.buckconfig` takes a
+`[buck2_re_client]` section and execution platforms with `remote_enabled` when they are.
