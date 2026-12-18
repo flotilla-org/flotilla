@@ -56,11 +56,14 @@ pub fn raw_write(bytes: &[u8]) -> String {
     )
 }
 
-/// A Python statement recording this helper's PID in `path`.
+/// Python statements recording this helper's PID in `path`.
+///
+/// The PID is written to a sibling file and renamed into place, so `path`
+/// never exists empty: tests poll for its existence and then parse it.
 pub fn record_pid(path: &Path) -> String {
+    let path = serde_json::to_string(&path.to_string_lossy()).unwrap();
     format!(
-        "open({}, 'w').write(str(os.getpid()))\n",
-        serde_json::to_string(&path.to_string_lossy()).unwrap()
+        "open({path} + '.tmp', 'w').write(str(os.getpid()))\nos.replace({path} + '.tmp', {path})\n"
     )
 }
 
