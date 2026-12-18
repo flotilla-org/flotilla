@@ -125,7 +125,9 @@ adds an entry to `batches.jsonl` and a dated line to the `decisions` file.
 The promotion was rehearsed against a fake forge first: `"forge": {"kind":
 "forgejo", ...}` (see `drive --help`) reads, merges and comments on a fake forge's
 pull requests, whose heads are commits of the GitHub repository, while the batches
-are pushed to a branch of their own.
+are pushed to a branch of their own. That branch starts at `staging`'s tip, so each
+host's installer finds the rehearsal's commits descend from the one it runs; one
+started at `main` is refused as a rollback.
 
 The driver runs on the build host rather than on a lab runner because that host
 already has what each step needs: the build toolchain and a warm target directory,
