@@ -8,10 +8,12 @@ followed by a watch from its cursor, and each has a deadline. Steps:
 1. this daemon answers and names its local Host;
 2. the peer's Host is replicated here, and this Host there (replication both ways);
 3. the dummy fleet is seeded once, by the seed host: the dummy catalog without its standing
-   governor, its plain FulfilmentKind as `dummy-crews-<seed host>`;
-4. a `dummy-coder` convoy is dispatched on the Fleet project onto that FulfilmentKind;
-5. its crew opens a change request on the dummy forge and the convoy lands (phase Landed,
-   disposition merged, its `pr` promise kept by an accepted change request);
+   governor; each host whose crews run on itself (with a shared forge, every host) applies the
+   catalog's plain FulfilmentKind as `dummy-crews-<host>`;
+4. a `dummy-coder` convoy is dispatched on the Fleet project onto the crews' FulfilmentKind;
+5. its crew opens a change request on the forge and the convoy lands (phase Landed, disposition
+   merged, its `pr` promise kept by an accepted change request), the Forge's home observes that
+   change request merged, and on a shared forge the pull request is this launch's own branch;
 6. the peer holds a replica of the convoy, Landed.
 
 Writes ~/staging-lane/results/<time>-<host>.json with each step's outcome and exits 0 only if
@@ -28,6 +30,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 LANE = Path.home() / "staging-lane"
@@ -207,16 +211,18 @@ class Scenario:
         return f"{self.host} <-> {self.peer_host}"
 
     def seed(self):
-        # Crews run on the seed host only. Each daemon of a dummy fleet has its own in-process dummy
-        # forge, and the Forge record's home observes its own: a crew elsewhere would open its change
-        # request in a forge nobody observes, and its convoy would be judged by another's.
+        # Where crews run: with a shared forge (every host's crews open their pull requests on one
+        # forge, which the Forge record's home observes) each host dispatches onto its own crews.
+        # Without one each daemon's dummy forge is its own, and only the seed host's is observed,
+        # so crews run on the seed host only (`lane.json` "crews").
         self.kind = f"dummy-crews-{self.lane['crews']}"
         kinds, _ = self.here.listed("FulfilmentKind")
         projects, _ = self.here.listed("Project")
         have_kind = any(item["metadata"]["name"] == self.kind for item in kinds)
+        own_kind = self.lane["crews"] == self.lane["name"] and not have_kind
         seeding = self.lane.get("seed") and not any(item["metadata"]["name"] == FLEET_PROJECT for item in projects)
         applied = []
-        if self.lane.get("seed") and (seeding or not have_kind):
+        if seeding or own_kind:
             with tempfile.TemporaryDirectory(prefix="lane-catalog.") as directory:
                 result = subprocess.run([self.catalog_emitter(), "--host-ref", self.host, "--out-dir", directory],
                                         capture_output=True, text=True, timeout=60)
@@ -228,7 +234,7 @@ class Scenario:
                     if kind == "FulfilmentKind":
                         # Only the plain per-vessel kind, renamed per host; a kind granting more
                         # (the feeder or cloud kinds) is not the minimal fulfilment admission takes.
-                        if have_kind or name != CATALOG_KIND:
+                        if not own_kind or name != CATALOG_KIND:
                             continue
                         document["metadata"]["name"] = self.kind
                         Path(path).write_text(json.dumps(document))
@@ -247,14 +253,15 @@ class Scenario:
         return f"applied {', '.join(applied) or 'nothing (already seeded)'}"
 
     def catalog_emitter(self):
+        # `publish` copies each generation's catalog emitter, built beside it, to ~/staging-lane/catalog.
         candidates = []
         if self.generation:
-            candidates.append(LANE / "source/packages" / self.generation / "dummy-fleet-catalog")
-        candidates += sorted((LANE / "source/packages").glob("*/dummy-fleet-catalog"), reverse=True)
+            candidates.append(LANE / "catalog" / self.generation / "dummy-fleet-catalog")
+        candidates += sorted((LANE / "catalog").glob("*/dummy-fleet-catalog"), reverse=True)
         for candidate in candidates:
             if candidate.is_file():
                 return str(candidate)
-        raise StepFailed("no dummy-fleet-catalog in ~/staging-lane/source/packages")
+        raise StepFailed("no dummy-fleet-catalog in ~/staging-lane/catalog")
 
     def dispatch(self):
         stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d%H%M%S")
@@ -296,7 +303,32 @@ class Scenario:
         observer = self.here if self.lane.get("seed") else self.there
         for reference in merged:
             observer.wait(f"{reference} .state == merged", self.deadline, f"{reference} merged")
+            self.check_pull(reference)
         return f"{self.launch} Landed, merged {', '.join(merged)}"
+
+    def check_pull(self, reference):
+        """On a shared forge, the pull request a reference names is this launch's own and merged.
+
+        A change-request number only identifies a change on the forge that issued it; this reads
+        the pull request back from the shared forge and requires its head branch to be the crew's
+        branch for this launch, so a reference cannot land on another convoy's pull request."""
+        shared = self.lane.get("shared_forge")
+        if not shared:
+            return
+        _, _, owner, name, number = reference.split("/", 4)
+        url = f"{shared['endpoint_url'].rstrip('/')}/api/v1/repos/{owner}/{name}/pulls/{number}"
+        token = Path(shared["token_path"]).read_text().strip()
+        request = urllib.request.Request(url, headers={"Accept": "application/json", "Authorization": f"token {token}"})
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                pull = json.load(response)
+        except (urllib.error.URLError, ValueError) as error:
+            raise StepFailed(f"reading {url}: {error}") from error
+        head = (pull.get("head") or {}).get("ref", "")
+        if f"/{self.launch}/" not in f"/{head}/":
+            raise StepFailed(f"{reference} is {head!r} on the shared forge, not a branch of {self.launch}")
+        if not pull.get("merged"):
+            raise StepFailed(f"{reference} ({head}) is not merged on the shared forge")
 
     def peer_replica(self):
         self.there.wait(f"convoy/{self.launch} .status.phase == Landed", self.deadline, f"the replica of {self.launch} Landed")

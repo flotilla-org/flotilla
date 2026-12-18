@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""Upload one staged generation to the lab Forgejo package store.
+
+`publish` runs this where the package write token is (today raclette, as root, through
+`qm guest exec`; the token never leaves that host). It fetches the generation's files from the
+lane's relay host with rsync over ssh, checks them against its generation.json, and uploads the
+Linux archive, then generation.json, as Forgejo generic package files. A file already present
+with the same bytes is left alone; one with different bytes is refused.
+
+Usage:
+  upload-generation --generation NAME --relay USER@HOST --identity KEY --known-hosts FILE \\
+    --server-url URL --owner OWNER --package NAME --token-file FILE \\
+    (--username NAME | --username-from FILE:KEY)
+
+The relay's authorized key runs `rrsync -ro` on the lane's upload directory, so the source path
+is the generation's name.
+"""
+
+import argparse
+import base64
+import hashlib
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+PLATFORM = "linux-x86_64-gnu2.36"
+
+
+def fail(message):
+    print(f"upload-generation: {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+def read_secret(path):
+    value = Path(path).read_text().strip()
+    if not value:
+        fail(f"{path} is empty")
+    return value
+
+
+def username_from(spec):
+    path, _, key = spec.rpartition(":")
+    for line in Path(path).read_text().splitlines():
+        name, _, value = line.partition("=")
+        if name.strip() == key:
+            return value.strip().strip('"').strip("'")
+    fail(f"{path} has no {key}")
+
+
+def sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def put_immutable(url, path, authorization):
+    # Compare by digest rather than reading a large existing file into memory.
+    probe = urllib.request.Request(url, method="GET", headers={"Authorization": authorization})
+    try:
+        with urllib.request.urlopen(probe, timeout=120) as response:
+            existing = hashlib.sha256()
+            for block in iter(lambda: response.read(1 << 20), b""):
+                existing.update(block)
+        if existing.hexdigest() != sha256(path):
+            fail(f"package file already exists with different bytes: {url}")
+        print(f"upload-generation: {Path(path).name} already present")
+        return
+    except urllib.error.HTTPError as error:
+        if error.code != 404:
+            fail(f"package probe failed for {url}: HTTP {error.code}")
+    with open(path, "rb") as handle:
+        request = urllib.request.Request(
+            url,
+            data=handle,
+            method="PUT",
+            headers={
+                "Authorization": authorization,
+                "Content-Type": "application/octet-stream",
+                "Content-Length": str(Path(path).stat().st_size),
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=600) as response:
+                if response.status != 201:
+                    fail(f"package upload returned HTTP {response.status}: {url}")
+        except urllib.error.HTTPError as error:
+            fail(f"package upload failed for {url}: HTTP {error.code}")
+    print(f"upload-generation: uploaded {Path(path).name}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--generation", required=True)
+    parser.add_argument("--relay", required=True)
+    parser.add_argument("--identity", required=True)
+    parser.add_argument("--known-hosts", required=True)
+    parser.add_argument("--server-url", required=True)
+    parser.add_argument("--owner", required=True)
+    parser.add_argument("--package", required=True)
+    parser.add_argument("--token-file", required=True)
+    who = parser.add_mutually_exclusive_group(required=True)
+    who.add_argument("--username")
+    who.add_argument("--username-from")
+    args = parser.parse_args()
+    if not args.generation.replace("-", "").isalnum():
+        fail(f"invalid generation {args.generation}")
+
+    work = Path(tempfile.mkdtemp(prefix="staging-lane-upload-"))
+    try:
+        ssh = f"ssh -i {args.identity} -o IdentitiesOnly=yes -o BatchMode=yes -o UserKnownHostsFile={args.known_hosts}"
+        subprocess.run(["rsync", "-a", "-e", ssh, f"{args.relay}:{args.generation}/", f"{work}/"], check=True)
+        manifest_path = work / "generation.json"
+        manifest = json.loads(manifest_path.read_text())
+        if manifest.get("generation") != args.generation:
+            fail(f"generation.json names {manifest.get('generation')}, not {args.generation}")
+        entry = manifest["platforms"][PLATFORM]
+        archive = work / entry["artifact"]
+        if archive.stat().st_size != entry["size_bytes"] or sha256(archive) != entry["sha256"]:
+            fail(f"{archive.name} does not match generation.json")
+        authorization = "Basic " + base64.b64encode(
+            f"{args.username or username_from(args.username_from)}:{read_secret(args.token_file)}".encode()
+        ).decode()
+        root = (
+            f"{args.server_url.rstrip('/')}/api/packages/{urllib.parse.quote(args.owner, safe='')}"
+            f"/generic/{urllib.parse.quote(args.package, safe='')}/{args.generation}"
+        )
+        # The archive first: generation.json is what makes the generation installable.
+        put_immutable(f"{root}/{archive.name}", archive, authorization)
+        put_immutable(f"{root}/generation.json", manifest_path, authorization)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -8,7 +8,7 @@ use chrono::{DateTime, TimeZone, Utc};
 use tokio::{io::AsyncWriteExt, net::TcpStream, sync::watch};
 
 use super::{auto_merge, build_forge, start, AUTO_MERGE_TICK};
-use crate::{model::Clock, Config, FakeForge, ForgeSettings, NewPull, RepoRef};
+use crate::{model::Clock, Config, FakeForge, ForgeSettings, NewPull, RepoRef, TlsFiles};
 
 const ADMIN_TOKEN: &str = "admin-test-token";
 const LAB_TOKEN: &str = "lab-test-token";
@@ -35,8 +35,7 @@ fn config() -> Config {
         public_url: "https://localhost:3443".into(),
         listen: "127.0.0.1:0".parse().expect("addr"),
         admin_listen: "127.0.0.1:0".parse().expect("addr"),
-        tls_cert: fixture("server.pem"),
-        tls_key: fixture("server-key.pem"),
+        tls: Some(TlsFiles { cert: fixture("server.pem"), key: fixture("server-key.pem") }),
         admin_token: ADMIN_TOKEN.into(),
         auto_merge_after: None,
         seed: None,
@@ -105,14 +104,59 @@ async fn serves_both_apis_over_https_and_survives_a_failed_handshake() {
 #[tokio::test]
 async fn bad_tls_material_fails_startup() {
     let mut config = config();
-    config.tls_key = fixture("ca.pem");
+    config.tls = Some(TlsFiles { cert: fixture("server.pem"), key: fixture("ca.pem") });
     let forge = build_forge(&config, Arc::new(ManualClock(Mutex::new(chrono::DateTime::UNIX_EPOCH)))).expect("forge");
     let error = start(&config, forge).await.err().expect("refused");
     assert!(error.to_string().contains("ca.pem"), "{error}");
-    config.tls_cert = fixture("absent.pem");
+    config.tls = Some(TlsFiles { cert: fixture("absent.pem"), key: fixture("ca.pem") });
     let forge = build_forge(&config, Arc::new(ManualClock(Mutex::new(chrono::DateTime::UNIX_EPOCH)))).expect("forge");
     let error = start(&config, forge).await.err().expect("refused");
     assert!(error.to_string().contains("absent.pem"), "{error}");
+}
+
+// Behaviour: without TLS material the service answers both APIs over plain
+// HTTP on its loopback listeners, as a reverse proxy on the same host reaches
+// it; the URLs it renders still start with `public_url`, the proxy's https
+// origin. Boundary: real sockets on 127.0.0.1.
+#[tokio::test]
+async fn serves_plain_http_on_loopback_behind_a_proxy() {
+    let mut config = config();
+    config.public_url = "https://fake-forge.example.test".into();
+    config.tls = None;
+    let forge = build_forge(&config, Arc::new(ManualClock(Mutex::new(chrono::DateTime::UNIX_EPOCH)))).expect("forge");
+    let repo = RepoRef::new("lab", "acme", "widgets");
+    forge.seed_repository(&repo, "main").expect("repository");
+    let pull = NewPull { head: "feature".into(), base: "main".into(), title: "t".into(), body: String::new(), user: None, draft: false };
+    let number = forge.create_pull(&repo, pull).expect("pull").number;
+    let running = start(&config, Arc::clone(&forge)).await.expect("start");
+    let client = client();
+
+    let user = client
+        .get(format!("http://127.0.0.1:{}/lab/api/v1/user", running.api_addr().port()))
+        .header("authorization", format!("token {LAB_TOKEN}"))
+        .header("accept", "application/json")
+        .send()
+        .await
+        .expect("plain HTTP request");
+    assert_eq!(user.status(), reqwest::StatusCode::OK);
+    assert_eq!(user.json::<serde_json::Value>().await.expect("json")["login"], "lab-bot");
+    let repository = client
+        .get(format!("http://127.0.0.1:{}/lab/api/v1/repos/acme/widgets/pulls/{number}", running.api_addr().port()))
+        .header("authorization", format!("token {LAB_TOKEN}"))
+        .header("accept", "application/json")
+        .send()
+        .await
+        .expect("pull request");
+    let body = repository.json::<serde_json::Value>().await.expect("json");
+    assert!(body["html_url"].as_str().expect("html_url").starts_with("https://fake-forge.example.test/"), "{body}");
+    let refusals = client
+        .get(format!("http://127.0.0.1:{}/admin/v1/refusals", running.admin_addr().port()))
+        .header("authorization", format!("Bearer {ADMIN_TOKEN}"))
+        .send()
+        .await
+        .expect("admin request");
+    assert_eq!(refusals.status(), reqwest::StatusCode::OK);
+    tokio::time::timeout(Duration::from_secs(15), running.shutdown()).await.expect("shutdown completes");
 }
 
 struct ManualClock(Mutex<DateTime<Utc>>);

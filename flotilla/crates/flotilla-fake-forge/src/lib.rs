@@ -24,7 +24,7 @@ pub mod seed;
 pub mod serve;
 
 pub use client::InProcessClient;
-pub use config::{Config, StartupError};
+pub use config::{Config, StartupError, TlsFiles};
 pub use model::{
     CheckState, Clock, FakeForge, ForgeError, ForgeSettings, Item, ItemEdit, ItemState, MergeStatus, NewIssue, NewPull, NewReview, Refusal,
     RepoRef, ReviewState, SystemClock,

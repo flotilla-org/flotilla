@@ -34,6 +34,22 @@
 # --stage DIR writes the CA, certificate, tokens, config and bindings under DIR
 # and prints the same instructions, without root, a service user, systemd or a
 # readiness check. Tests use it; an operator can review the output.
+#
+# User mode runs the fake as the calling user, behind a TLS-terminating reverse
+# proxy on the same host that already holds a certificate for the public name
+# (the lab's Caddy and its *.lab.flotilla.work certificate). No root, CA or
+# certificate: the fake serves plain HTTP on 127.0.0.1 only.
+#
+#   install-fake-forge.sh --user --public-url https://fake-forge.lab.flotilla.work \
+#     --binary PATH --forge MOUNT=TOKEN_LABEL=SERVICE_URL [--forge ...] \
+#     [--seed FILE] [--port 3443] [--admin-port 3444] [--auto-merge-after SECONDS] \
+#     [--login rehearsal-crew] [--client-token-dir DIR] [--prefix DIR | --stage DIR]
+#
+# It writes everything under --prefix (default ~/.local/share/flotilla-fake-forge,
+# the binary in its bin/), runs a `systemctl --user` unit, flotilla-fake-forge,
+# and checks each forge answers on its loopback listener. Point the proxy at
+# 127.0.0.1:PORT for the public name; the admin API (127.0.0.1:ADMIN_PORT) stays
+# local to the host.
 set -euo pipefail
 
 usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit "${1:-2}"; }
@@ -41,6 +57,7 @@ die() { echo "install-fake-forge: $*" >&2; exit 1; }
 
 binary="" host="" ip="" seed="" port=3443 admin_port=3444 bind=0.0.0.0 auto_merge="" login=rehearsal-crew
 prefix=/etc/flotilla-fake-forge stage="" client_tokens=/etc/flotilla-rehearsal/tokens
+user_mode="" public_url="" prefix_given=""
 forges=()
 while (($#)); do
   case "$1" in
@@ -55,14 +72,31 @@ while (($#)); do
     --auto-merge-after) auto_merge=${2:?}; shift 2 ;;
     --login) login=${2:?}; shift 2 ;;
     --client-token-dir) client_tokens=${2:?}; shift 2 ;;
-    --prefix) prefix=${2:?}; shift 2 ;;
+    --prefix) prefix=${2:?}; prefix_given=1; shift 2 ;;
+    --user) user_mode=1; shift ;;
+    --public-url) public_url=${2:?}; shift 2 ;;
     --stage) stage=${2:?}; shift 2 ;;
     -h|--help) usage 0 ;;
     *) echo "install-fake-forge: unknown argument $1" >&2; usage ;;
   esac
 done
 
-if [[ -z $stage ]]; then
+if [[ -n $user_mode ]]; then
+  [[ $public_url =~ ^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]+)?$ ]] \
+    || die "--user needs --public-url https://NAME[:PORT], the proxy's origin for the fake"
+  [[ -z $host && -z $ip ]] || die "--host and --ip describe the rehearsal CA's certificate; user mode has none"
+  bind=127.0.0.1
+  host=${public_url#https://}
+  host=${host%%:*}
+  [[ -n $prefix_given ]] || prefix="${XDG_DATA_HOME:-$HOME/.local/share}/flotilla-fake-forge"
+  [[ $client_tokens != /etc/flotilla-rehearsal/tokens ]] || client_tokens="$HOME/.config/flotilla/fake-forge-tokens"
+  if [[ -z $stage ]]; then
+    [[ $EUID -ne 0 ]] || die "--user runs as the calling user; run it without root"
+    [[ -n $binary && -x $binary ]] || die "--binary must name the executable flotilla-fake-forge"
+    for tool in systemctl curl; do command -v "$tool" >/dev/null || die "$tool is required"; done
+  fi
+elif [[ -z $stage ]]; then
+  [[ -z $public_url ]] || die "--public-url is for --user; the rehearsal CA's name is --host"
   [[ $EUID -eq 0 ]] || die "run as root (or use --stage DIR to only write the files)"
   [[ -n $binary && -x $binary ]] || die "--binary must name the executable flotilla-fake-forge"
   for tool in systemctl curl useradd; do command -v "$tool" >/dev/null || die "$tool is required"; done
@@ -110,31 +144,40 @@ if [[ -n $stage ]]; then
   prefix=$(cd "$stage" && pwd)
 fi
 user=flotilla-fake-forge
-public_url="https://$host:$port"
+[[ -n $user_mode ]] || public_url="https://$host:$port"
 install -d -m 0755 "$prefix" "$prefix/apply"
-install -d -m 0700 "$prefix/ca" "$prefix/tokens"
-if [[ -z $stage ]]; then
+install -d -m 0700 "$prefix/tokens"
+[[ -n $user_mode ]] || install -d -m 0700 "$prefix/ca"
+if [[ -z $stage && -z $user_mode ]]; then
   id -u "$user" >/dev/null 2>&1 || useradd --system --home-dir /nonexistent --shell /usr/sbin/nologin "$user"
   install -m 0755 "$binary" /usr/local/bin/flotilla-fake-forge
+elif [[ -z $stage ]]; then
+  install -d -m 0755 "$prefix/bin"
+  # Replaced by rename, so a running service keeps its open binary.
+  install -m 0755 "$binary" "$prefix/bin/.flotilla-fake-forge.new"
+  mv "$prefix/bin/.flotilla-fake-forge.new" "$prefix/bin/flotilla-fake-forge"
 fi
-# Files the service reads belong to its group; in --stage mode, to the caller.
+# Files the service reads belong to its group; in --stage and user mode, to the caller.
 readable() {
-  if [[ -z $stage ]]; then chgrp "$user" "$@"; fi
+  if [[ -z $stage && -z $user_mode ]]; then chgrp "$user" "$@"; fi
   chmod 0640 "$@"
 }
 
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
 # The rehearsal-only CA is kept across re-runs, so hosts that already trust it keep working.
-if [[ ! -s $prefix/ca/ca.pem ]]; then
+if [[ -n $user_mode ]]; then
+  :
+elif [[ ! -s $prefix/ca/ca.pem ]]; then
   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 \
     -subj "/CN=flotilla rehearsal CA" -addext "basicConstraints=critical,CA:TRUE" \
     -addext "keyUsage=critical,keyCertSign,cRLSign" \
     -keyout "$prefix/ca/ca-key.pem" -out "$prefix/ca/ca.pem" 2>/dev/null
 fi
+if [[ -z $user_mode ]]; then
 san="DNS:$host"
 if [[ $host =~ ^[0-9.]+$ ]]; then san="IP:$host"; fi
 if [[ -n $ip && $ip != "$host" ]]; then san+=",IP:$ip"; fi
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
 openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=$host" \
   -keyout "$work/server-key.pem" -out "$work/server.csr" 2>/dev/null
 printf 'subjectAltName=%s\nbasicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n' "$san" >"$work/ext"
@@ -144,9 +187,10 @@ install -m 0644 "$work/server.pem" "$prefix/server.pem"
 install -m 0600 "$work/server-key.pem" "$prefix/server-key.pem"
 readable "$prefix/server-key.pem"
 install -m 0644 "$prefix/ca/ca.pem" "$prefix/rehearsal-ca.pem"
+fi
 
 new_token() { [[ -s $1 ]] || (umask 077; openssl rand -hex 32 >"$1"); readable "$1"; }
-if [[ -z $stage ]]; then chgrp "$user" "$prefix/tokens"; fi
+if [[ -z $stage && -z $user_mode ]]; then chgrp "$user" "$prefix/tokens"; fi
 chmod 0750 "$prefix/tokens"
 new_token "$prefix/admin-token"
 
@@ -155,8 +199,12 @@ new_token "$prefix/admin-token"
   echo "public_url = \"$public_url\""
   echo "listen = \"$bind:$port\""
   echo "admin_listen = \"$bind:$admin_port\""
-  echo "tls_cert = \"$prefix/server.pem\""
-  echo "tls_key = \"$prefix/server-key.pem\""
+  if [[ -z $user_mode ]]; then
+    echo "tls_cert = \"$prefix/server.pem\""
+    echo "tls_key = \"$prefix/server-key.pem\""
+  else
+    echo "# Plain HTTP on loopback: the reverse proxy for $public_url terminates TLS."
+  fi
   echo "admin_token_file = \"$prefix/admin-token\""
   if [[ -n $auto_merge ]]; then echo "auto_merge_after_secs = $auto_merge"; fi
   if [[ -n $seed ]]; then echo "seed = \"$prefix/seed.json\""; fi
@@ -185,7 +233,41 @@ fi
   done
 } >"$prefix/apply/daemon.toml"
 
-if [[ -z $stage ]]; then
+if [[ -z $stage && -n $user_mode ]]; then
+  units="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+  install -d -m 0755 "$units"
+  cat >"$units/flotilla-fake-forge.service" <<UNIT
+[Unit]
+Description=flotilla fake Forgejo service (#3374), behind a reverse proxy at $public_url
+
+[Service]
+ExecStart=$prefix/bin/flotilla-fake-forge serve --config $prefix/config.toml
+Restart=on-failure
+RestartSec=2
+Environment=RUST_LOG=info
+
+[Install]
+WantedBy=default.target
+UNIT
+  systemctl --user daemon-reload
+  systemctl --user enable flotilla-fake-forge.service >/dev/null
+  systemctl --user restart flotilla-fake-forge.service
+  # Ready when every forge answers its token on its loopback listener. The header comes from a
+  # private file, so the token never appears in `ps`.
+  for mount in "${mounts[@]}"; do
+    (umask 077; printf 'Authorization: token %s\n' "$(cat "$prefix/tokens/$mount")" >"$work/auth-$mount")
+    ready=""
+    for _ in $(seq 1 30); do
+      if curl -fsS -H "Accept: application/json" -H "@$work/auth-$mount" "http://127.0.0.1:$port/$mount/api/v1/user" >/dev/null 2>&1; then
+        ready=1
+        break
+      fi
+      sleep 1
+    done
+    [[ -n $ready ]] || die "forge '$mount' did not answer at 127.0.0.1:$port/$mount; see journalctl --user -u flotilla-fake-forge"
+  done
+  echo "The fake forge is running on 127.0.0.1:$port for $public_url, with the admin API on 127.0.0.1:$admin_port."
+elif [[ -z $stage ]]; then
   cat >/etc/systemd/system/flotilla-fake-forge.service <<UNIT
 [Unit]
 Description=flotilla rehearsal fake Forgejo service (#3374)
@@ -234,7 +316,20 @@ else
   echo "Staged the fake forge under $prefix (not installed)."
 fi
 
-cat <<EOF
+if [[ -n $user_mode ]]; then
+  cat <<EOF
+
+Files: $prefix/config.toml, the forge tokens in $prefix/tokens/, the admin token
+$prefix/admin-token, and the records in $prefix/apply/.
+Logs: journalctl --user -u flotilla-fake-forge
+Refused requests (on this host): curl -H "Authorization: Bearer \$(cat $prefix/admin-token)" \\
+  http://127.0.0.1:$admin_port/admin/v1/refusals
+
+== 1. On this host: route the proxy's $host to 127.0.0.1:$port ==
+  Clients need no CA: the proxy's certificate is a public one. $host must resolve to the proxy.
+EOF
+else
+  cat <<EOF
 
 Files: $prefix/config.toml, the rehearsal CA $prefix/rehearsal-ca.pem, the forge
 tokens in $prefix/tokens/, the admin token $prefix/admin-token, and the
@@ -247,7 +342,8 @@ Refused requests: curl --cacert $prefix/rehearsal-ca.pem \\
   install -m 0644 rehearsal-ca.pem /usr/local/share/ca-certificates/flotilla-rehearsal-ca.crt
   update-ca-certificates
 EOF
-if [[ -n $ip ]]; then echo "  and make $host resolve to $ip (for example in /etc/hosts)."; fi
+  if [[ -n $ip ]]; then echo "  and make $host resolve to $ip (for example in /etc/hosts)."; fi
+fi
 echo
 echo "== 2. On every rehearsal host: install the forge tokens for the daemon user =="
 for mount in "${mounts[@]}"; do

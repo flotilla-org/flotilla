@@ -105,8 +105,9 @@ reads it), and needs no token. Whoever moves the channel file wakes it with SIGU
 it also reads the channel each time it starts, so a move while it was down is not
 missed. It appends its status to `$FLEET_ROOT/follow-status.log` instead of
 posting to ntfy. `fleet-install
-channel <name>` and `status` read the same directory. The staging lane follows
-this way ([Staging lane](staging-lane.md)). An installer older than these keys
+channel <name>` and `status` read the same directory. Tests and a lane without
+Forgejo credentials follow this way; the staging lane follows Forgejo
+([Staging lane](staging-lane.md)). An installer older than these keys
 refuses the configuration. Before rolling such a host back below the generation
 that introduced them, disable its follower (`systemctl --user disable --now
 fleet-follow.service`): the older installer starts an enabled follower after it
