@@ -50,7 +50,11 @@ buck/regenerate.sh --check    # what CI runs: fails if the committed files are s
 
 It runs `cargo metadata --locked`, writes `third-party/Cargo.toml` (every member's direct
 third-party dependencies, renaming a second version of a name) seeded with the root lock,
-runs `reindeer buckify`, then `buck/gen_first_party.py`. A crate whose new build script
+runs `reindeer buckify`, writes `third-party/opt_levels.bzl` (the dev profile's per-package
+`opt-level`s, and opt-level 1 for hegel's engine, which Cargo builds that way in a nested
+build), then `buck/gen_first_party.py`. Features a member forwards to a dependency
+(`complex-scripts = ["parley/complex-scripts"]`) are carried into `third-party/Cargo.toml`.
+A crate whose new build script
 Reindeer cannot place stops it, naming the fixup to add under
 `third-party/fixups/<crate>/fixups.toml`; most are `buildscript.run = true`.
 
@@ -68,7 +72,7 @@ What those scripts read from Git or Cargo under Cargo comes from Buck instead:
 |---|---|---|
 | `flotilla`, `flotilla-tui`, `flotilla-table` build id | `cargo tree`, `git log`, a hash of the sources | `FLOTILLA_BUILD_ID_FILE`: `//flotilla:flotilla-build-id`, a digest of the sources the binaries compile and the lock; or `-c flotilla.build_id=<id>` |
 | `flotilla-resources` stdlib source tokens | `cargo tree`, `git log` | `FLOTILLA_TREE_COMMIT` from `-c flotilla.tree_commit=<sha>` (all zeros unstamped) and `FLOTILLA_TREE_DIRECTORIES` from the generator |
-| `cleat` build identity | `git log`, `git status` | `CLEAT_GIT_SHA` from `-c flotilla.tree_commit=<sha>` (`unknown` unstamped) |
+| `cleat` build identity | `git log`, `git status` | `CLEAT_GIT_SHA` from `-c flotilla.tree_commit=<sha>` (all zeros unstamped, so a drain has a revision to compare), `CLEAT_GIT_DIRTY=unknown` |
 
 A release built by Buck stamps both: `buck2 build -c flotilla.tree_commit=$(git rev-parse HEAD)
 -c flotilla.build_id=<id> ...`. Changing a stamp reruns only the scripts that read it.
@@ -76,20 +80,41 @@ A release built by Buck stamps both: `buck2 build -c flotilla.tree_commit=$(git 
 ## Tests
 
 `buck2 test` runs a target's tests with the standard harness. Unlike Cargo, a test runs from
-the tree's root, not its crate's directory: `CARGO_MANIFEST_DIR` is an absolute path to the
-crate's sources and works, a path relative to the working directory does not.
-`CARGO_BIN_EXE_<bin>` points at the Buck-built binary.
+the tree's root, not its crate's directory. The generator gives every test the run-time
+environment Cargo would:
+
+- `CARGO_MANIFEST_DIR`, the crate's directory relative to the root (at compile time it is an
+  absolute path to the crate's sources, so `env!("CARGO_MANIFEST_DIR")` paths work too);
+- `CARGO_BIN_EXE_<bin>` for the package's binaries, at compile time for integration tests as
+  Cargo does, and at run time for every test, standing in for Cargo leaving the binaries
+  beside the test executable;
+- the `[env]` table of `.cargo/config.toml` (`RUST_MIN_STACK`);
+- `HEGEL_CONFIG`, the project's `hegel.toml`, which hegel otherwise looks for from the
+  working directory up;
+- `INSTA_WORKSPACE_ROOT=.`, so insta finds snapshots without running `cargo metadata`.
+
+A file a test reads through a path the generator cannot see in the source (a computed path)
+is declared in `TEST_INPUTS` in `buck/gen_first_party.py`.
+
+Some tests cannot run under Buck: they run Cargo themselves (`cargo build`, `cargo metadata`,
+`cargo tree`, trybuild), or find another artifact through Cargo's `target/` layout. They are
+listed, with the reason, in [not-under-buck.txt](not-under-buck.txt); the cargo jobs run them.
 
 Which tests run on a pull request:
 
 ```sh
 buck/affected_tests.py "$(git merge-base origin/main HEAD)" HEAD
+buck/affected_tests.py --all     # every test target Buck runs
 ```
 
 prints the test targets that depend, directly or transitively, on a changed file (Buck's
-`rdeps` over `owner()` of each changed path). A change to Buck's own configuration, the
-toolchains, `buck/` or `third-party/` selects every test; a changed `<project>/BUCK` selects
-every test above that project.
+`rdeps` over `owner()` of each changed path), less those in `not-under-buck.txt`. A change to
+Buck's own configuration, `.cargo/`, the toolchains, `buck/` or `third-party/` selects every
+test; a changed `<project>/BUCK` selects every test above that project.
+
+Inside a Cleat session, run Buck from an environment without the session's `CLEAT_*`
+variables (a new daemon inherits them), as `cleat/CLAUDE.md` says for Cargo:
+`buck2 kill; env -u CLEAT_SESSION -u CLEAT_DAEMON -u CLEAT_OUTPUT_DAEMON -u CLEAT_RUNTIME_DIR buck2 test ...`.
 
 ## rust-analyzer
 

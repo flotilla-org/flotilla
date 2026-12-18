@@ -31,3 +31,18 @@ universe="set(${patterns[*]})"
 query="kind(\"rust_library|rust_binary|rust_test\", $universe) - attrfilter(crate, build_script_build, $universe)"
 mapfile -t targets < <(buck2 uquery "$query" 2>/dev/null)
 rust-project develop --prefer-rustup-managed-toolchain --out "$root/rust-project.json" "${targets[@]}"
+# rust-project gives a library crate cfg(test) as well as its `-unittest`
+# twin over the same files; rust-analyzer then reads the library's test
+# modules without their dev-dependencies and reports every import from them
+# unresolved. Leave cfg(test) to the twin.
+python3 - "$root/rust-project.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+project = json.load(open(path))
+labels = {(crate.get("build") or {}).get("label") for crate in project["crates"]}
+for crate in project["crates"]:
+    label = (crate.get("build") or {}).get("label")
+    if label and label + "-unittest" in labels:
+        crate["cfg"] = [cfg for cfg in crate["cfg"] if cfg != "test"]
+json.dump(project, open(path, "w"))
+PY

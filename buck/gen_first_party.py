@@ -226,10 +226,19 @@ def outside_paths(crate_dir, proj_dir, owned, skip=()):
             target = os.path.normpath(target)
             if not target.startswith(proj_dir + os.sep) or not os.path.exists(target) or owned(target):
                 continue
+            if (crate_dir + os.sep).startswith(target + os.sep):
+                # A bare "../" names a directory holding this crate (and
+                # its neighbours), not an input.
+                continue
             if target.endswith(".rs"):
-                # A module pulled in by #[path] brings its own submodules.
-                target = os.path.dirname(target)
-                todo += [os.path.join(target, f) for f in os.listdir(target) if f.endswith(".rs")]
+                # A module pulled in by #[path] brings its own submodules:
+                # those of `x.rs` live under `x/`, those of `mod.rs` beside it.
+                todo.append(target)
+                stem = os.path.dirname(target) if os.path.basename(target) == "mod.rs" else target[:-3]
+                if os.path.isdir(stem) and not (crate_dir + os.sep).startswith(stem + os.sep):
+                    found.add(os.path.relpath(stem, proj_dir))
+                    for dirpath, _, filenames in os.walk(stem):
+                        todo += [os.path.join(dirpath, f) for f in filenames if f.endswith(".rs")]
             found.add(os.path.relpath(target, proj_dir))
     out = []
     for path in sorted(found):

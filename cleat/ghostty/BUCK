@@ -1,4 +1,4 @@
-# Kill-check 3 (#4864): libghostty-vt built by Zig under Buck.
+# libghostty-vt built by Zig under Buck.
 #
 # The pins are the ones cleat/tools/ghostty-toolchain.toml and
 # tools/prepare-ghostty-vt.sh use: the rjwittams/ghostty fork at 1d7fb7a, Zig

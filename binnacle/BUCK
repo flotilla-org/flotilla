@@ -5056,7 +5056,7 @@ rust_test(
 
 rust_test(
     name = "binnacle-integration-tests-test-chart_live_fake",
-    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
+    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**", "crates/binnacle-described/tests/support/mod.rs"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
     crate = "chart_live_fake",
     crate_root = "crates/binnacle-integration-tests/tests/chart_live_fake.rs",
     edition = "2024",
@@ -5109,7 +5109,7 @@ rust_test(
 
 rust_test(
     name = "binnacle-integration-tests-test-chart_live_timeline",
-    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
+    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**", "crates/binnacle-described/tests/support/mod.rs"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
     crate = "chart_live_timeline",
     crate_root = "crates/binnacle-integration-tests/tests/chart_live_timeline.rs",
     edition = "2024",
@@ -5162,7 +5162,7 @@ rust_test(
 
 rust_test(
     name = "binnacle-integration-tests-test-cli",
-    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
+    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**", "crates/binnacle-described/tests/support/mod.rs"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
     crate = "cli",
     crate_root = "crates/binnacle-integration-tests/tests/cli.rs",
     edition = "2024",
@@ -5215,7 +5215,7 @@ rust_test(
 
 rust_test(
     name = "binnacle-integration-tests-test-edit_properties",
-    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
+    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**", "crates/binnacle-described/tests/support/mod.rs"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
     crate = "edit_properties",
     crate_root = "crates/binnacle-integration-tests/tests/edit_properties.rs",
     edition = "2024",
@@ -5268,7 +5268,7 @@ rust_test(
 
 rust_test(
     name = "binnacle-integration-tests-test-editing",
-    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
+    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**", "crates/binnacle-described/tests/support/mod.rs"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
     crate = "editing",
     crate_root = "crates/binnacle-integration-tests/tests/editing.rs",
     edition = "2024",
@@ -5321,7 +5321,7 @@ rust_test(
 
 rust_test(
     name = "binnacle-integration-tests-test-facet_actions",
-    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
+    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**", "crates/binnacle-described/tests/support/mod.rs"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
     crate = "facet_actions",
     crate_root = "crates/binnacle-integration-tests/tests/facet_actions.rs",
     edition = "2024",
@@ -5374,7 +5374,7 @@ rust_test(
 
 rust_test(
     name = "binnacle-integration-tests-test-figures",
-    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
+    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**", "crates/binnacle-described/tests/support/mod.rs"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
     crate = "figures",
     crate_root = "crates/binnacle-integration-tests/tests/figures.rs",
     edition = "2024",
@@ -5427,7 +5427,7 @@ rust_test(
 
 rust_test(
     name = "binnacle-integration-tests-test-hide_properties",
-    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
+    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**", "crates/binnacle-described/tests/support/mod.rs"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
     crate = "hide_properties",
     crate_root = "crates/binnacle-integration-tests/tests/hide_properties.rs",
     edition = "2024",
@@ -5480,7 +5480,7 @@ rust_test(
 
 rust_test(
     name = "binnacle-integration-tests-test-moving",
-    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
+    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**", "crates/binnacle-described/tests/support/mod.rs"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
     crate = "moving",
     crate_root = "crates/binnacle-integration-tests/tests/moving.rs",
     edition = "2024",
@@ -5533,7 +5533,7 @@ rust_test(
 
 rust_test(
     name = "binnacle-integration-tests-test-notice_properties",
-    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
+    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**", "crates/binnacle-described/tests/support/mod.rs"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
     crate = "notice_properties",
     crate_root = "crates/binnacle-integration-tests/tests/notice_properties.rs",
     edition = "2024",
@@ -5586,7 +5586,7 @@ rust_test(
 
 rust_test(
     name = "binnacle-integration-tests-test-presentation",
-    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
+    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**", "crates/binnacle-described/tests/support/mod.rs"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
     crate = "presentation",
     crate_root = "crates/binnacle-integration-tests/tests/presentation.rs",
     edition = "2024",
@@ -5639,7 +5639,7 @@ rust_test(
 
 rust_test(
     name = "binnacle-integration-tests-test-properties",
-    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
+    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**", "crates/binnacle-described/tests/support/mod.rs"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
     crate = "properties",
     crate_root = "crates/binnacle-integration-tests/tests/properties.rs",
     edition = "2024",
@@ -5692,7 +5692,7 @@ rust_test(
 
 rust_test(
     name = "binnacle-integration-tests-test-row_actions",
-    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
+    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**", "crates/binnacle-described/tests/support/mod.rs"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
     crate = "row_actions",
     crate_root = "crates/binnacle-integration-tests/tests/row_actions.rs",
     edition = "2024",
@@ -5745,7 +5745,7 @@ rust_test(
 
 rust_test(
     name = "binnacle-integration-tests-test-scenario",
-    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
+    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**", "crates/binnacle-described/tests/support/mod.rs"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
     crate = "scenario",
     crate_root = "crates/binnacle-integration-tests/tests/scenario.rs",
     edition = "2024",
@@ -5798,7 +5798,7 @@ rust_test(
 
 rust_test(
     name = "binnacle-integration-tests-test-scrolling",
-    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
+    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**", "crates/binnacle-described/tests/support/mod.rs"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
     crate = "scrolling",
     crate_root = "crates/binnacle-integration-tests/tests/scrolling.rs",
     edition = "2024",
@@ -5851,7 +5851,7 @@ rust_test(
 
 rust_test(
     name = "binnacle-integration-tests-test-tables_example",
-    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
+    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**", "crates/binnacle-described/tests/support/mod.rs"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
     crate = "tables_example",
     crate_root = "crates/binnacle-integration-tests/tests/tables_example.rs",
     edition = "2024",
@@ -5904,7 +5904,7 @@ rust_test(
 
 rust_test(
     name = "binnacle-integration-tests-test-verbs",
-    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
+    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**", "crates/binnacle-described/tests/support/mod.rs"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
     crate = "verbs",
     crate_root = "crates/binnacle-integration-tests/tests/verbs.rs",
     edition = "2024",
@@ -5957,7 +5957,7 @@ rust_test(
 
 rust_test(
     name = "binnacle-integration-tests-test-where_fake",
-    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
+    srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**", "crates/binnacle-described/tests/support/mod.rs"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
     crate = "where_fake",
     crate_root = "crates/binnacle-integration-tests/tests/where_fake.rs",
     edition = "2024",
@@ -10651,32 +10651,38 @@ rust_test(
 )
 
 filegroup(
-    name = "binnacle-ratatui-srcs",
-    srcs = glob(["crates/binnacle-ratatui/Cargo.toml", "crates/binnacle-ratatui/build.rs", "crates/binnacle-ratatui/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
     name = "binnacle-core-srcs",
     srcs = glob(["crates/binnacle-core/Cargo.toml", "crates/binnacle-core/build.rs", "crates/binnacle-core/src/**"]),
     visibility = ["//flotilla/..."],
 )
 
 filegroup(
-    name = "binnacle-layout-srcs",
-    srcs = glob(["crates/binnacle-layout/Cargo.toml", "crates/binnacle-layout/build.rs", "crates/binnacle-layout/src/**"]),
+    name = "binnacle-described-http-srcs",
+    srcs = glob(["crates/binnacle-described-http/Cargo.toml", "crates/binnacle-described-http/build.rs", "crates/binnacle-described-http/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "binnacle-ratatui-srcs",
+    srcs = glob(["crates/binnacle-ratatui/Cargo.toml", "crates/binnacle-ratatui/build.rs", "crates/binnacle-ratatui/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "binnacle-cli-srcs",
+    srcs = glob(["crates/binnacle-cli/Cargo.toml", "crates/binnacle-cli/build.rs", "crates/binnacle-cli/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "binnacle-format-srcs",
+    srcs = glob(["crates/binnacle-format/Cargo.toml", "crates/binnacle-format/build.rs", "crates/binnacle-format/src/**"]),
     visibility = ["//flotilla/..."],
 )
 
 filegroup(
     name = "binnacle-described-srcs",
     srcs = glob(["crates/binnacle-described/Cargo.toml", "crates/binnacle-described/build.rs", "crates/binnacle-described/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "binnacle-described-http-srcs",
-    srcs = glob(["crates/binnacle-described-http/Cargo.toml", "crates/binnacle-described-http/build.rs", "crates/binnacle-described-http/src/**"]),
     visibility = ["//flotilla/..."],
 )
 
@@ -10699,13 +10705,7 @@ filegroup(
 )
 
 filegroup(
-    name = "binnacle-cli-srcs",
-    srcs = glob(["crates/binnacle-cli/Cargo.toml", "crates/binnacle-cli/build.rs", "crates/binnacle-cli/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "binnacle-format-srcs",
-    srcs = glob(["crates/binnacle-format/Cargo.toml", "crates/binnacle-format/build.rs", "crates/binnacle-format/src/**"]),
+    name = "binnacle-layout-srcs",
+    srcs = glob(["crates/binnacle-layout/Cargo.toml", "crates/binnacle-layout/build.rs", "crates/binnacle-layout/src/**"]),
     visibility = ["//flotilla/..."],
 )

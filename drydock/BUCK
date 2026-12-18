@@ -4,7 +4,7 @@ load("//buck:defs.bzl", "incremental")
 
 rust_binary(
     name = "drydock-build-script-build",
-    srcs = glob(["crates/drydock/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**", "crates/drydock/tests/**", "crates/drydock/benches/**"]),
+    srcs = glob(["crates/drydock/**", "crates/drydock-transport/tests/support/sshd.rs"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**", "crates/drydock/tests/**", "crates/drydock/benches/**"]),
     crate = "build_script_build",
     crate_root = "crates/drydock/build.rs",
     edition = "2024",
@@ -67,7 +67,7 @@ buildscript_run(
 
 rust_library(
     name = "drydock",
-    srcs = glob(["crates/drydock/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**", "crates/drydock/tests/**", "crates/drydock/benches/**"]),
+    srcs = glob(["crates/drydock/**", "crates/drydock-transport/tests/support/sshd.rs"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**", "crates/drydock/tests/**", "crates/drydock/benches/**"]),
     crate = "drydock",
     crate_root = "crates/drydock/src/lib.rs",
     edition = "2024",
@@ -138,7 +138,7 @@ rust_library(
 
 rust_test(
     name = "drydock-unittest",
-    srcs = glob(["crates/drydock/**", "crates/drydock-host/tests/support/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**"]),
+    srcs = glob(["crates/drydock/**", "crates/drydock-host/tests/support/agent.rs", "crates/drydock-host/tests/support/local.rs", "crates/drydock-host/tests/support/provider.rs", "crates/drydock-host/tests/support/public_server.rs", "crates/drydock-transport/tests/support/sshd.rs"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**"]),
     crate = "drydock",
     crate_root = "crates/drydock/src/lib.rs",
     edition = "2024",
@@ -221,7 +221,7 @@ rust_test(
 
 rust_binary(
     name = "drydock-bin-drydock",
-    srcs = glob(["crates/drydock/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**", "crates/drydock/tests/**", "crates/drydock/benches/**"]),
+    srcs = glob(["crates/drydock/**", "crates/drydock-transport/tests/support/sshd.rs"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**", "crates/drydock/tests/**", "crates/drydock/benches/**"]),
     crate = "drydock",
     crate_root = "crates/drydock/src/main.rs",
     edition = "2024",
@@ -294,7 +294,7 @@ rust_binary(
 
 rust_test(
     name = "drydock-bin-drydock-unittest",
-    srcs = glob(["crates/drydock/**", "crates/drydock-host/tests/support/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**"]),
+    srcs = glob(["crates/drydock/**", "crates/drydock-host/tests/support/agent.rs", "crates/drydock-host/tests/support/local.rs", "crates/drydock-host/tests/support/provider.rs", "crates/drydock-host/tests/support/public_server.rs", "crates/drydock-transport/tests/support/sshd.rs"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**"]),
     crate = "drydock",
     crate_root = "crates/drydock/src/main.rs",
     edition = "2024",
@@ -381,7 +381,7 @@ rust_test(
 
 rust_binary(
     name = "drydock-bin-drydockd",
-    srcs = glob(["crates/drydock/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**", "crates/drydock/tests/**", "crates/drydock/benches/**"]),
+    srcs = glob(["crates/drydock/**", "crates/drydock-transport/tests/support/sshd.rs"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**", "crates/drydock/tests/**", "crates/drydock/benches/**"]),
     crate = "drydockd",
     crate_root = "crates/drydock/src/bin/drydockd.rs",
     edition = "2024",
@@ -454,7 +454,7 @@ rust_binary(
 
 rust_test(
     name = "drydock-bin-drydockd-unittest",
-    srcs = glob(["crates/drydock/**", "crates/drydock-host/tests/support/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**"]),
+    srcs = glob(["crates/drydock/**", "crates/drydock-host/tests/support/agent.rs", "crates/drydock-host/tests/support/local.rs", "crates/drydock-host/tests/support/provider.rs", "crates/drydock-host/tests/support/public_server.rs", "crates/drydock-transport/tests/support/sshd.rs"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**"]),
     crate = "drydockd",
     crate_root = "crates/drydock/src/bin/drydockd.rs",
     edition = "2024",
@@ -541,7 +541,7 @@ rust_test(
 
 rust_test(
     name = "drydock-test-carried",
-    srcs = glob(["crates/drydock/**", "crates/drydock-host/tests/support/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**"]),
+    srcs = glob(["crates/drydock/**", "crates/drydock-host/tests/support/agent.rs", "crates/drydock-host/tests/support/local.rs", "crates/drydock-host/tests/support/provider.rs", "crates/drydock-host/tests/support/public_server.rs", "crates/drydock-transport/tests/support/sshd.rs"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**"]),
     crate = "carried",
     crate_root = "crates/drydock/tests/carried.rs",
     edition = "2024",
@@ -628,7 +628,7 @@ rust_test(
 
 rust_test(
     name = "drydock-test-cli",
-    srcs = glob(["crates/drydock/**", "crates/drydock-host/tests/support/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**"]),
+    srcs = glob(["crates/drydock/**", "crates/drydock-host/tests/support/agent.rs", "crates/drydock-host/tests/support/local.rs", "crates/drydock-host/tests/support/provider.rs", "crates/drydock-host/tests/support/public_server.rs", "crates/drydock-transport/tests/support/sshd.rs"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**"]),
     crate = "cli",
     crate_root = "crates/drydock/tests/cli.rs",
     edition = "2024",
@@ -715,7 +715,7 @@ rust_test(
 
 rust_test(
     name = "drydock-test-configuration",
-    srcs = glob(["crates/drydock/**", "crates/drydock-host/tests/support/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**"]),
+    srcs = glob(["crates/drydock/**", "crates/drydock-host/tests/support/agent.rs", "crates/drydock-host/tests/support/local.rs", "crates/drydock-host/tests/support/provider.rs", "crates/drydock-host/tests/support/public_server.rs", "crates/drydock-transport/tests/support/sshd.rs"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**"]),
     crate = "configuration",
     crate_root = "crates/drydock/tests/configuration.rs",
     edition = "2024",
@@ -802,7 +802,7 @@ rust_test(
 
 rust_test(
     name = "drydock-test-e2b_events",
-    srcs = glob(["crates/drydock/**", "crates/drydock-host/tests/support/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**"]),
+    srcs = glob(["crates/drydock/**", "crates/drydock-host/tests/support/agent.rs", "crates/drydock-host/tests/support/local.rs", "crates/drydock-host/tests/support/provider.rs", "crates/drydock-host/tests/support/public_server.rs", "crates/drydock-transport/tests/support/sshd.rs"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**"]),
     crate = "e2b_events",
     crate_root = "crates/drydock/tests/e2b_events.rs",
     edition = "2024",
@@ -889,7 +889,7 @@ rust_test(
 
 rust_test(
     name = "drydock-test-egress",
-    srcs = glob(["crates/drydock/**", "crates/drydock-host/tests/support/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**"]),
+    srcs = glob(["crates/drydock/**", "crates/drydock-host/tests/support/agent.rs", "crates/drydock-host/tests/support/local.rs", "crates/drydock-host/tests/support/provider.rs", "crates/drydock-host/tests/support/public_server.rs", "crates/drydock-transport/tests/support/sshd.rs"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**"]),
     crate = "egress",
     crate_root = "crates/drydock/tests/egress.rs",
     edition = "2024",
@@ -976,7 +976,7 @@ rust_test(
 
 rust_test(
     name = "drydock-test-events",
-    srcs = glob(["crates/drydock/**", "crates/drydock-host/tests/support/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**"]),
+    srcs = glob(["crates/drydock/**", "crates/drydock-host/tests/support/agent.rs", "crates/drydock-host/tests/support/local.rs", "crates/drydock-host/tests/support/provider.rs", "crates/drydock-host/tests/support/public_server.rs", "crates/drydock-transport/tests/support/sshd.rs"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**"]),
     crate = "events",
     crate_root = "crates/drydock/tests/events.rs",
     edition = "2024",
@@ -1063,7 +1063,7 @@ rust_test(
 
 rust_test(
     name = "drydock-test-exposures",
-    srcs = glob(["crates/drydock/**", "crates/drydock-host/tests/support/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**"]),
+    srcs = glob(["crates/drydock/**", "crates/drydock-host/tests/support/agent.rs", "crates/drydock-host/tests/support/local.rs", "crates/drydock-host/tests/support/provider.rs", "crates/drydock-host/tests/support/public_server.rs", "crates/drydock-transport/tests/support/sshd.rs"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**"]),
     crate = "exposures",
     crate_root = "crates/drydock/tests/exposures.rs",
     edition = "2024",
@@ -1150,7 +1150,7 @@ rust_test(
 
 rust_test(
     name = "drydock-test-local",
-    srcs = glob(["crates/drydock/**", "crates/drydock-host/tests/support/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**"]),
+    srcs = glob(["crates/drydock/**", "crates/drydock-host/tests/support/agent.rs", "crates/drydock-host/tests/support/local.rs", "crates/drydock-host/tests/support/provider.rs", "crates/drydock-host/tests/support/public_server.rs", "crates/drydock-transport/tests/support/sshd.rs"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**"]),
     crate = "local",
     crate_root = "crates/drydock/tests/local.rs",
     edition = "2024",
@@ -1237,7 +1237,7 @@ rust_test(
 
 rust_test(
     name = "drydock-test-parents",
-    srcs = glob(["crates/drydock/**", "crates/drydock-host/tests/support/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**"]),
+    srcs = glob(["crates/drydock/**", "crates/drydock-host/tests/support/agent.rs", "crates/drydock-host/tests/support/local.rs", "crates/drydock-host/tests/support/provider.rs", "crates/drydock-host/tests/support/public_server.rs", "crates/drydock-transport/tests/support/sshd.rs"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**"]),
     crate = "parents",
     crate_root = "crates/drydock/tests/parents.rs",
     edition = "2024",
@@ -1324,7 +1324,7 @@ rust_test(
 
 rust_test(
     name = "drydock-test-runtime",
-    srcs = glob(["crates/drydock/**", "crates/drydock-host/tests/support/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**"]),
+    srcs = glob(["crates/drydock/**", "crates/drydock-host/tests/support/agent.rs", "crates/drydock-host/tests/support/local.rs", "crates/drydock-host/tests/support/provider.rs", "crates/drydock-host/tests/support/public_server.rs", "crates/drydock-transport/tests/support/sshd.rs"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**"]),
     crate = "runtime",
     crate_root = "crates/drydock/tests/runtime.rs",
     edition = "2024",
@@ -1411,7 +1411,7 @@ rust_test(
 
 rust_test(
     name = "drydock-test-ssh_host",
-    srcs = glob(["crates/drydock/**", "crates/drydock-host/tests/support/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**"]),
+    srcs = glob(["crates/drydock/**", "crates/drydock-host/tests/support/agent.rs", "crates/drydock-host/tests/support/local.rs", "crates/drydock-host/tests/support/provider.rs", "crates/drydock-host/tests/support/public_server.rs", "crates/drydock-transport/tests/support/sshd.rs"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**"]),
     crate = "ssh_host",
     crate_root = "crates/drydock/tests/ssh_host.rs",
     edition = "2024",
@@ -1498,7 +1498,7 @@ rust_test(
 
 rust_test(
     name = "drydock-test-staging",
-    srcs = glob(["crates/drydock/**", "crates/drydock-host/tests/support/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**"]),
+    srcs = glob(["crates/drydock/**", "crates/drydock-host/tests/support/agent.rs", "crates/drydock-host/tests/support/local.rs", "crates/drydock-host/tests/support/provider.rs", "crates/drydock-host/tests/support/public_server.rs", "crates/drydock-transport/tests/support/sshd.rs"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**"]),
     crate = "staging",
     crate_root = "crates/drydock/tests/staging.rs",
     edition = "2024",
@@ -1585,7 +1585,7 @@ rust_test(
 
 rust_test(
     name = "drydock-test-storage",
-    srcs = glob(["crates/drydock/**", "crates/drydock-host/tests/support/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**"]),
+    srcs = glob(["crates/drydock/**", "crates/drydock-host/tests/support/agent.rs", "crates/drydock-host/tests/support/local.rs", "crates/drydock-host/tests/support/provider.rs", "crates/drydock-host/tests/support/public_server.rs", "crates/drydock-transport/tests/support/sshd.rs"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**"]),
     crate = "storage",
     crate_root = "crates/drydock/tests/storage.rs",
     edition = "2024",
@@ -1672,7 +1672,7 @@ rust_test(
 
 rust_test(
     name = "drydock-test-tensorlake_events",
-    srcs = glob(["crates/drydock/**", "crates/drydock-host/tests/support/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**"]),
+    srcs = glob(["crates/drydock/**", "crates/drydock-host/tests/support/agent.rs", "crates/drydock-host/tests/support/local.rs", "crates/drydock-host/tests/support/provider.rs", "crates/drydock-host/tests/support/public_server.rs", "crates/drydock-transport/tests/support/sshd.rs"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**"]),
     crate = "tensorlake_events",
     crate_root = "crates/drydock/tests/tensorlake_events.rs",
     edition = "2024",
@@ -1759,7 +1759,7 @@ rust_test(
 
 rust_test(
     name = "drydock-test-typescript",
-    srcs = glob(["crates/drydock/**", "crates/drydock-host/tests/support/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**"]),
+    srcs = glob(["crates/drydock/**", "crates/drydock-host/tests/support/agent.rs", "crates/drydock-host/tests/support/local.rs", "crates/drydock-host/tests/support/provider.rs", "crates/drydock-host/tests/support/public_server.rs", "crates/drydock-transport/tests/support/sshd.rs"], exclude = ["crates/drydock/target/**", "crates/drydock/**/node_modules/**"]),
     crate = "typescript",
     crate_root = "crates/drydock/tests/typescript.rs",
     edition = "2024",
@@ -1916,7 +1916,7 @@ rust_library(
 
 rust_test(
     name = "drydock-agent-unittest",
-    srcs = glob(["crates/drydock-agent/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock-agent/target/**", "crates/drydock-agent/**/node_modules/**"]),
+    srcs = glob(["crates/drydock-agent/**", "crates/drydock-transport/tests/support/sshd.rs"], exclude = ["crates/drydock-agent/target/**", "crates/drydock-agent/**/node_modules/**"]),
     crate = "drydock_agent",
     crate_root = "crates/drydock-agent/src/lib.rs",
     edition = "2024",
@@ -2066,7 +2066,7 @@ rust_binary(
 
 rust_test(
     name = "drydock-agent-bin-drydock-agent-unittest",
-    srcs = glob(["crates/drydock-agent/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock-agent/target/**", "crates/drydock-agent/**/node_modules/**"]),
+    srcs = glob(["crates/drydock-agent/**", "crates/drydock-transport/tests/support/sshd.rs"], exclude = ["crates/drydock-agent/target/**", "crates/drydock-agent/**/node_modules/**"]),
     crate = "drydock_agent",
     crate_root = "crates/drydock-agent/src/main.rs",
     edition = "2024",
@@ -2147,7 +2147,7 @@ rust_test(
 
 rust_test(
     name = "drydock-agent-test-activity",
-    srcs = glob(["crates/drydock-agent/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock-agent/target/**", "crates/drydock-agent/**/node_modules/**"]),
+    srcs = glob(["crates/drydock-agent/**", "crates/drydock-transport/tests/support/sshd.rs"], exclude = ["crates/drydock-agent/target/**", "crates/drydock-agent/**/node_modules/**"]),
     crate = "activity",
     crate_root = "crates/drydock-agent/tests/activity.rs",
     edition = "2024",
@@ -2228,7 +2228,7 @@ rust_test(
 
 rust_test(
     name = "drydock-agent-test-artifacts",
-    srcs = glob(["crates/drydock-agent/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock-agent/target/**", "crates/drydock-agent/**/node_modules/**"]),
+    srcs = glob(["crates/drydock-agent/**", "crates/drydock-transport/tests/support/sshd.rs"], exclude = ["crates/drydock-agent/target/**", "crates/drydock-agent/**/node_modules/**"]),
     crate = "artifacts",
     crate_root = "crates/drydock-agent/tests/artifacts.rs",
     edition = "2024",
@@ -2309,7 +2309,7 @@ rust_test(
 
 rust_test(
     name = "drydock-agent-test-bridge",
-    srcs = glob(["crates/drydock-agent/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock-agent/target/**", "crates/drydock-agent/**/node_modules/**"]),
+    srcs = glob(["crates/drydock-agent/**", "crates/drydock-transport/tests/support/sshd.rs"], exclude = ["crates/drydock-agent/target/**", "crates/drydock-agent/**/node_modules/**"]),
     crate = "bridge",
     crate_root = "crates/drydock-agent/tests/bridge.rs",
     edition = "2024",
@@ -2390,7 +2390,7 @@ rust_test(
 
 rust_test(
     name = "drydock-agent-test-contract",
-    srcs = glob(["crates/drydock-agent/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock-agent/target/**", "crates/drydock-agent/**/node_modules/**"]),
+    srcs = glob(["crates/drydock-agent/**", "crates/drydock-transport/tests/support/sshd.rs"], exclude = ["crates/drydock-agent/target/**", "crates/drydock-agent/**/node_modules/**"]),
     crate = "contract",
     crate_root = "crates/drydock-agent/tests/contract.rs",
     edition = "2024",
@@ -2471,7 +2471,7 @@ rust_test(
 
 rust_test(
     name = "drydock-agent-test-destinations",
-    srcs = glob(["crates/drydock-agent/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock-agent/target/**", "crates/drydock-agent/**/node_modules/**"]),
+    srcs = glob(["crates/drydock-agent/**", "crates/drydock-transport/tests/support/sshd.rs"], exclude = ["crates/drydock-agent/target/**", "crates/drydock-agent/**/node_modules/**"]),
     crate = "destinations",
     crate_root = "crates/drydock-agent/tests/destinations.rs",
     edition = "2024",
@@ -2552,7 +2552,7 @@ rust_test(
 
 rust_test(
     name = "drydock-agent-test-files",
-    srcs = glob(["crates/drydock-agent/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock-agent/target/**", "crates/drydock-agent/**/node_modules/**"]),
+    srcs = glob(["crates/drydock-agent/**", "crates/drydock-transport/tests/support/sshd.rs"], exclude = ["crates/drydock-agent/target/**", "crates/drydock-agent/**/node_modules/**"]),
     crate = "files",
     crate_root = "crates/drydock-agent/tests/files.rs",
     edition = "2024",
@@ -2633,7 +2633,7 @@ rust_test(
 
 rust_test(
     name = "drydock-agent-test-follow",
-    srcs = glob(["crates/drydock-agent/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock-agent/target/**", "crates/drydock-agent/**/node_modules/**"]),
+    srcs = glob(["crates/drydock-agent/**", "crates/drydock-transport/tests/support/sshd.rs"], exclude = ["crates/drydock-agent/target/**", "crates/drydock-agent/**/node_modules/**"]),
     crate = "follow",
     crate_root = "crates/drydock-agent/tests/follow.rs",
     edition = "2024",
@@ -2714,7 +2714,7 @@ rust_test(
 
 rust_test(
     name = "drydock-agent-test-frozen",
-    srcs = glob(["crates/drydock-agent/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock-agent/target/**", "crates/drydock-agent/**/node_modules/**"]),
+    srcs = glob(["crates/drydock-agent/**", "crates/drydock-transport/tests/support/sshd.rs"], exclude = ["crates/drydock-agent/target/**", "crates/drydock-agent/**/node_modules/**"]),
     crate = "frozen",
     crate_root = "crates/drydock-agent/tests/frozen.rs",
     edition = "2024",
@@ -2795,7 +2795,7 @@ rust_test(
 
 rust_test(
     name = "drydock-agent-test-large_fetch",
-    srcs = glob(["crates/drydock-agent/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock-agent/target/**", "crates/drydock-agent/**/node_modules/**"]),
+    srcs = glob(["crates/drydock-agent/**", "crates/drydock-transport/tests/support/sshd.rs"], exclude = ["crates/drydock-agent/target/**", "crates/drydock-agent/**/node_modules/**"]),
     crate = "large_fetch",
     crate_root = "crates/drydock-agent/tests/large_fetch.rs",
     edition = "2024",
@@ -2876,7 +2876,7 @@ rust_test(
 
 rust_test(
     name = "drydock-agent-test-large_files",
-    srcs = glob(["crates/drydock-agent/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock-agent/target/**", "crates/drydock-agent/**/node_modules/**"]),
+    srcs = glob(["crates/drydock-agent/**", "crates/drydock-transport/tests/support/sshd.rs"], exclude = ["crates/drydock-agent/target/**", "crates/drydock-agent/**/node_modules/**"]),
     crate = "large_files",
     crate_root = "crates/drydock-agent/tests/large_files.rs",
     edition = "2024",
@@ -2957,7 +2957,7 @@ rust_test(
 
 rust_test(
     name = "drydock-agent-test-processes",
-    srcs = glob(["crates/drydock-agent/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock-agent/target/**", "crates/drydock-agent/**/node_modules/**"]),
+    srcs = glob(["crates/drydock-agent/**", "crates/drydock-transport/tests/support/sshd.rs"], exclude = ["crates/drydock-agent/target/**", "crates/drydock-agent/**/node_modules/**"]),
     crate = "processes",
     crate_root = "crates/drydock-agent/tests/processes.rs",
     edition = "2024",
@@ -3038,7 +3038,7 @@ rust_test(
 
 rust_test(
     name = "drydock-agent-test-services",
-    srcs = glob(["crates/drydock-agent/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock-agent/target/**", "crates/drydock-agent/**/node_modules/**"]),
+    srcs = glob(["crates/drydock-agent/**", "crates/drydock-transport/tests/support/sshd.rs"], exclude = ["crates/drydock-agent/target/**", "crates/drydock-agent/**/node_modules/**"]),
     crate = "services",
     crate_root = "crates/drydock-agent/tests/services.rs",
     edition = "2024",
@@ -3119,7 +3119,7 @@ rust_test(
 
 rust_test(
     name = "drydock-agent-test-ssh_gateway",
-    srcs = glob(["crates/drydock-agent/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock-agent/target/**", "crates/drydock-agent/**/node_modules/**"]),
+    srcs = glob(["crates/drydock-agent/**", "crates/drydock-transport/tests/support/sshd.rs"], exclude = ["crates/drydock-agent/target/**", "crates/drydock-agent/**/node_modules/**"]),
     crate = "ssh_gateway",
     crate_root = "crates/drydock-agent/tests/ssh_gateway.rs",
     edition = "2024",
@@ -3200,7 +3200,7 @@ rust_test(
 
 rust_test(
     name = "drydock-agent-test-supervision",
-    srcs = glob(["crates/drydock-agent/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock-agent/target/**", "crates/drydock-agent/**/node_modules/**"]),
+    srcs = glob(["crates/drydock-agent/**", "crates/drydock-transport/tests/support/sshd.rs"], exclude = ["crates/drydock-agent/target/**", "crates/drydock-agent/**/node_modules/**"]),
     crate = "supervision",
     crate_root = "crates/drydock-agent/tests/supervision.rs",
     edition = "2024",
@@ -3281,7 +3281,7 @@ rust_test(
 
 rust_test(
     name = "drydock-agent-test-tcp",
-    srcs = glob(["crates/drydock-agent/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock-agent/target/**", "crates/drydock-agent/**/node_modules/**"]),
+    srcs = glob(["crates/drydock-agent/**", "crates/drydock-transport/tests/support/sshd.rs"], exclude = ["crates/drydock-agent/target/**", "crates/drydock-agent/**/node_modules/**"]),
     crate = "tcp",
     crate_root = "crates/drydock-agent/tests/tcp.rs",
     edition = "2024",
@@ -3362,7 +3362,7 @@ rust_test(
 
 rust_test(
     name = "drydock-agent-test-upgrade",
-    srcs = glob(["crates/drydock-agent/**", "crates/drydock-transport/tests/support/**"], exclude = ["crates/drydock-agent/target/**", "crates/drydock-agent/**/node_modules/**"]),
+    srcs = glob(["crates/drydock-agent/**", "crates/drydock-transport/tests/support/sshd.rs"], exclude = ["crates/drydock-agent/target/**", "crates/drydock-agent/**/node_modules/**"]),
     crate = "upgrade",
     crate_root = "crates/drydock-agent/tests/upgrade.rs",
     edition = "2024",
@@ -5651,32 +5651,8 @@ rust_test(
 )
 
 filegroup(
-    name = "drydock-client-srcs",
-    srcs = glob(["crates/drydock-client/Cargo.toml", "crates/drydock-client/build.rs", "crates/drydock-client/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "drydock-agent-srcs",
-    srcs = glob(["crates/drydock-agent/Cargo.toml", "crates/drydock-agent/build.rs", "crates/drydock-agent/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "drydock-srcs",
-    srcs = glob(["crates/drydock/Cargo.toml", "crates/drydock/build.rs", "crates/drydock/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
     name = "drydock-provider-srcs",
     srcs = glob(["crates/drydock-provider/Cargo.toml", "crates/drydock-provider/build.rs", "crates/drydock-provider/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "drydock-oci-srcs",
-    srcs = glob(["crates/drydock-oci/Cargo.toml", "crates/drydock-oci/build.rs", "crates/drydock-oci/src/**"]),
     visibility = ["//flotilla/..."],
 )
 
@@ -5687,7 +5663,31 @@ filegroup(
 )
 
 filegroup(
+    name = "drydock-srcs",
+    srcs = glob(["crates/drydock/Cargo.toml", "crates/drydock/build.rs", "crates/drydock/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "drydock-oci-srcs",
+    srcs = glob(["crates/drydock-oci/Cargo.toml", "crates/drydock-oci/build.rs", "crates/drydock-oci/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "drydock-client-srcs",
+    srcs = glob(["crates/drydock-client/Cargo.toml", "crates/drydock-client/build.rs", "crates/drydock-client/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
     name = "drydock-transport-srcs",
     srcs = glob(["crates/drydock-transport/Cargo.toml", "crates/drydock-transport/build.rs", "crates/drydock-transport/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "drydock-agent-srcs",
+    srcs = glob(["crates/drydock-agent/Cargo.toml", "crates/drydock-agent/build.rs", "crates/drydock-agent/src/**"]),
     visibility = ["//flotilla/..."],
 )

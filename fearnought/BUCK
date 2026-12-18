@@ -676,13 +676,13 @@ rust_test(
 )
 
 filegroup(
-    name = "conversation-events-srcs",
-    srcs = glob(["crates/conversation-events/Cargo.toml", "crates/conversation-events/build.rs", "crates/conversation-events/src/**"]),
+    name = "fearnought-client-srcs",
+    srcs = glob(["crates/fearnought-client/Cargo.toml", "crates/fearnought-client/build.rs", "crates/fearnought-client/src/**"]),
     visibility = ["//flotilla/..."],
 )
 
 filegroup(
-    name = "fearnought-client-srcs",
-    srcs = glob(["crates/fearnought-client/Cargo.toml", "crates/fearnought-client/build.rs", "crates/fearnought-client/src/**"]),
+    name = "conversation-events-srcs",
+    srcs = glob(["crates/conversation-events/Cargo.toml", "crates/conversation-events/build.rs", "crates/conversation-events/src/**"]),
     visibility = ["//flotilla/..."],
 )

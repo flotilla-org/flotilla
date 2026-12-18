@@ -39,6 +39,13 @@ jobs:
         with:
           # The merge base with main selects the tests.
           fetch-depth: 0
+      # jackstay's backend links PipeWire, SDL2 and libvpx found by pkg-config;
+      # the SSH contract tests (drydock, rigging, tender) start a loopback sshd.
+      - name: Install system prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libpipewire-0.3-dev libsdl2-dev libvpx-dev cmake pkg-config openssh-client openssh-server
+          sudo mkdir -p /run/sshd
       - name: Install the pinned Rust toolchain
         run: rustc --version
       - run: buck/fetch-tools.sh
@@ -48,6 +55,8 @@ jobs:
           start=$(date +%s)
           buck2 build //... --keep-going
           echo "Build: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
+      # Tests that run Cargo themselves or need Cargo's target/ layout are
+      # listed in buck/not-under-buck.txt and left to the cargo jobs.
       - name: Select the tests the change can affect
         id: select
         run: |
@@ -61,5 +70,8 @@ jobs:
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
           start=$(date +%s)
-          buck2 test @"$RUNNER_TEMP/tests.txt" -- --env CLEAT_SESSION= --env CLEAT_DAEMON=
+          # Buck runs a test binary per core at once; two harness threads each
+          # keep a four-core runner near full without starving hegel's
+          # 30 s TooSlow health check.
+          buck2 test @"$RUNNER_TEMP/tests.txt" -- --env RUST_TEST_THREADS=2 --timeout 900
           echo "Tests: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
