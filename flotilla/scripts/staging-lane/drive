@@ -215,7 +215,7 @@ class Forgejo:
                 "merge_commit": p.get("merge_commit_sha") if p.get("merged") else None}
 
     def green(self, sha):
-        status, combined = self.request("GET", f"/commits/{sha}/status")
+        status, combined = self.request("GET", f"/commits/{sha}/status?limit=50")
         if status != 200:
             return False, f"its status answered {status}"
         state = combined.get("state") or ""
