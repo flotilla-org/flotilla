@@ -548,12 +548,20 @@ ADR 0070, including its API-review amendment. It has no flotilla dependency and
 no HTTP server or client implementation. Language hosts should generate their
 models from [`openapi.json`](openapi.json).
 
+Run these from `drydock/`, as CI does. The flotilla-org tree has one Cargo workspace at its
+root, so `--workspace` would cover every project in it; scope each command to drydock's
+packages. The transport crate's SSH contract tests start a loopback `sshd`.
+
 ```sh
+pkgs=($(python3 ../flotilla/ci/affected/selection.py --all --project drydock))
 cargo run --locked -p drydock-client --bin generate-openapi > openapi.json
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
+cargo fmt "${pkgs[@]}" --check
+cargo clippy "${pkgs[@]}" --all-targets --locked -- -D warnings
+cargo test "${pkgs[@]}" --locked
 uvx --from openapi-spec-validator==0.7.2 openapi-spec-validator openapi.json
+corepack pnpm --dir hosts/typescript install --frozen-lockfile
+corepack pnpm --dir hosts/typescript check
+corepack pnpm --dir hosts/typescript pack:companion
 ```
 
 The drift test compares deterministic generation with the checked-in document.

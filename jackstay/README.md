@@ -50,7 +50,7 @@ before and after the delay; native mode delays GPU submission and then retains
 the frame until actual completion. Apply the option to an authorized live source
 for capture acceptance; synthetic mode only checks the consumer machinery.
 
-Build just the Rust library with `cargo build --workspace --locked`. For macOS
+Build just the Rust library with `cargo build -p jackstay --locked`. For macOS
 native capture consumers, add `--features backend-macos`; for Linux native
 transport add `--features backend-linux`. On Windows the library, shared memory,
 the acquisition arena, the named-pipe setup channel and the acquisition,

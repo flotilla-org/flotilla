@@ -32,6 +32,10 @@ docs/              current project docs
 - `build.zig.zon` pins the libxev fork used by the desktop WM. System libs (SDL2, libyuv on Linux) are also required.
 - Linux currently forces LLVM codegen in `build.zig`. Do not flip this back to non-LLVM/system-linker experiments casually: current Arch/CachyOS toolchains have hit `.sframe` relocation failures on that path.
 
+Run these from `katzensteg/`, as CI does. Katzensteg has no Cargo packages; CI also runs
+the Python tests under `scripts/katzensteg/` named in `../.github/workflows/katzensteg-ci.yml`
+and the Claude plugin's `node --test tools/claude-code-plugin/hooks/*.test.ts`.
+
 ```bash
 zig build -Doptimize=Debug          # default full build, including Vulkan
 zig build test                      # default unit-test gate

@@ -2,12 +2,21 @@
 
 ## Test Command Defaults
 
-- CI parity (format): `cargo fmt --check` with the pinned stable toolchain. Maintain import grouping during review because stable rustfmt does not enforce groups.
-- CI parity (clippy): `cargo clippy --workspace --all-targets --locked -- -D warnings`
-- CI parity (test): `cargo test --workspace --locked`
-- CI parity (Linux Ghostty VT): after preparing Ghostty, repeat Clippy and tests with `--features ghostty-vt`.
-- CI parity (Windows clippy): `cargo clippy --workspace --all-targets --locked --no-default-features -- -D warnings` and, after preparing Ghostty, `cargo clippy --workspace --all-targets --locked --features cleat/ghostty-vt -- -D warnings`. Linux Clippy never compiles `#[cfg(windows)]` code.
-- CI parity (Windows Ghostty VT): `powershell -NoProfile -ExecutionPolicy Bypass -File tools\prepare-ghostty-vt.ps1`, then `cargo build -p cleat --locked --features ghostty-vt` and `cargo test --workspace --locked --features cleat/ghostty-vt`
+Run these from `cleat/`, as CI does (`.github/workflows/cleat-ci.yml` at the tree root). The tree has one Cargo workspace at its root, so `--workspace` would cover every project in it; CI scopes each command to cleat's packages:
+
+```bash
+pkgs=($(python3 ../flotilla/ci/affected/selection.py --all --project cleat))  # -p cleat -p terminal-screen
+```
+
+In PowerShell: `$pkgs = -split (python ..\flotilla\ci\affected\selection.py --all --project cleat)`, then pass `$pkgs` where the commands below say `"${pkgs[@]}"`.
+
+- CI parity (format): `cargo fmt "${pkgs[@]}" --check` with the pinned stable toolchain. Maintain import grouping during review because stable rustfmt does not enforce groups.
+- CI parity (clippy, no VT): `cargo clippy "${pkgs[@]}" --all-targets --locked -- -D warnings`
+- CI parity (test, no VT): `cargo test "${pkgs[@]}" --locked`
+- CI parity (Linux Ghostty VT): `./tools/prepare-ghostty-vt.sh` and `./tools/check-ghostty-terminfo.sh`, then `cargo clippy "${pkgs[@]}" --all-targets --locked --features cleat/ghostty-vt -- -D warnings` and `LD_LIBRARY_PATH=$PWD/.tools/ghostty-install/lib cargo test "${pkgs[@]}" --locked --features cleat/ghostty-vt`.
+- CI parity (macOS transfer): `cargo clippy -p cleat --all-targets --locked --no-default-features -- -D warnings`, then the `cargo test -p cleat --locked --no-default-features` runs of the workflow's `macos-transfer` job.
+- CI parity (Windows clippy): `cargo clippy "${pkgs[@]}" --all-targets --locked --no-default-features -- -D warnings` and, after preparing Ghostty, `cargo clippy "${pkgs[@]}" --all-targets --locked --features cleat/ghostty-vt -- -D warnings`. Linux Clippy never compiles `#[cfg(windows)]` code.
+- CI parity (Windows Ghostty VT): `powershell -NoProfile -ExecutionPolicy Bypass -File tools\prepare-ghostty-vt.ps1`, then `cargo build -p cleat --locked --features ghostty-vt` and `cargo test "${pkgs[@]}" --locked --features cleat/ghostty-vt`
 
 If you say a change matches CI locally, it should have been checked against these exact commands.
 

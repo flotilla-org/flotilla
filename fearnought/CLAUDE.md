@@ -5,4 +5,4 @@
 - Use rigging crates where Rust serves HTTP or encodes CBOR (`rigging-http-serve`, `flotilla-cbor`).
 - Rigging's crates come by path from the root `Cargo.toml`'s `[workspace.dependencies]`.
 - Keep PRs reviewable. Past about 3k lines in total, split into a short stack that compiles and tests at each step.
-- Gates: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`.
+- Gates, from `fearnought/` as CI runs them. The tree's one Cargo workspace makes `--workspace` cover every project, so scope to fearnought's packages with `pkgs=($(python3 ../flotilla/ci/affected/selection.py --all --project fearnought))`: `cargo fmt "${pkgs[@]}" --check`, `cargo clippy "${pkgs[@]}" --all-targets --locked -- -D warnings`, `cargo test "${pkgs[@]}" --locked`, and `bash ci/test-feeders.sh` (Node 24, Python 3.12).
