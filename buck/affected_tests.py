@@ -12,6 +12,8 @@ every test; a changed project BUCK file selects every test that depends on
 any target of that project. A deleted file has no owner left, and a glob may
 have held it without any source naming it (an embedded stdlib file, a test
 fixture), so it selects every test above its project, as a changed BUCK does.
+Renames are read as a deletion and an addition, so a file moved out of a glob
+counts as deleted from its old project.
 
 Targets listed in buck/not-under-buck.txt (tests that run Cargo themselves
 or rely on Cargo's target/ layout) are left out; `--all` prints every test
@@ -46,12 +48,12 @@ def uquery(expr):
 
 
 def main(base, head):
-    every = [line for line in git("diff", "--name-only", f"{base}...{head}").splitlines() if line]
+    every = [line for line in git("diff", "--name-only", "--no-renames", f"{base}...{head}").splitlines() if line]
     if not every:
         return set()
     if any(path == g or (g.endswith("/") and path.startswith(g)) for path in every for g in GLOBAL):
         return uquery(TESTS.format("//..."))
-    deleted = set(git("diff", "--name-only", "--diff-filter=D", f"{base}...{head}").splitlines())
+    deleted = set(git("diff", "--name-only", "--no-renames", "--diff-filter=D", f"{base}...{head}").splitlines())
     changed = [path for path in every if path not in deleted]
     tests = set()
     # A project is a top-level directory with a BUCK package; a deleted file
