@@ -1,4 +1,4 @@
-# Support for the generated first-party BUCK files (buck/gen_first_party.py).
+# Support for the generated first-party BUCK files (buck2/gen_first_party.py).
 
 sh_binary(
     name = "in-crate",

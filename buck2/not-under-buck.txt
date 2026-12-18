@@ -1,4 +1,4 @@
-# Test targets Buck builds but does not run (#4884): buck/affected_tests.py
+# Test targets Buck builds but does not run (#4884): buck2/affected_tests.py
 # leaves them out, and the cargo jobs still run them. One target per line,
 # then the reason; a target leaves this list once the reason is gone.
 #

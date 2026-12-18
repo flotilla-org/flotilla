@@ -35,6 +35,6 @@ preprocessor_flags = [
     "-DHAVE_ISNAN",
     "-D_POSIX_THREAD_SAFE_FUNCTIONS",
     "-DHAVE_LOCALTIME_R",
-    # LIBSQLITE3_FLAGS from .cargo/config.toml (buck/gen_first_party.py checks it).
+    # LIBSQLITE3_FLAGS from .cargo/config.toml (buck2/gen_first_party.py checks it).
     "-DSQLITE_DEFAULT_MEMSTATUS=0",
 ]

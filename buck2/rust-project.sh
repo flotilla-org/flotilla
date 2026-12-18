@@ -4,14 +4,14 @@
 # target, with their third-party dependencies and the generated code
 # (build-script OUT_DIRs) Buck builds for them.
 #
-#   buck/rust-project.sh                  # the whole tree
-#   buck/rust-project.sh //cleat/...      # only these patterns
+#   buck2/rust-project.sh                  # the whole tree
+#   buck2/rust-project.sh //cleat/...      # only these patterns
 #
 # rust-analyzer then needs the toolchain's sources and its own binary:
 #   rustup component add rust-src rust-analyzer
 # and, in an editor that would otherwise load Cargo.toml, the setting
 # `rust-analyzer.linkedProjects: ["rust-project.json"]`. rust-analyzer checks
-# a file on save with `rust-analyzer.check.overrideCommand` (see buck/README.md).
+# a file on save with `rust-analyzer.check.overrideCommand` (see buck2/README.md).
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -21,7 +21,7 @@ if [[ ${#patterns[@]} -eq 0 ]]; then
   # Every project with a generated BUCK file.
   for build in */BUCK; do
     project="${build%/BUCK}"
-    case "$project" in buck|third-party|toolchains) continue ;; esac
+    case "$project" in buck2|third-party|toolchains) continue ;; esac
     patterns+=("//$project/...")
   done
 fi
