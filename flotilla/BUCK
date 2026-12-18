@@ -4478,7 +4478,7 @@ rust_test(
 
 rust_library(
     name = "flotilla-core",
-    srcs = glob(["crates/flotilla-core/**", "crates/flotilla-orchestration-testkit/src/in_process.rs", "crates/flotilla-replay-testkit/src/lib.rs", "crates/flotilla-replay-testkit/src/replay/tests.rs"], exclude = ["crates/flotilla-core/target/**", "crates/flotilla-core/**/node_modules/**", "crates/flotilla-core/tests/**", "crates/flotilla-core/benches/**"]),
+    srcs = glob(["crates/flotilla-core/**", "crates/flotilla-orchestration-testkit/src/in_process.rs", "crates/flotilla-replay-testkit/src/**", "crates/flotilla-replay-testkit/src/lib.rs", "crates/flotilla-replay-testkit/src/replay/tests.rs"], exclude = ["crates/flotilla-core/target/**", "crates/flotilla-core/**/node_modules/**", "crates/flotilla-core/tests/**", "crates/flotilla-core/benches/**"]),
     crate = "flotilla_core",
     crate_root = "crates/flotilla-core/src/lib.rs",
     edition = "2021",
@@ -4583,7 +4583,7 @@ rust_library(
 
 rust_test(
     name = "flotilla-core-unittest",
-    srcs = glob(["crates/flotilla-core/**", "crates/flotilla-orchestration-testkit/src/in_process.rs", "crates/flotilla-replay-testkit/src/lib.rs", "crates/flotilla-replay-testkit/src/replay/tests.rs"], exclude = ["crates/flotilla-core/target/**", "crates/flotilla-core/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-core/**", "crates/flotilla-orchestration-testkit/src/in_process.rs", "crates/flotilla-replay-testkit/src/**", "crates/flotilla-replay-testkit/src/lib.rs", "crates/flotilla-replay-testkit/src/replay/tests.rs"], exclude = ["crates/flotilla-core/target/**", "crates/flotilla-core/**/node_modules/**"]),
     crate = "flotilla_core",
     crate_root = "crates/flotilla-core/src/lib.rs",
     edition = "2021",
@@ -4712,7 +4712,7 @@ rust_test(
 
 rust_test(
     name = "flotilla-core-test-attentions_contract",
-    srcs = glob(["crates/flotilla-core/**", "crates/flotilla-orchestration-testkit/src/in_process.rs", "crates/flotilla-replay-testkit/src/lib.rs", "crates/flotilla-replay-testkit/src/replay/tests.rs"], exclude = ["crates/flotilla-core/target/**", "crates/flotilla-core/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-core/**", "crates/flotilla-orchestration-testkit/src/in_process.rs", "crates/flotilla-replay-testkit/src/**", "crates/flotilla-replay-testkit/src/lib.rs", "crates/flotilla-replay-testkit/src/replay/tests.rs"], exclude = ["crates/flotilla-core/target/**", "crates/flotilla-core/**/node_modules/**"]),
     crate = "attentions_contract",
     crate_root = "crates/flotilla-core/tests/attentions_contract.rs",
     edition = "2021",
@@ -4843,7 +4843,7 @@ rust_test(
 
 rust_test(
     name = "flotilla-core-test-awaiting_bench",
-    srcs = glob(["crates/flotilla-core/**", "crates/flotilla-orchestration-testkit/src/in_process.rs", "crates/flotilla-replay-testkit/src/lib.rs", "crates/flotilla-replay-testkit/src/replay/tests.rs"], exclude = ["crates/flotilla-core/target/**", "crates/flotilla-core/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-core/**", "crates/flotilla-orchestration-testkit/src/in_process.rs", "crates/flotilla-replay-testkit/src/**", "crates/flotilla-replay-testkit/src/lib.rs", "crates/flotilla-replay-testkit/src/replay/tests.rs"], exclude = ["crates/flotilla-core/target/**", "crates/flotilla-core/**/node_modules/**"]),
     crate = "awaiting_bench",
     crate_root = "crates/flotilla-core/tests/awaiting_bench.rs",
     edition = "2021",
@@ -4974,7 +4974,7 @@ rust_test(
 
 rust_test(
     name = "flotilla-core-test-crew_bench",
-    srcs = glob(["crates/flotilla-core/**", "crates/flotilla-orchestration-testkit/src/in_process.rs", "crates/flotilla-replay-testkit/src/lib.rs", "crates/flotilla-replay-testkit/src/replay/tests.rs"], exclude = ["crates/flotilla-core/target/**", "crates/flotilla-core/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-core/**", "crates/flotilla-orchestration-testkit/src/in_process.rs", "crates/flotilla-replay-testkit/src/**", "crates/flotilla-replay-testkit/src/lib.rs", "crates/flotilla-replay-testkit/src/replay/tests.rs"], exclude = ["crates/flotilla-core/target/**", "crates/flotilla-core/**/node_modules/**"]),
     crate = "crew_bench",
     crate_root = "crates/flotilla-core/tests/crew_bench.rs",
     edition = "2021",
@@ -5105,7 +5105,7 @@ rust_test(
 
 rust_test(
     name = "flotilla-core-test-image_check",
-    srcs = glob(["crates/flotilla-core/**", "crates/flotilla-orchestration-testkit/src/in_process.rs", "crates/flotilla-replay-testkit/src/lib.rs", "crates/flotilla-replay-testkit/src/replay/tests.rs"], exclude = ["crates/flotilla-core/target/**", "crates/flotilla-core/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-core/**", "crates/flotilla-orchestration-testkit/src/in_process.rs", "crates/flotilla-replay-testkit/src/**", "crates/flotilla-replay-testkit/src/lib.rs", "crates/flotilla-replay-testkit/src/replay/tests.rs"], exclude = ["crates/flotilla-core/target/**", "crates/flotilla-core/**/node_modules/**"]),
     crate = "image_check",
     crate_root = "crates/flotilla-core/tests/image_check.rs",
     edition = "2021",
@@ -5236,7 +5236,7 @@ rust_test(
 
 rust_test(
     name = "flotilla-core-test-primitives_agent_activity",
-    srcs = glob(["crates/flotilla-core/**", "crates/flotilla-orchestration-testkit/src/in_process.rs", "crates/flotilla-replay-testkit/src/lib.rs", "crates/flotilla-replay-testkit/src/replay/tests.rs"], exclude = ["crates/flotilla-core/target/**", "crates/flotilla-core/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-core/**", "crates/flotilla-orchestration-testkit/src/in_process.rs", "crates/flotilla-replay-testkit/src/**", "crates/flotilla-replay-testkit/src/lib.rs", "crates/flotilla-replay-testkit/src/replay/tests.rs"], exclude = ["crates/flotilla-core/target/**", "crates/flotilla-core/**/node_modules/**"]),
     crate = "primitives_agent_activity",
     crate_root = "crates/flotilla-core/tests/primitives_agent_activity.rs",
     edition = "2021",
@@ -5367,7 +5367,7 @@ rust_test(
 
 rust_test(
     name = "flotilla-core-test-primitives_awaiting",
-    srcs = glob(["crates/flotilla-core/**", "crates/flotilla-orchestration-testkit/src/in_process.rs", "crates/flotilla-replay-testkit/src/lib.rs", "crates/flotilla-replay-testkit/src/replay/tests.rs"], exclude = ["crates/flotilla-core/target/**", "crates/flotilla-core/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-core/**", "crates/flotilla-orchestration-testkit/src/in_process.rs", "crates/flotilla-replay-testkit/src/**", "crates/flotilla-replay-testkit/src/lib.rs", "crates/flotilla-replay-testkit/src/replay/tests.rs"], exclude = ["crates/flotilla-core/target/**", "crates/flotilla-core/**/node_modules/**"]),
     crate = "primitives_awaiting",
     crate_root = "crates/flotilla-core/tests/primitives_awaiting.rs",
     edition = "2021",
@@ -5498,7 +5498,7 @@ rust_test(
 
 rust_test(
     name = "flotilla-core-test-primitives_roles",
-    srcs = glob(["crates/flotilla-core/**", "crates/flotilla-orchestration-testkit/src/in_process.rs", "crates/flotilla-replay-testkit/src/lib.rs", "crates/flotilla-replay-testkit/src/replay/tests.rs"], exclude = ["crates/flotilla-core/target/**", "crates/flotilla-core/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-core/**", "crates/flotilla-orchestration-testkit/src/in_process.rs", "crates/flotilla-replay-testkit/src/**", "crates/flotilla-replay-testkit/src/lib.rs", "crates/flotilla-replay-testkit/src/replay/tests.rs"], exclude = ["crates/flotilla-core/target/**", "crates/flotilla-core/**/node_modules/**"]),
     crate = "primitives_roles",
     crate_root = "crates/flotilla-core/tests/primitives_roles.rs",
     edition = "2021",
@@ -5629,7 +5629,7 @@ rust_test(
 
 rust_test(
     name = "flotilla-core-test-primitives_services",
-    srcs = glob(["crates/flotilla-core/**", "crates/flotilla-orchestration-testkit/src/in_process.rs", "crates/flotilla-replay-testkit/src/lib.rs", "crates/flotilla-replay-testkit/src/replay/tests.rs"], exclude = ["crates/flotilla-core/target/**", "crates/flotilla-core/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-core/**", "crates/flotilla-orchestration-testkit/src/in_process.rs", "crates/flotilla-replay-testkit/src/**", "crates/flotilla-replay-testkit/src/lib.rs", "crates/flotilla-replay-testkit/src/replay/tests.rs"], exclude = ["crates/flotilla-core/target/**", "crates/flotilla-core/**/node_modules/**"]),
     crate = "primitives_services",
     crate_root = "crates/flotilla-core/tests/primitives_services.rs",
     edition = "2021",
@@ -6335,7 +6335,7 @@ rust_test(
 
 rust_library(
     name = "flotilla-daemon",
-    srcs = glob(["crates/flotilla-daemon/**", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-daemon-testkit/src/lib.rs", "crates/flotilla-daemon/src/runtime/ssh_host_vessels/tests.rs", "crates/flotilla-daemon/src/server/http/**", "crates/flotilla-daemon/src/server/http/mod.rs", "crates/flotilla-environment/src/environment/fixtures/oomd-exit137.json", "crates/flotilla-environment/src/environment/fixtures/oomd-journal.txt", "crates/flotilla-fake-forge/tests/fixtures/**", "docs/tables.md", "tests/support/span_exporter.rs"], exclude = ["crates/flotilla-daemon/target/**", "crates/flotilla-daemon/**/node_modules/**", "crates/flotilla-daemon/tests/**", "crates/flotilla-daemon/benches/**"]),
+    srcs = glob(["crates/flotilla-daemon/**", "Cargo.toml", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-daemon-testkit/src/**", "crates/flotilla-daemon-testkit/src/lib.rs", "crates/flotilla-daemon/src/runtime/ssh_host_vessels/tests.rs", "crates/flotilla-daemon/src/server/http/**", "crates/flotilla-daemon/src/server/http/mod.rs", "crates/flotilla-environment/src/environment/fixtures/oomd-exit137.json", "crates/flotilla-environment/src/environment/fixtures/oomd-journal.txt", "crates/flotilla-fake-forge/tests/fixtures/**", "docs/tables.md", "tests/support/span_exporter.rs"], exclude = ["crates/flotilla-daemon/target/**", "crates/flotilla-daemon/**/node_modules/**", "crates/flotilla-daemon/tests/**", "crates/flotilla-daemon/benches/**"]),
     crate = "flotilla_daemon",
     crate_root = "crates/flotilla-daemon/src/lib.rs",
     edition = "2021",
@@ -6470,7 +6470,7 @@ rust_library(
 
 rust_test(
     name = "flotilla-daemon-unittest",
-    srcs = glob(["crates/flotilla-daemon/**", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-daemon-testkit/src/lib.rs", "crates/flotilla-daemon/src/runtime/ssh_host_vessels/tests.rs", "crates/flotilla-daemon/src/server/http/**", "crates/flotilla-daemon/src/server/http/mod.rs", "crates/flotilla-environment/src/environment/fixtures/oomd-exit137.json", "crates/flotilla-environment/src/environment/fixtures/oomd-journal.txt", "crates/flotilla-fake-forge/tests/fixtures/**", "docs/tables.md", "tests/support/integration_modules.rs", "tests/support/span_exporter.rs"], exclude = ["crates/flotilla-daemon/target/**", "crates/flotilla-daemon/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-daemon/**", "Cargo.toml", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-daemon-testkit/src/**", "crates/flotilla-daemon-testkit/src/lib.rs", "crates/flotilla-daemon/src/runtime/ssh_host_vessels/tests.rs", "crates/flotilla-daemon/src/server/http/**", "crates/flotilla-daemon/src/server/http/mod.rs", "crates/flotilla-environment/src/environment/fixtures/oomd-exit137.json", "crates/flotilla-environment/src/environment/fixtures/oomd-journal.txt", "crates/flotilla-fake-forge/tests/fixtures/**", "docs/tables.md", "tests/support/integration_modules.rs", "tests/support/span_exporter.rs"], exclude = ["crates/flotilla-daemon/target/**", "crates/flotilla-daemon/**/node_modules/**"]),
     crate = "flotilla_daemon",
     crate_root = "crates/flotilla-daemon/src/lib.rs",
     edition = "2021",
@@ -6649,7 +6649,7 @@ rust_test(
 
 rust_test(
     name = "flotilla-daemon-test-daemon_allocations",
-    srcs = glob(["crates/flotilla-daemon/**", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-daemon-testkit/src/lib.rs", "crates/flotilla-daemon/src/runtime/ssh_host_vessels/tests.rs", "crates/flotilla-daemon/src/server/http/**", "crates/flotilla-daemon/src/server/http/mod.rs", "crates/flotilla-environment/src/environment/fixtures/oomd-exit137.json", "crates/flotilla-environment/src/environment/fixtures/oomd-journal.txt", "crates/flotilla-fake-forge/tests/fixtures/**", "docs/tables.md", "tests/support/integration_modules.rs", "tests/support/span_exporter.rs"], exclude = ["crates/flotilla-daemon/target/**", "crates/flotilla-daemon/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-daemon/**", "Cargo.toml", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-daemon-testkit/src/**", "crates/flotilla-daemon-testkit/src/lib.rs", "crates/flotilla-daemon/src/runtime/ssh_host_vessels/tests.rs", "crates/flotilla-daemon/src/server/http/**", "crates/flotilla-daemon/src/server/http/mod.rs", "crates/flotilla-environment/src/environment/fixtures/oomd-exit137.json", "crates/flotilla-environment/src/environment/fixtures/oomd-journal.txt", "crates/flotilla-fake-forge/tests/fixtures/**", "docs/tables.md", "tests/support/integration_modules.rs", "tests/support/span_exporter.rs"], exclude = ["crates/flotilla-daemon/target/**", "crates/flotilla-daemon/**/node_modules/**"]),
     crate = "daemon_allocations",
     crate_root = "crates/flotilla-daemon/tests/daemon_allocations.rs",
     edition = "2021",
@@ -6830,7 +6830,7 @@ rust_test(
 
 rust_test(
     name = "flotilla-daemon-test-dummy_fleet_load",
-    srcs = glob(["crates/flotilla-daemon/**", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-daemon-testkit/src/lib.rs", "crates/flotilla-daemon/src/runtime/ssh_host_vessels/tests.rs", "crates/flotilla-daemon/src/server/http/**", "crates/flotilla-daemon/src/server/http/mod.rs", "crates/flotilla-environment/src/environment/fixtures/oomd-exit137.json", "crates/flotilla-environment/src/environment/fixtures/oomd-journal.txt", "crates/flotilla-fake-forge/tests/fixtures/**", "docs/tables.md", "tests/support/integration_modules.rs", "tests/support/span_exporter.rs"], exclude = ["crates/flotilla-daemon/target/**", "crates/flotilla-daemon/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-daemon/**", "Cargo.toml", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-daemon-testkit/src/**", "crates/flotilla-daemon-testkit/src/lib.rs", "crates/flotilla-daemon/src/runtime/ssh_host_vessels/tests.rs", "crates/flotilla-daemon/src/server/http/**", "crates/flotilla-daemon/src/server/http/mod.rs", "crates/flotilla-environment/src/environment/fixtures/oomd-exit137.json", "crates/flotilla-environment/src/environment/fixtures/oomd-journal.txt", "crates/flotilla-fake-forge/tests/fixtures/**", "docs/tables.md", "tests/support/integration_modules.rs", "tests/support/span_exporter.rs"], exclude = ["crates/flotilla-daemon/target/**", "crates/flotilla-daemon/**/node_modules/**"]),
     crate = "dummy_fleet_load",
     crate_root = "crates/flotilla-daemon/tests/dummy_fleet_load.rs",
     edition = "2021",
@@ -7011,7 +7011,7 @@ rust_test(
 
 rust_test(
     name = "flotilla-daemon-test-integration",
-    srcs = glob(["crates/flotilla-daemon/**", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-daemon-testkit/src/lib.rs", "crates/flotilla-daemon/src/runtime/ssh_host_vessels/tests.rs", "crates/flotilla-daemon/src/server/http/**", "crates/flotilla-daemon/src/server/http/mod.rs", "crates/flotilla-environment/src/environment/fixtures/oomd-exit137.json", "crates/flotilla-environment/src/environment/fixtures/oomd-journal.txt", "crates/flotilla-fake-forge/tests/fixtures/**", "docs/tables.md", "tests/support/integration_modules.rs", "tests/support/span_exporter.rs"], exclude = ["crates/flotilla-daemon/target/**", "crates/flotilla-daemon/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-daemon/**", "Cargo.toml", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-daemon-testkit/src/**", "crates/flotilla-daemon-testkit/src/lib.rs", "crates/flotilla-daemon/src/runtime/ssh_host_vessels/tests.rs", "crates/flotilla-daemon/src/server/http/**", "crates/flotilla-daemon/src/server/http/mod.rs", "crates/flotilla-environment/src/environment/fixtures/oomd-exit137.json", "crates/flotilla-environment/src/environment/fixtures/oomd-journal.txt", "crates/flotilla-fake-forge/tests/fixtures/**", "docs/tables.md", "tests/support/integration_modules.rs", "tests/support/span_exporter.rs"], exclude = ["crates/flotilla-daemon/target/**", "crates/flotilla-daemon/**/node_modules/**"]),
     crate = "integration",
     crate_root = "crates/flotilla-daemon/tests/integration/main.rs",
     edition = "2021",
@@ -7192,7 +7192,7 @@ rust_test(
 
 rust_test(
     name = "flotilla-daemon-test-otel_trace",
-    srcs = glob(["crates/flotilla-daemon/**", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-daemon-testkit/src/lib.rs", "crates/flotilla-daemon/src/runtime/ssh_host_vessels/tests.rs", "crates/flotilla-daemon/src/server/http/**", "crates/flotilla-daemon/src/server/http/mod.rs", "crates/flotilla-environment/src/environment/fixtures/oomd-exit137.json", "crates/flotilla-environment/src/environment/fixtures/oomd-journal.txt", "crates/flotilla-fake-forge/tests/fixtures/**", "docs/tables.md", "tests/support/integration_modules.rs", "tests/support/span_exporter.rs"], exclude = ["crates/flotilla-daemon/target/**", "crates/flotilla-daemon/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-daemon/**", "Cargo.toml", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-daemon-testkit/src/**", "crates/flotilla-daemon-testkit/src/lib.rs", "crates/flotilla-daemon/src/runtime/ssh_host_vessels/tests.rs", "crates/flotilla-daemon/src/server/http/**", "crates/flotilla-daemon/src/server/http/mod.rs", "crates/flotilla-environment/src/environment/fixtures/oomd-exit137.json", "crates/flotilla-environment/src/environment/fixtures/oomd-journal.txt", "crates/flotilla-fake-forge/tests/fixtures/**", "docs/tables.md", "tests/support/integration_modules.rs", "tests/support/span_exporter.rs"], exclude = ["crates/flotilla-daemon/target/**", "crates/flotilla-daemon/**/node_modules/**"]),
     crate = "otel_trace",
     crate_root = "crates/flotilla-daemon/tests/otel_trace.rs",
     edition = "2021",
@@ -7373,7 +7373,7 @@ rust_test(
 
 rust_test(
     name = "flotilla-daemon-test-request_session_pair",
-    srcs = glob(["crates/flotilla-daemon/**", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-daemon-testkit/src/lib.rs", "crates/flotilla-daemon/src/runtime/ssh_host_vessels/tests.rs", "crates/flotilla-daemon/src/server/http/**", "crates/flotilla-daemon/src/server/http/mod.rs", "crates/flotilla-environment/src/environment/fixtures/oomd-exit137.json", "crates/flotilla-environment/src/environment/fixtures/oomd-journal.txt", "crates/flotilla-fake-forge/tests/fixtures/**", "docs/tables.md", "tests/support/integration_modules.rs", "tests/support/span_exporter.rs"], exclude = ["crates/flotilla-daemon/target/**", "crates/flotilla-daemon/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-daemon/**", "Cargo.toml", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-daemon-testkit/src/**", "crates/flotilla-daemon-testkit/src/lib.rs", "crates/flotilla-daemon/src/runtime/ssh_host_vessels/tests.rs", "crates/flotilla-daemon/src/server/http/**", "crates/flotilla-daemon/src/server/http/mod.rs", "crates/flotilla-environment/src/environment/fixtures/oomd-exit137.json", "crates/flotilla-environment/src/environment/fixtures/oomd-journal.txt", "crates/flotilla-fake-forge/tests/fixtures/**", "docs/tables.md", "tests/support/integration_modules.rs", "tests/support/span_exporter.rs"], exclude = ["crates/flotilla-daemon/target/**", "crates/flotilla-daemon/**/node_modules/**"]),
     crate = "request_session_pair",
     crate_root = "crates/flotilla-daemon/tests/request_session_pair/main.rs",
     edition = "2021",
@@ -7554,7 +7554,7 @@ rust_test(
 
 rust_test(
     name = "flotilla-daemon-test-stdlib_image_build",
-    srcs = glob(["crates/flotilla-daemon/**", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-daemon-testkit/src/lib.rs", "crates/flotilla-daemon/src/runtime/ssh_host_vessels/tests.rs", "crates/flotilla-daemon/src/server/http/**", "crates/flotilla-daemon/src/server/http/mod.rs", "crates/flotilla-environment/src/environment/fixtures/oomd-exit137.json", "crates/flotilla-environment/src/environment/fixtures/oomd-journal.txt", "crates/flotilla-fake-forge/tests/fixtures/**", "docs/tables.md", "tests/support/integration_modules.rs", "tests/support/span_exporter.rs"], exclude = ["crates/flotilla-daemon/target/**", "crates/flotilla-daemon/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-daemon/**", "Cargo.toml", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-daemon-testkit/src/**", "crates/flotilla-daemon-testkit/src/lib.rs", "crates/flotilla-daemon/src/runtime/ssh_host_vessels/tests.rs", "crates/flotilla-daemon/src/server/http/**", "crates/flotilla-daemon/src/server/http/mod.rs", "crates/flotilla-environment/src/environment/fixtures/oomd-exit137.json", "crates/flotilla-environment/src/environment/fixtures/oomd-journal.txt", "crates/flotilla-fake-forge/tests/fixtures/**", "docs/tables.md", "tests/support/integration_modules.rs", "tests/support/span_exporter.rs"], exclude = ["crates/flotilla-daemon/target/**", "crates/flotilla-daemon/**/node_modules/**"]),
     crate = "stdlib_image_build",
     crate_root = "crates/flotilla-daemon/tests/stdlib_image_build.rs",
     edition = "2021",
@@ -23077,224 +23077,14 @@ rust_test(
 )
 
 filegroup(
-    name = "flotilla-schema-srcs",
-    srcs = glob(["crates/flotilla-schema/Cargo.toml", "crates/flotilla-schema/build.rs", "crates/flotilla-schema/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-charter-srcs",
-    srcs = glob(["crates/flotilla-charter/Cargo.toml", "crates/flotilla-charter/build.rs", "crates/flotilla-charter/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-agent-connector-srcs",
-    srcs = glob(["crates/flotilla-agent-connector/Cargo.toml", "crates/flotilla-agent-connector/build.rs", "crates/flotilla-agent-connector/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-crew-srcs",
-    srcs = glob(["crates/flotilla-crew/Cargo.toml", "crates/flotilla-crew/build.rs", "crates/flotilla-crew/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-build-features-os-srcs",
-    srcs = glob(["crates/flotilla-build-features-os/Cargo.toml", "crates/flotilla-build-features-os/build.rs", "crates/flotilla-build-features-os/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-resources-srcs",
-    srcs = glob(["crates/flotilla-resources/Cargo.toml", "crates/flotilla-resources/build.rs", "crates/flotilla-resources/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-store-srcs",
-    srcs = glob(["crates/flotilla-store/Cargo.toml", "crates/flotilla-store/build.rs", "crates/flotilla-store/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-table-srcs",
-    srcs = glob(["crates/flotilla-table/Cargo.toml", "crates/flotilla-table/build.rs", "crates/flotilla-table/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-engine-convoys-srcs",
-    srcs = glob(["crates/flotilla-engine-convoys/Cargo.toml", "crates/flotilla-engine-convoys/build.rs", "crates/flotilla-engine-convoys/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-projections-srcs",
-    srcs = glob(["crates/flotilla-projections/Cargo.toml", "crates/flotilla-projections/build.rs", "crates/flotilla-projections/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-connector-claude-code-srcs",
-    srcs = glob(["crates/flotilla-connector-claude-code/Cargo.toml", "crates/flotilla-connector-claude-code/build.rs", "crates/flotilla-connector-claude-code/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-discovery-srcs",
-    srcs = glob(["crates/flotilla-discovery/Cargo.toml", "crates/flotilla-discovery/build.rs", "crates/flotilla-discovery/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-read-surface-srcs",
-    srcs = glob(["crates/flotilla-read-surface/Cargo.toml", "crates/flotilla-read-surface/build.rs", "crates/flotilla-read-surface/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-manifest-srcs",
-    srcs = glob(["crates/flotilla-manifest/Cargo.toml", "crates/flotilla-manifest/build.rs", "crates/flotilla-manifest/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
     name = "flotilla-forgejo-providers-srcs",
     srcs = glob(["crates/flotilla-forgejo-providers/Cargo.toml", "crates/flotilla-forgejo-providers/build.rs", "crates/flotilla-forgejo-providers/src/**"]),
     visibility = ["//flotilla/..."],
 )
 
 filegroup(
-    name = "flotilla-schema-sqlite-srcs",
-    srcs = glob(["crates/flotilla-schema-sqlite/Cargo.toml", "crates/flotilla-schema-sqlite/build.rs", "crates/flotilla-schema-sqlite/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-build-features-time-srcs",
-    srcs = glob(["crates/flotilla-build-features-time/Cargo.toml", "crates/flotilla-build-features-time/build.rs", "crates/flotilla-build-features-time/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-executor-srcs",
-    srcs = glob(["crates/flotilla-executor/Cargo.toml", "crates/flotilla-executor/build.rs", "crates/flotilla-executor/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-environment-srcs",
-    srcs = glob(["crates/flotilla-environment/Cargo.toml", "crates/flotilla-environment/build.rs", "crates/flotilla-environment/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-credentials-srcs",
-    srcs = glob(["crates/flotilla-credentials/Cargo.toml", "crates/flotilla-credentials/build.rs", "crates/flotilla-credentials/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-build-features-srcs",
-    srcs = glob(["crates/flotilla-build-features/Cargo.toml", "crates/flotilla-build-features/build.rs", "crates/flotilla-build-features/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-build-features-tracing-srcs",
-    srcs = glob(["crates/flotilla-build-features-tracing/Cargo.toml", "crates/flotilla-build-features-tracing/build.rs", "crates/flotilla-build-features-tracing/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-admission-srcs",
-    srcs = glob(["crates/flotilla-admission/Cargo.toml", "crates/flotilla-admission/build.rs", "crates/flotilla-admission/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-core-srcs",
-    srcs = glob(["crates/flotilla-core/Cargo.toml", "crates/flotilla-core/build.rs", "crates/flotilla-core/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-vcs-srcs",
-    srcs = glob(["crates/flotilla-vcs/Cargo.toml", "crates/flotilla-vcs/build.rs", "crates/flotilla-vcs/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-verbs-srcs",
-    srcs = glob(["crates/flotilla-verbs/Cargo.toml", "crates/flotilla-verbs/build.rs", "crates/flotilla-verbs/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-agent-srcs",
-    srcs = glob(["crates/flotilla-agent/Cargo.toml", "crates/flotilla-agent/build.rs", "crates/flotilla-agent/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-state-machines-srcs",
-    srcs = glob(["crates/flotilla-state-machines/Cargo.toml", "crates/flotilla-state-machines/build.rs", "crates/flotilla-state-machines/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-build-features-async-srcs",
-    srcs = glob(["crates/flotilla-build-features-async/Cargo.toml", "crates/flotilla-build-features-async/build.rs", "crates/flotilla-build-features-async/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-discovery-api-srcs",
-    srcs = glob(["crates/flotilla-discovery-api/Cargo.toml", "crates/flotilla-discovery-api/build.rs", "crates/flotilla-discovery-api/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-tui-srcs",
-    srcs = glob(["crates/flotilla-tui/Cargo.toml", "crates/flotilla-tui/build.rs", "crates/flotilla-tui/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-dummy-fleet-srcs",
-    srcs = glob(["crates/flotilla-dummy-fleet/Cargo.toml", "crates/flotilla-dummy-fleet/build.rs", "crates/flotilla-dummy-fleet/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-tracing-srcs",
-    srcs = glob(["crates/flotilla-tracing/Cargo.toml", "crates/flotilla-tracing/build.rs", "crates/flotilla-tracing/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-drydock-srcs",
-    srcs = glob(["crates/flotilla-drydock/Cargo.toml", "crates/flotilla-drydock/build.rs", "crates/flotilla-drydock/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-engine-messages-srcs",
-    srcs = glob(["crates/flotilla-engine-messages/Cargo.toml", "crates/flotilla-engine-messages/build.rs", "crates/flotilla-engine-messages/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-connector-codex-srcs",
-    srcs = glob(["crates/flotilla-connector-codex/Cargo.toml", "crates/flotilla-connector-codex/build.rs", "crates/flotilla-connector-codex/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-review-bundle-object-store-srcs",
-    srcs = glob(["crates/flotilla-review-bundle-object-store/Cargo.toml", "crates/flotilla-review-bundle-object-store/build.rs", "crates/flotilla-review-bundle-object-store/src/**"]),
+    name = "flotilla-config-srcs",
+    srcs = glob(["crates/flotilla-config/Cargo.toml", "crates/flotilla-config/build.rs", "crates/flotilla-config/src/**"]),
     visibility = ["//flotilla/..."],
 )
 
@@ -23305,26 +23095,74 @@ filegroup(
 )
 
 filegroup(
-    name = "flotilla-schema-derive-srcs",
-    srcs = glob(["crates/flotilla-schema-derive/Cargo.toml", "crates/flotilla-schema-derive/build.rs", "crates/flotilla-schema-derive/src/**"]),
+    name = "flotilla-commands-srcs",
+    srcs = glob(["crates/flotilla-commands/Cargo.toml", "crates/flotilla-commands/build.rs", "crates/flotilla-commands/src/**"]),
     visibility = ["//flotilla/..."],
 )
 
 filegroup(
-    name = "flotilla-protocol-srcs",
-    srcs = glob(["crates/flotilla-protocol/Cargo.toml", "crates/flotilla-protocol/build.rs", "crates/flotilla-protocol/src/**"]),
+    name = "flotilla-crew-srcs",
+    srcs = glob(["crates/flotilla-crew/Cargo.toml", "crates/flotilla-crew/build.rs", "crates/flotilla-crew/src/**"]),
     visibility = ["//flotilla/..."],
 )
 
 filegroup(
-    name = "flotilla-forge-github-srcs",
-    srcs = glob(["crates/flotilla-forge-github/Cargo.toml", "crates/flotilla-forge-github/build.rs", "crates/flotilla-forge-github/src/**"]),
+    name = "flotilla-projections-srcs",
+    srcs = glob(["crates/flotilla-projections/Cargo.toml", "crates/flotilla-projections/build.rs", "crates/flotilla-projections/src/**"]),
     visibility = ["//flotilla/..."],
 )
 
 filegroup(
-    name = "flotilla-srcs",
-    srcs = glob(["src/**", "assets/**", "build.rs", "Cargo.toml"]),
+    name = "flotilla-observation-srcs",
+    srcs = glob(["crates/flotilla-observation/Cargo.toml", "crates/flotilla-observation/build.rs", "crates/flotilla-observation/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-tracing-srcs",
+    srcs = glob(["crates/flotilla-tracing/Cargo.toml", "crates/flotilla-tracing/build.rs", "crates/flotilla-tracing/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-provider-runtime-srcs",
+    srcs = glob(["crates/flotilla-provider-runtime/Cargo.toml", "crates/flotilla-provider-runtime/build.rs", "crates/flotilla-provider-runtime/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-environment-srcs",
+    srcs = glob(["crates/flotilla-environment/Cargo.toml", "crates/flotilla-environment/build.rs", "crates/flotilla-environment/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-build-features-time-srcs",
+    srcs = glob(["crates/flotilla-build-features-time/Cargo.toml", "crates/flotilla-build-features-time/build.rs", "crates/flotilla-build-features-time/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-daemon-srcs",
+    srcs = glob(["crates/flotilla-daemon/Cargo.toml", "crates/flotilla-daemon/build.rs", "crates/flotilla-daemon/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-discovery-api-srcs",
+    srcs = glob(["crates/flotilla-discovery-api/Cargo.toml", "crates/flotilla-discovery-api/build.rs", "crates/flotilla-discovery-api/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-change-request-srcs",
+    srcs = glob(["crates/flotilla-change-request/Cargo.toml", "crates/flotilla-change-request/build.rs", "crates/flotilla-change-request/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-build-features-tracing-srcs",
+    srcs = glob(["crates/flotilla-build-features-tracing/Cargo.toml", "crates/flotilla-build-features-tracing/build.rs", "crates/flotilla-build-features-tracing/src/**"]),
     visibility = ["//flotilla/..."],
 )
 
@@ -23335,14 +23173,326 @@ filegroup(
 )
 
 filegroup(
-    name = "flotilla-forge-forgejo-srcs",
-    srcs = glob(["crates/flotilla-forge-forgejo/Cargo.toml", "crates/flotilla-forge-forgejo/build.rs", "crates/flotilla-forge-forgejo/src/**"]),
+    name = "flotilla-build-features-signing-srcs",
+    srcs = glob(["crates/flotilla-build-features-signing/Cargo.toml", "crates/flotilla-build-features-signing/build.rs", "crates/flotilla-build-features-signing/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-messaging-srcs",
+    srcs = glob(["crates/flotilla-messaging/Cargo.toml", "crates/flotilla-messaging/build.rs", "crates/flotilla-messaging/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-manifest-srcs",
+    srcs = glob(["crates/flotilla-manifest/Cargo.toml", "crates/flotilla-manifest/build.rs", "crates/flotilla-manifest/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-discovery-srcs",
+    srcs = glob(["crates/flotilla-discovery/Cargo.toml", "crates/flotilla-discovery/build.rs", "crates/flotilla-discovery/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-ai-utility-srcs",
+    srcs = glob(["crates/flotilla-ai-utility/Cargo.toml", "crates/flotilla-ai-utility/build.rs", "crates/flotilla-ai-utility/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-build-features-http-srcs",
+    srcs = glob(["crates/flotilla-build-features-http/Cargo.toml", "crates/flotilla-build-features-http/build.rs", "crates/flotilla-build-features-http/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-client-srcs",
+    srcs = glob(["crates/flotilla-client/Cargo.toml", "crates/flotilla-client/build.rs", "crates/flotilla-client/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-state-machines-srcs",
+    srcs = glob(["crates/flotilla-state-machines/Cargo.toml", "crates/flotilla-state-machines/build.rs", "crates/flotilla-state-machines/src/**"]),
     visibility = ["//flotilla/..."],
 )
 
 filegroup(
     name = "flotilla-cli-srcs",
     srcs = glob(["crates/flotilla-cli/Cargo.toml", "crates/flotilla-cli/build.rs", "crates/flotilla-cli/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-address-srcs",
+    srcs = glob(["crates/flotilla-address/Cargo.toml", "crates/flotilla-address/build.rs", "crates/flotilla-address/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-vcs-srcs",
+    srcs = glob(["crates/flotilla-vcs/Cargo.toml", "crates/flotilla-vcs/build.rs", "crates/flotilla-vcs/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-executor-srcs",
+    srcs = glob(["crates/flotilla-executor/Cargo.toml", "crates/flotilla-executor/build.rs", "crates/flotilla-executor/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-engine-store-srcs",
+    srcs = glob(["crates/flotilla-engine-store/Cargo.toml", "crates/flotilla-engine-store/build.rs", "crates/flotilla-engine-store/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-cloud-agent-srcs",
+    srcs = glob(["crates/flotilla-cloud-agent/Cargo.toml", "crates/flotilla-cloud-agent/build.rs", "crates/flotilla-cloud-agent/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-dummy-fleet-srcs",
+    srcs = glob(["crates/flotilla-dummy-fleet/Cargo.toml", "crates/flotilla-dummy-fleet/build.rs", "crates/flotilla-dummy-fleet/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-engine-convoys-srcs",
+    srcs = glob(["crates/flotilla-engine-convoys/Cargo.toml", "crates/flotilla-engine-convoys/build.rs", "crates/flotilla-engine-convoys/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-drydock-srcs",
+    srcs = glob(["crates/flotilla-drydock/Cargo.toml", "crates/flotilla-drydock/build.rs", "crates/flotilla-drydock/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-table-srcs",
+    srcs = glob(["crates/flotilla-table/Cargo.toml", "crates/flotilla-table/build.rs", "crates/flotilla-table/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-vessel-delivery-srcs",
+    srcs = glob(["crates/flotilla-vessel-delivery/Cargo.toml", "crates/flotilla-vessel-delivery/build.rs", "crates/flotilla-vessel-delivery/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-build-features-types-srcs",
+    srcs = glob(["crates/flotilla-build-features-types/Cargo.toml", "crates/flotilla-build-features-types/build.rs", "crates/flotilla-build-features-types/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-build-features-srcs",
+    srcs = glob(["crates/flotilla-build-features/Cargo.toml", "crates/flotilla-build-features/build.rs", "crates/flotilla-build-features/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-resources-srcs",
+    srcs = glob(["crates/flotilla-resources/Cargo.toml", "crates/flotilla-resources/build.rs", "crates/flotilla-resources/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-issue-tracker-srcs",
+    srcs = glob(["crates/flotilla-issue-tracker/Cargo.toml", "crates/flotilla-issue-tracker/build.rs", "crates/flotilla-issue-tracker/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-schema-sqlite-srcs",
+    srcs = glob(["crates/flotilla-schema-sqlite/Cargo.toml", "crates/flotilla-schema-sqlite/build.rs", "crates/flotilla-schema-sqlite/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-forge-forgejo-srcs",
+    srcs = glob(["crates/flotilla-forge-forgejo/Cargo.toml", "crates/flotilla-forge-forgejo/build.rs", "crates/flotilla-forge-forgejo/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-verbs-srcs",
+    srcs = glob(["crates/flotilla-verbs/Cargo.toml", "crates/flotilla-verbs/build.rs", "crates/flotilla-verbs/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-build-features-async-srcs",
+    srcs = glob(["crates/flotilla-build-features-async/Cargo.toml", "crates/flotilla-build-features-async/build.rs", "crates/flotilla-build-features-async/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-admission-srcs",
+    srcs = glob(["crates/flotilla-admission/Cargo.toml", "crates/flotilla-admission/build.rs", "crates/flotilla-admission/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-capability-contract-srcs",
+    srcs = glob(["crates/flotilla-capability-contract/Cargo.toml", "crates/flotilla-capability-contract/build.rs", "crates/flotilla-capability-contract/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-protocol-srcs",
+    srcs = glob(["crates/flotilla-protocol/Cargo.toml", "crates/flotilla-protocol/build.rs", "crates/flotilla-protocol/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-paths-srcs",
+    srcs = glob(["crates/flotilla-paths/Cargo.toml", "crates/flotilla-paths/build.rs", "crates/flotilla-paths/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-schema-derive-srcs",
+    srcs = glob(["crates/flotilla-schema-derive/Cargo.toml", "crates/flotilla-schema-derive/build.rs", "crates/flotilla-schema-derive/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-build-features-hmac-srcs",
+    srcs = glob(["crates/flotilla-build-features-hmac/Cargo.toml", "crates/flotilla-build-features-hmac/build.rs", "crates/flotilla-build-features-hmac/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-presentation-bake-srcs",
+    srcs = glob(["crates/flotilla-presentation-bake/Cargo.toml", "crates/flotilla-presentation-bake/build.rs", "crates/flotilla-presentation-bake/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-build-features-logging-srcs",
+    srcs = glob(["crates/flotilla-build-features-logging/Cargo.toml", "crates/flotilla-build-features-logging/build.rs", "crates/flotilla-build-features-logging/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-tui-srcs",
+    srcs = glob(["crates/flotilla-tui/Cargo.toml", "crates/flotilla-tui/build.rs", "crates/flotilla-tui/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-charter-srcs",
+    srcs = glob(["crates/flotilla-charter/Cargo.toml", "crates/flotilla-charter/build.rs", "crates/flotilla-charter/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-store-srcs",
+    srcs = glob(["crates/flotilla-store/Cargo.toml", "crates/flotilla-store/build.rs", "crates/flotilla-store/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-build-features-base-srcs",
+    srcs = glob(["crates/flotilla-build-features-base/Cargo.toml", "crates/flotilla-build-features-base/build.rs", "crates/flotilla-build-features-base/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-srcs",
+    srcs = glob(["src/**", "assets/**", "build.rs", "Cargo.toml"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-connector-claude-code-srcs",
+    srcs = glob(["crates/flotilla-connector-claude-code/Cargo.toml", "crates/flotilla-connector-claude-code/build.rs", "crates/flotilla-connector-claude-code/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-forge-github-srcs",
+    srcs = glob(["crates/flotilla-forge-github/Cargo.toml", "crates/flotilla-forge-github/build.rs", "crates/flotilla-forge-github/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-build-features-sqlite-srcs",
+    srcs = glob(["crates/flotilla-build-features-sqlite/Cargo.toml", "crates/flotilla-build-features-sqlite/build.rs", "crates/flotilla-build-features-sqlite/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-schema-srcs",
+    srcs = glob(["crates/flotilla-schema/Cargo.toml", "crates/flotilla-schema/build.rs", "crates/flotilla-schema/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-inbox-srcs",
+    srcs = glob(["crates/flotilla-inbox/Cargo.toml", "crates/flotilla-inbox/build.rs", "crates/flotilla-inbox/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-read-surface-srcs",
+    srcs = glob(["crates/flotilla-read-surface/Cargo.toml", "crates/flotilla-read-surface/build.rs", "crates/flotilla-read-surface/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-terminal-srcs",
+    srcs = glob(["crates/flotilla-terminal/Cargo.toml", "crates/flotilla-terminal/build.rs", "crates/flotilla-terminal/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-agent-connector-srcs",
+    srcs = glob(["crates/flotilla-agent-connector/Cargo.toml", "crates/flotilla-agent-connector/build.rs", "crates/flotilla-agent-connector/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-credentials-srcs",
+    srcs = glob(["crates/flotilla-credentials/Cargo.toml", "crates/flotilla-credentials/build.rs", "crates/flotilla-credentials/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-review-bundle-object-store-srcs",
+    srcs = glob(["crates/flotilla-review-bundle-object-store/Cargo.toml", "crates/flotilla-review-bundle-object-store/build.rs", "crates/flotilla-review-bundle-object-store/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-build-features-os-srcs",
+    srcs = glob(["crates/flotilla-build-features-os/Cargo.toml", "crates/flotilla-build-features-os/build.rs", "crates/flotilla-build-features-os/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-engine-messages-srcs",
+    srcs = glob(["crates/flotilla-engine-messages/Cargo.toml", "crates/flotilla-engine-messages/build.rs", "crates/flotilla-engine-messages/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-session-log-shipper-srcs",
+    srcs = glob(["crates/flotilla-session-log-shipper/Cargo.toml", "crates/flotilla-session-log-shipper/build.rs", "crates/flotilla-session-log-shipper/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "flotilla-agent-srcs",
+    srcs = glob(["crates/flotilla-agent/Cargo.toml", "crates/flotilla-agent/build.rs", "crates/flotilla-agent/src/**"]),
     visibility = ["//flotilla/..."],
 )
 
@@ -23359,14 +23509,8 @@ filegroup(
 )
 
 filegroup(
-    name = "flotilla-capability-contract-srcs",
-    srcs = glob(["crates/flotilla-capability-contract/Cargo.toml", "crates/flotilla-capability-contract/build.rs", "crates/flotilla-capability-contract/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-provider-runtime-srcs",
-    srcs = glob(["crates/flotilla-provider-runtime/Cargo.toml", "crates/flotilla-provider-runtime/build.rs", "crates/flotilla-provider-runtime/src/**"]),
+    name = "flotilla-github-providers-srcs",
+    srcs = glob(["crates/flotilla-github-providers/Cargo.toml", "crates/flotilla-github-providers/build.rs", "crates/flotilla-github-providers/src/**"]),
     visibility = ["//flotilla/..."],
 )
 
@@ -23377,158 +23521,14 @@ filegroup(
 )
 
 filegroup(
-    name = "flotilla-commands-srcs",
-    srcs = glob(["crates/flotilla-commands/Cargo.toml", "crates/flotilla-commands/build.rs", "crates/flotilla-commands/src/**"]),
+    name = "flotilla-connector-codex-srcs",
+    srcs = glob(["crates/flotilla-connector-codex/Cargo.toml", "crates/flotilla-connector-codex/build.rs", "crates/flotilla-connector-codex/src/**"]),
     visibility = ["//flotilla/..."],
 )
 
 filegroup(
-    name = "flotilla-engine-store-srcs",
-    srcs = glob(["crates/flotilla-engine-store/Cargo.toml", "crates/flotilla-engine-store/build.rs", "crates/flotilla-engine-store/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-session-log-shipper-srcs",
-    srcs = glob(["crates/flotilla-session-log-shipper/Cargo.toml", "crates/flotilla-session-log-shipper/build.rs", "crates/flotilla-session-log-shipper/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-ai-utility-srcs",
-    srcs = glob(["crates/flotilla-ai-utility/Cargo.toml", "crates/flotilla-ai-utility/build.rs", "crates/flotilla-ai-utility/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-build-features-sqlite-srcs",
-    srcs = glob(["crates/flotilla-build-features-sqlite/Cargo.toml", "crates/flotilla-build-features-sqlite/build.rs", "crates/flotilla-build-features-sqlite/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-address-srcs",
-    srcs = glob(["crates/flotilla-address/Cargo.toml", "crates/flotilla-address/build.rs", "crates/flotilla-address/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-cloud-agent-srcs",
-    srcs = glob(["crates/flotilla-cloud-agent/Cargo.toml", "crates/flotilla-cloud-agent/build.rs", "crates/flotilla-cloud-agent/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-build-features-logging-srcs",
-    srcs = glob(["crates/flotilla-build-features-logging/Cargo.toml", "crates/flotilla-build-features-logging/build.rs", "crates/flotilla-build-features-logging/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-daemon-srcs",
-    srcs = glob(["crates/flotilla-daemon/Cargo.toml", "crates/flotilla-daemon/build.rs", "crates/flotilla-daemon/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-terminal-srcs",
-    srcs = glob(["crates/flotilla-terminal/Cargo.toml", "crates/flotilla-terminal/build.rs", "crates/flotilla-terminal/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-build-features-base-srcs",
-    srcs = glob(["crates/flotilla-build-features-base/Cargo.toml", "crates/flotilla-build-features-base/build.rs", "crates/flotilla-build-features-base/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-build-features-http-srcs",
-    srcs = glob(["crates/flotilla-build-features-http/Cargo.toml", "crates/flotilla-build-features-http/build.rs", "crates/flotilla-build-features-http/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-build-features-signing-srcs",
-    srcs = glob(["crates/flotilla-build-features-signing/Cargo.toml", "crates/flotilla-build-features-signing/build.rs", "crates/flotilla-build-features-signing/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-observation-srcs",
-    srcs = glob(["crates/flotilla-observation/Cargo.toml", "crates/flotilla-observation/build.rs", "crates/flotilla-observation/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-paths-srcs",
-    srcs = glob(["crates/flotilla-paths/Cargo.toml", "crates/flotilla-paths/build.rs", "crates/flotilla-paths/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-change-request-srcs",
-    srcs = glob(["crates/flotilla-change-request/Cargo.toml", "crates/flotilla-change-request/build.rs", "crates/flotilla-change-request/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-inbox-srcs",
-    srcs = glob(["crates/flotilla-inbox/Cargo.toml", "crates/flotilla-inbox/build.rs", "crates/flotilla-inbox/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-client-srcs",
-    srcs = glob(["crates/flotilla-client/Cargo.toml", "crates/flotilla-client/build.rs", "crates/flotilla-client/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-build-features-types-srcs",
-    srcs = glob(["crates/flotilla-build-features-types/Cargo.toml", "crates/flotilla-build-features-types/build.rs", "crates/flotilla-build-features-types/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-issue-tracker-srcs",
-    srcs = glob(["crates/flotilla-issue-tracker/Cargo.toml", "crates/flotilla-issue-tracker/build.rs", "crates/flotilla-issue-tracker/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-vessel-delivery-srcs",
-    srcs = glob(["crates/flotilla-vessel-delivery/Cargo.toml", "crates/flotilla-vessel-delivery/build.rs", "crates/flotilla-vessel-delivery/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-config-srcs",
-    srcs = glob(["crates/flotilla-config/Cargo.toml", "crates/flotilla-config/build.rs", "crates/flotilla-config/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-build-features-hmac-srcs",
-    srcs = glob(["crates/flotilla-build-features-hmac/Cargo.toml", "crates/flotilla-build-features-hmac/build.rs", "crates/flotilla-build-features-hmac/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-github-providers-srcs",
-    srcs = glob(["crates/flotilla-github-providers/Cargo.toml", "crates/flotilla-github-providers/build.rs", "crates/flotilla-github-providers/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-presentation-bake-srcs",
-    srcs = glob(["crates/flotilla-presentation-bake/Cargo.toml", "crates/flotilla-presentation-bake/build.rs", "crates/flotilla-presentation-bake/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "flotilla-messaging-srcs",
-    srcs = glob(["crates/flotilla-messaging/Cargo.toml", "crates/flotilla-messaging/build.rs", "crates/flotilla-messaging/src/**"]),
+    name = "flotilla-core-srcs",
+    srcs = glob(["crates/flotilla-core/Cargo.toml", "crates/flotilla-core/build.rs", "crates/flotilla-core/src/**"]),
     visibility = ["//flotilla/..."],
 )
 

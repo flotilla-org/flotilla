@@ -3432,14 +3432,8 @@ rust_test(
 )
 
 filegroup(
-    name = "rigging-condition-srcs",
-    srcs = glob(["crates/rigging-condition/Cargo.toml", "crates/rigging-condition/build.rs", "crates/rigging-condition/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "rigging-paths-srcs",
-    srcs = glob(["crates/rigging-paths/Cargo.toml", "crates/rigging-paths/build.rs", "crates/rigging-paths/src/**"]),
+    name = "rigging-http-client-srcs",
+    srcs = glob(["crates/rigging-http-client/Cargo.toml", "crates/rigging-http-client/build.rs", "crates/rigging-http-client/src/**"]),
     visibility = ["//flotilla/..."],
 )
 
@@ -3450,8 +3444,14 @@ filegroup(
 )
 
 filegroup(
-    name = "rigging-http-client-srcs",
-    srcs = glob(["crates/rigging-http-client/Cargo.toml", "crates/rigging-http-client/build.rs", "crates/rigging-http-client/src/**"]),
+    name = "rigging-process-srcs",
+    srcs = glob(["crates/rigging-process/Cargo.toml", "crates/rigging-process/build.rs", "crates/rigging-process/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "purser-types-srcs",
+    srcs = glob(["crates/purser-types/Cargo.toml", "crates/purser-types/build.rs", "crates/purser-types/src/**"]),
     visibility = ["//flotilla/..."],
 )
 
@@ -3468,26 +3468,14 @@ filegroup(
 )
 
 filegroup(
-    name = "rigging-tls-srcs",
-    srcs = glob(["crates/rigging-tls/Cargo.toml", "crates/rigging-tls/build.rs", "crates/rigging-tls/src/**"]),
+    name = "rigging-http-serve-srcs",
+    srcs = glob(["crates/rigging-http-serve/Cargo.toml", "crates/rigging-http-serve/build.rs", "crates/rigging-http-serve/src/**"]),
     visibility = ["//flotilla/..."],
 )
 
 filegroup(
-    name = "rigging-process-srcs",
-    srcs = glob(["crates/rigging-process/Cargo.toml", "crates/rigging-process/build.rs", "crates/rigging-process/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "rigging-stream-srcs",
-    srcs = glob(["crates/rigging-stream/Cargo.toml", "crates/rigging-stream/build.rs", "crates/rigging-stream/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "purser-types-srcs",
-    srcs = glob(["crates/purser-types/Cargo.toml", "crates/purser-types/build.rs", "crates/purser-types/src/**"]),
+    name = "tender-types-srcs",
+    srcs = glob(["crates/tender-types/Cargo.toml", "crates/tender-types/build.rs", "crates/tender-types/src/**"]),
     visibility = ["//flotilla/..."],
 )
 
@@ -3498,13 +3486,25 @@ filegroup(
 )
 
 filegroup(
-    name = "rigging-http-serve-srcs",
-    srcs = glob(["crates/rigging-http-serve/Cargo.toml", "crates/rigging-http-serve/build.rs", "crates/rigging-http-serve/src/**"]),
+    name = "rigging-condition-srcs",
+    srcs = glob(["crates/rigging-condition/Cargo.toml", "crates/rigging-condition/build.rs", "crates/rigging-condition/src/**"]),
     visibility = ["//flotilla/..."],
 )
 
 filegroup(
-    name = "tender-types-srcs",
-    srcs = glob(["crates/tender-types/Cargo.toml", "crates/tender-types/build.rs", "crates/tender-types/src/**"]),
+    name = "rigging-paths-srcs",
+    srcs = glob(["crates/rigging-paths/Cargo.toml", "crates/rigging-paths/build.rs", "crates/rigging-paths/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "rigging-tls-srcs",
+    srcs = glob(["crates/rigging-tls/Cargo.toml", "crates/rigging-tls/build.rs", "crates/rigging-tls/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "rigging-stream-srcs",
+    srcs = glob(["crates/rigging-stream/Cargo.toml", "crates/rigging-stream/build.rs", "crates/rigging-stream/src/**"]),
     visibility = ["//flotilla/..."],
 )

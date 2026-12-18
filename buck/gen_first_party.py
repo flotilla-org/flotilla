@@ -232,9 +232,10 @@ def outside_paths(crate_dir, proj_dir, owned, skip=()):
                 continue
             if target.endswith(".rs"):
                 # A module pulled in by #[path] brings its own submodules:
-                # those of `x.rs` live under `x/`, those of `mod.rs` beside it.
+                # those of `x.rs` live under `x/`, those of `mod.rs` (or a
+                # crate root, `lib.rs`/`main.rs`) beside it.
                 todo.append(target)
-                stem = os.path.dirname(target) if os.path.basename(target) == "mod.rs" else target[:-3]
+                stem = os.path.dirname(target) if os.path.basename(target) in ("mod.rs", "lib.rs", "main.rs") else target[:-3]
                 if os.path.isdir(stem) and not (crate_dir + os.sep).startswith(stem + os.sep):
                     found.add(os.path.relpath(stem, proj_dir))
                     for dirpath, _, filenames in os.walk(stem):

@@ -5657,6 +5657,12 @@ filegroup(
 )
 
 filegroup(
+    name = "drydock-oci-srcs",
+    srcs = glob(["crates/drydock-oci/Cargo.toml", "crates/drydock-oci/build.rs", "crates/drydock-oci/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
     name = "drydock-protocol-srcs",
     srcs = glob(["crates/drydock-protocol/Cargo.toml", "crates/drydock-protocol/build.rs", "crates/drydock-protocol/src/**"]),
     visibility = ["//flotilla/..."],
@@ -5665,12 +5671,6 @@ filegroup(
 filegroup(
     name = "drydock-srcs",
     srcs = glob(["crates/drydock/Cargo.toml", "crates/drydock/build.rs", "crates/drydock/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "drydock-oci-srcs",
-    srcs = glob(["crates/drydock-oci/Cargo.toml", "crates/drydock-oci/build.rs", "crates/drydock-oci/src/**"]),
     visibility = ["//flotilla/..."],
 )
 

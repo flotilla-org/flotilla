@@ -126,8 +126,22 @@ buck/rust-project.sh                  # or: buck/rust-project.sh //cleat/...
 writes `rust-project.json` (ignored by Git) for the given patterns, with every first-party
 crate's tests and the build-script outputs Buck generates. Point the editor at it with
 `"rust-analyzer.linkedProjects": ["rust-project.json"]`. For diagnostics on save, use
-`"rust-analyzer.check.overrideCommand": ["rust-project", "check", "$saved_file"]`.
+`"rust-analyzer.check.overrideCommand": ["rust-project", "check", "--use-clippy=false", "$saved_file"]`
+(the toolchain declares no Clippy, so the default Clippy check finds no diagnostics file).
 Regenerate after adding a crate or a dependency; editing sources needs nothing.
+
+What a trial on `//flotilla/...` (827 crates; about a second to generate) showed:
+
+- rust-analyzer's own analysis reports an edit's type error at the right line, with
+  build-script outputs (`OUT_DIR`, `include!`) and renamed dependencies resolved.
+- A library's `#[cfg(test)]` modules are analysed as part of the library crate, which has no
+  dev-dependencies, so their imports from dev-dependencies were reported unresolved
+  (thousands of reports). The script now leaves `cfg(test)` to the `-unittest` crate; those
+  modules read as inactive in the library, and their errors come from the check on save.
+- The check on save builds every target owning the saved file and returns rustc's
+  diagnostics in about seven seconds for a crate already built. A hard error in a library
+  fails the check outright (its dependent test targets cannot build, so their diagnostics
+  file is missing); warnings and errors in tests and binaries come back as expected.
 
 ## Settings
 
