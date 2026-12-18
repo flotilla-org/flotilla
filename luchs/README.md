@@ -31,8 +31,7 @@ install target/release/luchs target/release/luchs-webview-capture \
     target/release/libjackstay.dylib "$HOME/.local/bin/"
 ```
 
-The helper build resolves Jackstay from Cargo's locked git dependency and builds
-that revision's `libjackstay.dylib` and Swift module headers. It links the helper
+The helper build builds Jackstay from this tree's `jackstay/` (a path dependency) and uses its `libjackstay.dylib` and Swift module headers. It links the helper
 with an `@executable_path` rpath, checks the dylib's `@rpath/libjackstay.dylib`
 install name, and stages both files in the destination directory. The helper
 checks the header/library ABI version at startup and fails on a mismatch.
@@ -52,8 +51,8 @@ Windows have no real renderer yet. On Windows the helper connects to a private
 named pipe instead of inheriting a socket (see the
 [helper protocol](docs/helper-protocol.md#windows-transport)).
 
-Jackstay is pinned to a full git revision in the workspace `Cargo.toml`, with
-resolved dependencies committed in `Cargo.lock`.
+Jackstay is a path dependency on `jackstay/` in this tree, so Luchs always builds the
+Jackstay of its own commit.
 
 ## Run a page
 
@@ -63,7 +62,7 @@ luchs --endpoint=my-web-page https://example.com
 ```
 
 Luchs prints its source socket path on stdout and diagnostics on stderr. Connect
-the SDL viewer by the configured endpoint name, using the pinned ABI 0.17 build:
+the SDL viewer by the configured endpoint name, using the tree's `jackstay/` build (ABI 0.17):
 
 ```sh
 capture-viewer-sdl --source-endpoint my-page --typing cooperative --affordances optional
@@ -71,8 +70,8 @@ capture-viewer-sdl --source-endpoint my-page --typing cooperative --affordances 
 
 Jackstay's v3 track handshake is required. Luchs offers one video, one input and
 one affordances track (`jackstay_producer::{VIDEO, INPUT, AFFORDANCES}`); a
-consumer selects video and any of the others. Build the SDL viewer against the
-exact Jackstay revision pinned here and use `--source-endpoint`. Add `--observe`
+consumer selects video and any of the others. Build the SDL viewer from the
+`jackstay/` in this tree and use `--source-endpoint`. Add `--observe`
 for frames without input, or choose `--typing text` / `--typing physical` to
 exercise those modes. Consumers on bootstrap v1 or v2 cannot connect.
 Rust consumers use `jackstay::handshake::connect` and then `select`. Frames carry

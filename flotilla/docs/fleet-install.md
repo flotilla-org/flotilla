@@ -228,9 +228,9 @@ need no further crossing, and from #4862 on no payload change needs one (see
 
 ## Tender daemon
 
-Every fleet host runs one [Tender](https://github.com/flotilla-org/rigging/tree/main/crates/tender)
+Every fleet host runs one [Tender](../../rigging/crates/tender)
 daemon per account, installed beside flotillad. The candidate carries `bin/tender`, built
-from the Rigging commit `Cargo.lock` locks for every Rigging crate; candidate production
+from this tree's `rigging/crates/tender`; candidate production
 refuses a bundle without it, while a generation built before it shipped still validates
 as a rollback target. `fleet-install` runs it as its own service, under the same account
 as flotillad: `tender.service` (a systemd user unit running `tender serve`) on Linux, and

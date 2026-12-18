@@ -6,8 +6,7 @@ Rust implementation shared by Rust and C-ABI consumers.
 
 This repository starts at **0.1.0** with no API or ABI stability promise. The C
 headers carry their own ABI version; check that version when loading the library.
-Porthole consumes a pinned Git revision. The repository is public; cloning and
-dependent CI builds need no GitHub credential.
+Porthole and Luchs consume it as a path dependency on `jackstay/` in this tree.
 
 ## Build and run
 
@@ -175,8 +174,8 @@ Hosts expose one authorized endpoint and offer its tracks (video, input,
 affordances and app kinds); consumers select some as optional or required, and
 the host admits them. Channel ownership and processing stay independent. Rust
 uses `handshake`; C/Zig clients use `jackstay_handshake.h`, with typed offers,
-selections and admissions. Setup messages are CBOR (flotilla ADR 0063) from the
-pinned `flotilla-cbor` git dependency. The SDL reference source and viewer
+selections and admissions. Setup messages are CBOR (flotilla ADR 0063) from
+`rigging/crates/flotilla-cbor` (a path dependency). The SDL reference source and viewer
 exercise it with `--source-socket` and `--source-endpoint`.
 
 Native Rust producers can use the **`jackstay-producer`** workspace crate. It is
