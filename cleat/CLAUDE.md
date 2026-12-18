@@ -11,7 +11,7 @@ cargo test --workspace --locked
 
 ## Rust toolchain
 
-`rust-toolchain.toml` pins Rust 1.99.0 with Clippy and rustfmt. Run Cargo through rustup from
+The tree's root `rust-toolchain.toml` pins Rust 1.99.0 with Clippy and rustfmt. Run Cargo through rustup from
 this checkout to install the pinned toolchain and components automatically. GitHub
 and Forgejo CI use the same file. When updating it, run the commands above and
 require the platform CI jobs to pass. Rust build cache keys include the pin.

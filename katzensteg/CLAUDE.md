@@ -23,7 +23,7 @@ profiles/           JSON launcher profile sets and app profiles (retroarch, moon
                     plus platform Vulkan layer manifests under profiles/vulkan/
 scripts/katzensteg/ Python helpers + tests; legacy run-*.sh wrappers (see "Running things")
 docs/              current project docs
-.github/workflows/  CI and automated PR review
+../.github/workflows/katzensteg-ci.yml  CI (workflows live at the tree root)
 ```
 
 ## Build
