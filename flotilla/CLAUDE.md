@@ -2,6 +2,8 @@
 
 A system for improving multi-agent developer workflows. Consists of a daemon mesh, CLI, and TUI dashboard — managing development workspaces across git worktrees, code review (GitHub PRs), issue trackers, cloud agents (Claude Code, Codex, Cursor), terminal persistence (cleat).
 
+This project is the `flotilla/` directory of the flotilla-org tree (see the root `AGENTS.md`). Paths in this file are relative to `flotilla/`, and its commands run from there, as CI's flotilla jobs do. The Cargo workspace (`Cargo.toml`, `Cargo.lock`), `.cargo/config.toml` and `rust-toolchain.toml` are the tree root's and shared by every project, so `--workspace` means the whole tree.
+
 ## Development Phase
 
 **Changes are additive by default. Breaking one is rare and explicit, and old shapes retire by accounting.**
@@ -28,14 +30,14 @@ The TUI is *factored, not frozen* — keep it maintained, but extract the surfac
 ## Quick Reference
 
 ```bash
+pkgs=($(python3 ci/affected/selection.py --all --project flotilla))  # flotilla's packages, as -p arguments
 cargo build                                    # build
-cargo fmt --check          # CI format gate
-cargo clippy --workspace --all-targets --locked -- -D warnings  # CI clippy gate (local gate: -p <affected>, see below)
-cargo nextest run --workspace --locked         # CI tests (local gate: -p <affected>, see below)
-cargo test --doc --workspace --locked           # doctests (nextest does not run these)
+cargo fmt "${pkgs[@]}" --check  # CI format gate
+cargo clippy "${pkgs[@]}" --all-targets --locked -- -D warnings  # CI clippy gate (local gate: -p <affected>, see below)
+ci/affected/run.sh "${pkgs[*]}"                 # CI tests: nextest, then doctests of the packages that have them (local gate: -p <affected>, see below)
 python3 ci/build-graph/check.py                 # CI dependency/feature gate
 python3 -m unittest discover -s ci/build-graph -p test_check.py
-cargo fmt                  # apply pinned formatting
+cargo fmt "${pkgs[@]}"     # apply pinned formatting
 uv run --with-requirements ci/git-boundary/requirements.txt python ci/git-boundary/check.py  # ast-grep Git boundary check
 cargo run                                      # run, auto-detect repo from cwd
 scripts/prune-target.sh --dry-run              # preview the per-checkout target size-cap backstop
@@ -48,17 +50,17 @@ Use the [Git boundary check recipe](docs/development.md#git-boundary-check) for 
 Platform-specific code gets cfg-gated tests in its own crate; platform jobs pick them up through their fixed crate scope (the explicit list of crates each platform job tests; see [#2909](https://github.com/flotilla-org/flotilla/issues/2909)). Do not add lines to `ci/platform-tests/selectors.txt` (being retired, #2909). Add a CI job only for a new runner type or OS; otherwise use an existing job on the same runner.
 
 Before pushing, run the local gate:
-- `cargo fmt --check` (whole workspace).
+- `cargo fmt "${pkgs[@]}" --check` (all of flotilla's packages; a bare `cargo fmt` covers only the root `flotilla` package).
 - Clippy and tests for the **affected packages only**: each workspace package whose files the change touches (`crates/<name>/`, plus the root `flotilla` package for `src/`), as `cargo clippy -p <pkg>... --all-targets --locked -- -D warnings` and `cargo test -p <pkg>... --locked`.
 - The build-graph check and the Git check, with their tests, when the change touches Cargo manifests, dependencies or Git-invoking code.
-- A change that maps to no package (`ci/`, workspace `Cargo.toml`, `rust-toolchain.toml`) runs the check that owns that file: the build-graph or Git check and their tests, or `cargo check --workspace --locked` for a toolchain or workspace-manifest change.
+- A change that maps to no package (`ci/`, the tree's root `Cargo.toml` or `rust-toolchain.toml`) runs the check that owns that file: the build-graph or Git check and their tests, or `cargo check --workspace --locked` for a toolchain or workspace-manifest change.
 - A change to a widely used package (protocol, resources, store, core) still runs only its own tests locally; CI covers its dependents.
 
-CI uses nextest plus doctests and `ci/affected/selection.py` for PR test selection: workspace-wide inputs select every package, crate files and the repository files crates read select those crates and their dependents, and other files (docs, specs, other workflows) select none. `python3 ci/affected/selection.py --explain` prints the derived read map. Main pushes, `ci:full`, and stack top layers test the full workspace. CI runs full-workspace Clippy (`cargo clippy --workspace ...`); don't repeat that run locally, and fix a red CI result with a follow-up push. A local `-p` run can resolve features differently from the workspace run, so a local pass is not a CI guarantee.
+CI uses nextest plus doctests and `ci/affected/selection.py` for PR test selection: workspace-wide inputs select every package, crate files and the repository files crates read select those crates and their dependents, and other files (docs, specs, other workflows) select none. `python3 ci/affected/selection.py --explain` prints the derived read map. Main pushes, `ci:full`, and stack top layers test all of flotilla's packages. CI runs Clippy over all of flotilla's packages; don't repeat that run locally, and fix a red CI result with a follow-up push. A local `-p` run can resolve features differently from CI's run, so a local pass is not a CI guarantee.
 
 Desk and crew vessel builds keep Cargo incrementals enabled. CI builds set `CARGO_INCREMENTAL=0`. Each fleet host runs an mtime-based `cargo-sweep --time 3` daily, while `scripts/prune-target.sh` remains a size-cap backstop. See [docs/development.md](docs/development.md) for installation, scope, logs, and thresholds.
 
-**Stable toolchain:** `rust-toolchain.toml` is the single compiler pin (currently Rust 1.99.0). Rustup selects it automatically and installs rustfmt, Clippy and llvm-tools. CI installs that pin and runs `ci/toolchain/assert.sh` to reject a mismatched compiler. Coverage uses stable with line coverage only. Release candidates and the crew image read the same file.
+**Stable toolchain:** the tree's root `rust-toolchain.toml` is the single compiler pin (currently Rust 1.99.0). Rustup selects it automatically and installs rustfmt, Clippy and llvm-tools. CI installs that pin and runs `ci/toolchain/assert.sh` to reject a mismatched compiler. Coverage uses stable with line coverage only. Release candidates and the crew image read the same file.
 
 **Formatting:** `cargo fmt` uses the same stable pin; no nightly toolchain is required.
 
@@ -414,7 +416,7 @@ Canonical triage roles map to repo labels; `ready-for-agent` maps to the existin
 
 ### Domain docs
 
-Single-context: one `CONTEXT.md` at the repo root. See `docs/agents/domain.md`.
+Single-context: one `CONTEXT.md` at the project root (`flotilla/CONTEXT.md`). See `docs/agents/domain.md`.
 
 ## Testing Providers with Record/Replay
 

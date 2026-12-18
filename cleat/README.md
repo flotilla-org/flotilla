@@ -126,11 +126,14 @@ for ownership, resource limits and the provider ABI / packet protocol rollout.
 
 Default builds use the Rust-only placeholder engine for development and testing. The plain workspace test suite exercises the placeholder engine. Prepare Ghostty and repeat the workspace tests with `--features ghostty-vt` to exercise the functional terminal paths.
 
+From `cleat/` in the flotilla-org tree, whose one Cargo workspace covers every project, scope the commands to cleat's packages:
+
 ```bash
-cargo build --locked
-cargo fmt --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
+pkgs=($(python3 ../flotilla/ci/affected/selection.py --all --project cleat))  # -p cleat -p terminal-screen
+cargo build "${pkgs[@]}" --locked
+cargo fmt "${pkgs[@]}" --check
+cargo clippy "${pkgs[@]}" --all-targets --locked -- -D warnings
+cargo test "${pkgs[@]}" --locked
 ```
 
 ## Functional Ghostty Build

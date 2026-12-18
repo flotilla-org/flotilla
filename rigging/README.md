@@ -142,12 +142,21 @@ lets consumers preserve their recorded argv marker without editing fixtures.
 
 ## Gates
 
+Run these from `rigging/`, as CI does. The flotilla-org tree has one Cargo workspace at its
+root, so `--workspace` would cover every project in it; scope each command to rigging's
+packages:
+
 ```bash
 python3 ci/no_project_deps.py
-cargo fmt --all --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
+pkgs=($(python3 ../flotilla/ci/affected/selection.py --all --project rigging))
+cargo fmt "${pkgs[@]}" --check
+cargo clippy "${pkgs[@]}" --all-targets --locked -- -D warnings
+cargo test "${pkgs[@]}" --locked
+cargo clippy -p rigging-http-client --no-default-features --all-targets --locked -- -D warnings
+cargo test -p rigging-http-client --no-default-features --locked
 ```
+
+`rigging-ssh`'s contract tests start a loopback `sshd`, so they need OpenSSH's server installed.
 
 ## License
 

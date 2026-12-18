@@ -23,7 +23,7 @@ profiles/           JSON launcher profile sets and app profiles (retroarch, moon
                     plus platform Vulkan layer manifests under profiles/vulkan/
 scripts/katzensteg/ Python helpers + tests; legacy run-*.sh wrappers (see "Running things")
 docs/              current project docs
-.github/workflows/  CI and automated PR review
+../.github/workflows/katzensteg-ci.yml  CI (workflows live at the tree root)
 ```
 
 ## Build
@@ -31,6 +31,10 @@ docs/              current project docs
 - Zig **0.16.0** is the expected toolchain for current work. Verify with `zig version`; do not assume a distro Zig package is acceptable if it differs.
 - `build.zig.zon` pins the libxev fork used by the desktop WM. System libs (SDL2, libyuv on Linux) are also required.
 - Linux currently forces LLVM codegen in `build.zig`. Do not flip this back to non-LLVM/system-linker experiments casually: current Arch/CachyOS toolchains have hit `.sframe` relocation failures on that path.
+
+Run these from `katzensteg/`, as CI does. Katzensteg has no Cargo packages; CI also runs
+the Python tests under `scripts/katzensteg/` named in `../.github/workflows/katzensteg-ci.yml`
+and the Claude plugin's `node --test tools/claude-code-plugin/hooks/*.test.ts`.
 
 ```bash
 zig build -Doptimize=Debug          # default full build, including Vulkan
