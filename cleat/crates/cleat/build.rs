@@ -80,7 +80,10 @@ fn emit_build_info() {
     }
     if let Some(sha) = env::var("CLEAT_STAMP_GIT_SHA").ok().filter(|sha| !sha.is_empty()) {
         println!("cargo:rustc-env=CLEAT_GIT_SHA={sha}");
-        println!("cargo:rustc-env=CLEAT_GIT_DIRTY={}", env::var("CLEAT_STAMP_GIT_DIRTY").ok().filter(|dirty| !dirty.is_empty()).as_deref().unwrap_or("unknown"));
+        println!(
+            "cargo:rustc-env=CLEAT_GIT_DIRTY={}",
+            env::var("CLEAT_STAMP_GIT_DIRTY").ok().filter(|dirty| !dirty.is_empty()).as_deref().unwrap_or("unknown")
+        );
         return;
     }
     let root = repo_root().expect("repository layout");
