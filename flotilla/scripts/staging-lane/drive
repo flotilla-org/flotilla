@@ -336,6 +336,8 @@ def main():
             test_commit(checkout, config, state, staging)
         return
     batch, included, left_out = make_batch(checkout, config)
+    log(f"batch: {config['base']} + {', '.join('#%d' % p['number'] for p in included) or 'no pull requests'}"
+        + "".join(f"; left out #{p['number']} ({p['reason']})" for p in left_out))
     tip = push_batch(checkout, config, batch, included, left_out, args.dry_run)
     if tip is None:
         if not args.dry_run:
