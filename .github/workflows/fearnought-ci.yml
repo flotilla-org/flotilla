@@ -3,7 +3,7 @@ name: 'fearnought: CI'
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, staging]
 
 permissions:
   contents: read
@@ -16,9 +16,13 @@ jobs:
   select:
     name: 'fearnought: select'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read  # the ci:macos label, read live
     outputs:
       selected: ${{ steps.gate.outputs.selected }}
       packages: ${{ steps.gate.outputs.packages }}
+      macos: ${{ steps.gate.outputs.macos }}
     defaults:
       run:
         working-directory: .
@@ -29,6 +33,8 @@ jobs:
       - id: gate
         env:
           EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
         run: bash flotilla/ci/affected/select-project.sh fearnought
 
   rust:
@@ -41,7 +47,8 @@ jobs:
       fail-fast: false
       matrix:
         # The client has Unix-socket and named-pipe paths.
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # macOS only when the select job says so (always on main and staging).
+        os: ${{ fromJSON(needs.select.outputs.macos == 'true' && '["ubuntu-latest", "macos-latest", "windows-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
     defaults:
       run:
         working-directory: fearnought

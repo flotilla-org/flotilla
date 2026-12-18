@@ -9,7 +9,7 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, labeled]
   push:
-    branches: [main]
+    branches: [main, staging]
   schedule:
     - cron: "0 3 * * *"
   workflow_dispatch:
@@ -28,9 +28,13 @@ jobs:
   select:
     name: 'binnacle: select'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read  # the ci:macos label, read live
     outputs:
       selected: ${{ steps.gate.outputs.selected }}
       packages: ${{ steps.gate.outputs.packages }}
+      macos: ${{ steps.gate.outputs.macos }}
     defaults:
       run:
         working-directory: .
@@ -41,6 +45,8 @@ jobs:
       - id: gate
         env:
           EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
         run: bash flotilla/ci/affected/select-project.sh binnacle
 
   changes:
@@ -143,7 +149,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15]
+        # macOS only when the select job says so (always on main and staging).
+        os: ${{ fromJSON(needs.select.outputs.macos == 'true' && '["ubuntu-latest", "macos-15"]' || '["ubuntu-latest"]') }}
     defaults:
       run:
         working-directory: binnacle
