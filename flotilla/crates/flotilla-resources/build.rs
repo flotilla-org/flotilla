@@ -64,7 +64,6 @@ fn main() {
         }
     }
     layers.sort();
-    let canonical_root = root.canonicalize().unwrap_or_else(|error| panic!("canonicalize {}: {error}", root.display()));
     let mut generated = String::from("&[\n");
     for layer in layers {
         let name = layer.file_name().and_then(|name| name.to_str()).expect("layer directory names are UTF-8");
@@ -73,9 +72,12 @@ fn main() {
         files.sort();
         writeln!(generated, "    EmbeddedLayerDirectory {{ directory: {name:?}, files: &[").expect("write to string");
         for (relative, path, executable) in files {
-            let path = path.canonicalize().unwrap_or_else(|error| panic!("canonicalize {}: {error}", path.display()));
-            let path = with_sources(&path, &mut sources, &out_dir.join("stdlib-image-layers").join(name).join(&relative));
-            let include = include(&path, &canonical_root, &out_dir);
+            let copy = Path::new("stdlib-image-layers").join(name).join(&relative);
+            let include = if with_sources(&path, &mut sources, &out_dir.join(&copy)) {
+                include("OUT_DIR", "/", &copy)
+            } else {
+                include("CARGO_MANIFEST_DIR", "/../../stdlib/image-layers/", &Path::new(name).join(&relative))
+            };
             writeln!(generated, "        ({relative:?}, {include}, {executable}),").expect("write to string");
         }
         generated.push_str("    ] },\n");
@@ -85,29 +87,24 @@ fn main() {
     std::fs::write(&out, generated).unwrap_or_else(|error| panic!("write {}: {error}", out.display()));
 }
 
-/// The generated expression embedding `path`, a file under the layer root or a filled copy under
-/// `OUT_DIR`, named through `CARGO_MANIFEST_DIR` or `OUT_DIR` rather than by its absolute path:
-/// the generated file is source the crate compiles, so a path in it would make this crate, and
-/// every crate above it, differ between checkouts in different directories.
-fn include(path: &Path, root: &Path, out_dir: &Path) -> String {
-    let (variable, base, relative) = if let Ok(relative) = path.strip_prefix(out_dir) {
-        ("OUT_DIR", "/", relative)
-    } else if let Ok(relative) = path.strip_prefix(root) {
-        ("CARGO_MANIFEST_DIR", "/../../stdlib/image-layers/", relative)
-    } else {
-        panic!("{} is neither under {} nor under {}", path.display(), root.display(), out_dir.display());
-    };
+/// The generated expression embedding the file at `relative` below `variable`'s directory plus
+/// `base`. The file is named through `CARGO_MANIFEST_DIR` or `OUT_DIR` rather than by its absolute
+/// path: the generated file is source the crate compiles, so a path in it would make this crate,
+/// and every crate above it, differ between checkouts in different directories. `relative` comes
+/// from how the walk reached the file, never from comparing resolved paths: a builder may hand the
+/// script a tree of symlinks (Buck), whose files resolve outside the directories that name them.
+fn include(variable: &str, base: &str, relative: &Path) -> String {
     let relative = relative.to_str().unwrap_or_else(|| panic!("{} is not UTF-8", relative.display())).replace('\\', "/");
     format!("include_bytes!(concat!(env!({variable:?}), {:?}))", format!("{base}{relative}"))
 }
 
-/// `path` itself, or, when it names a `{source-…:<package>}` token, a copy at `copy` with each
-/// token replaced by where that package's source is fetched from.
-fn with_sources(path: &Path, sources: &mut Sources, copy: &Path) -> PathBuf {
+/// Whether `path` names a `{source-…:<package>}` token; when it does, writes a copy at `copy` with
+/// each token replaced by where that package's source is fetched from.
+fn with_sources(path: &Path, sources: &mut Sources, copy: &Path) -> bool {
     const OPEN: &str = "{source-";
-    let Ok(text) = std::fs::read_to_string(path) else { return path.to_path_buf() };
+    let Ok(text) = std::fs::read_to_string(path) else { return false };
     if !text.contains(OPEN) {
-        return path.to_path_buf();
+        return false;
     }
     let mut filled = String::new();
     let mut rest = text.as_str();
@@ -130,7 +127,7 @@ fn with_sources(path: &Path, sources: &mut Sources, copy: &Path) -> PathBuf {
     std::fs::create_dir_all(copy.parent().expect("a copy has a parent"))
         .unwrap_or_else(|error| panic!("create {}: {error}", copy.display()));
     std::fs::write(copy, filled).unwrap_or_else(|error| panic!("write {}: {error}", copy.display()));
-    copy.to_path_buf()
+    true
 }
 
 #[derive(Clone)]

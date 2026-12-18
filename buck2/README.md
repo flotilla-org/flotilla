@@ -7,7 +7,7 @@ stay the source of truth, and the Buck files are generated from them.
 ## Quick start
 
 ```sh
-buck/fetch-tools.sh                      # pinned buck2, reindeer and rust-project into .tools/bin
+buck2/fetch-tools.sh                      # pinned buck2, reindeer and rust-project into .tools/bin
 export PATH="$PWD/.tools/bin:$PATH"
 buck2 build //...                        # everything that builds on this platform
 buck2 test //cleat/... //flotilla/...    # tests, by project or target
@@ -27,7 +27,7 @@ backend the PipeWire headers (`libpipewire-0.3-dev`). Buck fetches crates and Zi
 | `reindeer.toml`, `third-party/` | Reindeer's output: one rule per third-party crate, fixups under `third-party/fixups/` |
 | `<project>/BUCK` | Generated first-party targets, one package per project |
 | `cleat/ghostty/BUCK` | libghostty-vt built by pinned Zig against pinned package archives, offline |
-| `buck/` | The generators, the build-script wrapper and the scripts below |
+| `buck2/` | The generators, the build-script wrapper and the scripts below |
 
 ## Target names
 
@@ -44,15 +44,15 @@ older ones renamed (`base64-0_22`).
 ## After changing a Cargo.toml or Cargo.lock
 
 ```sh
-buck/regenerate.sh            # rewrites third-party/ and every <project>/BUCK
-buck/regenerate.sh --check    # what CI runs: fails if the committed files are stale
+buck2/regenerate.sh            # rewrites third-party/ and every <project>/BUCK
+buck2/regenerate.sh --check    # what CI runs: fails if the committed files are stale
 ```
 
 It runs `cargo metadata --locked`, writes `third-party/Cargo.toml` (every member's direct
 third-party dependencies, renaming a second version of a name) seeded with the root lock,
 runs `reindeer buckify`, writes `third-party/opt_levels.bzl` (the dev profile's per-package
 `opt-level`s, and opt-level 1 for hegel's engine, which Cargo builds that way in a nested
-build), then `buck/gen_first_party.py`. Features a member forwards to a dependency
+build), then `buck2/gen_first_party.py`. Features a member forwards to a dependency
 (`complex-scripts = ["parley/complex-scripts"]`) are carried into `third-party/Cargo.toml`.
 A crate whose new build script
 Reindeer cannot place stops it, naming the fixup to add under
@@ -61,8 +61,8 @@ Reindeer cannot place stops it, naming the fixup to add under
 ## Build scripts
 
 Third-party build scripts run as Reindeer's fixups say. First-party build scripts run
-hermetically: `buck/in-crate.sh` runs each in its crate's directory inside a tree holding only
-its declared inputs (its crate, plus `BUILDSCRIPT_INPUTS` in `buck/gen_first_party.py`, such as
+hermetically: `buck2/in-crate.sh` runs each in its crate's directory inside a tree holding only
+its declared inputs (its crate, plus `BUILDSCRIPT_INPUTS` in `buck2/gen_first_party.py`, such as
 `flotilla/stdlib/image-layers/**`), so `../../stdlib` resolves as under Cargo and an
 undeclared read fails rather than going stale.
 
@@ -96,7 +96,7 @@ environment Cargo would:
   `$SHELL`.
 
 A file a test reads through a path the generator cannot see in the source (a computed path)
-is declared in `TEST_INPUTS` in `buck/gen_first_party.py`.
+is declared in `TEST_INPUTS` in `buck2/gen_first_party.py`.
 
 Some tests cannot run under Buck: they run Cargo themselves (`cargo build`, `cargo metadata`,
 `cargo tree`, trybuild), or find another artifact through Cargo's `target/` layout. They are
@@ -105,13 +105,13 @@ listed, with the reason, in [not-under-buck.txt](not-under-buck.txt); the cargo 
 Which tests run on a pull request:
 
 ```sh
-buck/affected_tests.py "$(git merge-base origin/main HEAD)" HEAD
-buck/affected_tests.py --all     # every test target Buck runs
+buck2/affected_tests.py "$(git merge-base origin/main HEAD)" HEAD
+buck2/affected_tests.py --all     # every test target Buck runs
 ```
 
 prints the test targets that depend, directly or transitively, on a changed file (Buck's
 `rdeps` over `owner()` of each changed path), less those in `not-under-buck.txt`. A change to
-Buck's own configuration, `.cargo/`, the toolchains, `buck/` or `third-party/` selects every
+Buck's own configuration, `.cargo/`, the toolchains, `buck2/` or `third-party/` selects every
 test; a changed `<project>/BUCK` selects every test above that project.
 
 Inside a Cleat session, run Buck from an environment without the session's `CLEAT_*`
@@ -122,7 +122,7 @@ variables (a new daemon inherits them), as `cleat/CLAUDE.md` says for Cargo:
 
 ```sh
 rustup component add rust-src rust-analyzer
-buck/rust-project.sh                  # or: buck/rust-project.sh //cleat/...
+buck2/rust-project.sh                  # or: buck2/rust-project.sh //cleat/...
 ```
 
 writes `rust-project.json` (ignored by Git) for the given patterns, with every first-party

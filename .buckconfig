@@ -1,5 +1,5 @@
 # Buck2 over the tree's Rust crates (#4884, stage 2 of #4791). Cargo still
-# resolves and fetches; Buck builds. See buck/README.md.
+# resolves and fetches; Buck builds. See buck2/README.md.
 [cells]
 root = .
 prelude = prelude
@@ -37,7 +37,7 @@ remap_src_paths = yes
 ignore = .git, target, .tools, buck-out
 
 # Values Buck passes to build scripts that read Git or Cargo under Cargo
-# (buck/gen_first_party.py). Stamp a release build with
+# (buck2/gen_first_party.py). Stamp a release build with
 #   -c flotilla.tree_commit=$(git rev-parse HEAD)
 # An unstamped build names the all-zero tree commit. The binaries' build id is
 # always digested from their sources. `incremental = false` turns off rustc's
