@@ -12,7 +12,9 @@ forge; its pass or fail is the lane's health signal. The scripts are in
 | --- | --- | --- |
 | `build-generation` | the build host | builds a Linux candidate from one commit with that commit's `build-candidate.sh`, builds its `dummy-fleet-catalog`, and stages the generation |
 | `stage-generation` | (called by `build-generation`) | writes the generation's `generation.json` with `lab-fleet-promote`'s own manifest builder, without Forgejo |
-| `publish` | a machine that reaches every step's host (below) | refreshes the lane's scripts, uploads the generation to the package store, then commits `channels/staging.json` |
+| `drive` | the build host, on a timer (`setup-driver`) | batches the green pull requests into `staging`, then builds, publishes and tests it, and records the batch's pass or fail |
+| `setup-driver` | the build host, once | installs the driver's scripts and its `systemctl --user` timer |
+| `publish` | a machine that reaches every step's host (below) | refreshes the lane's scripts, uploads the generation to the package store, then commits `channels/staging.json` (or, with a local channel, copies the generation to each host and moves each host's channel file) |
 | `upload-generation` | (run by `publish` where the package write token is) | fetches the generation from the relay host, checks it against its `generation.json`, and uploads it |
 | `setup-host` | each lane host, once | writes `daemon.toml` (a `[dummy_fleet]` and its shared forge, no real credential), `fleet-follow.json` (`after_install`) and `~/staging-lane/lane.json` |
 | `scenario` | each lane host | the health check, below |
@@ -53,6 +55,57 @@ follower: the lane's install the new generation through `fleet-install`
 (components unchanged since the current release are shared, and an unchanged Tender
 is left running), then run the scenario; fleet hosts read their own channel again
 and find nothing new.
+
+## The driver
+
+Nobody needs to run the lane by hand: `drive` does one pass, and a timer on the
+build host (feta) runs a pass ten minutes after the last one ends. A pass:
+
+1. tests `staging` if its tip is a commit the lane has not tested yet (a push by
+   hand, or a batch whose test did not finish);
+2. otherwise makes a batch: `main`, with every open, non-draft pull request against
+   it whose head's check runs (REST check runs) are all complete and green, merged
+   in pull request order. A pull request that conflicts with the batch so far is
+   left out and named. When the batch's tree differs from `staging`'s, the driver
+   pushes a merge commit to `staging` whose first parent is the old `staging` and
+   whose second is the batch, with the batch's tree. `staging` only moves forward,
+   so each host's installer finds that the new commit descends from the one it runs,
+   and a pull request that closed or changed drops out of the next batch without a
+   reset. The commit's message names each pull request in it and each left out, and
+   carries a `Staging-Batch:` trailer with the base and the pull requests' heads;
+3. builds the commit's generation (`build-generation`), publishes it (`publish`)
+   and waits for each lane host's scenario result for that generation. A host whose
+   follower refuses the install ends the wait early; a missing result after 45
+   minutes is a failure.
+
+Each tested commit adds a line to `~/.local/state/staging-lane-driver/batches.jsonl`
+on the build host: the commit, the pull requests in it and those left out, the
+generation, the channel mode (`local` or `forgejo`), each host's result and the
+times. With an `ntfy` section in the driver's configuration the pass or fail is
+also posted to that topic. The driver never merges to `main` and never moves any
+channel but `staging`. A failing batch stays failed until the batch changes (a pull
+request is added, updated or closed, or `main` moves); nothing yet bisects it.
+
+The driver runs on the build host rather than on a lab runner because that host
+already has what each step needs: the build toolchain and a warm target directory,
+the channel deploy key, and a GitHub login to push `staging`. A runner would need
+each of those as a new credential, and `staging` mirrored into the lab.
+
+```sh
+# on the build host, from a checkout of main
+scripts/staging-lane/setup-driver --config ~/.config/flotilla/staging-lane-driver.json \
+  --tested "$(git ls-remote https://github.com/flotilla-org/flotilla.git refs/heads/staging | cut -f1)"
+journalctl --user -u staging-lane-driver -f                     # each pass
+tail -n 3 ~/.local/state/staging-lane-driver/batches.jsonl     # each batch's result
+systemctl --user disable --now staging-lane-driver.timer        # stop it
+```
+
+Until the lane has a package write credential of its own, the driver publishes
+through a local channel: `publish`'s configuration says `"channel": {"mode":
+"local", "source_dir": "~/staging-lane/source"}`, and each host runs `setup-host
+--source-dir /home/flotilla/staging-lane/source` (then restarts its follower).
+Following Forgejo again is the reverse: the Forgejo channel configuration, and
+`setup-host` without `--source-dir`.
 
 ## The shared fake forge
 
