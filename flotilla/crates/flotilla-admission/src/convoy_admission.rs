@@ -3997,6 +3997,43 @@ pub async fn validate_fork_workflow_admission(
     Ok(())
 }
 
+/// How long a request waits for its placement's host to publish the facts of a kind it has just
+/// been given. Only a host that never publishes them reaches the bound.
+const PLACEMENT_FACTS_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Whether `placement` is a literal-image kind whose host has not yet published its facts.
+async fn placement_facts_pending(
+    hosts: &dyn KindQueried<ResourceHost>,
+    namespace: &str,
+    placement: &ResourceObject<FulfilmentKind>,
+) -> bool {
+    if !matches!(
+        placement.spec.realisation,
+        FulfilmentRealisation::DockerPerVessel { image: Some(flotilla_resources::PlacementImageSource::Literal(_)) }
+    ) {
+        return false;
+    }
+    let Ok(target_host) = named_placement_host(hosts, namespace, placement).await else { return false };
+    let Ok(host) = authoritative_placement_host(hosts, namespace, &target_host, &placement.metadata.name).await else { return false };
+    host.status.as_ref().is_some_and(|status| !status.fulfilment_facts.contains_key(&placement.metadata.name))
+}
+
+/// Wait, by following the hosts' changes, for the facts of a kind the host has just been given.
+/// Returns when they are published, or at [`PLACEMENT_FACTS_WAIT`], leaving the refusal to the caller.
+async fn wait_for_placement_facts(hosts: &dyn KindQueried<ResourceHost>, namespace: &str, placement: &ResourceObject<FulfilmentKind>) {
+    use futures::StreamExt;
+    // Following begins before the check, so a publication between them is not missed.
+    let Ok(mut changes) = hosts.changed_names(namespace).await else { return };
+    let wait = async {
+        while placement_facts_pending(hosts, namespace, placement).await {
+            if changes.next().await.is_none() {
+                return;
+            }
+        }
+    };
+    let _ = tokio::time::timeout(PLACEMENT_FACTS_WAIT, wait).await;
+}
+
 pub async fn validate_workflow_agent_adapters(
     hosts: &dyn KindListed<ResourceHost>,
     namespace: &str,
@@ -4018,6 +4055,11 @@ pub async fn validate_workflow_agent_adapters(
         )
     }) {
         return Ok(());
+    }
+    // A literal image's harnesses are what its host probes after the kind is first applied; until
+    // then the request is not yet placeable, which is not the same as unplaceable.
+    if let Some(policy) = placement.filter(|_| !required_adapters.is_empty()) {
+        wait_for_placement_facts(hosts, namespace, policy).await;
     }
     // Validate each candidate's literal image once, even for tool-only workflows.
     let capabilities = match placement {
