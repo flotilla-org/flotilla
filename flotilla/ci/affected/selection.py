@@ -58,6 +58,45 @@ NON_RUST_READS = {
 # file selects only that project's dependents.
 LIBRARY_READS = {"hegel.toml": "hegeltest"}
 
+# Documentation selects no project's jobs: Markdown, and images under a docs/
+# directory. A file beneath a source, test or fixture directory (templates that
+# include_str! compiles in, a Markdown renderer's fixtures) or one that workspace
+# code reads stays an input. The build and test workflows rely on this gate, not
+# paths-ignore: a path glob cannot tell a fixture from documentation.
+DOC_SUFFIXES = (".md", ".markdown")
+DOC_ASSET_SUFFIXES = (".png", ".svg", ".jpg", ".jpeg", ".gif", ".webp")
+SOURCE_DIRECTORIES = {"src", "tests", "benches", "examples", "fixtures", "testdata"}
+
+# On a pull request, a project's macOS jobs run only for macOS-relevant changes
+# that reach the project (through the gate's Cargo graph, reads and workflow
+# ownership), or with the ci:macos (or ci:full) label. Every other event, main
+# and staging pushes included, runs them all. Workspace-wide inputs and workflow
+# files always count. Elsewhere a file counts when it is:
+#  - Swift, Objective-C, C or C++, Zig, CMake, an Xcode project, a property list
+#    or entitlements, a build script (build.rs, build.zig) or a crate manifest;
+#  - beneath a mac-, macos-, darwin-, apple- or osx-named directory, or Rust
+#    named after one (live_macos.rs, macos_bundle.rs);
+#  - Rust whose added or removed lines name Apple targets or frameworks;
+#  - or listed in MACOS_PATHS for the project, for its macOS job's own inputs.
+# A project in MACOS_NARROW uses only its MACOS_PATHS and the Rust content rule:
+# flotilla's macOS job runs just the daemon's peer-identity tests.
+MACOS_SUFFIXES = (".swift", ".m", ".mm", ".h", ".hh", ".hpp", ".c", ".cc", ".cpp", ".zig", ".cmake",
+                  ".plist", ".entitlements")
+MACOS_NAMES = {"build.rs", "build.zig", "build.zig.zon", "CMakeLists.txt", "Cargo.toml"}
+MACOS_NAMED = re.compile(r"(?:^|[_.-])(?:mac|macos|darwin|apple|osx)(?:[_.-]|$)", re.IGNORECASE)
+MACOS_CONTENT = re.compile(r'target_os\s*=\s*"(?:macos|ios)"|target_vendor\s*=\s*"apple"|kind\s*=\s*"framework"'
+                           r"|\bobjc2?(?:_[a-z]+)?::|\bcore_foundation|\bcore_graphics|std::os::darwin")
+MACOS_PATHS = {
+    "flotilla": re.compile(r"^(?:flotilla/)?(?:crates/flotilla-daemon/src/server/caller|crates/flotilla-transport/"
+                           r"|crates/[^/]+/Cargo\.toml$|ci/platform-tests/)"),
+    "cleat": re.compile(r"^cleat/crates/cleat/(?:src/(?:platform/|[a-z_]*transfer[a-z_]*\.rs$|child_observation\.rs$)"
+                        r"|tests/(?:fd_transfer|transfer_state|child_observation|transfer|lifecycle)\.rs$)"),
+    "jackstay": re.compile(r"^jackstay/(?:tools/|scripts/smoke-viewer\.sh$)"),
+    "luchs": re.compile(r"^luchs/(?:native/|scripts/(?:build|test)-helper\.sh$)"),
+    "wheelhouse": re.compile(r"^(?:wheelhouse/(?:native/|ci/run-ui-diagnostics\.py$)|cleat/tools/prepare-ghostty-vt\.sh$)"),
+}
+MACOS_NARROW = {"flotilla"}
+
 Reads = namedtuple("Reads", ["edges", "files"])
 Reads.__doc__ = """Cargo-invisible inputs found in workspace sources.
 
@@ -259,6 +298,8 @@ def gate(metadata, changed, project, reads=Reads(set(), {}), projects=None):
         if (not file or path.is_absolute() or ".." in path.parts or file == "Cargo.toml"
                 or file in workspace_files - {".github/workflows/ci.yml"} or file.startswith(workspace_prefixes)):
             return True, packages
+        if is_documentation(file, reads):
+            continue
         if file.startswith(".github/workflows/") or file.startswith(".forgejo/workflows/"):
             stem = path.name
             owner = next((p for p in sorted(projects, key=len, reverse=True) if stem.startswith(p + "-")), OWN_PROJECT)
@@ -285,6 +326,59 @@ def gate(metadata, changed, project, reads=Reads(set(), {}), projects=None):
                 selected.add(reader)
                 changed_projects = True
     return project in selected | workflows, packages
+
+
+def is_documentation(file, reads=Reads(set(), {})):
+    """Whether a changed file is documentation that no build or test reads."""
+    path = PurePosixPath(file)
+    suffix = path.suffix.lower()
+    if not (suffix in DOC_SUFFIXES or (suffix in DOC_ASSET_SUFFIXES and "docs" in path.parts[:-1])):
+        return False
+    if SOURCE_DIRECTORIES.intersection(path.parts[:-1]):
+        return False
+    return not any(file == target or file.startswith(target.rstrip("/") + "/") for target in reads.files)
+
+
+def macos_content_files(diff):
+    """The files of a unified diff whose added or removed lines name Apple targets or frameworks."""
+    files, current, in_hunk = set(), None, False
+    for line in diff.splitlines():
+        if line.startswith("diff --git "):
+            current, in_hunk = line.rsplit(" b/", 1)[-1], False
+        elif line.startswith("@@"):
+            in_hunk = True
+        elif in_hunk and current and line.startswith(("+", "-")) and MACOS_CONTENT.search(line[1:]):
+            files.add(current)
+    return files
+
+
+def macos_relevant(file, project, metadata, content_files=frozenset()):
+    """Whether a changed file can affect a project's macOS jobs, before the gate decides whether it reaches them."""
+    workspace_files, workspace_prefixes = workspace_inputs(metadata)
+    if (file == "Cargo.toml" or file in workspace_files or file.startswith(workspace_prefixes)
+            or file.startswith((".github/workflows/", ".forgejo/workflows/")) or file in content_files):
+        return True
+    extra = MACOS_PATHS.get(project)
+    if extra is not None and extra.search(file):
+        return True
+    if project in MACOS_NARROW:
+        return False
+    path = PurePosixPath(file)
+    return (path.suffix.lower() in MACOS_SUFFIXES or path.name in MACOS_NAMES or ".xcodeproj" in file
+            or any(MACOS_NAMED.search(part) for part in path.parts[:-1])
+            or (path.suffix == ".rs" and bool(MACOS_NAMED.search(path.stem))))
+
+
+def macos(metadata, changed, project, reads=Reads(set(), {}), projects=None, diff=""):
+    """Whether a tree project's macOS jobs run: the gate over the changed files that are macOS-relevant.
+
+    `changed` is None for an event that is not a pull request: every macOS job runs.
+    """
+    if changed is None:
+        return True
+    content_files = macos_content_files(diff)
+    relevant = [file for file in changed if macos_relevant(file, project, metadata, content_files)]
+    return gate(metadata, relevant, project, reads, projects)[0]
 
 
 def _normalise(path):
@@ -409,6 +503,9 @@ def main():
     parser.add_argument("--gate", metavar="PROJECT",
                         help="print selected=true|false and packages=... for this tree project's jobs; "
                              "without changed_files the event is not a pull request and every project runs")
+    parser.add_argument("--diff", type=Path, help="with --gate: the unified diff of the changed Rust files, for macos=...")
+    parser.add_argument("--macos-all", action="store_true",
+                        help="with --gate: run every macOS job (an event that is not a pull request, or the ci:macos label)")
     args = parser.parse_args()
     if args.changed_files is None and not (args.explain or args.gate or args.all):
         parser.error("changed_files is required unless --explain, --gate or --all is given")
@@ -430,8 +527,11 @@ def main():
     if args.gate:
         changed = args.changed_files.read_text().splitlines() if args.changed_files else None
         selected, packages = gate(metadata, changed, args.gate, reads)
+        diff = args.diff.read_text(errors="replace") if args.diff else ""
+        mac = selected and (args.macos_all or macos(metadata, changed, args.gate, reads, diff=diff))
         print(f"selected={str(selected).lower()}")
         print(f"packages={packages}")
+        print(f"macos={str(mac).lower()}")
         return
     if args.explain:
         names = {p["id"]: p["name"] for p in metadata["packages"]}

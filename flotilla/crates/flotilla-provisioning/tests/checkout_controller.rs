@@ -70,6 +70,8 @@ struct Asked {
 #[derive(Default)]
 struct RecordingProvider {
     asked: Mutex<Asked>,
+    /// When set, each removal past the refused ones is answered only once this is notified.
+    removals_held: Option<Arc<Notify>>,
 }
 
 impl RecordingProvider {
@@ -131,12 +133,18 @@ impl CheckoutProvider for RecordingProvider {
     }
 
     async fn remove(&self, _: &str, removal: &CheckoutRemoval) -> Result<CheckoutRemovalOutcome, String> {
-        let mut asked = self.asked();
-        asked.removal_tries += 1;
-        if asked.refusals > 0 {
-            asked.refusals -= 1;
-            return Err("rm: cannot remove '/work/c/feature': Device or resource busy".into());
+        {
+            let mut asked = self.asked();
+            asked.removal_tries += 1;
+            if asked.refusals > 0 {
+                asked.refusals -= 1;
+                return Err("rm: cannot remove '/work/c/feature': Device or resource busy".into());
+            }
         }
+        if let Some(held) = &self.removals_held {
+            held.notified().await;
+        }
+        let mut asked = self.asked();
         let target = match removal {
             CheckoutRemoval::Worktree { target_path, .. }
             | CheckoutRemoval::OrphanedWorktree { target_path, .. }
@@ -458,8 +466,10 @@ async fn an_adopted_checkout_is_seen_and_never_removed() {
 // was asked; a second one for the same convoy and branch shares the branch the first made.
 #[tokio::test(start_paused = true)]
 async fn a_local_clone_records_its_degradation_and_a_sibling_shares_its_branch() {
-    let world =
-        World::start(RecordingProvider { asked: Mutex::new(Asked { degraded: Some("objects not shared".into()), ..Asked::default() }) });
+    let world = World::start(RecordingProvider {
+        asked: Mutex::new(Asked { degraded: Some("objects not shared".into()), ..Asked::default() }),
+        ..RecordingProvider::default()
+    });
     world.checkouts.open_convoy("c1");
     let clone = world.clone(true);
     let local = |target: &str| {
@@ -540,6 +550,7 @@ fn gave_up_with(world: &World, launch: &str, cause: &str) -> bool {
 async fn a_branch_another_live_checkout_holds_is_refused() {
     let world = World::start(RecordingProvider {
         asked: Mutex::new(Asked { inspection: Some(inspection(true, true, false)), ..Asked::default() }),
+        ..RecordingProvider::default()
     });
     world.checkouts.open_convoy("c1");
     world.checkouts.open_convoy("c2");
@@ -569,8 +580,12 @@ async fn a_branch_another_live_checkout_holds_is_refused() {
 // once that is done: it neither fails nor races the removal.
 #[tokio::test(start_paused = true)]
 async fn a_worktree_of_a_branch_an_ended_convoys_worktree_still_has_waits_for_its_removal() {
+    // The refused removal commits nothing, and the new request's write wakes the old release to
+    // try again at once, so the removal after the refusal waits until the test has looked.
+    let removals_held = Arc::new(Notify::new());
     let world = World::start(RecordingProvider {
         asked: Mutex::new(Asked { inspection: Some(inspection(true, true, false)), refusals: 1, ..Asked::default() }),
+        removals_held: Some(Arc::clone(&removals_held)),
     });
     world.checkouts.open_convoy("old");
     world.checkouts.open_convoy("new");
@@ -583,6 +598,7 @@ async fn a_worktree_of_a_branch_an_ended_convoys_worktree_still_has_waits_for_it
     assert_eq!(world.provider.asked().worktrees.len(), 1, "the new worktree is not made while the old one has the branch");
     assert!(matches!(world.reading(&new), Some(LifecycleReading::InProgress)), "{:?}", world.reading(&new));
 
+    removals_held.notify_one();
     world.until("the new worktree ready", |world| world.ready(&new)).await;
     assert!(world.released(&old), "{:?}", world.reading(&old));
     let asked = world.provider.asked();
@@ -747,6 +763,7 @@ async fn a_recheck_reprotects_a_present_worktree_and_records_a_vanished_one() {
 async fn a_gate_inspection_is_recorded_on_the_checkouts_latest_launch() {
     let world = World::start(RecordingProvider {
         asked: Mutex::new(Asked { inspection: Some(inspection(false, true, false)), ..Asked::default() }),
+        ..RecordingProvider::default()
     });
     world.checkouts.open_convoy("c1");
     let launch = world.ready_worktree("c1", "feature").await;
