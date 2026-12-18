@@ -1,5 +1,5 @@
 # A fake Forgejo service shared by a multi-host rehearsal fleet (#3374). It
-# holds one in-memory forge and answers exactly the Forgejo API requests that
+# holds one forge, kept in a state file, and answers exactly the Forgejo API requests that
 # flotilla's Forgejo change-request and issue providers make, refusing others.
 [package]
 name = "flotilla-fake-forge"

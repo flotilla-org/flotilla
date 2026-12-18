@@ -69,6 +69,7 @@ async fn a_staged_install_serves_each_forge_over_tls() {
         assert_eq!(settings.login, "rehearsal-crew");
     }
     assert_ne!(config.forges["github"].token, config.forges["lab"].token, "each forge has its own token");
+    assert_eq!(config.state_file, Some(stage_dir.join("state/state.json")), "the forge keeps its state in a file");
 
     let forge = serve::build_forge(&config, std::sync::Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH))).expect("forge with seed");
     let running = serve::start(&config, forge).await.expect("serve");
@@ -95,6 +96,7 @@ async fn a_staged_install_serves_each_forge_over_tls() {
     let state: Value = state.json().await.expect("state");
     assert_eq!(state["github"]["repositories"]["flotilla-org/flotilla"]["default_branch"], "trunk", "the seed applied: {state}");
     running.shutdown().await;
+    assert!(read(stage_dir.join("state/state.json")).contains("flotilla-org/flotilla"), "the seeded repository is in the state file");
 }
 
 // The installer redirects provider execution only. Its output must leave copied

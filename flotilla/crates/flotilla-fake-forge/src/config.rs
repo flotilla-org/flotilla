@@ -57,6 +57,10 @@ pub struct Config {
     /// Where each forge's bare repositories live, as `<forge>/<owner>/<repo>.git`, when Git
     /// fetches them from the fake.
     pub git_root: Option<PathBuf>,
+    /// Where the forge keeps its repositories and their items across
+    /// restarts. Without one the contents live in memory only, and a restart
+    /// numbers pull requests from 1 again.
+    pub state_file: Option<PathBuf>,
     pub forges: BTreeMap<String, ForgeSettings>,
 }
 
@@ -79,6 +83,7 @@ struct RawConfig {
     auto_merge_after_secs: Option<u64>,
     seed: Option<PathBuf>,
     git_root: Option<PathBuf>,
+    state_file: Option<PathBuf>,
     #[serde(default)]
     forges: BTreeMap<String, RawForge>,
 }
@@ -161,6 +166,7 @@ impl Config {
             auto_merge_after,
             seed: raw.seed.map(resolve),
             git_root: raw.git_root.map(resolve),
+            state_file: raw.state_file.map(resolve),
             forges,
         })
     }

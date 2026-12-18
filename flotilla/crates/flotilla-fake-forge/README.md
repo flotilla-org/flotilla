@@ -1,12 +1,18 @@
 # flotilla-fake-forge
 
 A fake Forgejo service shared by a multi-host rehearsal fleet (#3374). One
-process holds one in-memory forge for the whole fleet, so pull request and
+process holds one forge for the whole fleet, so pull request and
 issue numbers are unique across hosts. Flotilla's Forgejo change-request and
 issue providers talk to it unchanged over HTTPS. It answers only the requests
 those providers make, and refuses, logs and counts every other request.
 
-State lives in memory only. A restart starts from the seed again.
+With `state_file`, the forge writes its repositories, pull requests, issues,
+comments and reviews to that file before answering each change, and restores
+them on start, so a restart continues numbering where it stopped. The file
+holds no token. A state file that names a forge the configuration no longer
+declares refuses startup; move the file aside to start empty. Without
+`state_file`, state lives in memory only and a restart starts from the seed
+again.
 
 ## Running
 
@@ -30,6 +36,7 @@ admin_token_file = "/etc/flotilla-fake-forge/admin-token"
 auto_merge_after_secs = 120                         # optional; see below
 seed = "/etc/flotilla-fake-forge/seed.json"         # optional
 git_root = "/var/lib/flotilla-fake-forge/git"       # optional; see below
+state_file = "/var/lib/flotilla-fake-forge/state.json" # optional; see above
 
 [forges.github]
 token_file = "/etc/flotilla-fake-forge/tokens/github"

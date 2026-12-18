@@ -17,6 +17,7 @@ tls_key = "/etc/flotilla-fake-forge/server-key.pem"
 admin_token_file = "admin-token"
 auto_merge_after_secs = 120
 seed = "seed.json"
+state_file = "state/state.json"
 
 [forges.github]
 token_file = "tokens/github"
@@ -58,6 +59,7 @@ fn a_valid_config_loads_with_paths_resolved_and_tokens_read() {
     assert_eq!(tls.cert, dir.path().join("tls/server.pem"));
     assert_eq!(tls.key, Path::new("/etc/flotilla-fake-forge/server-key.pem"));
     assert_eq!(config.seed.as_deref(), Some(dir.path().join("seed.json").as_path()));
+    assert_eq!(config.state_file.as_deref(), Some(dir.path().join("state/state.json").as_path()));
     assert_eq!(config.admin_token, "admin-secret");
     assert_eq!(config.auto_merge_after, Some(Duration::from_secs(120)));
     assert_eq!(config.forges["github"], ForgeSettings { token: "github-secret".into(), login: "rehearsal-crew".into() });
@@ -100,9 +102,12 @@ fn config_mistakes_are_refused_with_clear_errors() {
     let behind_proxy = without_tls(&valid).replace("0.0.0.0:", "127.0.0.1:");
     let config = Config::parse(&behind_proxy, dir.path()).expect("plain HTTP on loopback loads");
     assert_eq!(config.tls, None);
-    let without_optional = valid.replace("auto_merge_after_secs = 120\n", "").replace("seed = \"seed.json\"\n", "");
+    let without_optional = valid
+        .replace("auto_merge_after_secs = 120\n", "")
+        .replace("seed = \"seed.json\"\n", "")
+        .replace("state_file = \"state/state.json\"\n", "");
     let config = Config::parse(&without_optional, dir.path()).expect("optional fields may be omitted");
-    assert_eq!((config.auto_merge_after, config.seed), (None, None));
+    assert_eq!((config.auto_merge_after, config.seed, config.state_file), (None, None, None));
 }
 
 fn forge() -> FakeForge {
