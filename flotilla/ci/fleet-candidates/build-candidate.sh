@@ -419,6 +419,9 @@ if [[ "$platform" == linux-x86_64-gnu2.36 ]]; then
     fi
     test -f "$ghostty_source"
     install -m 0755 "$ghostty_source" "$bundle/lib/$dependency"
+    # Zig leaves DWARF naming this builder's source and cache paths in the library, so two
+    # builders' copies of one commit differ (S4); nothing reads it at run time.
+    strip --strip-debug "$bundle/lib/$dependency"
     # The literal ELF loader token must reach patchelf unchanged.
     # shellcheck disable=SC2016
     patchelf --set-rpath '$ORIGIN/../lib' "$bundle/bin/cleat"

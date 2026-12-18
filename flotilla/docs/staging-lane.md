@@ -20,10 +20,16 @@ forge; its pass or fail is the lane's health signal. The scripts are in
 
 ## How a generation reaches the lane
 
+A generation is built the way the lab builds a fleet candidate: in the lab runner's
+pinned Debian 12 image, with the packages, toolchains and `build-candidate.sh` of
+the commit's own workflow. It therefore links against the glibc its platform names,
+and the same commit built on the build host and in the lab gives the same binaries:
+`build-candidate.sh` rewrites the paths a build embeds (the Cargo home, the sources
+and the target directory) to fixed names.
+
 ```sh
-# on the build host (feta): a work directory under /srv/scratch, kept between builds
-scripts/staging-lane/build-generation --commit "$(git rev-parse origin/staging)" \
-  --work /srv/scratch/<dir>/w --path-prefix <corepack bin>:<zig 0.16 dir>
+# on the build host (feta), with Docker: a work directory under /srv/scratch, kept between builds
+scripts/staging-lane/build-generation --commit "$(git rev-parse origin/staging)" --work /srv/scratch/<dir>/w
 # from a machine with ssh to the build host, the lane hosts and the uploader
 scripts/staging-lane/publish --config ~/.config/flotilla/staging-lane-publish.json --generation <name>
 ```
