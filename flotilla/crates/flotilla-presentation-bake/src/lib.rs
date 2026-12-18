@@ -27,7 +27,7 @@ pub fn bake_into(manifest: &Path, out: &Path) -> Result<(), String> {
     for (path, stem) in &verbs {
         let entries = verb_file(path, stem)?;
         let baked = write(out, &format!("verbs.{stem}.cbor"), &entries)?;
-        let _ = writeln!(listing, "    ({stem:?}, include_bytes!({baked:?})),");
+        let _ = writeln!(listing, "    ({stem:?}, {}),", include(&baked));
     }
     listing.push_str("];\n");
     let views = files(manifest, "views", "json")?;
@@ -35,7 +35,7 @@ pub fn bake_into(manifest: &Path, out: &Path) -> Result<(), String> {
     for (path, stem) in &views {
         let (kind, name) = stem.split_once('.').ok_or_else(|| format!("{}: a view file is named <kind>.<name>.json", path.display()))?;
         let baked = view_file(out, path, stem)?;
-        let _ = writeln!(listing, "    ({kind:?}, {name:?}, include_bytes!({baked:?})),");
+        let _ = writeln!(listing, "    ({kind:?}, {name:?}, {}),", include(&baked));
     }
     listing.push_str("];\n");
     fs::write(out.join("presentation.rs"), listing).map_err(|error| format!("write presentation.rs: {error}"))
@@ -84,18 +84,26 @@ fn verb_file(path: &Path, kind: &str) -> Result<Vec<Presentation>, String> {
     Ok(entries)
 }
 
-fn view_file(out: &Path, path: &Path, stem: &str) -> Result<PathBuf, String> {
+/// The listing's expression for a baked file, named by `OUT_DIR` and its file name rather than
+/// by its absolute path: the listing is source the crate compiles, so a path in it would make the
+/// crate, and every crate above it, differ between checkouts in different directories.
+fn include(name: &str) -> String {
+    format!("include_bytes!(concat!(env!(\"OUT_DIR\"), \"/{name}\"))")
+}
+
+fn view_file(out: &Path, path: &Path, stem: &str) -> Result<String, String> {
     let text = fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
     let layout = binnacle_layout::Layout::<binnacle_layout::JsonId, binnacle_layout::JsonId>::from_json(&text)
         .map_err(|error| format!("{}: not a binnacle Layout: {error}", path.display()))?;
     write(out, &format!("views.{stem}.cbor"), &layout)
 }
 
-fn write<T: serde::Serialize>(out: &Path, name: &str, value: &T) -> Result<PathBuf, String> {
+/// Writes `value` to `out/name` and returns `name`.
+fn write<T: serde::Serialize>(out: &Path, name: &str, value: &T) -> Result<String, String> {
     let bytes = flotilla_cbor::to_vec(value, &flotilla_cbor::DEFAULT_LIMITS).map_err(|error| format!("{name}: {error}"))?;
     let path = out.join(name);
     fs::write(&path, bytes).map_err(|error| format!("{}: {error}", path.display()))?;
-    Ok(path)
+    Ok(name.to_owned())
 }
 
 #[cfg(test)]
@@ -128,7 +136,9 @@ mod tests {
     fn a_malformed_verb_file_fails_the_bake() {
         let listing = baked(&[("verbs/convoy.yaml", "- verb: convoy.look\n  picks: each\n  when: ['.status.phase != Landed']\n")])
             .expect("a well-formed file bakes");
-        assert!(listing.contains("(\"convoy\", include_bytes!("), "{listing}");
+        // Named through OUT_DIR, never by an absolute path, so the listing is the same in any checkout.
+        assert!(listing.contains(r#"("convoy", include_bytes!(concat!(env!("OUT_DIR"), "/verbs.convoy.cbor"))),"#), "{listing}");
+        assert!(!listing.contains(&*std::env::temp_dir().to_string_lossy()), "{listing}");
         for (text, says) in [
             ("verb: convoy.look\n", "invalid type"),
             ("- verb: convoy.look\n  colour: red\n", "unknown field `colour`"),

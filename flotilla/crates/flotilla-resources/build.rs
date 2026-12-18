@@ -64,6 +64,7 @@ fn main() {
         }
     }
     layers.sort();
+    let canonical_root = root.canonicalize().unwrap_or_else(|error| panic!("canonicalize {}: {error}", root.display()));
     let mut generated = String::from("&[\n");
     for layer in layers {
         let name = layer.file_name().and_then(|name| name.to_str()).expect("layer directory names are UTF-8");
@@ -74,14 +75,30 @@ fn main() {
         for (relative, path, executable) in files {
             let path = path.canonicalize().unwrap_or_else(|error| panic!("canonicalize {}: {error}", path.display()));
             let path = with_sources(&path, &mut sources, &out_dir.join("stdlib-image-layers").join(name).join(&relative));
-            writeln!(generated, "        ({relative:?}, include_bytes!({:?}), {executable}),", path.display().to_string())
-                .expect("write to string");
+            let include = include(&path, &canonical_root, &out_dir);
+            writeln!(generated, "        ({relative:?}, {include}, {executable}),").expect("write to string");
         }
         generated.push_str("    ] },\n");
     }
     generated.push(']');
     let out = out_dir.join("stdlib_image_layers.rs");
     std::fs::write(&out, generated).unwrap_or_else(|error| panic!("write {}: {error}", out.display()));
+}
+
+/// The generated expression embedding `path`, a file under the layer root or a filled copy under
+/// `OUT_DIR`, named through `CARGO_MANIFEST_DIR` or `OUT_DIR` rather than by its absolute path:
+/// the generated file is source the crate compiles, so a path in it would make this crate, and
+/// every crate above it, differ between checkouts in different directories.
+fn include(path: &Path, root: &Path, out_dir: &Path) -> String {
+    let (variable, base, relative) = if let Ok(relative) = path.strip_prefix(out_dir) {
+        ("OUT_DIR", "/", relative)
+    } else if let Ok(relative) = path.strip_prefix(root) {
+        ("CARGO_MANIFEST_DIR", "/../../stdlib/image-layers/", relative)
+    } else {
+        panic!("{} is neither under {} nor under {}", path.display(), root.display(), out_dir.display());
+    };
+    let relative = relative.to_str().unwrap_or_else(|| panic!("{} is not UTF-8", relative.display())).replace('\\', "/");
+    format!("include_bytes!(concat!(env!({variable:?}), {:?}))", format!("{base}{relative}"))
 }
 
 /// `path` itself, or, when it names a `{source-…:<package>}` token, a copy at `copy` with each

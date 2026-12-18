@@ -36,6 +36,7 @@ fn main() {
     }
 
     println!("cargo:rerun-if-env-changed=CLEAT_GHOSTTY_PREFIX");
+    println!("cargo:rerun-if-env-changed=CLEAT_GHOSTTY_RPATH");
     println!("cargo:rustc-env=CLEAT_FUNCTIONAL_VT_AVAILABLE=1");
 
     let repo_root = repo_root().unwrap_or_else(|err| panic!("{err}"));
@@ -52,7 +53,13 @@ fn main() {
         LinkMode::Dynamic => println!("cargo:rustc-link-lib=dylib=ghostty-vt"),
     }
     if install.link_mode == LinkMode::Dynamic && cfg!(any(target_os = "linux", target_os = "macos")) {
-        println!("cargo:rustc-link-arg=-Wl,-rpath,{}", install.lib_dir.display());
+        // A packaged build names where the library will sit beside the binary (for example
+        // `$ORIGIN/../lib`), so the binary holds no path of the machine that built it; a
+        // development build finds the library where it was built.
+        match std::env::var("CLEAT_GHOSTTY_RPATH") {
+            Ok(rpath) if !rpath.is_empty() => println!("cargo:rustc-link-arg=-Wl,-rpath,{rpath}"),
+            _ => println!("cargo:rustc-link-arg=-Wl,-rpath,{}", install.lib_dir.display()),
+        }
     }
 }
 
