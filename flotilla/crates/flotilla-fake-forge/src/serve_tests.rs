@@ -124,7 +124,10 @@ async fn serves_plain_http_on_loopback_behind_a_proxy() {
     config.public_url = "https://fake-forge.example.test".into();
     config.tls = None;
     let forge = build_forge(&config, Arc::new(ManualClock(Mutex::new(chrono::DateTime::UNIX_EPOCH)))).expect("forge");
-    forge.seed_repository(&RepoRef::new("lab", "acme", "widgets"), "main").expect("repository");
+    let repo = RepoRef::new("lab", "acme", "widgets");
+    forge.seed_repository(&repo, "main").expect("repository");
+    let pull = NewPull { head: "feature".into(), base: "main".into(), title: "t".into(), body: String::new(), user: None, draft: false };
+    let number = forge.create_pull(&repo, pull).expect("pull").number;
     let running = start(&config, Arc::clone(&forge)).await.expect("start");
     let client = client();
 
@@ -138,14 +141,14 @@ async fn serves_plain_http_on_loopback_behind_a_proxy() {
     assert_eq!(user.status(), reqwest::StatusCode::OK);
     assert_eq!(user.json::<serde_json::Value>().await.expect("json")["login"], "lab-bot");
     let repository = client
-        .get(format!("http://127.0.0.1:{}/lab/api/v1/repos/acme/widgets", running.api_addr().port()))
+        .get(format!("http://127.0.0.1:{}/lab/api/v1/repos/acme/widgets/pulls/{number}", running.api_addr().port()))
         .header("authorization", format!("token {LAB_TOKEN}"))
         .header("accept", "application/json")
         .send()
         .await
-        .expect("repository");
+        .expect("pull request");
     let body = repository.json::<serde_json::Value>().await.expect("json");
-    assert!(body["html_url"].as_str().expect("html_url").starts_with("https://fake-forge.example.test/lab/"), "{body}");
+    assert!(body["html_url"].as_str().expect("html_url").starts_with("https://fake-forge.example.test/"), "{body}");
     let refusals = client
         .get(format!("http://127.0.0.1:{}/admin/v1/refusals", running.admin_addr().port()))
         .header("authorization", format!("Bearer {ADMIN_TOKEN}"))
