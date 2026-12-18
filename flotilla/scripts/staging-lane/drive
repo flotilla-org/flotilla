@@ -508,26 +508,26 @@ def test_commit(checkout, config, state, commit):
     return finish(config, state, record)
 
 
-INFRASTRUCTURE_ATTEMPTS = 3
 BUILD_ATTEMPTS = 2
 
 
 def finish(config, state, record):
-    """Records a tested commit. One the lane's plumbing failed to test stays untested, so the next
-    pass tries it again, up to INFRASTRUCTURE_ATTEMPTS times (BUILD_ATTEMPTS for a failed build);
-    then it counts as tested and failed."""
+    """Records a tested commit. One the lane's plumbing failed to publish stays untested however
+    often that happens, so the next pass tries it again and it never holds a pull request. A failed
+    build stays untested until BUILD_ATTEMPTS passes in a row fail on the same commit; then it counts
+    as tested and failed."""
     attempts_file = state / "attempts"
-    if record.get("infrastructure"):
+    if record.get("infrastructure") and "attempts_allowed" in record:
         previous = attempts_file.read_text().split() if attempts_file.exists() else []
         attempts = int(previous[1]) + 1 if previous[:1] == [record["commit"]] else 1
         record["attempt"] = attempts
-        if attempts < record.get("attempts_allowed", INFRASTRUCTURE_ATTEMPTS):
+        if attempts < record["attempts_allowed"]:
             attempts_file.write_text(f"{record['commit']} {attempts}\n")
         else:
             record["infrastructure"] = False
             attempts_file.unlink(missing_ok=True)
             record["reason"] += f" ({attempts} attempts; counted as the batch failing)"
-    else:
+    elif not record.get("infrastructure"):
         attempts_file.unlink(missing_ok=True)
     with open(state / "batches.jsonl", "a") as journal:
         journal.write(json.dumps(record, sort_keys=True) + "\n")
@@ -650,8 +650,8 @@ def conclude(config, state, forge, record):
     if record["kind"] != "batch":
         return
     if record.get("infrastructure"):
-        log(f"{record['commit'][:12]} was not tested (attempt {record['attempt']} of {record.get('attempts_allowed', INFRASTRUCTURE_ATTEMPTS)}): "
-            "holding and merging nothing; the next pass tries it again")
+        attempt = f" (attempt {record['attempt']} of {record['attempts_allowed']})" if "attempts_allowed" in record else ""
+        log(f"{record['commit'][:12]} was not tested{attempt}: holding and merging nothing; the next pass tries it again")
         return
     holds = load_holds(state)
     if record["passed"]:
