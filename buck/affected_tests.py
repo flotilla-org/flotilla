@@ -19,6 +19,7 @@ target but those.
 Run it from the tree's root with buck2 on PATH; <base> and <head> are any Git
 revisions (for a pull request, `git merge-base origin/main HEAD` and HEAD).
 """
+import json
 import os
 import subprocess
 import sys
@@ -38,10 +39,8 @@ def git(*args):
     return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout
 
 
-def uquery(expr, files=()):
-    # `%Ss` in `expr` expands to the set of `files`.
-    args = ["buck2", "uquery", expr, *files]
-    out = subprocess.run(args, check=True, capture_output=True, text=True).stdout
+def uquery(expr):
+    out = subprocess.run(["buck2", "uquery", expr], check=True, capture_output=True, text=True).stdout
     return {line.strip() for line in out.splitlines() if line.strip()}
 
 
@@ -58,9 +57,10 @@ def main(base, head):
         tests |= uquery(TESTS.format(f"rdeps(//..., {targets})"))
     sources = [path for path in changed if not path.endswith("/BUCK")]
     if sources:
-        # owner() fails on a path outside every package; those (top-level
-        # docs, workflows) cannot affect a Buck target.
-        tests |= uquery(TESTS.format("rdeps(//..., owner(%Ss))"), sources)
+        # A path no target holds (top-level docs, workflows) owns nothing.
+        for start in range(0, len(sources), 200):
+            owners = " + ".join("owner(%s)" % json.dumps(path) for path in sources[start:start + 200])
+            tests |= uquery(TESTS.format(f"rdeps(//..., {owners})"))
     return tests
 
 
