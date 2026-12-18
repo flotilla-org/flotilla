@@ -44,9 +44,16 @@ for ((attempt=0; attempt<60; attempt++)); do
     exit 1
   fi
   # This readiness marker is pinned to 0.62.1; update it with the jar/version.
-  if grep -q 'The Apalache server is running' "$log"; then
-    "$@"
-    exit
+  # Apalache logs it before the gRPC socket is bound, so a client that starts at
+  # the marker can be refused. Ready means the marker and an accepted connection.
+  if grep -q 'The Apalache server is running' "$log" && (exec 3<>"/dev/tcp/localhost/$port") 2>/dev/null; then
+    status=0
+    "$@" || status=$?
+    if [ "$status" -ne 0 ]; then
+      echo "command failed (exit $status) against the Apalache server at $QUINT_SERVER_ENDPOINT; server log:" >&2
+      cat "$log" >&2
+    fi
+    exit "$status"
   fi
   sleep 1
 done
