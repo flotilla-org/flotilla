@@ -1,11 +1,11 @@
 # CI inputs
 
-Lists and pins that the workflows in `.github/workflows` read, kept here so
-that bumping a pin or adding a diagnostic needs no workflow edit.
+Lists that the workflows in `.github/workflows` read, kept here so
+that adding a diagnostic needs no workflow edit.
 
 | File | What it is |
 | --- | --- |
-| `pins.toml` | The Cleat and Jackstay commits CI builds against. |
+| `pins.toml` | Leftover Cleat and Jackstay commits; CI builds the tree's own (see Pins). |
 | `pins.py` | Reads `pins.toml`; `python ci/pins.py github-env >> "$GITHUB_ENV"` exports each pin. |
 | `ui-diagnostics.toml` | The UI diagnostics each OS runs, in order. |
 | `run-ui-diagnostics.py` | Runs the Linux or macOS list; prints the Windows names. |
@@ -19,29 +19,15 @@ later, for `tomllib`.
 
 ## Pins
 
-```toml
-format = 1
-
-[cleat]
-env = "CLEAT_REV"            # variable the workflows read, as ${{ env.CLEAT_REV }}
-repo = "flotilla-org/cleat"  # the repository the commit is in
-rev = "c88692aa…"            # full 40-character lower-case commit
-track = "manual"             # how the pin moves; "manual" is the only policy
-```
-
-`pins.py` fails if the file is missing, a `rev` is not 40 lower-case hex
-characters, two pins share an `env` name, or a key is missing or unknown.
-
-To bump a pin, change its `rev` and update the comment under it to say what the
-new commit brings (ABI, protocol, rollout constraints). Locally, check out the
-sibling repository at the same commit (`WHEELHOUSE_CLEAT_DIR`,
-`WHEELHOUSE_JACKSTAY_DIR`) and build. No workflow changes.
-
-Binnacle is not pinned here. Cargo pins it: `binnacle-core`, `binnacle-ffi`
-and `binnacle-memory` (with the `binnacle-described*`, `binnacle-format` and `binnacle-testkit` crates) are git dependencies on binnacle's `main` branch in
-`Cargo.toml`, and `Cargo.lock` holds the commit, as for rigging (rigging's README
-says why). Move it with `cargo update -p binnacle-core --precise <commit>`. Tool versions (Zig, Python, Node) are still in the
-workflows.
+Cleat, Jackstay and Binnacle are directories of this tree, and the build jobs build
+the `../cleat` and `../jackstay` beside `wheelhouse/`, so no revision needs bumping to
+move one: change the sibling directory in the same PR. `pins.toml` still names a Cleat
+and a Jackstay commit, and `pins.py` still exports them to `$GITHUB_ENV` as `CLEAT_REV`
+and `JACKSTAY_REV`, but no step of `wheelhouse-build.yml` reads those variables, so they
+do not select what is built. Cargo takes `binnacle-core`, `binnacle-ffi` and
+`binnacle-memory` (with the `binnacle-described*`, `binnacle-format` and
+`binnacle-testkit` crates) from `binnacle/` as path dependencies. Tool versions (Zig,
+Python, Node) are in the workflows.
 
 ## UI diagnostics
 

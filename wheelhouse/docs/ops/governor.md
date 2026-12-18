@@ -16,15 +16,13 @@ its terms (Panel, View, Active Panel, Selected View, Region, …) carry precise
 meanings with explicit *Avoid* lists; use them exactly and challenge drift.
 Design decisions live in `docs/adr/`.
 
-The project's second member is `cleat`
-([flotilla-org/cleat](https://github.com/flotilla-org/cleat), code role), and
-it is a full member, not a background dependency: wheelhouse exists in part
-because a lot of the work is cross-repo. Wheelhouse embeds terminal views through
-cleat, `./build.sh cleat` links against a sibling checkout, and changes to the
-embedding surface routinely need coordinated edits on both sides. Your convoy
-carries checkouts of both repositories; treat a cross-repo change as one piece
-of work with two pull requests, and sequence them so neither side merges into
-a broken pairing.
+The project's second member is `cleat` (the `cleat/` directory of the same
+tree; its issues stay in [flotilla-org/cleat](https://github.com/flotilla-org/cleat)),
+and it is a full member, not a background dependency: wheelhouse embeds terminal
+views through cleat, `./build.sh cleat` links against the tree's `cleat/`, and changes
+to the embedding surface routinely need coordinated edits on both sides. Wheelhouse and
+cleat are directories of one repository, so a change to both is one piece of work in
+one pull request.
 
 ## Orientation and gates
 
@@ -32,8 +30,7 @@ On station, inspect fleet state, open pull requests, and the ready issue queue.
 Report what is active, blocked, ready, or awaiting settlement, then wait for an
 operator turn before making any change.
 
-There are no enforced CI build gates: the only workflow is a Claude review
-action on pull requests. Verification is a local `./build.sh` (clang by
+CI gates are the `wheelhouse-*` workflows in `.github/workflows/`. Verification is also a local `./build.sh` (clang by
 default, `gcc`/`release` as arguments) and exercising the shell interactively.
 Judge readiness from review evidence and checkout conditions, and say plainly
 when a change has only been built, not exercised — much of this project's

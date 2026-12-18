@@ -26,9 +26,10 @@ Everything happens over HTTP-over-UDS — same protocol Firecracker uses for VM 
 Recommended sequence: build the bundle, install it (helper + daemon + CLI go in one place under launchd's control), then run `porthole onboard` against the installed daemon to grant TCC.
 
 ```sh
-git clone https://github.com/flotilla-org/porthole
-cd porthole
-cargo build --workspace --release
+git clone https://github.com/flotilla-org/flotilla
+cd flotilla
+# Builds Porthole's own packages and the Swift helper, then assembles the bundle
+# under the tree's target directory.
 cargo xtask bundle --platform macos --release
 
 # 1. Install: copies Porthole.app to /Applications, symlinks the CLI into
@@ -71,7 +72,7 @@ The daemon listens on a UDS under `$XDG_RUNTIME_DIR/porthole/porthole.sock` (or 
 If you just want the CLI to poke at a daemon someone else is running:
 
 ```sh
-cargo install --git https://github.com/flotilla-org/porthole porthole --locked
+cargo install --git https://github.com/flotilla-org/flotilla porthole --locked
 ```
 
 This lands `porthole` in `~/.cargo/bin/`. **The daemon (`portholed`) must still be launched from the `.app` bundle, normally by `PortholeHelper`** — TCC keys off bundle identity, so a daemon started from `~/.cargo/bin/portholed` would have no stable identity for grants and prompts would re-fire on every cargo install.
