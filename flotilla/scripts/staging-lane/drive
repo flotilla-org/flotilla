@@ -16,10 +16,23 @@ One pass (`drive --config FILE`), run by a timer on the build host (`setup-drive
    lane's publish configuration), and waits for every lane host's scenario result for that
    generation. A missing result by the deadline is a failure.
 
+4. With `"promote": true`, a batch that passed on every lane host promotes itself: each of its pull
+   requests, in batch order, is squash-merged into the base through the forge, naming the head the
+   batch tested, so a head that moved since is refused by the forge as well as by the driver. One
+   that is no longer open, is a draft, has a different head or whose checks are not green is
+   skipped, with a comment on it saying why; the rest still merge.
+5. A batch that failed merges nothing. Its pull requests are held: with more than one, the next
+   batch narrows to the first half of them (bisecting, so the half that passes promotes and the
+   other half is batched again); a failing batch of one names that pull request as the suspect,
+   which says so in a comment and is left out until its head changes. A failing batch of none
+   means the base itself fails, which names no pull request.
+
 Each tested commit appends one JSON line to `<state_dir>/batches.jsonl`: the commit, the base, the
 pull requests in it and those left out (with why), the generation, the channel mode, each host's
-result and the times. With an `ntfy` section the same pass or fail is posted to its topic.
-A pass that finds nothing new does nothing. Passes never overlap (a lock in `state_dir`).
+result and the times. Each promotion and each hold appends one more (`"kind": "promotion"` or
+`"hold"`), and a dated line to the `decisions` file. With an `ntfy` section the same pass or fail is
+posted to its topic. A pass that finds nothing new does nothing. Passes never overlap (a lock in
+`state_dir`).
 
 Usage:
   drive --config FILE [--dry-run]
@@ -29,14 +42,23 @@ Usage:
 The configuration (JSON):
 
   {
-    "repository": "flotilla-org/flotilla",        # on GitHub; gh's login pushes `branch`
+    "repository": "flotilla-org/flotilla",        # the code, on GitHub; gh's login pushes `branch`
     "branch": "staging", "base": "main",
+    "forge": {"kind": "github"},                  # where pull requests are read, merged and commented on (default)
+    "promote": false,                             # squash-merge a passing batch's pull requests
+    "decisions": "~/.local/state/staging-lane-driver/decisions.md",   # each promotion and hold, one dated line
     "work": "/srv/scratch/flotilla-repos/staging-lane/w",   # build-generation --work
     "publish": "~/.config/flotilla/staging-lane-publish.json",
     "state_dir": "~/.local/state/staging-lane-driver",
     "result_minutes": 45,
     "ntfy": {"url": "https://ntfy.lab.flotilla.work", "topic": "staging-lane", "token_file": "..."}   # optional
   }
+
+A rehearsal forge is a Forgejo API (the fake forge) whose pull requests' heads are commits of the
+GitHub repository, reached on the host that holds its token, which never leaves that host:
+
+    "forge": {"kind": "forgejo", "api": "http://127.0.0.1:3453/rehearsal/api/v1",
+              "repository": "flotilla-org/flotilla", "token_file": "~/rehearsal/token", "via": "udder"}
 """
 
 import argparse
@@ -103,6 +125,144 @@ def green(repository, sha):
     return True, ""
 
 
+class GitHub:
+    """Pull requests on GitHub, through gh's login."""
+
+    kind = "github"
+
+    def __init__(self, config):
+        self.repository = config["repository"]
+
+    def open_pulls(self, base):
+        pulls = gh_json(f"repos/{self.repository}/pulls?state=open&base={base}&per_page=100")
+        return [{"number": p["number"], "head": p["head"]["sha"], "title": p["title"], "draft": bool(p.get("draft"))} for p in pulls]
+
+    def pull(self, number):
+        p = gh_json(f"repos/{self.repository}/pulls/{number}")
+        state = "merged" if p.get("merged") else p["state"]
+        return {"number": number, "head": p["head"]["sha"], "draft": bool(p.get("draft")), "state": state,
+                "merge_commit": p.get("merge_commit_sha") if p.get("merged") else None}
+
+    def green(self, sha):
+        return green(self.repository, sha)
+
+    def merge(self, number, head):
+        result = run(["gh", "pr", "merge", str(number), "--squash", "--match-head-commit", head, "-R", self.repository],
+                     check=False, capture_output=True, text=True)
+        if result.returncode != 0:
+            lines = (result.stderr or result.stdout).strip().splitlines()
+            return False, lines[-1] if lines else "gh pr merge failed"
+        return True, self.pull(number).get("merge_commit")
+
+    def comment(self, number, body):
+        run(["gh", "pr", "comment", str(number), "-R", self.repository, "--body-file", "-"],
+            input=body, capture_output=True, text=True)
+
+
+# Runs where the Forgejo token is: one API request. The token goes to curl through its config on
+# stdin, never on a command line.
+FORGEJO_REQUEST = r'''
+set -euo pipefail
+file=$1
+if [[ $file == "~/"* ]]; then file="$HOME/${file#\~/}"; fi
+data=()
+if [[ -n ${4:-} ]]; then data=(-H 'Content-Type: application/json' --data-binary "$4"); fi
+{ printf 'header = "Authorization: token '; tr -d '\n' < "$file"; printf '"\n'; } \
+  | curl -sS -K - -X "$2" -H 'Accept: application/json' "${data[@]}" -w '\n%{http_code}' "$3"
+'''
+
+
+class Forgejo:
+    """Pull requests on a Forgejo API (the fake forge, for rehearsals): their heads are commits of
+    the code repository, so a batch fetches them from there."""
+
+    kind = "forgejo"
+
+    def __init__(self, config):
+        forge = config["forge"]
+        self.api = forge["api"].rstrip("/")
+        self.repository = forge["repository"]
+        self.token_file = forge["token_file"]
+        self.via = forge.get("via")
+
+    def request(self, method, path, body=None):
+        arguments = ["bash", "-c", FORGEJO_REQUEST, "forgejo", self.token_file, method, f"{self.api}/repos/{self.repository}{path}",
+                     json.dumps(body) if body is not None else ""]
+        command = ["ssh", "-o", "BatchMode=yes", self.via, shlex.join(arguments)] if self.via else arguments
+        output = run(command, capture_output=True, text=True).stdout
+        text, _, status = output.rpartition("\n")
+        return int(status), (json.loads(text) if text.strip() else None)
+
+    def open_pulls(self, base):
+        pulls, page = [], 1
+        while True:
+            status, batch = self.request("GET", f"/pulls?state=open&limit=50&page={page}")
+            if status != 200:
+                raise RuntimeError(f"listing pull requests answered {status}: {batch}")
+            if not batch:
+                break
+            pulls += batch
+            page += 1
+        return [{"number": p["number"], "head": p["head"]["sha"], "title": p["title"], "draft": bool(p.get("draft"))}
+                for p in pulls if p["base"]["ref"] == base]
+
+    def pull(self, number):
+        status, p = self.request("GET", f"/pulls/{number}")
+        if status != 200:
+            raise RuntimeError(f"reading #{number} answered {status}: {p}")
+        state = "merged" if p.get("merged") else p["state"]
+        return {"number": number, "head": p["head"]["sha"], "draft": bool(p.get("draft")), "state": state,
+                "merge_commit": p.get("merge_commit_sha") if p.get("merged") else None}
+
+    def green(self, sha):
+        status, combined = self.request("GET", f"/commits/{sha}/status")
+        if status != 200:
+            return False, f"its status answered {status}"
+        state = combined.get("state") or ""
+        if not state or not combined.get("total_count"):
+            return False, "no check runs"
+        if state == "pending":
+            return False, "checks running"
+        if state != "success":
+            return False, f"checks not green: {state}"
+        return True, ""
+
+    def merge(self, number, head):
+        status, answer = self.request("POST", f"/pulls/{number}/merge", {"Do": "squash", "head_commit_id": head})
+        if status != 200:
+            message = answer.get("message") if isinstance(answer, dict) else answer
+            return False, f"the forge answered {status}: {message}"
+        return True, self.pull(number).get("merge_commit")
+
+    def comment(self, number, body):
+        status, answer = self.request("POST", f"/issues/{number}/comments", {"body": body})
+        if status != 201:
+            log(f"commenting on #{number} answered {status}: {answer}")
+
+
+def forge_for(config):
+    kind = config.get("forge", {}).get("kind", "github")
+    return {"github": GitHub, "forgejo": Forgejo}[kind](config)
+
+
+def holds_path(state):
+    return state / "holds.json"
+
+
+def load_holds(state):
+    """What earlier failures hold back: `narrow`, the only pull requests the next batch may take
+    while a failure is bisected, and `suspects`, pull requests a failing batch of one named, each
+    with the head it failed at."""
+    path = holds_path(state)
+    return json.loads(path.read_text()) if path.exists() else {"suspects": {}}
+
+
+def save_holds(state, holds):
+    path = holds_path(state)
+    path.with_suffix(".new").write_text(json.dumps(holds, indent=2, sort_keys=True) + "\n")
+    path.with_suffix(".new").replace(path)
+
+
 def prepare_checkout(state, repository, base, branch):
     checkout = state / "checkout"
     if not (checkout / ".git").is_dir():
@@ -119,23 +279,36 @@ def batch_trailer(message):
     return None
 
 
-def make_batch(checkout, config):
+def make_batch(checkout, config, forge, holds):
     """Merges the green pull requests onto the base. Returns (batch commit, included, left out)."""
-    repository, base = config["repository"], config["base"]
-    pulls = gh_json(f"repos/{repository}/pulls?state=open&base={base}&per_page=100")
+    base = config["base"]
     included, left_out = [], []
     candidates = []
-    for pull in sorted(pulls, key=lambda p: p["number"]):
-        entry = {"number": pull["number"], "head": pull["head"]["sha"], "title": pull["title"]}
-        if pull.get("draft"):
+    suspects, narrow = holds.setdefault("suspects", {}), holds.get("narrow")
+    for pull in sorted(forge.open_pulls(base), key=lambda p: p["number"]):
+        entry = {"number": pull["number"], "head": pull["head"], "title": pull["title"]}
+        if pull["draft"]:
             continue
-        ok, why = green(repository, entry["head"])
+        suspect = suspects.get(str(entry["number"]))
+        if suspect and suspect["head"] == entry["head"]:
+            left_out.append({**entry, "reason": f"suspected of failing staging batch {suspect['batch'][:12]}; held until its head changes"})
+            continue
+        if suspect:
+            del suspects[str(entry["number"])]
+        if narrow is not None and entry["number"] not in narrow["pulls"]:
+            left_out.append({**entry, "reason": f"held while staging batch {narrow['batch'][:12]}'s failure is narrowed down"})
+            continue
+        ok, why = forge.green(entry["head"])
         if not ok:
             left_out.append({**entry, "reason": why})
             continue
         candidates.append(entry)
     if candidates:
-        git(checkout, "fetch", "-q", "origin", *[f"+refs/pull/{p['number']}/head:refs/lane/pull/{p['number']}" for p in candidates])
+        # GitHub serves each pull request's head; a rehearsal forge's heads are commits of this
+        # repository, fetched by name.
+        refspecs = [f"+refs/pull/{p['number']}/head:refs/lane/pull/{p['number']}" if forge.kind == "github"
+                    else f"+{p['head']}:refs/lane/pull/{p['number']}" for p in candidates]
+        git(checkout, "fetch", "-q", "origin", *refspecs)
     git(checkout, "checkout", "-q", "--detach", "--force", f"origin/{base}")
     identity = ["-c", "user.name=staging lane", "-c", "user.email=staging-lane@lab.flotilla.work"]
     for entry in candidates:
@@ -310,6 +483,110 @@ def finish(config, state, record):
     return record
 
 
+def now_text():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def record_decision(config, state, entry, line):
+    with open(state / "batches.jsonl", "a") as journal:
+        journal.write(json.dumps(entry, sort_keys=True) + "\n")
+    decisions = config.get("decisions")
+    if decisions:
+        path = Path(decisions).expanduser()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M")
+        with open(path, "a") as file:
+            file.write(f"- {stamp} UTC — {line}\n")
+    log(line)
+
+
+def promote(config, state, forge, record):
+    """Squash-merges each pull request of a passed batch that still holds the head the batch tested."""
+    commit, hosts = record["commit"], ", ".join(sorted(record.get("hosts", {})))
+    outcomes = []
+    for tested in record["pulls"]:
+        number, head = tested["number"], tested["head"]
+        current = forge.pull(number)
+        why = None
+        if current["state"] == "merged":
+            outcomes.append({"number": number, "head": head, "merged": False, "reason": "already merged"})
+            continue
+        if current["state"] != "open":
+            why = f"it is {current['state']}"
+        elif current["head"] != head:
+            why = f"its head moved from {head[:12]} to {current['head'][:12]} after the batch tested it"
+        elif current["draft"]:
+            why = "it became a draft"
+        else:
+            ok, reason = forge.green(head)
+            if not ok:
+                why = reason
+        if why is None:
+            merged, detail = forge.merge(number, head)
+            if merged:
+                outcomes.append({"number": number, "head": head, "merged": True, "merge_commit": detail})
+                continue
+            why = f"the merge was refused ({detail})"
+        forge.comment(number, f"The staging lane did not merge this pull request: {why}.\n\n"
+                              f"Staging batch {commit} passed on {hosts} (generation {record.get('generation')}) with this "
+                              f"pull request at {head}. A later batch tests it again once it is green.")
+        outcomes.append({"number": number, "head": head, "merged": False, "reason": why})
+    entry = {"kind": "promotion", "time": now_text(), "commit": commit, "generation": record.get("generation"),
+             "forge": forge.kind, "repository": forge.repository, "base": record["base"], "pulls": outcomes}
+    merged = [f"#{o['number']} ({o['head'][:12]})" + (f" as {o['merge_commit'][:12]}" if o.get("merge_commit") else "")
+              for o in outcomes if o["merged"]]
+    skipped = [f"#{o['number']}: {o['reason']}" for o in outcomes if not o["merged"]]
+    record_decision(config, state, entry,
+                    f"staging lane promoted batch {commit[:12]} into {config['base']} ({forge.kind} {forge.repository}): "
+                    f"merged {', '.join(merged) or 'nothing'}" + (f"; skipped {'; '.join(skipped)}" if skipped else ""))
+    return entry
+
+
+def hold(config, state, forge, record, holds):
+    """A failed batch merges nothing; it narrows the next batch, or names its one pull request."""
+    commit, pulls = record["commit"], record["pulls"]
+    numbers = [p["number"] for p in pulls]
+    entry = {"kind": "hold", "time": now_text(), "commit": commit, "held": numbers,
+             "reason": record.get("reason") or {h: r for h, r in record.get("hosts", {}).items() if not r["passed"]}}
+    if not pulls:
+        holds.pop("narrow", None)
+        entry["suspect"] = None
+        line = f"staging batch {commit[:12]} ({config['base']} alone) failed: nothing to blame on a pull request; merged nothing"
+    elif len(pulls) == 1:
+        suspect = pulls[0]
+        holds.pop("narrow", None)
+        holds.setdefault("suspects", {})[str(suspect["number"])] = {"head": suspect["head"], "batch": commit}
+        entry["suspect"] = suspect["number"]
+        forge.comment(suspect["number"], f"Staging batch {commit} held only this pull request (at {suspect['head']}) on "
+                                         f"{config['base']} and failed, so the staging lane holds it out of its batches "
+                                         f"until its head changes. Nothing was merged.")
+        line = f"staging batch {commit[:12]} failed with only #{suspect['number']}: it is the suspect, held until its head changes; merged nothing"
+    else:
+        half = numbers[: len(numbers) // 2]
+        holds["narrow"] = {"batch": commit, "pulls": half}
+        entry["next"] = half
+        line = (f"staging batch {commit[:12]} failed holding {', '.join('#%d' % n for n in numbers)}: merged nothing; "
+                f"the next batch narrows to {', '.join('#%d' % n for n in half)}")
+    save_holds(state, holds)
+    record_decision(config, state, entry, line)
+    return entry
+
+
+def conclude(config, state, forge, record):
+    """What a tested batch does next: a pass promotes it (if enabled) and ends any narrowing; a
+    failure holds its pull requests."""
+    if record["kind"] != "batch":
+        return
+    holds = load_holds(state)
+    if record["passed"]:
+        if holds.pop("narrow", None) is not None:
+            save_holds(state, holds)
+        if config.get("promote") and record["pulls"]:
+            promote(config, state, forge, record)
+    else:
+        hold(config, state, forge, record, holds)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--config", required=True)
@@ -324,15 +601,19 @@ def main():
     except BlockingIOError:
         log("another pass is running")
         return
+    forge = forge_for(config)
     checkout = prepare_checkout(state, config["repository"], config["base"], config["branch"])
     tested = (state / "tested").read_text().strip() if (state / "tested").exists() else ""
     staging = git(checkout, "rev-parse", f"origin/{config['branch']}").stdout.strip()
     if staging != tested:
         log(f"{config['branch']} is at {staging[:12]}, untested")
         if not args.dry_run:
-            test_commit(checkout, config, state, staging)
+            conclude(config, state, forge, test_commit(checkout, config, state, staging))
         return
-    batch, included, left_out = make_batch(checkout, config)
+    holds = load_holds(state)
+    batch, included, left_out = make_batch(checkout, config, forge, holds)
+    if not args.dry_run:
+        save_holds(state, holds)  # a suspect whose head changed is released
     log(f"batch: {config['base']} + {', '.join('#%d' % p['number'] for p in included) or 'no pull requests'}"
         + "".join(f"; left out #{p['number']} ({p['reason']})" for p in left_out))
     tip = push_batch(checkout, config, batch, included, left_out, args.dry_run)
@@ -340,7 +621,7 @@ def main():
         if not args.dry_run:
             log(f"nothing new: {config['branch']} {staging[:12]} holds the current batch")
         return
-    test_commit(checkout, config, state, tip)
+    conclude(config, state, forge, test_commit(checkout, config, state, tip))
 
 
 if __name__ == "__main__":

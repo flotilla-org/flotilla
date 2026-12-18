@@ -238,3 +238,17 @@ pub(crate) fn review(urls: &Urls<'_>, number: u64, review: &Review) -> Value {
         "pull_request_url": format!("{}/pulls/{number}", urls.web()),
     })
 }
+
+/// Forgejo's `Comment`, as it answers a comment created on an issue or pull request.
+pub(crate) fn comment(urls: &Urls<'_>, number: u64, comment: &crate::model::Comment) -> Value {
+    json!({
+        "id": comment.id,
+        "user": user(&comment.user),
+        "body": comment.body,
+        "created_at": time(comment.created_at),
+        "updated_at": time(comment.created_at),
+        "html_url": format!("{}/issues/{number}#issuecomment-{}", urls.web(), comment.id),
+        "issue_url": format!("{}/issues/{number}", urls.web()),
+        "pull_request_url": "",
+    })
+}

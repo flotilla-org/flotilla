@@ -129,6 +129,7 @@ enum Route<'a> {
     Pulls(RepoRef),
     Pull(RepoRef, u64),
     PullMerge(RepoRef, u64),
+    IssueComments(RepoRef, u64),
     PullReviews(RepoRef, u64),
     CommitStatus(RepoRef, &'a str),
     Issues(RepoRef),
@@ -195,7 +196,7 @@ impl Call<'_> {
                 if !MERGE_STYLES.contains(&body.style.as_str()) {
                     return Err(Failure::refuse(StatusCode::UNPROCESSABLE_ENTITY, format!("merge style `{}` is unknown", body.style)));
                 }
-                self.forge.merge(&repo, number, &body.style, None)?;
+                self.forge.merge_at(&repo, number, &body.style, None, body.head_commit_id.as_deref())?;
                 let mut response = Response::new(Body::empty());
                 *response.status_mut() = StatusCode::OK;
                 Ok(response)
@@ -217,6 +218,12 @@ impl Call<'_> {
                 Ok(json_response(StatusCode::OK, &render::combined_status(&self.urls(&repo)?.as_urls(), sha, status)))
             }
             (Method::GET, Route::Issues(repo)) => self.list_issues(&repo, &query),
+            (Method::POST, Route::IssueComments(repo, number)) => {
+                query.only(&[])?;
+                let body: CreateIssueCommentOption = self.json_body()?;
+                let comment = self.forge.comment_as(&repo, number, None, &body.body)?;
+                Ok(json_response(StatusCode::CREATED, &render::comment(&self.urls(&repo)?.as_urls(), number, &comment)))
+            }
             (Method::GET, Route::Issue(repo, number)) => {
                 query.only(&[])?;
                 let item = self.forge.item(&repo, number)?;
@@ -241,6 +248,7 @@ impl Call<'_> {
             ["repos", owner, name, "commits", reference, "status"] => Route::CommitStatus(repo(owner, name), reference),
             ["repos", owner, name, "issues"] => Route::Issues(repo(owner, name)),
             ["repos", owner, name, "issues", number] => Route::Issue(repo(owner, name), parse_number(number)?),
+            ["repos", owner, name, "issues", number, "comments"] => Route::IssueComments(repo(owner, name), parse_number(number)?),
             _ => Route::Unknown(self.path),
         };
         Ok((forge, route))
@@ -480,10 +488,19 @@ struct EditPullOption {
     state: Option<String>,
 }
 
-/// Forgejo's `MergePullRequestOption`, limited to the merge style.
+/// Forgejo's `MergePullRequestOption`, limited to the merge style and the head it must still have.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MergePullOption {
     #[serde(rename = "Do")]
     style: String,
+    #[serde(default)]
+    head_commit_id: Option<String>,
+}
+
+/// Forgejo's `CreateIssueCommentOption`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateIssueCommentOption {
+    body: String,
 }

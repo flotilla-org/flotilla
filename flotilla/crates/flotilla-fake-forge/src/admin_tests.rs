@@ -86,6 +86,19 @@ impl Harness {
         reply
     }
 
+    /// A Forgejo API write with a JSON body, as a driver sends it.
+    async fn api_send(&self, method: Method, path: &str, body: Value) -> Reply {
+        let request = http::Request::builder()
+            .method(method)
+            .uri(format!("{API}{path}"))
+            .header("authorization", format!("token {GITHUB_TOKEN}"))
+            .header("accept", "application/json")
+            .header("content-type", "application/json")
+            .body(Body::from(serde_json::to_vec(&body).expect("JSON")))
+            .expect("request");
+        Self::send(&self.api, request).await
+    }
+
     async fn open_pull(&self, head: &str) -> u64 {
         let reply =
             self.post(&format!("{REPO}/pulls"), Some(json!({"head": head, "base": "main", "title": format!("Work on {head}")}))).await;
@@ -482,4 +495,38 @@ fn tokens_match_only_the_expected_token(tc: hegel::TestCase) {
     };
     let (presented, expected) = (draw(&tc), draw(&tc));
     assert_eq!(crate::api::tokens_match(&presented, &expected), presented == expected);
+}
+
+// Behaviour: a scenario driver moves a pull request's head to a commit it names, so the pull
+// request holds a real commit a lane can fetch and build. A merge that names the head it tested
+// merges only while that is still the head: an older one is refused with Forgejo's 409 and leaves
+// the pull request open. A comment posted through the API is the token owner's and counts.
+#[tokio::test]
+async fn a_merge_names_its_head_and_a_driver_comments() {
+    let harness = Harness::new();
+    let number = harness.open_pull("feature").await;
+    let pull = format!("{REPO}/pulls/{number}");
+    let tested = "1111111111111111111111111111111111111111";
+    let moved = harness.post(&format!("{pull}/push"), Some(json!({"sha": tested}))).await;
+    assert_eq!(moved.status, StatusCode::OK, "{}", moved.body);
+    assert_eq!(harness.api_get(&format!("/pulls/{number}")).await.body["head"]["sha"], tested);
+    let refused = harness.post(&format!("{pull}/push"), Some(json!({"sha": "not-a-commit"}))).await;
+    assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let later = "2222222222222222222222222222222222222222";
+    harness.post(&format!("{pull}/push"), Some(json!({"sha": later}))).await;
+    let stale = harness.api_send(Method::POST, &format!("/pulls/{number}/merge"), json!({"Do": "squash", "head_commit_id": tested})).await;
+    assert_eq!(stale.status, StatusCode::CONFLICT, "{}", stale.body);
+    assert_eq!(harness.api_get(&format!("/pulls/{number}")).await.body["state"], "open");
+
+    let comment =
+        harness.api_send(Method::POST, &format!("/issues/{number}/comments"), json!({"body": "moved after the batch tested it"})).await;
+    assert_eq!(comment.status, StatusCode::CREATED, "{}", comment.body);
+    assert_eq!(comment.body["user"]["login"], "rehearsal");
+    assert_eq!(harness.api_get(&format!("/pulls/{number}")).await.body["comments"], 1);
+
+    let merged = harness.api_send(Method::POST, &format!("/pulls/{number}/merge"), json!({"Do": "squash", "head_commit_id": later})).await;
+    assert_eq!(merged.status, StatusCode::OK, "{}", merged.body);
+    let read = harness.api_get(&format!("/pulls/{number}")).await;
+    assert_eq!((read.body["state"].as_str(), read.body["merged"].as_bool()), (Some("closed"), Some(true)));
 }
