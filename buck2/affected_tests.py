@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Print the Buck test targets a change between two commits can affect (#4884).
 
-    buck/affected_tests.py <base> <head>      # one target per line
+    buck2/affected_tests.py <base> <head>      # one target per line
 
 Every test target that depends, directly or transitively, on a file the diff
 touches is printed: Buck's `owner()` maps each changed file to the targets
@@ -15,7 +15,7 @@ fixture), so it selects every test above its project, as a changed BUCK does.
 Renames are read as a deletion and an addition, so a file moved out of a glob
 counts as deleted from its old project.
 
-Targets listed in buck/not-under-buck.txt (tests that run Cargo themselves
+Targets listed in buck2/not-under-buck.txt (tests that run Cargo themselves
 or rely on Cargo's target/ layout) are left out; `--all` prints every test
 target but those.
 
@@ -28,7 +28,7 @@ import subprocess
 import sys
 
 # Paths whose change can alter every target.
-GLOBAL = (".buckconfig", ".cargo/", ".buckroot", ".buckversion", "reindeer.toml", "rust-toolchain.toml", "toolchains/", "buck/", "third-party/", "BUCK")
+GLOBAL = (".buckconfig", ".cargo/", ".buckroot", ".buckversion", "reindeer.toml", "rust-toolchain.toml", "toolchains/", "buck2/", "third-party/", "BUCK")
 TESTS = 'kind("rust_test", {})'
 NOT_UNDER_BUCK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "not-under-buck.txt")
 

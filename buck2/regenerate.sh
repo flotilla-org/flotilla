@@ -3,13 +3,13 @@
 # one Cargo.lock. Run after changing a Cargo.toml or Cargo.lock; it takes
 # seconds once crates are fetched.
 #
-#   buck/regenerate.sh          # rewrite third-party/ and the projects' BUCK files
-#   buck/regenerate.sh --check  # also fail if that changed anything (CI)
+#   buck2/regenerate.sh          # rewrite third-party/ and the projects' BUCK files
+#   buck2/regenerate.sh --check  # also fail if that changed anything (CI)
 #
 # Cargo only resolves and fetches here: `cargo metadata --locked` reads the
 # lock, Reindeer buckifies third-party/Cargo.toml (seeded with the root lock,
-# so every crate keeps the root lock's version), and buck/gen_first_party.py
-# writes the first-party targets. Needs reindeer on PATH (buck/fetch-tools.sh).
+# so every crate keeps the root lock's version), and buck2/gen_first_party.py
+# writes the first-party targets. Needs reindeer on PATH (buck2/fetch-tools.sh).
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -23,7 +23,7 @@ trap 'rm -rf "$work"' EXIT
 cargo metadata --format-version 1 --locked > "$work/meta.json"
 cargo metadata --format-version 1 --locked --all-features > "$work/meta-all.json"
 
-python3 buck/gen_third_party.py "$work/meta.json" "$work/renames.json" "$work/meta-all.json" > third-party/Cargo.toml
+python3 buck2/gen_third_party.py "$work/meta.json" "$work/renames.json" "$work/meta-all.json" > third-party/Cargo.toml
 cp Cargo.lock third-party/Cargo.lock
 reindeer buckify 2>&1 | tee "$work/reindeer.log"
 # A new crate's build script needs a fixup before Buck can build it; Reindeer
@@ -32,12 +32,12 @@ if grep -q 'does not say what to do with it' "$work/reindeer.log"; then
   echo "Add the fixups Reindeer names above under third-party/fixups/, then run this again." >&2
   exit 1
 fi
-python3 buck/gen_opt_levels.py Cargo.toml third-party/Cargo.lock > third-party/opt_levels.bzl
-python3 buck/gen_first_party.py "$work/meta.json" "$work/renames.json" "$work/meta-all.json"
+python3 buck2/gen_opt_levels.py Cargo.toml third-party/Cargo.lock > third-party/opt_levels.bzl
+python3 buck2/gen_first_party.py "$work/meta.json" "$work/renames.json" "$work/meta-all.json"
 
 if $check; then
   if ! git diff --exit-code --stat -- third-party '*/BUCK'; then
-    echo "Generated Buck files are stale: run buck/regenerate.sh and commit the result." >&2
+    echo "Generated Buck files are stale: run buck2/regenerate.sh and commit the result." >&2
     exit 1
   fi
   untracked="$(git ls-files --others --exclude-standard -- third-party '*/BUCK')"
