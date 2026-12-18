@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [main]
+    branches: [main, staging]
 
 permissions:
   contents: read
@@ -13,9 +13,13 @@ jobs:
   select:
     name: 'cleat: select'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read  # the ci:macos label, read live
     outputs:
       selected: ${{ steps.gate.outputs.selected }}
       packages: ${{ steps.gate.outputs.packages }}
+      macos: ${{ steps.gate.outputs.macos }}
     defaults:
       run:
         working-directory: .
@@ -26,6 +30,8 @@ jobs:
       - id: gate
         env:
           EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
         run: bash flotilla/ci/affected/select-project.sh cleat
 
   fmt:
@@ -163,7 +169,7 @@ jobs:
     needs:
       - select
       - fmt
-    if: needs.select.outputs.selected == 'true'
+    if: needs.select.outputs.selected == 'true' && needs.select.outputs.macos == 'true'
     defaults:
       run:
         working-directory: cleat

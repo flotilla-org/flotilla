@@ -459,16 +459,80 @@ class TreeGate(unittest.TestCase):
         for file, expected in (
                 ("rigging/crates/rigging-tls/src/lib.rs", {"rigging", "flotilla"}),
                 ("flotilla/crates/flotilla-core/src/lib.rs", {"flotilla"}),
-                ("flotilla/docs/notes.md", {"flotilla"}),
+                ("flotilla/docs/notes.md", set()),
                 ("cleat/crates/cleat/src/main.rs", {"cleat", "wheelhouse", "katzensteg", "flotilla", "rigging"}),
                 ("cleat/tools/prepare-ghostty-vt.sh", {"cleat", "wheelhouse", "katzensteg", "flotilla", "rigging"}),
                 ("jackstay/crates/jackstay/include/jackstay.h", {"jackstay", "wheelhouse", "katzensteg"}),
                 ("binnacle/crates/binnacle/src/lib.rs", {"binnacle", "wheelhouse"}),
                 ("katzensteg/src/main.zig", {"katzensteg"}),
-                ("spyglass/README.md", {"spyglass"}),
+                ("spyglass/README.md", set()),
+                ("spyglass/src/main.rs", {"spyglass"}),
                 ("README.md", set())):
             with self.subTest(file=file):
                 self.assertEqual(self.selected([file]), expected)
+
+    def test_documentation_runs_no_project_unless_compiled_in_or_read(self):
+        for files, expected in (
+                (["cleat/README.md", "flotilla/docs/guide.md", "AGENTS.md", "wheelhouse/docs/shot.png"], set()),
+                (["cleat/docs/design/evidence.cast"], {"cleat", "wheelhouse", "katzensteg", "flotilla", "rigging"}),
+                (["jackstay/crates/jackstay/src/templates/brief.md"], {"jackstay", "wheelhouse", "katzensteg"}),
+                (["wheelhouse/crates/wheelhouse-core/src/fixtures/gfm.md"], {"wheelhouse"}),
+                (["binnacle/crates/binnacle/tests/data/desc-hosts.md"], {"binnacle", "wheelhouse"}),
+                (["flotilla/docs/notes.md", "binnacle/crates/binnacle/src/lib.rs"], {"binnacle", "wheelhouse"})):
+            with self.subTest(files=files):
+                self.assertEqual(self.selected(files), expected)
+        reads = module.Reads(set(), {"flotilla/docs/ledger.md": {"flotilla-core"}})
+        self.assertTrue(module.gate(tree(), ["flotilla/docs/ledger.md"], "flotilla", reads, TREE_PROJECTS)[0])
+
+    def macos(self, changed, diff=""):
+        metadata = tree()
+        return {project for project in TREE_PROJECTS
+                if module.macos(metadata, changed, project, projects=TREE_PROJECTS, diff=diff)}
+
+    def test_non_pull_request_events_run_every_macos_job(self):
+        self.assertEqual(self.macos(None), TREE_PROJECTS)
+
+    def test_macos_jobs_run_for_macos_relevant_changes_that_reach_the_project(self):
+        for files, expected in (
+                (["cleat/docs/guide.md", "porthole/docs/x.md"], set()),
+                (["porthole/apps/macos/PortholeHelper/main.swift"], {"porthole"}),
+                (["porthole/crates/porthole-adapter-macos/src/lib.rs"], {"porthole"}),
+                (["porthole/crates/xtask/tests/macos_bundle.rs"], {"porthole"}),
+                (["binnacle/crates/binnacle/build.rs"], {"binnacle", "wheelhouse"}),
+                (["jackstay/crates/jackstay/src/native/shim.c"], {"jackstay", "wheelhouse", "katzensteg"}),
+                (["cleat/crates/cleat/src/fd_transfer.rs"], {"cleat"}),
+                (["wheelhouse/native/build.sh"], {"wheelhouse"}),
+                (["rigging/crates/rigging-tls/src/lib.rs", "binnacle/crates/binnacle/src/lib.rs"], set()),
+                (["flotilla/crates/flotilla-core/src/machine.rs", "rigging/crates/rigging-tls/src/invocation_macros.rs"], set()),
+                (["binnacle/web/e2e/x.spec.ts-snapshots/grid-chromium-darwin.png"], set()),
+                (["Cargo.lock"], TREE_PROJECTS),
+                (["rust-toolchain.toml"], TREE_PROJECTS),
+                (["flotilla/ci/affected/selection.py"], TREE_PROJECTS),
+                ([".github/workflows/jackstay-ci.yml"], {"jackstay"}),
+                ([".github/workflows/ci.yml"], {"flotilla"})):
+            with self.subTest(files=files):
+                self.assertEqual(self.macos(files), expected)
+
+    def test_flotillas_macos_job_runs_only_for_its_peer_identity_inputs(self):
+        # flotilla's macOS job runs the daemon's peer-identity tests: a build script or a C
+        # file in flotilla is not its input; the caller, the transport and crate manifests are.
+        for files, expected in (
+                (["flotilla/crates/flotilla-core/build.rs"], False),
+                (["flotilla/crates/flotilla-daemon/src/server/caller.rs"], True),
+                (["flotilla/crates/flotilla-transport/src/lib.rs"], True),
+                (["flotilla/crates/flotilla-core/Cargo.toml"], True),
+                (["flotilla/ci/platform-tests/selectors.txt"], True)):
+            with self.subTest(files=files):
+                self.assertEqual("flotilla" in self.macos(files), expected)
+
+    def test_apple_targets_in_rust_run_the_macos_jobs_the_change_reaches(self):
+        file = "rigging/crates/rigging-tls/src/lib.rs"
+        header = f"diff --git a/{file} b/{file}\n--- a/{file}\n+++ b/{file}\n@@ -1,1 +1,2 @@\n"
+        self.assertEqual(self.macos([file], header + ' fn a() {}\n+#[cfg(target_os = "macos")]\n'), {"rigging", "flotilla"})
+        self.assertEqual(self.macos([file], header + '-#[cfg(target_vendor = "apple")]\n'), {"rigging", "flotilla"})
+        self.assertEqual(self.macos([file], header + '+#[cfg(unix)]\n'), set())
+        # Context lines and file headers are not changes.
+        self.assertEqual(self.macos([file], header + ' #[cfg(target_os = "macos")]\n+fn b() {}\n'), set())
 
     def test_a_workflow_runs_only_its_owner(self):
         # The root workflows are named <project>-<name>; flotilla's keep their names.

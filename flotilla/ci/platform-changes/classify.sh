@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Decide whether the Windows client, macOS peer-identity and Quint quick-tier
-# CI jobs need to run.
+# Decide whether the Windows client and Quint quick-tier CI jobs need to run.
+# The macOS peer-identity job's decision is the select job's (ci/affected/
+# selection.py's macos(), shared with every project's macOS jobs).
 #
 # Usage: classify.sh <event> <full-label> <changed-files> <diff>
 #   event          GitHub event name (pull_request, merge_group, push, ...)
@@ -8,7 +9,7 @@
 #   changed-files  file listing changed paths, one per line
 #   diff           file holding the unified diff of those changes
 #
-# Prints `windows=<true|false>`, `macos=<true|false>` and `quint=<true|false>`,
+# Prints `windows=<true|false>` and `quint=<true|false>`,
 # suitable for appending to $GITHUB_OUTPUT. Pull requests and merge groups run a
 # job only when its inputs changed; every other event, and ci:full, runs all.
 set -euo pipefail
@@ -22,7 +23,6 @@ diff=$4
 # (push to main, workflow_dispatch, schedule, ...) runs every job.
 if [[ ( "$event" != "pull_request" && "$event" != "merge_group" ) || "$full_label" == "true" ]]; then
   echo "windows=true"
-  echo "macos=true"
   echo "quint=true"
   exit 0
 fi
@@ -39,10 +39,6 @@ shared='^(Cargo\.(toml|lock)|crates/[^/]+/Cargo\.toml|rust-toolchain\.toml|\.git
 # platform-conditional code, matched in the diff.
 windows_paths="${shared}|^(src/|crates/flotilla-client/|crates/flotilla-cli/|crates/flotilla-commands/|crates/flotilla-transport/|crates/flotilla-manifest/src/sink|crates/flotilla-tui/src/(terminal|run))"
 windows_content='^[+-].*(cfg(_attr|!)?\(.*(windows|unix|target_os|target_family|target_vendor)|std::os::(unix|windows)|libc::|nix::|Unix(Stream|Listener|Datagram)|::unix::|pre_exec|setsid)'
-
-# The macOS job runs the daemon's peer-identity tests (server::caller).
-macos_paths="${shared}|^(crates/flotilla-daemon/src/server/caller|crates/flotilla-transport/)"
-macos_content='^[+-].*(target_os *= *"macos"|target_vendor *= *"apple")'
 
 # The Quint quick tier (#3280) checks the typed machine specs, their full-graph
 # conformance and trace replay against the state-machine engine (#3319). It
@@ -68,5 +64,4 @@ decide() {
 }
 
 echo "windows=$(decide "$windows_paths" "$windows_content")"
-echo "macos=$(decide "$macos_paths" "$macos_content")"
 echo "quint=$(decide "$quint_paths")"

@@ -5,7 +5,7 @@ on:
     branches: [main]
   merge_group:
   push:
-    branches: [main]
+    branches: [main, staging]
 
 permissions:
   contents: read
@@ -29,9 +29,13 @@ jobs:
   select:
     name: Select
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read  # the ci:macos label, read live
     outputs:
       selected: ${{ steps.gate.outputs.selected }}
       packages: ${{ steps.gate.outputs.packages }}
+      macos: ${{ steps.gate.outputs.macos }}
     defaults:
       run:
         working-directory: .
@@ -42,6 +46,8 @@ jobs:
       - id: gate
         env:
           EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
         run: bash flotilla/ci/affected/select-project.sh flotilla
 
   stack-scope:
@@ -442,7 +448,6 @@ jobs:
       pull-requests: read
     outputs:
       windows: ${{ steps.classify.outputs.windows }}
-      macos: ${{ steps.classify.outputs.macos }}
       quint: ${{ steps.classify.outputs.quint }}
     defaults:
       run:
@@ -454,7 +459,7 @@ jobs:
         with:
           fetch-depth: 0
       - id: classify
-        name: Classify Windows, macOS and Quint job inputs
+        name: Classify Windows and Quint job inputs
         env:
           EVENT: ${{ github.event_name }}
           PR: ${{ github.event.pull_request.number }}
@@ -740,8 +745,8 @@ jobs:
   macos-peer-identity:
     name: macOS peer identity
     runs-on: macos-latest
-    needs: [select, fmt, changes, stack-scope]
-    if: needs.select.outputs.selected == 'true' && (!cancelled() && needs.fmt.result == 'success' && needs.changes.outputs.macos == 'true' && needs.stack-scope.outputs.full != 'false')
+    needs: [select, fmt, stack-scope]
+    if: needs.select.outputs.selected == 'true' && (!cancelled() && needs.fmt.result == 'success' && needs.select.outputs.macos == 'true' && needs.stack-scope.outputs.full != 'false')
     defaults:
       run:
         working-directory: flotilla
