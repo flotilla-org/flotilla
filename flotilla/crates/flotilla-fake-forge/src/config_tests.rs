@@ -102,7 +102,9 @@ fn config_mistakes_are_refused_with_clear_errors() {
     let behind_proxy = without_tls(&valid).replace("0.0.0.0:", "127.0.0.1:");
     let config = Config::parse(&behind_proxy, dir.path()).expect("plain HTTP on loopback loads");
     assert_eq!(config.tls, None);
-    let without_optional = valid.replace("auto_merge_after_secs = 120\n", "").replace("seed = \"seed.json\"\n", "")
+    let without_optional = valid
+        .replace("auto_merge_after_secs = 120\n", "")
+        .replace("seed = \"seed.json\"\n", "")
         .replace("state_file = \"state/state.json\"\n", "");
     let config = Config::parse(&without_optional, dir.path()).expect("optional fields may be omitted");
     assert_eq!((config.auto_merge_after, config.seed, config.state_file), (None, None, None));

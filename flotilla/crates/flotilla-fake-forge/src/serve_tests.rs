@@ -216,7 +216,8 @@ async fn a_restart_restores_the_state_file_and_continues_numbering() {
     config.state_file = Some(directory.path().join("state.json"));
     let clock = || Arc::new(ManualClock(Mutex::new(Utc.with_ymd_and_hms(2026, 12, 18, 2, 0, 0).single().expect("time"))));
     let repo = RepoRef::new("lab", "dummy", "fleet");
-    let pull = |head: &str| NewPull { head: head.into(), base: "main".into(), title: head.into(), body: String::new(), user: None, draft: false };
+    let pull =
+        |head: &str| NewPull { head: head.into(), base: "main".into(), title: head.into(), body: String::new(), user: None, draft: false };
 
     let first = build_forge(&config, clock()).expect("forge");
     first.seed_repository(&repo, "trunk").expect("repository");
