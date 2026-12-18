@@ -1,0 +1,76 @@
+name: 'Buck2'
+# The tree's Rust crates built and tested by Buck2 (#4884), beside the cargo
+# jobs until Buck2 matches them. See buck/README.md.
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: buck2-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fresh:
+    name: 'Buck2: generated files'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned Rust toolchain
+        # The rustup proxy installs it from rust-toolchain.toml.
+        run: rustc --version
+      - run: buck/fetch-tools.sh
+      - name: Regenerate the Buck files and require no change
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          buck/regenerate.sh --check
+
+  build-test:
+    name: 'Buck2: build and selected tests'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The merge base with main selects the tests.
+          fetch-depth: 0
+      # jackstay's backend links PipeWire, SDL2 and libvpx found by pkg-config;
+      # the SSH contract tests (drydock, rigging, tender) start a loopback sshd.
+      - name: Install system prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libpipewire-0.3-dev libsdl2-dev libvpx-dev cmake pkg-config openssh-client openssh-server
+          sudo mkdir -p /run/sshd
+      - name: Install the pinned Rust toolchain
+        run: rustc --version
+      - run: buck/fetch-tools.sh
+      - name: Build every target
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          start=$(date +%s)
+          buck2 build //... --keep-going
+          echo "Build: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
+      # Tests that run Cargo themselves or need Cargo's target/ layout are
+      # listed in buck/not-under-buck.txt and left to the cargo jobs.
+      - name: Select the tests the change can affect
+        id: select
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          base=$(git merge-base "origin/${{ github.base_ref || 'main' }}" HEAD)
+          buck/affected_tests.py "$base" HEAD > "$RUNNER_TEMP/tests.txt"
+          echo "count=$(wc -l < "$RUNNER_TEMP/tests.txt")" >> "$GITHUB_OUTPUT"
+          echo "Selected $(wc -l < "$RUNNER_TEMP/tests.txt") test targets against $base" >> "$GITHUB_STEP_SUMMARY"
+      - name: Run the selected tests
+        if: steps.select.outputs.count != '0'
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          start=$(date +%s)
+          # Buck runs a test binary per core at once; two harness threads each
+          # keep a four-core runner near full without starving hegel's
+          # 30 s TooSlow health check.
+          buck2 test @"$RUNNER_TEMP/tests.txt" -- --env RUST_TEST_THREADS=2 --timeout 900
+          echo "Tests: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"

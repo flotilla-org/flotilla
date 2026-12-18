@@ -1,0 +1,47 @@
+# Buck2 over the tree's Rust crates (#4884, stage 2 of #4791). Cargo still
+# resolves and fetches; Buck builds. See buck/README.md.
+[cells]
+root = .
+prelude = prelude
+toolchains = toolchains
+none = none
+
+[cell_aliases]
+config = prelude
+ovr_config = prelude
+fbcode = none
+fbsource = none
+fbcode_macros = none
+buck = none
+
+# The prelude pinned to the commit the buck2 2026-12-01 release names in its
+# prelude_hash asset (buck2 2026-11-30-18eb3682be53).
+[external_cells]
+prelude = git
+
+[external_cell_prelude]
+git_origin = https://github.com/facebook/buck2-prelude.git
+commit_hash = 7547a6bb9c369e3bfb4cafc2b33be7e9b70a4506
+
+[parser]
+target_platform_detector_spec = target:root//...->prelude//platforms:default
+
+[build]
+execution_platforms = prelude//platforms:default
+
+[rust]
+default_edition = 2021
+remap_src_paths = yes
+
+[project]
+ignore = .git, target, .tools, buck-out
+
+# Values Buck passes to build scripts that read Git or Cargo under Cargo
+# (buck/gen_first_party.py). Stamp a release build with
+#   -c flotilla.tree_commit=$(git rev-parse HEAD)
+# An unstamped build names the all-zero tree commit. The binaries' build id is
+# always digested from their sources. `incremental = false` turns off rustc's
+# incremental cache, whose actions cannot run or cache remotely.
+[flotilla]
+tree_commit =
+incremental = true
