@@ -221,7 +221,9 @@ async fn user_mode_serves_plain_http_on_loopback_for_a_proxy() {
     assert_eq!(config.public_url, "https://fake-forge.example.test");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("service_url = \"https://forge.dummy.invalid\"\nendpoint_url = \"https://fake-forge.example.test/dummy\"\nkind = \"forgejo\""),
+        stdout.contains(
+            "service_url = \"https://forge.dummy.invalid\"\nendpoint_url = \"https://fake-forge.example.test/dummy\"\nkind = \"forgejo\""
+        ),
         "{stdout}"
     );
 
