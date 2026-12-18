@@ -463,7 +463,8 @@ def test_commit(checkout, config, state, commit):
     published, publish_log = publish(config, generation, state)
     record["publish_seconds"] = round(time.monotonic() - started)
     if not published:
-        record.update(passed=False, reason=f"publish failed, see {publish_log}")
+        # The lane's own plumbing failed, which says nothing about the batch's pull requests.
+        record.update(passed=False, infrastructure=True, reason=f"publish failed, see {publish_log}")
         return finish(config, state, record)
     started = time.monotonic()
     record["hosts"] = await_results(publish_config["hosts"], generation, int(config.get("result_minutes", 45)) * 60, published_at)
@@ -472,10 +473,29 @@ def test_commit(checkout, config, state, commit):
     return finish(config, state, record)
 
 
+INFRASTRUCTURE_ATTEMPTS = 3
+
+
 def finish(config, state, record):
+    """Records a tested commit. One the lane's plumbing failed to test stays untested, so the next
+    pass tries it again, up to INFRASTRUCTURE_ATTEMPTS times; then it counts as tested and failed."""
+    attempts_file = state / "attempts"
+    if record.get("infrastructure"):
+        previous = attempts_file.read_text().split() if attempts_file.exists() else []
+        attempts = int(previous[1]) + 1 if previous[:1] == [record["commit"]] else 1
+        record["attempt"] = attempts
+        if attempts < INFRASTRUCTURE_ATTEMPTS:
+            attempts_file.write_text(f"{record['commit']} {attempts}\n")
+        else:
+            record["infrastructure"] = False
+            attempts_file.unlink(missing_ok=True)
+            record["reason"] += f" ({attempts} attempts; counted as the batch failing)"
+    else:
+        attempts_file.unlink(missing_ok=True)
     with open(state / "batches.jsonl", "a") as journal:
         journal.write(json.dumps(record, sort_keys=True) + "\n")
-    (state / "tested").write_text(record["commit"] + "\n")
+    if not record.get("infrastructure"):
+        (state / "tested").write_text(record["commit"] + "\n")
     pulls = ", ".join(f"#{p['number']}" for p in record["pulls"]) or "none"
     log(f"{record['commit'][:12]} {'passed' if record['passed'] else 'FAILED'} (pull requests: {pulls})"
         f"{'' if record['passed'] else ': ' + record.get('reason', json.dumps(record.get('hosts')))}")
@@ -574,8 +594,12 @@ def hold(config, state, forge, record, holds):
 
 def conclude(config, state, forge, record):
     """What a tested batch does next: a pass promotes it (if enabled) and ends any narrowing; a
-    failure holds its pull requests."""
+    failure holds its pull requests. A commit the lane failed to publish is neither."""
     if record["kind"] != "batch":
+        return
+    if record.get("infrastructure"):
+        log(f"{record['commit'][:12]} was not tested (attempt {record['attempt']} of {INFRASTRUCTURE_ATTEMPTS}): "
+            "holding and merging nothing; the next pass tries it again")
         return
     holds = load_holds(state)
     if record["passed"]:
