@@ -112,10 +112,23 @@ def gh_json(path):
     return pages[0]
 
 
+def merge_commit_of(forge, number):
+    """The merge commit of a pull request just merged, or None if reading it back failed."""
+    try:
+        return forge.pull(number).get("merge_commit")
+    except (subprocess.CalledProcessError, ValueError, KeyError, RuntimeError) as error:
+        log(f"#{number} merged, but reading it back failed: {error}")
+        return None
+
+
 def green(repository, sha, required=()):
     """Whether a commit's checks are green: the checks the base branch's rules require, or with
     none required, every check run."""
-    runs = gh_json(f"repos/{repository}/commits/{sha}/check-runs?per_page=100")
+    try:
+        runs = gh_json(f"repos/{repository}/commits/{sha}/check-runs?per_page=100")
+    except (subprocess.CalledProcessError, ValueError, KeyError) as error:
+        # An answer that could not be read is never green, whatever it would have said.
+        return False, f"check runs could not be read ({type(error).__name__})"
     if required:
         # A rerun adds a run of the same name; the newest one counts.
         newest = {}
@@ -168,7 +181,7 @@ class GitHub:
         if result.returncode != 0:
             lines = (result.stderr or result.stdout).strip().splitlines()
             return False, lines[-1] if lines else "gh pr merge failed"
-        return True, self.pull(number).get("merge_commit")
+        return True, merge_commit_of(self, number)
 
     def comment(self, number, body):
         run(["gh", "pr", "comment", str(number), "-R", self.repository, "--body-file", "-"],
@@ -231,8 +244,11 @@ class Forgejo:
                 "merge_commit": p.get("merge_commit_sha") if p.get("merged") else None}
 
     def green(self, sha):
-        status, combined = self.request("GET", f"/commits/{sha}/status?limit=50&page=1")
-        if status != 200:
+        try:
+            status, combined = self.request("GET", f"/commits/{sha}/status?limit=50&page=1")
+        except (subprocess.CalledProcessError, ValueError) as error:
+            return False, f"its status could not be read ({type(error).__name__})"
+        if status != 200 or not isinstance(combined, dict):
             return False, f"its status answered {status}"
         state = combined.get("state") or ""
         if not state or not combined.get("total_count"):
@@ -248,7 +264,7 @@ class Forgejo:
         if status != 200:
             message = answer.get("message") if isinstance(answer, dict) else answer
             return False, f"the forge answered {status}: {message}"
-        return True, self.pull(number).get("merge_commit")
+        return True, merge_commit_of(self, number)
 
     def comment(self, number, body):
         status, answer = self.request("POST", f"/issues/{number}/comments", {"body": body})
@@ -471,7 +487,10 @@ def test_commit(checkout, config, state, commit):
     generation, build_log = build(config, commit, state)
     record["build_seconds"] = round(time.monotonic() - started)
     if not generation:
-        record.update(passed=False, reason=f"build failed, see {build_log}")
+        # A build fails for its source or for the build host (a fetch during an outage); it holds
+        # pull requests only once a second pass fails too. A compile error fails again quickly.
+        record.update(passed=False, infrastructure=True, attempts_allowed=BUILD_ATTEMPTS,
+                      reason=f"build failed, see {build_log}")
         return finish(config, state, record)
     record["generation"] = generation
     started = time.monotonic()
@@ -490,17 +509,19 @@ def test_commit(checkout, config, state, commit):
 
 
 INFRASTRUCTURE_ATTEMPTS = 3
+BUILD_ATTEMPTS = 2
 
 
 def finish(config, state, record):
     """Records a tested commit. One the lane's plumbing failed to test stays untested, so the next
-    pass tries it again, up to INFRASTRUCTURE_ATTEMPTS times; then it counts as tested and failed."""
+    pass tries it again, up to INFRASTRUCTURE_ATTEMPTS times (BUILD_ATTEMPTS for a failed build);
+    then it counts as tested and failed."""
     attempts_file = state / "attempts"
     if record.get("infrastructure"):
         previous = attempts_file.read_text().split() if attempts_file.exists() else []
         attempts = int(previous[1]) + 1 if previous[:1] == [record["commit"]] else 1
         record["attempt"] = attempts
-        if attempts < INFRASTRUCTURE_ATTEMPTS:
+        if attempts < record.get("attempts_allowed", INFRASTRUCTURE_ATTEMPTS):
             attempts_file.write_text(f"{record['commit']} {attempts}\n")
         else:
             record["infrastructure"] = False
@@ -536,14 +557,29 @@ def record_decision(config, state, entry, line):
     log(line)
 
 
+def comment(forge, number, body):
+    """Comments on a pull request; a comment that cannot be posted is logged, not fatal."""
+    try:
+        forge.comment(number, body)
+    except (subprocess.CalledProcessError, ValueError, RuntimeError) as error:
+        log(f"commenting on #{number} failed: {error}")
+
+
 def promote(config, state, forge, record):
     """Squash-merges each pull request of a passed batch that still holds the head the batch tested."""
     commit, hosts = record["commit"], ", ".join(sorted(record.get("hosts", {})))
     outcomes = []
     for tested in record["pulls"]:
         number, head = tested["number"], tested["head"]
-        current = forge.pull(number)
+        try:
+            current = forge.pull(number)
+        except (subprocess.CalledProcessError, ValueError, KeyError, RuntimeError) as error:
+            current = {"state": "unreadable", "error": f"{type(error).__name__}: {error}"[:300]}
         why = None
+        if current["state"] == "unreadable":
+            outcomes.append({"number": number, "head": head, "merged": False,
+                             "reason": f"its state could not be read ({current['error']})"})
+            continue
         if current["state"] == "merged":
             outcomes.append({"number": number, "head": head, "merged": False, "reason": "already merged"})
             continue
@@ -563,7 +599,7 @@ def promote(config, state, forge, record):
                 outcomes.append({"number": number, "head": head, "merged": True, "merge_commit": detail})
                 continue
             why = f"the merge was refused ({detail})"
-        forge.comment(number, f"The staging lane did not merge this pull request: {why}.\n\n"
+        comment(forge, number, f"The staging lane did not merge this pull request: {why}.\n\n"
                               f"Staging batch {commit} passed on {hosts} (generation {record.get('generation')}) with this "
                               f"pull request at {head}. A later batch tests it again once it is green.")
         outcomes.append({"number": number, "head": head, "merged": False, "reason": why})
@@ -593,7 +629,7 @@ def hold(config, state, forge, record, holds):
         holds.pop("narrow", None)
         holds.setdefault("suspects", {})[str(suspect["number"])] = {"head": suspect["head"], "batch": commit}
         entry["suspect"] = suspect["number"]
-        forge.comment(suspect["number"], f"Staging batch {commit} held only this pull request (at {suspect['head']}) on "
+        comment(forge, suspect["number"], f"Staging batch {commit} held only this pull request (at {suspect['head']}) on "
                                          f"{config['base']} and failed, so the staging lane holds it out of its batches "
                                          f"until its head changes. Nothing was merged.")
         line = f"staging batch {commit[:12]} failed with only #{suspect['number']}: it is the suspect, held until its head changes; merged nothing"
@@ -614,7 +650,7 @@ def conclude(config, state, forge, record):
     if record["kind"] != "batch":
         return
     if record.get("infrastructure"):
-        log(f"{record['commit'][:12]} was not tested (attempt {record['attempt']} of {INFRASTRUCTURE_ATTEMPTS}): "
+        log(f"{record['commit'][:12]} was not tested (attempt {record['attempt']} of {record.get('attempts_allowed', INFRASTRUCTURE_ATTEMPTS)}): "
             "holding and merging nothing; the next pass tries it again")
         return
     holds = load_holds(state)

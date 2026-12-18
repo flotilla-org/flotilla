@@ -100,7 +100,10 @@ also posted to that topic (`staging-lane`, with the `staging-lane` user's token,
 which writes that topic only). The driver never moves any channel but `staging`.
 
 A commit the lane failed to publish was not tested: it holds nothing, and the next
-pass tries it again, three times in all, before it counts as the batch failing.
+pass tries it again, three times in all, before it counts as the batch failing. A
+failed build is confirmed the same way by a second pass (a fetch during an outage
+fails a build too). A check or pull request the driver cannot read is never green
+and never merged.
 
 ### Promotion
 
