@@ -211,14 +211,18 @@ async fn a_convoy_change_rechecks_its_vessels_only_when_what_they_plan_on_moves(
     // The wake's watches open after it is spawned: the first convoy's brief is published until it
     // is heard.
     let (warm, warm_vessel) = &launched[0];
+    // The launches' writes are told to the wake by the store's follower whenever it next runs,
+    // which may be after the wake subscribed: then the wake's first sight of a convoy is that
+    // write's, and comes here.
+    let mut sighted = Vec::new();
     let heard = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             publish_brief(&home, &warm.metadata.name, "coder").await;
-            // The launches' first sight, made before the wake followed them, may come first.
             while let Ok(Some(name)) = tokio::time::timeout(Duration::from_millis(50), queued.recv()).await {
                 if name == *warm_vessel {
                     return name;
                 }
+                sighted.push(name);
             }
         }
     })
@@ -238,10 +242,13 @@ async fn a_convoy_change_rechecks_its_vessels_only_when_what_they_plan_on_moves(
         async move { path.link(linked, &subject, flotilla_resources::SubjectDiscoverySource::Operator, "alice").await.expect("link") }
     };
     // The wake's first sight of the convoy rechecks its vessel: it knows nothing the plan read.
+    // That sight is the launch's write, heard above or still to come, or else this link's.
     link("5").await;
-    tokio::time::timeout(Duration::from_secs(5), async { while queued.recv().await.expect("open queue") != *linked_vessel {} })
-        .await
-        .expect("the first sight rechecks");
+    if !sighted.contains(linked_vessel) {
+        tokio::time::timeout(Duration::from_secs(5), async { while queued.recv().await.expect("open queue") != *linked_vessel {} })
+            .await
+            .expect("the first sight rechecks");
+    }
     link("6").await;
     let (failed, failed_vessel) = &launched[2];
     convoys.path().fail(failed, "operator", "failed").await.expect("fail the convoy");

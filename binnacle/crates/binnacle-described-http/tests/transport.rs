@@ -1184,8 +1184,17 @@ fn a_verb_retries_a_5xx_then_is_lost_and_a_follow_gives_up_in_time() {
         (invocation.as_str(), why.as_str()),
         ("i2", "no outcome within 150ms")
     );
-    assert!(began.elapsed() >= Duration::from_millis(150));
-    assert!(fake.requests().len() - posts >= 5, "followed every 20 ms");
+    let elapsed = began.elapsed();
+    assert!(elapsed >= Duration::from_millis(150));
+    // Each follow waits 20 ms before its request, and the next is opened only once it is
+    // answered, so the follows are paced: n of them take at least n times 20 ms. How many fit
+    // in the window is the scheduler's to say, not the transport's.
+    let follows = u32::try_from(fake.requests().len() - posts).unwrap();
+    assert!(follows >= 2, "followed again after an answer: {follows}");
+    assert!(
+        Duration::from_millis(20) * follows <= elapsed,
+        "followed every 20 ms: {follows} in {elapsed:?}"
+    );
 }
 
 #[test]

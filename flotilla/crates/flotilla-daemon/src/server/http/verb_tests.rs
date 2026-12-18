@@ -18,12 +18,17 @@ use axum::{
 };
 use flotilla_address::{Address, Kind};
 use flotilla_core::in_process::InProcessDaemon;
+use flotilla_engine_store::watch::EngineWatch;
 use flotilla_protocol::{
     table::{Message, Row},
     CallerProcess, CommandCaller, PrincipalRef,
 };
 use flotilla_resources::{ConvoySpec, PROJECT_LABEL, ROLE_LABEL};
-use flotilla_schema::Table;
+use flotilla_schema::{Kind as SchemaKind, Table};
+use flotilla_state_machines::{
+    machines::convoy::{Convoy as StateConvoy, ConvoyLabel},
+    Resource,
+};
 use flotilla_tracing::{SdkTracerProvider, TracerProvider as _};
 use flotilla_verbs::{Call, Failure, NativeVerb, Picks, Presentation, Verb, VerbRegistry};
 use serde::Deserialize;
@@ -548,7 +553,7 @@ impl NativeVerb for Records {
 // like a role (`lander`, holding `coder`) is not displaced by the live holder of `lander`, nor an
 // ended holder of a role by its live one: each row read from `/tables/convoys` is invoked on by
 // its `address`, and the verb sees that row's record.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_convoy_rows_address_acts_on_that_rows_convoy() {
     let (_dir, daemon) = super::super::tests::empty_daemon().await;
     let namespace = daemon.provisioning_namespace().await;
@@ -568,7 +573,18 @@ async fn a_convoy_rows_address_acts_on_that_rows_convoy() {
             let scope = flotilla_resources::convoy::engine::VerdictScope { vessel: "work".to_string(), role: None };
             engine.keep_by_verdict(&convoy, &scope, "operator", "landed").await.expect("keep the work");
             let evidence = flotilla_resources::convoy::engine::SettlementEvidence::after(engine.position().expect("position"));
+            // Delivery ends it; the home's retirement follower retires it, nothing holding it,
+            // so the listing below waits for that write rather than racing the follower.
+            let mut convoy_writes =
+                EngineWatch::start(daemon.decided_store(), [<Resource<StateConvoy> as SchemaKind>::CODE]).expect("watch the convoy kind");
             engine.deliver(&convoy, "claim", &evidence).await.expect("deliver");
+            let retirement = async {
+                while daemon.engine_convoys().get(record).expect("the log reads").expect("held").label() != ConvoyLabel::Retired {
+                    convoy_writes.woken().await;
+                    convoy_writes.take();
+                }
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(30), retirement).await.expect("the follower retires the delivered convoy");
             retired = Some(launch);
         }
     }
