@@ -36,12 +36,16 @@ pub const AUTO_MERGE_TICK: Duration = Duration::from_secs(1);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Build the shared forge the configuration describes, seeded when the
-/// configuration names a seed file.
+/// Build the shared forge the configuration describes: restored from its
+/// state file when it names one, then seeded when it names a seed file.
 pub fn build_forge(config: &Config, clock: Arc<dyn Clock>) -> Result<Arc<FakeForge>, StartupError> {
     let forge = Arc::new(FakeForge::new(&config.public_url, clock));
     for (name, settings) in &config.forges {
         forge.add_forge(name, settings.clone()).map_err(|error| StartupError::new(format!("forge `{name}`: {error}")))?;
+    }
+    if let Some(path) = &config.state_file {
+        let restored = forge.keep_state_in(path).map_err(StartupError::new)?;
+        tracing::info!(state_file = %path.display(), repositories = restored, "fake forge restored its state");
     }
     if let Some(path) = &config.seed {
         let seeded = Seed::load(path)?.apply(&forge)?;

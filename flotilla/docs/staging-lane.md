@@ -60,8 +60,10 @@ and find nothing new.
 `scripts/rehearsal/install-fake-forge.sh --user`. It serves plain HTTP on
 127.0.0.1:3443 behind udder's Caddy, which holds the `*.lab.flotilla.work`
 certificate and routes `fake-forge.lab.flotilla.work` there, so no lane host needs a
-CA. Its state is in memory: a restart starts numbering pull requests again from 1,
-so restart it only with a fresh lane store (below). Each lane host's `daemon.toml`
+CA. It keeps its state in `~/.local/state/flotilla-fake-forge/state.json`, so a
+restart continues numbering pull requests; moving that file aside starts the forge
+empty, which needs a fresh lane store too, since pull request numbers would repeat.
+Each lane host's `daemon.toml`
 points the dummy forge (`https://forge.dummy.invalid`) at it through
 `[dummy_fleet.shared_forge]` and a `forge_overrides` binding, with the fake's token
 in `~/.config/flotilla/fake-forge-tokens/dummy`:

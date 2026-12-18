@@ -174,6 +174,7 @@ async fn lab_forge() -> LabForge {
         auto_merge_after: None,
         seed: None,
         git_root: Some(root),
+        state_file: None,
         forges: [
             ("lab".to_string(), ForgeSettings { token: LAB_TOKEN.into(), login: "lab-bot".into() }),
             ("lab2".to_string(), ForgeSettings { token: LAB2_TOKEN.into(), login: "lab2-bot".into() }),

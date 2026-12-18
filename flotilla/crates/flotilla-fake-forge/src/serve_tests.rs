@@ -40,6 +40,7 @@ fn config() -> Config {
         auto_merge_after: None,
         seed: None,
         git_root: None,
+        state_file: None,
         forges: [("lab".to_string(), ForgeSettings { token: LAB_TOKEN.into(), login: "lab-bot".into() })].into(),
     }
 }
@@ -201,4 +202,46 @@ async fn auto_merge_merges_pulls_once_they_are_due() {
 
     stop.send(true).expect("loop listening");
     tokio::time::timeout(Duration::from_secs(5), task).await.expect("loop stops").expect("loop did not panic");
+}
+
+// Behaviour (staging lane S16): with `state_file`, a restart keeps every
+// repository and its items, so the next pull request continues the numbering
+// rather than repeating a number the forge already answered with. The file
+// holds no token. A state file naming a forge the configuration no longer
+// declares refuses startup rather than dropping that forge's numbers.
+#[tokio::test]
+async fn a_restart_restores_the_state_file_and_continues_numbering() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let mut config = config();
+    config.state_file = Some(directory.path().join("state.json"));
+    let clock = || Arc::new(ManualClock(Mutex::new(Utc.with_ymd_and_hms(2026, 12, 18, 2, 0, 0).single().expect("time"))));
+    let repo = RepoRef::new("lab", "dummy", "fleet");
+    let pull = |head: &str| NewPull { head: head.into(), base: "main".into(), title: head.into(), body: String::new(), user: None, draft: false };
+
+    let first = build_forge(&config, clock()).expect("forge");
+    first.seed_repository(&repo, "trunk").expect("repository");
+    let opened = first.create_pull(&repo, pull("lane/one")).expect("pull");
+    first.merge(&repo, opened.number, "merge", None).expect("merge");
+    first.add_comment(&repo, opened.number, "lab-bot", "landed").expect("comment");
+    let before = first.pull(&repo, opened.number).expect("pull");
+    drop(first);
+    let saved = std::fs::read_to_string(directory.path().join("state.json")).expect("state file");
+    assert!(!saved.contains(LAB_TOKEN), "the state file holds no token");
+
+    let second = build_forge(&config, clock()).expect("restarted forge");
+    assert_eq!(second.pull(&repo, opened.number).expect("restored pull"), before);
+    assert_eq!(second.repository(&repo).expect("repository").default_branch, "trunk");
+    let next = second.create_pull(&repo, pull("lane/two")).expect("pull");
+    assert_eq!(next.number, opened.number + 1, "numbering continues after a restart");
+    assert!(next.id > before.comments[0].id, "ids continue too");
+    drop(second);
+
+    let mut renamed = config.clone();
+    renamed.forges = [("other".to_string(), ForgeSettings { token: LAB_TOKEN.into(), login: "lab-bot".into() })].into();
+    let error = build_forge(&renamed, clock()).err().expect("refused");
+    assert!(error.to_string().contains("forge `lab`"), "{error}");
+
+    // A forge without a state file still starts empty and numbers from 1.
+    let memory = build_forge(&self::config(), clock()).expect("forge");
+    assert_eq!(memory.create_pull(&repo, pull("lane/one")).expect("pull").number, 1);
 }

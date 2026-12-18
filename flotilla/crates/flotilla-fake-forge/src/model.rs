@@ -2,10 +2,18 @@
 //! requests, issues, comments, labels and reviews in each. Every operation
 //! takes the one lock, so concurrent requests from several hosts see a single
 //! sequence of changes.
+//!
+//! With a state file ([`FakeForge::keep_state_in`]) the repositories and their
+//! items outlive a restart: each change is written there before the lock is
+//! released, so a number the forge has answered with is never handed out again.
 
 use std::{
     collections::{BTreeMap, VecDeque},
     fmt,
+    fs::File,
+    io::Write,
+    ops::{Deref, DerefMut},
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
@@ -107,7 +115,7 @@ pub enum MergeStatus {
     Error,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Comment {
     pub id: u64,
     pub user: String,
@@ -115,7 +123,7 @@ pub struct Comment {
     pub created_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Review {
     pub id: u64,
     pub user: String,
@@ -128,7 +136,7 @@ pub struct Review {
 }
 
 /// The pull-request half of an item; issues have none.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PullFacts {
     pub head_branch: String,
     pub base_branch: String,
@@ -160,7 +168,7 @@ impl PullFacts {
 }
 
 /// An issue or pull request. Both share one number sequence per repository.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Item {
     pub id: u64,
     pub number: u64,
@@ -187,14 +195,14 @@ impl Item {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Label {
     pub id: u64,
     pub name: String,
     pub color: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Repository {
     pub id: u64,
     pub owner: String,
@@ -360,6 +368,65 @@ struct Inner {
     last_time: Option<DateTime<Utc>>,
     refusals: VecDeque<Refusal>,
     refusal_count: u64,
+    /// Where every change is written, once [`FakeForge::keep_state_in`] has named it.
+    state_file: Option<PathBuf>,
+    /// A repository was created on first reference (which reads do too) and
+    /// is not written yet.
+    unsaved: bool,
+}
+
+/// The forge's contents as its state file holds them: each forge's
+/// repositories, without the tokens, which stay in the configuration. Readers
+/// ignore fields they do not know.
+#[derive(Serialize)]
+struct SavedRef<'a> {
+    next_id: u64,
+    forges: BTreeMap<&'a str, SavedForgeRef<'a>>,
+}
+
+#[derive(Serialize)]
+struct SavedForgeRef<'a> {
+    repositories: &'a BTreeMap<String, Repository>,
+}
+
+#[derive(Deserialize)]
+struct Saved {
+    next_id: u64,
+    forges: BTreeMap<String, SavedForge>,
+}
+
+#[derive(Deserialize)]
+struct SavedForge {
+    repositories: BTreeMap<String, Repository>,
+}
+
+/// The lock held for one operation. On release it writes the state file when
+/// the operation was a change, or a read created a repository.
+struct Locked<'a> {
+    inner: MutexGuard<'a, Inner>,
+    changed: bool,
+}
+
+impl Deref for Locked<'_> {
+    type Target = Inner;
+
+    fn deref(&self) -> &Inner {
+        &self.inner
+    }
+}
+
+impl DerefMut for Locked<'_> {
+    fn deref_mut(&mut self) -> &mut Inner {
+        &mut self.inner
+    }
+}
+
+impl Drop for Locked<'_> {
+    fn drop(&mut self) {
+        if self.changed || self.inner.unsaved {
+            self.inner.save();
+        }
+    }
 }
 
 /// The shared in-memory forge.
@@ -376,7 +443,15 @@ impl FakeForge {
         Self {
             public_url: public_url.into().trim_end_matches('/').to_string(),
             clock,
-            inner: Mutex::new(Inner { forges: BTreeMap::new(), next_id: 1, last_time: None, refusals: VecDeque::new(), refusal_count: 0 }),
+            inner: Mutex::new(Inner {
+                forges: BTreeMap::new(),
+                next_id: 1,
+                last_time: None,
+                refusals: VecDeque::new(),
+                refusal_count: 0,
+                state_file: None,
+                unsaved: false,
+            }),
         }
     }
 
@@ -389,8 +464,32 @@ impl FakeForge {
         format!("{}/{forge}", self.public_url)
     }
 
-    fn lock(&self) -> MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    /// Lock for an operation that changes nothing, unless it creates a
+    /// repository on first reference.
+    fn lock(&self) -> Locked<'_> {
+        Locked { inner: self.inner.lock().unwrap_or_else(PoisonError::into_inner), changed: false }
+    }
+
+    /// Keep the forge's contents in `path`: restore what a previous run left
+    /// there, then write every change before answering it. Call it once the
+    /// configured forges are added and before seeding or serving. A missing
+    /// file starts empty and is written at once, so an unwritable path fails
+    /// here rather than on the first change. Returns how many repositories
+    /// were restored.
+    pub fn keep_state_in(&self, path: &Path) -> Result<usize, String> {
+        let mut inner = self.lock();
+        let restored = match std::fs::read(path) {
+            Ok(bytes) => {
+                let saved: Saved =
+                    serde_json::from_slice(&bytes).map_err(|error| format!("state file {} is not readable: {error}", path.display()))?;
+                inner.restore(saved).map_err(|error| format!("state file {}: {error}", path.display()))?
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(error) => return Err(format!("cannot read state file {}: {error}", path.display())),
+        };
+        inner.state_file = Some(path.to_path_buf());
+        inner.write_state().map_err(|error| format!("cannot write state file {}: {error}", path.display()))?;
+        Ok(restored)
     }
 
     pub fn add_forge(&self, name: impl Into<String>, settings: ForgeSettings) -> Result<(), ForgeError> {
@@ -402,6 +501,7 @@ impl FakeForge {
             return Err(ForgeError::Invalid(format!("forge `{name}` needs a non-empty token")));
         }
         let mut inner = self.lock();
+        inner.changed = true;
         if inner.forges.contains_key(&name) {
             return Err(ForgeError::Conflict(format!("forge `{name}` is already configured")));
         }
@@ -428,6 +528,7 @@ impl FakeForge {
     /// Seed a repository with its default branch, before any reference.
     pub fn seed_repository(&self, repo: &RepoRef, default_branch: &str) -> Result<(), ForgeError> {
         let mut inner = self.lock();
+        inner.changed = true;
         inner.repository(repo)?.default_branch = default_branch.to_string();
         Ok(())
     }
@@ -733,19 +834,41 @@ impl FakeForge {
     /// choosing a pull request and merging it. Returns the merged pull requests.
     pub fn merge_due(&self, after: Duration) -> Vec<(RepoRef, u64)> {
         let after = chrono::Duration::from_std(after).unwrap_or(chrono::Duration::MAX);
-        let (mut inner, now) = self.change();
+        let mut inner = self.lock();
+        // Choose under the same lock as the merge, and take a change's timestamp (and its write)
+        // only when something is due.
+        let now = self.clock.now();
+        let due: Vec<(String, String, u64)> = inner
+            .forges
+            .iter()
+            .flat_map(|(forge, state)| {
+                state.repositories.iter().flat_map(move |(key, repository)| {
+                    repository
+                        .items
+                        .values()
+                        .filter(move |item| {
+                            item.state == ItemState::Open
+                                && item.pull.as_ref().is_some_and(|pull| !pull.draft)
+                                && now.signed_duration_since(item.created_at) >= after
+                        })
+                        .map(move |item| (forge.clone(), key.clone(), item.number))
+                })
+            })
+            .collect();
+        if due.is_empty() {
+            return Vec::new();
+        }
+        inner.changed = true;
+        let now = inner.tick(now);
         let mut merged = Vec::new();
-        for (forge, state) in &mut inner.forges {
-            for repository in state.repositories.values_mut() {
-                let repo = RepoRef::new(forge, &repository.owner, &repository.name);
-                for item in repository.items.values_mut() {
-                    let ready = item.state == ItemState::Open && item.pull.as_ref().is_some_and(|pull| !pull.draft);
-                    if ready
-                        && now.signed_duration_since(item.created_at) >= after
-                        && merge_item(item, &repo, "merge", state.settings.login.clone(), now).is_ok()
-                    {
-                        merged.push((repo.clone(), item.number));
-                    }
+        for (forge, key, number) in due {
+            let Some(state) = inner.forges.get_mut(&forge) else { continue };
+            let login = state.settings.login.clone();
+            let Some(repository) = state.repositories.get_mut(&key) else { continue };
+            let repo = RepoRef::new(&forge, &repository.owner, &repository.name);
+            if let Some(item) = repository.items.get_mut(&number) {
+                if merge_item(item, &repo, "merge", login, now).is_ok() {
+                    merged.push((repo, number));
                 }
             }
         }
@@ -769,8 +892,9 @@ impl FakeForge {
 
     /// Lock for one change, with its timestamp taken under the same lock, so
     /// `updated_at` order is the order changes were made.
-    fn change(&self) -> (MutexGuard<'_, Inner>, DateTime<Utc>) {
+    fn change(&self) -> (Locked<'_>, DateTime<Utc>) {
         let mut inner = self.lock();
+        inner.changed = true;
         let now = inner.tick(self.clock.now());
         (inner, now)
     }
@@ -786,6 +910,68 @@ impl FakeForge {
 }
 
 impl Inner {
+    /// Write the state file, if there is one. A change that cannot be written
+    /// must not be answered, or a restart would hand out its numbers again, so
+    /// a failed write stops the service; its supervisor restarts it from the
+    /// last written state.
+    fn save(&mut self) {
+        if self.state_file.is_none() {
+            return;
+        }
+        if let Err(error) = self.write_state() {
+            let path = self.state_file.as_deref().map(Path::display);
+            tracing::error!(state_file = ?path, %error, "fake forge cannot write its state; stopping");
+            std::process::abort();
+        }
+    }
+
+    /// Replace the state file with the current contents: a temporary file
+    /// beside it, synced, then renamed over it.
+    fn write_state(&mut self) -> std::io::Result<()> {
+        let Some(path) = &self.state_file else { return Ok(()) };
+        let saved = SavedRef {
+            next_id: self.next_id,
+            forges: self.forges.iter().map(|(name, forge)| (name.as_str(), SavedForgeRef { repositories: &forge.repositories })).collect(),
+        };
+        let bytes = serde_json::to_vec(&saved).map_err(std::io::Error::other)?;
+        let mut temporary = path.clone().into_os_string();
+        temporary.push(".new");
+        let temporary = PathBuf::from(temporary);
+        let mut file = File::create(&temporary)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&temporary, path)?;
+        if let Some(directory) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+            File::open(directory)?.sync_all()?;
+        }
+        self.unsaved = false;
+        Ok(())
+    }
+
+    /// Take a state file's repositories into the configured forges. A forge
+    /// the configuration no longer declares is refused rather than dropped,
+    /// since dropping it would let its numbers be handed out again.
+    fn restore(&mut self, saved: Saved) -> Result<usize, String> {
+        if let Some(unknown) = saved.forges.keys().find(|name| !self.forges.contains_key(*name)) {
+            return Err(format!(
+                "it holds forge `{unknown}`, which the config does not declare; declare it again, or move the state file aside to start empty"
+            ));
+        }
+        let mut restored = 0;
+        for (name, saved_forge) in saved.forges {
+            let forge = self.forges.get_mut(&name).expect("checked above");
+            restored += saved_forge.repositories.len();
+            for repository in saved_forge.repositories.values() {
+                for item in repository.items.values() {
+                    self.last_time = self.last_time.max(Some(item.updated_at));
+                }
+            }
+            forge.repositories = saved_forge.repositories;
+        }
+        self.next_id = self.next_id.max(saved.next_id);
+        Ok(restored)
+    }
+
     /// A strictly increasing timestamp, so `recentupdate` order is total.
     fn tick(&mut self, now: DateTime<Utc>) -> DateTime<Utc> {
         let next = match self.last_time {
@@ -828,6 +1014,7 @@ impl Inner {
                 },
             );
             self.next_id += 1;
+            self.unsaved = true;
         }
         Ok(self.forges.get_mut(&repo.forge).and_then(|forge| forge.repositories.get_mut(&key)).expect("present above"))
     }

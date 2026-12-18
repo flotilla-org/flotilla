@@ -51,6 +51,7 @@ async fn fetching_needs_the_forge_sign_in_and_pushing_is_refused() {
         auto_merge_after: None,
         seed: None,
         git_root: Some(root),
+        state_file: None,
         forges: [("lab".to_string(), ForgeSettings { token: LAB_TOKEN.into(), login: "lab-bot".into() })].into(),
     };
     let forge = build_forge(&config, Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH))).expect("forge");
