@@ -193,3 +193,47 @@ fn the_script_refuses_broken_input() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("must be a DNS name"));
     assert!(!staged.exists());
 }
+
+/// A client for plain HTTP; reqwest still wants a crypto provider selected.
+#[allow(deprecated)]
+fn plain_client() -> reqwest::Client {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    reqwest::Client::new()
+}
+
+// Behaviour: user mode stages a fake for a reverse proxy on the same host: no CA
+// or certificate, plain HTTP on loopback listeners that serve each forge, and
+// bindings and a dummy-crew stanza that name the proxy's https origin.
+#[tokio::test]
+async fn user_mode_serves_plain_http_on_loopback_for_a_proxy() {
+    let dir = tempfile::tempdir().expect("stage dir");
+    let output = Command::new("bash")
+        .arg(script())
+        .args(["--user", "--public-url", "https://fake-forge.example.test", "--stage", dir.path().to_str().expect("UTF-8")])
+        .args(["--port", "0", "--admin-port", "0", "--forge", "dummy=dummy=https://forge.dummy.invalid", "--auto-merge-after", "3"])
+        .output()
+        .expect("run the install script");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(!dir.path().join("rehearsal-ca.pem").exists() && !dir.path().join("server.pem").exists(), "no CA or certificate");
+    let config = Config::load(&dir.path().join("config.toml")).expect("the staged config loads");
+    assert_eq!(config.tls, None);
+    assert!(config.listen.ip().is_loopback() && config.admin_listen.ip().is_loopback());
+    assert_eq!(config.public_url, "https://fake-forge.example.test");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("service_url = \"https://forge.dummy.invalid\"\nendpoint_url = \"https://fake-forge.example.test/dummy\"\nkind = \"forgejo\""),
+        "{stdout}"
+    );
+
+    let forge = serve::build_forge(&config, std::sync::Arc::new(ManualClock::new(chrono::DateTime::UNIX_EPOCH))).expect("forge");
+    let running = serve::start(&config, forge).await.expect("serve");
+    let reply = plain_client()
+        .get(format!("http://127.0.0.1:{}/dummy/api/v1/user", running.api_addr().port()))
+        .header("accept", "application/json")
+        .header("authorization", format!("token {}", read(dir.path().join("tokens/dummy")).trim()))
+        .send()
+        .await
+        .expect("plain HTTP");
+    assert_eq!(reply.status(), 200);
+    running.shutdown().await;
+}

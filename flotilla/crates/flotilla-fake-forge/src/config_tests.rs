@@ -26,6 +26,11 @@ login = "rehearsal-crew"
 token_file = "/abs/tokens/lab"
 "#;
 
+/// `text` without its TLS material: plain HTTP, for a proxy on the same host.
+fn without_tls(text: &str) -> String {
+    text.lines().filter(|line| !line.starts_with("tls_")).map(|line| format!("{line}\n")).collect()
+}
+
 /// A config directory holding the token files `VALID` names, with the lab
 /// token at an absolute path inside the directory.
 fn write_tokens(dir: &Path) -> String {
@@ -49,8 +54,9 @@ fn a_valid_config_loads_with_paths_resolved_and_tokens_read() {
     let config = Config::load(&path).expect("valid config");
     assert_eq!(config.public_url, "https://fake-forge.rehearsal:3443");
     assert_eq!(config.listen.to_string(), "0.0.0.0:3443");
-    assert_eq!(config.tls_cert, dir.path().join("tls/server.pem"));
-    assert_eq!(config.tls_key, Path::new("/etc/flotilla-fake-forge/server-key.pem"));
+    let tls = config.tls.as_ref().expect("TLS configured");
+    assert_eq!(tls.cert, dir.path().join("tls/server.pem"));
+    assert_eq!(tls.key, Path::new("/etc/flotilla-fake-forge/server-key.pem"));
     assert_eq!(config.seed.as_deref(), Some(dir.path().join("seed.json").as_path()));
     assert_eq!(config.admin_token, "admin-secret");
     assert_eq!(config.auto_merge_after, Some(Duration::from_secs(120)));
@@ -61,8 +67,9 @@ fn a_valid_config_loads_with_paths_resolved_and_tokens_read() {
 // Behaviour: configuration mistakes are refused with an error naming the
 // problem: unknown fields at the top level and in a forge table, an empty or
 // missing token file, a public URL that is not an https origin, a missing
-// forge table, a zero auto-merge delay, one address for both listeners, and
-// a forge sharing the admin token.
+// forge table, a zero auto-merge delay, one address for both listeners, a
+// forge sharing the admin token, half of the TLS material, and plain HTTP on a
+// listener other than loopback. Plain HTTP on loopback loads.
 #[test]
 fn config_mistakes_are_refused_with_clear_errors() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -82,11 +89,17 @@ fn config_mistakes_are_refused_with_clear_errors() {
         ("forge shares admin token", valid.replace("tokens/github", "admin-token"), "shares the admin token"),
         ("forges share a token", valid.replace("tokens/lab", "tokens/github"), "share a token"),
         ("bad listen address", valid.replace("0.0.0.0:3443\"\nadmin", "localhost\"\nadmin"), "listen"),
+        ("certificate without key", valid.replace("tls_key = \"/etc/flotilla-fake-forge/server-key.pem\"\n", ""), "together"),
+        ("plain HTTP off loopback", without_tls(&valid), "`listen` 0.0.0.0:3443 is not a loopback address"),
+        ("plain HTTP admin off loopback", without_tls(&valid).replace("0.0.0.0:3443", "127.0.0.1:3443"), "`admin_listen` 0.0.0.0:3444"),
     ];
     for (case, text, expected) in cases {
         let error = Config::parse(&text, dir.path()).expect_err(case);
         assert!(error.to_string().contains(expected), "{case}: {error}");
     }
+    let behind_proxy = without_tls(&valid).replace("0.0.0.0:", "127.0.0.1:");
+    let config = Config::parse(&behind_proxy, dir.path()).expect("plain HTTP on loopback loads");
+    assert_eq!(config.tls, None);
     let without_optional = valid.replace("auto_merge_after_secs = 120\n", "").replace("seed = \"seed.json\"\n", "");
     let config = Config::parse(&without_optional, dir.path()).expect("optional fields may be omitted");
     assert_eq!((config.auto_merge_after, config.seed), (None, None));
