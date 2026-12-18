@@ -779,6 +779,20 @@ pub(super) async fn observe_fulfilment_facts(
             observed.free_vessel_slots = free_vessel_slots;
             observe_grants(&*reads.kinds, namespace, kind, &observed).await;
             facts.insert(name, observed);
+        } else {
+            // A probe that failed with nothing earlier still answers: a request waiting for this
+            // kind's first facts (#4899) ends its wait on the pass, not on a timer. Unknown is
+            // not an observation, so the kind's grants stay as they are.
+            facts.insert(
+                name,
+                FulfilmentFacts {
+                    image: image.map(Into::into),
+                    observed_at: flotilla_resources::clock::now(),
+                    free_vessel_slots,
+                    crew_pool_missing: Some(!pool_available),
+                    ..Default::default()
+                },
+            );
         }
     }
     Ok(facts)
