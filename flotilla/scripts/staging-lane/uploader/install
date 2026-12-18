@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Install the staging lane's uploader on raclette, as root, from this directory and its parent's
+# upload-generation. Rerunning replaces the scripts and units and keeps the key and the record of
+# uploaded generations. Undo: `systemctl disable --now staging-lane-upload.timer`, then remove
+# /usr/local/sbin/staging-lane-upload-{pull,generation} and /etc/systemd/system/staging-lane-upload.*.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+[[ $(id -u) == 0 ]] || { echo "install: run as root" >&2; exit 1; }
+getent passwd lab-promote >/dev/null || { echo "install: no lab-promote user" >&2; exit 1; }
+for file in /var/lib/staging-lane-upload/id_ed25519 /var/lib/staging-lane-upload/known_hosts \
+            /etc/lab-fleet-promote/staging-package-write-token; do
+  [[ -f $file ]] || { echo "install: $file is missing" >&2; exit 1; }
+done
+install -m 0755 "$here/staging-lane-upload-pull" /usr/local/sbin/staging-lane-upload-pull
+install -m 0755 "$here/../upload-generation" /usr/local/sbin/staging-lane-upload-generation
+install -m 0644 "$here/staging-lane-upload.service" /etc/systemd/system/staging-lane-upload.service
+install -m 0644 "$here/staging-lane-upload.timer" /etc/systemd/system/staging-lane-upload.timer
+# The relay key now belongs to the uploader's user; nothing else on raclette uses it.
+chown -R lab-promote:lab-promote /var/lib/staging-lane-upload
+chmod 0700 /var/lib/staging-lane-upload
+chmod 0600 /var/lib/staging-lane-upload/id_ed25519
+systemctl daemon-reload
+systemctl enable --now staging-lane-upload.timer
+systemctl start staging-lane-upload.service
+systemctl --no-pager --lines=20 status staging-lane-upload.service || true

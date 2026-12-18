@@ -4,7 +4,11 @@ A fake Forgejo service shared by a multi-host rehearsal fleet (#3374). One
 process holds one forge for the whole fleet, so pull request and
 issue numbers are unique across hosts. Flotilla's Forgejo change-request and
 issue providers talk to it unchanged over HTTPS. It answers only the requests
-those providers make, and refuses, logs and counts every other request.
+those providers make, and the two writes the staging lane's driver
+(`scripts/staging-lane/drive`) adds when it promotes a batch: a merge naming the
+head it tested (`head_commit_id`, refused with 409 once the head has moved) and
+a comment (`POST /repos/{owner}/{repo}/issues/{n}/comments`). It refuses, logs
+and counts every other request.
 
 With `state_file`, the forge writes its repositories, pull requests, issues,
 comments and reviews to that file before answering each change, and restores
@@ -208,7 +212,7 @@ All routes are under `/admin/v1`. Below, `REPO` is
 | `PUT REPO/pulls/{n}/checks` | `{state: pending\|success\|failure\|error}` | the pull request |
 | `POST REPO/pulls/{n}/reviews` | `{user, state: APPROVED\|REQUEST_CHANGES\|REQUEST_REVIEW\|COMMENT\|PENDING, body?}` | 201, the review |
 | `POST REPO/pulls/{n}/reviews/{id}/dismiss` | | the review |
-| `POST REPO/pulls/{n}/push` | | the pull request with a new head commit; earlier reviews become stale |
+| `POST REPO/pulls/{n}/push` | `{sha?}` | the pull request with a new head commit, `sha` if given (a real commit, so a driver can fetch and build what the pull request holds); earlier reviews become stale |
 | `POST REPO/pulls/{n}/delete-head` | | the pull request; its head now reports `refs/pull/{n}/head` |
 | `POST REPO/pulls/{n}/ready`, `/draft` | | the pull request |
 | `POST REPO/pulls/{n}/requested-reviewers` | `{login}` | the pull request |
