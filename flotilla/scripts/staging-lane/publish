@@ -12,7 +12,9 @@ host does (Forgejo for the channel and the packages, ntfy for the wake). Publish
    generation's dummy catalog emitter, built beside it, to `~/staging-lane/catalog/<generation>/`;
 2. copy the generation from the build host to the relay host's `~/staging-lane/upload/`;
 3. run `upload-generation` where the package write token is (`upload.via`), which fetches the
-   generation from the relay and uploads it to the package store;
+   generation from the relay and uploads it to the package store; or, with `upload.via` "pull",
+   wait until the package store serves it: raclette's `staging-lane-upload` timer
+   (`uploader/`) uploads each generation the relay holds by itself;
 4. commit `channels/staging.json`, at one sequence above both the channel's and the highest any
    lane host has acted on, from the channel host with its deploy key, and push. The push's webhook
    posts to ntfy, which wakes every follower; the lane's install, then run the scenario
@@ -27,15 +29,18 @@ Usage:
     "hosts": ["b3", "b5"],
     "build_host": "feta",                      # "" runs on this machine
     "packages": "/srv/scratch/.../w/packages",  # on the build host
-    "package": {"server_url": "https://forgejo.lab.flotilla.work", "owner": "lab", "name": "flotilla-fleet"},
+    "package": {"server_url": "https://forgejo.lab.flotilla.work", "owner": "lab-staging", "name": "flotilla-fleet"},
     "upload": {
-      "via": "qm",                             # "qm": ssh to a Proxmox host, then `qm guest exec`;
+      "via": "pull",                           # "pull": the token's host uploads what the relay holds
+                                               #   (raclette's staging-lane-upload timer); wait for it;
+      "check_host": "", "reader_token_file": "~/.config/flotilla/fleet-reader-token", "wait_minutes": 15,
+                                               # or "qm": ssh to a Proxmox host, then `qm guest exec`;
       "ssh": "silo", "vmid": 106,              # "ssh": ssh to "host"; "local": this machine
       "relay": "b3", "relay_address": "flotilla@191.101.80.191",
       "identity": "/var/lib/staging-lane-upload/id_ed25519",
       "known_hosts": "/var/lib/staging-lane-upload/known_hosts",
-      "token_file": "/etc/lab-fleet-promote/package-write-token",
-      "username_from": "/etc/lab-fleet-promote/promote.env:LAB_FLEET_PROMOTE_PACKAGE_USERNAME"
+      "token_file": "/etc/lab-fleet-promote/staging-package-write-token",  # writes lab-staging only
+      "username": "staging-publisher"
     },
     "channel": {
       "host": "feta",                          # where the deploy key is; "" runs here
@@ -123,8 +128,39 @@ def copy_to_relay(config, generation):
        f" | ssh -o BatchMode=yes {shlex.quote(relay)} {shlex.quote(extract)}", check=True)
 
 
+# Runs on `upload.check_host`: waits until the package store serves GENERATION's generation.json,
+# which the uploader writes last, reading with a package read token the host holds. The token goes
+# to curl through its config on stdin. Exit 3 at the deadline.
+AWAIT_PACKAGE = r'''
+set -euo pipefail
+url=$1 token=${2/#\~/$HOME} deadline=$(( $(date +%s) + $3 ))
+while :; do
+  code=$({ printf 'header = "Authorization: token '; tr -d '\n' < "$token"; printf '"\n'; } \
+    | curl -sS -K - -o /dev/null -w '%{http_code}' "$url" || true)
+  [[ $code == 200 ]] && exit 0
+  (( $(date +%s) < deadline )) || { echo "the package store answered $code until the deadline" >&2; exit 3; }
+  sleep 5
+done
+'''
+
+
+def await_upload(config, generation):
+    """With `upload.via` "pull", the uploader on the token's host (raclette's staging-lane-upload
+    timer) fetches the generation from the relay itself: wait for it to appear."""
+    upload, package = config["upload"], config["package"]
+    url = (f"{package['server_url'].rstrip('/')}/api/packages/{package['owner']}/generic/{package['name']}"
+           f"/{generation}/generation.json")
+    seconds = int(upload.get("wait_minutes", 15)) * 60
+    result = on(upload.get("check_host", ""), shlex.join(["bash", "-c", AWAIT_PACKAGE, "await", url, upload["reader_token_file"],
+                                                           str(seconds)]), capture_output=True, text=True)
+    if result.returncode != 0:
+        fail(f"{generation} did not reach {package['owner']}/{package['name']}: {result.stderr.strip()}")
+
+
 def upload(config, generation):
     upload = config["upload"]
+    if upload["via"] == "pull":
+        return await_upload(config, generation)
     package = config["package"]
     arguments = [
         "--generation", generation, "--relay", upload["relay_address"], "--identity", upload["identity"],

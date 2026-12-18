@@ -6,7 +6,8 @@
 #
 # Usage:
 #   setup-host --name NAME --peer SSH_HOST [--seed] [--crews-on NAME]
-#              [--shared-forge ENDPOINT_URL --shared-forge-token PATH] [--source-dir DIR]
+#              [--shared-forge ENDPOINT_URL --shared-forge-token PATH]
+#              [--source-dir DIR | --package-owner OWNER]
 #
 # --name is this daemon's host name and machine id (staging-b3). --peer is the other lane host,
 # reached over ssh, whose replica of this host's convoy the scenario checks. --seed makes this
@@ -24,12 +25,17 @@
 # --source-dir makes the follower read its channel and generations from DIR on this host
 # (`fleet-install`'s `source_dir`), written there by `publish` with a local channel, instead of
 # Forgejo. Rerun without it to follow Forgejo again. Restart the follower after either change.
+#
+# --package-owner makes the follower read generations from OWNER's package store on Forgejo (the
+# lane's own, `lab-staging`) instead of the fleet's (`lab`): a drop-in for fleet-follow.service sets
+# `FLEET_INSTALL_OWNER`, which fleet-install reads, and survives each install rewriting the unit.
+# Without it the drop-in is removed. The host's fleet-reader token must read that store.
 set -euo pipefail
 
 usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit "${1:-2}"; }
 die() { echo "setup-host: $*" >&2; exit 1; }
 
-name="" peer="" seed=false crews="" shared="" shared_token="" source_dir=""
+name="" peer="" seed=false crews="" shared="" shared_token="" source_dir="" owner=""
 while (($#)); do
   case "$1" in
     --name) name=${2:?}; shift 2 ;;
@@ -39,6 +45,7 @@ while (($#)); do
     --shared-forge) shared=${2:?}; shift 2 ;;
     --shared-forge-token) shared_token=${2:?}; shift 2 ;;
     --source-dir) source_dir=${2:?}; shift 2 ;;
+    --package-owner) owner=${2:?}; shift 2 ;;
     -h|--help) usage 0 ;;
     *) echo "setup-host: unknown argument $1" >&2; usage ;;
   esac
@@ -46,6 +53,8 @@ done
 [[ $name =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || die "--name must be lowercase letters, digits and '-'"
 [[ -n $peer ]] || die "--peer is required"
 [[ -z $source_dir || ( $source_dir == /* && $source_dir != *[[:space:]\"\\]* ) ]] || die "--source-dir must be an absolute path"
+[[ -z $owner || $owner =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$ ]] || die "--package-owner must be a Forgejo owner name"
+[[ -z $owner || -z $source_dir ]] || die "--package-owner is for a follower on Forgejo; drop --source-dir"
 if [[ -n $shared || -n $shared_token ]]; then
   [[ $shared =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~-]+)*$ ]] || die "--shared-forge must be an https URL"
   [[ $shared_token == /* && -r $shared_token ]] || die "--shared-forge-token must name a readable absolute path"
@@ -100,7 +109,15 @@ if [[ -n $source_dir ]]; then
 else
   printf '{"after_install": "%s"}\n' "$lane/bin/after-install" >"$config/fleet-follow.json"
 fi
+dropin="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/fleet-follow.service.d"
+if [[ -n $owner ]]; then
+  mkdir -p "$dropin"
+  printf '%s\n[Service]\nEnvironment="FLEET_INSTALL_OWNER=%s"\n' "$marker" "$owner" >"$dropin/staging-lane.conf"
+else
+  rm -f "$dropin/staging-lane.conf"
+fi
+command -v systemctl >/dev/null && systemctl --user daemon-reload 2>/dev/null || true
 shared_json=""
 if [[ -n $shared ]]; then shared_json=$(printf ', "shared_forge": {"endpoint_url": "%s", "token_path": "%s"}' "$shared" "$shared_token"); fi
 printf '{"name": "%s", "peer": "%s", "seed": %s, "crews": "%s"%s}\n' "$name" "$peer" "$seed" "$crews" "$shared_json" >"$lane/lane.json"
-echo "setup-host: $name configured (peer $peer, seed $seed, crews on $crews${shared:+, shared forge $shared}, channel ${source_dir:-on Forgejo})"
+echo "setup-host: $name configured (peer $peer, seed $seed, crews on $crews${shared:+, shared forge $shared}, channel ${source_dir:-on Forgejo}${owner:+, packages from $owner})"

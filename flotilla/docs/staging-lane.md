@@ -43,14 +43,21 @@ script's help):
    and copies the generation's `dummy-fleet-catalog` to `~/staging-lane/catalog/<generation>/`;
 2. it copies the generation from the build host to the relay host (`upload.relay`,
    b3), into `~/staging-lane/upload/`;
-3. it runs `upload-generation` where the package write token is (`upload.via`). The
-   lab's only such token is raclette's promotion token, so today that is raclette,
-   reached with `qm guest exec` on silo: it pulls the generation from b3 with its own
-   key, which b3 accepts only for a read-only rsync of `~/staging-lane/upload`, and
-   uploads it to `lab/flotilla-fleet`. With a lane token of its own (for example for a
-   `lab/flotilla-staging` package), `upload.via` becomes `ssh` or `local` and the
-   package owner and name change in the configuration; each host's follower then
-   needs `FLEET_INSTALL_OWNER` and `FLEET_INSTALL_PACKAGE` to match;
+3. it waits for raclette to upload it (`upload.via` "pull"). Raclette's
+   `staging-lane-upload.timer` (`scripts/staging-lane/uploader/`, installed by its
+   `install` as root; the units are recorded in project-map under
+   `config/raclette/staging-lane-upload/`) runs `staging-lane-upload-pull` every 30
+   seconds as `lab-promote`: it lists b3's `~/staging-lane/upload` with raclette's own
+   key, which b3 accepts only for a read-only rsync of that directory, and runs
+   `upload-generation` for each generation not yet uploaded, which checks the archive's
+   size and sha256 against its generation.json and uploads it to the lane's own package
+   store, `lab-staging/flotilla-fleet`, as
+   `staging-publisher` with that user's token
+   (`/etc/lab-fleet-promote/staging-package-write-token`, which writes packages of
+   `lab-staging` only). Each lane host's follower reads that store with its existing
+   fleet-reader token (`setup-host --package-owner lab-staging`, which sets
+   `FLEET_INSTALL_OWNER` for the follower). The fleet's store, `lab`, is never written;
+   staging #6 to #8 sit there from before the lane had its own;
 4. it commits `channels/staging.json`, one sequence above both the channel's and the
    highest any lane host has acted on, from the channel host (feta, whose
    `fleet-channel-deploy-key` pushes to `lab/fleet-channels`). It refuses any other
