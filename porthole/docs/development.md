@@ -19,8 +19,9 @@ git clone https://github.com/flotilla-org/flotilla
 cd flotilla/porthole
 cargo build -p porthole -p portholed --release --locked
 ./scripts/dev-bundle.sh --release      # includes jackstay-bridge for exports
-open -R target/release/Porthole.app    # reveal in Finder
-./target/release/Porthole.app/Contents/MacOS/porthole install --user --force
+# The tree has one target directory, at its root: from porthole/ it is ../target.
+open -R ../target/release/Porthole.app    # reveal in Finder
+../target/release/Porthole.app/Contents/MacOS/porthole install --user --force
 porthole onboard
 ```
 
@@ -74,24 +75,24 @@ switching to certificate signing:
 tccutil reset Accessibility work.flotilla.porthole.dev
 tccutil reset ScreenCapture work.flotilla.porthole.dev
 ./scripts/dev-bundle.sh --refresh
-./target/debug/Porthole.app/Contents/MacOS/porthole install --user --force
+../target/debug/Porthole.app/Contents/MacOS/porthole install --user --force
 porthole onboard
 ```
 
 ## Rebuild workflow
 
-Cargo replaces `target/<profile>/portholed` and `target/<profile>/porthole`, and
+Cargo replaces `../target/<profile>/portholed` and `../target/<profile>/porthole`, and
 SwiftPM replaces the helper build output, but the bundle's copies are stale.
 Two options:
 
 ```sh
 ./scripts/dev-bundle.sh --refresh    # re-copy and re-sign; keeps TCC grants
-./target/debug/Porthole.app/Contents/MacOS/porthole install --user --force
+../target/debug/Porthole.app/Contents/MacOS/porthole install --user --force
 ```
 
 The second command copies the refreshed bundle to `~/Applications/Porthole.app`
 and restarts the LaunchAgent. Or just `cargo build` and run the binary from
-`target/<profile>/portholed` directly — but that's a *different* path from
+`../target/<profile>/portholed` directly — but that's a *different* path from
 TCC's perspective and terminal-launched processes may be attributed to the
 terminal. Prefer the installed bundle.
 
@@ -103,7 +104,7 @@ macOS's TCC database can report stale state after crashes, force-quits, or bundl
 tccutil reset Accessibility work.flotilla.porthole.dev
 tccutil reset ScreenCapture work.flotilla.porthole.dev
 ./scripts/dev-bundle.sh --refresh
-./target/debug/Porthole.app/Contents/MacOS/porthole install --user --force
+../target/debug/Porthole.app/Contents/MacOS/porthole install --user --force
 porthole onboard
 ```
 
@@ -143,7 +144,7 @@ resolves the exact revision from Cargo metadata, builds its library and
 viewer, and writes the result into porthole's target directory. It works with the
 pinned Git source or an explicit local Cargo patch.
 
-Library builds are cached separately under `target/jackstay/<package-key>/` for
+Library builds are cached separately under `../target/jackstay/<package-key>/` for
 each resolved dependency identity. These directories can grow as pins change.
 After stopping viewers that use this target directory, remove its `jackstay/`
 subdirectory to reclaim those caches, then rerun the helper before using the
@@ -154,7 +155,7 @@ viewer may still be linked to an older revision.
 ```sh
 cargo build -p porthole -p portholed --locked
 python3 scripts/build-jackstay-viewer.py
-SDL_VIDEODRIVER=dummy target/capture-viewer-sdl/capture-viewer-sdl --frames 30
+SDL_VIDEODRIVER=dummy ../target/capture-viewer-sdl/capture-viewer-sdl --frames 30
 ```
 
 portholed offers each capture session's video track through Jackstay's track
@@ -166,7 +167,7 @@ Smoke-test the daemon-backed path with:
 
 ```sh
 runtime_dir="$(mktemp -d)"
-PORTHOLE_RUNTIME_DIR="$runtime_dir" target/debug/portholed >"$runtime_dir/portholed.log" 2>&1 &
+PORTHOLE_RUNTIME_DIR="$runtime_dir" ../target/debug/portholed >"$runtime_dir/portholed.log" 2>&1 &
 portholed_pid=$!
 
 for _ in $(seq 1 50); do
@@ -174,7 +175,7 @@ for _ in $(seq 1 50); do
   sleep 0.1
 done
 
-SDL_VIDEODRIVER=dummy target/capture-viewer-sdl/capture-viewer-sdl \
+SDL_VIDEODRIVER=dummy ../target/capture-viewer-sdl/capture-viewer-sdl \
   --porthole-socket "$runtime_dir/porthole.sock" \
   --frames 3
 
@@ -187,7 +188,7 @@ descriptor into the SDL viewer:
 
 ```sh
 runtime_dir="$(mktemp -d)"
-PORTHOLE_RUNTIME_DIR="$runtime_dir" target/debug/portholed >"$runtime_dir/portholed.log" 2>&1 &
+PORTHOLE_RUNTIME_DIR="$runtime_dir" ../target/debug/portholed >"$runtime_dir/portholed.log" 2>&1 &
 portholed_pid=$!
 
 for _ in $(seq 1 50); do
@@ -195,10 +196,10 @@ for _ in $(seq 1 50); do
   sleep 0.1
 done
 
-descriptor="$(PORTHOLE_RUNTIME_DIR="$runtime_dir" target/debug/porthole capture-session synthetic)"
+descriptor="$(PORTHOLE_RUNTIME_DIR="$runtime_dir" ../target/debug/porthole capture-session synthetic)"
 session_id="$(printf '%s\n' "$descriptor" | awk '/^session_id:/ { print $2 }')"
 
-SDL_VIDEODRIVER=dummy target/capture-viewer-sdl/capture-viewer-sdl \
+SDL_VIDEODRIVER=dummy ../target/capture-viewer-sdl/capture-viewer-sdl \
   --porthole-socket "$runtime_dir/porthole.sock" \
   --session-id "$session_id" \
   --frames 3
@@ -216,7 +217,7 @@ descriptor="$(porthole capture-session surface "$surface_id")"
 session_id="$(printf '%s\n' "$descriptor" | awk '/^session_id:/ { print $2 }')"
 porthole_socket="$(printf '%s\n' "$descriptor" | awk '/^porthole_socket:/ { print $2 }')"
 
-target/capture-viewer-sdl/capture-viewer-sdl \
+../target/capture-viewer-sdl/capture-viewer-sdl \
   --porthole-socket "$porthole_socket" \
   --session-id "$session_id"
 ```
