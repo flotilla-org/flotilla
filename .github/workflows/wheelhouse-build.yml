@@ -3,7 +3,7 @@ name: 'wheelhouse: Native builds'
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, staging]
   workflow_dispatch:
 
 permissions:
@@ -17,9 +17,13 @@ jobs:
   select:
     name: 'wheelhouse: select'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read  # the ci:macos label, read live
     outputs:
       selected: ${{ steps.gate.outputs.selected }}
       packages: ${{ steps.gate.outputs.packages }}
+      macos: ${{ steps.gate.outputs.macos }}
     defaults:
       run:
         working-directory: .
@@ -30,6 +34,8 @@ jobs:
       - id: gate
         env:
           EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
         run: bash flotilla/ci/affected/select-project.sh wheelhouse
 
   daily-driver:
@@ -96,13 +102,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-24.04
-            vt: none
-          - os: windows-2022
-            vt: ghostty-vt
-          - os: macos-15
-            vt: ghostty-vt
+        # macOS only when the select job says so (always on main and staging).
+        include: >-
+          ${{ fromJSON(needs.select.outputs.macos == 'true'
+          && '[{"os": "ubuntu-24.04", "vt": "none"}, {"os": "windows-2022", "vt": "ghostty-vt"},
+          {"os": "macos-15", "vt": "ghostty-vt"}]'
+          || '[{"os": "ubuntu-24.04", "vt": "none"}, {"os": "windows-2022", "vt": "ghostty-vt"}]') }}
     env:
       WHEELHOUSE_CLEAT_FEATURES: ${{ matrix.vt }}
       CARGO_TARGET_DIR: ${{ github.workspace }}/wheelhouse/target  # <project>/target, from any directory (#4791)

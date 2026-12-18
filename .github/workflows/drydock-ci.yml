@@ -1,7 +1,7 @@
 name: 'drydock: CI'
 on:
   push:
-    branches: [main]
+    branches: [main, staging]
   pull_request:
 permissions:
   contents: read
@@ -9,9 +9,13 @@ jobs:
   select:
     name: 'drydock: select'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read  # the ci:macos label, read live
     outputs:
       selected: ${{ steps.gate.outputs.selected }}
       packages: ${{ steps.gate.outputs.packages }}
+      macos: ${{ steps.gate.outputs.macos }}
     defaults:
       run:
         working-directory: .
@@ -22,6 +26,8 @@ jobs:
       - id: gate
         env:
           EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
         run: bash flotilla/ci/affected/select-project.sh drydock
 
   rust:
@@ -90,7 +96,7 @@ jobs:
   agent-macos:
     name: 'drydock: agent-macos'
     needs: select
-    if: needs.select.outputs.selected == 'true'
+    if: needs.select.outputs.selected == 'true' && needs.select.outputs.macos == 'true'
     runs-on: macos-latest
     timeout-minutes: 30
     defaults:

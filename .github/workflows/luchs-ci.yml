@@ -1,7 +1,7 @@
 name: 'luchs: CI'
 on:
   push:
-    branches: [main]
+    branches: [main, staging]
   pull_request:
 
 permissions:
@@ -11,9 +11,13 @@ jobs:
   select:
     name: 'luchs: select'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read  # the ci:macos label, read live
     outputs:
       selected: ${{ steps.gate.outputs.selected }}
       packages: ${{ steps.gate.outputs.packages }}
+      macos: ${{ steps.gate.outputs.macos }}
     defaults:
       run:
         working-directory: .
@@ -24,6 +28,8 @@ jobs:
       - id: gate
         env:
           EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
         run: bash flotilla/ci/affected/select-project.sh luchs
 
   check:
@@ -32,7 +38,8 @@ jobs:
     if: needs.select.outputs.selected == 'true'
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # macOS only when the select job says so (always on main and staging).
+        os: ${{ fromJSON(needs.select.outputs.macos == 'true' && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:

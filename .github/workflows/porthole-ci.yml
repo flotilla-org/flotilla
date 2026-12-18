@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [main]
+    branches: [main, staging]
 
 permissions:
   contents: read
@@ -13,9 +13,13 @@ jobs:
   select:
     name: 'porthole: select'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read  # the ci:macos label, read live
     outputs:
       selected: ${{ steps.gate.outputs.selected }}
       packages: ${{ steps.gate.outputs.packages }}
+      macos: ${{ steps.gate.outputs.macos }}
     defaults:
       run:
         working-directory: .
@@ -26,6 +30,8 @@ jobs:
       - id: gate
         env:
           EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
         run: bash flotilla/ci/affected/select-project.sh porthole
 
   review-scripts:
@@ -61,13 +67,14 @@ jobs:
           components: rustfmt
       - run: cargo +nightly-2026-03-12 fmt ${{ needs.select.outputs.packages }} --check
 
-  clippy:
-    name: 'porthole: Clippy'
+  # One macOS job builds once for Clippy and the tests.
+  test:
+    name: 'porthole: Clippy and test (macOS)'
     runs-on: macos-latest
     needs:
       - select
       - fmt
-    if: needs.select.outputs.selected == 'true'
+    if: needs.select.outputs.selected == 'true' && needs.select.outputs.macos == 'true'
     defaults:
       run:
         working-directory: porthole
@@ -85,36 +92,10 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             porthole/target/
-          key: ${{ runner.os }}-cargo-clippy-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-clippy-
-      - run: cargo clippy ${{ needs.select.outputs.packages }} --all-targets --locked -- -D warnings
-
-  test:
-    name: 'porthole: Test'
-    runs-on: macos-latest
-    needs:
-      - select
-      - fmt
-    if: needs.select.outputs.selected == 'true'
-    defaults:
-      run:
-        working-directory: porthole
-    env:
-      CARGO_TARGET_DIR: ${{ github.workspace }}/porthole/target  # <project>/target, from any directory (#4791)
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            porthole/target/
           key: ${{ runner.os }}-cargo-test-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-test-
+      - run: cargo clippy ${{ needs.select.outputs.packages }} --all-targets --locked -- -D warnings
       - run: cargo build -p porthole --locked
       - run: cargo test ${{ needs.select.outputs.packages }} --locked
 
