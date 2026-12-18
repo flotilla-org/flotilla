@@ -25,12 +25,9 @@ Before changing files in a project, read its agent doc. Where a project has none
 | `wheelhouse/` | Native workspace application (C unity build, Rust crates, web) | `wheelhouse/AGENTS.md` (`CLAUDE.md` imports it) |
 
 Root files: `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/config.toml` and
-`.config/nextest.toml` serve every project. Buck2 is `.buckconfig`, the root `BUCK`, `buck/`
-(start with `buck/README.md`), `toolchains/`, `third-party/`, `reindeer.toml` and each
+`.config/nextest.toml` serve every project. Buck2 is `.buckconfig`, the root `BUCK`, `buck2/`
+(start with `buck2/README.md`), `toolchains/`, `third-party/`, `reindeer.toml` and each
 project's `BUCK`. CI workflows are in `.github/workflows/`.
-
-On a case-insensitive filesystem (the macOS default) the root `BUCK` file and the `buck/`
-directory collide, so a checkout there shows `BUCK` as deleted. Do not commit that deletion.
 
 ## Issues and pull requests
 
@@ -80,8 +77,8 @@ differ from the commands above:
 | wheelhouse | `wheelhouse-core.yml`, `wheelhouse-build.yml`, `wheelhouse-shaders.yml`, `wheelhouse-sidebar-memory.yml` | Clippy without `-D warnings`; wasm check; native build; web tests |
 
 `buck2.yml` builds every target with Buck2 on each pull request and checks the generated Buck
-files. After changing any `Cargo.toml` or `Cargo.lock`, run `buck/regenerate.sh` and commit
-its output (`buck/regenerate.sh --check` is the CI check; see `buck/README.md`).
+files. After changing any `Cargo.toml` or `Cargo.lock`, run `buck2/regenerate.sh` and commit
+its output (`buck2/regenerate.sh --check` is the CI check; see `buck2/README.md`).
 
 ## CI selection
 
@@ -100,7 +97,7 @@ to main run every project. To preview, pass a file of changed paths:
   uses the crate.
 - Rigging's crates depend on no other project's crates (`rigging/ci/no_project_deps.py`).
 - Inside a Cleat session, unset `CLEAT_SESSION`, `CLEAT_DAEMON`, `CLEAT_OUTPUT_DAEMON` and
-  `CLEAT_RUNTIME_DIR` for test runs (`cleat/CLAUDE.md`, `buck/README.md`).
+  `CLEAT_RUNTIME_DIR` for test runs (`cleat/CLAUDE.md`, `buck2/README.md`).
 - flotilla's code invokes Git only through its VCS trait, checked in CI
   (`flotilla/CLAUDE.md`). No other project's doc states a Git boundary.
 - When a macOS Accessibility or Screen Recording permission is missing, porthole and jackstay
