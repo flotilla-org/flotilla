@@ -74,7 +74,25 @@ fn main() {
 // edits leave it alone. flotilla's ci/cleat-environment/build.sh records the same
 // `git log -1 --format=%H -- Cargo.toml Cargo.lock cleat/crates` for its launch
 // contract, so the two must name the same paths.
+//
+// A builder without Git (Buck, flotilla-org/flotilla#4884) names the commit in
+// `CLEAT_STAMP_GIT_SHA` and, optionally, the dirty state in `CLEAT_STAMP_GIT_DIRTY`; Git is
+// then not run. Not `CLEAT_GIT_SHA` itself: Cargo hands the values this script emits to the
+// tests it runs, and a nested build in a test must not take the outer build's stamp.
 fn emit_build_info() {
+    println!("cargo:rerun-if-env-changed=CLEAT_STAMP_GIT_SHA");
+    println!("cargo:rerun-if-env-changed=CLEAT_STAMP_GIT_DIRTY");
+    for name in ["PROFILE", "OPT_LEVEL", "TARGET"] {
+        println!("cargo:rustc-env=CLEAT_BUILD_{name}={}", env::var(name).unwrap_or_else(|_| "unknown".into()));
+    }
+    if let Some(sha) = env::var("CLEAT_STAMP_GIT_SHA").ok().filter(|sha| !sha.is_empty()) {
+        println!("cargo:rustc-env=CLEAT_GIT_SHA={sha}");
+        println!(
+            "cargo:rustc-env=CLEAT_GIT_DIRTY={}",
+            env::var("CLEAT_STAMP_GIT_DIRTY").ok().filter(|dirty| !dirty.is_empty()).as_deref().unwrap_or("unknown")
+        );
+        return;
+    }
     let root = repo_root().expect("repository layout");
     let git = |args: &[&str]| -> Option<String> {
         let output = Command::new("git").current_dir(&root).args(args).output().ok()?;
@@ -116,9 +134,6 @@ fn emit_build_info() {
     }
     println!("cargo:rustc-env=CLEAT_GIT_SHA={}", sha.as_deref().unwrap_or("unknown"));
     println!("cargo:rustc-env=CLEAT_GIT_DIRTY={}", dirty.map(|value| value.to_string()).unwrap_or_else(|| "unknown".into()));
-    for name in ["PROFILE", "OPT_LEVEL", "TARGET"] {
-        println!("cargo:rustc-env=CLEAT_BUILD_{name}={}", env::var(name).unwrap_or_else(|_| "unknown".into()));
-    }
 }
 
 /// Stage the pinned bundled ConPTY (`conpty.dll`, `OpenConsole.exe` and its

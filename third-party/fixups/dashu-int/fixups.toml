@@ -1,0 +1,2 @@
+# Only declares a check-cfg; nothing to run.
+buildscript.run = false
