@@ -211,7 +211,9 @@ const DIRECTORIES_VARIABLE: &str = "FLOTILLA_TREE_DIRECTORIES";
 /// `package`'s project directory, with its trailing `/`, as `FLOTILLA_TREE_DIRECTORIES` names it.
 fn given_directory(package: &str) -> Option<String> {
     let directories = std::env::var(DIRECTORIES_VARIABLE).ok()?;
-    directories.split(',').find_map(|pair| pair.split_once('=').filter(|(name, _)| *name == package).map(|(_, directory)| directory.to_owned()))
+    directories
+        .split(',')
+        .find_map(|pair| pair.split_once('=').filter(|(name, _)| *name == package).map(|(_, directory)| directory.to_owned()))
 }
 
 /// The repository and commit of `package`'s Git source in `lock`: `git+<repository>[?query]#<commit>`.

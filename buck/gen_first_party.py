@@ -435,7 +435,9 @@ buildscript_run(
     # Cargo leaves the package's binaries beside every test executable, and
     # code that looks for its own binary there (cleat's daemon) finds it; a
     # Buck test has no such sibling, so its run gets CARGO_BIN_EXE_<bin>.
-    run_env = dict(TEST_ENV, CARGO_MANIFEST_DIR=rel(crate_dir), INSTA_WORKSPACE_ROOT=".", **bin_env)
+    # Buck's test runner passes no SHELL from the caller; cleat's sessions
+    # start $SHELL (else /bin/sh, whose `cd` its leader-cwd tests do not see).
+    run_env = dict(TEST_ENV, CARGO_MANIFEST_DIR=rel(crate_dir), INSTA_WORKSPACE_ROOT=".", SHELL="/bin/bash", **bin_env)
     probe = crate_dir
     while probe.startswith(ROOT) and probe != ROOT:
         if os.path.isfile(os.path.join(probe, "hegel.toml")):

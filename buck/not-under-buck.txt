@@ -22,6 +22,7 @@
 //binnacle:binnacle-ffi-test-c_smoke               libbinnacle_ffi.a above deps/
 //binnacle:binnacle-integration-tests-test-cli     binnacle binaries above deps/
 //drydock:drydock-host-test-transport              drydock-host beside the test
+//drydock:drydock-test-ssh_host                    drydock-host beside drydockd
 //flotilla:flotilla-cli-test-vessel_cli            flotilla-vessel beside the test
 #
 # They bind fixed host ports (drydock's egress proxy, 15002) that other test

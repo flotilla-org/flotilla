@@ -91,7 +91,9 @@ environment Cargo would:
 - the `[env]` table of `.cargo/config.toml` (`RUST_MIN_STACK`);
 - `HEGEL_CONFIG`, the project's `hegel.toml`, which hegel otherwise looks for from the
   working directory up;
-- `INSTA_WORKSPACE_ROOT=.`, so insta finds snapshots without running `cargo metadata`.
+- `INSTA_WORKSPACE_ROOT=.`, so insta finds snapshots without running `cargo metadata`;
+- `SHELL=/bin/bash`: Buck's runner passes none from the caller, and cleat's sessions start
+  `$SHELL`.
 
 A file a test reads through a path the generator cannot see in the source (a computed path)
 is declared in `TEST_INPUTS` in `buck/gen_first_party.py`.

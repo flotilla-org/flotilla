@@ -181,7 +181,8 @@ fn scoped_revision(workspace_root: &Path, directories: &[PathBuf]) -> Option<Str
 /// the file `FLOTILLA_BUILD_ID_FILE` names (Buck's digest of the binaries' sources, #4884).
 fn given_build_id() -> Option<String> {
     let path = std::env::var_os("FLOTILLA_BUILD_ID_FILE").filter(|value| !value.is_empty())?;
-    let id = fs::read_to_string(&path).unwrap_or_else(|error| panic!("cannot read FLOTILLA_BUILD_ID_FILE {}: {error}", Path::new(&path).display()));
+    let id = fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("cannot read FLOTILLA_BUILD_ID_FILE {}: {error}", Path::new(&path).display()));
     Some(id.trim().to_owned()).filter(|id| !id.is_empty())
 }
 

@@ -76,6 +76,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-accesskit",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -220,6 +221,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-arrangement-oracle",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -265,6 +267,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-arrangement-oracle",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -310,6 +313,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-arrangement-oracle",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -394,6 +398,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -483,6 +488,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -532,6 +538,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -581,6 +588,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -630,6 +638,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -679,6 +688,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -728,6 +738,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -777,6 +788,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -826,6 +838,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -875,6 +888,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -924,6 +938,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -973,6 +988,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -1022,6 +1038,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -1071,6 +1088,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -1120,6 +1138,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -1169,6 +1188,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -1218,6 +1238,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -1267,6 +1288,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -1316,6 +1338,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -1365,6 +1388,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -1466,6 +1490,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-ffi",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -1523,6 +1548,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-ffi",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -1580,6 +1606,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-ffi",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -1637,6 +1664,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-ffi",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -1694,6 +1722,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-ffi",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -1768,6 +1797,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-git-watcher",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -1847,6 +1877,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-git-watcher",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -1987,6 +2018,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-glyph-cache",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -2030,6 +2062,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-glyph-cache",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -2073,6 +2106,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-glyph-cache",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -2116,6 +2150,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-glyph-cache",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -2159,6 +2194,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-glyph-cache",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -2234,6 +2270,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-html",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -2314,6 +2351,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-html",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -2358,6 +2396,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-html",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -2452,6 +2491,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-ingress",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -2538,6 +2578,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-rich-text",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -2610,6 +2651,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-stream",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -2684,6 +2726,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-surface",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -2781,6 +2824,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -2835,6 +2879,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -2889,6 +2934,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -2943,6 +2989,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -2997,6 +3044,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -3051,6 +3099,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -3105,6 +3154,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -3159,6 +3209,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -3213,6 +3264,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -3267,6 +3319,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -3321,6 +3374,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -3398,6 +3452,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-terminal",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -3475,6 +3530,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-testkit",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -3558,6 +3614,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-text",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -3605,6 +3662,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-text",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -3652,6 +3710,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-text",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -3699,6 +3758,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-text",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -3746,6 +3806,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-text",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -3827,6 +3888,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tui",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -3908,6 +3970,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-wasm",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )

@@ -72,6 +72,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "fearnought/crates/conversation-events",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -167,6 +168,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "fearnought/crates/fearnought",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -268,6 +270,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "fearnought/crates/fearnought",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -369,6 +372,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "fearnought/crates/fearnought",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -426,6 +430,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "fearnought/crates/fearnought",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -483,6 +488,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "fearnought/crates/fearnought",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -571,6 +577,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "fearnought/crates/fearnought-client",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -621,6 +628,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "fearnought/crates/fearnought-client",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -671,6 +679,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "fearnought/crates/fearnought-client",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )

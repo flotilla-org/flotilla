@@ -188,6 +188,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -313,6 +314,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -380,6 +382,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -447,6 +450,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -514,6 +518,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -581,6 +586,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -648,6 +654,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -715,6 +722,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -782,6 +790,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -849,6 +858,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -916,6 +926,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -983,6 +994,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -1050,6 +1062,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -1117,6 +1130,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -1184,6 +1198,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -1251,6 +1266,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -1318,6 +1334,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -1385,6 +1402,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -1452,6 +1470,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -1519,6 +1538,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -1586,6 +1606,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -1653,6 +1674,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -1720,6 +1742,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -1787,6 +1810,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -1854,6 +1878,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -1921,6 +1946,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -1988,6 +2014,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -2055,6 +2082,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -2122,6 +2150,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -2189,6 +2218,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -2256,6 +2286,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -2323,6 +2354,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -2390,6 +2422,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -2457,6 +2490,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -2524,6 +2558,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -2591,6 +2626,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -2658,6 +2694,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -2725,6 +2762,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -2792,6 +2830,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -2859,6 +2898,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -2930,6 +2970,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "cleat/crates/terminal-screen",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -2970,6 +3011,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "cleat/crates/terminal-screen",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -3010,6 +3052,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "cleat/crates/terminal-screen",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -3050,6 +3093,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "cleat/crates/terminal-screen",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )

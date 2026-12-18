@@ -166,6 +166,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "porthole/crates/jackstay-bridge",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -268,6 +269,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "porthole/crates/jackstay-bridge",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -452,6 +454,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -576,6 +579,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -642,6 +646,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -708,6 +713,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -774,6 +780,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -840,6 +847,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -933,6 +941,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole-adapter-kwin",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -1091,6 +1100,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole-adapter-macos",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -1143,6 +1153,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole-adapter-macos",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -1195,6 +1206,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole-adapter-macos",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -1247,6 +1259,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole-adapter-macos",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -1299,6 +1312,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole-adapter-macos",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -1351,6 +1365,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole-adapter-macos",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -1432,6 +1447,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole-adapter-windows",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -1519,6 +1535,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole-core",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -1598,6 +1615,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole-protocol",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -1683,6 +1701,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "porthole/crates/porthole-transport",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -1811,6 +1830,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "porthole/crates/portholed",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -1944,6 +1964,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "porthole/crates/portholed",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -2015,6 +2036,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "porthole/crates/portholed",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -2086,6 +2108,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "porthole/crates/portholed",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -2157,6 +2180,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "porthole/crates/portholed",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -2228,6 +2252,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "porthole/crates/portholed",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -2299,6 +2324,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "porthole/crates/portholed",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -2370,6 +2396,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "porthole/crates/portholed",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -2441,6 +2468,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "porthole/crates/portholed",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -2521,6 +2549,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "porthole/crates/xtask",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -2606,6 +2635,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "porthole/crates/xtask",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
@@ -2653,6 +2683,7 @@ rust_test(
         "CARGO_MANIFEST_DIR": "porthole/crates/xtask",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
     },
     visibility = ["PUBLIC"],
 )
