@@ -789,7 +789,11 @@ mod tests {
             .unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "child failed: {}\nstdout:\n{stdout}\nstderr:\n{stderr}", output.status);
+        assert!(
+            output.status.success(),
+            "child failed: {}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+            output.status
+        );
         if stdout.contains(FAKE_DRIVER_NO_LOADER) {
             eprintln!("skipping: no Vulkan loader (libvulkan.so.1) on this host");
             return;
@@ -814,7 +818,10 @@ mod tests {
                 vec![0x0300_0000_0060_6010, 0]
             );
         }
-        assert_eq!(supported_format_modifiers(PixelFormat::Bgra8Unorm, 1).unwrap(), vec![0x0300_0000_0060_6010]);
+        assert_eq!(
+            supported_format_modifiers(PixelFormat::Bgra8Unorm, 1).unwrap(),
+            vec![0x0300_0000_0060_6010]
+        );
         println!("{FAKE_DRIVER_RAN}");
     }
 
