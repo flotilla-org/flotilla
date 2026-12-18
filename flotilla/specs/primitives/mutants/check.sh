@@ -25,7 +25,14 @@ for mutant in activity_unchanged expiry_without_watermark duplicate_turn bind_wi
   mkdir -p "$destination"
   cp -R machines world scenarios "$destination/"
   patch -s -d "$destination" -p1 < "mutants/$mutant.patch"
-  quint compile ${server[@]+"${server[@]}"} "$destination/scenarios/$scenario.qnt" --target tlaplus --invariant safety > "$destination/compile.log"
+  # Quint's diagnostics go to the log; show them rather than exit with no output.
+  status=0
+  quint compile ${server[@]+"${server[@]}"} "$destination/scenarios/$scenario.qnt" --target tlaplus --invariant safety > "$destination/compile.log" 2>&1 || status=$?
+  if [ "$status" -ne 0 ]; then
+    echo "quint compile failed for mutant $mutant (exit $status):" >&2
+    tail -n 80 "$destination/compile.log" >&2
+    exit "$status"
+  fi
   awk '/^-+ MODULE/{found=1} found' "$destination/compile.log" > "$destination/$scenario.tla"
   printf 'INIT q_init\nNEXT q_step\nINVARIANT q_inv\nVIEW view\n' > "$destination/$scenario.cfg"
   if java -Xmx2g -Xss512k -XX:+UseParallelGC -cp "$jar" tlc2.TLC -deadlock -workers "${TLC_WORKERS:-4}" \
