@@ -4,4 +4,3 @@
 /buck-out/
 /.tools/
 /rust-project.json
-__pycache__/

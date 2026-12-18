@@ -70,12 +70,12 @@ What those scripts read from Git or Cargo under Cargo comes from Buck instead:
 
 | Script | Under Cargo | Under Buck |
 |---|---|---|
-| `flotilla`, `flotilla-tui`, `flotilla-table` build id | `cargo tree`, `git log`, a hash of the sources | `FLOTILLA_BUILD_ID_FILE`: `//flotilla:flotilla-build-id`, a digest of the sources the binaries compile and the lock; or `-c flotilla.build_id=<id>` |
+| `flotilla`, `flotilla-tui`, `flotilla-table` build id | `cargo tree`, `git log`, a hash of the sources | `FLOTILLA_BUILD_ID_FILE`: `//flotilla:flotilla-build-id`, a digest of the sources the binaries compile and the lock |
 | `flotilla-resources` stdlib source tokens | `cargo tree`, `git log` | `FLOTILLA_TREE_COMMIT` from `-c flotilla.tree_commit=<sha>` (all zeros unstamped) and `FLOTILLA_TREE_DIRECTORIES` from the generator |
 | `cleat` build identity | `git log`, `git status` | `CLEAT_STAMP_GIT_SHA` from `-c flotilla.tree_commit=<sha>` (all zeros unstamped, so a drain has a revision to compare), `CLEAT_STAMP_GIT_DIRTY=unknown` |
 
-A release built by Buck stamps both: `buck2 build -c flotilla.tree_commit=$(git rev-parse HEAD)
--c flotilla.build_id=<id> ...`. Changing a stamp reruns only the scripts that read it.
+A release built by Buck stamps the commit: `buck2 build -c flotilla.tree_commit=$(git rev-parse HEAD) ...`.
+Changing the stamp reruns only the scripts that read it.
 
 ## Tests
 
@@ -147,7 +147,7 @@ What a trial on `//flotilla/...` (827 crates; about a second to generate) showed
 
 `.buckconfig`'s `[flotilla]` section:
 
-- `tree_commit`, `build_id`: the stamps above.
+- `tree_commit`: the stamp above.
 - `incremental = true`: rustc's incremental cache for first-party crates, as Cargo's dev
   profile uses. Such actions run only locally and are not cached remotely; a
   remote-execution build sets `-c flotilla.incremental=false`.

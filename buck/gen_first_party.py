@@ -85,11 +85,9 @@ TEST_INPUTS = {
 # What a build script reads from Git or Cargo under Cargo comes from Buck:
 # the tree commit is stamped with `-c flotilla.tree_commit=<sha>` (an unstamped
 # build names the all-zero commit), and the binaries' build id is a digest of
-# the sources they compile (`:flotilla-build-id`), unless stamped with
-# `-c flotilla.build_id=<id>`.
+# the sources they compile (`:flotilla-build-id`).
 TREE_COMMIT = 'read_config("flotilla", "tree_commit", "") or "0000000000000000000000000000000000000000"'
 BUILD_ID_ENV = {
-    "FLOTILLA_BUILD_ID_STAMP": 'read_config("flotilla", "build_id", "")',
     "FLOTILLA_BUILD_ID_FILE": '"$(location :flotilla-build-id)"',
 }
 BUILDSCRIPT_ENV = {
