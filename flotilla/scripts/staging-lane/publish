@@ -105,7 +105,7 @@ def refresh_scripts(hosts):
         ssh(host, "mkdir -p ~/staging-lane/bin/installer && rm -rf ~/staging-lane/.bin && mkdir ~/staging-lane/.bin"
                   " && tar -C ~/staging-lane/.bin -xf -"
               # Files only: uploader/ is raclette's, not a lane host's.
-              " && find ~/staging-lane/.bin/scripts/staging-lane -maxdepth 1 -type f -exec cp {} ~/staging-lane/bin/ +"
+              " && find ~/staging-lane/.bin/scripts/staging-lane -maxdepth 1 -type f -exec cp -t ~/staging-lane/bin/ {} +"
                   " && cp ~/staging-lane/.bin/scripts/fleet-install ~/staging-lane/.bin/ci/fleet-candidates/generation_validation.py"
                   " ~/staging-lane/bin/installer/ && rm -rf ~/staging-lane/.bin", input=archive, check=True)
 
