@@ -177,27 +177,35 @@ fn scoped_revision(workspace_root: &Path, directories: &[PathBuf]) -> Option<Str
     git_output(workspace_root, &args).map(|revision| revision.chars().take(12).collect())
 }
 
+/// The build id a builder names instead of this script reading Cargo and Git: the contents of
+/// the file `FLOTILLA_BUILD_ID_FILE` names (Buck's digest of the binaries' sources, #4884).
+fn given_build_id() -> Option<String> {
+    let path = std::env::var_os("FLOTILLA_BUILD_ID_FILE").filter(|value| !value.is_empty())?;
+    let id = fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("cannot read FLOTILLA_BUILD_ID_FILE {}: {error}", Path::new(&path).display()));
+    Some(id.trim().to_owned()).filter(|id| !id.is_empty())
+}
+
 pub(crate) fn main() {
-    println!("cargo::rerun-if-env-changed=FLOTILLA_BUILD_ID");
+    println!("cargo::rerun-if-env-changed=FLOTILLA_BUILD_ID_FILE");
 
     let manifest_dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("Cargo sets CARGO_MANIFEST_DIR"));
-    // The root package, or a sibling binary's crate under `crates/` (#4249): each fingerprints the
-    // packages all three binaries compile, so `flotilla` and its siblings built together share one id.
-    let project_root =
-        manifest_dir.ancestors().find(|dir| dir.join("crates").join("build_identity.rs").is_file()).unwrap_or(manifest_dir.as_path());
-    // `--git-path` answers relative to `project_root`, and Cargo reads a relative watched path
-    // against the package: a sibling binary's crate watched a `.git/HEAD` that does not exist,
-    // which Cargo treats as always changed, so it rebuilt on every Cargo invocation.
-    if let Some(head) = git_output(project_root, &["rev-parse", "--git-path", "HEAD"]) {
-        println!("cargo::rerun-if-changed={}", project_root.join(head).display());
-    }
-    if let Some(reference) = git_output(project_root, &["symbolic-ref", "-q", "HEAD"]) {
-        if let Some(reference_path) = git_output(project_root, &["rev-parse", "--git-path", &reference]) {
-            println!("cargo::rerun-if-changed={}", project_root.join(reference_path).display());
+    let build_id = given_build_id().unwrap_or_else(|| {
+        // The root package, or a sibling binary's crate under `crates/` (#4249): each fingerprints the
+        // packages all three binaries compile, so `flotilla` and its siblings built together share one id.
+        let project_root =
+            manifest_dir.ancestors().find(|dir| dir.join("crates").join("build_identity.rs").is_file()).unwrap_or(manifest_dir.as_path());
+        // `--git-path` answers relative to `project_root`, and Cargo reads a relative watched path
+        // against the package: a sibling binary's crate watched a `.git/HEAD` that does not exist,
+        // which Cargo treats as always changed, so it rebuilt on every Cargo invocation.
+        if let Some(head) = git_output(project_root, &["rev-parse", "--git-path", "HEAD"]) {
+            println!("cargo::rerun-if-changed={}", project_root.join(head).display());
         }
-    }
-
-    let build_id = std::env::var("FLOTILLA_BUILD_ID").ok().filter(|value| !value.is_empty()).unwrap_or_else(|| {
+        if let Some(reference) = git_output(project_root, &["symbolic-ref", "-q", "HEAD"]) {
+            if let Some(reference_path) = git_output(project_root, &["rev-parse", "--git-path", &reference]) {
+                println!("cargo::rerun-if-changed={}", project_root.join(reference_path).display());
+            }
+        }
         let tree_root = cargo_workspace_root(&manifest_dir).unwrap_or_else(|error| panic!("cannot find the workspace root: {error}"));
         let directories = package_directories(&tree_root).unwrap_or_else(|error| panic!("cannot list the binaries' packages: {error}"));
         let revision = scoped_revision(&tree_root, &directories).unwrap_or_else(|| "unknown".to_string());

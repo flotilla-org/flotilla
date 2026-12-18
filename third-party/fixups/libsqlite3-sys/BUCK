@@ -1,0 +1,7 @@
+# libsqlite3-sys's build script copies its pre-generated bindings into OUT_DIR
+# (the `bundled_bindings` feature); this is that copy, taken from 0.35.0.
+filegroup(
+    name = "out_dir",
+    srcs = ["bindgen.rs"],
+    visibility = ["PUBLIC"],
+)
