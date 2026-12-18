@@ -77,7 +77,8 @@ build host (feta) runs a pass ten minutes after the last one ends. A pass:
 1. tests `staging` if its tip is a commit the lane has not tested yet (a push by
    hand, or a batch whose test did not finish);
 2. otherwise makes a batch: `main`, with every open, non-draft pull request against
-   it whose head's check runs (REST check runs) are all complete and green, merged
+   it whose head's required checks (those `main`'s rulesets require: Format, Clippy
+   and Test; every check run if none are required) are complete and green, merged
    in pull request order. A pull request that conflicts with the batch so far is
    left out and named. When the batch's tree differs from `staging`'s, the driver
    pushes a merge commit to `staging` whose first parent is the old `staging` and

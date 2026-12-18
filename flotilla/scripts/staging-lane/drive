@@ -112,8 +112,19 @@ def gh_json(path):
     return pages[0]
 
 
-def green(repository, sha):
+def green(repository, sha, required=()):
+    """Whether a commit's checks are green: the checks the base branch's rules require, or with
+    none required, every check run."""
     runs = gh_json(f"repos/{repository}/commits/{sha}/check-runs?per_page=100")
+    if required:
+        # A rerun adds a run of the same name; the newest one counts.
+        newest = {}
+        for r in sorted(runs, key=lambda r: r["id"]):
+            newest[r["name"]] = r
+        missing = [name for name in required if name not in newest]
+        if missing:
+            return False, f"required checks not started: {', '.join(missing[:3])}"
+        runs = [newest[name] for name in required]
     if not runs:
         return False, "no check runs"
     pending = [r["name"] for r in runs if r["status"] != "completed"]
@@ -132,6 +143,11 @@ class GitHub:
 
     def __init__(self, config):
         self.repository = config["repository"]
+        # The checks main's rules require (rulesets; readable with read access), as GitHub
+        # itself requires them to merge.
+        rules = gh_json(f"repos/{self.repository}/rules/branches/{config['base']}")
+        self.required = sorted({check["context"] for rule in rules if rule.get("type") == "required_status_checks"
+                                for check in rule.get("parameters", {}).get("required_status_checks", [])})
 
     def open_pulls(self, base):
         pulls = gh_json(f"repos/{self.repository}/pulls?state=open&base={base}&per_page=100")
@@ -144,7 +160,7 @@ class GitHub:
                 "merge_commit": p.get("merge_commit_sha") if p.get("merged") else None}
 
     def green(self, sha):
-        return green(self.repository, sha)
+        return green(self.repository, sha, self.required)
 
     def merge(self, number, head):
         result = run(["gh", "pr", "merge", str(number), "--squash", "--match-head-commit", head, "-R", self.repository],
