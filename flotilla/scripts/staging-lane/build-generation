@@ -61,8 +61,16 @@ mkdir -p "$work/cand"
 (cd "$work/cand" && "$work/orch/flotilla/ci/fleet-candidates/build-candidate.sh")
 built=$(date +%s)
 
-# The scenario's catalog, from the same sources and target directory as the candidate.
+# The scenario's catalog, from the same sources, target directory and flags as the candidate, so
+# it shares the candidate's compiled dependencies.
 toolchain=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' "$work/cand/sources/tree/rust-toolchain.toml")
+remap="$work/orch/flotilla/ci/fleet-candidates/reproducible-paths.sh"
+if [[ -f $remap ]]; then
+  # shellcheck source=/dev/null
+  source "$remap"
+  RUSTFLAGS="$(fleet_remap_rustflags "$work/cand/sources" "$CARGO_TARGET_DIR")"
+  export RUSTFLAGS
+fi
 (cd "$work/cand/sources/tree/flotilla" \
   && RUSTUP_TOOLCHAIN="$toolchain" cargo build -q --release --locked -p flotilla-dummy-fleet --bin dummy-fleet-catalog)
 

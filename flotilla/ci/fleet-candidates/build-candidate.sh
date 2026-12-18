@@ -3,6 +3,7 @@ set -euo pipefail
 
 source "$(dirname "${BASH_SOURCE[0]}")/cleat-toolchain.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/zig-package-mirror.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/reproducible-paths.sh"
 
 fetch_exact() {
   local repository="$1"
@@ -208,6 +209,9 @@ if [[ "$source_layout" == tree ]]; then
 else
   target_dir="$flotilla_root/target"
 fi
+# Every build below embeds fixed paths rather than this builder's (reproducible-paths.sh).
+RUSTFLAGS="$(fleet_remap_rustflags "$source_root" "$target_dir")"
+export RUSTFLAGS
 zig_version="$(read_cleat_toolchain_value "$cleat_root/tools/ghostty-toolchain.toml" zig version)"
 test "$(zig version)" = "$zig_version"
 
