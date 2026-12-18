@@ -16,6 +16,19 @@ toolchain="$repo_root/ci/fleet-candidates/cleat-toolchain.sh"
 
 bash -n "$builder" "$setup" "$toolchain"
 bash -n "$repo_root/ci/fleet-candidates/zig-package-mirror.sh" "$repo_root/ci/fleet-candidates/mirror-zig-packages.sh"
+# Every build embeds fixed paths, so builders agree on a commit's binaries (S4).
+remap="$repo_root/ci/fleet-candidates/reproducible-paths.sh"
+bash -n "$remap"
+# shellcheck disable=SC2016
+grep -Fq 'RUSTFLAGS="$(fleet_remap_rustflags "$source_root" "$target_dir")"' "$builder"
+# shellcheck disable=SC1090
+source "$remap"
+test "$(CARGO_HOME=/c RUSTFLAGS='-C x' fleet_remap_rustflags /s /t)" \
+  = '-C x --remap-path-prefix=/s=/fleet/sources --remap-path-prefix=/c=/fleet/cargo --remap-path-prefix=/t=/fleet/target'
+if (CARGO_HOME='/c d' fleet_remap_rustflags /s /t 2>/dev/null) || (fleet_remap_rustflags relative /t 2>/dev/null); then
+  echo 'fleet_remap_rustflags must refuse a relative path or one holding whitespace' >&2
+  exit 1
+fi
 # Both platform jobs read Zig packages from the lab mirror with the run's token.
 # shellcheck disable=SC2016
 test "$(grep -Fc 'FLEET_ZIG_PACKAGE_MIRROR_TOKEN: ${{ forgejo.token }}' "$workflow")" -eq 2
