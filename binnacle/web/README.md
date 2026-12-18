@@ -16,13 +16,13 @@ interface, the Table Source, whose answers may arrive at once or later.
 
 The package is not published to npm. It ships its wasm build inside it, and
 both the wasm and the JavaScript in `dist/` are build outputs, not committed,
-so build it once from a checkout (needs Rust with the `wasm32-unknown-unknown`
+so build it once from a checkout of the flotilla-org/flotilla tree (needs Rust with the `wasm32-unknown-unknown`
 target, `wasm-pack` and pnpm):
 
 ```sh
-git clone https://github.com/flotilla-org/binnacle
-pnpm -C binnacle/web install
-pnpm -C binnacle/web build
+git clone https://github.com/flotilla-org/flotilla
+pnpm -C flotilla/binnacle/web install
+pnpm -C flotilla/binnacle/web build
 ```
 
 Then depend on it from your app, either as a member of the same pnpm

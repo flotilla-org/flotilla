@@ -3,7 +3,7 @@
 The stack's CBOR profile ([flotilla ADR 0063](https://github.com/flotilla-org/flotilla/blob/main/docs/adr/0063-cbor-is-the-stack-binary-format.md))
 as one Rust crate. Rust protocols encode and decode messages through it, never
 through a CBOR crate directly. It lives in rigging and depends on no project
-crate, so every project takes it as a Git dependency.
+crate, so every project takes it as a path dependency (`rigging/crates/flotilla-cbor`).
 
 ## Profile
 

@@ -73,7 +73,7 @@ Core and daemon unit tests compile shared adapter sources only under `cfg(test)`
 integration tests import the testkit crates directly. Native libraries share `flotilla-build-features`' feature-only dependency
 selections on stable Cargo; `ci/build-graph/check.py` checks build and test selections separately for every workspace package,
 rejects production testkit dependencies and production `test-util`, and runs in workspace CI. Keep its anchors aligned when
-adding dependencies. The build-graph check resolves the full Cargo graph to enforce the boundary on external Rigging crates; its first run may fetch the locked Git sources. Optional TLS providers and sandbox skips remain opt-in.
+adding dependencies. The build-graph check resolves the full Cargo graph to enforce the boundary on the Rigging crates, which are path dependencies in this tree. Optional TLS providers and sandbox skips remain opt-in.
 Workspace tests require Python 3.9+ and Cargo on PATH (`python` on Windows, `python3` elsewhere) for this guard.
 
 `flotilla-store-testkit` and `flotilla-crew` collect their integration tests in `tests/integration/main.rs`.
@@ -130,7 +130,7 @@ User actions flow: **TableIntent/UI action → Command → daemon executor → p
 | `flotilla-provider-runtime` | Flotilla process policy (scratch namespace), helper scripts, SSH runner and neutral observation errors; re-exports Rigging process, probe and HTTP interfaces |
 | `flotilla-forge-github` | GitHub client, invocation macros, rate-limit classification, polling, telemetry, host budget accounting and discovery-time repository resolution |
 | `flotilla-environment` | Environment and image capability traits, Docker and host-direct adapters, factories and transport hop resolution; the drydock adapter, written against flotilla's own provider-API and vessel-agent client traits, with no drydock dependency |
-| `flotilla-drydock` | Drydock behind those traits: its provider API, vessel agent client and link, and SSH host vessel agents. Only `flotilla-daemon` depends on it, so moving drydock's locked commit rebuilds nothing below the composition root (`ci/build-graph/check.py`) |
+| `flotilla-drydock` | Drydock behind those traits: its provider API, vessel agent client and link, and SSH host vessel agents. Only `flotilla-daemon` depends on it, so changing `drydock/` rebuilds nothing below the composition root (`ci/build-graph/check.py`) |
 | `flotilla-vcs` | Checkout-scoped VCS traits, Git strategies, factory and Git discovery probes |
 | `flotilla-ai-utility` | AI utility trait, Claude API/CLI implementations and factories |
 | `flotilla-cloud-agent` | Cloud session provider trait, Claude/Codex/Cursor implementations, factories and detectors |
@@ -163,7 +163,7 @@ User actions flow: **TableIntent/UI action → Command → daemon executor → p
 | `flotilla-tui` | The `flotilla-tui` sibling binary (#4263): UI rendering (widget tree), input handling, binding table, keymap and event loop; `flotilla` with no subcommand and `flotilla view` hand off to it |
 | `flotilla-daemon` | Runtime supervision, socket server and the one HTTP router on every listener, replication composition, front-door calls and multi-host command routing |
 | `flotilla-address` | Addresses: typed `kind:value` segments, canonical encoding, forge-kind normalisation, lenient input through a Forge lookup, `record_name`, references and the condition/template grammar; no flotilla dependencies |
-| `flotilla-cbor` | The CBOR profile over `cbor2`: deterministic writers, safe readers, limits, framing and the conformance corpus; no flotilla dependencies; taken from the shared [rigging](https://github.com/flotilla-org/rigging) repo as a git dependency |
+| `flotilla-cbor` | The CBOR profile over `cbor2`: deterministic writers, safe readers, limits, framing and the conformance corpus; no flotilla dependencies; a path dependency on `rigging/crates/flotilla-cbor` in this tree |
 | `flotilla-capability-contract` | Session capability contract: `CredentialCapability`, `SessionCapabilitySource`, endpoint and credential-card helpers; no flotilla dependencies |
 | `flotilla-credentials` | Host-local credential minting/delivery, agent homes and skills, private vessel configuration composition |
 | `flotilla-projections` | Surface read models, host/fleet views, dispatch board, query actions, durable/observed aggregation and demand-backed issue materialization; reads host inputs through ports |
@@ -192,12 +192,12 @@ User actions flow: **TableIntent/UI action → Command → daemon executor → p
 | `flotilla-schema-sqlite` | SQLite DDL rendering (`DdlMode`), SQL extension traits and the Rusqlite runtime for derived kinds: shared tables (`strings`, `resource_identity`, `objects`, `home_sequence`, `log`), per-kind statements, interning, owner-checked writes (creation, spec edits, `apply_edge`, delete and expunge), the per-home event log with one lowering for local writes and `apply` of other homes' events, snapshot restore, reads of entries about a master, keyset-paged index queries and the startup scan |
 | `flotilla-schema-sqlite-testkit` | Dev-only fixtures for the decided store's tests: generators covering every variant of every engine and synthetic kind, shared by the store's own tests and the daemon's views-backed table reader tests |
 | `flotilla-review-bundle-object-store` | Object-store/S3 byte adapter for the review-bundle port |
-| `rigging-tls` (external) | TLS provider selection and reqwest builders from the locked Rigging commit |
-| `rigging-process` (external) | Command supervision, invocation macros, environment variables, filesystem/space probes, scan cache and binary/version detection |
-| `rigging-http-serve` (external) | Axum serving over Unix sockets, accepted connections and loopback TCP: typed caller identity, the token file, and the Host/Origin/cookie-Origin TCP policy around consumer authentication |
-| `rigging-http-client` (external) | Injectable HTTP execution and the reqwest implementation |
-| `tender-types` (external), `tender` (external, dev-only) | The per-account Tender daemon and its control API, in [rigging](https://github.com/flotilla-org/rigging) (moved out of this repo, #4365). flotillad publishes each vessel's Cleat daemon through its control API with `tender-types` (#4401); tests run the `tender` daemon itself. The fleet roll builds `tender` from the locked Rigging commit into `bin/tender` and runs it as its own service beside flotillad (`docs/fleet-install.md`) |
-| `rigging-replay-testkit` (external, dev-only) | Replay sessions, recording, masks, mock runners and HTTP stand-ins |
+| `rigging-tls` (in `rigging/`) | TLS provider selection and reqwest builders |
+| `rigging-process` (in `rigging/`) | Command supervision, invocation macros, environment variables, filesystem/space probes, scan cache and binary/version detection |
+| `rigging-http-serve` (in `rigging/`) | Axum serving over Unix sockets, accepted connections and loopback TCP: typed caller identity, the token file, and the Host/Origin/cookie-Origin TCP policy around consumer authentication |
+| `rigging-http-client` (in `rigging/`) | Injectable HTTP execution and the reqwest implementation |
+| `tender-types` (in `rigging/`), `tender` (in `rigging/`, dev-only) | The per-account Tender daemon and its control API, in `rigging/crates/tender` (path dependencies). flotillad publishes each vessel's Cleat daemon through its control API with `tender-types` (#4401); tests run the `tender` daemon itself. The fleet roll builds `tender` from this tree into `bin/tender` and runs it as its own service beside flotillad (`docs/fleet-install.md`) |
+| `rigging-replay-testkit` (in `rigging/`, dev-only) | Replay sessions, recording, masks, mock runners and HTTP stand-ins |
 | `flotilla-replay-testkit` | GitHub replay channel over `rigging-replay-testkit` scheduling, masks and test helpers |
 | `flotilla-commands` | Resource-oriented command preparation and execution |
 | `flotilla-transport` | Framed message sessions over Unix sockets or in-memory channels for daemon client connections |

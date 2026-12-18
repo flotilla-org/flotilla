@@ -4,33 +4,20 @@ This covers first-time setup, day-to-day workflow, and what to do when grants go
 
 ## Jackstay dependency
 
-The workspace pins `jackstay` to a Git revision in public
-`flotilla-org/jackstay`. Cargo fetches it directly for local and CI builds;
-no GitHub credential or Actions secret is required. Jackstay owns its C/Zig
-header and native-library CI. Porthole CI covers its own integration and platform
-adapters.
-
-For temporary sibling-checkout work, use a local Cargo configuration patch:
-
-```toml
-[patch."https://github.com/flotilla-org/jackstay"]
-jackstay = { path = "/absolute/path/to/jackstay/crates/jackstay" }
-```
-
-Pass the untracked config file with `cargo --config /path/to/local.toml ...`.
-The patch changes Cargo.lock's source resolution while it is active. Restore the
-pinned dependency and regenerate/check the lockfile before committing; do not
-commit a machine-specific path. The viewer helper also respects Cargo's normal
-local config files.
+`jackstay` is a path dependency on `jackstay/` in the same tree, so Porthole always
+builds the Jackstay of its own commit. There is nothing to pin, patch or bump: edit
+`jackstay/` and `porthole/` in one branch and land them in one PR. Jackstay owns its
+C/Zig header and native-library CI. Porthole CI covers its own integration and
+platform adapters.
 
 ## First-time setup
 
 Porthole's macOS adapter needs **Accessibility** and **Screen Recording** system permissions. Grants are tied to a binary's code signature + path; the dev bundle gives a stable identity so grants persist across rebuilds.
 
 ```sh
-git clone <repo>
-cd porthole
-cargo build --workspace --release
+git clone https://github.com/flotilla-org/flotilla
+cd flotilla/porthole
+cargo build -p porthole -p portholed --release --locked
 ./scripts/dev-bundle.sh --release      # includes jackstay-bridge for exports
 open -R target/release/Porthole.app    # reveal in Finder
 ./target/release/Porthole.app/Contents/MacOS/porthole install --user --force
@@ -62,8 +49,8 @@ which builds the Rust binaries, builds the Swift helper, assembles
 `Porthole.app`, and signs it with a local Apple Development identity when one
 exists. That gives TCC a stable designated requirement across rebuilds. If no
 Apple Development identity is available, the script fails.
-The `jackstay-bridge` crate belongs to Porthole's workspace and depends on the
-pinned Jackstay libraries. Normal workspace builds enable its macOS backend,
+The `jackstay-bridge` crate belongs to Porthole and depends on the
+Jackstay libraries in `jackstay/`. Normal builds enable its macOS backend,
 and bundling always includes the worker binary beside the daemon. Exports and
 republications run inside the daemon by default; `--worker` on the publication
 commands selects separate workers. `--refresh` requires
