@@ -5,7 +5,8 @@ Each lane host follows `channels/staging.json` on `lab/fleet-channels` like any 
 (Forgejo for the channel and the packages, ntfy for the wake). Publishing does:
 
 1. refresh the lane's scripts on every lane host (`~/staging-lane/bin`, and the installer a
-   first install runs, `~/staging-lane/bin/installer`), from this checkout;
+   first install runs, `~/staging-lane/bin/installer`), from this checkout, and copy the
+   generation's dummy catalog emitter, built beside it, to `~/staging-lane/catalog/<generation>/`;
 2. copy the generation from the build host to the relay host's `~/staging-lane/upload/`;
 3. run `upload-generation` where the package write token is (`upload.via`), which fetches the
    generation from the relay and uploads it to the package store;
@@ -88,6 +89,14 @@ def refresh_scripts(hosts):
                   " && tar -C ~/staging-lane/.bin -xf - && cp ~/staging-lane/.bin/scripts/staging-lane/* ~/staging-lane/bin/"
                   " && cp ~/staging-lane/.bin/scripts/fleet-install ~/staging-lane/.bin/ci/fleet-candidates/generation_validation.py"
                   " ~/staging-lane/bin/installer/ && rm -rf ~/staging-lane/.bin", input=archive, check=True)
+
+
+def copy_catalog(config, generation):
+    source = shlex.quote(f"{config['packages']}/{generation}/dummy-fleet-catalog")
+    for host in config["hosts"]:
+        target = f"~/staging-lane/catalog/{generation}"
+        on(config["build_host"],
+           f"ssh -o BatchMode=yes {shlex.quote(host)} 'mkdir -p {target}' && scp -q -p {source} {shlex.quote(host)}:{target}/", check=True)
 
 
 def copy_to_relay(config, generation):
@@ -209,6 +218,7 @@ def main():
 
     started = time.monotonic()
     refresh_scripts(hosts)
+    copy_catalog(config, generation)
     copy_to_relay(config, generation)
     print(f"publish: {config['upload']['relay']} holds {generation} ({time.monotonic() - started:.0f}s)")
     upload(config, generation)
