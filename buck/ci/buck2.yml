@@ -1,4 +1,6 @@
 name: 'Buck2'
+# To be installed as .github/workflows/buck2.yml: the crew credential that
+# opened #4884's pull request may not write workflows.
 
 # The tree's Rust crates built and tested by Buck2 (#4884), beside the cargo
 # jobs until Buck2 matches them. See buck/README.md.
