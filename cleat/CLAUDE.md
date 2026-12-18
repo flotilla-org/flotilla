@@ -2,16 +2,23 @@
 
 ## Core commands
 
+Run these from `cleat/`, as CI does. The tree has one Cargo workspace at its root, so
+`--workspace` would cover every project in it; scope each command to cleat's packages:
+
 ```bash
-cargo build --locked
-cargo fmt --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
+pkgs=($(python3 ../flotilla/ci/affected/selection.py --all --project cleat))  # -p cleat -p terminal-screen
+cargo build "${pkgs[@]}" --locked
+cargo fmt "${pkgs[@]}" --check
+cargo clippy "${pkgs[@]}" --all-targets --locked -- -D warnings
+cargo test "${pkgs[@]}" --locked
 ```
+
+CI's Linux Clippy and test jobs repeat the last two with `--features cleat/ghostty-vt`
+after preparing Ghostty; see `AGENTS.md` for those and the macOS and Windows jobs.
 
 ## Rust toolchain
 
-`rust-toolchain.toml` pins Rust 1.99.0 with Clippy and rustfmt. Run Cargo through rustup from
+The tree's root `rust-toolchain.toml` pins Rust 1.99.0 with Clippy and rustfmt. Run Cargo through rustup from
 this checkout to install the pinned toolchain and components automatically. GitHub
 and Forgejo CI use the same file. When updating it, run the commands above and
 require the platform CI jobs to pass. Rust build cache keys include the pin.
@@ -26,7 +33,7 @@ When testing from inside a Cleat session, isolate the tests from the enclosing
 session's routing metadata:
 
 ```bash
-env -u CLEAT_SESSION -u CLEAT_DAEMON -u CLEAT_OUTPUT_DAEMON -u CLEAT_RUNTIME_DIR cargo test --workspace --locked
+env -u CLEAT_SESSION -u CLEAT_DAEMON -u CLEAT_OUTPUT_DAEMON -u CLEAT_RUNTIME_DIR cargo test "${pkgs[@]}" --locked
 ```
 
 An older enclosing daemon can otherwise cause attach tests to fail with
@@ -36,7 +43,7 @@ the command still runs every test.
 
 ## Container lifecycle tests
 
-The unfiltered `cargo test --workspace --locked` remains the CI gate. In crew
+The unfiltered `cargo test "${pkgs[@]}" --locked` remains the CI gate. In crew
 containers, PTY/session teardown and orphan reaping can differ from a normal
 runner: an exited process can remain a zombie if PID 1 does not reap it, and
 `kill(pid, 0)` still reports that PID as present. Allocating a PTY alone does not
@@ -47,7 +54,7 @@ For Linux containers whose PID 1 does not reap orphans, install
 and wrap the entire Cargo invocation:
 
 ```bash
-tini -s -- env -u CLEAT_SESSION -u CLEAT_DAEMON -u CLEAT_OUTPUT_DAEMON -u CLEAT_RUNTIME_DIR cargo test --workspace --locked
+tini -s -- env -u CLEAT_SESSION -u CLEAT_DAEMON -u CLEAT_OUTPUT_DAEMON -u CLEAT_RUNTIME_DIR cargo test "${pkgs[@]}" --locked
 ```
 
 `-s` registers Tini with `PR_SET_CHILD_SUBREAPER` even when it is not PID 1.

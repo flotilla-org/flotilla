@@ -14,16 +14,19 @@ Waiting is cheaper than invention. The permission dependency is deliberate — p
 
 ## CI gates
 
-Before claiming a change is done, these four must all be clean:
+Before claiming a change is done, these four must all be clean. Run them from `porthole/`, as CI does. The tree has one Cargo workspace at its root, so `--workspace` would cover every project in it; scope each command to porthole's packages:
 
 ```
-cargo build --workspace --locked
-cargo test --workspace --locked
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo +nightly-2026-03-12 fmt --check
+pkgs=($(python3 ../flotilla/ci/affected/selection.py --all --project porthole))
+cargo build "${pkgs[@]}" --locked
+cargo test "${pkgs[@]}" --locked
+cargo clippy "${pkgs[@]}" --all-targets --locked -- -D warnings
+cargo +nightly-2026-03-12 fmt "${pkgs[@]}" --check
 ```
 
-The fmt check uses a pinned nightly so output is reproducible across machines and CI. To apply: `cargo +nightly-2026-03-12 fmt`.
+The fmt check uses a pinned nightly so output is reproducible across machines and CI. To apply: `cargo +nightly-2026-03-12 fmt "${pkgs[@]}"`.
+
+CI also runs the review script tests: `python3 -m unittest discover -s scripts/ci -p 'test_*.py'` and `python3 -m unittest discover -s scripts/fleet -p 'test_*.py'`.
 
 `cargo test` runs only non-ignored tests. `#[ignore]`-gated integration tests need a real macOS desktop with permissions and are verified manually, not in CI.
 
