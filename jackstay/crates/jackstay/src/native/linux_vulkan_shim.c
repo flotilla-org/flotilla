@@ -365,7 +365,6 @@ struct porthole_native_linux_vulkan_modifier_query {
 };
 
 struct porthole_native_linux_vk_reference_device {
-  void *loader;
   PFN_vkGetInstanceProcAddr get_instance_proc;
   PFN_vkGetDeviceProcAddr get_device_proc;
   PFN_vkDestroyInstance destroy_instance;
@@ -687,11 +686,11 @@ static int porthole_native_linux_vk_open_reference_device(
   }
   memset(context, 0, sizeof(*context));
 
-  context->loader = porthole_native_linux_vk_loader();
-  if (context->loader == NULL) {
+  void *loader = porthole_native_linux_vk_loader();
+  if (loader == NULL) {
     return ENOSYS;
   }
-  context->get_instance_proc = (PFN_vkGetInstanceProcAddr)dlsym(context->loader, "vkGetInstanceProcAddr");
+  context->get_instance_proc = (PFN_vkGetInstanceProcAddr)dlsym(loader, "vkGetInstanceProcAddr");
   if (context->get_instance_proc == NULL) {
     porthole_native_linux_vk_close_reference_device(context);
     return ENOSYS;
