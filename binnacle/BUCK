@@ -10651,14 +10651,8 @@ rust_test(
 )
 
 filegroup(
-    name = "binnacle-core-srcs",
-    srcs = glob(["crates/binnacle-core/Cargo.toml", "crates/binnacle-core/build.rs", "crates/binnacle-core/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "binnacle-memory-srcs",
-    srcs = glob(["crates/binnacle-memory/Cargo.toml", "crates/binnacle-memory/build.rs", "crates/binnacle-memory/src/**"]),
+    name = "binnacle-chart-srcs",
+    srcs = glob(["crates/binnacle-chart/Cargo.toml", "crates/binnacle-chart/build.rs", "crates/binnacle-chart/src/**"]),
     visibility = ["//flotilla/..."],
 )
 
@@ -10669,14 +10663,8 @@ filegroup(
 )
 
 filegroup(
-    name = "binnacle-chart-srcs",
-    srcs = glob(["crates/binnacle-chart/Cargo.toml", "crates/binnacle-chart/build.rs", "crates/binnacle-chart/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "binnacle-described-http-srcs",
-    srcs = glob(["crates/binnacle-described-http/Cargo.toml", "crates/binnacle-described-http/build.rs", "crates/binnacle-described-http/src/**"]),
+    name = "binnacle-core-srcs",
+    srcs = glob(["crates/binnacle-core/Cargo.toml", "crates/binnacle-core/build.rs", "crates/binnacle-core/src/**"]),
     visibility = ["//flotilla/..."],
 )
 
@@ -10687,8 +10675,8 @@ filegroup(
 )
 
 filegroup(
-    name = "binnacle-group-srcs",
-    srcs = glob(["crates/binnacle-group/Cargo.toml", "crates/binnacle-group/build.rs", "crates/binnacle-group/src/**"]),
+    name = "binnacle-described-http-srcs",
+    srcs = glob(["crates/binnacle-described-http/Cargo.toml", "crates/binnacle-described-http/build.rs", "crates/binnacle-described-http/src/**"]),
     visibility = ["//flotilla/..."],
 )
 
@@ -10699,13 +10687,25 @@ filegroup(
 )
 
 filegroup(
-    name = "binnacle-ratatui-srcs",
-    srcs = glob(["crates/binnacle-ratatui/Cargo.toml", "crates/binnacle-ratatui/build.rs", "crates/binnacle-ratatui/src/**"]),
+    name = "binnacle-group-srcs",
+    srcs = glob(["crates/binnacle-group/Cargo.toml", "crates/binnacle-group/build.rs", "crates/binnacle-group/src/**"]),
     visibility = ["//flotilla/..."],
 )
 
 filegroup(
     name = "binnacle-layout-srcs",
     srcs = glob(["crates/binnacle-layout/Cargo.toml", "crates/binnacle-layout/build.rs", "crates/binnacle-layout/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "binnacle-memory-srcs",
+    srcs = glob(["crates/binnacle-memory/Cargo.toml", "crates/binnacle-memory/build.rs", "crates/binnacle-memory/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "binnacle-ratatui-srcs",
+    srcs = glob(["crates/binnacle-ratatui/Cargo.toml", "crates/binnacle-ratatui/build.rs", "crates/binnacle-ratatui/src/**"]),
     visibility = ["//flotilla/..."],
 )

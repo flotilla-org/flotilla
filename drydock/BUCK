@@ -5651,8 +5651,20 @@ rust_test(
 )
 
 filegroup(
-    name = "drydock-provider-srcs",
-    srcs = glob(["crates/drydock-provider/Cargo.toml", "crates/drydock-provider/build.rs", "crates/drydock-provider/src/**"]),
+    name = "drydock-srcs",
+    srcs = glob(["crates/drydock/Cargo.toml", "crates/drydock/build.rs", "crates/drydock/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "drydock-agent-srcs",
+    srcs = glob(["crates/drydock-agent/Cargo.toml", "crates/drydock-agent/build.rs", "crates/drydock-agent/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "drydock-client-srcs",
+    srcs = glob(["crates/drydock-client/Cargo.toml", "crates/drydock-client/build.rs", "crates/drydock-client/src/**"]),
     visibility = ["//flotilla/..."],
 )
 
@@ -5669,25 +5681,13 @@ filegroup(
 )
 
 filegroup(
-    name = "drydock-srcs",
-    srcs = glob(["crates/drydock/Cargo.toml", "crates/drydock/build.rs", "crates/drydock/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "drydock-client-srcs",
-    srcs = glob(["crates/drydock-client/Cargo.toml", "crates/drydock-client/build.rs", "crates/drydock-client/src/**"]),
+    name = "drydock-provider-srcs",
+    srcs = glob(["crates/drydock-provider/Cargo.toml", "crates/drydock-provider/build.rs", "crates/drydock-provider/src/**"]),
     visibility = ["//flotilla/..."],
 )
 
 filegroup(
     name = "drydock-transport-srcs",
     srcs = glob(["crates/drydock-transport/Cargo.toml", "crates/drydock-transport/build.rs", "crates/drydock-transport/src/**"]),
-    visibility = ["//flotilla/..."],
-)
-
-filegroup(
-    name = "drydock-agent-srcs",
-    srcs = glob(["crates/drydock-agent/Cargo.toml", "crates/drydock-agent/build.rs", "crates/drydock-agent/src/**"]),
     visibility = ["//flotilla/..."],
 )

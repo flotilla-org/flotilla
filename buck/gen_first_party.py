@@ -484,7 +484,7 @@ while todo:
         if d["pkg"] in ws and any((k["kind"] or "normal") in ("normal", "build") and cfg_true(k["target"]) for k in d["dep_kinds"]):
             todo.append(d["pkg"])
 inputs = sorted(f"//{project_of(pk[i])}:{pk[i]['name']}-srcs" for i in closure)
-for i in closure:
+for i in sorted(closure, key=lambda i: pk[i]["name"]):
     p = pk[i]
     proj = project_of(p)
     cdir = os.path.relpath(os.path.dirname(p["manifest_path"]), os.path.join(ROOT, proj))
