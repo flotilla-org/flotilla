@@ -95,9 +95,37 @@ Each tested commit adds a line to `~/.local/state/staging-lane-driver/batches.js
 on the build host: the commit, the pull requests in it and those left out, the
 generation, the channel mode (`local` or `forgejo`), each host's result and the
 times. With an `ntfy` section in the driver's configuration the pass or fail is
-also posted to that topic. The driver never merges to `main` and never moves any
-channel but `staging`. A failing batch stays failed until the batch changes (a pull
-request is added, updated or closed, or `main` moves); nothing yet bisects it.
+also posted to that topic (`staging-lane`, with the `staging-lane` user's token,
+which writes that topic only). The driver never moves any channel but `staging`.
+
+A commit the lane failed to publish was not tested: it holds nothing, and the next
+pass tries it again, three times in all, before it counts as the batch failing.
+
+### Promotion
+
+With `"promote": true` a batch that passed on every lane host promotes itself: each
+of its pull requests is squash-merged into `main`, in batch order, naming the head
+the batch tested (`gh pr merge --squash --match-head-commit`), so the forge refuses a
+head that moved as well. A pull request is skipped, with a comment saying why, if it
+is no longer open, is a draft, has a new head, or its checks are no longer green;
+the rest still merge.
+
+A failing batch merges nothing, and its pull requests are held:
+
+- with more than one, the next batch is narrowed to the first half of them; if
+  that passes it promotes, and the rest come back in the batch after; if it fails,
+  it narrows again;
+- a failing batch of one names that pull request the suspect: it gets a comment
+  and stays out of batches until its head changes;
+- a failing batch of none is `main` itself failing.
+
+Holds live in `holds.json` beside `batches.jsonl`. Each promotion and each hold
+adds an entry to `batches.jsonl` and a dated line to the `decisions` file.
+
+The promotion was rehearsed against a fake forge first: `"forge": {"kind":
+"forgejo", ...}` (see `drive --help`) reads, merges and comments on a fake forge's
+pull requests, whose heads are commits of the GitHub repository, while the batches
+are pushed to a branch of their own.
 
 The driver runs on the build host rather than on a lab runner because that host
 already has what each step needs: the build toolchain and a warm target directory,
@@ -113,12 +141,12 @@ tail -n 3 ~/.local/state/staging-lane-driver/batches.jsonl     # each batch's re
 systemctl --user disable --now staging-lane-driver.timer        # stop it
 ```
 
-Until the lane has a package write credential of its own, the driver publishes
-through a local channel: `publish`'s configuration says `"channel": {"mode":
+The driver publishes to the Forgejo channel with `upload.via` "pull": raclette's
+uploader brings the generation from b3's relay to `lab-staging`, and each host runs
+`setup-host --package-owner lab-staging`. A local channel remains for when the
+package store is out of reach: `publish`'s configuration says `"channel": {"mode":
 "local", "source_dir": "~/staging-lane/source"}`, and each host runs `setup-host
 --source-dir /home/flotilla/staging-lane/source` (then restarts its follower).
-Following Forgejo again is the reverse: the Forgejo channel configuration, and
-`setup-host` without `--source-dir`.
 
 ## The shared fake forge
 
@@ -135,10 +163,17 @@ points the dummy forge (`https://forge.dummy.invalid`) at it through
 in `~/.config/flotilla/fake-forge-tokens/dummy`:
 
 ```sh
-setup-host --name staging-b3 --peer b5 --seed \
+setup-host --name staging-b3 --peer b5 --seed --package-owner lab-staging \
+  --shared-forge https://fake-forge.lab.flotilla.work/dummy \
+  --shared-forge-token /home/flotilla/.config/flotilla/fake-forge-tokens/dummy
+setup-host --name staging-b5 --peer b3 --package-owner lab-staging \
   --shared-forge https://fake-forge.lab.flotilla.work/dummy \
   --shared-forge-token /home/flotilla/.config/flotilla/fake-forge-tokens/dummy
 ```
+
+Udder's Caddy serves `fake-forge.lab.flotilla.work` from a site file
+(`/etc/caddy/lab-sites/fake-forge.caddy`, lab network only), so the route survives
+a reload.
 
 ## The scenario
 
