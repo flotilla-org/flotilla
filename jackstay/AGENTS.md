@@ -5,17 +5,22 @@ examples and offline tests must work without its checkout or daemon. The host
 obtains desktop authorization and selects sources. Keep the PipeWire mechanism's
 already-authorized connection handoff.
 
-Before claiming a change complete, run:
+Before claiming a change complete, run from `jackstay/`, as CI does. The tree has
+one Cargo workspace at its root, so `--workspace` would cover every project in it;
+scope each command to jackstay's packages:
 
 ```
-cargo build --workspace --locked
-cargo test --workspace --locked
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo +nightly-2026-03-12 fmt --check
+pkgs=($(python3 ../flotilla/ci/affected/selection.py --all --project jackstay))
+cargo build "${pkgs[@]}" --locked
+cargo test "${pkgs[@]}" --locked
+cargo clippy "${pkgs[@]}" --all-targets --locked -- -D warnings
+cargo +nightly-2026-03-12 fmt "${pkgs[@]}" --check
 ```
 
-Also check the relevant native feature (`backend-macos`, `backend-linux` or
-`backend-windows`) and run `scripts/smoke-viewer.sh` for viewer/ABI changes
+Also repeat build, test and Clippy with the relevant native feature
+(`--features backend-macos`, `backend-linux` or `backend-windows`); on macOS and
+Linux run `cargo test -p jackstay-net --locked --features vp9` and its Clippy;
+and run `scripts/smoke-viewer.sh` for viewer/ABI changes
 (`scripts/smoke-viewer.ps1` on Windows).
 Offline SDL uses `SDL_VIDEODRIVER=dummy`; this exercises synthetic content and
 cannot prove desktop capture. Hardware checks and porthole integration need

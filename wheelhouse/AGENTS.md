@@ -36,3 +36,23 @@ care to match.
   the code it goes stale.
 - **Import, don't qualify.** `use` the item and name it, rather than writing
   `crate::a::b::Item` or `other_crate::Item` inline.
+
+## Gates
+
+Run these from `wheelhouse/`, as CI does. The tree has one Cargo workspace at
+its root, so `--workspace` would cover every project in it; scope each command
+to wheelhouse's packages:
+
+```bash
+pkgs=($(python3 ../flotilla/ci/affected/selection.py --all --project wheelhouse))
+cargo fmt "${pkgs[@]}" --check
+cargo clippy "${pkgs[@]}" --all-targets --locked
+cargo test "${pkgs[@]}" --locked
+cargo check -p wheelhouse-core --target wasm32-unknown-unknown --locked
+python3 scripts/check-independent-core.py
+scripts/generate-header.sh --check
+```
+
+CI's Clippy does not deny warnings. The native builds and their harnesses
+(`native/build.sh`), the web sidebar (`pnpm test` in `web/`) and the shader
+check are in the root's `.github/workflows/wheelhouse-*.yml`.
