@@ -704,20 +704,22 @@ pub(super) async fn observe_fulfilment_facts(
             FulfilmentRealisation::HostDirect => None,
             FulfilmentRealisation::Drydock { .. } | FulfilmentRealisation::RetiredCloudSandbox => continue,
         };
+        // What a kind publishes when nothing could be observed of it. Unknown is not an observation,
+        // so the kind's grants stay as they are.
+        let unknown_facts = |observed_at| FulfilmentFacts {
+            image: image.clone().map(Into::into),
+            observed_at,
+            free_vessel_slots,
+            crew_pool_missing: Some(!pool_available),
+            ..Default::default()
+        };
         let Some(provider) = provider else {
             debug!(kind = %kind.metadata.name, ?provider_kind, "cannot observe fulfilment facts without an unambiguous environment provider");
             // Absence or ambiguity cannot attest a runtime endpoint. Replace
             // stale affirmative evidence with a fresh unknown observation.
             // Unknown is not an observation, so the kind's grants stay as
             // they are.
-            let unknown = FulfilmentFacts {
-                image: image.map(Into::into),
-                observed_at: flotilla_resources::clock::now(),
-                free_vessel_slots,
-                crew_pool_missing: Some(!pool_available),
-                ..Default::default()
-            };
-            facts.insert(kind.metadata.name.clone(), unknown);
+            facts.insert(kind.metadata.name.clone(), unknown_facts(flotilla_resources::clock::now()));
             continue;
         };
         let name = kind.metadata.name.clone();
@@ -780,19 +782,11 @@ pub(super) async fn observe_fulfilment_facts(
             observe_grants(&*reads.kinds, namespace, kind, &observed).await;
             facts.insert(name, observed);
         } else {
-            // A probe that failed with nothing earlier still answers: a request waiting for this
-            // kind's first facts (#4899) ends its wait on the pass, not on a timer. Unknown is
-            // not an observation, so the kind's grants stay as they are.
-            facts.insert(
-                name,
-                FulfilmentFacts {
-                    image: image.map(Into::into),
-                    observed_at: flotilla_resources::clock::now(),
-                    free_vessel_slots,
-                    crew_pool_missing: Some(!pool_available),
-                    ..Default::default()
-                },
-            );
+            // A probe that failed with nothing earlier still answers, so a request waiting for this
+            // kind's first facts (#4899) ends its wait on the pass, not on a timer; the answer is
+            // dated at the epoch so the next pass's reuse check (300 s) probes again rather than
+            // keeping it as a fresh observation.
+            facts.insert(name, unknown_facts(chrono::DateTime::UNIX_EPOCH));
         }
     }
     Ok(facts)
