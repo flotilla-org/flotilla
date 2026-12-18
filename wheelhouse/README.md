@@ -65,8 +65,8 @@ native\build wheelhouse
 native\run_tests
 ```
 
-`native/build.bat` builds this repo's Cargo workspace and the sibling `..\cleat` and
-`..\jackstay` checkouts (override with `WHEELHOUSE_CLEAT_DIR` /
+`native/build.bat` builds the tree's Cargo workspace, including `cleat\` and
+`jackstay\` (the default `..\cleat` and `..\jackstay` are the tree's own; override with `WHEELHOUSE_CLEAT_DIR` /
 `WHEELHOUSE_JACKSTAY_DIR`) and copies their DLLs, including
 `ghostty-vt.dll`, next to the executable. Cleat's default `ghostty-vt` feature needs
 `tools\prepare-ghostty-vt.ps1` run in the Cleat checkout first. `native\run_tests` runs the
@@ -98,7 +98,7 @@ The executable is `build/wheelhouse` (`build/wheelhouse.exe` on Windows); the ma
 
 Internal source names and existing configuration storage still use `uishell`.
 
-The native-build CI workflow checks exact Cleat and Jackstay revisions, recorded in `ci/pins.toml` (see `ci/README.md`). It builds on macOS and Windows with Ghostty and on Linux with Cleat’s no-VT variant, runs the UI diagnostics and the Jackstay session acceptance on all three, and on Windows checks that committed metagen output is current and that an in-process pane runs under the bundled ConPTY. The Core workflow runs `cargo test --workspace` on Linux, macOS and Windows. On Windows, the tests with known Windows failures are ignored, and each ignore names its issue. Ghostty on Linux is not covered by these jobs. Local builds continue to use the configured sibling checkouts. For terminal hosting changes, use a sibling Cleat checkout at the revision pinned in `ci/pins.toml`; a later Cleat builds only while its provider ABI matches the one `native/src/uishell/uishell_terminal_provider.h` requires. A new UI diagnostic goes in `ci/ui-diagnostics.toml`.
+The native-build CI workflow builds against the tree's own `cleat/` and `jackstay/`. It builds on macOS and Windows with Ghostty and on Linux with Cleat’s no-VT variant, runs the UI diagnostics and the Jackstay session acceptance on all three, and on Windows checks that committed metagen output is current and that an in-process pane runs under the bundled ConPTY. The Core workflow runs `cargo test` for wheelhouse's packages (and those affected by a change) on Linux, macOS and Windows. On Windows, the tests with known Windows failures are ignored, and each ignore names its issue. Ghostty on Linux is not covered by these jobs. Local builds use the tree's `cleat/` and `jackstay/`, which are the same commit as `wheelhouse/`, so a Cleat change and its Wheelhouse change land in one PR; Cleat builds only while its provider ABI matches the one `native/src/uishell/uishell_terminal_provider.h` requires. A new UI diagnostic goes in `ci/ui-diagnostics.toml`.
 
 ## Terminal hyperlinks
 
@@ -111,8 +111,7 @@ policy, Cleat requirements, and interactive validation steps.
 
 **Open Jackstay Source** opens a video panel with optional keyboard and pointer
 input, on Windows, macOS and Linux. Sources are named by Local Endpoint (ADR 0011):
-a named pipe on Windows, a Unix socket elsewhere. Builds require `../jackstay`, or
-`WHEELHOUSE_JACKSTAY_DIR`, and compile its C library with Cargo; `native/build.bat` copies
+a named pipe on Windows, a Unix socket elsewhere. Builds use the tree's `jackstay/` (`../jackstay`; `WHEELHOUSE_JACKSTAY_DIR` overrides it), and compile its C library with Cargo; `native/build.bat` copies
 `jackstay.dll` next to the executable. See [Jackstay views](docs/design/jackstay-view.md)
 for endpoint configuration, focus behaviour and acceptance checks.
 
