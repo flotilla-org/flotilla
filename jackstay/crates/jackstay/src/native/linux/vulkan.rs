@@ -739,6 +739,92 @@ mod tests {
         }
     }
 
+    const FAKE_DRIVER_CHILD: &str = "JACKSTAY_FAKE_VULKAN_DRIVER_CHILD";
+    const FAKE_DRIVER_RAN: &str = "fake-vulkan-driver: queried";
+    const FAKE_DRIVER_NO_LOADER: &str = "fake-vulkan-driver: no Vulkan loader";
+
+    // A driver that is unloaded and loaded again in one process may corrupt it:
+    // NVIDIA's aborted these tests with munmap_chunk(): invalid pointer
+    // (flotilla-org/flotilla#4903). The fake driver aborts when loaded a second
+    // time, and this test runs itself in a child process where it is the only
+    // driver, so no other test's Vulkan use and no host driver interfere.
+    #[test]
+    fn vulkan_driver_is_loaded_once_per_process() {
+        if std::env::var_os(FAKE_DRIVER_CHILD).is_some() {
+            query_fake_driver_repeatedly();
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("fake_vulkan_driver.c");
+        let library = dir.path().join("libjackstay_fake_vulkan_driver.so");
+        let manifest = dir.path().join("fake_vulkan_driver.json");
+        std::fs::write(&source, include_str!("testdata/fake_vulkan_driver.c")).unwrap();
+        let compiler = std::env::var_os("CC").unwrap_or_else(|| "cc".into());
+        let compiled = std::process::Command::new(&compiler)
+            .args(["-shared", "-fPIC", "-o"])
+            .arg(&library)
+            .arg(&source)
+            .status()
+            .unwrap();
+        assert!(compiled.success(), "compiling the fake Vulkan driver failed: {compiled}");
+        let manifest_json = format!(
+            r#"{{"file_format_version": "1.0.1", "ICD": {{"library_path": "{}", "api_version": "1.0.0"}}}}"#,
+            library.display()
+        );
+        std::fs::write(&manifest, manifest_json).unwrap();
+
+        let test_name = concat!(module_path!(), "::vulkan_driver_is_loaded_once_per_process");
+        let test_name = test_name.split_once("::").map_or(test_name, |(_, path)| path);
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test_name, "--nocapture", "--test-threads=1"])
+            .env(FAKE_DRIVER_CHILD, "1")
+            .env("VK_DRIVER_FILES", &manifest)
+            .env("VK_ICD_FILENAMES", &manifest)
+            .env("VK_LOADER_LAYERS_DISABLE", "~all~")
+            .env_remove("VK_ADD_DRIVER_FILES")
+            .env_remove("VK_INSTANCE_LAYERS")
+            .env_remove("JACKSTAY_FAKE_VULKAN_DRIVER_LOADS")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "child failed: {}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+            output.status
+        );
+        if stdout.contains(FAKE_DRIVER_NO_LOADER) {
+            eprintln!("skipping: no Vulkan loader (libvulkan.so.1) on this host");
+            return;
+        }
+        assert!(stdout.contains(FAKE_DRIVER_RAN), "child did not run the queries\nstdout:\n{stdout}");
+    }
+
+    fn query_fake_driver_repeatedly() {
+        let probe = VulkanRuntimeProbe::probe().unwrap();
+        if !probe.loader_present {
+            println!("{FAKE_DRIVER_NO_LOADER}");
+            return;
+        }
+        assert!(probe.can_create_instance);
+        assert_eq!(probe.physical_device_count, 1);
+        assert!(probe.has_image_drm_format_modifier);
+        for _ in 0..3 {
+            // The repeated modifier is offered once and the one that cannot be
+            // sampled is left out.
+            assert_eq!(
+                supported_format_modifiers(PixelFormat::Bgra8Unorm, 16).unwrap(),
+                vec![0x0300_0000_0060_6010, 0]
+            );
+        }
+        assert_eq!(
+            supported_format_modifiers(PixelFormat::Bgra8Unorm, 1).unwrap(),
+            vec![0x0300_0000_0060_6010]
+        );
+        println!("{FAKE_DRIVER_RAN}");
+    }
+
     fn tempfile_fd() -> OwnedFd {
         let mut file = tempfile::tempfile().unwrap();
         file.write_all(b"fd").unwrap();

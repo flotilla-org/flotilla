@@ -1,5 +1,6 @@
 #include <dlfcn.h>
 #include <errno.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -364,7 +365,6 @@ struct porthole_native_linux_vulkan_modifier_query {
 };
 
 struct porthole_native_linux_vk_reference_device {
-  void *loader;
   PFN_vkGetInstanceProcAddr get_instance_proc;
   PFN_vkGetDeviceProcAddr get_device_proc;
   PFN_vkDestroyInstance destroy_instance;
@@ -508,6 +508,55 @@ static const void *porthole_native_linux_vk_proc(PFN_vkGetInstanceProcAddr get_p
   return get_proc == NULL ? NULL : get_proc(instance, name);
 }
 
+/* The Vulkan loader, and the driver it loads, stay loaded for the life of the
+ * process (flotilla-org/flotilla#4903). Opening libvulkan for each call and
+ * closing it after vkDestroyInstance unloads the driver whenever no other
+ * instance is alive, so the next call loads it again. Mesa links its drivers
+ * with -z nodelete, so there they never unload. NVIDIA's libGLX_nvidia.so.0
+ * and libnvidia-glcore have no NODELETE flag and use static TLS, and the
+ * backend-linux tests abort with munmap_chunk(): invalid pointer on an NVIDIA
+ * host. So the loader is opened once and never closed, and one instance is
+ * created and never destroyed: the loader keeps a driver loaded while any
+ * instance holds it. */
+static pthread_once_t porthole_native_linux_vk_runtime_once = PTHREAD_ONCE_INIT;
+static void *porthole_native_linux_vk_runtime_loader = NULL;
+
+static void porthole_native_linux_vk_runtime_open(void) {
+  void *loader = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
+  if (loader == NULL) {
+    return;
+  }
+  porthole_native_linux_vk_runtime_loader = loader;
+  PFN_vkGetInstanceProcAddr get_proc = (PFN_vkGetInstanceProcAddr)dlsym(loader, "vkGetInstanceProcAddr");
+  PFN_vkCreateInstance create_instance =
+      (PFN_vkCreateInstance)porthole_native_linux_vk_proc(get_proc, NULL, "vkCreateInstance");
+  if (create_instance == NULL) {
+    return;
+  }
+  VkApplicationInfo app_info;
+  memset(&app_info, 0, sizeof(app_info));
+  app_info.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+  app_info.pApplicationName = "porthole-vulkan-driver-residency";
+  app_info.apiVersion = VK_API_VERSION_1_0;
+
+  VkInstanceCreateInfo create_info;
+  memset(&create_info, 0, sizeof(create_info));
+  create_info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+  create_info.pApplicationInfo = &app_info;
+
+  /* Never destroyed: this instance is what keeps the driver loaded. When it
+   * cannot be created no driver loaded, and there is nothing to keep. */
+  VkInstance instance = NULL;
+  (void)create_instance(&create_info, NULL, &instance);
+}
+
+/* The process's libvulkan handle, or NULL when there is no Vulkan loader. The
+ * handle is shared: callers never dlclose it. */
+static void *porthole_native_linux_vk_loader(void) {
+  pthread_once(&porthole_native_linux_vk_runtime_once, porthole_native_linux_vk_runtime_open);
+  return porthole_native_linux_vk_runtime_loader;
+}
+
 static const void *porthole_native_linux_vk_device_proc(PFN_vkGetDeviceProcAddr get_proc,
                                                         VkDevice device,
                                                         const char *name) {
@@ -627,9 +676,6 @@ static void porthole_native_linux_vk_close_reference_device(
   if (context->instance != NULL && context->destroy_instance != NULL) {
     context->destroy_instance(context->instance, NULL);
   }
-  if (context->loader != NULL) {
-    dlclose(context->loader);
-  }
   memset(context, 0, sizeof(*context));
 }
 
@@ -640,11 +686,11 @@ static int porthole_native_linux_vk_open_reference_device(
   }
   memset(context, 0, sizeof(*context));
 
-  context->loader = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
-  if (context->loader == NULL) {
+  void *loader = porthole_native_linux_vk_loader();
+  if (loader == NULL) {
     return ENOSYS;
   }
-  context->get_instance_proc = (PFN_vkGetInstanceProcAddr)dlsym(context->loader, "vkGetInstanceProcAddr");
+  context->get_instance_proc = (PFN_vkGetInstanceProcAddr)dlsym(loader, "vkGetInstanceProcAddr");
   if (context->get_instance_proc == NULL) {
     porthole_native_linux_vk_close_reference_device(context);
     return ENOSYS;
@@ -979,13 +1025,12 @@ int porthole_native_linux_vulkan_query_format_modifiers(
   }
   query->modifier_count = 0;
 
-  void *loader = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
+  void *loader = porthole_native_linux_vk_loader();
   if (loader == NULL) {
     return ENOSYS;
   }
   PFN_vkGetInstanceProcAddr get_proc = (PFN_vkGetInstanceProcAddr)dlsym(loader, "vkGetInstanceProcAddr");
   if (get_proc == NULL) {
-    dlclose(loader);
     return ENOSYS;
   }
   PFN_vkEnumerateInstanceExtensionProperties enumerate_instance_extensions =
@@ -997,7 +1042,6 @@ int porthole_native_linux_vulkan_query_format_modifiers(
   PFN_vkCreateInstance create_instance =
       (PFN_vkCreateInstance)porthole_native_linux_vk_proc(get_proc, NULL, "vkCreateInstance");
   if (enumerate_instance_extensions == NULL || create_instance == NULL) {
-    dlclose(loader);
     return ENOSYS;
   }
 
@@ -1005,11 +1049,9 @@ int porthole_native_linux_vulkan_query_format_modifiers(
   memset(&probe, 0, sizeof(probe));
   int error = porthole_native_linux_vk_enumerate_instance_extensions(enumerate_instance_extensions, &probe);
   if (error != 0) {
-    dlclose(loader);
     return error;
   }
   if (!probe.has_get_physical_device_properties2) {
-    dlclose(loader);
     return ENOSYS;
   }
 
@@ -1032,7 +1074,6 @@ int porthole_native_linux_vulkan_query_format_modifiers(
   VkInstance instance = NULL;
   VkResult result = create_instance(&create_info, NULL, &instance);
   if (result != VK_SUCCESS || instance == NULL) {
-    dlclose(loader);
     return result == VK_SUCCESS ? EIO : porthole_native_linux_vk_result(result);
   }
 
@@ -1043,19 +1084,17 @@ int porthole_native_linux_vulkan_query_format_modifiers(
   PFN_vkEnumerateDeviceExtensionProperties enumerate_device_extensions =
       (PFN_vkEnumerateDeviceExtensionProperties)porthole_native_linux_vk_proc(
           get_proc, instance, "vkEnumerateDeviceExtensionProperties");
+  /* The instance is Vulkan 1.0 with VK_KHR_get_physical_device_properties2
+   * enabled, so the extension's command is the valid one; the Vulkan 1.1 core
+   * command is not valid on a 1.0 instance. */
   PFN_vkGetPhysicalDeviceFormatProperties2KHR get_format_properties2 =
       (PFN_vkGetPhysicalDeviceFormatProperties2KHR)porthole_native_linux_vk_proc(
-          get_proc, instance, "vkGetPhysicalDeviceFormatProperties2");
-  if (get_format_properties2 == NULL) {
-    get_format_properties2 = (PFN_vkGetPhysicalDeviceFormatProperties2KHR)porthole_native_linux_vk_proc(
-        get_proc, instance, "vkGetPhysicalDeviceFormatProperties2KHR");
-  }
+          get_proc, instance, "vkGetPhysicalDeviceFormatProperties2KHR");
   if (enumerate_physical_devices == NULL || enumerate_device_extensions == NULL ||
       get_format_properties2 == NULL) {
     if (destroy_instance != NULL) {
       destroy_instance(instance, NULL);
     }
-    dlclose(loader);
     return ENOSYS;
   }
 
@@ -1066,7 +1105,6 @@ int porthole_native_linux_vulkan_query_format_modifiers(
     if (destroy_instance != NULL) {
       destroy_instance(instance, NULL);
     }
-    dlclose(loader);
     return error == 0 ? ENODEV : error;
   }
   VkPhysicalDevice *physical_devices = calloc(physical_device_count, sizeof(VkPhysicalDevice));
@@ -1074,7 +1112,6 @@ int porthole_native_linux_vulkan_query_format_modifiers(
     if (destroy_instance != NULL) {
       destroy_instance(instance, NULL);
     }
-    dlclose(loader);
     return ENOMEM;
   }
   result = enumerate_physical_devices(instance, &physical_device_count, physical_devices);
@@ -1084,7 +1121,6 @@ int porthole_native_linux_vulkan_query_format_modifiers(
     if (destroy_instance != NULL) {
       destroy_instance(instance, NULL);
     }
-    dlclose(loader);
     return error;
   }
 
@@ -1114,7 +1150,6 @@ int porthole_native_linux_vulkan_query_format_modifiers(
       if (destroy_instance != NULL) {
         destroy_instance(instance, NULL);
       }
-      dlclose(loader);
       return ENOMEM;
     }
     modifier_list.pDrmFormatModifierProperties = modifiers;
@@ -1144,7 +1179,6 @@ int porthole_native_linux_vulkan_query_format_modifiers(
   if (destroy_instance != NULL) {
     destroy_instance(instance, NULL);
   }
-  dlclose(loader);
   return 0;
 }
 
@@ -1154,7 +1188,7 @@ int porthole_native_linux_vulkan_probe(struct porthole_native_linux_vulkan_probe
   }
   memset(((char *)out) + sizeof(uint32_t), 0, sizeof(*out) - sizeof(uint32_t));
 
-  void *loader = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
+  void *loader = porthole_native_linux_vk_loader();
   if (loader == NULL) {
     return 0;
   }
@@ -1162,7 +1196,6 @@ int porthole_native_linux_vulkan_probe(struct porthole_native_linux_vulkan_probe
 
   PFN_vkGetInstanceProcAddr get_proc = (PFN_vkGetInstanceProcAddr)dlsym(loader, "vkGetInstanceProcAddr");
   if (get_proc == NULL) {
-    dlclose(loader);
     return 0;
   }
 
@@ -1173,20 +1206,17 @@ int porthole_native_linux_vulkan_probe(struct porthole_native_linux_vulkan_probe
         get_proc, NULL, "vkEnumerateInstanceExtensionProperties");
   }
   if (enumerate_instance_extensions == NULL) {
-    dlclose(loader);
     return 0;
   }
 
   int error = porthole_native_linux_vk_enumerate_instance_extensions(enumerate_instance_extensions, out);
   if (error != 0) {
-    dlclose(loader);
     return error;
   }
 
   PFN_vkCreateInstance create_instance =
       (PFN_vkCreateInstance)porthole_native_linux_vk_proc(get_proc, NULL, "vkCreateInstance");
   if (create_instance == NULL) {
-    dlclose(loader);
     return 0;
   }
 
@@ -1204,7 +1234,6 @@ int porthole_native_linux_vulkan_probe(struct porthole_native_linux_vulkan_probe
   VkInstance instance = NULL;
   VkResult result = create_instance(&create_info, NULL, &instance);
   if (result != VK_SUCCESS || instance == NULL) {
-    dlclose(loader);
     return 0;
   }
   out->can_create_instance = 1;
@@ -1268,6 +1297,5 @@ int porthole_native_linux_vulkan_probe(struct porthole_native_linux_vulkan_probe
   if (destroy_instance != NULL) {
     destroy_instance(instance, NULL);
   }
-  dlclose(loader);
   return error;
 }
