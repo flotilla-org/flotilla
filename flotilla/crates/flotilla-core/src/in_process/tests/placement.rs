@@ -213,6 +213,104 @@ async fn remote_placement_resolves_replicated_credentials_before_admission() {
     assert!(matches!(resources.listed::<ResourceConvoy>().local("flotilla").await, Ok(list) if list.is_empty()));
 }
 
+/// A request, harness needs included, naming a literal-image kind the host has not yet probed waits for the host's facts
+/// instead of being refused (#4899).
+#[tokio::test(start_paused = true)]
+async fn adapter_validation_waits_for_a_new_kinds_facts() {
+    let (daemon, _dir) = placement_daemon("placement-wait").await;
+    let host_spec = HostSpec { display_name: "udder".to_string(), connection: Default::default(), ..HostSpec::default() };
+    let status = |facts: BTreeMap<String, FulfilmentFacts>| HostStatus {
+        capabilities: [
+            (
+                flotilla_resources::ENVIRONMENT_PROVIDERS_CAPABILITY.into(),
+                serde_json::json!(flotilla_discovery_testkit::environment::ready_placement_advertisements()),
+            ),
+            (AGENT_ADAPTERS_CAPABILITY.to_string(), serde_json::json!(["claude-code"])),
+        ]
+        .into_iter()
+        .collect(),
+        heartbeat_at: Some(flotilla_resources::clock::now()),
+        ready: true,
+        fulfilment_facts: facts,
+        ..HostStatus::default()
+    };
+    put_host(&daemon, "udder-id", &host_spec, &status(BTreeMap::new())).await;
+    put_kind_at_home(
+        &daemon,
+        "placement-wait",
+        "docker-udder-id",
+        &FulfilmentKindSpec::builder()
+            .host_ref("udder-id".to_string())
+            .pool("fake-terminals".to_string())
+            .realisation(FulfilmentRealisation::DockerPerVessel {
+                image: Some(flotilla_resources::PlacementImageSource::Literal("crew:latest".to_string())),
+            })
+            .build(),
+    )
+    .await;
+    let workflow = flotilla_resources::single_agent_workflow_spec();
+    let facts = BTreeMap::from([(
+        "docker-udder-id".to_string(),
+        FulfilmentFacts {
+            harnesses: ["claude-code", "codex"]
+                .map(|adapter| (adapter.to_string(), HarnessFacts { version: "2.0.0".to_string(), models: BTreeMap::new() }))
+                .into(),
+            observed_at: flotilla_resources::clock::now(),
+            ..Default::default()
+        },
+    )]);
+    let publish = async {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        put_host(&daemon, "udder-id", &host_spec, &status(facts)).await;
+    };
+    let validate = created_convoy_placement(&daemon, &workflow);
+    let (validated, ()) = tokio::join!(validate, publish);
+    let placed = validated.expect("the request waits for the kind's facts, then places");
+    assert_eq!(placed.selected.expect("selected").metadata.name, "docker-udder-id");
+}
+
+/// A host that never publishes a kind's facts ends the wait when its own heartbeat lapses, with the
+/// ordinary refusal, rather than holding the request on a timer of the request's own (#4899).
+#[tokio::test(start_paused = true)]
+async fn waiting_for_a_kinds_facts_ends_with_the_hosts_heartbeat() {
+    let (daemon, _dir) = placement_daemon("placement-silent").await;
+    let host_spec = HostSpec { display_name: "udder".to_string(), connection: Default::default(), ..HostSpec::default() };
+    let status = HostStatus {
+        capabilities: [
+            (
+                flotilla_resources::ENVIRONMENT_PROVIDERS_CAPABILITY.into(),
+                serde_json::json!(flotilla_discovery_testkit::environment::ready_placement_advertisements()),
+            ),
+            (AGENT_ADAPTERS_CAPABILITY.to_string(), serde_json::json!(["claude-code"])),
+        ]
+        .into_iter()
+        .collect(),
+        heartbeat_at: Some(flotilla_resources::clock::now()),
+        ready: true,
+        ..HostStatus::default()
+    };
+    put_host(&daemon, "udder-id", &host_spec, &status).await;
+    put_kind_at_home(
+        &daemon,
+        "placement-silent",
+        "docker-udder-id",
+        &FulfilmentKindSpec::builder()
+            .host_ref("udder-id".to_string())
+            .pool("fake-terminals".to_string())
+            .realisation(FulfilmentRealisation::DockerPerVessel {
+                image: Some(flotilla_resources::PlacementImageSource::Literal("crew:latest".to_string())),
+            })
+            .build(),
+    )
+    .await;
+    let started = tokio::time::Instant::now();
+    let refused = created_convoy_placement(&daemon, &flotilla_resources::single_agent_workflow_spec())
+        .await
+        .expect_err("a host that never publishes facts is refused");
+    assert!(refused.contains("docker-udder-id"), "{refused}");
+    assert!(started.elapsed() <= std::time::Duration::from_secs(flotilla_resources::HEARTBEAT_READY_TTL_SECS as u64 + 1));
+}
+
 #[tokio::test(start_paused = true)]
 async fn placement_candidates_and_refusals_agree_across_roots() {
     let (kiwi, _kiwi_dir) = placement_daemon("kiwi-root").await;
