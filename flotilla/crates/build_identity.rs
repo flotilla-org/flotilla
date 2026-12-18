@@ -177,11 +177,13 @@ fn scoped_revision(workspace_root: &Path, directories: &[PathBuf]) -> Option<Str
     git_output(workspace_root, &args).map(|revision| revision.chars().take(12).collect())
 }
 
-/// The build id a builder names instead of this script reading Cargo and Git: `FLOTILLA_BUILD_ID`
-/// itself, or the contents of the file `FLOTILLA_BUILD_ID_FILE` names (Buck's digest of the
-/// binaries' sources, #4884). The variable wins over the file.
+/// The build id a builder names instead of this script reading Cargo and Git:
+/// `FLOTILLA_BUILD_ID_STAMP`, or the contents of the file `FLOTILLA_BUILD_ID_FILE` names (Buck's
+/// digest of the binaries' sources, #4884). The variable wins over the file. Not
+/// `FLOTILLA_BUILD_ID` itself: Cargo hands the value this script emits to the tests it runs,
+/// and a nested build in a test must not take the outer build's id.
 fn given_build_id() -> Option<String> {
-    if let Some(id) = std::env::var("FLOTILLA_BUILD_ID").ok().filter(|value| !value.is_empty()) {
+    if let Some(id) = std::env::var("FLOTILLA_BUILD_ID_STAMP").ok().filter(|value| !value.is_empty()) {
         return Some(id);
     }
     let path = std::env::var_os("FLOTILLA_BUILD_ID_FILE").filter(|value| !value.is_empty())?;
@@ -191,7 +193,7 @@ fn given_build_id() -> Option<String> {
 }
 
 pub(crate) fn main() {
-    println!("cargo::rerun-if-env-changed=FLOTILLA_BUILD_ID");
+    println!("cargo::rerun-if-env-changed=FLOTILLA_BUILD_ID_STAMP");
     println!("cargo::rerun-if-env-changed=FLOTILLA_BUILD_ID_FILE");
 
     let manifest_dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("Cargo sets CARGO_MANIFEST_DIR"));

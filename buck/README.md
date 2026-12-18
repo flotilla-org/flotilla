@@ -72,7 +72,7 @@ What those scripts read from Git or Cargo under Cargo comes from Buck instead:
 |---|---|---|
 | `flotilla`, `flotilla-tui`, `flotilla-table` build id | `cargo tree`, `git log`, a hash of the sources | `FLOTILLA_BUILD_ID_FILE`: `//flotilla:flotilla-build-id`, a digest of the sources the binaries compile and the lock; or `-c flotilla.build_id=<id>` |
 | `flotilla-resources` stdlib source tokens | `cargo tree`, `git log` | `FLOTILLA_TREE_COMMIT` from `-c flotilla.tree_commit=<sha>` (all zeros unstamped) and `FLOTILLA_TREE_DIRECTORIES` from the generator |
-| `cleat` build identity | `git log`, `git status` | `CLEAT_GIT_SHA` from `-c flotilla.tree_commit=<sha>` (all zeros unstamped, so a drain has a revision to compare), `CLEAT_GIT_DIRTY=unknown` |
+| `cleat` build identity | `git log`, `git status` | `CLEAT_STAMP_GIT_SHA` from `-c flotilla.tree_commit=<sha>` (all zeros unstamped, so a drain has a revision to compare), `CLEAT_STAMP_GIT_DIRTY=unknown` |
 
 A release built by Buck stamps both: `buck2 build -c flotilla.tree_commit=$(git rev-parse HEAD)
 -c flotilla.build_id=<id> ...`. Changing a stamp reruns only the scripts that read it.

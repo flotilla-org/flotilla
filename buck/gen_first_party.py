@@ -89,14 +89,14 @@ TEST_INPUTS = {
 # `-c flotilla.build_id=<id>`.
 TREE_COMMIT = 'read_config("flotilla", "tree_commit", "") or "0000000000000000000000000000000000000000"'
 BUILD_ID_ENV = {
-    "FLOTILLA_BUILD_ID": 'read_config("flotilla", "build_id", "")',
+    "FLOTILLA_BUILD_ID_STAMP": 'read_config("flotilla", "build_id", "")',
     "FLOTILLA_BUILD_ID_FILE": '"$(location :flotilla-build-id)"',
 }
 BUILDSCRIPT_ENV = {
     "cleat": {
         "CLEAT_GHOSTTY_PREFIX": '"$(location //cleat/ghostty:ghostty-vt-install)"',
-        "CLEAT_GIT_SHA": TREE_COMMIT,
-        "CLEAT_GIT_DIRTY": '"unknown"',
+        "CLEAT_STAMP_GIT_SHA": TREE_COMMIT,
+        "CLEAT_STAMP_GIT_DIRTY": '"unknown"',
     },
     "flotilla": BUILD_ID_ENV,
     "flotilla-tui": BUILD_ID_ENV,

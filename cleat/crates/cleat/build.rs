@@ -68,17 +68,19 @@ fn main() {
 // `git log -1 --format=%H -- Cargo.toml Cargo.lock cleat/crates` for its launch
 // contract, so the two must name the same paths.
 //
-// A builder without Git (Buck, flotilla-org/flotilla#4884) names the commit in `CLEAT_GIT_SHA`
-// and, optionally, the dirty state in `CLEAT_GIT_DIRTY`; Git is then not run.
+// A builder without Git (Buck, flotilla-org/flotilla#4884) names the commit in
+// `CLEAT_STAMP_GIT_SHA` and, optionally, the dirty state in `CLEAT_STAMP_GIT_DIRTY`; Git is
+// then not run. Not `CLEAT_GIT_SHA` itself: Cargo hands the values this script emits to the
+// tests it runs, and a nested build in a test must not take the outer build's stamp.
 fn emit_build_info() {
-    println!("cargo:rerun-if-env-changed=CLEAT_GIT_SHA");
-    println!("cargo:rerun-if-env-changed=CLEAT_GIT_DIRTY");
+    println!("cargo:rerun-if-env-changed=CLEAT_STAMP_GIT_SHA");
+    println!("cargo:rerun-if-env-changed=CLEAT_STAMP_GIT_DIRTY");
     for name in ["PROFILE", "OPT_LEVEL", "TARGET"] {
         println!("cargo:rustc-env=CLEAT_BUILD_{name}={}", env::var(name).unwrap_or_else(|_| "unknown".into()));
     }
-    if let Some(sha) = env::var("CLEAT_GIT_SHA").ok().filter(|sha| !sha.is_empty()) {
+    if let Some(sha) = env::var("CLEAT_STAMP_GIT_SHA").ok().filter(|sha| !sha.is_empty()) {
         println!("cargo:rustc-env=CLEAT_GIT_SHA={sha}");
-        println!("cargo:rustc-env=CLEAT_GIT_DIRTY={}", env::var("CLEAT_GIT_DIRTY").ok().filter(|dirty| !dirty.is_empty()).as_deref().unwrap_or("unknown"));
+        println!("cargo:rustc-env=CLEAT_GIT_DIRTY={}", env::var("CLEAT_STAMP_GIT_DIRTY").ok().filter(|dirty| !dirty.is_empty()).as_deref().unwrap_or("unknown"));
         return;
     }
     let root = repo_root().expect("repository layout");
