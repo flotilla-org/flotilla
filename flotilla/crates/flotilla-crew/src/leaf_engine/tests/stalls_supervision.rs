@@ -1408,6 +1408,10 @@ async fn settlement_claim_arming_respects_exit_and_pending_promises() {
                         coder_promise(&case, number, state).await;
                     }
                     if task {
+                        // Delivered after the promises: the log keeps a submission's time to the
+                        // microsecond, so at the same instant the turn would be after it only by
+                        // the instant's nanoseconds, or not at all.
+                        tokio::time::advance(std::time::Duration::from_millis(1)).await;
                         deliver_review_fix(&case).await;
                     }
                     sync_work_rows(&case).await;
