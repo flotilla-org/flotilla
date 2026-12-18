@@ -1,0 +1,132 @@
+# Kill-check 2: cleat built by Buck2 for darwin-arm64, all through remote
+# execution. Kept in cleat/ so the include_str! paths into recognizers/ hold.
+
+TP = "root//buck/third-party:"
+
+rust_library(
+    name = "terminal-screen",
+    srcs = glob(["crates/terminal-screen/src/**/*.rs"]),
+    crate = "terminal_screen",
+    crate_root = "crates/terminal-screen/src/lib.rs",
+    edition = "2021",
+    deps = [TP + "regex"],
+    visibility = ["PUBLIC"],
+)
+
+# cleat's build.rs reads Git and tools/conpty.toml from a Cargo checkout. Under
+# Buck the same values are given here; ghostty-vt stays off, as in Cargo's default.
+CLEAT_ENV = {
+    "CARGO_MANIFEST_DIR": "crates/cleat",
+    "CARGO_PKG_NAME": "cleat",
+    "CARGO_PKG_VERSION": "0.1.0",
+    "CLEAT_BUILD_OPT_LEVEL": "0",
+    "CLEAT_BUILD_PROFILE": "debug",
+    "CLEAT_BUILD_TARGET": "aarch64-apple-darwin",
+    "CLEAT_CONPTY_VERSION": "1.24.260710001",
+    "CLEAT_FUNCTIONAL_VT_AVAILABLE": "0",
+    "CLEAT_GIT_DIRTY": "unknown",
+    "CLEAT_GIT_SHA": "unknown",
+}
+
+CLEAT_DEPS = [
+    ":terminal-screen",
+    TP + "bitflags",
+    TP + "clap",
+    TP + "comfy-table",
+    TP + "http",
+    TP + "httparse",
+    TP + "humantime",
+    TP + "libc",
+    TP + "nix",
+    TP + "postcard",
+    TP + "semver",
+    TP + "serde",
+    TP + "serde_json",
+    TP + "sysinfo",
+    TP + "toml",
+    TP + "unicode-width",
+    TP + "uuid",
+]
+
+CLEAT_SRCS = glob(["crates/cleat/src/**/*.rs", "recognizers/*.toml"])
+
+rust_library(
+    name = "cleat-lib",
+    srcs = CLEAT_SRCS,
+    crate = "cleat",
+    crate_root = "crates/cleat/src/lib.rs",
+    edition = "2021",
+    env = CLEAT_ENV,
+    deps = CLEAT_DEPS,
+    visibility = ["PUBLIC"],
+)
+
+rust_binary(
+    name = "cleat",
+    srcs = CLEAT_SRCS,
+    crate = "cleat",
+    crate_root = "crates/cleat/src/main.rs",
+    edition = "2021",
+    env = CLEAT_ENV,
+    deps = [":cleat-lib"] + CLEAT_DEPS,
+    visibility = ["PUBLIC"],
+)
+
+# libghostty-vt, built by cleat's own prepare script inside one remote action
+# on the Darwin worker, with the Zig bundle baked into the worker image. The
+# action fetches the pinned Ghostty commit and its Zig packages itself: they
+# are pinned by commit and hash, but not yet declared as Buck inputs.
+genrule(
+    name = "ghostty-vt",
+    srcs = [
+        "tools/emit-ghostty-terminfo.zig",
+        "tools/ghostty-toolchain.toml",
+        "tools/prepare-ghostty-vt.sh",
+    ],
+    out = "ghostty-install",
+    cmd = " && ".join([
+        "export PATH=/Users/runner/.local/bin:$PATH ZIG_GLOBAL_CACHE_DIR=$TMP/zig-global HOME=$TMP",
+        "mkdir -p $TMP/cleat/tools",
+        "cp $SRCDIR/tools/* $TMP/cleat/tools/",
+        "bash $TMP/cleat/tools/prepare-ghostty-vt.sh >&2",
+        "mkdir -p $OUT",
+        "cp -R $TMP/cleat/.tools/ghostty-install/. $OUT/",
+    ]),
+    visibility = ["PUBLIC"],
+)
+
+# cleat with its functional VT engine: the ghostty-vt feature, linking the
+# static libghostty-vt from the genrule above (bundled into the rlib).
+CLEAT_VT_ENV = dict(CLEAT_ENV)
+CLEAT_VT_ENV.update({
+    "CLEAT_FUNCTIONAL_VT_AVAILABLE": "1",
+    "CLEAT_GHOSTTY_PREFIX": "buck://cleat:ghostty-vt",
+})
+
+rust_library(
+    name = "cleat-vt-lib",
+    srcs = CLEAT_SRCS,
+    crate = "cleat",
+    crate_root = "crates/cleat/src/lib.rs",
+    edition = "2021",
+    env = CLEAT_VT_ENV,
+    features = ["ghostty-vt"],
+    rustc_flags = [
+        "-Lnative=$(location :ghostty-vt)/lib",
+        "-lstatic=ghostty-vt",
+    ],
+    deps = CLEAT_DEPS + [TP + "png"],
+    visibility = ["PUBLIC"],
+)
+
+rust_binary(
+    name = "cleat-vt",
+    srcs = CLEAT_SRCS,
+    crate = "cleat",
+    crate_root = "crates/cleat/src/main.rs",
+    edition = "2021",
+    env = CLEAT_VT_ENV,
+    features = ["ghostty-vt"],
+    deps = [":cleat-vt-lib"] + CLEAT_DEPS,
+    visibility = ["PUBLIC"],
+)

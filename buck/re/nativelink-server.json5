@@ -1,0 +1,68 @@
+// Kill-check 2: scheduler + CAS + AC on b5. Listens on loopback only; the
+// Darwin worker reaches it through an SSH tunnel opened from inside its VM.
+{
+  stores: [
+    {
+      name: "CAS",
+      compression: {
+        compression_algorithm: { lz4: {} },
+        backend: {
+          filesystem: {
+            content_path: "/home/flotilla/kc2/data/cas",
+            temp_path: "/home/flotilla/kc2/data/cas-tmp",
+            eviction_policy: { max_bytes: 20000000000 },
+          },
+        },
+      },
+    },
+    {
+      name: "AC",
+      filesystem: {
+        content_path: "/home/flotilla/kc2/data/ac",
+        temp_path: "/home/flotilla/kc2/data/ac-tmp",
+        eviction_policy: { max_bytes: 1000000000 },
+      },
+    },
+  ],
+  schedulers: [
+    {
+      name: "MAIN",
+      simple: {
+        supported_platform_properties: {
+          OSFamily: "exact",
+          cpu_arch: "exact",
+          xcode_version: "exact",
+          macos_sdk: "exact",
+          cpu_count: "minimum",
+        },
+      },
+    },
+  ],
+  servers: [
+    {
+      name: "clients",
+      listener: { http: { socket_address: "127.0.0.1:50051" } },
+      services: {
+        cas: [{ instance_name: "", cas_store: "CAS" }],
+        // Clients may read action results but never write them: only workers do.
+        ac: [{ instance_name: "", ac_store: "AC", read_only: true }],
+        execution: [{ instance_name: "", cas_store: "CAS", scheduler: "MAIN" }],
+        capabilities: [{ instance_name: "", remote_execution: { scheduler: "MAIN" } }],
+        bytestream: [{ instance_name: "", cas_store: "CAS" }],
+      },
+    },
+    {
+      // Workers: worker API, plus CAS/AC write access for uploading results.
+      name: "workers",
+      listener: { http: { socket_address: "127.0.0.1:50061" } },
+      services: {
+        worker_api: { scheduler: "MAIN" },
+        cas: [{ instance_name: "", cas_store: "CAS" }],
+        ac: [{ instance_name: "", ac_store: "AC" }],
+        bytestream: [{ instance_name: "", cas_store: "CAS" }],
+        health: {},
+        admin: {},
+      },
+    },
+  ],
+}

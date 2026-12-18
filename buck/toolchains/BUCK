@@ -1,0 +1,37 @@
+load("@prelude//toolchains:cxx.bzl", "system_cxx_toolchain")
+load("@prelude//toolchains:genrule.bzl", "system_genrule_toolchain")
+load("@prelude//toolchains:python.bzl", "system_python_bootstrap_toolchain")
+load(":rust.bzl", "darwin_rust_toolchain")
+
+RUST = "/Users/runner/.rustup/toolchains/1.99.0-aarch64-apple-darwin/bin/"
+
+darwin_rust_toolchain(
+    name = "rust",
+    rustc = RUST + "rustc",
+    rustdoc = RUST + "rustdoc",
+    clippy_driver = RUST + "clippy-driver",
+    visibility = ["PUBLIC"],
+)
+
+# Xcode's clang through the /usr/bin shims; the worker sets DEVELOPER_DIR to
+# the Xcode its platform properties name.
+system_cxx_toolchain(
+    name = "cxx",
+    compiler = "/usr/bin/clang",
+    compiler_type = "clang",
+    cxx_compiler = "/usr/bin/clang++",
+    linker = "/usr/bin/clang++",
+    archiver = "/usr/bin/ar",
+    visibility = ["PUBLIC"],
+)
+
+system_python_bootstrap_toolchain(
+    name = "python_bootstrap",
+    interpreter = "/usr/bin/python3",
+    visibility = ["PUBLIC"],
+)
+
+system_genrule_toolchain(
+    name = "genrule",
+    visibility = ["PUBLIC"],
+)

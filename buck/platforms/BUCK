@@ -1,0 +1,16 @@
+load(":defs.bzl", "darwin_re_platforms")
+
+platform(
+    name = "darwin-arm64",
+    constraint_values = [
+        "prelude//os/constraints:macos",
+        "prelude//cpu/constraints:arm64",
+    ],
+    visibility = ["PUBLIC"],
+)
+
+darwin_re_platforms(
+    name = "darwin-re",
+    platform = ":darwin-arm64",
+    visibility = ["PUBLIC"],
+)

@@ -1,0 +1,40 @@
+# Kill-check 2 (flotilla-org/flotilla#4791): a minimal Buck2 setup that builds
+# cleat for darwin-arm64 entirely through remote execution. Throwaway: lives
+# only on the killcheck-darwin-re branch.
+[cells]
+  root = .
+  prelude = prelude
+  toolchains = buck/toolchains
+  none = buck/none
+
+[cell_aliases]
+  config = prelude
+  ovr_config = prelude
+  fbcode = none
+  fbsource = none
+  fbcode_macros = none
+  buck = none
+
+[external_cells]
+  prelude = bundled
+
+[parser]
+  target_platform_detector_spec = target:root//...->root//buck/platforms:darwin-arm64
+
+[build]
+  execution_platforms = root//buck/platforms:darwin-re
+
+[project]
+  ignore = .git, target, **/target, buck-out
+
+# NativeLink on b5, reached on loopback. Clients may read the action cache
+# but not write it: only the worker uploads action results.
+[buck2_re_client]
+  engine_address = grpc://127.0.0.1:50051
+  action_cache_address = grpc://127.0.0.1:50051
+  cas_address = grpc://127.0.0.1:50051
+  tls = false
+  instance_name =
+
+[buck2]
+  digest_algorithms = SHA256
