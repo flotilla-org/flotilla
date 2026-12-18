@@ -375,7 +375,15 @@ fi
   ./tools/prepare-ghostty-vt.sh
   rm -f "$scratch/mirror.header"
   unset ZIG_PACKAGE_MIRROR ZIG_PACKAGE_MIRROR_AUTH_HEADER_FILE
-  cargo build -p cleat --locked --features ghostty-vt --release
+  if [[ "$platform" == linux-x86_64-gnu2.36 ]]; then
+    # Linked with the bundle's runpath from the start: rewriting a longer build path with
+    # patchelf below would leave its length behind as padding, so two builders' binaries differ.
+    # The literal ELF loader token must reach the linker unchanged.
+    # shellcheck disable=SC2016
+    CLEAT_GHOSTTY_RPATH='$ORIGIN/../lib' cargo build -p cleat --locked --features ghostty-vt --release
+  else
+    cargo build -p cleat --locked --features ghostty-vt --release
+  fi
 )
 
 # Descriptor handover is a release gate on the host, below the provider/Docker
