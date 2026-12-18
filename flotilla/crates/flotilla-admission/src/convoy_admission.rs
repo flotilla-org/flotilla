@@ -2403,7 +2403,83 @@ impl AdmissionReadContext<'_> {
         Ok(union)
     }
 
+    /// Decide placement. A refusal while a candidate's host has yet to publish facts for a kind it
+    /// was just given means not yet placeable, not unplaceable (#4899): wait for the host to
+    /// publish, following its changes, and decide again.
     async fn decide_capability_placement(
+        &self,
+        context: &PlacementContext<'_>,
+        workflow: &WorkflowTemplateSpec,
+        needs: &BTreeSet<CapabilityNeed>,
+    ) -> Result<(PlacementResolution, Vec<String>), String> {
+        use futures::StreamExt;
+        if context.purpose != PlacementPurpose::Admission {
+            return self.decide_capability_placement_once(context, workflow, needs).await;
+        }
+        let namespace = context.namespace;
+        // Following begins before the decision, so a publication during it is not missed.
+        let Ok(mut changes) = self.kinds.hosts.changed_names(namespace).await else {
+            return self.decide_capability_placement_once(context, workflow, needs).await;
+        };
+        loop {
+            let refused = match self.decide_capability_placement_once(context, workflow, needs).await {
+                Ok(placed) => return Ok(placed),
+                Err(refused) => refused,
+            };
+            let Some(expires) = self.facts_awaited(context).await? else { return Err(refused) };
+            // The writer publishes an entry for every kind each pass, so the wait ends with its
+            // pass; a host that stops answering ends it at its heartbeat's expiry.
+            let now = self.runtime.clock.now();
+            let remaining = (expires - now).to_std().unwrap_or_default();
+            match tokio::time::timeout(remaining, changes.next()).await {
+                Ok(Some(_)) => {}
+                Ok(None) | Err(_) => return Err(refused),
+            }
+        }
+    }
+
+    /// When the soonest awaited host's heartbeat lapses, if a candidate kind on a ready host has no
+    /// facts yet. A pin narrows the candidates to the kind it names.
+    async fn facts_awaited(&self, context: &PlacementContext<'_>) -> Result<Option<DateTime<Utc>>, String> {
+        let PlacementContext { namespace, intent, .. } = *context;
+        let pin = intent.placement_policy.as_deref();
+        let kinds = self.kinds.fulfilment_kinds.query(namespace, &StoreQuery { include_replicas: true, ..Default::default() }).await;
+        let mut soonest: Option<DateTime<Utc>> = None;
+        for kind in home_copy_wins_by_name(kinds.map_err(|error| error.to_string())?) {
+            if pin.is_some_and(|pin| pin != kind.metadata.name) || is_prepared_snapshot(&kind.metadata.labels, PLACEMENT_SNAPSHOT_KIND) {
+                continue;
+            }
+            // Only realisations whose host probes them publish facts a request can wait for.
+            let probed = matches!(
+                kind.spec.realisation,
+                FulfilmentRealisation::HostDirect
+                    | FulfilmentRealisation::DockerPerVessel { image: Some(flotilla_resources::PlacementImageSource::Literal(_)) }
+            );
+            if !probed {
+                continue;
+            }
+            let hosts: &dyn KindQueried<ResourceHost> = &*self.kinds.hosts;
+            let Ok(target) = named_placement_host(hosts, namespace, &kind).await else { continue };
+            let Ok(host) = authoritative_placement_host(hosts, namespace, &target, &kind.metadata.name).await else { continue };
+            // An SSH host's facts are not published by a pass of its own, so none is awaited.
+            if is_ssh_host(&host) {
+                continue;
+            }
+            let Some(status) = host.status.as_ref() else { continue };
+            let now = self.runtime.clock.now();
+            let mut live = status.clone();
+            live.apply_heartbeat_readiness(now);
+            if live.ready && !status.fulfilment_facts.contains_key(&kind.metadata.name) {
+                let expires = status.heartbeat_at.map(|at| at + chrono::Duration::seconds(flotilla_resources::HEARTBEAT_READY_TTL_SECS));
+                if let Some(expires) = expires {
+                    soonest = Some(soonest.map_or(expires, |current| current.min(expires)));
+                }
+            }
+        }
+        Ok(soonest)
+    }
+
+    async fn decide_capability_placement_once(
         &self,
         context: &PlacementContext<'_>,
         workflow: &WorkflowTemplateSpec,
