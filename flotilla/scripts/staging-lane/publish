@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Publish a staged generation to the staging lane: the package store, then the staging channel.
 
-Each lane host follows `channels/staging.json` on `lab/fleet-channels` like any fleet host does
-(Forgejo for the channel and the packages, ntfy for the wake). Publishing does:
+The channel is either Forgejo's (`channel.mode` "forgejo", the default) or a local one on each
+lane host ("local"); switching is a configuration change here and `setup-host --source-dir` there.
+
+With Forgejo, each lane host follows `channels/staging.json` on `lab/fleet-channels` like any fleet
+host does (Forgejo for the channel and the packages, ntfy for the wake). Publishing does:
 
 1. refresh the lane's scripts on every lane host (`~/staging-lane/bin`, and the installer a
    first install runs, `~/staging-lane/bin/installer`), from this checkout, and copy the
@@ -44,6 +47,15 @@ Usage:
 
 The channel step writes `channels/staging.json` and nothing else: it refuses any other channel,
 and refuses to push a commit that touches any other path.
+
+With a local channel, for a lane that has no package write credential of its own yet, each host's
+follower reads `channel.source_dir` (`fleet-install`'s `source_dir`, which `setup-host --source-dir`
+writes) instead. Publishing then copies the generation from the build host to each host's
+`<source_dir>/packages/`, writes `<source_dir>/channels/staging.json` on each at one sequence above
+the highest any of them holds or has acted on, and wakes each follower with SIGUSR1. `upload` is
+not read:
+
+    "channel": {"mode": "local", "source_dir": "~/staging-lane/source"}
 """
 
 import argparse
@@ -190,18 +202,54 @@ def move_channel(config, generation, minimum):
     channel = config["channel"]
     manifest = on(config["build_host"], f"cat {shlex.quote(config['packages'])}/{generation}/generation.json",
                   capture_output=True, check=True).stdout
-    document = {
-        "schema": 1,
-        "channel": CHANNEL,
-        "flotilla": json.loads(manifest)["sources"]["flotilla"],
-        "generations": {"linux-x86_64": {"generation": generation, "manifest_sha256": hashlib.sha256(manifest).hexdigest()}},
-    }
+    document = channel_document(manifest, generation)
     command = shlex.join(["bash", "-c", COMMIT, "commit", channel["repository"], channel.get("branch", "main"),
                           channel["deploy_key"], channel["known_hosts"], str(minimum)])
     result = on(channel["host"], command, input=json.dumps(document), capture_output=True, text=True)
     if result.returncode != 0:
         fail(f"channel commit failed: {result.stderr.strip()}")
     return int(result.stdout.strip().splitlines()[-1])
+
+
+def publish_local(config, generation):
+    """Copies the generation to each host's source directory, then moves each host's channel."""
+    source = config["channel"]["source_dir"]
+    if not source.startswith("~/") or any(c.isspace() or c in "'\"$`;" for c in source):
+        fail(f"channel.source_dir {source} must be a plain path under ~/")
+    packages = shlex.quote(config["packages"])
+    hosts = config["hosts"]
+    for host in hosts:
+        receive = (f"mkdir -p {source}/packages {source}/channels && cd {source}/packages"
+                   f" && if [ -f {generation}/generation.json ]; then cat >/dev/null; else rm -rf .incoming && mkdir .incoming"
+                   f" && tar -C .incoming -xf - && rm -rf {generation} && mv .incoming/{generation} . && rmdir .incoming; fi")
+        on(config["build_host"], f"tar -C {packages} -cf - {generation} | ssh -o BatchMode=yes {shlex.quote(host)} {shlex.quote(receive)}",
+           check=True)
+    held = highest_acted_on(hosts)
+    for host in hosts:
+        text = ssh(host, f"cat {source}/channels/{CHANNEL}.json 2>/dev/null || true", capture_output=True, text=True).stdout
+        if text.strip():
+            held = max(held, int(json.loads(text)["sequence"]))
+    manifest = on(config["build_host"], f"cat {packages}/{generation}/generation.json", capture_output=True, check=True).stdout
+    document = channel_document(manifest, generation)
+    document["sequence"] = held + 1
+    text = json.dumps(document, indent=2, sort_keys=True) + "\n"
+    for host in hosts:
+        ssh(host, f"cat >{source}/channels/.{CHANNEL}.json.new && mv {source}/channels/.{CHANNEL}.json.new {source}/channels/{CHANNEL}.json",
+            input=text, text=True, check=True)
+        # The move is the follower's event. One that is not running reads the channel when it starts.
+        woken = ssh(host, "systemctl --user kill --kill-who=main --signal=SIGUSR1 fleet-follow.service", capture_output=True).returncode == 0
+        print(f"publish: {host} channel {CHANNEL} sequence {held + 1} names {generation}"
+              f"{'' if woken else ' (no running follower; it reads the channel when it starts)'}")
+    return held + 1
+
+
+def channel_document(manifest, generation):
+    return {
+        "schema": 1,
+        "channel": CHANNEL,
+        "flotilla": json.loads(manifest)["sources"]["flotilla"],
+        "generations": {"linux-x86_64": {"generation": generation, "manifest_sha256": hashlib.sha256(manifest).hexdigest()}},
+    }
 
 
 def main():
@@ -219,6 +267,15 @@ def main():
     started = time.monotonic()
     refresh_scripts(hosts)
     copy_catalog(config, generation)
+    mode = config["channel"].get("mode", "forgejo")
+    if mode == "local":
+        if args.no_move:
+            fail("--no-move applies to the Forgejo channel only")
+        sequence = publish_local(config, generation)
+        print(f"publish: local channel {CHANNEL} sequence {sequence} names {generation} ({time.monotonic() - started:.0f}s)")
+        return
+    if mode != "forgejo":
+        fail(f"unknown channel.mode {mode}")
     copy_to_relay(config, generation)
     print(f"publish: {config['upload']['relay']} holds {generation} ({time.monotonic() - started:.0f}s)")
     upload(config, generation)

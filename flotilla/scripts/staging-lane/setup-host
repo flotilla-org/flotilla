@@ -6,7 +6,7 @@
 #
 # Usage:
 #   setup-host --name NAME --peer SSH_HOST [--seed] [--crews-on NAME]
-#              [--shared-forge ENDPOINT_URL --shared-forge-token PATH]
+#              [--shared-forge ENDPOINT_URL --shared-forge-token PATH] [--source-dir DIR]
 #
 # --name is this daemon's host name and machine id (staging-b3). --peer is the other lane host,
 # reached over ssh, whose replica of this host's convoy the scenario checks. --seed makes this
@@ -20,12 +20,16 @@
 # https://fake-forge.lab.flotilla.work/dummy, with its token file: crews then run on every host,
 # and --crews-on is not needed. Rerunning rewrites the lane's files only, and refuses a
 # daemon.toml the lane did not write.
+#
+# --source-dir makes the follower read its channel and generations from DIR on this host
+# (`fleet-install`'s `source_dir`), written there by `publish` with a local channel, instead of
+# Forgejo. Rerun without it to follow Forgejo again. Restart the follower after either change.
 set -euo pipefail
 
 usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit "${1:-2}"; }
 die() { echo "setup-host: $*" >&2; exit 1; }
 
-name="" peer="" seed=false crews="" shared="" shared_token=""
+name="" peer="" seed=false crews="" shared="" shared_token="" source_dir=""
 while (($#)); do
   case "$1" in
     --name) name=${2:?}; shift 2 ;;
@@ -34,12 +38,14 @@ while (($#)); do
     --crews-on) crews=${2:?}; shift 2 ;;
     --shared-forge) shared=${2:?}; shift 2 ;;
     --shared-forge-token) shared_token=${2:?}; shift 2 ;;
+    --source-dir) source_dir=${2:?}; shift 2 ;;
     -h|--help) usage 0 ;;
     *) echo "setup-host: unknown argument $1" >&2; usage ;;
   esac
 done
 [[ $name =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || die "--name must be lowercase letters, digits and '-'"
 [[ -n $peer ]] || die "--peer is required"
+[[ -z $source_dir || ( $source_dir == /* && $source_dir != *[[:space:]\"\\]* ) ]] || die "--source-dir must be an absolute path"
 if [[ -n $shared || -n $shared_token ]]; then
   [[ $shared =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~-]+)*$ ]] || die "--shared-forge must be an https URL"
   [[ $shared_token == /* && -r $shared_token ]] || die "--shared-forge-token must name a readable absolute path"
@@ -88,8 +94,13 @@ token_path = "$shared_token"
 TOML
 fi
 mv "$config/daemon.toml.new" "$config/daemon.toml"
-printf '{"after_install": "%s"}\n' "$lane/bin/after-install" >"$config/fleet-follow.json"
+if [[ -n $source_dir ]]; then
+  mkdir -p "$source_dir/packages" "$source_dir/channels"
+  printf '{"after_install": "%s", "source_dir": "%s"}\n' "$lane/bin/after-install" "$source_dir" >"$config/fleet-follow.json"
+else
+  printf '{"after_install": "%s"}\n' "$lane/bin/after-install" >"$config/fleet-follow.json"
+fi
 shared_json=""
 if [[ -n $shared ]]; then shared_json=$(printf ', "shared_forge": {"endpoint_url": "%s", "token_path": "%s"}' "$shared" "$shared_token"); fi
 printf '{"name": "%s", "peer": "%s", "seed": %s, "crews": "%s"%s}\n' "$name" "$peer" "$seed" "$crews" "$shared_json" >"$lane/lane.json"
-echo "setup-host: $name configured (peer $peer, seed $seed, crews on $crews${shared:+, shared forge $shared})"
+echo "setup-host: $name configured (peer $peer, seed $seed, crews on $crews${shared:+, shared forge $shared}, channel ${source_dir:-on Forgejo})"

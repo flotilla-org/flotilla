@@ -1,0 +1,347 @@
+#!/usr/bin/env python3
+"""Drive the staging lane: batch green pull requests into `staging`, then build, publish and test it.
+
+One pass (`drive --config FILE`), run by a timer on the build host (`setup-driver`):
+
+1. If `staging` names a commit the lane has not tested (a push by hand, or a batch an earlier pass
+   pushed and did not finish), test it.
+2. Otherwise make a batch: the base branch (`main`) with every open, non-draft pull request against
+   it whose head's check runs are all complete and green, each merged in pull request order. One
+   that conflicts with the batch so far is left out and named. When the batch's tree differs from
+   `staging`'s, push it to `staging` as a merge commit whose first parent is the old `staging` and
+   whose second is the batch, carrying the batch's tree. `staging` therefore only moves forward,
+   so each lane host's installer finds the new commit descends from the one it runs (S15), and a
+   pull request that closed or changed leaves the next batch without a reset. Then test it.
+3. Testing a commit builds its generation (`build-generation`), publishes it (`publish`, with the
+   lane's publish configuration), and waits for every lane host's scenario result for that
+   generation. A missing result by the deadline is a failure.
+
+Each tested commit appends one JSON line to `<state_dir>/batches.jsonl`: the commit, the base, the
+pull requests in it and those left out (with why), the generation, the channel mode, each host's
+result and the times. With an `ntfy` section the same pass or fail is posted to its topic.
+A pass that finds nothing new does nothing. Passes never overlap (a lock in `state_dir`).
+
+Usage:
+  drive --config FILE [--dry-run]
+
+--dry-run computes and prints the batch, and pushes, builds and publishes nothing.
+
+The configuration (JSON):
+
+  {
+    "repository": "flotilla-org/flotilla",        # on GitHub; gh's login pushes `branch`
+    "branch": "staging", "base": "main",
+    "work": "/srv/scratch/flotilla-repos/staging-lane/w",   # build-generation --work
+    "publish": "~/.config/flotilla/staging-lane-publish.json",
+    "state_dir": "~/.local/state/staging-lane-driver",
+    "result_minutes": 45,
+    "ntfy": {"url": "https://ntfy.lab.flotilla.work", "topic": "staging-lane", "token_file": "..."}   # optional
+  }
+"""
+
+import argparse
+import datetime
+import fcntl
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+# A batch commit carries its contents in this trailer, so a later pass (and the report) can name
+# the pull requests a tested commit holds.
+TRAILER = "Staging-Batch: "
+GREEN = {"success", "skipped", "neutral"}
+
+
+def log(message):
+    print(f"drive: {message}", flush=True)
+
+
+def fail(message):
+    print(f"drive: {message}", file=sys.stderr, flush=True)
+    sys.exit(1)
+
+
+def run(command, **kwargs):
+    kwargs.setdefault("check", True)
+    return subprocess.run(command, **kwargs)
+
+
+def git(checkout, *arguments, **kwargs):
+    kwargs.setdefault("capture_output", True)
+    kwargs.setdefault("text", True)
+    return run(["git", "-C", str(checkout), *arguments], **kwargs)
+
+
+def gh_json(path):
+    """GET a GitHub REST path, every page, as one list (or the one object)."""
+    result = run(["gh", "api", "--paginate", "--slurp", path], capture_output=True, text=True)
+    pages = json.loads(result.stdout)
+    if all(isinstance(page, list) for page in pages):
+        return [item for page in pages for item in page]
+    if all(isinstance(page, dict) and "check_runs" in page for page in pages):
+        return [run_ for page in pages for run_ in page["check_runs"]]
+    return pages[0]
+
+
+def green(repository, sha):
+    runs = gh_json(f"repos/{repository}/commits/{sha}/check-runs?per_page=100")
+    if not runs:
+        return False, "no check runs"
+    pending = [r["name"] for r in runs if r["status"] != "completed"]
+    if pending:
+        return False, f"checks running: {', '.join(sorted(set(pending))[:3])}"
+    red = [r["name"] for r in runs if r["conclusion"] not in GREEN]
+    if red:
+        return False, f"checks not green: {', '.join(sorted(set(red))[:3])}"
+    return True, ""
+
+
+def prepare_checkout(state, repository, base, branch):
+    checkout = state / "checkout"
+    if not (checkout / ".git").is_dir():
+        run(["git", "clone", "-q", "--no-checkout", f"https://github.com/{repository}.git", str(checkout)])
+    git(checkout, "fetch", "-q", "--prune", "origin", f"+refs/heads/{base}:refs/remotes/origin/{base}",
+        f"+refs/heads/{branch}:refs/remotes/origin/{branch}")
+    return checkout
+
+
+def batch_trailer(message):
+    for line in message.splitlines():
+        if line.startswith(TRAILER):
+            return json.loads(line[len(TRAILER):])
+    return None
+
+
+def make_batch(checkout, config):
+    """Merges the green pull requests onto the base. Returns (batch commit, included, left out)."""
+    repository, base = config["repository"], config["base"]
+    pulls = gh_json(f"repos/{repository}/pulls?state=open&base={base}&per_page=100")
+    included, left_out = [], []
+    candidates = []
+    for pull in sorted(pulls, key=lambda p: p["number"]):
+        entry = {"number": pull["number"], "head": pull["head"]["sha"], "title": pull["title"]}
+        if pull.get("draft"):
+            continue
+        ok, why = green(repository, entry["head"])
+        if not ok:
+            left_out.append({**entry, "reason": why})
+            continue
+        candidates.append(entry)
+    if candidates:
+        git(checkout, "fetch", "-q", "origin", *[f"+refs/pull/{p['number']}/head:refs/lane/pull/{p['number']}" for p in candidates])
+    git(checkout, "checkout", "-q", "--detach", "--force", f"origin/{base}")
+    identity = ["-c", "user.name=staging lane", "-c", "user.email=staging-lane@lab.flotilla.work"]
+    for entry in candidates:
+        if git(checkout, "rev-parse", f"refs/lane/pull/{entry['number']}").stdout.strip() != entry["head"]:
+            left_out.append({**entry, "reason": "its head moved while the batch was made"})
+            continue
+        merged = git(checkout, *identity, "merge", "-q", "--no-ff", "--no-edit", "-m",
+                     f"staging batch: merge #{entry['number']} {entry['title']}", entry["head"], check=False)
+        if merged.returncode != 0:
+            git(checkout, "merge", "--abort", check=False)
+            git(checkout, "reset", "-q", "--hard", "HEAD")
+            left_out.append({**entry, "reason": "conflicts with the batch"})
+            continue
+        included.append(entry)
+    return git(checkout, "rev-parse", "HEAD").stdout.strip(), included, left_out
+
+
+def push_batch(checkout, config, batch, included, left_out, dry_run):
+    """Pushes the batch to `staging` as a forward merge; returns the new tip, or None if unchanged."""
+    branch, base = config["branch"], config["base"]
+    staging = git(checkout, "rev-parse", f"origin/{branch}").stdout.strip()
+    if git(checkout, "rev-parse", f"{staging}^{{tree}}").stdout == git(checkout, "rev-parse", f"{batch}^{{tree}}").stdout:
+        return None
+    main = git(checkout, "rev-parse", f"origin/{base}").stdout.strip()
+    lines = [f"staging batch: {base} {main[:12]} + {len(included)} pull request{'s' if len(included) != 1 else ''}", ""]
+    lines += [f"Merged: #{p['number']} ({p['head'][:12]}) {p['title']}" for p in included]
+    lines += [f"Left out: #{p['number']} ({p['head'][:12]}): {p['reason']}" for p in left_out]
+    contents = {"base": main, "pulls": [{"number": p["number"], "head": p["head"]} for p in included]}
+    lines += ["", TRAILER + json.dumps(contents, separators=(",", ":"))]
+    environment = {"GIT_AUTHOR_NAME": "staging lane", "GIT_AUTHOR_EMAIL": "staging-lane@lab.flotilla.work",
+                   "GIT_COMMITTER_NAME": "staging lane", "GIT_COMMITTER_EMAIL": "staging-lane@lab.flotilla.work"}
+    tip = run(["git", "-C", str(checkout), "commit-tree", f"{batch}^{{tree}}", "-p", staging, "-p", batch, "-F", "-"],
+              input="\n".join(lines) + "\n", capture_output=True, text=True,
+              env={**os.environ, **environment}).stdout.strip()
+    if dry_run:
+        log(f"dry run: would push {tip[:12]} to {branch}:\n" + "\n".join(lines))
+        return None
+    # Not forced: a `staging` that moved since the fetch refuses, and the next pass starts over.
+    git(checkout, "push", "-q", "origin", f"{tip}:refs/heads/{branch}")
+    git(checkout, "fetch", "-q", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}")
+    log(f"pushed {tip[:12]} to {branch}: {len(included)} pull requests, {len(left_out)} left out")
+    return tip
+
+
+def build(config, commit, state):
+    log_path = state / "logs" / f"build-{commit[:12]}-{int(time.time())}.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    command = [str(HERE / "build-generation"), "--commit", commit, "--work", config["work"]]
+    with open(log_path, "w") as output:
+        result = subprocess.run(command, stdout=output, stderr=subprocess.STDOUT)
+    lines = log_path.read_text().splitlines()
+    if result.returncode != 0 or not lines:
+        return None, log_path
+    return lines[-1].strip(), log_path
+
+
+def publish(config, generation, state):
+    log_path = state / "logs" / f"publish-{generation}.log"
+    with open(log_path, "w") as output:
+        result = subprocess.run([sys.executable, str(HERE / "publish"), "--config", str(Path(config["publish"]).expanduser()),
+                                 "--generation", generation], stdout=output, stderr=subprocess.STDOUT)
+    return result.returncode == 0, log_path
+
+
+# Runs on a lane host: waits for the scenario result naming GENERATION, up to DEADLINE seconds, and
+# prints it. A host whose follower refused the install never writes one: its follower's journal
+# since SINCE (epoch seconds) names the generation with the refusal, which ends the wait early.
+WAIT = r'''
+generation=$1 deadline=$(( $(date +%s) + $2 )) since=$3
+while :; do
+  for result in $(ls -t ~/staging-lane/results/*.json 2>/dev/null | head -n 20); do
+    if python3 -c 'import json, sys; sys.exit(json.load(open(sys.argv[1])).get("generation") != sys.argv[2])' "$result" "$generation" 2>/dev/null; then
+      echo "$result"; cat "$result"; exit 0
+    fi
+  done
+  refused=$(journalctl --user -u fleet-follow.service --since "@$since" -o cat --no-pager 2>/dev/null \
+    | grep -F -- "$generation" | grep -Ei 'refus|does not descend|failed|cannot' | tail -n 3)
+  [[ -z $refused ]] || { echo "install refused"; echo "$refused"; exit 4; }
+  (( $(date +%s) < deadline )) || { echo "no result by the deadline"; exit 3; }
+  sleep 15
+done
+'''
+
+
+def await_results(hosts, generation, seconds, since):
+    processes = {host: subprocess.Popen(["ssh", "-o", "BatchMode=yes", host,
+                                         shlex.join(["bash", "-c", WAIT, "wait", generation, str(seconds), str(since)])],
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for host in hosts}
+    results = {}
+    for host, process in processes.items():
+        output, _ = process.communicate()
+        if process.returncode == 0:
+            path, _, document = output.partition("\n")
+            result = json.loads(document)
+            failed = [step["step"] for step in result.get("steps", []) if not step.get("passed")]
+            results[host] = {"passed": bool(result.get("passed")), "result": path.strip(),
+                             **({"failed_steps": failed} if failed else {})}
+        else:
+            results[host] = {"passed": False, "reason": output.strip()[-600:]}
+    return results
+
+
+def notify(config, record):
+    ntfy = config.get("ntfy")
+    if not ntfy:
+        return
+    token = Path(ntfy["token_file"]).expanduser().read_text().strip()
+    pulls = ", ".join(f"#{p['number']}" for p in record.get("pulls", [])) or "no pull requests"
+    title = f"staging {'passed' if record['passed'] else 'FAILED'}: {record['commit'][:12]} ({pulls})"
+    hosts = "; ".join(f"{host} {'pass' if r['passed'] else 'fail'}" for host, r in record.get("hosts", {}).items())
+    body = f"{record.get('generation') or record.get('reason')}\n{hosts}".strip()
+    request = urllib.request.Request(f"{ntfy['url'].rstrip('/')}/{ntfy['topic']}", data=body.encode(), method="POST",
+                                     headers={"Authorization": f"Bearer {token}", "Title": title,
+                                              "Tags": "white_check_mark" if record["passed"] else "x"})
+    try:
+        urllib.request.urlopen(request, timeout=30).read()
+    except OSError as error:
+        log(f"ntfy post failed: {error}")
+
+
+def test_commit(checkout, config, state, commit):
+    """Builds, publishes and tests one `staging` commit; records and returns the outcome."""
+    message = git(checkout, "log", "-1", "--format=%B", commit).stdout
+    contents = batch_trailer(message)
+    publish_config = json.loads(Path(config["publish"]).expanduser().read_text())
+    record = {
+        "time": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "commit": commit,
+        "kind": "batch" if contents else "push",
+        "base": contents["base"] if contents else None,
+        "pulls": [],
+        "left_out": [],
+        "channel": publish_config["channel"].get("mode", "forgejo"),
+    }
+    if contents:
+        titles = {}
+        for line in message.splitlines():
+            matched = re.match(r"(Merged|Left out): #(\d+) \(([0-9a-f]+)\):? (.*)", line)
+            if matched:
+                titles[(matched[1], int(matched[2]))] = matched[4]
+        record["pulls"] = [{**p, "title": titles.get(("Merged", p["number"]), "")} for p in contents["pulls"]]
+        record["left_out"] = [{"number": number, "reason": reason} for (kind, number), reason in titles.items() if kind == "Left out"]
+    started = time.monotonic()
+    generation, build_log = build(config, commit, state)
+    record["build_seconds"] = round(time.monotonic() - started)
+    if not generation:
+        record.update(passed=False, reason=f"build failed, see {build_log}")
+        return finish(config, state, record)
+    record["generation"] = generation
+    started = time.monotonic()
+    published_at = int(time.time())
+    published, publish_log = publish(config, generation, state)
+    record["publish_seconds"] = round(time.monotonic() - started)
+    if not published:
+        record.update(passed=False, reason=f"publish failed, see {publish_log}")
+        return finish(config, state, record)
+    started = time.monotonic()
+    record["hosts"] = await_results(publish_config["hosts"], generation, int(config.get("result_minutes", 45)) * 60, published_at)
+    record["wait_seconds"] = round(time.monotonic() - started)
+    record["passed"] = all(result["passed"] for result in record["hosts"].values())
+    return finish(config, state, record)
+
+
+def finish(config, state, record):
+    with open(state / "batches.jsonl", "a") as journal:
+        journal.write(json.dumps(record, sort_keys=True) + "\n")
+    (state / "tested").write_text(record["commit"] + "\n")
+    pulls = ", ".join(f"#{p['number']}" for p in record["pulls"]) or "none"
+    log(f"{record['commit'][:12]} {'passed' if record['passed'] else 'FAILED'} (pull requests: {pulls})"
+        f"{'' if record['passed'] else ': ' + record.get('reason', json.dumps(record.get('hosts')))}")
+    notify(config, record)
+    return record
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--config", required=True)
+    parser.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args()
+    config = json.loads(Path(args.config).expanduser().read_text())
+    state = Path(config["state_dir"]).expanduser()
+    state.mkdir(parents=True, exist_ok=True)
+    lock = open(state / "lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        log("another pass is running")
+        return
+    checkout = prepare_checkout(state, config["repository"], config["base"], config["branch"])
+    tested = (state / "tested").read_text().strip() if (state / "tested").exists() else ""
+    staging = git(checkout, "rev-parse", f"origin/{config['branch']}").stdout.strip()
+    if staging != tested:
+        log(f"{config['branch']} is at {staging[:12]}, untested")
+        if not args.dry_run:
+            test_commit(checkout, config, state, staging)
+        return
+    batch, included, left_out = make_batch(checkout, config)
+    log(f"batch: {config['base']} + {', '.join('#%d' % p['number'] for p in included) or 'no pull requests'}"
+        + "".join(f"; left out #{p['number']} ({p['reason']})" for p in left_out))
+    tip = push_batch(checkout, config, batch, included, left_out, args.dry_run)
+    if tip is None:
+        if not args.dry_run:
+            log(f"nothing new: {config['branch']} {staging[:12]} holds the current batch")
+        return
+    test_commit(checkout, config, state, tip)
+
+
+if __name__ == "__main__":
+    main()

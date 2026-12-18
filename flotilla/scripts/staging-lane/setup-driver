@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# Install the staging lane's driver (`drive`) on the build host, as the calling user: a copy of the
+# lane's scripts from this checkout, and a `systemctl --user` timer that runs one pass every
+# INTERVAL after the last pass ends. Rerun it to update the driver's scripts; the driver never
+# runs scripts from the commits it tests.
+#
+# Usage:
+#   setup-driver --config FILE [--interval 10min] [--tested SHA]
+#
+# --config is the driver's configuration (see `drive --help`), read at each pass. --tested records
+# SHA as the `staging` commit already tested, so the first pass does not test it again.
+# Stop the driver with `systemctl --user disable --now staging-lane-driver.timer`.
+set -euo pipefail
+
+usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit "${1:-2}"; }
+die() { echo "setup-driver: $*" >&2; exit 1; }
+
+config="" interval=10min tested=""
+while (($#)); do
+  case "$1" in
+    --config) config=${2:?}; shift 2 ;;
+    --interval) interval=${2:?}; shift 2 ;;
+    --tested) tested=${2:?}; shift 2 ;;
+    -h|--help) usage 0 ;;
+    *) echo "setup-driver: unknown argument $1" >&2; usage ;;
+  esac
+done
+[[ $config == /* && -r $config ]] || die "--config must name a readable absolute path"
+[[ $interval =~ ^[1-9][0-9]*(s|min|h)$ ]] || die "--interval is a systemd time span such as 10min"
+[[ -z $tested || $tested =~ ^[0-9a-f]{40}$ ]] || die "--tested takes a full commit"
+for tool in gh git cargo systemctl python3; do command -v "$tool" >/dev/null || die "$tool is required"; done
+gh auth status >/dev/null 2>&1 || die "gh is not logged in; the driver pushes the staging branch with its login"
+
+here=$(cd "$(dirname "$0")" && pwd)
+flotilla_root=$(cd "$here/../.." && pwd)
+share="${XDG_DATA_HOME:-$HOME/.local/share}/staging-lane-driver"
+mkdir -p "$share"
+rm -rf "$share/.new"
+mkdir "$share/.new"
+# The layout `publish` and `build-generation` expect beside them.
+tar -C "$flotilla_root" -cf - scripts/staging-lane scripts/fleet-install ci/fleet-candidates/generation_validation.py \
+  | tar -C "$share/.new" -xf -
+rm -rf "$share/flotilla"
+mv "$share/.new" "$share/flotilla"
+
+state=$(python3 -c 'import json, os, sys; print(os.path.expanduser(json.load(open(sys.argv[1]))["state_dir"]))' "$config")
+mkdir -p "$state"
+if [[ -n $tested ]]; then printf '%s\n' "$tested" >"$state/tested"; fi
+
+units="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+mkdir -p "$units"
+cat >"$units/staging-lane-driver.service" <<UNIT
+[Unit]
+Description=staging lane driver: batch green pull requests into staging, build, publish and test
+
+[Service]
+Type=oneshot
+ExecStart=$share/flotilla/scripts/staging-lane/drive --config $config
+Environment=PATH=$HOME/.cargo/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin
+# A pass builds a generation and waits for the lane's scenario.
+TimeoutStartSec=4h
+Nice=5
+UNIT
+cat >"$units/staging-lane-driver.timer" <<UNIT
+[Unit]
+Description=staging lane driver, one pass $interval after the last
+
+[Timer]
+OnActiveSec=1min
+OnUnitInactiveSec=$interval
+
+[Install]
+WantedBy=timers.target
+UNIT
+systemctl --user daemon-reload
+systemctl --user enable --now staging-lane-driver.timer >/dev/null
+echo "setup-driver: the driver runs from $share/flotilla every $interval after the last pass; journalctl --user -u staging-lane-driver"
