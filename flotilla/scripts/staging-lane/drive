@@ -32,7 +32,6 @@ The configuration (JSON):
     "repository": "flotilla-org/flotilla",        # on GitHub; gh's login pushes `branch`
     "branch": "staging", "base": "main",
     "work": "/srv/scratch/flotilla-repos/staging-lane/w",   # build-generation --work
-    "path_prefix": "/home/robert/gov-s4/tools/node_modules/.bin:/home/robert/.local/zig/zig-x86_64-linux-0.16.0",
     "publish": "~/.config/flotilla/staging-lane-publish.json",
     "state_dir": "~/.local/state/staging-lane-driver",
     "result_minutes": 45,
@@ -185,8 +184,6 @@ def build(config, commit, state):
     log_path = state / "logs" / f"build-{commit[:12]}-{int(time.time())}.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
     command = [str(HERE / "build-generation"), "--commit", commit, "--work", config["work"]]
-    if config.get("path_prefix"):
-        command += ["--path-prefix", config["path_prefix"]]
     with open(log_path, "w") as output:
         result = subprocess.run(command, stdout=output, stderr=subprocess.STDOUT)
     lines = log_path.read_text().splitlines()
