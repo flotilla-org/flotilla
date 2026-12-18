@@ -3,7 +3,7 @@
 # (ignored by Git and by Buck). Each is checked against its SHA-256 before it
 # is unpacked. Idempotent: a binary already at its pinned digest is kept.
 #
-# Usage: buck/fetch-tools.sh            # then: export PATH="$PWD/.tools/bin:$PATH"
+# Usage: buck2/fetch-tools.sh            # then: export PATH="$PWD/.tools/bin:$PATH"
 #
 # Bump a pin by changing its release and digest together; `.buckversion` names
 # the Buck2 release and `.buckconfig` the prelude commit that release ships.
