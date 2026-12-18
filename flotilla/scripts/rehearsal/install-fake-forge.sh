@@ -9,6 +9,12 @@
 # rewrites the config and restarts the service. It never touches flotilla's
 # stores; copied Forge and Repository records stay unchanged.
 #
+# The fake keeps its repositories, pull requests and issues in a state file
+# (/var/lib/flotilla-fake-forge/state.json; in user mode
+# ~/.local/state/flotilla-fake-forge/state.json; under DIR/state with --stage),
+# so a restart or a re-run continues their numbering. Move the file aside to
+# start the forge empty.
+#
 # Usage:
 #   install-fake-forge.sh --binary PATH --host NAME [--ip ADDR] \
 #     --forge MOUNT=TOKEN_LABEL=SERVICE_URL [--forge ...] \
@@ -142,7 +148,14 @@ done
 if [[ -n $stage ]]; then
   mkdir -p "$stage"
   prefix=$(cd "$stage" && pwd)
+  state_dir="$prefix/state"
+elif [[ -n $user_mode ]]; then
+  state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/flotilla-fake-forge"
+else
+  # The unit's StateDirectory= creates it, owned by the service user.
+  state_dir=/var/lib/flotilla-fake-forge
 fi
+[[ $state_dir == /var/lib/* ]] || install -d -m 0700 "$state_dir"
 user=flotilla-fake-forge
 [[ -n $user_mode ]] || public_url="https://$host:$port"
 install -d -m 0755 "$prefix" "$prefix/apply"
@@ -208,6 +221,7 @@ new_token "$prefix/admin-token"
   echo "admin_token_file = \"$prefix/admin-token\""
   if [[ -n $auto_merge ]]; then echo "auto_merge_after_secs = $auto_merge"; fi
   if [[ -n $seed ]]; then echo "seed = \"$prefix/seed.json\""; fi
+  echo "state_file = \"$state_dir/state.json\""
   for mount in "${mounts[@]}"; do
     new_token "$prefix/tokens/$mount"
     echo
@@ -282,8 +296,9 @@ Restart=on-failure
 RestartSec=2
 Environment=RUST_LOG=info
 NoNewPrivileges=true
-# The service only reads its config, certificate, tokens and seed, and keeps
-# its state in memory, so the whole file system can be read-only to it.
+# The service only reads its config, certificate, tokens and seed, and writes
+# only its state file, so the rest of the file system can be read-only to it.
+StateDirectory=flotilla-fake-forge
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
