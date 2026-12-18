@@ -506,12 +506,10 @@ impl MessagePrimitives {
                     report.awaiting_heard.insert(receiver.host.to_string());
                 }
             }
-            if unbound.is_some_and(|since| now.since(since) > spec.unbound_after) {
-                if drop_message(inbox, &name, DropReason::Undeliverable).await {
-                    report.undeliverable += 1;
-                } else {
-                    index.refused(&name, "drop(undeliverable)");
-                }
+            if unbound.is_some_and(|since| now.since(since) > spec.unbound_after)
+                && drop_message(inbox, &name, DropReason::Undeliverable).await
+            {
+                report.undeliverable += 1;
             }
         }
         timed!(times.refresh, index.refresh_off_thread(self).await)?;
