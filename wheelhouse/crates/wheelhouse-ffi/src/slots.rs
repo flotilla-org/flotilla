@@ -7,7 +7,6 @@ use wheelhouse_core::suggested_layout::{
     legacy_cleat_command, CleatTransport, CommandLine, Content, Facet, LocalRecipe, RebindPolicy, ViewSpec,
 };
 use wheelhouse_core::target_resolution::SavedResolution;
-use wheelhouse_core::wait::SlotWait;
 
 /// A View Spec's content: a local command (argv when argc is nonzero, else
 /// the shell line in command; optional cwd).
@@ -707,7 +706,7 @@ pub struct SlotWaitView {
     pub detail: Text,
 }
 
-type WaitKeep = (String, SlotWait);
+type WaitKeep = Option<String>;
 
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_slot_wait(
@@ -719,8 +718,12 @@ pub unsafe extern "C" fn wheelhouse_slot_wait(
     run(h, error_out, |h| {
         let wait = h.sidebar.slot_wait(workspace.into(), &key.read()?)?;
         let detail = wait.detail();
-        let value = SlotWaitView { reason: wait.reason.code(), title: Text::borrowed(wait.title()), detail: Text::borrowed(&detail) };
-        Ok(give::<_, WaitKeep>(value, (detail, wait)))
+        let value = SlotWaitView {
+            reason: wait.reason.code(),
+            title: Text::borrowed(wait.title().unwrap_or_default()),
+            detail: Text::borrowed(detail.as_deref().unwrap_or_default()),
+        };
+        Ok(give::<_, WaitKeep>(value, detail))
     })
     .unwrap_or(std::ptr::null_mut())
 }

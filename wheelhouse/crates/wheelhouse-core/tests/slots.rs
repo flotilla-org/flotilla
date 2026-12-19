@@ -1045,10 +1045,10 @@ fn a_waiting_primary_names_its_reason_and_its_host() {
     sidebar.feed(150, [patch(on_feta.clone(), &[("action.primary.direct.reason", text("untrusted"))], &[])]);
     let wait = sidebar.slot_wait(worker(), "primary").unwrap();
     assert_eq!((wait.reason, wait.host.clone()), (WaitReason::Untrusted, Some(HostLabel::Hash("ab12cd34".into()))));
-    assert!(wait.detail().contains("host ab12cd34 (unnamed)"));
+    assert!(wait.detail().unwrap().contains("host ab12cd34 (unnamed)"));
 
     sidebar.feed(160, [patch(EntityRef::local("host", "host:ab12cd34"), &[("display.label", text("feta"))], &[])]);
     let wait = sidebar.slot_wait(worker(), "primary").unwrap();
     assert_eq!(wait.host, Some(HostLabel::Named("feta".into())));
-    assert!(wait.detail().contains("Tender on feta doesn't trust this machine"));
+    assert!(wait.detail().unwrap().contains("Tender on feta doesn't trust this machine"));
 }

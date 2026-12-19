@@ -1959,6 +1959,17 @@ entry_point(CmdLine *cmdline)
     StateCheck((ctx.status & WH_SlotStatus_Waiting) && ctx.wait == WH_SlotWait_Unavailable);
     WH_SlotPlaceholder words = wh_slot_placeholder_from_ctx(scratch.arena, pair_renderer, &ctx);
     StateCheck(str8_match(words.title, str8_lit("This terminal can't attach yet"), 0));
+    // When the core names why it waits, the placeholder says that instead; with
+    // no reason the words above stand.
+    uishell_store_set_setting(pair, str8_lit("wait_title"), str8_lit("This host doesn't trust this machine"));
+    uishell_store_set_setting(pair, str8_lit("wait_detail"), str8_lit("The Tender on feta doesn't trust this machine."));
+    words = wh_slot_placeholder_from_ctx(scratch.arena, pair_renderer, &ctx);
+    StateCheck(str8_match(words.title, str8_lit("This host doesn't trust this machine"), 0) &&
+               str8_find_needle(words.detail, 0, str8_lit("feta"), 0) < words.detail.size);
+    uishell_store_drop_setting(pair, str8_lit("wait_title"));
+    uishell_store_drop_setting(pair, str8_lit("wait_detail"));
+    words = wh_slot_placeholder_from_ctx(scratch.arena, pair_renderer, &ctx);
+    StateCheck(str8_match(words.title, str8_lit("This terminal can't attach yet"), 0));
     // Each wait has its own words; a failed one says how to recover.
     WH_ViewContext waited = ctx;
     waited.wait = WH_SlotWait_Held;
