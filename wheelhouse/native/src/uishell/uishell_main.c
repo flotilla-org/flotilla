@@ -572,7 +572,7 @@ entry_point(CmdLine *cmd_line)
                                     "Only Flotilla's own daemon's tables are read from here.\n\n"
                                     "--scroll_region_fixture\nOpen the two-axis scrollbar fixture.\n\n"
                                     "--palette\nOpen the command palette on startup.\n\n"
-                                    "--table[:<name>]\nOpen a table tab over a canned table (records, huge or live), or a described table by its link (http://host:port/tables/<table>?namespace=<ns>).\n\n"
+                                    "--table[:<name>]\nOpen a table tab over a canned table (records, huge or live), the debug table of the workspace subjects (subjects), or a described table by its link (http://host:port/tables/<table>?namespace=<ns>).\n\n"
                                     "--managed_content_diagnostics\nRun managed terminal reconciliation checks and exit (Unix).\n\n"
                                     "--shared_ui_diagnostics --shared_ui_fixture_dir:DIR\nRun config, file-picker and blur regressions using an empty temporary directory.\n\n"
                                     "--panel_diagnostics\nRun panel drop and layout checks and exit.\n\n"

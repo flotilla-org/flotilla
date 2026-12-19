@@ -1476,6 +1476,14 @@ uishell_sidebar_window_state(CFG_Node *window)
   return ws != &rd_nil_window_state ? ws->sidebar : 0;
 }
 
+// The window's core, or 0 while it has none (the subjects table's source).
+internal WheelhouseCore *
+uishell_sidebar_window_core(CFG_Node *window)
+{
+  UIShell_SidebarState *state = uishell_sidebar_window_state(window);
+  return state != 0 ? state->core : 0;
+}
+
 internal UIShell_Locals *
 uishell_sidebar_window_locals(CFG_Node *window)
 {

@@ -6,6 +6,7 @@
 use super::*;
 use binnacle_core::{Axis, Compared, ConditionState, Key, TextQuery, Viewport};
 use binnacle_ffi::BinnacleGrid;
+use binnacle_group::items::ItemSource;
 use binnacle_memory::column_filter::compare;
 use std::time::Duration;
 use wheelhouse_tables::{Align, Chip, Link, MenuView, Metrics, Table, NAMES};
@@ -151,6 +152,37 @@ pub unsafe extern "C" fn wheelhouse_table_open_cells(
     };
     let grid = Box::into_raw(BinnacleGrid::from_grid(grid));
     Box::into_raw(Box::new(WheelhouseTable { table, grid, text: String::new(), menu: None, chips: Vec::new() }))
+}
+
+/// Opens a debug table of core's workspace subjects (wheelhouse#975), a row
+/// per subject and a column per field of their Item Source, sized as
+/// wheelhouse_table_open's are; wheelhouse_table_sync_subjects fills it.
+/// Returns NULL for a NULL or poisoned core. Free it with
+/// wheelhouse_table_free.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_table_open_subjects(core: *mut WheelhouseCore, line: f32, digit: f32) -> *mut WheelhouseTable {
+    // SAFETY: the caller's contract.
+    let opened =
+        unsafe { run(core, ptr::null_mut(), |h| Ok(Table::from_items(h.sidebar.subjects().description(), Metrics { line, digit }))) };
+    let Some((table, grid)) = opened else {
+        return ptr::null_mut();
+    };
+    let grid = Box::into_raw(BinnacleGrid::from_grid(grid));
+    Box::into_raw(Box::new(WheelhouseTable { table, grid, text: String::new(), menu: None, chips: Vec::new() }))
+}
+
+/// Brings a subjects table up to core's subjects, before
+/// wheelhouse_table_frame: 1 if its rows changed, 0 if not (and nothing is
+/// read or allocated), or for a table not opened by
+/// wheelhouse_table_open_subjects, or a NULL or poisoned core.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_table_sync_subjects(table: *mut WheelhouseTable, core: *mut WheelhouseCore) -> u32 {
+    // SAFETY: the caller's contract.
+    let Some((t, grid)) = (unsafe { table_and_grid(table) }) else {
+        return 0;
+    };
+    // SAFETY: the caller's contract.
+    unsafe { run(core, ptr::null_mut(), |h| Ok(t.table.sync_items(grid, &h.sidebar.subjects()))) }.map_or(0, u32::from)
 }
 
 /// The table's Grid, for binnacle.h's calls, live until wheelhouse_table_free.

@@ -4389,6 +4389,19 @@ WheelhouseTable *wheelhouse_table_open_cells(const WheelhouseText *cells,
                                              float line,
                                              float digit);
 
+// Opens a debug table of core's workspace subjects (wheelhouse#975), a row
+// per subject and a column per field of their Item Source, sized as
+// wheelhouse_table_open's are; wheelhouse_table_sync_subjects fills it.
+// Returns NULL for a NULL or poisoned core. Free it with
+// wheelhouse_table_free.
+WheelhouseTable *wheelhouse_table_open_subjects(WheelhouseCore *core, float line, float digit);
+
+// Brings a subjects table up to core's subjects, before
+// wheelhouse_table_frame: 1 if its rows changed, 0 if not (and nothing is
+// read or allocated), or for a table not opened by
+// wheelhouse_table_open_subjects, or a NULL or poisoned core.
+uint32_t wheelhouse_table_sync_subjects(WheelhouseTable *table, WheelhouseCore *core);
+
 // The table's Grid, for binnacle.h's calls, live until wheelhouse_table_free.
 // Don't free it with binnacle_grid_free.
 BinnacleGrid *wheelhouse_table_grid(WheelhouseTable *table);
