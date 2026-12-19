@@ -372,7 +372,15 @@ fi
   else
     echo 'warning: FLEET_ZIG_PACKAGE_MIRROR is empty; Zig packages come from their upstream hosts' >&2
   fi
+  if [[ "$platform" == linux-x86_64-gnu2.36 ]]; then
+    # The bundle's glibc and Zig's default Linux version range (5.10 up, checked at run
+    # time), not the builder's running kernel: Zig's native target takes the kernel version
+    # as both minimum and maximum, so the lab's libghostty-vt (6.1 kernel) differed from
+    # feta's (7.3) for the same commit, and a library built on a new kernel assumed it (S4).
+    export CLEAT_GHOSTTY_ZIG_TARGET=x86_64-linux-gnu.2.36
+  fi
   ./tools/prepare-ghostty-vt.sh
+  unset CLEAT_GHOSTTY_ZIG_TARGET
   rm -f "$scratch/mirror.header"
   unset ZIG_PACKAGE_MIRROR ZIG_PACKAGE_MIRROR_AUTH_HEADER_FILE
   if [[ "$platform" == linux-x86_64-gnu2.36 ]]; then
@@ -427,9 +435,10 @@ if [[ "$platform" == linux-x86_64-gnu2.36 ]]; then
     fi
     test -f "$ghostty_source"
     install -m 0755 "$ghostty_source" "$bundle/lib/$dependency"
-    # Zig leaves DWARF naming this builder's source and cache paths in the library, so two
-    # builders' copies of one commit differ (S4); nothing reads it at run time.
-    strip --strip-debug "$bundle/lib/$dependency"
+    # Zig leaves DWARF naming this builder's source and cache paths in the library, and local
+    # symbol names (__anon_N) that follow the builder's CPU count, so two builders' copies of
+    # one commit differ (S4). Only the dynamic symbol table is read at run time.
+    strip --strip-unneeded "$bundle/lib/$dependency"
     # The literal ELF loader token must reach patchelf unchanged.
     # shellcheck disable=SC2016
     patchelf --set-rpath '$ORIGIN/../lib' "$bundle/bin/cleat"
