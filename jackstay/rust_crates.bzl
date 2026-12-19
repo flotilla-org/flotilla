@@ -23,7 +23,8 @@ def rust_crates():
         srcs = native.glob(["crates/jackstay/**"]),
         edition = "2024",
         env = {"CARGO_CRATE_NAME": "jackstay", "CARGO_MANIFEST_DIR": "$(location :jackstay-manifest-dir)", "CARGO_PKG_NAME": "jackstay", "CARGO_PKG_VERSION": "0.1.0"},
-        deps = [],
+        features = [] + select({"prelude//os:linux": [], "prelude//os:macos": ["backend-macos"], "prelude//os:windows": ["backend-windows"], "DEFAULT": []}),
+        deps = [] + select({"prelude//os:linux": [], "prelude//os:macos": ["//third-party/rust:cc"], "prelude//os:windows": [], "DEFAULT": []}),
     )
     native.filegroup(name = "jackstay-build-root", srcs = native.glob(["crates/jackstay/**"]) + [])
     buildscript_run(
@@ -33,5 +34,7 @@ def rust_crates():
         features = [] + select({"prelude//os:linux": [], "prelude//os:macos": ["backend-macos"], "prelude//os:windows": ["backend-windows"], "DEFAULT": []}),
         version = "0.1.0",
         local_manifest_dir = "crates/jackstay",
+        rustc_link_lib = True,
+        rustc_link_search = True,
         env = {},
     )

@@ -93,7 +93,9 @@ system_rust_toolchain(
         "prelude//os:macos": [],
         "prelude//os:windows": [],
     }) + select({
-        "DEFAULT": [],
+        # Cargo's dev profile. Stated, not left to rustc's default, because
+        # buildscript_run sets OPT_LEVEL from it and cc-rs requires OPT_LEVEL.
+        "DEFAULT": ["-Copt-level=0"],
         # Cargo's release profile.
         RELEASE: ["-Copt-level=3", "-Cdebug-assertions=no", "-Coverflow-checks=no"],
     }),

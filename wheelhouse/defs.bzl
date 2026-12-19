@@ -51,6 +51,11 @@ MACOS_LINK_FLAGS = [
     "-framework", "CoreText",
     "-framework", "CoreGraphics",
     "-framework", "CoreFoundation",
+    # Named by Rust crates' #[link] attributes (sysinfo's objc2-io-kit and
+    # system-configuration). native/build.sh links those crates as cdylibs,
+    # where rustc adds them; here clang links the rlibs and must name them.
+    "-framework", "IOKit",
+    "-framework", "SystemConfiguration",
 ]
 
 # native/build.bat's cl_common, less its /I flags; the git hash as on Unix.

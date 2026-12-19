@@ -2219,6 +2219,7 @@ dependencies = [
  "bitflags",
  "bytes",
  "cbor2",
+ "cc",
  "ciborium",
  "clap",
  "comfy-table",

@@ -13,7 +13,7 @@ platform this script writes
     first-party crate, its deps and features selected by platform, for that
     project's BUCK file to call.
 
-  buck2/gen_rust.py linux=UG.json macos=UG.json windows=UG.json wasm32=UG.json
+  buck2/gen_rust.py [host=<label>] linux=UG.json macos=UG.json windows=UG.json wasm32=UG.json
 
 buck2/unit-graphs.sh produces the graphs.
 """
@@ -32,7 +32,8 @@ PLATFORMS = {
     'windows': ('prelude//os:windows', 'target_os = "windows"'),
     'wasm32': ('prelude//cpu:wasm32', 'target_arch = "wasm32"'),
 }
-# The graph whose host units are target units (built without --target).
+# The graph whose host units are target units (built without --target): the
+# platform buck2/unit-graphs.sh runs on, named by host=<label>.
 HOST = 'linux'
 
 # Files a first-party build script reads beyond its crate, relative to its
@@ -78,9 +79,13 @@ def outside_files(crate_dir, project_dir):
 
 
 def main(args):
+    global HOST
     graphs = {}
     for arg in args:
         label, _, path = arg.partition('=')
+        if label == 'host':
+            HOST = path
+            continue
         assert label in PLATFORMS, label
         graphs[label] = json.load(open(path))
 
@@ -96,17 +101,22 @@ def main(args):
                 if u['mode'] == 'build' and kinds != ['custom-build'] and on_platform:
                     third[(name, version)]['features'] |= set(u['features'])
                 continue
-            if kinds == ['bin'] or u['mode'] != 'build' or not on_platform:
+            build_script = kinds == ['custom-build']
+            # A build script is a host unit in a cross graph, but it is that
+            # platform's script: its features and build-dependencies are the
+            # platform's (jackstay's needs cc only with backend-macos).
+            if kinds == ['bin'] or u['mode'] != 'build' or not (on_platform or build_script):
                 continue
             crate_dir = Path(source.removeprefix('path+file://'))
             c = first.setdefault(name, {
                 'dir': crate_dir, 'version': version, 'features': defaultdict(set),
                 'deps': defaultdict(dict), 'build_deps': defaultdict(dict), 'build_script': None,
+                'build_features': defaultdict(set),
             })
-            build_script = kinds == ['custom-build']
             if build_script:
                 c['build_script'] = u['target']['src_path']
                 c['build_edition'] = u['target']['edition']
+                c['build_features'][label] |= set(u['features'])
             else:
                 c['features'][label] |= set(u['features'])
                 c['edition'] = u['target']['edition']
@@ -123,6 +133,9 @@ def main(args):
                 deps[(dname, dversion, is_first)] = d['extern_crate_name']
                 if not is_first:
                     third[(dname, dversion)]['platforms'].add(label)
+                    if build_script:
+                        # a host unit, so the loop above skipped its features
+                        third[(dname, dversion)]['features'] |= set(du['features'])
 
     versions = defaultdict(set)
     for (name, version) in third:
@@ -217,6 +230,7 @@ def main(args):
                 '        srcs = native.glob([%s]),' % json.dumps(base + '/**'),
                 '        edition = %s,' % json.dumps(c['build_edition']),
                 '        env = %s,' % json.dumps(script_env, sort_keys=True),
+                '        features = %s,' % by_platform(c['build_features'], json.dumps),
                 '        deps = %s,' % bdeps_expr,
                 '    )',
                 '    native.filegroup(name = %s, srcs = native.glob([%s]) + %s)' % (
@@ -228,6 +242,10 @@ def main(args):
                 '        features = %s,' % features,
                 '        version = %s,' % json.dumps(c['version']),
                 '        local_manifest_dir = %s,' % json.dumps(base),
+                # As Cargo does: the script's rustc-link-lib and -link-search
+                # reach the crate's rustc (jackstay's cc-built shims on macOS).
+                '        rustc_link_lib = True,',
+                '        rustc_link_search = True,',
                 '        env = %s,' % json.dumps({k: v % name for k, v in BUILD_SCRIPT_ENV.get(name, {}).items()}),
                 '    )']))
         projects[project] += rules

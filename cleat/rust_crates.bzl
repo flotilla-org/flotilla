@@ -23,6 +23,7 @@ def rust_crates():
         srcs = native.glob(["crates/cleat/**"]),
         edition = "2021",
         env = {"CARGO_CRATE_NAME": "cleat", "CARGO_MANIFEST_DIR": "$(location :cleat-manifest-dir)", "CARGO_PKG_NAME": "cleat", "CARGO_PKG_VERSION": "0.1.0"},
+        features = [],
         deps = [],
     )
     native.filegroup(name = "cleat-build-root", srcs = native.glob(["crates/cleat/**"]) + ["tools/conpty.toml", "tools/conpty-LICENSE.txt"])
@@ -33,6 +34,8 @@ def rust_crates():
         features = [],
         version = "0.1.0",
         local_manifest_dir = "crates/cleat",
+        rustc_link_lib = True,
+        rustc_link_search = True,
         env = {"CLEAT_REPO_ROOT": "$(location :cleat-build-root)"},
     )
     native.filegroup(name = "terminal-screen-manifest-dir", srcs = native.glob(["crates/terminal-screen/**"]))
