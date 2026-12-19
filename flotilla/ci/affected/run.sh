@@ -22,6 +22,16 @@ else
     fi
   done
 fi
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+if [[ "$selection" == all ]]; then
+  # The workspace build-graph guard resolves Cargo's own graph and feature
+  # selections. Every manifest, the lock file and the guard itself select all,
+  # so it runs here, beside the workspace's tests (#4919).
+  guard="$script_dir/../build-graph"
+  python3 -m unittest discover -s "$guard" -p test_check.py
+  # CI forces Cargo's colours; the guard's machine-readable trees must still be uncoloured.
+  CARGO_TERM_COLOR=always python3 "$guard/check.py"
+fi
 # Cargo does not forward a --config given before an external subcommand, so
 # nextest takes it after `nextest run`; both builds then share dependencies.
 cargo_args=(--config 'profile.dev.package."*".debug=0')
@@ -36,7 +46,6 @@ doc_packages=("${packages[@]}")
 if [[ "$selection" != all ]]; then
   names=()
   for ((i=1; i<${#packages[@]}; i+=2)); do names+=("${packages[i]}"); done
-  script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
   doc_selection=$(python3 "$script_dir/doctests.py" "${names[@]}")
   read -r -a doc_packages <<< "$doc_selection"
 fi

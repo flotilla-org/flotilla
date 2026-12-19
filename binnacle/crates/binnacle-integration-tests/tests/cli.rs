@@ -841,10 +841,16 @@ fn the_viewport_of_a_partial_table_says_of_more() {
     assert!(!frames[0].contains("of more"), "{}", frames[0]);
 }
 
-/// The binnacle-tables example, built now: a run of this test alone must
-/// not use a binary an earlier build left. Cargo does nothing when it is
-/// fresh.
+/// The binnacle-tables example: the one Buck built for this test, named in
+/// BINNACLE_TABLES_EXAMPLE, or under Cargo built now: a run of this test
+/// alone must not use a binary an earlier build left. Cargo does nothing
+/// when it is fresh.
 fn example() -> std::path::PathBuf {
+    if let Some(built) =
+        std::env::var_os("BINNACLE_TABLES_EXAMPLE").filter(|value| !value.is_empty())
+    {
+        return built.into();
+    }
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     // The binary is looked up beside this test's, so in its profile.
     let profile = if cfg!(debug_assertions) {

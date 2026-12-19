@@ -25,5 +25,23 @@ while IFS= read -r -d '' entry; do
   esac
 done < <(env -0)
 export CARGO_MANIFEST_DIR="$CARGO_MANIFEST_DIR/$crate"
+# A first-party build script runs neither Cargo nor Git under Buck: what it
+# would read from them comes in as declared inputs (buck2/README.md). Each
+# stands refused here, and a script that ran either fails, even one that
+# would carry on without its answer.
+refuse="$(mktemp -d)"
+trap 'rm -rf "$refuse"' EXIT
+for tool in cargo git; do
+  printf '#!/bin/sh\necho "%s $*" >> "%s/ran"\nexit 1\n' "$tool" "$refuse" > "$refuse/$tool"
+  chmod +x "$refuse/$tool"
+done
+export PATH="$refuse:$PATH"
+export CARGO="$refuse/cargo"
 cd "$CARGO_MANIFEST_DIR"
-exec "$exe" "$@"
+"$exe" "$@"
+if [[ -e "$refuse/ran" ]]; then
+  echo "$crate's build script ran, under Buck:" >&2
+  sed 's/^/  /' "$refuse/ran" >&2
+  echo "Give it the value as a declared input instead (buck2/README.md, Build scripts)." >&2
+  exit 1
+fi

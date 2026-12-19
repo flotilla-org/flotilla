@@ -27,8 +27,9 @@ if [[ ${#patterns[@]} -eq 0 ]]; then
 fi
 universe="set(${patterns[*]})"
 # Build scripts are crates too, but nobody edits them through rust-analyzer's
-# view of the crate they serve.
-query="kind(\"rust_library|rust_binary|rust_test\", $universe) - attrfilter(crate, build_script_build, $universe)"
+# view of the crate they serve. Programs that must fail to compile
+# (compile_fail_diagnostics) cannot be built in the default configuration.
+query="kind(\"rust_library|rust_binary|rust_test\", $universe) - attrfilter(crate, build_script_build, $universe) - attrfilter(labels, compile-fail, $universe)"
 mapfile -t targets < <(buck2 uquery "$query" 2>/dev/null)
 rust-project develop --prefer-rustup-managed-toolchain --out "$root/rust-project.json" "${targets[@]}"
 # rust-project gives a library crate cfg(test) as well as its `-unittest`

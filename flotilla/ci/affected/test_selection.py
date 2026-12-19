@@ -39,7 +39,7 @@ class SelectionContract(unittest.TestCase):
         # with narrower changes in any order, must never omit workspace tests.
         for file in ("Cargo.lock", "Cargo.toml", "crates/leaf/Cargo.toml", "rust-toolchain.toml",
                      ".cargo/config.toml", ".config/nextest.toml", "ci/affected/selection.py", "ci/affected/run.sh",
-                     "ci/toolchain/action/action.yml", ".github/workflows/ci.yml",
+                     "ci/toolchain/action/action.yml", ".github/workflows/ci.yml", "ci/build-graph/check.py",
                      "crates/flotilla-build-features-time/src/lib.rs"):
             with self.subTest(file=file):
                 self.assertEqual(select(graph({}), [file]), "all")
@@ -216,7 +216,6 @@ class SelectionContract(unittest.TestCase):
 
     def test_real_metadata_smoke_and_cross_cutting_guards(self):
         # Exercise Cargo's actual schema and the repository's source-read audit.
-        # Every manifest change must select the workspace build-graph guard.
         root = Path(__file__).resolve().parents[2]
         metadata = json.loads(subprocess.check_output(
             ["cargo", "metadata", "--locked", "--all-features", "--format-version", "1"],
@@ -235,11 +234,8 @@ class SelectionContract(unittest.TestCase):
         self.assertIn(("flotilla-store-testkit", "flotilla-provisioning"), edges)
         self.assertIn("-p flotilla-provisioning", select(metadata, [at("crates/flotilla-store-testkit/tests/fixtures/stored-records/r355/Host.json")], reads))
         self.assertEqual(select(metadata, [at("crates/flotilla-protocol/Cargo.toml")], reads), "all")
-        # The build-graph guard runs in flotilla-build-features' tests, which
-        # every native package depends on.
-        for file in ("tests/support/integration_modules.rs", "ci/build-graph/check.py"):
-            self.assertIn("-p flotilla-build-features ", select(metadata, [at(file)], reads))
-            self.assertIn("-p flotilla-daemon ", select(metadata, [at(file)], reads))
+        # The shared integration-test registration selects every package whose tests include it.
+        self.assertIn("-p flotilla-daemon ", select(metadata, [at("tests/support/integration_modules.rs")], reads))
         # Repository files that tests read select their readers.
         for file, reader in (("docs/agents/decision-ledger.md", "flotilla-agent"),
                              ("ci/cleat-environment/revisions.sh", "flotilla-terminal"),
@@ -317,12 +313,23 @@ class CommandContract(unittest.TestCase):
             captured.write_text(json.dumps(graph({})))
             cargo.write_text('#!/bin/sh\nif [ "$1" = metadata ]; then cat "$METADATA"; exit 0; fi\nprintf "%s\\n" "$*" >> "$CALLS"\ncase "$*" in *"nextest run"*) [ -z "$FAIL_RUN" ] || exit 7;; esac\n')
             cargo.chmod(0o755)
+            fake_guard(directory, log)
             env = dict(os.environ, PATH=directory + os.pathsep + os.environ["PATH"], CALLS=str(log), METADATA=str(captured))
             runner = str(Path(__file__).with_name("run.sh"))
             for selection, expected in (("all", "--workspace"), ("-p leaf -p root", "-p leaf -p root")):
                 log.write_text("")
                 subprocess.run(["bash", runner, selection], env=env, check=True, capture_output=True)
                 calls = log.read_text().splitlines()
+                # The build-graph guard and its tests run first, and only when all are selected.
+                guard = [call for call in calls if call.startswith("guard ")]
+                calls = [call for call in calls if not call.startswith("guard ")]
+                if selection == "all":
+                    self.assertEqual(len(guard), 2)
+                    self.assertIn("test_check.py", guard[0])
+                    self.assertIn("check.py", guard[1])
+                    self.assertTrue(log.read_text().startswith("guard "))
+                else:
+                    self.assertEqual(guard, [])
                 self.assertEqual(len(calls), 3)
                 self.assertTrue(all(expected in call and "--locked" in call for call in calls))
                 self.assertIn("nextest run", calls[0])
@@ -350,6 +357,14 @@ class CommandContract(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertTrue(result.stderr, "invalid selections must explain the refusal")
                 self.assertEqual(log.read_text(), "")
+
+def fake_guard(directory, log):
+    """A python3 that records runs of the build-graph guard and runs everything else."""
+    python = Path(directory) / "python3"
+    python.write_text(f'#!/bin/sh\ncase "$*" in *build-graph*) printf "guard %s\\n" "$*" >> "{log}"; exit 0;; esac\n'
+                      f'exec "{sys.executable}" "$@"\n')
+    python.chmod(0o755)
+
 
 class DoctestContract(unittest.TestCase):
     def test_only_enabled_library_targets_are_selected(self):
@@ -395,6 +410,7 @@ class DoctestContract(unittest.TestCase):
             cargo = fake_bin / "cargo"
             cargo.write_text('#!/bin/sh\ncase "$*" in *"nextest run"*) exit 0;; esac\nPATH="$CARGO_ORIGINAL_PATH" exec "$REAL_CARGO" "$@"\n')
             cargo.chmod(0o755)
+            fake_guard(fake_bin, root / "guard-calls")
             env = dict(os.environ, PATH=str(fake_bin) + os.pathsep + os.environ["PATH"], REAL_CARGO=real_cargo, CARGO_ORIGINAL_PATH=os.environ["PATH"],
                        CARGO_TARGET_DIR=str(root / "target"))
             runner = str(Path(__file__).with_name("run.sh").resolve())

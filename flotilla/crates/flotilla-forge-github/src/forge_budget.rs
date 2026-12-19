@@ -507,23 +507,11 @@ mod tests {
         fn methods(source: &str) -> std::collections::BTreeSet<&str> {
             source.split("fn ").skip(1).map(|method| method.split('(').next().unwrap().trim()).collect()
         }
-        // Cargo owns the location of the pinned Git dependency; do not assume a checkout/cache layout.
-        let output = std::process::Command::new(env!("CARGO"))
-            .args(["metadata", "--locked", "--format-version", "1"])
-            .output()
-            .expect("locate the pinned Rigging source");
-        assert!(output.status.success(), "cargo metadata: {}", String::from_utf8_lossy(&output.stderr));
-        let metadata: serde_json::Value = serde_json::from_slice(&output.stdout).expect("Cargo metadata JSON");
-        let manifest = metadata["packages"]
-            .as_array()
-            .expect("packages")
-            .iter()
-            .find(|package| package["name"] == "rigging-process")
-            .expect("pinned rigging-process")["manifest_path"]
-            .as_str()
-            .expect("manifest path");
-        let runtime = std::fs::read_to_string(Path::new(manifest).parent().expect("crate directory").join("src/lib.rs"))
-            .expect("Rigging CommandRunner source");
+        // Rigging's source in the tree: Buck names it in RIGGING_PROCESS_SOURCE for the test.
+        let source = std::env::var_os("RIGGING_PROCESS_SOURCE")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../rigging/crates/rigging-process/src/lib.rs"));
+        let runtime = std::fs::read_to_string(&source).expect("Rigging CommandRunner source");
         let runner = runtime
             .split("pub trait CommandRunner: Send + Sync {")
             .nth(1)

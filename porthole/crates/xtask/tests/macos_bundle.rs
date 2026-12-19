@@ -107,25 +107,30 @@ fn own_packages_are_those_beneath_porthole() {
     assert_eq!(own_packages(&packages, &tree.join("porthole")), vec!["porthole", "portholed"]);
 }
 
-// This checkout's own workspace: every package of Porthole's, and nothing else.
+// This checkout's own workspace: every package of Porthole's, and nothing else. The packages
+// come from the tree's dependency graph, which buck2/regenerate.sh writes from `cargo metadata`
+// and checks is current: Buck names it in FLOTILLA_WORKSPACE_GRAPH, and under Cargo it is in
+// buck2/ at the tree's root. Their directories are tree-relative, so they are placed under a
+// tree that does not exist, as `own_packages_are_those_beneath_porthole` does.
 #[test]
 fn own_packages_of_this_checkout() {
-    let output = Command::new(env!("CARGO"))
-        .args(["metadata", "--format-version", "1", "--no-deps"])
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    let metadata: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    let packages: Vec<MetadataPackage> = metadata["packages"]
-        .as_array()
+    let graph = std::env::var_os("FLOTILLA_WORKSPACE_GRAPH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| workspace_root().join("../buck2/workspace-graph.json"));
+    let graph: serde_json::Value = serde_json::from_str(&fs::read_to_string(graph).unwrap()).unwrap();
+    let tree = PathBuf::from("/tree");
+    let packages: Vec<MetadataPackage> = graph
+        .as_object()
         .unwrap()
         .iter()
-        .map(|package| MetadataPackage {
-            name: package["name"].as_str().unwrap().to_owned(),
-            manifest_path: PathBuf::from(package["manifest_path"].as_str().unwrap()),
+        .filter_map(|(key, package)| {
+            Some(MetadataPackage {
+                name: key.split(' ').next().unwrap().to_owned(),
+                manifest_path: tree.join(package["directory"].as_str()?).join("Cargo.toml"),
+            })
         })
         .collect();
-    let own = own_packages(&packages, &workspace_root());
+    let own = own_packages(&packages, &tree.join("porthole"));
     for name in ["jackstay-bridge", "porthole", "portholed", "xtask"] {
         assert!(own.iter().any(|package| package == name), "{name} missing from {own:?}");
     }

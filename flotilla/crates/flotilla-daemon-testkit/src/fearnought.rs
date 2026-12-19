@@ -12,12 +12,26 @@ use flotilla_discovery_api::{EnvironmentAssertion, HostDetector};
 use flotilla_protocol::agent_choice::FEARNOUGHT_PROGRAMS;
 use flotilla_provider_runtime::{CommandRunner, EnvVars};
 
-/// The built `fearnought` and `fearnought-test-feeder`, by program name, built once per process.
+/// The built `fearnought` and `fearnought-test-feeder`, by program name: those Buck built for the
+/// test, named in `FEARNOUGHT_TEST_BIN` and `FEARNOUGHT_TEST_FEEDER_BIN`, or under Cargo built
+/// once per process.
 pub fn binaries() -> &'static [(String, PathBuf)] {
     static BUILT: OnceLock<Vec<(String, PathBuf)>> = OnceLock::new();
     BUILT.get_or_init(|| {
+        let given = [("fearnought", "FEARNOUGHT_TEST_BIN"), ("fearnought-test-feeder", "FEARNOUGHT_TEST_FEEDER_BIN")]
+            .into_iter()
+            // Buck's paths are relative to the tree's root; the daemon starts them from elsewhere.
+            .map(|(name, variable)| {
+                let given = std::env::var_os(variable).filter(|value| !value.is_empty())?;
+                Some((name.to_owned(), std::path::absolute(given).expect("an absolute path")))
+            })
+            .collect::<Option<Vec<_>>>();
+        if let Some(given) = given {
+            return given;
+        }
+        let cargo = std::env::var_os("CARGO").expect("Cargo runs the tests that build Fearnought");
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml");
-        let output = Command::new(env!("CARGO"))
+        let output = Command::new(cargo)
             .args([
                 "build",
                 "--locked",
@@ -71,12 +85,16 @@ pub fn stop_servers(state: &Path) {
     }
 }
 
-/// Fearnought's feeders directory, in the checkout of the commit the workspace locks.
+/// Fearnought's feeders directory: the one Buck gives the test in `FEARNOUGHT_TEST_FEEDERS`, or
+/// under Cargo the one in the checkout of the commit the workspace locks.
 pub fn feeders() -> &'static Path {
     static FEEDERS: OnceLock<PathBuf> = OnceLock::new();
     FEEDERS.get_or_init(|| {
+        if let Some(feeders) = std::env::var_os("FEARNOUGHT_TEST_FEEDERS").filter(|value| !value.is_empty()) {
+            return std::path::absolute(feeders).expect("an absolute path");
+        }
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml");
-        let output = Command::new(env!("CARGO"))
+        let output = Command::new(std::env::var_os("CARGO").expect("Cargo runs the tests that read Fearnought's feeders"))
             .args(["metadata", "--locked", "--format-version", "1", "--manifest-path"])
             .arg(&manifest)
             .output()
