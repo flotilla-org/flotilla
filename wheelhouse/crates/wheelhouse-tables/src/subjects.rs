@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use binnacle_core::Key;
 use binnacle_described::{deterministic_cbor, DescribedSource, HostRequest, Listing, Message, Related, Scope, Wire};
 use binnacle_format::Value;
-use wheelhouse_core::presentation::{KEY_SUBJECT_NUMBER, KEY_SUBJECT_REPOSITORY};
+use wheelhouse_core::presentation::{KEY_CONVOY_HOME, KEY_CONVOY_NAME, KEY_CONVOY_PROJECT_REF, KEY_SUBJECT_NUMBER, KEY_SUBJECT_REPOSITORY};
 use wheelhouse_core::suggested_layout::default_primary_role;
 use wheelhouse_core::{EntityRef, MetadataPatch, MetadataTarget, MetadataValue, MetadataValueUpdate};
 
@@ -39,6 +39,11 @@ const ISSUE_KIND: &str = "issue";
 const KEY_KIND: &str = "entity.kind";
 const KEY_ID: &str = "entity.id";
 const KEY_LABEL: &str = "display.label";
+/// A convoy's row fields and the facts that carry them: where its record
+/// lives and what names it there, which the verbs that change it need.
+const CONVOY_KIND: &str = "convoy";
+const CONVOY_FIELDS: [(&str, &str); 3] =
+    [("resource.home", KEY_CONVOY_HOME), ("metadata.name", KEY_CONVOY_NAME), ("spec.project_ref", KEY_CONVOY_PROJECT_REF)];
 
 pub(crate) type Facts = BTreeMap<String, MetadataValue>;
 
@@ -89,6 +94,8 @@ struct Read {
     badges: Vec<String>,
     /// A change request's readiness, from a row that observes it.
     readiness: Option<&'static str>,
+    /// A convoy's home, name and project, by the fact that carries each.
+    convoy: Vec<(&'static str, String)>,
     parent: Option<Subject>,
     /// The subjects its Facets open.
     opens: Vec<Subject>,
@@ -371,6 +378,13 @@ impl Subjects {
             badges: subject.as_ref().map(|_| fields("badge").filter_map(shown).collect()).unwrap_or_default(),
             readiness: (subject.is_some() && table.name == CHANGE_REQUESTS)
                 .then(|| readiness::of_row(|name| source.cell(key, source.column_key(name)?))),
+            convoy: if subject.as_ref().is_some_and(|s| s.kind == CONVOY_KIND) {
+                (CONVOY_FIELDS.iter())
+                    .filter_map(|&(name, fact)| Some((fact, compared(source.cell(key, source.column_key(name)?)?)?)))
+                    .collect()
+            } else {
+                Vec::new()
+            },
             subject,
             parent,
             opens,
@@ -417,6 +431,9 @@ impl Subjects {
         }
         if let Some(state) = rows.iter().find_map(|r| r.state.as_deref()) {
             facts.insert(KEY_STATE.into(), text(state));
+        }
+        for (fact, value) in rows.iter().flat_map(|r| &r.convoy) {
+            facts.entry((*fact).into()).or_insert_with(|| text(value));
         }
         // A change request no row observes yet is unknown, never closed.
         if subject.kind == CHANGE_REQUEST_KIND {

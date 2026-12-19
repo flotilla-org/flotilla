@@ -29,6 +29,7 @@ struct UIShell_SidebarNode
   uint32_t selected;
   uint32_t openable;
   uint32_t has_url;
+  uint32_t dismissible;
   // What its close control offers (WHEELHOUSE_CLOSE_*), as the core says.
   uint32_t close;
   uint32_t collapsed;
@@ -917,7 +918,7 @@ uishell_sidebar_node(UIShell_SidebarState *state, U64 i, UIShell_SidebarNode *ou
     .model = m, .parent = m->parent ? m->parent->index : WHEELHOUSE_NONE, .is_section = v.is_section,
     .key = v.is_section ? uishell_sidebar_text(m->section->name) : v.key, .entity = v.entity, .stale = v.stale,
     .label = v.label, .layout = v.layout, .form = v.form, .loop_key = v.loop_key, .state = v.state,
-    .workspace_id = v.workspace_id, .selected = v.selected, .openable = v.openable, .has_url = v.has_url, .close = v.close,
+    .workspace_id = v.workspace_id, .selected = v.selected, .openable = v.openable, .has_url = v.has_url, .dismissible = v.dismissible, .close = v.close,
     .collapsed = v.collapsed, .pinned = v.pinned, .default_host = v.default_host, .has_order = v.has_order,
     .order = v.order, .field_count = v.field_count, .detail_count = v.detail_count, .control_count = v.control_count,
     .status = v.status, .attention = v.attention, .icon = v.icon, .short_label = v.short_label, .medium_label = v.medium_label,
@@ -971,6 +972,14 @@ uishell_sidebar_copy_url_intent(UIShell_SidebarNode node)
 {
   if(!node.has_url) { return (UIShell_SidebarIntent){0}; }
   return (UIShell_SidebarIntent){.some = 1, .kind = WHEELHOUSE_INTENT_COPY_SUBJECT_URL, .entity = node.entity};
+}
+
+// A failed convoy whose home is known offers Dismiss (the node's `dismissible`),
+// which abandons it there. Flotilla publishes it abandoned, and it leaves.
+internal UIShell_SidebarIntent
+uishell_sidebar_dismiss_intent(UIShell_SidebarNode node)
+{
+  return (UIShell_SidebarIntent){.some = 1, .kind = WHEELHOUSE_INTENT_DISMISS_CONVOY, .entity = node.entity};
 }
 
 // Ask the core for an intent: 1 when it accepts it. Its effects are queued
@@ -3147,6 +3156,7 @@ uishell_sidebar_entry_signal(UIShell_SidebarState *state, RD_WindowState *ws,
   UIShell_SidebarIntent copy_url = subject ? uishell_sidebar_copy_url_intent(node) : (UIShell_SidebarIntent){0};
   B32 ended = str8_match(uishell_sidebar_node_status(state, node), str8_lit("ended"), StringMatchFlag_CaseInsensitive);
   UIShell_SidebarCloseKind close_kind = uishell_sidebar_close_kind(node);
+  B32 dismissible = !node.is_section && node.dismissible;
   B32 can_activate = !node.is_section && (node.openable || node.state == WHEELHOUSE_LIVE || copy_url.some);
   // A summary shows or hides again what its level's filter matches
   // (sidebar-rules.md, decision 12). It is no subject: nothing to drag,
@@ -3283,15 +3293,17 @@ uishell_sidebar_entry_signal(UIShell_SidebarState *state, RD_WindowState *ws,
     }
     if(ui_right_clicked(sig)) { uishell_sidebar_menu_open_at_pointer(menu_key, sig.box); }
   }
-  else if(close_kind != UIShell_SidebarCloseKind_None)
+  else if(close_kind != UIShell_SidebarCloseKind_None || dismissible)
   {
     // A row's ⋯ opens this too; inline action chips have only this menu. It
     // leads with the close the core chooses (detach keeps the layout).
     UI_Key menu_key = ui_key_from_stringf(sig.box->key, "workspace_menu");
     UIShell_SidebarMenu(menu_key, uishell_sidebar_row_menu_width(node, close_kind))
     {
-      if(ui_clicked(ui_button(uishell_sidebar_close_label(close_kind))))
+      if(close_kind != UIShell_SidebarCloseKind_None && ui_clicked(ui_button(uishell_sidebar_close_label(close_kind))))
       { uishell_sidebar_close_workspace(ws, node, close_kind); ui_ctx_menu_close(); }
+      if(dismissible && ui_clicked(ui_button(str8_lit("Dismiss"))))
+      { action = uishell_sidebar_dismiss_intent(node); ui_ctx_menu_close(); }
       uishell_sidebar_discard_button(ws, node, close_kind);
       uishell_sidebar_layout_buttons(node);
       if(ordered) { uishell_sidebar_order_reset_button(state, loop); }
@@ -5354,7 +5366,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
             B32 header_menu = local_header || project_header;
             UI_Key menu_key = ui_key_from_stringf(r.row->key, local_header ? "group_menu" : project_header ? "project_menu" :
                                                   uishell_sidebar_is_subject(node) ? "subject_menu" : "workspace_menu");
-            r.menu = project ? header_menu : (close != UIShell_SidebarCloseKind_None || uishell_sidebar_is_subject(node));
+            r.menu = project ? header_menu : (close != UIShell_SidebarCloseKind_None || uishell_sidebar_is_subject(node) || (!node.is_section && node.dismissible));
             // ⋯ stays while either of the row's menus is open: the row's
             // own (⋯, a right-click on the row) or its label's.
             r.menu_open = r.menu && (ui_ctx_menu_is_open(menu_key) || (!ui_box_is_nil(r.entry_sig.box) &&

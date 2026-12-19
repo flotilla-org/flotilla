@@ -1320,6 +1320,8 @@ pub unsafe extern "C" fn wheelhouse_effects_get(e: *const WheelhouseEffects, ind
             v.kind = WHEELHOUSE_EFFECT_INSPECT;
             v.entity = EntityView::of(entity);
         }
+        // Run when the intent is applied, and never queued for the host.
+        HostEffect::RunCommand { .. } => return 0,
     }
     *out = v;
     1
@@ -1333,6 +1335,25 @@ pub unsafe extern "C" fn wheelhouse_copy_subject_url(h: *mut WheelhouseCore, ent
         Ok(())
     })
     .is_some() as u32
+}
+/// Start `argv` and leave it to finish, reporting a failure on stderr, which
+/// is all a host that asked for no completion can be told.
+pub(crate) fn spawn_detached(argv: &[String]) -> Result<(), String> {
+    let (program, args) = argv.split_first().ok_or("empty command")?;
+    let child = std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot run {program}: {e}"))?;
+    let line = argv.join(" ");
+    std::thread::spawn(move || match child.wait_with_output() {
+        Ok(output) if output.status.success() => {}
+        Ok(output) => eprintln!("wheelhouse: `{line}` failed: {}", String::from_utf8_lossy(&output.stderr).trim()),
+        Err(e) => eprintln!("wheelhouse: `{line}` could not be waited on: {e}"),
+    });
+    Ok(())
 }
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_snapshot_release(s: *mut WheelhouseSnapshot) {

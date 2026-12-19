@@ -53,6 +53,7 @@ pub const WHEELHOUSE_INTENT_SET_WORKSPACE_HOME: u32 = 8;
 pub const WHEELHOUSE_INTENT_REMOVE_ENDED: u32 = 9;
 pub const WHEELHOUSE_INTENT_RENAME_WORKSPACE: u32 = 10;
 pub const WHEELHOUSE_INTENT_SET_WORKSPACE_MOOD: u32 = 11;
+pub const WHEELHOUSE_INTENT_DISMISS_CONVOY: u32 = 12;
 
 /// How a level menu item shows: a Show filter, on or off; one of the
 /// level's orders, the chosen one checked; or Reset.
@@ -155,6 +156,7 @@ struct StreamNode {
     selected: bool,
     openable: bool,
     has_url: bool,
+    dismissible: bool,
     close: u32,
     collapsed: bool,
     pinned: bool,
@@ -320,6 +322,7 @@ impl WheelhouseDelta {
             selected: false,
             openable: false,
             has_url: false,
+            dismissible: false,
             close: WHEELHOUSE_CLOSE_NONE,
             collapsed: false,
             pinned: section.pinned,
@@ -358,6 +361,7 @@ impl WheelhouseDelta {
             selected,
             openable: openable || node.has_url,
             has_url: node.has_url,
+            dismissible: node.dismissible,
             close: close_code(node.close),
             collapsed: node.collapsed,
             pinned: false,
@@ -468,6 +472,8 @@ pub struct StreamNodeView {
     pub openable: u32,
     /// Its subject has a URL: COPY_SUBJECT_URL of its entity copies it.
     pub has_url: u32,
+    /// Its subject is a failed convoy: DISMISS_CONVOY of its entity abandons it.
+    pub dismissible: u32,
     /// What its close control offers (WHEELHOUSE_CLOSE_*).
     pub close: u32,
     pub collapsed: u32,
@@ -524,6 +530,7 @@ pub unsafe extern "C" fn wheelhouse_delta_node(d: *const WheelhouseDelta, index:
         selected: n.selected as u32,
         openable: n.openable as u32,
         has_url: n.has_url as u32,
+        dismissible: n.dismissible as u32,
         close: n.close,
         collapsed: n.collapsed as u32,
         pinned: n.pinned as u32,
@@ -656,7 +663,7 @@ pub unsafe extern "C" fn wheelhouse_delta_release(d: *mut WheelhouseDelta) {
 
 /// An intent (WHEELHOUSE_INTENT_*). Each kind reads some fields:
 /// ACTIVATE_PLACEMENT and TOGGLE_PLACEMENT a node's `key`; COPY_SUBJECT_URL,
-/// ACTIVATE and REMOVE_ENDED an `entity`; SET_VARIABLE `key`, the variable's `name`, and
+/// ACTIVATE, REMOVE_ENDED and DISMISS_CONVOY an `entity`; SET_VARIABLE `key`, the variable's `name`, and
 /// `value` when `has_value` (none resets it); TOGGLE_DISPLAY_VARIABLE `name`.
 /// A key is one a delta gave. NEW_WORKSPACE reads `workspace_id` (the
 /// host makes it), `name` (empty: the default name), `group` and
@@ -709,6 +716,7 @@ impl IntentView {
                 },
             },
             WHEELHOUSE_INTENT_REMOVE_ENDED => Intent::RemoveEnded { entity: self.entity.read()? },
+            WHEELHOUSE_INTENT_DISMISS_CONVOY => Intent::DismissConvoy { entity: self.entity.read()? },
             WHEELHOUSE_INTENT_RENAME_WORKSPACE => {
                 Intent::RenameWorkspace { workspace: self.workspace_id.into(), name: self.optional_value()? }
             }
@@ -742,7 +750,12 @@ pub unsafe extern "C" fn wheelhouse_apply_intent(
         let intent = intent.as_ref().ok_or("null intent")?.read()?;
         Ok(match h.sidebar.apply_intent(intent) {
             IntentReceipt::Accepted { request, effects } => {
-                h.effects.extend(effects);
+                for effect in effects {
+                    match effect {
+                        HostEffect::RunCommand { argv } => spawn_detached(&argv)?,
+                        other => h.effects.push(other),
+                    }
+                }
                 if let Some(out) = request_out.as_mut() {
                     *out = request;
                 }
