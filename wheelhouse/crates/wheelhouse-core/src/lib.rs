@@ -44,6 +44,7 @@ pub mod target_resolution;
 pub mod template_config;
 pub mod tool_strip;
 pub mod versioned;
+pub mod wait;
 pub mod workspace;
 mod workspace_id;
 pub mod workspace_layout;
