@@ -180,11 +180,20 @@ cxx_library(
     ],
 )
 
-# data/logo.rc: the executable's icon (native/build.bat's rc step).
-windows_resource(
+# data/logo.rc: the executable's icon (native/build.bat's rc step). link.exe
+# gets the .res itself, as build.bat gives it, not the prelude's
+# windows_resource object: link converts every .res in one cvtres run with the
+# manifest /MANIFEST:EMBED makes, while a cvtres object beside that manifest
+# is refused (LNK1241) or, writable, left in a second .rsrc (LNK4078) where
+# the loader never reads the manifest, and the app fails to start without
+# Common Controls 6 (0xC0000138, comctl32 ordinal 345).
+genrule(
     name = "logo",
-    srcs = ["data/logo.rc"],
-    headers = ["data/logo.ico"],
+    srcs = ["data/logo.rc", "data/logo.ico"],
+    out = "logo.res",
+    # run_msvc_tool and rc.exe's json by location, relative to the genrule's
+    # directory: msvc_tools' rc.bat names them from the project root.
+    cmd_exe = "$(exe prelude//toolchains/msvc:run_msvc_tool) $(location prelude//toolchains/msvc:msvc_tools[rc.exe][json]) /nologo /fo %OUT% %SRCDIR%\\data\\logo.rc",
     target_compatible_with = ["prelude//os:windows"],
 )
 
@@ -217,14 +226,11 @@ cxx_binary(
     linker_flags = select({
         "prelude//os:linux": LINUX_LINK_FLAGS + ["-lX11", "-lXext", "-lXrandr", "-lXrender", "-lGL", "-lEGL", "-lfreetype"],
         "prelude//os:macos": MACOS_LINK_FLAGS,
-        "prelude//os:windows": MSVC_LINK_FLAGS + ["/NATVIS:$(location :natvis)"],
+        "prelude//os:windows": MSVC_LINK_FLAGS + ["/NATVIS:$(location :natvis)", "$(location :logo)"],
     }),
     # Rust's archives must be PIC: nixpkgs' clang links PIE by default.
     link_style = "static_pic",
-    deps = [":rust-c"] + select({
-        "DEFAULT": [],
-        "prelude//os:windows": [":logo"],
-    }),
+    deps = [":rust-c"],
 )
 
 export_file(
