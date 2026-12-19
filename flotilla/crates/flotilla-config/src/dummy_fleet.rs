@@ -164,6 +164,12 @@ pub struct DummyAgentConfig {
     /// The median of the per-turn hook count spread; see [`Self::hooks_per_turn`].
     #[serde(default = "default_hooks_per_turn_median")]
     pub hooks_per_turn_median: f64,
+    /// The notice a crew's Claude Code shows when its account is at its usage limit (#4906), such
+    /// as "You've hit your weekly limit · resets Dec 21, 6pm (UTC)". When set, each crew's first
+    /// turn stops on it, as Claude Code's `StopFailure` hook carries it, and the crew then waits at
+    /// the harness's prompt, as Claude Code does, taking no turn.
+    #[serde(default)]
+    pub usage_limit: Option<String>,
 }
 
 impl Default for DummyAgentConfig {
@@ -178,6 +184,7 @@ impl Default for DummyAgentConfig {
             long_runner_turns: default_long_runner_turns(),
             hooks_per_turn: default_hooks_per_turn(),
             hooks_per_turn_median: default_hooks_per_turn_median(),
+            usage_limit: None,
         }
     }
 }

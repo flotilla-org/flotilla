@@ -278,6 +278,10 @@ pub enum AgentSessionRefusal {
     WrongChannel,
     MissingEvidence,
     UnchangedActivity,
+    /// An observation other than the next turn's Working, or another stop, while the harness's
+    /// stop notice stands (#4906): the harness waits at its prompt until a person starts a turn,
+    /// and a screen read of its menu says no more than the notice does.
+    StopHeld,
     AlreadyIdentified,
     /// Retire on a Live session: only an ended one retires.
     NotEnded,
@@ -373,6 +377,25 @@ pub enum Activity {
 pub struct Observe {
     pub activity: Activity,
     pub cause: String,
+    /// The harness's own notice that it stopped the turn, when the hook carried one (#4906).
+    /// Absent from an older build's edge, and skipped when absent, so an older build reads this
+    /// build's edges.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop: Option<ObservedStop>,
+}
+
+/// A stop notice as an [`Observe`] edge carries it: [`StopNotice`]'s argument form.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObservedStop {
+    pub notice: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<Timestamp>,
+}
+
+impl ObservedStop {
+    fn notice(&self) -> StopNotice {
+        StopNotice { text: self.notice.as_str().into(), resets_at: self.resets_at }
+    }
 }
 
 /// The session's harness and its thread id were observed (spec `Identify`): from a hook on a
@@ -488,21 +511,29 @@ impl Machine for AgentSession {
                 EdgeDef::<Self, Observe>::new()
                     .from([Live])
                     .to([Live])
-                    .changes(["activity", "activity_since", "activity_cause"])
-                    .gate("the observed activity differs from the current activity", |h, edge| {
-                        if h.state().observation().is_some_and(|old| old.activity == edge.activity) {
-                            Err(AgentSessionRefusal::UnchangedActivity)
-                        } else {
-                            Ok(())
-                        }
-                    })
+                    .changes(["activity", "activity_since", "activity_cause", "stop_notice", "stop_resets_at"])
+                    .gate(
+                        "the observed activity, or the harness's stop notice with it, differs from the current; and a held stop \
+                         notice ends only with the next turn's Working, or another stop",
+                        |h, edge| {
+                            let stop = edge.stop.as_ref().map(ObservedStop::notice);
+                            let Some(old) = h.state().observation() else { return Ok(()) };
+                            if old.activity == edge.activity && (stop.is_none() || old.stop == stop) {
+                                Err(AgentSessionRefusal::UnchangedActivity)
+                            } else if old.stop.is_some() && stop.is_none() && edge.activity != Activity::Working {
+                                Err(AgentSessionRefusal::StopHeld)
+                            } else {
+                                Ok(())
+                            }
+                        },
+                    )
                     .effect(|h, state, edge| {
                         AgentSessionState::live(state.channel().expect("observe is Live only"))
                             .with_observation(Some(ActivityObservation {
                                 activity: edge.activity,
                                 activity_since: h.now(),
                                 activity_cause: edge.cause.as_str().into(),
-                                stop: None,
+                                stop: edge.stop.as_ref().map(ObservedStop::notice),
                             }))
                             .with_identity_of(&state)
                     }),

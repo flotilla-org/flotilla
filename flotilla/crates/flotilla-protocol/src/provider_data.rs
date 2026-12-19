@@ -274,6 +274,11 @@ pub struct AgentHookEvent {
     /// observer hooks omit it and continue through their old path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal: Option<AgentHookTerminalRef>,
+    /// The harness's own notice that it stopped the turn on an error (#4906), verbatim: Claude
+    /// Code's `StopFailure`, such as "You've hit your weekly limit · resets Dec 20, 6pm (UTC)".
+    /// Absent on every other hook, and from an older hook client.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_notice: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

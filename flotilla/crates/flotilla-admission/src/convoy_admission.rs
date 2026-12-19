@@ -1401,6 +1401,7 @@ impl ConvoyAdmission {
         }
         crate::account_access::choose_bindings(
             &self.kinds.account_access(),
+            &*self.accounts,
             namespace,
             Some(&spec.project_ref),
             &spec.repositories,

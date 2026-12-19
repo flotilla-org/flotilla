@@ -11,7 +11,7 @@
 //! (`regrant`, a withdrawn grant while another still authorises), and its epoch lineage
 //! (`observe_epoch`, a replacement login for the same account). Like a Convoy's duties, both
 //! are spec collections only edges write. Its reported usage limits (`limits`, #4906) are a
-//! third such collection; the edge that appends them follows the schema's review.
+//! third such collection, appended by `observe_limit` when the requester's harness reports one.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -109,12 +109,22 @@ pub struct ObserveEpoch {
     pub observed_at: Timestamp,
 }
 
+/// Record a usage limit the requester's harness reported for the bound credential (#4906): its
+/// notice, as the harness wrote it, and the reset time the notice states.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObserveLimit {
+    pub notice: String,
+    pub resets_at: Timestamp,
+    pub observed_at: Timestamp,
+}
+
 edges! {
     pub enum BindingEdge => BindingEdgeKind {
         Close(Close) = "cl",
         Revoke(Revoke) = "rv",
         Regrant(Regrant) = "rg",
         ObserveEpoch(ObserveEpoch) = "ep",
+        ObserveLimit(ObserveLimit) = "lm",
     }
 }
 
@@ -127,8 +137,11 @@ pub enum BindingRefusal {
     Empty,
     /// The epoch is not after the last one recorded.
     StaleEpoch,
-    /// The grants are the ones already recorded.
+    /// The grants are the ones already recorded, or the limit is the latest one recorded.
     Unchanged,
+    /// The limit was reported before the binding opened: it is another credential's, the one a
+    /// rebind closed.
+    BeforeOpening,
 }
 
 impl From<Ended<BindingLabel>> for BindingRefusal {
@@ -149,15 +162,18 @@ impl From<WrongState<BindingLabel, BindingEdgeKind>> for BindingRefusal {
 pub enum BindingWrite {
     Grants { before: BTreeMap<GrantName, GrantScope>, after: BTreeMap<GrantName, GrantScope> },
     Epoch(EpochEntry),
+    Limit(UsageLimitEntry),
 }
 
 const EPOCHS: RecordsOf<Resource<AccountBinding>, EpochEntry> = RecordsOf::new("epochs");
+const LIMITS: RecordsOf<Resource<AccountBinding>, UsageLimitEntry> = RecordsOf::new("limits");
 
 impl RecordWrite<BindingSpec> for BindingWrite {
     fn field(&self) -> &'static str {
         match self {
             BindingWrite::Grants { .. } => "grants",
             BindingWrite::Epoch(_) => "epochs",
+            BindingWrite::Limit(_) => "limits",
         }
     }
 
@@ -168,6 +184,7 @@ impl RecordWrite<BindingSpec> for BindingWrite {
                 Ok(())
             }
             BindingWrite::Epoch(entry) => spec.epochs.append(version, entry.clone()).map(drop),
+            BindingWrite::Limit(entry) => spec.limits.append(version, entry.clone()).map(drop),
         }
     }
 }
@@ -177,6 +194,7 @@ impl StoredWrite<Resource<AccountBinding>> for BindingWrite {
         match self {
             BindingWrite::Grants { before, after } => edge.replace_children("grants", before, after),
             BindingWrite::Epoch(entry) => edge.append(EPOCHS, entry),
+            BindingWrite::Limit(entry) => edge.append(LIMITS, entry),
         }
     }
 }
@@ -276,6 +294,37 @@ impl Machine for AccountBinding {
                     .effect(|h, state, observed: &ObserveEpoch| {
                         h.write(BindingWrite::Epoch(EpochEntry {
                             epoch: observed.epoch.as_str().into(),
+                            observed_at: observed.observed_at,
+                        }));
+                        state
+                    }),
+            )
+            .edge(
+                EdgeDef::<Self, ObserveLimit>::new()
+                    .from([Open])
+                    .to([Open])
+                    .writes(["limits"])
+                    .gate(
+                        "the limit was reported while the binding was open, and is not the latest recorded",
+                        |h, observed: &ObserveLimit| {
+                            let latest = h.spec().limits.last().map(|row| &row.record);
+                            if observed.observed_at < h.spec().opened_at {
+                                Err(BindingRefusal::BeforeOpening)
+                            } else if latest
+                                .is_some_and(|latest| *latest.notice == *observed.notice && latest.resets_at == observed.resets_at)
+                            {
+                                Err(BindingRefusal::Unchanged)
+                            } else if observed.notice.is_empty() {
+                                Err(BindingRefusal::Empty)
+                            } else {
+                                Ok(())
+                            }
+                        },
+                    )
+                    .effect(|h, state, observed: &ObserveLimit| {
+                        h.write(BindingWrite::Limit(UsageLimitEntry {
+                            notice: observed.notice.as_str().into(),
+                            resets_at: observed.resets_at,
                             observed_at: observed.observed_at,
                         }));
                         state

@@ -263,7 +263,17 @@ impl DummyFleet {
     /// Deliver a crew's Claude Code hook over its link, counting a failure. A hook is not a crew
     /// command: Claude Code goes on when one fails, and so does the crew.
     pub(crate) async fn hook(&self, link: &CrewLink<'_>, event: &str) -> Result<(), String> {
-        let result = link.hook(event).await;
+        self.hook_with(link, event, serde_json::Map::new()).await
+    }
+
+    /// [`Self::hook`], with the event's own `fields`.
+    pub(crate) async fn hook_with(
+        &self,
+        link: &CrewLink<'_>,
+        event: &str,
+        fields: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<(), String> {
+        let result = link.hook_with(event, fields).await;
         if result.is_err() {
             self.count(Counter::HookFailures);
         }

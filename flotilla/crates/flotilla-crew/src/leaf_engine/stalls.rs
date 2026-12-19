@@ -367,6 +367,15 @@ fn activity_source(agent: &AgentActivityView) -> TerminalAttentionSource {
 }
 
 /// The attention state an activity is debounced under.
+/// The stall evidence of a turn the harness stopped with `notice` (#4906): the notice as the harness
+/// wrote it, and the reset time read from it, which a person or a rebind acts on.
+fn stop_evidence(notice: &str, resets_at: Option<chrono::DateTime<chrono::Utc>>) -> String {
+    match resets_at {
+        Some(at) => format!("the harness stopped its turn: {notice} (resets {})", at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
+        None => format!("the harness stopped its turn: {notice}"),
+    }
+}
+
 fn activity_state(activity: AgentActivity) -> TerminalAttentionState {
     match activity {
         AgentActivity::Working => TerminalAttentionState::Working,
@@ -1647,6 +1656,11 @@ impl ReconcilerWake {
                                 return Ok(RowJudgement::Unknown);
                             }
                             Err(("NeedsInput".into(), evidence_source))
+                        } else if let Some(notice) = agent.reading.stop_notice.as_deref() {
+                            // The harness's own notice that it stopped the turn, such as a usage
+                            // limit, is stall evidence at once (#4906): no idle grace and no pending
+                            // message brings that turn back, and the notice says why, never silence.
+                            Err((stop_evidence(notice, agent.reading.stop_resets_at), evidence_source))
                         } else {
                             // A pending message's delivery judges the seat again.
                             match quiet_since {

@@ -75,6 +75,8 @@ impl AgentSessionsFixture {
             activity: None,
             activity_since: None,
             activity_cause: None,
+            stop_notice: None,
+            stop_resets_at: None,
             stale: false,
         });
         if reading.activity != Some(activity) {

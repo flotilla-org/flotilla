@@ -716,6 +716,9 @@ pub enum Effect {
     CopyUrl {
         url: String,
     },
+    RunCommand {
+        argv: Vec<String>,
+    },
 }
 
 impl From<&HostEffect> for Effect {
@@ -738,6 +741,7 @@ impl From<&HostEffect> for Effect {
             HostEffect::Inspect { entity } => Self::Inspect { entity: entity.into() },
             HostEffect::OpenUrl { url } => Self::OpenUrl { url: url.clone() },
             HostEffect::CopyUrl { url } => Self::CopyUrl { url: url.clone() },
+            HostEffect::RunCommand { argv } => Self::RunCommand { argv: argv.clone() },
         }
     }
 }
