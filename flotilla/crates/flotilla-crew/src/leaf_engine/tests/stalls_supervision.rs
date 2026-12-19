@@ -177,6 +177,8 @@ fn turn_inactivity_tracks_meaningful_evidence(tc: hegel::TestCase) {
             activity: Some(AgentActivity::Working),
             activity_since: Some(start),
             activity_cause: Some(flotilla_resources::agent_activity::SCREEN_CAUSE.into()),
+            stop_notice: None,
+            stop_resets_at: None,
             stale: false,
         },
         current: true,

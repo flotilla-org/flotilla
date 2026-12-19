@@ -566,6 +566,8 @@ mod tests {
                 activity: Some(activity),
                 activity_since: Some(since),
                 activity_cause: Some(cause.into()),
+                stop_notice: None,
+                stop_resets_at: None,
                 stale: false,
             },
             current,

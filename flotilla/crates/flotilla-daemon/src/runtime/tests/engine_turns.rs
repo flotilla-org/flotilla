@@ -521,6 +521,7 @@ async fn a_session_that_starts_and_ends_between_two_passes_leaves_no_live_agent_
         "brief-agent",
         Some((Activity::Working, "UserPromptSubmit")),
         None,
+        None,
     )
     .await
     .expect("the hook records the agent's activity");
@@ -555,6 +556,7 @@ async fn a_session_made_before_its_launch_runs_stays_live_until_the_launch_ends(
         &crew.primitives,
         "early-agent",
         Some((Activity::Working, "UserPromptSubmit")),
+        None,
         None,
     )
     .await

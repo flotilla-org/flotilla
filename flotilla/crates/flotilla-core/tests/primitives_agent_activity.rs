@@ -82,6 +82,30 @@ async fn a_fresh_hook_stands_over_a_disagreeing_screen_read_except_input_and_ren
     assert_eq!(current(&primitives, "late"), Some((Activity::Idle, SCREEN_CAUSE.to_owned())));
 }
 
+// Review of #4916 (#4906): after Claude Code stops its turn at the usage limit it shows its menu,
+// which the screen reads as NeedsInput. The stop notice stands over that read, keeping its time,
+// so the stall's evidence and the binding's limit still come from it; the next turn's Working
+// ends it.
+#[tokio::test]
+async fn a_stop_notice_stands_over_a_screen_read_of_the_harness_menu_until_the_next_turn() {
+    use flotilla_state_machines::machines::agent_session::ObservedStop;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let primitives = primitives(&dir, &["agent"]);
+    let sessions = primitives.sessions();
+    let stop = ObservedStop { notice: "You've hit your weekly limit · resets Dec 21, 6pm (UTC)".into(), resets_at: Some(at(500)) };
+    assert!(sessions.observe_stop("agent", Activity::Idle, "StopFailure".into(), Some(stop.clone()), at(0)).unwrap());
+    let held =
+        || primitives.sessions().get("agent").expect("the log reads").expect("held").state().observation().expect("observed").clone();
+    let stopped = held();
+
+    assert!(!sessions.observe_screen("agent", Activity::NeedsInput, at(1)).unwrap(), "the menu says no more than the notice");
+    assert!(!sessions.observe("agent", Activity::Idle, "Stop".into(), at(2)).unwrap());
+    assert_eq!(held(), stopped, "the notice and its time stand");
+
+    assert!(sessions.observe("agent", Activity::Working, "UserPromptSubmit".into(), at(3)).unwrap());
+    assert_eq!(held().stop, None, "the next turn ends it");
+}
+
 // Another home's AgentSession reads as current until that home has been silent too long, and says
 // when that is; hearing from the home again is a change its readers are told of.
 #[tokio::test(start_paused = true)]

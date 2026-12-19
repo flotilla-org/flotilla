@@ -1035,3 +1035,35 @@ async fn a_clone_that_gives_up_is_noted_once_and_the_note_stays_quiet() {
     assert_eq!(stalls(&later), stalls(&noted), "the stall note is written once");
     assert_eq!(later.metadata.resource_version, noted.metadata.resource_version, "nothing rewrote the convoy");
 }
+
+// #4906: a crew whose Claude Code stops its turn at the account's usage limit reads as a stopped
+// turn, idle with the harness's notice and the reset it states, not as work in progress; and the
+// notice is stall evidence at once, well inside the three minutes an idle seat is given, so it
+// reaches the supervision ladder with the harness's own words. The crew then waits at the
+// harness's prompt, as Claude Code did on feta, taking no turn.
+#[tokio::test(start_paused = true)]
+async fn a_crew_stopped_at_its_usage_limit_stalls_at_once_with_the_harness_notice() {
+    const NOTICE: &str = "You've hit your weekly limit · resets Jan 5, 2031, 6pm (UTC)";
+    let daemon = TestDaemon::builder().agent(&format!("usage_limit = \"{NOTICE}\"")).start().await;
+    let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    let reading = |set: &ResultSet| -> Option<AgentSessionReading> {
+        let row = set.rows.as_convoys()?.iter().find(|row| row.resource.name == convoy)?;
+        row.vessels.iter().flat_map(|vessel| &vessel.crew).find_map(|crew| crew.agent_session.clone())
+    };
+    let stopped = daemon.wait_query(QueryId::Convoys { scope: None }, |set| reading(set).is_some_and(|r| r.stop_notice.is_some())).await;
+    let stopped = reading(&stopped).expect("the stopped reading");
+    assert_eq!(stopped.activity, Some(AgentActivity::Idle), "{stopped:?}");
+    assert_eq!(stopped.activity_cause.as_deref(), Some("StopFailure"), "{stopped:?}");
+    assert_eq!(stopped.stop_notice.as_deref(), Some(NOTICE), "{stopped:?}");
+    assert_eq!(stopped.stop_resets_at, Some("2031-01-05T18:00:00Z".parse().expect("time")), "{stopped:?}");
+
+    let stalled = daemon
+        .wait("the stall", |found: &ResourceObject<Convoy>| {
+            found.metadata.name == convoy && found.status.as_ref().is_some_and(|status| status.stalled.is_some())
+        })
+        .await;
+    let stall = stalled.status.as_ref().and_then(|status| status.stalled.clone()).expect("stalled");
+    assert!(stall.evidence.contains(NOTICE), "{stall:?}");
+    let since = stopped.activity_since.expect("since");
+    assert!(stall.began_at - since < chrono::Duration::seconds(60), "stalled {} after the notice: {stall:?}", stall.began_at - since);
+}

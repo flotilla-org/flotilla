@@ -424,6 +424,11 @@ mod agent_sessions {
                 Activity::Interrupted => AgentActivity::Interrupted,
             }),
             activity_since: observation.as_ref().and_then(|observation| observation.activity_since.to_datetime()),
+            stop_notice: observation.as_ref().and_then(|observation| observation.stop.as_ref()).map(|stop| stop.text.to_string()),
+            stop_resets_at: observation
+                .as_ref()
+                .and_then(|observation| observation.stop.as_ref()?.resets_at)
+                .and_then(|at| at.to_datetime()),
             activity_cause: observation.map(|observation| observation.activity_cause.into()),
             stale: false,
         }

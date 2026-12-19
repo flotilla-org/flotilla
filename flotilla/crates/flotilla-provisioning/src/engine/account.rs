@@ -22,26 +22,31 @@ use flotilla_engine_store::{
 };
 use flotilla_resources::account_access::{
     binding_name, requester_parts, AccessName, AccountBindingSpec, AccountChange, AccountProvisionSpec, AccountRecords, BindingRecord,
-    BindingState as OldState, EpochEntry, GrantName, GrantScope, PendingBinding, ProvisionRecord, ProvisionWrite, ACCOUNT_BINDING_LABEL,
-    ACCOUNT_CREDENTIAL_LABEL,
+    BindingState as OldState, CredentialName, EpochEntry, GrantName, GrantScope, PendingBinding, ProvisionRecord, ProvisionWrite,
+    UsageLimitEntry, ACCOUNT_BINDING_LABEL, ACCOUNT_CREDENTIAL_LABEL,
 };
 use flotilla_resources::engine_records::{KindRecords, LogPosition, Record, Since, Ticks, WriteError as RecordWriteError};
 use flotilla_resources::ownership::{OwnerRule, Ownership};
 use flotilla_resources::CONVOY_LABEL;
 use flotilla_schema::{Identity, Kind, KindCode, NewChange, Records, Ref, State, Text, Timestamp};
 use flotilla_schema_sqlite::{stream::Service, Write};
+use flotilla_state_machines::machines::agent_session::{AgentSession, AgentSessionSpec};
 use flotilla_state_machines::{EdgeEventOf, Home, InputRead, Log, LogError, Machine, Resource, StoredState, Version, WriteError};
 use futures::stream::BoxStream;
 
 use super::reads::{logged_since, written_since, StoreReads};
 use super::watch::EngineWatch;
-use crate::stored::account::{AccountBinding, BindingEdge, BindingSpec, BindingState, Close, ObserveEpoch, ProvisionSpec, Regrant, Revoke};
+use crate::stored::account::{
+    AccountBinding, BindingEdge, BindingRefusal, BindingSpec, BindingState, Close, ObserveEpoch, ObserveLimit, ProvisionSpec, Regrant,
+    Revoke,
+};
 
 /// The writer recorded on this home's account writes.
 const WRITER: &str = "account-records";
 
 const BINDING: KindCode = <Resource<AccountBinding> as Kind>::CODE;
 const PROVISION: KindCode = <ProvisionSpec as Kind>::CODE;
+const SESSION: KindCode = <Resource<AgentSession> as Kind>::CODE;
 
 /// The engine's name of a requester's binding opened at `opened_at`.
 pub fn engine_binding_name(requester: &str, opened_at: Timestamp) -> String {
@@ -121,6 +126,16 @@ impl EngineAccounts {
     }
 
     fn apply(&self, binding: &BindingRecord, edge: impl Into<BindingEdge>, now: Timestamp) -> Result<(), String> {
+        self.try_apply(binding, edge, now)?.map_err(|refusal| format!("account binding `{}` refused: {refusal:?}", binding.name))
+    }
+
+    /// [`Self::apply`], answering the binding machine's refusal apart from every other failure.
+    fn try_apply(
+        &self,
+        binding: &BindingRecord,
+        edge: impl Into<BindingEdge>,
+        now: Timestamp,
+    ) -> Result<Result<(), BindingRefusal>, String> {
         if binding.home != self.home {
             return Err(BINDING_OWNERSHIP.refusal(&binding.name, &[&binding.home]));
         }
@@ -130,10 +145,11 @@ impl EngineAccounts {
             Some(_) => return Err(format!("account binding `{}` moved since it was read", binding.name)),
             None => return Err(format!("account binding `{}` is not held here", binding.name)),
         };
-        self.bindings.apply_to(&current, edge, &(), now).map(drop).map_err(|error| match error {
-            WriteError::Refused(refusal) => format!("account binding `{}` refused: {refusal:?}", binding.name),
-            other => format!("account binding `{}`: {other:?}", binding.name),
-        })
+        match self.bindings.apply_to(&current, edge, &(), now) {
+            Ok(_) => Ok(Ok(())),
+            Err(WriteError::Refused(refusal)) => Ok(Err(refusal)),
+            Err(other) => Err(format!("account binding `{}`: {other:?}", binding.name)),
+        }
     }
 }
 
@@ -402,6 +418,50 @@ impl AccountRecords for EngineAccounts {
         self.apply(binding, ObserveEpoch { epoch: epoch.epoch.into(), observed_at: epoch.observed_at }, epoch.observed_at)
     }
 
+    /// Each role's latest stop notice that states a reset, among the convoy's AgentSessions at
+    /// every home: the session a requester's harness runs in reports it, wherever it is homed.
+    async fn reported_limits(&self, _namespace: &str, convoy: &str) -> Result<BTreeMap<String, UsageLimitEntry>, String> {
+        let read = self.reads.viewed()?;
+        let convoy = Ref::new(convoy.to_owned(), self.home.clone());
+        let sessions = read.query::<_, Resource<AgentSession>>(&AgentSessionSpec::by_convoy(&convoy)).map_err(store_error)?;
+        let mut limits = BTreeMap::<String, UsageLimitEntry>::new();
+        for session in sessions {
+            let Some(role) = session.value.spec().role.as_ref().map(|role| role.to_string()) else { continue };
+            let Some(observation) = session.value.state().observation() else { continue };
+            let Some(stop) = observation.stop else { continue };
+            let Some(resets_at) = stop.resets_at else { continue };
+            let limit = UsageLimitEntry { notice: stop.text, resets_at, observed_at: observation.activity_since };
+            if limits.get(&role).is_none_or(|held| held.observed_at < limit.observed_at) {
+                limits.insert(role, limit);
+            }
+        }
+        Ok(limits)
+    }
+
+    async fn observe_limit(&self, _namespace: &str, binding: &BindingRecord, limit: UsageLimitEntry) -> Result<bool, String> {
+        // The gate judges what records nothing: the latest limit again, as the reconciler passes
+        // while the notice stands, and one reported before the binding opened, as after a rebind
+        // the session still holds the closed binding's notice until its next turn.
+        let edge = ObserveLimit { notice: limit.notice.to_string(), resets_at: limit.resets_at, observed_at: limit.observed_at };
+        match self.try_apply(binding, edge, self.now())? {
+            Ok(()) => Ok(true),
+            Err(BindingRefusal::Unchanged | BindingRefusal::BeforeOpening) => Ok(false),
+            Err(refusal) => Err(format!("account binding `{}` refused: {refusal:?}", binding.name)),
+        }
+    }
+
+    async fn credential_limits(&self, _namespace: &str) -> Result<BTreeMap<CredentialName, UsageLimitEntry>, String> {
+        let mut limits = BTreeMap::<CredentialName, UsageLimitEntry>::new();
+        for binding in bindings_in(&self.reads.viewed()?) {
+            let spec = binding.value.spec();
+            let Some(latest) = spec.limits.last().map(|row| &row.record) else { continue };
+            if limits.get(&spec.credential).is_none_or(|held| held.observed_at < latest.observed_at) {
+                limits.insert(spec.credential.clone(), latest.clone());
+            }
+        }
+        Ok(limits)
+    }
+
     /// Closes the requester's open binding and opens the next in one write, which checks that no
     /// other binding of the requirement is open. A requester with none open is bound by the create
     /// alone.
@@ -496,7 +556,7 @@ impl AccountRecords for EngineAccounts {
     }
 
     async fn changes(&self, _namespace: &str) -> Result<BoxStream<'static, Result<AccountChange, String>>, String> {
-        let watch = EngineWatch::start(Arc::clone(&self.service), [BINDING, PROVISION]).map_err(store_error)?;
+        let watch = EngineWatch::start(Arc::clone(&self.service), [BINDING, PROVISION, SESSION]).map_err(store_error)?;
         let reads = self.reads.clone();
         let stream =
             futures::stream::unfold((watch, reads, std::collections::VecDeque::new()), |(mut watch, reads, mut queue)| async move {
@@ -512,7 +572,7 @@ impl AccountRecords for EngineAccounts {
                     };
                     for followed in followed {
                         match followed {
-                            Followed::Changed(identity) => queue.push_back(change(&read, &identity)),
+                            Followed::Changed(identity) => queue.extend(change(&read, &identity)),
                             Followed::Rescan(home) => queue.extend(rescanned(&read, &home)),
                         }
                     }
@@ -523,13 +583,20 @@ impl AccountRecords for EngineAccounts {
 }
 
 /// The change `identity`'s entry makes, as the controllers are woken by it. A provision's convoy
-/// is its binding's, while the views hold the binding.
-fn change(read: &ViewRead, identity: &Identity) -> AccountChange {
+/// is its binding's, while the views hold the binding. An AgentSession's change wakes its convoy's
+/// bindings only while it holds a stop notice that states a reset (#4906).
+fn change(read: &ViewRead, identity: &Identity) -> Option<AccountChange> {
     if identity.kind == BINDING {
         let convoy = read.get::<Resource<AccountBinding>>(&identity.name, &identity.home).and_then(|binding| convoy_of(&binding));
-        return AccountChange::Binding { name: identity.name.clone(), convoy };
+        return Some(AccountChange::Binding { name: identity.name.clone(), convoy });
     }
-    match read.get::<ProvisionSpec>(&identity.name, &identity.home) {
+    if identity.kind == SESSION {
+        let session = read.get::<Resource<AgentSession>>(&identity.name, &identity.home)?;
+        session.state().observation()?.stop?.resets_at?;
+        let convoy = session.spec().convoy.as_ref()?.name.to_string();
+        return Some(AccountChange::Limit { convoy });
+    }
+    Some(match read.get::<ProvisionSpec>(&identity.name, &identity.home) {
         Some(provision) => AccountChange::Provision {
             name: identity.name.clone(),
             binding: provision.binding.name.to_string(),
@@ -537,7 +604,7 @@ fn change(read: &ViewRead, identity: &Identity) -> AccountChange {
         },
         // A removed provision wakes only its place's controller, which finds it gone.
         None => AccountChange::Provision { name: identity.name.clone(), binding: String::new(), convoy: None },
-    }
+    })
 }
 
 /// The convoy of a provision's binding, if the views hold the binding.

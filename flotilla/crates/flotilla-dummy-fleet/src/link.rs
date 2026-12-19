@@ -121,10 +121,13 @@ impl CrewLink<'_> {
         tokio::io::AsyncWriteExt::write_all(&mut file, line.as_bytes()).await.map_err(|error| format!("write {}: {error}", path.display()))
     }
 
-    /// Deliver Claude Code's hook `event`, as Claude Code does for the crew's session.
-    pub(crate) async fn hook(&self, event: &str) -> Result<(), String> {
+    /// Deliver Claude Code's hook `event`, as Claude Code does for the crew's session, with the
+    /// event's own `fields` beside the common ones.
+    pub(crate) async fn hook_with(&self, event: &str, fields: serde_json::Map<String, serde_json::Value>) -> Result<(), String> {
         let Some(session_name) = &self.identity.session else { return Ok(()) };
-        let payload = serde_json::json!({ "session_id": self.identity.harness_session_id(), "cwd": self.cwd }).to_string();
+        let mut payload = serde_json::json!({ "session_id": self.identity.harness_session_id(), "cwd": self.cwd });
+        payload.as_object_mut().expect("a payload object").extend(fields);
+        let payload = payload.to_string();
         let environment = self.identity.hooks.iter().flat_map(|hooks| hooks.environment()).collect::<Vec<_>>();
         match (ClaudeCodeHookTransport::from_environment(&environment), &self.identity.hooks) {
             (transport, Some(hooks)) if transport.posts(event) => {

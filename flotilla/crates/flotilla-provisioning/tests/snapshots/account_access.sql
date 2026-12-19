@@ -140,6 +140,7 @@ INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('ab', 'state', 'rv', 'Revoked'),
   ('ab', 'log:edge', 'cl', 'Close'),
   ('ab', 'log:edge', 'ep', 'ObserveEpoch'),
+  ('ab', 'log:edge', 'lm', 'ObserveLimit'),
   ('ab', 'log:edge', 'rg', 'Regrant'),
   ('ab', 'log:edge', 'rv', 'Revoke'),
   ('ab', 'log:label', 'cl', 'Closed'),

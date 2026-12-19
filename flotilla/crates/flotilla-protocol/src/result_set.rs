@@ -1510,6 +1510,13 @@ pub struct AgentSessionReading {
     /// What reported it: a harness's native event, or `screen`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity_cause: Option<String>,
+    /// The harness's own notice that it stopped the turn (#4906), when the activity was observed
+    /// with one: a stopped turn, not work in progress.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_notice: Option<String>,
+    /// When the limit the notice names resets, where the notice states it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_resets_at: Option<Timestamp>,
     /// Set by the reader: the session's home has not been heard from recently enough to trust
     /// the reading, so the agent is unobservable from here.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

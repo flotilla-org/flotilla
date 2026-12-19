@@ -310,6 +310,8 @@ pub(crate) struct Crew {
 enum Ending {
     Completed,
     Failed,
+    /// The harness stopped the turn and waits at its prompt.
+    Stopped,
 }
 
 impl Crew {
@@ -468,6 +470,9 @@ impl Crew {
     /// Fail or stall at the configured rates before doing any work.
     async fn begin(&mut self) -> Option<Ending> {
         let agent = &self.fleet.config.agent;
+        if let Some(notice) = agent.usage_limit.clone() {
+            return Some(self.stop_at_usage_limit(&notice).await);
+        }
         if agent.fail_rate <= 0.0 && agent.stall_rate <= 0.0 {
             return None;
         }
@@ -826,6 +831,24 @@ impl Crew {
         let sigma = (2.0 * (mean / median).ln()).sqrt();
         let count = (median.ln() + sigma * normal).exp().round();
         count.clamp(2.0, f64::from(MAX_HOOKS_PER_TURN)) as u32
+    }
+
+    /// Claude Code at its account's usage limit (#4906): the API refuses the turn, Claude Code fires
+    /// `StopFailure` in place of `Stop` with its notice as the last message, as 2.1.337 does, and
+    /// shows its menu, where it waits for a person.
+    async fn stop_at_usage_limit(&mut self, notice: &str) -> Ending {
+        if !self.resuming() {
+            let fields = serde_json::json!({ "hook_event_name": "StopFailure", "error": "rate_limit", "last_assistant_message": notice });
+            let serde_json::Value::Object(fields) = fields else { unreachable!("an object") };
+            if let Err(error) = self.link().transcribe("stop-failure").await {
+                tracing::debug!(crew = %self.identity.subject(), %error, "dummy crew transcript not written");
+            }
+            if let Err(error) = self.fleet.hook_with(&self.link(), "stop-failure", fields).await {
+                tracing::debug!(crew = %self.identity.subject(), %error, "dummy crew hook failed");
+            }
+        }
+        self.session.set_working(false);
+        Ending::Stopped
     }
 
     /// Deliver Claude Code's hook `event` for the crew's session. A refused or lost hook is
