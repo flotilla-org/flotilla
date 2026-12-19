@@ -5,7 +5,7 @@ use flotilla_schema::{Edge, State, Timestamp};
 use flotilla_state_machines::{
     machines::agent_session::{
         Activity, ActivityObservation, AgentSession, AgentSessionSpec, AgentSessionState, AgentSessionWorld, Attach, Channel, Detach, End,
-        EndReason, Identify, MemoryAgentSessionWorld, Observe, Receive, Retire, StopNotice,
+        EndReason, Identify, MemoryAgentSessionWorld, Observe, ObservedStop, Receive, Retire, StopNotice,
     },
     Ref, Resource, Transport,
 };
@@ -90,7 +90,16 @@ pub fn candidates(tc: &TestCase, pick: Pick) -> Vec<Candidate<AgentSession>> {
         candidates.push((End { reason, observed }.into(), boxed(world), now));
     }
     for activity in [Activity::Working, Activity::NeedsInput, Activity::Idle, Activity::Interrupted] {
-        candidates.push((Observe { activity, cause: name(tc) }.into(), boxed(MemoryAgentSessionWorld::default()), now));
+        candidates.push((Observe { activity, cause: name(tc), stop: None }.into(), boxed(MemoryAgentSessionWorld::default()), now));
+    }
+    // A turn the harness stopped, with its notice, stating a reset or not (#4906).
+    for resets_at in [None, Some(now)] {
+        let stop = Some(ObservedStop { notice: name(tc), resets_at });
+        candidates.push((
+            Observe { activity: Activity::Idle, cause: name(tc), stop }.into(),
+            boxed(MemoryAgentSessionWorld::default()),
+            now,
+        ));
     }
     candidates.push((receive(tc, pick).into(), boxed(MemoryAgentSessionWorld::default()), now));
     candidates.push((Identify { harness: name(tc), thread_id: name(tc) }.into(), boxed(MemoryAgentSessionWorld::default()), now));

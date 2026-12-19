@@ -34,7 +34,8 @@ pub(crate) fn observe_hook_attention(
 }
 
 /// Record what a hook reports of the crew's AgentSession, the one session `session_name`'s newest
-/// launch here declares: its activity, and the harness and thread the harness names. Each is
+/// launch here declares: its activity, with the harness's stop notice when it carried one, and the
+/// harness and thread the harness names. Each is
 /// written only when it changes: duplicate hooks stay off the store's writer. The machine's gate
 /// remains authoritative across races.
 pub(crate) async fn record_agent_session(
@@ -42,6 +43,7 @@ pub(crate) async fn record_agent_session(
     primitives: &flotilla_engine_messages::MessagePrimitives,
     session_name: &str,
     activity: Option<(flotilla_state_machines::machines::agent_session::Activity, &str)>,
+    stop: Option<flotilla_state_machines::machines::agent_session::ObservedStop>,
     identity: Option<(&str, &str)>,
 ) -> Result<(), String> {
     // A hook token can outlive its launch, so the launch is read rather than assumed: an
@@ -59,8 +61,10 @@ pub(crate) async fn record_agent_session(
     let sessions = Arc::clone(primitives.sessions());
     let mut observe = None;
     if let Some((activity, cause)) = activity {
-        if sessions.needs_observation(&name, activity)? {
-            observe = Some((activity, cause.to_owned()));
+        // A stop notice can arrive with the activity already held (a screen read saw the agent
+        // idle first): the machine's gate judges whether it is new.
+        if stop.is_some() || sessions.needs_observation(&name, activity)? {
+            observe = Some((activity, cause.to_owned(), stop));
         }
     }
     let mut identify = None;
@@ -78,8 +82,8 @@ pub(crate) async fn record_agent_session(
         if let Some((harness, thread)) = identify {
             sessions.identify(&name, &harness, &thread, now)?;
         }
-        if let Some((activity, cause)) = observe {
-            sessions.observe(&name, activity, cause, now)?;
+        if let Some((activity, cause, stop)) = observe {
+            sessions.observe_stop(&name, activity, cause, stop, now)?;
         }
         Ok::<_, String>(())
     }))

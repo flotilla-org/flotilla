@@ -40,6 +40,7 @@ fn outcome<T>(result: Result<T, WriteError<AgentSession>>) -> Step {
         Err(WriteError::Refused(AgentSessionRefusal::AlreadyEnded)) => refusal("AlreadyEnded"),
         Err(WriteError::Refused(AgentSessionRefusal::WrongChannel)) => refusal("WrongChannel"),
         Err(WriteError::Refused(AgentSessionRefusal::UnchangedActivity)) => refusal("UnchangedActivity"),
+        Err(WriteError::Refused(AgentSessionRefusal::StopHeld)) => refusal("StopHeld"),
         Err(WriteError::Refused(AgentSessionRefusal::MissingEvidence)) => refusal("MissingEvidence"),
         Err(WriteError::Refused(AgentSessionRefusal::AlreadyIdentified)) => refusal("AlreadyIdentified"),
         Err(WriteError::Refused(AgentSessionRefusal::NotEnded)) => refusal("NotEnded"),
@@ -96,7 +97,7 @@ impl Conformance for SessionConformance {
                     "Interrupted" => Activity::Interrupted,
                     other => panic!("activity {other}"),
                 };
-                outcome(home.apply(NAME, Observe { activity, cause: text(&o["cause"]).into() }, &world, tick(number(&o["at"]))))
+                outcome(home.apply(NAME, Observe { activity, cause: text(&o["cause"]).into(), stop: None }, &world, tick(number(&o["at"]))))
             }
             "Receive" => {
                 let transport = match text(&o["transport"]) {

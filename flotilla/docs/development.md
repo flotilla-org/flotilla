@@ -358,6 +358,17 @@ only after the next backoff has elapsed.
 Claude Code's `Stop` remains a candidate `Idle` observation: it ends a response,
 not necessarily the assigned work. It is weaker evidence of inability than a
 sustained quiet period; a fresh Stop restarts grace rather than bypassing it.
+Claude Code fires `StopFailure` in place of `Stop` when the API refuses a turn, such
+as at the account's usage limit (#4906). It reports Idle with cause `StopFailure`
+and the harness's notice (its last assistant message, else the error), and the
+AgentSession reading carries that notice and, when the notice states a reset in
+UTC, the reset time. Unlike Stop, a stop notice is evidence of inability at once,
+with no idle grace: the harness waits at its prompt for a person. The notice stands over
+later observations, a screen read of the harness's menu included, until the next
+turn's Working. A notice with a
+reset is recorded on the requester's open AccountBinding as a usage limit, and
+admission and rebind draws skip a credential whose latest limit has not reset,
+naming the reset and the harness that reported it.
 `PreToolUse` and `PostToolUse` report Working, and fresh screen confirmations
 establish quiet duration. Retaining Stop avoids depending exclusively on screen
 classification and preserves the existing attention consumers. A delivered

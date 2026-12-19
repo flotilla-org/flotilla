@@ -750,5 +750,17 @@ pub(super) async fn record_hook_observation(
     }
     // What this home observes of its launches is its own: a daemon with no engine has none.
     let Some(reads) = reads else { return Ok(()) };
-    crate::agent_attention::record_agent_session(reads, primitives, &terminal.session_name, activity, identity).await
+    crate::agent_attention::record_agent_session(reads, primitives, &terminal.session_name, activity, observed_stop(event), identity).await
+}
+
+/// The harness's stop notice a hook carried (#4906), with the reset time the notice states, read
+/// against this daemon's clock: a notice states its reset as a time of day, or a date without a
+/// year.
+fn observed_stop(event: &AgentHookEvent) -> Option<flotilla_state_machines::machines::agent_session::ObservedStop> {
+    let notice = event.stop_notice.as_deref()?;
+    let resets_at = flotilla_agent::hooks::stop_notice_resets_at(notice, flotilla_resources::clock::now());
+    Some(flotilla_state_machines::machines::agent_session::ObservedStop {
+        notice: notice.to_owned(),
+        resets_at: resets_at.map(|at| flotilla_schema::Timestamp::from_datetime(&at)),
+    })
 }

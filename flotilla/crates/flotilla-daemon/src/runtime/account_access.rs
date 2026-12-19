@@ -403,6 +403,8 @@ async fn push_generation(
 ///   retired;
 /// - at a commit of its own launch here;
 /// - when one of its bindings or provisions changes, at its home or a replica;
+/// - when one of its requesters' AgentSessions holds a stop notice that states a reset (#4906), at
+///   its home or a replica, to record that usage limit on the requester's binding;
 /// - when a credential declaration or grant its bindings use changes, and, for any such change,
 ///   while it waits for a binding: an open launch here;
 /// - after a failed pass, at a backoff that doubles from a second to a minute.
@@ -524,6 +526,8 @@ pub(super) fn binding_wakes(daemon: Arc<InProcessDaemon>, namespace: String) -> 
             account_changes.map(|change| {
                 change.map(|change| match change {
                     AccountChange::Binding { convoy, .. } | AccountChange::Provision { convoy, .. } => BindingEvent::Convoy(convoy),
+                    // The convoy's binding pass records the limit its requester reported (#4906).
+                    AccountChange::Limit { convoy, .. } => BindingEvent::Convoy(Some(convoy)),
                 })
             }),
             credential_changes.map(|change| {
@@ -651,6 +655,8 @@ pub(super) async fn run_provision_controller(state: Arc<ControllerRuntimeState>,
                         due.insert(provision.name);
                     }
                 }
+                // A reported limit changes no provision.
+                Some(Ok(AccountChange::Limit { .. })) => {}
                 Some(Err(error)) => return Err(ResourceError::other(error)),
                 None => return Err(ResourceError::other("account changes closed")),
             },

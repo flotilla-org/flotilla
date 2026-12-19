@@ -25,6 +25,9 @@ pub struct ParsedHookEvent {
     pub cwd: Option<String>,
     pub transcript_path: Option<String>,
     pub native_codex_hook: bool,
+    /// The harness's own notice that it stopped the turn on an error (#4906): Claude Code's
+    /// `StopFailure`. Absent for every other hook.
+    pub stop_notice: Option<String>,
 }
 
 // ---------- Claude Code parser ----------
@@ -79,6 +82,7 @@ impl HarnessHookParser for CodexParser {
                 cwd: Some(parsed.cwd),
                 transcript_path: parsed.transcript_path,
                 native_codex_hook: true,
+                stop_notice: None,
             });
         }
         // Shim `codex-notify-payload`: accepts homes and running crews installed with Codex's
@@ -93,6 +97,7 @@ impl HarnessHookParser for CodexParser {
             cwd: parsed.cwd,
             transcript_path: None,
             native_codex_hook: false,
+            stop_notice: None,
         })
     }
 }
@@ -124,6 +129,32 @@ struct ClaudeNotificationPayload {
     notification_type: Option<String>,
 }
 
+/// StopFailure-specific fields: the error's category, its details and the harness's last
+/// message, which for an API error is the notice it showed in place of a reply.
+#[derive(Deserialize)]
+struct ClaudeStopFailurePayload {
+    #[serde(flatten)]
+    common: ClaudeCommonPayload,
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    error_details: Option<String>,
+    #[serde(default)]
+    last_assistant_message: Option<String>,
+}
+
+impl ClaudeStopFailurePayload {
+    /// The notice as the harness wrote it: its last message, else the error's details, else the
+    /// error's category. A StopFailure always reports a stopped turn, so it always has one.
+    fn notice(&self) -> String {
+        let present = |text: &Option<String>| text.as_deref().map(str::trim).filter(|text| !text.is_empty()).map(str::to_owned);
+        present(&self.last_assistant_message)
+            .or_else(|| present(&self.error_details))
+            .or_else(|| present(&self.error))
+            .unwrap_or_else(|| "the harness stopped its turn on an error".to_owned())
+    }
+}
+
 impl HarnessHookParser for ClaudeCodeParser {
     fn parse_event(&self, event_type: &str, payload: &[u8]) -> Result<ParsedHookEvent, String> {
         match event_type {
@@ -137,6 +168,7 @@ impl HarnessHookParser for ClaudeCodeParser {
                     cwd: parsed.common.cwd,
                     transcript_path: None,
                     native_codex_hook: false,
+                    stop_notice: None,
                 })
             }
             "session-end" => {
@@ -149,6 +181,7 @@ impl HarnessHookParser for ClaudeCodeParser {
                     cwd: parsed.cwd,
                     transcript_path: None,
                     native_codex_hook: false,
+                    stop_notice: None,
                 })
             }
             "user-prompt-submit" | "pre-tool-use" | "post-tool-use" => {
@@ -161,6 +194,7 @@ impl HarnessHookParser for ClaudeCodeParser {
                     cwd: parsed.cwd,
                     transcript_path: None,
                     native_codex_hook: false,
+                    stop_notice: None,
                 })
             }
             "post-tool-use-failure" => {
@@ -182,6 +216,7 @@ impl HarnessHookParser for ClaudeCodeParser {
                     cwd: parsed.common.cwd,
                     transcript_path: None,
                     native_codex_hook: false,
+                    stop_notice: None,
                 })
             }
             "stop" => {
@@ -194,6 +229,25 @@ impl HarnessHookParser for ClaudeCodeParser {
                     cwd: parsed.cwd,
                     transcript_path: None,
                     native_codex_hook: false,
+                    stop_notice: None,
+                })
+            }
+            "stop-failure" => {
+                // Claude Code fires StopFailure in place of Stop when a turn ends on an API error
+                // (CLAUDE_CODE_VERIFIED 2.1.337): the turn has stopped, so the agent is idle, and
+                // `last_assistant_message` is the notice the harness showed, such as a usage
+                // limit's "You've hit your weekly limit · resets Dec 20, 6pm (UTC)".
+                let parsed: ClaudeStopFailurePayload =
+                    serde_json::from_slice(payload).map_err(|e| format!("failed to parse StopFailure payload: {e}"))?;
+                let stop_notice = Some(parsed.notice());
+                Ok(ParsedHookEvent {
+                    event_type: AgentEventType::Idle,
+                    session_id: parsed.common.session_id,
+                    model: None,
+                    cwd: parsed.common.cwd,
+                    transcript_path: None,
+                    native_codex_hook: false,
+                    stop_notice,
                 })
             }
             "notification" => {
@@ -214,6 +268,7 @@ impl HarnessHookParser for ClaudeCodeParser {
                     cwd: parsed.common.cwd,
                     transcript_path: None,
                     native_codex_hook: false,
+                    stop_notice: None,
                 })
             }
             other => Err(format!("unknown Claude Code event type: {other}")),
@@ -238,6 +293,7 @@ const CLAUDE_CODE_HOOK_SUBSCRIPTIONS: &[ClaudeCodeHookSubscription] = &[
     ClaudeCodeHookSubscription { hook: "PostToolUse", matcher: "", event: "post-tool-use" },
     ClaudeCodeHookSubscription { hook: "PostToolUseFailure", matcher: "", event: "post-tool-use-failure" },
     ClaudeCodeHookSubscription { hook: "Stop", matcher: "", event: "stop" },
+    ClaudeCodeHookSubscription { hook: "StopFailure", matcher: "", event: "stop-failure" },
     ClaudeCodeHookSubscription { hook: "Notification", matcher: "permission_prompt", event: "notification" },
     ClaudeCodeHookSubscription { hook: "Notification", matcher: "elicitation_dialog", event: "notification" },
     ClaudeCodeHookSubscription { hook: "Notification", matcher: "elicitation_url_dialog", event: "notification" },
@@ -387,6 +443,7 @@ pub fn hook_event(
         .maybe_cwd(parsed.cwd)
         .maybe_transcript_path(parsed.transcript_path)
         .native_codex_hook(parsed.native_codex_hook)
+        .maybe_stop_notice(parsed.stop_notice)
         .maybe_terminal(terminal)
         .build())
 }
@@ -568,6 +625,80 @@ pub fn hook_event_name(harness: &AgentHarness, event: &str) -> Option<&'static s
     }
 }
 
+/// When the limit a harness's stop notice names resets, as the notice states it (#4906): Claude
+/// Code's usage-limit notice ends `resets <time>`, with `<time>` written as its client formats a
+/// reset (CLAUDE_CODE_VERIFIED 2.1.337): `6pm (UTC)` or `6:30pm (UTC)` within a day of `now`,
+/// otherwise `Dec 20, 6pm (UTC)`, with the year only when it is not `now`'s.
+///
+/// Read from the notice, never derived: a notice with no reset time, or one stated in a zone other
+/// than UTC, which this build cannot place without a zone database, resets at no known time.
+pub fn stop_notice_resets_at(
+    notice: &str,
+    now: flotilla_protocol::result_set::Timestamp,
+) -> Option<flotilla_protocol::result_set::Timestamp> {
+    const DAY: i64 = 86_400;
+    let (_, after) = notice.rsplit_once("resets ")?;
+    let stated = after.split(" \u{b7} ").next()?.trim();
+    let (when, zone) = stated.strip_suffix(')')?.rsplit_once(" (")?;
+    if zone != "UTC" {
+        return None;
+    }
+    let mut parts = when.split(", ").collect::<Vec<_>>();
+    let clock = parts.pop()?;
+    let (clock, afternoon) = match (clock.strip_suffix("am"), clock.strip_suffix("pm")) {
+        (Some(clock), _) => (clock, false),
+        (_, Some(clock)) => (clock, true),
+        _ => return None,
+    };
+    let (hour, minute) = match clock.split_once(':') {
+        Some((hour, minute)) => (hour.parse::<i64>().ok()?, minute.parse::<i64>().ok()?),
+        None => (clock.parse::<i64>().ok()?, 0),
+    };
+    if !(1..=12).contains(&hour) || !(0..60).contains(&minute) {
+        return None;
+    }
+    let time = (hour % 12 + if afternoon { 12 } else { 0 }) * 3_600 + minute * 60;
+    let now_seconds = now.timestamp();
+    let today = now_seconds.div_euclid(DAY);
+    let day = match parts.as_slice() {
+        // Within a day: the next such time after `now`.
+        [] => {
+            let at = today * DAY + time;
+            return flotilla_protocol::result_set::Timestamp::from_timestamp(if at <= now_seconds { at + DAY } else { at }, 0);
+        }
+        [date] => civil_day(date, civil_year(today))?,
+        [date, year] => civil_day(date, year.parse().ok()?)?,
+        _ => return None,
+    };
+    flotilla_protocol::result_set::Timestamp::from_timestamp(day * DAY + time, 0)
+}
+
+/// The days since 1970-01-01 of `Dec 20` in `year`.
+fn civil_day(date: &str, year: i64) -> Option<i64> {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let (month, day) = date.split_once(' ')?;
+    let month = i64::try_from(MONTHS.iter().position(|name| *name == month)? + 1).ok()?;
+    let day = day.parse::<i64>().ok().filter(|day| (1..=31).contains(day))?;
+    // Days from the civil date (H. Hinnant's algorithm), on the proleptic Gregorian calendar.
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let of_era = year - era * 400;
+    let of_year = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let of_cycle = of_era * 365 + of_era / 4 - of_era / 100 + of_year;
+    Some(era * 146_097 + of_cycle - 719_468)
+}
+
+/// The civil year of day `days` since 1970-01-01.
+fn civil_year(days: i64) -> i64 {
+    let days = days + 719_468;
+    let era = days.div_euclid(146_097);
+    let of_era = days - era * 146_097;
+    let of_cycle = (of_era - of_era / 1_460 + of_era / 36_524 - of_era / 146_096) / 365;
+    let of_year = of_era - (365 * of_cycle + of_cycle / 4 - of_cycle / 100);
+    let month_index = (5 * of_year + 2) / 153;
+    of_cycle + era * 400 + i64::from(month_index >= 10)
+}
+
 #[cfg(test)]
 mod tests {
     use flotilla_protocol::AttachableId;
@@ -693,7 +824,7 @@ mod tests {
         let settings = claude_code_hook_settings();
         let hooks = settings["hooks"].as_object().expect("hooks object");
 
-        assert_eq!(hooks.len(), 8);
+        assert_eq!(hooks.len(), 9);
         for subscription in CLAUDE_CODE_HOOK_SUBSCRIPTIONS {
             let entry = hooks[subscription.hook]
                 .as_array()
@@ -719,7 +850,7 @@ mod tests {
         let settings =
             claude_code_hook_settings_over(ClaudeCodeHookTransport::Http { base_url: "http://127.0.0.1:7878/v1/hooks/claude-code/" });
         let hooks = settings["hooks"].as_object().expect("hooks object");
-        assert_eq!(hooks.len(), 8);
+        assert_eq!(hooks.len(), 9);
         for subscription in CLAUDE_CODE_HOOK_SUBSCRIPTIONS {
             let entry = hooks[subscription.hook]
                 .as_array()
@@ -939,5 +1070,119 @@ mod tests {
         let json = serde_json::to_string(&event).expect("serialize");
         let decoded: AgentHookEvent = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(decoded, event);
+    }
+
+    /// StopFailure payloads recorded from Claude Code 2.1.337 against a stand-in Messages API that
+    /// refused each request with a usage limit (`429`, `anthropic-ratelimit-unified-status:
+    /// rejected`), with the hook's stdin saved as it arrived; only the local paths are masked. The
+    /// subscription ones were recorded at 2026-12-19 13:1x UTC with the limit resetting on
+    /// 2026-12-21 at 18:00 UTC (`weekly`) and that day at 18:30 UTC (`today`); `apikey` is an API-key
+    /// session's refusal, which states no reset.
+    const RECORDED_AT: &str = "2026-12-19T13:12:00Z";
+    const STOP_FAILURES: [(&str, &str, Option<&str>); 3] = [
+        (
+            include_str!("../tests/fixtures/claude-code-2.1.337/stop-failure-weekly.json"),
+            "You've hit your weekly limit \u{b7} resets Dec 21, 6pm (UTC)",
+            Some("2026-12-21T18:00:00Z"),
+        ),
+        (
+            include_str!("../tests/fixtures/claude-code-2.1.337/stop-failure-today.json"),
+            "You've hit your weekly limit \u{b7} resets 6:30pm (UTC)",
+            Some("2026-12-19T18:30:00Z"),
+        ),
+        (
+            include_str!("../tests/fixtures/claude-code-2.1.337/stop-failure-apikey.json"),
+            "API Error: Request rejected (429) \u{b7} This request would exceed your account's rate limit. Please try again later.",
+            None,
+        ),
+    ];
+
+    fn at(text: &str) -> flotilla_protocol::result_set::Timestamp {
+        text.parse().expect("timestamp")
+    }
+
+    // Behaviour (#4906): a recorded StopFailure is a stopped turn, idle, carrying the notice the
+    // harness showed verbatim and its native event name as the cause; its reset time is the one the
+    // notice states, and a notice that states none resets at no known time.
+    #[test]
+    fn a_recorded_stop_failure_reports_the_harness_notice_and_its_reset() {
+        for (payload, notice, resets) in STOP_FAILURES {
+            let parsed = ClaudeCodeParser.parse_event("stop-failure", payload.as_bytes()).expect("parse");
+            assert_eq!(parsed.event_type, AgentEventType::Idle);
+            assert_eq!(parsed.cwd.as_deref(), Some("/work"));
+            assert!(parsed.session_id.is_some());
+            assert_eq!(parsed.stop_notice.as_deref(), Some(notice));
+            assert_eq!(stop_notice_resets_at(notice, at(RECORDED_AT)), resets.map(at), "{notice}");
+
+            let event = hook_event("claude-code", "stop-failure", payload.as_bytes(), None, Some("explicit")).expect("event");
+            assert_eq!(event.hook_event.as_deref(), Some("StopFailure"));
+            assert_eq!(event.event_type, AgentEventType::Idle);
+            assert_eq!(event.stop_notice.as_deref(), Some(notice));
+        }
+        // Every other hook carries no notice.
+        let stop = ClaudeCodeParser.parse_event("stop", br#"{"session_id":"s","cwd":"/work"}"#).expect("stop");
+        assert_eq!(stop.stop_notice, None);
+    }
+
+    // A StopFailure with no message falls back to its details, then its category: it always reports
+    // the turn stopped.
+    #[test]
+    fn a_stop_failure_without_a_message_names_its_error() {
+        let parse = |payload: &str| ClaudeCodeParser.parse_event("stop-failure", payload.as_bytes()).expect("parse").stop_notice;
+        assert_eq!(parse(r#"{"error":"overloaded","error_details":"Overloaded"}"#).as_deref(), Some("Overloaded"));
+        assert_eq!(parse(r#"{"error":"server_error","last_assistant_message":"  "}"#).as_deref(), Some("server_error"));
+        assert_eq!(parse(r#"{}"#).as_deref(), Some("the harness stopped its turn on an error"));
+    }
+
+    /// A reset time as Claude Code 2.1.337 writes it in UTC (its `tj` formatter): the clock alone
+    /// within a day, otherwise the month and day, with the year when it is not `now`'s; minutes only
+    /// when not on the hour.
+    fn claude_reset(reset: chrono::DateTime<chrono::Utc>, now: chrono::DateTime<chrono::Utc>) -> String {
+        use chrono::{Datelike, Timelike};
+        let hour = match reset.hour() % 12 {
+            0 => 12,
+            hour => hour,
+        };
+        let clock = match reset.minute() {
+            0 => format!("{hour}{}", if reset.hour() < 12 { "am" } else { "pm" }),
+            minute => format!("{hour}:{minute:02}{}", if reset.hour() < 12 { "am" } else { "pm" }),
+        };
+        if reset.signed_duration_since(now) > chrono::Duration::hours(24) {
+            let year = if reset.year() == now.year() { String::new() } else { format!(" {},", reset.year()) };
+            format!("{} {},{year} {clock} (UTC)", reset.format("%b"), reset.day())
+        } else {
+            format!("{clock} (UTC)")
+        }
+    }
+
+    // Property (#4906): whatever minute in the coming year a limit resets at, the notice Claude Code
+    // writes for it reads back as that minute, across month, year and leap-day edges.
+    #[hegel::test]
+    fn a_notice_reads_back_the_reset_it_states(tc: hegel::TestCase) {
+        use hegel::generators as gs;
+        let now =
+            at("2023-01-01T00:00:00Z") + chrono::Duration::seconds(tc.draw(gs::integers::<i64>().min_value(0).max_value(8 * 365 * 86_400)));
+        let reset = now + chrono::Duration::minutes(tc.draw(gs::integers::<i64>().min_value(1).max_value(366 * 24 * 60)));
+        let reset = reset - chrono::Duration::seconds(reset.timestamp().rem_euclid(60));
+        if reset <= now {
+            return;
+        }
+        let limit = tc.draw(gs::sampled_from(vec!["weekly limit", "session limit", "Opus limit"]));
+        let notice = format!("You've hit your {limit} \u{b7} resets {}", claude_reset(reset, now));
+        assert_eq!(stop_notice_resets_at(&notice, now), Some(reset), "{notice} at {now}");
+    }
+
+    // A notice in a zone this build cannot place, or with no reset, resets at no known time.
+    #[test]
+    fn a_reset_in_another_zone_is_not_guessed() {
+        let now = at(RECORDED_AT);
+        assert_eq!(stop_notice_resets_at("You've hit your weekly limit \u{b7} resets Dec 21, 6pm (Europe/London)", now), None);
+        assert_eq!(
+            stop_notice_resets_at("You've hit your weekly limit \u{b7} resets Dec 21, 6pm (Etc/UTC)", now),
+            None,
+            "only the zone Claude Code was seen to print"
+        );
+        assert_eq!(stop_notice_resets_at("You've hit your weekly limit", now), None);
+        assert_eq!(stop_notice_resets_at("You've hit your weekly limit \u{b7} resets soon", now), None);
     }
 }

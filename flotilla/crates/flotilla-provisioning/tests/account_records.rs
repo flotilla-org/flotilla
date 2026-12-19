@@ -210,3 +210,76 @@ async fn racing_rebinds_leave_one_open_binding() {
         assert_eq!(open, 1, "round {round}: {bindings:?}");
     }
 }
+
+/// A store holding the account kinds beside the engine's production kinds, AgentSession among them.
+fn decided(directory: &std::path::Path) -> Arc<Service> {
+    let mut kinds = flotilla_state_machines::kinds().expect("engine kinds");
+    flotilla_provisioning::stored::account::register(&mut kinds).expect("register");
+    Arc::new(Service::open(&directory.join("decided.sqlite"), "alpha", kinds).expect("store"))
+}
+
+// Behaviour (#4906): the usage limit a requester's harness reports is read from its convoy's
+// AgentSession only while the notice states a reset, wakes the convoy's bindings, is appended once
+// to the open binding (the same one again records nothing), and stays the credential's after a
+// rebind closes that binding, so a later draw still finds it.
+#[tokio::test(start_paused = true)]
+async fn a_reported_usage_limit_is_recorded_on_the_binding_and_stays_the_credentials() {
+    use flotilla_resources::account_access::UsageLimitEntry;
+    use flotilla_state_machines::{
+        machines::agent_session::{Activity, AgentSession, AgentSessionRequest, MemoryAgentSessionWorld, Observe, ObservedStop},
+        Home,
+    };
+    const NOTICE: &str = "You've hit your weekly limit · resets Dec 21, 6pm (UTC)";
+    let directory = tempfile::tempdir().expect("temp dir");
+    let service = decided(directory.path());
+    let accounts = EngineAccounts::open(Arc::clone(&service), Arc::new(PausedClock::start())).expect("open");
+    let changes = accounts.changes(NS).await.expect("changes");
+    accounts.open(NS, vec![pending("convoy-a", "coder", "cred-1", 10)]).await.expect("open");
+    let sessions =
+        Home::<AgentSession, flotilla_engine_store::StoreLog>::with_log("alpha", flotilla_engine_store::StoreLog::new(service.store()))
+            .expect("sessions");
+    let request = AgentSessionRequest { convoy: Ref::new("convoy-a", "alpha"), role: "coder".into(), vessel: None };
+    sessions.create("coder-session", request, &MemoryAgentSessionWorld::default(), at(11)).expect("session");
+    let observe = |stop: Option<ObservedStop>, now: i64| {
+        let edge = Observe { activity: Activity::Idle, cause: "StopFailure".into(), stop };
+        sessions.apply("coder-session", edge, &MemoryAgentSessionWorld::default(), at(now)).expect("observed");
+    };
+
+    // A notice that states no reset is no limit to record.
+    observe(Some(ObservedStop { notice: "API Error: Request rejected (429)".into(), resets_at: None }), 15);
+    assert_eq!(accounts.reported_limits(NS, "convoy-a").await.expect("reported"), BTreeMap::new());
+
+    observe(Some(ObservedStop { notice: NOTICE.into(), resets_at: Some(at(500)) }), 20);
+    let limit = UsageLimitEntry { notice: NOTICE.into(), resets_at: at(500), observed_at: at(20) };
+    let reported = accounts.reported_limits(NS, "convoy-a").await.expect("reported");
+    assert_eq!(reported, BTreeMap::from([("coder".to_owned(), limit.clone())]));
+    assert!(accounts.reported_limits(NS, "convoy-b").await.expect("other convoy").is_empty());
+
+    let open = accounts.requester_binding(NS, "convoy-a", "coder", &access()).await.expect("read").expect("bound");
+    assert!(accounts.observe_limit(NS, &open, limit.clone()).await.expect("recorded"), "the limit is appended");
+    let recorded = accounts.requester_binding(NS, "convoy-a", "coder", &access()).await.expect("read").expect("bound");
+    assert!(!accounts.observe_limit(NS, &recorded, limit.clone()).await.expect("again"), "the same limit records nothing");
+    let by_credential = BTreeMap::from([(CredentialName("cred-1".into()), limit.clone())]);
+    assert_eq!(accounts.credential_limits(NS).await.expect("limits"), by_credential);
+
+    accounts.rebind(NS, pending("convoy-a", "coder", "cred-2", 30), None, at(30)).await.expect("rebind");
+    assert_eq!(accounts.credential_limits(NS).await.expect("limits"), by_credential, "the closed binding keeps its limit");
+    // The session holds the closed binding's notice until its next turn: the new binding, opened
+    // after it was reported, does not take it as its own credential's.
+    let rebound = accounts.requester_binding(NS, "convoy-a", "coder", &access()).await.expect("read").expect("bound");
+    assert!(!accounts.observe_limit(NS, &rebound, limit.clone()).await.expect("before opening"), "an earlier notice is not cred-2's");
+    assert_eq!(accounts.credential_limits(NS).await.expect("limits"), by_credential);
+
+    // The session's notice woke its convoy's bindings.
+    let woken = tokio::time::timeout(
+        Duration::from_secs(10),
+        changes
+            .take_while(|change| {
+                let found = matches!(change, Ok(AccountChange::Limit { convoy, .. }) if convoy == "convoy-a");
+                std::future::ready(!found)
+            })
+            .count(),
+    )
+    .await;
+    assert!(woken.is_ok(), "the reported limit wakes convoy-a");
+}
