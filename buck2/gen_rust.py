@@ -13,7 +13,7 @@ platform this script writes
     first-party crate, its deps and features selected by platform, for that
     project's BUCK file to call.
 
-  buck2/gen_rust.py [host=<label>] linux=UG.json macos=UG.json windows=UG.json wasm32=UG.json
+  buck2/gen_rust.py linux=UG.json macos=UG.json windows=UG.json wasm32=UG.json
 
 buck2/unit-graphs.sh produces the graphs.
 """
@@ -22,6 +22,7 @@ import re
 import sys
 from collections import defaultdict
 from pathlib import Path
+from urllib.request import url2pathname
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -32,9 +33,9 @@ PLATFORMS = {
     'windows': ('prelude//os:windows', 'target_os = "windows"'),
     'wasm32': ('prelude//cpu:wasm32', 'target_arch = "wasm32"'),
 }
-# The graph whose host units are target units (built without --target): the
-# platform buck2/unit-graphs.sh runs on, named by host=<label>.
-HOST = 'linux'
+# The graphs built without --target, each as its own platform's
+# (buck2/unit-graphs.sh), so their host units are the platform's units too.
+NATIVE = {'linux', 'macos', 'windows'}
 
 # Files a first-party build script reads beyond its crate, relative to its
 # project (cleat's reads the ConPTY pin from <repo>/tools).
@@ -44,13 +45,29 @@ BUILD_SCRIPT_FILES = {'cleat': ['tools/conpty.toml', 'tools/conpty-LICENSE.txt']
 BUILD_SCRIPT_ENV = {'cleat': {'CLEAT_REPO_ROOT': '$(location :%s-build-root)'}}
 
 
+def script_run_env(env):
+    """A buildscript_run's env. On Windows CC, CXX and AR are blanked, so cc-rs
+    finds MSVC itself, as under Cargo: the prelude's shims for them run its
+    msvc_tools .bat files from the script's directory, where their
+    root-relative paths do not resolve, through os.execl, which on Windows
+    returns success before the tool has run."""
+    windows = dict(env, CC='', CXX='', AR='')
+    return 'select({"prelude//os:windows": %s, "DEFAULT": %s})' % (
+        json.dumps(windows, sort_keys=True), json.dumps(env, sort_keys=True))
+
+
+def source_dir(source):
+    """The directory of a path+file:// source (file:///C:/... on Windows)."""
+    return Path(url2pathname(source.removeprefix('path+file://')))
+
+
 def pkg(pkg_id):
     """(source, name, version) of a unit graph package id."""
     source, _, rest = pkg_id.partition('#')
     if '@' in rest:
         name, version = rest.split('@')
     else:
-        name, version = Path(source.removeprefix('path+file://')).name, rest
+        name, version = source_dir(source).name, rest
     return source, name, version
 
 
@@ -79,13 +96,9 @@ def outside_files(crate_dir, project_dir):
 
 
 def main(args):
-    global HOST
     graphs = {}
     for arg in args:
         label, _, path = arg.partition('=')
-        if label == 'host':
-            HOST = path
-            continue
         assert label in PLATFORMS, label
         graphs[label] = json.load(open(path))
 
@@ -96,7 +109,7 @@ def main(args):
             source, name, version = pkg(u['pkg_id'])
             kinds = u['target']['kind']
             # A cross graph's host units are build tools, not this platform's crates.
-            on_platform = u['platform'] is not None or label == HOST
+            on_platform = u['platform'] is not None or label in NATIVE
             if not source.startswith('path+'):
                 if u['mode'] == 'build' and kinds != ['custom-build'] and on_platform:
                     third[(name, version)]['features'] |= set(u['features'])
@@ -107,7 +120,7 @@ def main(args):
             # platform's (jackstay's needs cc only with backend-macos).
             if kinds == ['bin'] or u['mode'] != 'build' or not (on_platform or build_script):
                 continue
-            crate_dir = Path(source.removeprefix('path+file://'))
+            crate_dir = source_dir(source)
             c = first.setdefault(name, {
                 'dir': crate_dir, 'version': version, 'features': defaultdict(set),
                 'deps': defaultdict(dict), 'build_deps': defaultdict(dict), 'build_script': None,
@@ -167,8 +180,8 @@ def main(args):
         text += [header] + sections[header] + ['']
     text += ['[workspace]', '']
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text('\n'.join(text))
-    (out.parent / 'top.rs').write_text('')
+    out.write_text('\n'.join(text), newline='\n')
+    (out.parent / 'top.rs').write_text('', newline='\n')
 
     # --- <project>/rust_crates.bzl --------------------------------------------
     def target_of(dname, dversion, is_first):
@@ -246,14 +259,14 @@ def main(args):
                 # reach the crate's rustc (jackstay's cc-built shims on macOS).
                 '        rustc_link_lib = True,',
                 '        rustc_link_search = True,',
-                '        env = %s,' % json.dumps({k: v % name for k, v in BUILD_SCRIPT_ENV.get(name, {}).items()}),
+                '        env = %s,' % script_run_env({k: v % name for k, v in BUILD_SCRIPT_ENV.get(name, {}).items()}),
                 '    )']))
         projects[project] += rules
     for project, rules in projects.items():
         (ROOT / project / 'rust_crates.bzl').write_text(
             '# @generated by buck2/gen_rust.py (#4863) from Cargo\'s unit graphs.\n'
             'load("@prelude//rust:cargo_buildscript.bzl", "buildscript_run")\n\n'
-            'def rust_crates():\n' + '\n'.join(rules) + '\n')
+            'def rust_crates():\n' + '\n'.join(rules) + '\n', newline='\n')
     print('first-party crates: %d, third-party direct: %d, third-party in the graphs: %d' % (
         len(first), sum(1 for e in third.values() if e['platforms']), len(third)))
 

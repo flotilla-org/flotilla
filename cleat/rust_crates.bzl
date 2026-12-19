@@ -36,7 +36,7 @@ def rust_crates():
         local_manifest_dir = "crates/cleat",
         rustc_link_lib = True,
         rustc_link_search = True,
-        env = {"CLEAT_REPO_ROOT": "$(location :cleat-build-root)"},
+        env = select({"prelude//os:windows": {"AR": "", "CC": "", "CLEAT_REPO_ROOT": "$(location :cleat-build-root)", "CXX": ""}, "DEFAULT": {"CLEAT_REPO_ROOT": "$(location :cleat-build-root)"}}),
     )
     native.filegroup(name = "terminal-screen-manifest-dir", srcs = native.glob(["crates/terminal-screen/**"]))
     native.rust_library(

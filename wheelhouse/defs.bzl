@@ -78,4 +78,14 @@ MSVC_LINK_FLAGS = [
     "/nocoffgrpinfo",
     "/opt:ref",
     "/opt:icf",
+    # Rust std's native libraries (rustc --print native-static-libs on
+    # x86_64-pc-windows-msvc, less /defaultlib:msvcrt, which std's objects
+    # name themselves). native/build.bat links the Rust crates as DLLs, which
+    # carry them; here link.exe links the rlibs and must name them (ntdll's
+    # NtCreateNamedPipeFile, for std's process pipes).
+    "kernel32.lib",
+    "ntdll.lib",
+    "userenv.lib",
+    "ws2_32.lib",
+    "dbghelp.lib",
 ]
