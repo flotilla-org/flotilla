@@ -245,7 +245,7 @@ fn activity_observations_change_only_on_a_real_change(tc: hegel::TestCase) {
             result.expect("activity changed");
             assert_eq!(
                 state(&h).observation(),
-                Some(ActivityObservation { activity, activity_since: at(tick), activity_cause: cause.into() })
+                Some(ActivityObservation { activity, activity_since: at(tick), activity_cause: cause.into(), stop: None })
             );
             assert!(h.get("s").expect("the log reads").unwrap().version() > before.version());
         }
@@ -265,4 +265,47 @@ fn activity_observations_change_only_on_a_real_change(tc: hegel::TestCase) {
         refused(AgentSessionRefusal::AlreadyEnded)
     );
     assert_eq!(h.get("s").expect("the log reads").unwrap(), before);
+}
+
+// Behaviour (#4906): the harness's stop notice is observed data the state keeps beside its
+// activity: whatever observation a state is given, with or without a notice and its reset time, it
+// reads back unchanged from every label, and a state given none reads back none. Generator: each
+// label, each activity, and a notice absent, without a reset and with one.
+#[test]
+fn a_stop_notice_reads_back_from_every_label() {
+    hegel::Hegel::new(stop_notice_round_trip).run();
+}
+
+fn stop_notice_round_trip(tc: hegel::TestCase) {
+    use flotilla_state_machines::machines::agent_session::StopNotice;
+    use hegel::generators as gs;
+    let draw = |most: usize| tc.draw(gs::integers::<usize>().min_value(0).max_value(most));
+    let base = match draw(2) {
+        0 => AgentSessionState::live(Channel::Detached),
+        1 => AgentSessionState::ended(EndReason::Lost),
+        _ => AgentSessionState::Retired {
+            reason: EndReason::Completed,
+            activity: None,
+            activity_since: None,
+            activity_cause: None,
+            stop_error: None,
+            stop_notice: None,
+            stop_resets_at: None,
+            harness: None,
+            thread_id: None,
+        },
+    };
+    let stop = match draw(2) {
+        0 => None,
+        with_reset => Some(StopNotice {
+            error: "rate_limit".into(),
+            text: "You've hit your weekly limit · resets Dec 20, 6pm (UTC)".into(),
+            resets_at: (with_reset == 2).then(|| at(tc.draw(gs::integers::<i64>().min_value(0).max_value(1 << 40)))),
+        }),
+    };
+    let activity = [Activity::Working, Activity::NeedsInput, Activity::Idle, Activity::Interrupted][draw(3)];
+    let observation = ActivityObservation { activity, activity_since: at(7), activity_cause: "StopFailure".into(), stop };
+    let observed = base.clone().with_observation(Some(observation.clone()));
+    assert_eq!(observed.observation(), Some(observation));
+    assert_eq!(observed.with_observation(None), base);
 }

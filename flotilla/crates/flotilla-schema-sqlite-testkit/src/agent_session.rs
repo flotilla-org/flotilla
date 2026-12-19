@@ -5,7 +5,7 @@ use flotilla_schema::{Edge, State, Timestamp};
 use flotilla_state_machines::{
     machines::agent_session::{
         Activity, ActivityObservation, AgentSession, AgentSessionSpec, AgentSessionState, AgentSessionWorld, Attach, Channel, Detach, End,
-        EndReason, Identify, MemoryAgentSessionWorld, Observe, Receive, Retire,
+        EndReason, Identify, MemoryAgentSessionWorld, Observe, Receive, Retire, StopNotice,
     },
     Ref, Resource, Transport,
 };
@@ -17,9 +17,9 @@ use super::{
     name, timestamp, Fixture, Pick,
 };
 
-/// Covering indexes span lifecycle (Live, Ended, Retired), channel/end reason and absent/all four
-/// activities.
-pub const COVERING: usize = 64;
+/// Covering indexes span lifecycle (Live, Ended, Retired), channel/end reason, absent/all four
+/// activities and a stop notice absent, without a reset time and with one.
+pub const COVERING: usize = 90;
 
 pub fn state_value(tc: &TestCase, pick: Pick) -> AgentSessionState {
     let reason = [EndReason::Completed, EndReason::Lost][pick.digit(tc, 2, 3)];
@@ -31,6 +31,9 @@ pub fn state_value(tc: &TestCase, pick: Pick) -> AgentSessionState {
             activity: None,
             activity_since: None,
             activity_cause: None,
+            stop_error: None,
+            stop_notice: None,
+            stop_resets_at: None,
             harness: None,
             thread_id: None,
         },
@@ -41,6 +44,12 @@ pub fn state_value(tc: &TestCase, pick: Pick) -> AgentSessionState {
             activity: [Activity::Working, Activity::NeedsInput, Activity::Idle, Activity::Interrupted][digit - 1],
             activity_since: timestamp(tc),
             activity_cause: name(tc).into(),
+            stop: match pick.digit(tc, 3, 30) {
+                0 => None,
+                with_reset => {
+                    Some(StopNotice { error: name(tc).into(), text: name(tc).into(), resets_at: (with_reset == 2).then(|| timestamp(tc)) })
+                }
+            },
         }),
     };
     state.with_observation(observation)

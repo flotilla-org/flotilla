@@ -395,9 +395,9 @@ fn a_store_missing_a_required_column_is_refused() {
 }
 
 // Behaviour (ADR 0047 N→N+1): a store whose `agent_session` table predates a session's convoy,
-// vessel and role, and its observed harness and thread id, opens under this build, which adds
-// them: the session the earlier build wrote reads back with none of them, and a new session is
-// written with its convoy, vessel and role.
+// vessel and role, its observed harness and thread id, and the harness's stop notice (#4906),
+// opens under this build, which adds them: the session the earlier build wrote reads back with
+// none of them, and a new session is written with its convoy, vessel and role.
 #[tokio::test]
 async fn a_session_table_predating_its_convoy_and_harness_gains_them_at_open() {
     use std::sync::Arc;
@@ -424,9 +424,18 @@ async fn a_session_table_predating_its_convoy_and_harness_gains_them_at_open() {
         .replace("\"agent_session\" (", "\"agent_session_before\" (")
         .lines()
         .filter(|line| {
-            !["  \"convoy\"", "  \"vessel\"", "  \"role\"", "  \"harness\"", "  \"thread_id\""]
-                .iter()
-                .any(|column| line.starts_with(column))
+            ![
+                "  \"convoy\"",
+                "  \"vessel\"",
+                "  \"role\"",
+                "  \"harness\"",
+                "  \"thread_id\"",
+                "  \"stop_error\"",
+                "  \"stop_notice\"",
+                "  \"stop_resets_at\"",
+            ]
+            .iter()
+            .any(|column| line.starts_with(column))
         })
         .collect::<Vec<_>>()
         .join("\n");
