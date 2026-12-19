@@ -297,6 +297,9 @@ pub struct PlacementNode {
     /// or issue's, from its forge).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub has_url: bool,
+    /// The subject it presents is a failed convoy that Dismiss can abandon.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dismissible: bool,
     /// What its close control offers (lifecycle::close_kind), if anything.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub close: Option<CloseKind>,
@@ -370,6 +373,7 @@ fn summary_node(
         collapsed: false,
         stale: false,
         has_url: false,
+        dismissible: false,
         close: None,
         role: Role::Row,
         depth: 0,
@@ -620,6 +624,7 @@ impl SurfaceSnapshot {
                 collapsed: false,
                 // A workspace has no forge URL.
                 has_url: false,
+                dismissible: false,
                 stale: is_stale,
                 role: Role::Row,
                 depth: 0,
@@ -745,6 +750,8 @@ pub(crate) struct SurfaceContext<'a> {
     pub(crate) stale: &'a dyn Fn(&EntityRef) -> bool,
     /// Whether the subject a node presents has a URL.
     pub(crate) has_url: &'a dyn Fn(&EntityRef) -> bool,
+    /// Whether the subject a node presents is a failed convoy Dismiss can abandon.
+    pub(crate) dismissible: &'a dyn Fn(&EntityRef) -> bool,
     /// What a node presenting an entity in this state offers to close.
     pub(crate) close: &'a dyn Fn(&EntityRef, &PresentationState) -> Option<CloseKind>,
     /// The entities open in the active workspaces: their lines show through
@@ -762,6 +769,7 @@ pub(crate) struct SurfaceMemo {
     collapsed: bool,
     stale: bool,
     has_url: bool,
+    dismissible: bool,
     close: Option<CloseKind>,
     subject_label: Option<String>,
     open_line: bool,
@@ -804,6 +812,7 @@ impl Resolver<'_> {
         let state = (self.cx.state)(&entity.entity, &entity.metadata);
         let stale = (self.cx.stale)(&entity.entity);
         let has_url = (self.cx.has_url)(&entity.entity);
+        let dismissible = (self.cx.dismissible)(&entity.entity);
         let close = (self.cx.close)(&entity.entity, &state);
         let subject_label = subject_label(entity, &self.prefixes);
         // A reference leads to its subject's home, which is on the line.
@@ -821,6 +830,7 @@ impl Resolver<'_> {
                 && memo.collapsed == collapsed
                 && memo.stale == stale
                 && memo.has_url == has_url
+                && memo.dismissible == dismissible
                 && memo.close == close
                 && memo.subject_label == subject_label
                 && memo.open_line == open_line
@@ -841,6 +851,7 @@ impl Resolver<'_> {
             collapsed,
             stale,
             has_url,
+            dismissible,
             close,
             subject_label.as_deref(),
             open_line,
@@ -859,6 +870,7 @@ impl Resolver<'_> {
                 collapsed,
                 stale,
                 has_url,
+                dismissible,
                 close,
                 subject_label,
                 open_line,
@@ -1038,6 +1050,7 @@ fn resolve_node(
     collapsed: bool,
     stale: bool,
     has_url: bool,
+    dismissible: bool,
     close: Option<CloseKind>,
     subject_label: Option<&str>,
     open_line: bool,
@@ -1081,6 +1094,7 @@ fn resolve_node(
         collapsed,
         stale,
         has_url,
+        dismissible,
         close,
         role: Role::Row,
         depth: 0,

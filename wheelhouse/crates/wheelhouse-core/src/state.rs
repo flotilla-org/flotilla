@@ -2324,6 +2324,7 @@ impl ControllerState {
         };
         let surface_phase = profile::span("surface");
         let has_url = |entity: &EntityRef| self.subject_url(entity).is_some();
+        let dismissible = |entity: &EntityRef| self.convoy_dismissal(entity).is_some();
         // A row bound to an open workspace closes it by the lifecycle rule;
         // an ended one bound to none is only here for the workspaces on its
         // path, which it removes.
@@ -2344,6 +2345,7 @@ impl ControllerState {
             state: &state,
             stale: &stale,
             has_url: &has_url,
+            dismissible: &dismissible,
             close: &close,
             active: &active,
         };
