@@ -5,13 +5,17 @@ name: 'Buck2'
 on:
   pull_request:
     branches: [main]
+  # A semantic conflict between two pull requests, each green alone, shows at
+  # the merge (#4892).
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: buck2-${{ github.event.pull_request.number || github.ref }}
+  group: buck2-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 jobs:
@@ -36,7 +40,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # The merge base with main selects the tests.
+          # The merge base with main, or the commit a push follows, selects
+          # the tests.
           fetch-depth: 0
       # jackstay's backend links PipeWire, SDL2 and libvpx found by pkg-config;
       # the SSH contract tests (drydock, rigging, tender) start a loopback sshd.
@@ -54,13 +59,17 @@ jobs:
           start=$(date +%s)
           buck2 build //... --keep-going
           echo "Build: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
-      # Tests that run Cargo themselves or need Cargo's target/ layout are
-      # listed in buck2/not-under-buck.txt and left to the cargo jobs.
       - name: Select the tests the change can affect
         id: select
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
-          base=$(git merge-base "origin/${{ github.base_ref || 'main' }}" HEAD)
+          # A pull request against its merge base; a push to main against the
+          # commit it follows.
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            base=$(git merge-base "origin/${{ github.base_ref }}" HEAD)
+          else
+            base=$(git rev-parse HEAD^)
+          fi
           buck2/affected_tests.py "$base" HEAD > "$RUNNER_TEMP/tests.txt"
           echo "count=$(wc -l < "$RUNNER_TEMP/tests.txt")" >> "$GITHUB_OUTPUT"
           echo "Selected $(wc -l < "$RUNNER_TEMP/tests.txt") test targets against $base" >> "$GITHUB_STEP_SUMMARY"
