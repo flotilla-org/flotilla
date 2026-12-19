@@ -17,27 +17,18 @@ fn binaries_report_their_build_and_interface_version_ranges() {
     // Every Cargo binary target must report the generated identity, so adding an
     // entry point without initialization cannot silently advertise "unknown".
     let binaries = [("flotilla", env!("CARGO_BIN_EXE_flotilla")), ("flotillad", env!("CARGO_BIN_EXE_flotillad"))];
-    // Cargo is the real process boundary that discovers explicit and automatic binary targets.
-    let output = Command::new(env!("CARGO"))
-        .args(["metadata", "--no-deps", "--locked", "--format-version", "1"])
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .output()
-        .expect("discover Cargo binary targets");
-    assert!(output.status.success(), "cargo metadata failed: {}", String::from_utf8_lossy(&output.stderr));
-    let metadata: serde_json::Value = serde_json::from_slice(&output.stdout).expect("Cargo metadata JSON");
-    let package = metadata["packages"]
-        .as_array()
-        .expect("metadata packages")
-        .iter()
-        .find(|package| package["name"] == env!("CARGO_PKG_NAME"))
-        .expect("root package");
-    let targets: BTreeSet<_> = package["targets"]
-        .as_array()
-        .expect("package targets")
-        .iter()
-        .filter(|target| target["kind"].as_array().expect("target kinds").iter().any(|kind| kind == "bin"))
-        .map(|target| target["name"].as_str().expect("binary target name"))
-        .collect();
+    // The package's binary targets, explicit and automatic, as Cargo discovers them: from the
+    // tree's dependency graph, which buck2/regenerate.sh writes from `cargo metadata` and checks
+    // is current. Buck names it in FLOTILLA_WORKSPACE_GRAPH; under Cargo it is in buck2/ at the
+    // tree's root.
+    let graph = std::env::var_os("FLOTILLA_WORKSPACE_GRAPH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../buck2/workspace-graph.json"));
+    let graph: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&graph).expect("read the workspace graph")).expect("graph JSON");
+    let package = &graph[format!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"))];
+    let targets: BTreeSet<_> =
+        package["binaries"].as_array().expect("package binaries").iter().map(|name| name.as_str().expect("binary target name")).collect();
     assert_eq!(targets, binaries.iter().map(|(name, _)| *name).collect(), "every binary needs identity coverage");
     for (_, binary) in binaries {
         let output = Command::new(binary).arg("--version").output().expect("binary version should run");

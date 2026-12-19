@@ -77,6 +77,11 @@ What those scripts read from Git or Cargo under Cargo comes from Buck instead:
 A release built by Buck stamps the commit: `buck2 build -c flotilla.tree_commit=$(git rev-parse HEAD) ...`.
 Changing the stamp reruns only the scripts that read it.
 
+Under Buck no first-party build script runs Cargo or Git. `in-crate.sh` puts a refusing `cargo` and
+`git` first on the script's `PATH` (and in `CARGO`), and fails the script's run if it called either,
+even when the script would have carried on without the answer. A script that needs another value
+from Cargo or Git takes it as a declared input, as those above do.
+
 ## Tests
 
 `buck2 test` runs a target's tests with the standard harness. Unlike Cargo, a test runs from
@@ -98,9 +103,36 @@ environment Cargo would:
 A file a test reads through a path the generator cannot see in the source (a computed path)
 is declared in `TEST_INPUTS` in `buck2/gen_first_party.py`.
 
-Some tests cannot run under Buck: they run Cargo themselves (`cargo build`, `cargo metadata`,
-`cargo tree`, trybuild), or find another artifact through Cargo's `target/` layout. They are
-listed, with the reason, in [not-under-buck.txt](not-under-buck.txt); the cargo jobs run them.
+No test Buck runs calls Cargo to build or inspect the tree. What such a test would get from
+Cargo, it gets from Buck as a dependency, its path in a variable (`TEST_RUN_ENV` in
+`buck2/gen_first_party.py`); under Cargo the variable is unset and the test falls back to
+Cargo's way:
+
+| Test needs | Under Cargo | Under Buck |
+|---|---|---|
+| another package's binary (drydock's agent and host, Fearnought) | `cargo build -p`, or beside the test | `DRYDOCK_TEST_AGENT_BIN`, `DRYDOCK_TEST_HOST_BIN`, `FEARNOUGHT_TEST_BIN`, ... |
+| an example (`binnacle-tables`) | `cargo build --example` | `BINNACLE_TABLES_EXAMPLE`, a `<package>-example-<name>` target (`EXAMPLES`) |
+| a static library (`libbinnacle_ffi.a`) | above `deps/` | `BINNACLE_FFI_STATICLIB`, the library's `[staticlib]` (built without PIC, so the C program links `-no-pie`) |
+| another project's files (Fearnought's feeders, rigging-process's source) | beside the crate | a filegroup (`EXPORTED_FILES`) |
+| the dependency graph, binary targets, package directories | `cargo tree`, `cargo metadata` | `FLOTILLA_WORKSPACE_GRAPH`: [workspace-graph.json](workspace-graph.json) |
+| programs that must fail to compile | trybuild | `FLOTILLA_SCHEMA_UI_DIAGNOSTICS`: rustc's diagnostics (`COMPILE_FAIL`) |
+
+`workspace-graph.json` is generated with the BUCK files from `cargo metadata --all-features`
+and checked by `regenerate.sh --check`: every package of the resolution with its normal
+dependencies on any target, and for a workspace member its directory and binaries. Under Cargo
+a test reads it from here.
+
+A program that must fail to compile is a target compatible only with
+`//buck2:compile-fail-case`; `compile_fail_diagnostics` in `defs.bzl` builds its `[diag.txt]`
+in a configuration that adds that constraint, so `buck2 build //...` skips the program itself.
+
+A few tests use Cargo as the program under test rather than to reach the tree: flotilla's
+contained Cargo profile (`environment_tools`), cleat's build identity across Git ref updates
+(`build_metadata`), and porthole's bundler (`xtask`). They run the toolchain's `cargo` on
+throwaway crates of their own, offline, as other tests run `git` or `python3`.
+
+[remote-steps.md](remote-steps.md) says, for every test target, whether it could run as a
+remote execution step, and what each one that cannot needs.
 
 Which tests run on a pull request:
 
@@ -110,7 +142,7 @@ buck2/affected_tests.py --all     # every test target Buck runs
 ```
 
 prints the test targets that depend, directly or transitively, on a changed file (Buck's
-`rdeps` over `owner()` of each changed path), less those in `not-under-buck.txt`. A change to
+`rdeps` over `owner()` of each changed path). A change to
 Buck's own configuration, `.cargo/`, the toolchains, `buck2/` or `third-party/` selects every
 test; a changed `<project>/BUCK` selects every test above that project.
 

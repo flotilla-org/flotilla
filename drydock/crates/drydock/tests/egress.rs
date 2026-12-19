@@ -1,10 +1,11 @@
 //! Egress capture through the HTTP API, against the reference module. The
 //! vessel is the test host: the stand-in gateway serves a real agent here,
 //! whose nft installs nothing, so a vessel's connections reach the agent
-//! through its explicit proxy port (127.0.0.1:15002). Capture binds that port
-//! and the agent's other capture ports on this host, so tests that capture
-//! take turns. The captured path (a redirected connection becoming a CONNECT)
-//! is the agent's own test; the kernel's redirect is `tools/test-agent-egress.sh`.
+//! through its explicit proxy port on 127.0.0.1. Capture binds its ports on
+//! this host, so each gateway's agent takes ports that were free here rather
+//! than a vessel's fixed ones, and tests capture side by side. The captured
+//! path (a redirected connection becoming a CONNECT) is the agent's own test;
+//! the kernel's redirect is `tools/test-agent-egress.sh`.
 //! Egress capture runs through the SSH stand-in gateway, a TCP-served host and
 //! Unix-socket upstreams, which Windows refuses: these tests run on Unix only.
 #![cfg(unix)]
@@ -36,9 +37,6 @@ const CREDENTIAL: &str = "client-id:s3cret";
 /// What the upstream must receive for [`CREDENTIAL`].
 const AUTHORIZATION: &str = "Proxy-Authorization: Basic Y2xpZW50LWlkOnMzY3JldA==";
 
-/// Capture binds fixed ports on this host: one capturing vessel at a time.
-static PORTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 struct Digests;
 #[async_trait::async_trait]
 impl drydock::launch::ImageResolver for Digests {
@@ -62,7 +60,6 @@ struct Harness {
     host: tokio::task::JoinHandle<()>,
     api: Arc<Daemon>,
     id: String,
-    _ports: tokio::sync::MutexGuard<'static, ()>,
 }
 impl Drop for Harness {
     fn drop(&mut self) {
@@ -72,7 +69,6 @@ impl Drop for Harness {
 }
 impl Harness {
     async fn start() -> Self {
-        let ports = PORTS.lock().await;
         let dir = tempfile::tempdir_in("/tmp").unwrap();
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let vessel = dir.path().join("vessel");
@@ -109,7 +105,7 @@ impl Harness {
         // drydockd's own API, called in process: the routes are thin over it.
         let api = Daemon::start_with_seams(Config::parse(&text).unwrap(), &run, run.join("keys"), vec![option], seams).await.unwrap();
         let id = api.launch(PROVIDER, &Default::default()).await.unwrap().id;
-        Self { dir, gateway, host, api, id, _ports: ports }
+        Self { dir, gateway, host, api, id }
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -138,8 +134,8 @@ impl Harness {
 /// A client in the vessel using the agent's explicit proxy, as `HTTPS_PROXY`
 /// does, with a credential of its own, reaches `upstream`, which receives the
 /// credential drydock was given instead, and then the tunnel's bytes.
-async fn proxied_connection_reaches(upstream: &UnixListener) {
-    let mut client = TcpStream::connect(("127.0.0.1", drydock_agent::PROXY_PORT)).await.unwrap();
+async fn proxied_connection_reaches(gateway: &Gateway, upstream: &UnixListener) {
+    let mut client = TcpStream::connect(("127.0.0.1", gateway.proxy_port())).await.unwrap();
     client
         .write_all(b"CONNECT example.org:443 HTTP/1.1\r\nHost: example.org:443\r\nProxy-Authorization: Basic b3du\r\n\r\n")
         .await
@@ -174,7 +170,7 @@ async fn a_captured_vessel_reaches_the_upstream_with_the_given_credential() {
     // The proxy's CA, then the vessel's public roots, which it adds to.
     let bundle = std::fs::read_to_string(h.path("vessel/ca.pem")).unwrap();
     assert!(bundle.starts_with("-----BEGIN CERTIFICATE-----\nproxy\n-----END CERTIFICATE-----\n-----BEGIN CERTIFICATE-----\n"), "{bundle}");
-    proxied_connection_reaches(&upstream).await;
+    proxied_connection_reaches(&h.gateway, &upstream).await;
     let shown = serde_json::to_string(&set).unwrap();
     assert!(!shown.contains("s3cret"), "{shown}");
     let records: Vec<_> =
@@ -226,7 +222,7 @@ async fn capture_is_put_again_after_the_agent_restarts() {
     h.gateway.restart().unwrap();
     assert_eq!(next_egress(&mut events).await, (true, None, false), "capture is put again");
     assert!(h.api.egress(PROVIDER, &h.id).await.unwrap().ready);
-    proxied_connection_reaches(&upstream).await;
+    proxied_connection_reaches(&h.gateway, &upstream).await;
 }
 
 // The vessel's environment has another owner, which writes it through its own
@@ -242,7 +238,7 @@ async fn an_environment_write_leaves_capture_in_place() {
     let environment = [("GIT_TERMINAL_PROMPT".to_owned(), "0".to_owned())].into();
     h.vessel_agent().await.configure_environment(&environment).await.unwrap();
     assert_eq!(std::fs::read_to_string(h.path("vessel/nft.rules")).unwrap(), rules);
-    proxied_connection_reaches(&upstream).await;
+    proxied_connection_reaches(&h.gateway, &upstream).await;
 }
 
 // Capture put after the environment was written leaves the environment.

@@ -21,7 +21,8 @@ import subprocess
 
 # Inputs that every package's build or test run depends on. Each selects all.
 #  - Cargo.lock and every Cargo.toml (by name, below): dependency resolution,
-#    and the build-graph guard in flotilla-build-features' tests reads them all.
+#    and the build-graph guard, which run.sh runs when all are selected.
+#  - ci/build-graph/: that guard.
 #  - rust-toolchain.toml and ci/toolchain/: the compiler the Test job installs
 #    and asserts.
 #  - .cargo/: Cargo configuration, including the test environment.
@@ -31,12 +32,12 @@ import subprocess
 # clippy.toml and rustfmt.toml are not here: no build or test reads them, and
 # their own jobs run on every pull request.
 WORKSPACE_FILES = {"Cargo.lock", "rust-toolchain.toml", ".config/nextest.toml", ".github/workflows/ci.yml"}
-WORKSPACE_PREFIXES = (".cargo/", "ci/affected/", "ci/toolchain/")
+WORKSPACE_PREFIXES = (".cargo/", "ci/affected/", "ci/toolchain/", "ci/build-graph/")
 # The project whose CI this selector and its toolchain action belong to. In the
 # tree its ci/ paths are beneath its directory, while the lock, the toolchain,
 # the Cargo and nextest configuration and the workflows stay at the root.
 OWN_PROJECT = "flotilla"
-OWN_FILES = ("ci/affected/", "ci/toolchain/")
+OWN_FILES = ("ci/affected/", "ci/toolchain/", "ci/build-graph/")
 
 # Non-Cargo reads between projects of the tree (#4791): wheelhouse's native
 # build compiles against cleat's and jackstay's C ABIs and binnacle's sources,

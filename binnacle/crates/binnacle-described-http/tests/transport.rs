@@ -622,26 +622,23 @@ impl Drop for TempDir {
     }
 }
 
+#[path = "../../binnacle-cli/tests/support/workspace_graph.rs"]
+mod workspace_graph;
+
+use workspace_graph::reached;
+
 #[test]
 fn no_other_crate_reaches_tokio() {
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-    // On every target, so a target-specific dependency (wasm's) counts.
-    let tree = |package: &str| {
-        let output = std::process::Command::new(&cargo)
-            .args(["tree", "-e", "normal", "-i", "tokio", "--target", "all"])
-            .args(["-p", package])
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
-            .output()
-            .unwrap();
-        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
-        (
-            output.status.success(),
-            text(&output.stdout),
-            text(&output.stderr),
-        )
+    let tokio = |package: &str| {
+        reached(package)
+            .into_iter()
+            .filter(|key| key.starts_with("tokio "))
+            .collect::<Vec<_>>()
     };
-    let (ok, stdout, _) = tree("binnacle-described-http");
-    assert!(ok && stdout.contains("tokio v"), "the check can see it");
+    assert!(
+        !tokio("binnacle-described-http").is_empty(),
+        "the check can see it"
+    );
     for package in [
         "binnacle-core",
         "binnacle-memory",
@@ -649,18 +646,8 @@ fn no_other_crate_reaches_tokio() {
         "binnacle-ffi",
         "binnacle-described",
     ] {
-        // Only cargo's two ways of saying no path passes: a tree is tokio
-        // reached (or `package` gone, which prints the whole workspace's),
-        // and any other error is the check not running.
-        let (ok, stdout, stderr) = tree(package);
-        let none = match ok {
-            false => stderr.contains("`tokio` did not match any packages"),
-            true => stderr.contains("nothing to print"),
-        };
-        assert!(
-            none && stdout.is_empty(),
-            "{package} reaches tokio, or the check failed:\n{stdout}{stderr}"
-        );
+        let found = tokio(package);
+        assert!(found.is_empty(), "{package} reaches {found:?}");
     }
 }
 

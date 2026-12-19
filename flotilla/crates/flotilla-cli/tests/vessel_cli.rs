@@ -3,20 +3,14 @@ use std::process::Command;
 
 #[test]
 fn help_hooks_and_host_surface_refusal_are_standalone() {
-    let binary = std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join(format!("flotilla-vessel{}", std::env::consts::EXE_SUFFIX));
+    let binary = env!("CARGO_BIN_EXE_flotilla-vessel");
     for args in [vec!["--help"], vec!["hook", "--help"]] {
-        let result = Command::new(&binary).args(args).output().unwrap();
+        let result = Command::new(binary).args(args).output().unwrap();
         assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
     }
-    let result = Command::new(&binary).output().unwrap();
+    let result = Command::new(binary).output().unwrap();
     assert!(!result.status.success());
     assert!(String::from_utf8_lossy(&result.stderr).contains("host CLI"));
-    let result = Command::new(&binary).args(["vessel-agent"]).output().unwrap();
+    let result = Command::new(binary).args(["vessel-agent"]).output().unwrap();
     assert!(!result.status.success(), "drydock owns the sole agent");
 }

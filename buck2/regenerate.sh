@@ -9,7 +9,8 @@
 # Cargo only resolves and fetches here: `cargo metadata --locked` reads the
 # lock, Reindeer buckifies third-party/Cargo.toml (seeded with the root lock,
 # so every crate keeps the root lock's version), and buck2/gen_first_party.py
-# writes the first-party targets. Needs reindeer on PATH (buck2/fetch-tools.sh).
+# writes the first-party targets and buck2/workspace-graph.json. Needs
+# reindeer on PATH (buck2/fetch-tools.sh).
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -36,11 +37,11 @@ python3 buck2/gen_opt_levels.py Cargo.toml third-party/Cargo.lock > third-party/
 python3 buck2/gen_first_party.py "$work/meta.json" "$work/renames.json" "$work/meta-all.json"
 
 if $check; then
-  if ! git diff --exit-code --stat -- third-party '*/BUCK'; then
+  if ! git diff --exit-code --stat -- third-party '*/BUCK' buck2/workspace-graph.json; then
     echo "Generated Buck files are stale: run buck2/regenerate.sh and commit the result." >&2
     exit 1
   fi
-  untracked="$(git ls-files --others --exclude-standard -- third-party '*/BUCK')"
+  untracked="$(git ls-files --others --exclude-standard -- third-party '*/BUCK' buck2/workspace-graph.json)"
   if [[ -n "$untracked" ]]; then
     echo "Generated Buck files are not committed: $untracked" >&2
     exit 1
