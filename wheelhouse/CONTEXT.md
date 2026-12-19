@@ -260,7 +260,7 @@ A stored **Presentation** with a name, such as "Overview" or "Convoys by host": 
 _Avoid_: View (a **View** is a content surface), profile (a Profile never changes which items are shown)
 
 **Item Source**:
-Where a **Presentation**'s items come from, such as workspace subjects, a Flotilla described table, or an agent's endpoint. Items have stable IDs and arrive as a snapshot followed by deltas. A source also supplies the **Relations** between items.
+Where a **Presentation**'s items come from, such as workspace subjects, a Flotilla described table, or an agent's endpoint. Items have stable IDs and arrive as a snapshot followed by deltas. A source also supplies the **Relations** between items. Workspace subjects are a local one (`subject_source` in the Core, #975): every entity record in the Core's store, each item's ID a hash of its provider, kind and ID, its kind the one its address's last segment names; a narrowed source is a predicate and a subscription over that store, and its verbs are the existing workspace intents.
 _Avoid_: Provider (that is a **Content Provider**), feed
 
 **Relation**:

@@ -7,8 +7,10 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::hint::black_box;
 
+use binnacle_group::items::ItemSource;
 use common::{entity, patch, text, worker, Feed, CONFIG};
 use wheelhouse_core::sidebar::{Action, HostEffect, Workspace};
+use wheelhouse_core::subject_source::{Narrowed, Polled};
 use wheelhouse_core::{Sidebar, WorkspaceId};
 
 struct Counting;
@@ -124,4 +126,46 @@ fn a_renaming_frame_allocates_the_same_however_many_came_before() {
     // The first frames may grow buffers once; after that, no growth.
     let settled = &per_frame[10..];
     assert_eq!(settled[..settled.len() / 2].iter().max(), settled[settled.len() / 2..].iter().max(), "{per_frame:?}");
+}
+
+/// The subjects source's delta path, as a debug table or a narrowed source
+/// takes it each frame (wheelhouse#975): idle, nothing; busy (one subject's
+/// label changed), the changed item read out and nothing that grows with
+/// the frames before.
+#[test]
+fn the_subjects_delta_path_allocates_nothing_when_idle() {
+    let mut sidebar = session();
+    for n in 0..50 {
+        let convoy = entity("convoy", &format!("project:p/convoy:c{n}"));
+        sidebar.feed(100, [patch(convoy, &[("display.label", text("C"))])]);
+    }
+    let mut deltas = Vec::with_capacity(16);
+    let (mut narrowed_deltas, mut snapshot) = (Vec::with_capacity(16), Vec::new());
+    let mut since = sidebar.subjects().version();
+    let mut convoys = Narrowed::kind("convoy");
+    assert_eq!(convoys.poll(sidebar.subjects(), &mut narrowed_deltas, &mut snapshot), Polled::Snapshot);
+    let idle = allocations(|| {
+        for _ in 0..1000 {
+            since = sidebar.subjects().deltas(since, &mut deltas).unwrap();
+            assert!(deltas.is_empty());
+            assert_eq!(convoys.poll(sidebar.subjects(), &mut narrowed_deltas, &mut snapshot), Polled::Deltas);
+            assert!(narrowed_deltas.is_empty());
+        }
+    });
+    eprintln!("subjects: 1000 idle frames: {idle} allocations");
+    assert_eq!(idle, 0);
+    let mut per_frame = vec![];
+    for n in 0..200u32 {
+        let label = if n % 2 == 0 { "Build" } else { "Notes" };
+        sidebar.feed(100, [patch(entity("convoy", "project:p/convoy:c7"), &[("display.label", text(label))])]);
+        per_frame.push(allocations(|| {
+            since = sidebar.subjects().deltas(since, &mut deltas).unwrap();
+            assert_eq!(deltas.len(), 1);
+            assert_eq!(convoys.poll(sidebar.subjects(), &mut narrowed_deltas, &mut snapshot), Polled::Deltas);
+            assert_eq!(narrowed_deltas.len(), 1);
+        }));
+    }
+    let (min, max) = (per_frame.iter().min().unwrap(), per_frame.iter().max().unwrap());
+    eprintln!("subjects: a busy frame (one label changed): {min} to {max} allocations over {} frames", per_frame.len());
+    assert_eq!(min, max, "{per_frame:?}");
 }

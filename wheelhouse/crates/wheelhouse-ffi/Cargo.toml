@@ -18,6 +18,7 @@ conversation-events.workspace = true
 wheelhouse-rich-text.workspace = true
 wheelhouse-tables.workspace = true
 binnacle-core.workspace = true
+binnacle-group.workspace = true
 binnacle-memory.workspace = true
 binnacle-ffi.workspace = true
 wheelhouse-text.workspace = true

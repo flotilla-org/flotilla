@@ -5,6 +5,9 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
+# The shared Presentation model: subjects are a local Item Source.
+binnacle-core.workspace = true
+binnacle-group.workspace = true
 foldhash = {workspace = true}
 kdl = {workspace = true}
 serde = {workspace = true, features = ["derive", "rc"]}

@@ -6,6 +6,7 @@
 //! cells draw; the Grid over it is the host's, which pumps it each frame.
 
 mod described;
+mod items;
 mod menu;
 mod opens;
 mod provider;
@@ -228,6 +229,8 @@ struct Cells {
     rows: Vec<Vec<String>>,
     right: Vec<bool>,
     source: Box<MemorySource<Vec<String>>>,
+    /// An items table's items (`items`), which its rows show.
+    feed: Option<items::Feed>,
 }
 
 enum Kind {
@@ -491,7 +494,7 @@ impl Table {
         for c in 0..columns as u64 {
             grid.set_support(Axis::Rows, Key(c), source.support(Axis::Rows, Key(c)));
         }
-        let kind = Kind::Cells(Cells { header, rows, right, source: Box::new(source) });
+        let kind = Kind::Cells(Cells { header, rows, right, source: Box::new(source), feed: None });
         (Table::new(kind, metrics), grid)
     }
 
