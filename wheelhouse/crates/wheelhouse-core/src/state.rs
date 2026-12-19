@@ -152,6 +152,7 @@ impl<'a> Summaries<'a> {
     }
 }
 use crate::lifecycle::{close_kind, LiveWorkspace};
+use crate::wait::{HostLabel, SlotWait, WaitReason};
 use crate::{FactMap, FastHashMap, FastHashSet};
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -4782,6 +4783,26 @@ impl ControllerState {
         primary: suggested_layout::PrimarySlot,
     ) -> Result<Option<SuggestedLayout>, LayoutError> {
         self.layout_from_facts(entity, &self.entity_facts(entity), primary)
+    }
+
+    /// Why `slot` of `entity` has no resolution, and on which host: the
+    /// provider's `reason` fact for it (the primary's is the direct one), and
+    /// the host its entity id names, by the name its host entity gives.
+    pub fn slot_wait(&self, entity: &EntityRef, slot: &str) -> SlotWait {
+        let facts = self.entity_facts(entity);
+        let key = match slot {
+            suggested_layout::PRIMARY_SLOT => "action.primary.direct.reason".to_owned(),
+            _ => format!("layout.slot.{slot}.reason"),
+        };
+        let reason = match facts.get(key.as_str()) {
+            Some(MetadataValue::Text(code)) => WaitReason::from_code(code),
+            _ => WaitReason::NoRoute,
+        };
+        let host = HostLabel::host_id(&entity.id).map(|id| {
+            let host = EntityRef::new(entity.provider.clone(), "host", format!("host:{id}"));
+            HostLabel::new(self.subject_label(&host).as_deref(), id)
+        });
+        SlotWait { reason, host }
     }
 
     /// `entity`'s live facts, by name.

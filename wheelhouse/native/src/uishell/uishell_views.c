@@ -6479,6 +6479,14 @@ WH_SLOT_PLACEHOLDER_FUNCTION_DEF(terminal)
     default:
     case WH_SlotWait_Unavailable:
     {
+      // The core names why (untrusted, unreachable, gone, ...) and the host.
+      String8 why = wh_view_setting(ctx, str8_lit("wait_title"));
+      if(why.size)
+      {
+        out->title = why;
+        out->detail = wh_view_setting(ctx, str8_lit("wait_detail"));
+        break;
+      }
       out->title = str8_lit("This terminal can't attach yet");
       out->detail = target.size ? push_str8f(arena, "%S isn't ready to attach. It connects on its own once it is.", target) :
                                   str8_lit("Its provider hasn't said how to attach yet. It connects on its own once it does.");
