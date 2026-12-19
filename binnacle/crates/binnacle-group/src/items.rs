@@ -355,13 +355,6 @@ impl GroupBy {
             missing: Missing::default(),
         }
     }
-
-    /// What it does with an item holding no value.
-    pub fn missing(&self) -> Missing {
-        match self {
-            GroupBy::Field { missing, .. } | GroupBy::Relation { missing, .. } => *missing,
-        }
-    }
 }
 
 /// What sibling groups are ordered by.

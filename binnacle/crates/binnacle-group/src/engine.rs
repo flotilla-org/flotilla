@@ -270,12 +270,6 @@ fn none(missing: Missing) -> Vec<GroupKey> {
     }
 }
 
-/// Orders two group keys by the key alone: values and items ascending, then
-/// the mixed group, then overflow.
-fn by_key(a: &GroupKey, b: &GroupKey) -> Ordering {
-    a.cmp(b)
-}
-
 /// Whether a key is one of the groups that always come last.
 fn last(key: &GroupKey) -> bool {
     matches!(key, GroupKey::Mixed | GroupKey::Overflow)
@@ -414,7 +408,7 @@ pub fn answer<I: ItemRead>(description: &Description, items: &[I], query: &Query
     answered.sort_by(|a, b| match (last(&a.0), last(&b.0)) {
         (false, true) => Ordering::Less,
         (true, false) => Ordering::Greater,
-        (true, true) => by_key(&a.0, &b.0),
+        (true, true) => a.0.cmp(&b.0),
         (false, false) => {
             let o = match order.by {
                 OrderBy::Key => Ordering::Equal,
@@ -427,10 +421,10 @@ pub fn answer<I: ItemRead>(description: &Description, items: &[I], query: &Query
             };
             match order.by {
                 OrderBy::Key => match order.direction {
-                    SortDirection::Ascending => by_key(&a.0, &b.0),
-                    SortDirection::Descending => by_key(&b.0, &a.0),
+                    SortDirection::Ascending => a.0.cmp(&b.0),
+                    SortDirection::Descending => b.0.cmp(&a.0),
                 },
-                _ => o.then_with(|| by_key(&a.0, &b.0)),
+                _ => o.then_with(|| a.0.cmp(&b.0)),
             }
         }
     });
@@ -468,7 +462,8 @@ fn member_order(a: &impl ItemRead, b: &impl ItemRead, f: usize) -> Ordering {
     match (a.scalar(f), b.scalar(f)) {
         (Some(Scalar::Number(x)), Some(Scalar::Number(y))) => compare_f64(x, y),
         (Some(Scalar::Date(x)), Some(Scalar::Date(y))) => x.cmp(&y),
-        (Some(x), Some(y)) => rank(Some(x)).cmp(&rank(Some(y))),
+        (Some(Scalar::Number(_)), Some(Scalar::Date(_))) => Ordering::Less,
+        (Some(Scalar::Date(_)), Some(Scalar::Number(_))) => Ordering::Greater,
         (Some(_), None) => Ordering::Greater,
         (None, Some(_)) => Ordering::Less,
         (None, None) => {
@@ -480,14 +475,6 @@ fn member_order(a: &impl ItemRead, b: &impl ItemRead, f: usize) -> Ordering {
                 (None, None) => Ordering::Equal,
             }
         }
-    }
-}
-
-fn rank(scalar: Option<Scalar>) -> u8 {
-    match scalar {
-        None => 0,
-        Some(Scalar::Number(_)) => 1,
-        Some(Scalar::Date(_)) => 2,
     }
 }
 
