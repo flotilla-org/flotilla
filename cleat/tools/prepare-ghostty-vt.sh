@@ -89,6 +89,12 @@ fi
 ghostty_repo="$(toml_value ghostty repo "$TOOLCHAIN_FILE")"
 ghostty_ref="$(toml_value ghostty ref "$TOOLCHAIN_FILE")"
 build_step="$(toml_value ghostty build_step "$TOOLCHAIN_FILE")"
+# Without -Dtarget, Zig targets the build host: on Linux the running kernel's version becomes
+# the target's OS version, so the same source builds a different library on each builder's
+# kernel. CLEAT_GHOSTTY_ZIG_TARGET names the target instead; release builds set it.
+if [[ -n "${CLEAT_GHOSTTY_ZIG_TARGET:-}" ]]; then
+  build_step+=" -Dtarget=$CLEAT_GHOSTTY_ZIG_TARGET"
+fi
 
 mkdir -p "$REPO_ROOT/.tools"
 
