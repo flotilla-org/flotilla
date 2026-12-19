@@ -4,7 +4,7 @@
 //! request passes before anything is made.
 use crate::{
     kit::{
-        SizeLimits, Vendor,
+        self, SizeLimits, Vendor,
         vessels::{self, not_found},
     },
     module::{Result, refused},
@@ -13,7 +13,7 @@ use drydock_init::{Bind, Config};
 use drydock_protocol::*;
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
 };
@@ -59,11 +59,42 @@ pub struct Vms {
     /// VM's changes never interleave, a base is built once, and one VM's slow
     /// stop holds up no other. Reads take none.
     holds: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// The VMs this process is provisioning: from before their record is
+    /// written until their VMM or compute system has been asked to start.
+    provisioning: Mutex<HashSet<String>>,
+}
+
+/// Marks a VM as being provisioned by this process until dropped.
+pub struct Provisioning<'a> {
+    vms: &'a Vms,
+    id: String,
+}
+impl Drop for Provisioning<'_> {
+    fn drop(&mut self) {
+        self.vms.provisioning.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.id);
+    }
 }
 
 impl Vms {
     pub fn new(vendor: Vendor, prefix: &'static str, cache: PathBuf) -> Self {
-        Self { vendor, prefix, cache, holds: Mutex::new(HashMap::new()) }
+        Self { vendor, prefix, cache, holds: Mutex::new(HashMap::new()), provisioning: Mutex::new(HashSet::new()) }
+    }
+    /// Marks `id` as being provisioned by this process while the guard lives.
+    pub fn provisioning(&self, id: &str) -> Provisioning<'_> {
+        self.provisioning.lock().unwrap_or_else(PoisonError::into_inner).insert(id.to_owned());
+        Provisioning { vms: self, id: id.to_owned() }
+    }
+    /// A VM's row as its module observed it, `vendor` being the module's
+    /// words for the state. A VM this process is still provisioning has no
+    /// VMM or compute system yet, which the module would read as gone: it is
+    /// starting.
+    pub fn observed(&self, id: &str, vendor: String, state: Observation) -> (String, Observation) {
+        match state {
+            Observation::Gone { .. } if self.provisioning.lock().unwrap_or_else(PoisonError::into_inner).contains(id) => {
+                ("provisioning".to_owned(), kit::starting())
+            }
+            state => (vendor, state),
+        }
     }
     /// The lock for one VM, base or template, held until the guard drops.
     /// Entries stay: one per key this process has changed.
@@ -188,4 +219,39 @@ pub async fn kernel_unchanged(setting: &super::KernelSetting, identity: &str) ->
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hegel::generators as gs;
+
+    // A VM's row says gone only when this process is not provisioning it:
+    // while it is, a gone row is starting, and every other row stands as
+    // the module observed it. Another VM's provisioning changes nothing.
+    #[hegel::test]
+    fn a_vm_being_provisioned_is_starting_never_gone(tc: hegel::TestCase) {
+        let cache = tempfile::tempdir().unwrap();
+        let vms = Vms::new(Vendor("Test"), "t", cache.path().to_owned());
+        let (id, other) = ("t-000000000001", "t-000000000002");
+        let state = tc.draw(gs::sampled_from(vec![
+            Observation::Gone { cause: None },
+            Observation::Gone { cause: Some(GoneCause::GuestPoweredOff) },
+            Observation::Running,
+            kit::stopping(),
+            Observation::Unknown { reason: UnknownReason::ProviderApiError },
+        ]));
+        let observed = |vms: &Vms| vms.observed(id, "vendor".into(), state.clone());
+        let unchanged = ("vendor".to_owned(), state.clone());
+        assert_eq!(observed(&vms), unchanged);
+        let _another = vms.provisioning(other);
+        let held = vms.provisioning(id);
+        let expected = match state {
+            Observation::Gone { .. } => ("provisioning".to_owned(), kit::starting()),
+            _ => unchanged.clone(),
+        };
+        assert_eq!(observed(&vms), expected);
+        drop(held);
+        assert_eq!(observed(&vms), unchanged);
+    }
 }

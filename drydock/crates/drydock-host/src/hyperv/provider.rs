@@ -378,6 +378,7 @@ impl HyperV {
                 None => ("no compute system", Observation::Gone { cause: None }),
             },
         };
+        let (vendor, state) = self.vms.observed(id, vendor.to_owned(), state);
         let tags = BTreeMap::from([
             ("kernel".to_owned(), record.kernel),
             ("compute_system".to_owned(), self.system_id(id)),
@@ -394,7 +395,7 @@ impl HyperV {
             egress_measured: false,
             egress_policy: egress.1,
             timestamp: None,
-            vendor: Some(VendorState { state: vendor.to_owned(), reason: words, tags: Some(tags) }),
+            vendor: Some(VendorState { state: vendor, reason: words, tags: Some(tags) }),
             mounts: None,
         }
     }
@@ -772,6 +773,7 @@ impl Provider for HyperV {
             Err(error) => return Err(error.into()),
         }
         let (writable_template, data_template) = (self.template(self.settings.writable_bytes).await?, self.template(disk).await?);
+        let provisioning = self.vms.provisioning(&id);
         let dir = self.vms.dir(&id);
         let system = self.system_id(&id);
         let shared: Vec<PathBuf> = [&self.kernel, &base, &writable_template, &data_template].into_iter().cloned().collect();
@@ -817,6 +819,7 @@ impl Provider for HyperV {
         }
         let left = |error: ProtocolError| ProvisionFailure::made(error, &self.name, &id);
         self.boot(&id, false).await.map_err(left)?;
+        drop(provisioning);
         self.find(&id).await.map(Provisioned::Created).map_err(left)
     }
     async fn list(&self, _: &Credentials) -> Result<Vec<Environment>> {
