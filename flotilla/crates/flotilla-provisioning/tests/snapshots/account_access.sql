@@ -120,6 +120,16 @@ CREATE TABLE "account_binding_epochs" (
   PRIMARY KEY ("account_binding", "pos"),
   FOREIGN KEY ("account_binding") REFERENCES "account_binding" ("id") ON DELETE CASCADE
 ) STRICT, WITHOUT ROWID;
+CREATE TABLE "account_binding_limits" (
+  "account_binding" INTEGER NOT NULL,
+  "pos" INTEGER NOT NULL,
+  "version" INTEGER NOT NULL,
+  "notice" TEXT NOT NULL,
+  "resets_at" INTEGER NOT NULL,
+  "observed_at" INTEGER NOT NULL,
+  PRIMARY KEY ("account_binding", "pos"),
+  FOREIGN KEY ("account_binding") REFERENCES "account_binding" ("id") ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
 CREATE INDEX "account_binding_by_requester" ON "account_binding" ("requester");
 CREATE INDEX "account_binding_open_by_credential" ON "account_binding" ("credential") WHERE "state" IN ('op');
 INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
@@ -173,6 +183,14 @@ CREATE VIEW "account_binding_epochs_view" AS SELECT
   "account_binding_epochs"."epoch",
   "account_binding_epochs"."observed_at"
 FROM "account_binding_epochs";
+CREATE VIEW "account_binding_limits_view" AS SELECT
+  "account_binding_limits"."account_binding",
+  "account_binding_limits"."pos",
+  "account_binding_limits"."version",
+  "account_binding_limits"."notice",
+  "account_binding_limits"."resets_at",
+  "account_binding_limits"."observed_at"
+FROM "account_binding_limits";
 CREATE TABLE "account_provision" (
   "id" INTEGER PRIMARY KEY REFERENCES "resource_identity" ("id"),
   "version" INTEGER NOT NULL,

@@ -120,6 +120,17 @@ pub struct EpochEntry {
     pub observed_at: Timestamp,
 }
 
+/// A usage limit the bound credential's harness reported while the binding was open (#4906): the
+/// harness's own notice, as it wrote it ("You've hit your weekly limit · resets Dec 20, 6pm
+/// (UTC)"), and the reset time it states. The vendor's word, never a derived limit: a draw skips
+/// the credential until its latest reported limit resets.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Stored)]
+pub struct UsageLimitEntry {
+    pub notice: Text,
+    pub resets_at: Timestamp,
+    pub observed_at: Timestamp,
+}
+
 /// A requester's binding of one requirement to one managed credential (#3882).
 ///
 /// The resource name is derived from the requester and the requirement, so there is at most one

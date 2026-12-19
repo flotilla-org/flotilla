@@ -10,12 +10,13 @@
 //! change on it, each through a self-edge rather than a spec edit: its recorded grants
 //! (`regrant`, a withdrawn grant while another still authorises), and its epoch lineage
 //! (`observe_epoch`, a replacement login for the same account). Like a Convoy's duties, both
-//! are spec collections only edges write.
+//! are spec collections only edges write. Its reported usage limits (`limits`, #4906) are a
+//! third such collection; the edge that appends them follows the schema's review.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use flotilla_resources::account_access::{
-    AccessName, CredentialName, Delivered, EpochEntry, GrantName, GrantScope, ProvisionPlan, Selection,
+    AccessName, CredentialName, Delivered, EpochEntry, GrantName, GrantScope, ProvisionPlan, Selection, UsageLimitEntry,
 };
 use flotilla_schema::{
     Address, Edge, EdgeError, KindRegistry, Records, RecordsFull, RecordsOf, Ref, RegistryError, Stored, Text, Timestamp,
@@ -59,6 +60,11 @@ pub struct BindingSpec {
     /// The epoch lineage, oldest first. Appended only by `observe_epoch`.
     #[store(records)]
     pub epochs: Records<EpochEntry>,
+    /// The usage limits the credential's harness reported while this binding was open, oldest
+    /// first (#4906). Appended only by an edge; a later draw skips the credential until the latest
+    /// one's `resets_at`.
+    #[store(records)]
+    pub limits: Records<UsageLimitEntry>,
     pub opened_at: Timestamp,
 }
 
