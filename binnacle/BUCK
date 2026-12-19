@@ -4014,7 +4014,7 @@ rust_library(
 
 rust_test(
     name = "binnacle-described-http-unittest",
-    srcs = glob(["crates/binnacle-described-http/**", "crates/binnacle-described/tests/fixtures/**", "crates/binnacle-described/tests/fixtures/crews.ndjson"], exclude = ["crates/binnacle-described-http/target/**", "crates/binnacle-described-http/**/node_modules/**"]),
+    srcs = glob(["crates/binnacle-described-http/**", "crates/binnacle-cli/tests/support/workspace_graph.rs", "crates/binnacle-described/tests/fixtures/**", "crates/binnacle-described/tests/fixtures/crews.ndjson"], exclude = ["crates/binnacle-described-http/target/**", "crates/binnacle-described-http/**/node_modules/**"]),
     crate = "binnacle_described_http",
     crate_root = "crates/binnacle-described-http/src/lib.rs",
     edition = "2024",
@@ -4062,7 +4062,7 @@ rust_test(
 
 rust_test(
     name = "binnacle-described-http-test-transport",
-    srcs = glob(["crates/binnacle-described-http/**", "crates/binnacle-described/tests/fixtures/**", "crates/binnacle-described/tests/fixtures/crews.ndjson"], exclude = ["crates/binnacle-described-http/target/**", "crates/binnacle-described-http/**/node_modules/**"]),
+    srcs = glob(["crates/binnacle-described-http/**", "crates/binnacle-cli/tests/support/workspace_graph.rs", "crates/binnacle-described/tests/fixtures/**", "crates/binnacle-described/tests/fixtures/crews.ndjson"], exclude = ["crates/binnacle-described-http/target/**", "crates/binnacle-described-http/**/node_modules/**"]),
     crate = "transport",
     crate_root = "crates/binnacle-described-http/tests/transport.rs",
     edition = "2024",
