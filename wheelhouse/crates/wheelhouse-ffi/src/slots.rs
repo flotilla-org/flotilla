@@ -7,6 +7,7 @@ use wheelhouse_core::suggested_layout::{
     legacy_cleat_command, CleatTransport, CommandLine, Content, Facet, LocalRecipe, RebindPolicy, ViewSpec,
 };
 use wheelhouse_core::target_resolution::SavedResolution;
+use wheelhouse_core::wait::SlotWait;
 
 /// A View Spec's content: a local command (argv when argc is nonzero, else
 /// the shell line in command; optional cwd).
@@ -694,6 +695,39 @@ type PlanKeep = (SlotPlan, Vec<ResolutionFieldView>, SpecStorage);
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_slot_plan_free(plan: *mut SlotContentView) {
     take::<_, PlanKeep>(plan)
+}
+
+/// Why a slot waits for a resolution, in the words its placeholder shows.
+/// `reason` is a WaitReason code (0 is "no route yet": the Slot Host's own
+/// words stand). Free with wheelhouse_slot_wait_free.
+#[repr(C)]
+pub struct SlotWaitView {
+    pub reason: u32,
+    pub title: Text,
+    pub detail: Text,
+}
+
+type WaitKeep = (String, SlotWait);
+
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_slot_wait(
+    h: *mut WheelhouseCore,
+    workspace: WorkspaceIdView,
+    key: Text,
+    error_out: *mut *mut c_char,
+) -> *mut SlotWaitView {
+    run(h, error_out, |h| {
+        let wait = h.sidebar.slot_wait(workspace.into(), &key.read()?)?;
+        let detail = wait.detail();
+        let value = SlotWaitView { reason: wait.reason.code(), title: Text::borrowed(wait.title()), detail: Text::borrowed(&detail) };
+        Ok(give::<_, WaitKeep>(value, (detail, wait)))
+    })
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_slot_wait_free(wait: *mut SlotWaitView) {
+    take::<_, WaitKeep>(wait)
 }
 
 /// 1 if the plan's token is still valid: check immediately before

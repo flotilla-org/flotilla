@@ -1019,3 +1019,36 @@ fn a_host_without_an_agent_session_holds_its_documents() {
         ViewSpec { content: Content::HostDocument { relative_to: docked.clone(), key: "tasks".into() }, presentation: None, role: None };
     assert!(sidebar.set_slot(worker(), &docked, own, RebindPolicy::Replace).is_err(), "its own host");
 }
+
+// wheelhouse#918: a waiting slot says why, and names its host by the name
+// its host entity gives, or by its hash, marked.
+#[test]
+fn a_waiting_primary_names_its_reason_and_its_host() {
+    use wheelhouse_core::wait::{HostLabel, WaitReason};
+    let on_feta = entity("vessel", "host:ab12cd34/vessel:v");
+    let mut sidebar = Sidebar::new(&format!("{CONFIG}\nworkspace kind=\"vessel\"\n")).unwrap();
+    sidebar.feed(
+        100,
+        [
+            patch(entity("project", "p"), &[("flotilla.project", text("p")), ("display.label", text("P"))], &[]),
+            patch(on_feta.clone(), &[("flotilla.project", text("p")), ("display.label", text("Vee"))], &[]),
+        ],
+    );
+    let effects = sidebar.dispatch(Action::Activate { entity: on_feta.clone() }).unwrap();
+    let [HostEffect::Materialize { request_id, .. }] = effects[..] else { panic!("expected materialize: {effects:?}") };
+    sidebar.complete(request_id, Ok(Some(worker())));
+    sidebar.observe(vec![Workspace { id: worker(), position: 0, name: "Worker".into(), selected: true }], vec![]);
+
+    let wait = sidebar.slot_wait(worker(), "primary").unwrap();
+    assert_eq!((wait.reason, wait.host.clone()), (WaitReason::NoRoute, Some(HostLabel::Hash("ab12cd34".into()))));
+
+    sidebar.feed(150, [patch(on_feta.clone(), &[("action.primary.direct.reason", text("untrusted"))], &[])]);
+    let wait = sidebar.slot_wait(worker(), "primary").unwrap();
+    assert_eq!((wait.reason, wait.host.clone()), (WaitReason::Untrusted, Some(HostLabel::Hash("ab12cd34".into()))));
+    assert!(wait.detail().contains("host ab12cd34 (unnamed)"));
+
+    sidebar.feed(160, [patch(EntityRef::local("host", "host:ab12cd34"), &[("display.label", text("feta"))], &[])]);
+    let wait = sidebar.slot_wait(worker(), "primary").unwrap();
+    assert_eq!(wait.host, Some(HostLabel::Named("feta".into())));
+    assert!(wait.detail().contains("Tender on feta doesn't trust this machine"));
+}

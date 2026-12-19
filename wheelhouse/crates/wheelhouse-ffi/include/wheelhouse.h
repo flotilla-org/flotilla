@@ -2324,6 +2324,15 @@ typedef struct {
   WheelhouseResolution saved;
 } WheelhouseSlotContent;
 
+// Why a slot waits for a resolution, in the words its placeholder shows.
+// `reason` is a WaitReason code (0 is "no route yet": the Slot Host's own
+// words stand). Free with wheelhouse_slot_wait_free.
+typedef struct {
+  uint32_t reason;
+  WheelhouseText title;
+  WheelhouseText detail;
+} WheelhouseSlotWait;
+
 // An overlay note.
 typedef struct {
   // WHEELHOUSE_OVERLAY_TOMBSTONED or _DEPARTED.
@@ -4172,6 +4181,13 @@ WheelhouseSlotContent *wheelhouse_slot_plan(WheelhouseCore *h,
                                             char **error_out);
 
 void wheelhouse_slot_plan_free(WheelhouseSlotContent *plan);
+
+WheelhouseSlotWait *wheelhouse_slot_wait(WheelhouseCore *h,
+                                         WheelhouseWorkspaceId workspace,
+                                         WheelhouseText key,
+                                         char **error_out);
+
+void wheelhouse_slot_wait_free(WheelhouseSlotWait *wait);
 
 // 1 if the plan's token is still valid: check immediately before
 // committing the update.
