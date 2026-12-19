@@ -2403,6 +2403,8 @@ typedef struct {
   uint32_t openable;
   // Its subject has a URL: COPY_SUBJECT_URL of its entity copies it.
   uint32_t has_url;
+  // Its subject is a failed convoy: DISMISS_CONVOY of its entity abandons it.
+  uint32_t dismissible;
   // What its close control offers (WHEELHOUSE_CLOSE_*).
   uint32_t close;
   uint32_t collapsed;
@@ -3013,12 +3015,6 @@ uint32_t wheelhouse_effects_get(const WheelhouseEffects *e, size_t index, Wheelh
 
 // Queue a COPY_URL effect for a subject's current forge URL.
 uint32_t wheelhouse_copy_subject_url(WheelhouseCore *h, WheelhouseEntity entity, char **error_out);
-
-// 1 if `entity` is a failed convoy whose home is known, so that the
-// DISMISS_CONVOY intent can abandon it there. Its row offers Dismiss only then.
-uint32_t wheelhouse_convoy_dismissible(WheelhouseCore *h,
-                                       WheelhouseEntity entity,
-                                       char **error_out);
 
 void wheelhouse_snapshot_release(WheelhouseSnapshot *s);
 

@@ -293,6 +293,8 @@ pub struct Node {
     pub stale: bool,
     /// Its subject has a URL: copy-subject-url of its entity copies it.
     pub has_url: bool,
+    /// Its subject is a failed convoy: dismiss-convoy of its entity abandons it.
+    pub dismissible: bool,
     /// What its close control offers: close-workspace with `keep` for
     /// detach, without it for destroy; a pin's removes the pin.
     pub close: Option<CloseKind>,
@@ -329,6 +331,7 @@ impl From<&NodeContent> for Node {
             collapsed: n.collapsed,
             stale: n.stale,
             has_url: n.has_url,
+            dismissible: n.dismissible,
             close: n.close.map(Into::into),
             role: n.role.into(),
             depth: n.depth,

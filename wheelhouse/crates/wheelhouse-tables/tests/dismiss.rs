@@ -42,3 +42,12 @@ fn an_abandoned_convoy_leaves_the_tree() {
     fleet.upsert("convoys", serde_json::json!(["c1"]), convoy("c1", "wheelhouse", "coder", "Abandoned"));
     assert!(!in_tree(&fleet), "{:?}", fleet.tree());
 }
+
+#[test]
+fn only_a_failed_convoys_node_offers_dismiss() {
+    for (phase, offered) in [("Failed", true), ("Active", false)] {
+        let fleet = fleet_with(phase);
+        let node = find(&fleet.sidebar, "convoy", "coder").expect("the convoy shows");
+        assert_eq!(node.dismissible, offered, "{phase}");
+    }
+}

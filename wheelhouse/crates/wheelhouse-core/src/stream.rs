@@ -92,6 +92,9 @@ pub struct NodeContent {
     pub collapsed: bool,
     pub stale: bool,
     pub has_url: bool,
+    /// Its subject is a failed convoy: dismiss-convoy of its entity abandons it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dismissible: bool,
     /// What its close control offers: none, or detach, destroy or remove
     /// the pin (lifecycle::close_kind).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -199,6 +202,7 @@ impl NodeContent {
             collapsed: node.collapsed,
             stale: node.stale,
             has_url: node.has_url,
+            dismissible: node.dismissible,
             close: node.close,
             role: node.role,
             depth: node.depth,
@@ -225,6 +229,7 @@ fn same_content(a: &PlacementNode, b: &PlacementNode) -> bool {
         && a.collapsed == b.collapsed
         && a.stale == b.stale
         && a.has_url == b.has_url
+        && a.dismissible == b.dismissible
         && a.close == b.close
         && a.role == b.role
         && a.depth == b.depth

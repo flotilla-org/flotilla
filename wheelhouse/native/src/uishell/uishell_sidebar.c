@@ -29,6 +29,7 @@ struct UIShell_SidebarNode
   uint32_t selected;
   uint32_t openable;
   uint32_t has_url;
+  uint32_t dismissible;
   // What its close control offers (WHEELHOUSE_CLOSE_*), as the core says.
   uint32_t close;
   uint32_t collapsed;
@@ -917,7 +918,7 @@ uishell_sidebar_node(UIShell_SidebarState *state, U64 i, UIShell_SidebarNode *ou
     .model = m, .parent = m->parent ? m->parent->index : WHEELHOUSE_NONE, .is_section = v.is_section,
     .key = v.is_section ? uishell_sidebar_text(m->section->name) : v.key, .entity = v.entity, .stale = v.stale,
     .label = v.label, .layout = v.layout, .form = v.form, .loop_key = v.loop_key, .state = v.state,
-    .workspace_id = v.workspace_id, .selected = v.selected, .openable = v.openable, .has_url = v.has_url, .close = v.close,
+    .workspace_id = v.workspace_id, .selected = v.selected, .openable = v.openable, .has_url = v.has_url, .dismissible = v.dismissible, .close = v.close,
     .collapsed = v.collapsed, .pinned = v.pinned, .default_host = v.default_host, .has_order = v.has_order,
     .order = v.order, .field_count = v.field_count, .detail_count = v.detail_count, .control_count = v.control_count,
     .status = v.status, .attention = v.attention, .icon = v.icon, .short_label = v.short_label, .medium_label = v.medium_label,
@@ -973,15 +974,8 @@ uishell_sidebar_copy_url_intent(UIShell_SidebarNode node)
   return (UIShell_SidebarIntent){.some = 1, .kind = WHEELHOUSE_INTENT_COPY_SUBJECT_URL, .entity = node.entity};
 }
 
-// A failed convoy whose home is known offers Dismiss, which abandons it there
-// (the core's DISMISS_CONVOY). Flotilla publishes it abandoned, and it leaves.
-internal B32
-uishell_sidebar_dismissible(UIShell_SidebarState *state, UIShell_SidebarNode node)
-{
-  if(node.is_section || !str8_match(uishell_sidebar_string(node.entity.kind), str8_lit("convoy"), 0)) { return 0; }
-  return wheelhouse_convoy_dismissible(state->core, node.entity, 0) != 0;
-}
-
+// A failed convoy whose home is known offers Dismiss (the node's `dismissible`),
+// which abandons it there. Flotilla publishes it abandoned, and it leaves.
 internal UIShell_SidebarIntent
 uishell_sidebar_dismiss_intent(UIShell_SidebarNode node)
 {
@@ -3017,7 +3011,6 @@ uishell_sidebar_row_menu_width(UIShell_SidebarNode node, UIShell_SidebarCloseKin
   {
     if(uishell_sidebar_is_subject(node)) { labels[count++] = str8_lit("Open in browser"); labels[count++] = str8_lit("Copy reference"); }
     if(close != UIShell_SidebarCloseKind_None) { labels[count++] = uishell_sidebar_close_label(close); }
-    labels[count++] = str8_lit("Dismiss");
     if(close == UIShell_SidebarCloseKind_Detach) { labels[count++] = str8_lit("Close and discard layout"); }
   }
   return uishell_sidebar_menu_width(labels, count);
@@ -3163,7 +3156,7 @@ uishell_sidebar_entry_signal(UIShell_SidebarState *state, RD_WindowState *ws,
   UIShell_SidebarIntent copy_url = subject ? uishell_sidebar_copy_url_intent(node) : (UIShell_SidebarIntent){0};
   B32 ended = str8_match(uishell_sidebar_node_status(state, node), str8_lit("ended"), StringMatchFlag_CaseInsensitive);
   UIShell_SidebarCloseKind close_kind = uishell_sidebar_close_kind(node);
-  B32 dismissible = uishell_sidebar_dismissible(state, node);
+  B32 dismissible = !node.is_section && node.dismissible;
   B32 can_activate = !node.is_section && (node.openable || node.state == WHEELHOUSE_LIVE || copy_url.some);
   // A summary shows or hides again what its level's filter matches
   // (sidebar-rules.md, decision 12). It is no subject: nothing to drag,
@@ -5373,7 +5366,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
             B32 header_menu = local_header || project_header;
             UI_Key menu_key = ui_key_from_stringf(r.row->key, local_header ? "group_menu" : project_header ? "project_menu" :
                                                   uishell_sidebar_is_subject(node) ? "subject_menu" : "workspace_menu");
-            r.menu = project ? header_menu : (close != UIShell_SidebarCloseKind_None || uishell_sidebar_is_subject(node) || uishell_sidebar_dismissible(state, node));
+            r.menu = project ? header_menu : (close != UIShell_SidebarCloseKind_None || uishell_sidebar_is_subject(node) || (!node.is_section && node.dismissible));
             // ⋯ stays while either of the row's menus is open: the row's
             // own (⋯, a right-click on the row) or its label's.
             r.menu_open = r.menu && (ui_ctx_menu_is_open(menu_key) || (!ui_box_is_nil(r.entry_sig.box) &&

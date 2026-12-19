@@ -1336,12 +1336,6 @@ pub unsafe extern "C" fn wheelhouse_copy_subject_url(h: *mut WheelhouseCore, ent
     })
     .is_some() as u32
 }
-/// 1 if `entity` is a failed convoy whose home is known, so that the
-/// DISMISS_CONVOY intent can abandon it there. Its row offers Dismiss only then.
-#[no_mangle]
-pub unsafe extern "C" fn wheelhouse_convoy_dismissible(h: *mut WheelhouseCore, entity: EntityView, error_out: *mut *mut c_char) -> u32 {
-    run(h, error_out, |h| Ok(h.sidebar.convoy_dismissal(&entity.read()?).is_some())).unwrap_or(false) as u32
-}
 /// Start `argv` and leave it to finish, reporting a failure on stderr, which
 /// is all a host that asked for no completion can be told.
 pub(crate) fn spawn_detached(argv: &[String]) -> Result<(), String> {
