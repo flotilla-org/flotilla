@@ -12,11 +12,11 @@
 
 use std::collections::BTreeMap;
 
-use binnacle_core::{AggregateValue, Condition, ConditionKind, Key, Scalar, Value};
+use binnacle_core::{AggregateValue, Condition, ConditionKind, Key, Scalar, SortDirection, Value};
 use binnacle_group::items::{
-    Attribute, Body, Delta, Description, Figure, GroupBy, GroupKey, Item, ItemField, ItemSource,
-    ItemStore, Missing, Query, Relation, RelationField, Response, Several, Structure, Version,
-    apply,
+    Attribute, Body, Delta, Description, Figure, GroupBy, GroupKey, GroupOrder, Item, ItemField,
+    ItemSource, ItemStore, Missing, OrderBy, Query, Relation, RelationField, Response, Several,
+    Structure, Version, apply,
 };
 use hegel::TestCase;
 use hegel::generators as gs;
@@ -145,6 +145,17 @@ fn structure(tc: &TestCase) -> Structure {
             AggregateValue::new(None, "count"),
             AggregateValue::new(Some(Key(102)), "sum"),
         ],
+        order: GroupOrder {
+            by: tc.draw(gs::sampled_from(vec![
+                OrderBy::Key,
+                OrderBy::Count,
+                OrderBy::Value(1),
+            ])),
+            direction: tc.draw(gs::sampled_from(vec![
+                SortDirection::Ascending,
+                SortDirection::Descending,
+            ])),
+        },
         ..Structure::default()
     }
 }
@@ -326,9 +337,33 @@ fn check(store: &ItemStore, model: &Model<'_>, query: &Query, page: u64) {
         })
         .filter(|(_, m): &(GroupKey, Vec<&Drawn>)| !m.is_empty())
         .collect();
-    // By key ascending, then the mixed group, then overflow: the order the
-    // candidates were listed in, values sorting before items.
-    expected.sort_by(|a, b| a.0.cmp(&b.0));
+    // By the order asked (a key's order, a count, or the sum: no sum
+    // lowest), ties by key ascending (values before items); the mixed
+    // group and then overflow last.
+    let order = model.structure.order;
+    let rank = |m: &[&Drawn]| -> (u64, Option<i64>) {
+        let weights: Vec<i64> = m.iter().filter_map(|d| d.weight).collect();
+        (
+            m.len() as u64,
+            (!weights.is_empty()).then(|| weights.iter().sum()),
+        )
+    };
+    let tail = |k: &GroupKey| matches!(k, GroupKey::Mixed | GroupKey::Overflow);
+    expected.sort_by(|a, b| {
+        let primary = match order.by {
+            OrderBy::Key => a.0.cmp(&b.0),
+            OrderBy::Count => rank(&a.1).0.cmp(&rank(&b.1).0),
+            OrderBy::Value(_) => rank(&a.1).1.cmp(&rank(&b.1).1),
+        };
+        let primary = match order.direction {
+            SortDirection::Ascending => primary,
+            SortDirection::Descending => primary.reverse(),
+        };
+        match (tail(&a.0), tail(&b.0)) {
+            (false, false) => primary.then_with(|| a.0.cmp(&b.0)),
+            _ => tail(&a.0).cmp(&tail(&b.0)).then_with(|| a.0.cmp(&b.0)),
+        }
+    });
     let keys: Vec<&GroupKey> = response.groups.iter().map(|g| &g.key).collect();
     let expected_keys: Vec<&GroupKey> = expected.iter().map(|(k, _)| k).collect();
     assert_eq!(keys, expected_keys, "groups under {:?}", query.within);
@@ -517,4 +552,63 @@ fn a_deltas_journal_too_short_asks_for_a_snapshot() {
     assert!(
         matches!(&deltas[0], Delta::Upsert(item) if item.id == Key(binnacle_group::items::JOURNAL as u64))
     );
+}
+
+/// A small table: rows of three optional integers.
+type Record = [Option<i64>; 3];
+
+#[hegel::test(test_cases = 150)]
+fn a_grouped_table_answers_as_the_engine_does_over_its_rows(tc: TestCase) {
+    let rows: Vec<Record> = tc.draw(
+        gs::vecs(gs::arrays::<_, _, 3>(gs::optional(
+            gs::integers::<i64>().min_value(0).max_value(3),
+        )))
+        .max_size(25),
+    );
+    let table = (0..3).fold(
+        binnacle_memory::MemorySource::<Record>::new(rows.len(), 3),
+        |s, c| s.i64_column(Key(c as u64), move |r: &Record| r[c]),
+    );
+    let table = binnacle_group::GroupedMemory::new(table);
+    let description = Description {
+        fields: vec![
+            ItemField::new(Key(0), "a", Attribute::Categorical),
+            ItemField::new(Key(1), "b", Attribute::Categorical),
+            ItemField::new(Key(2), "n", Attribute::Continuous),
+        ],
+        ..Description::default()
+    };
+    // The same rows as items, as a host would hand them to a store.
+    let mut store = ItemStore::new(description.clone());
+    for (i, row) in rows.iter().enumerate() {
+        let mut item = Item::new(Key(i as u64), 3, 0);
+        for (c, value) in row.iter().enumerate() {
+            item = item
+                .with_values(c, value.map(|n| text(&n.to_string())))
+                .with_scalar(c, value.map(|n| Scalar::Number(n as f64)));
+        }
+        store.upsert(item);
+    }
+    let level = |field: u64, tc: &TestCase| GroupBy::Field {
+        field: Key(field),
+        several: Several::Each,
+        missing: tc.draw(missing()),
+    };
+    let structure = Structure {
+        levels: vec![level(0, &tc), level(1, &tc)],
+        values: vec![
+            AggregateValue::new(None, "count"),
+            AggregateValue::new(Some(Key(2)), "sum"),
+        ],
+        ..Structure::default()
+    };
+    let none = |_: usize, _: usize| None;
+    let mut queries = vec![Query::new(structure)];
+    while let Some(query) = queries.pop() {
+        let answered = table.query(&rows, &description, &none, &query);
+        assert_eq!(answered, store.query(&query));
+        if let Body::Groups(groups) = answered.body {
+            queries.extend(groups.groups.into_iter().map(|g| g.members));
+        }
+    }
 }

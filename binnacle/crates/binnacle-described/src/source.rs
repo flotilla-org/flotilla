@@ -17,6 +17,10 @@ use binnacle_format::{
     FixedOffset, FormatContext, FormatOptions, Role, Timestamp, Value, ValueType, Zone,
     format_stable,
 };
+use binnacle_group::items::{
+    Attribute, Delta, Description, Item, ItemField, ItemId, ItemRead, ItemSource, Journal, Query,
+    RelationField, Response, Version,
+};
 use binnacle_group::{GroupedMemory, Summary, Window, Zones};
 use binnacle_memory::{
     FindCount, FindStep, MemorySource, Moved, PumpSource, TextMatcher, TypedKey, Viewed,
@@ -360,6 +364,22 @@ pub struct DescribedSource {
     held: Option<[bool; 2]>,
     /// How many times the groups were worked out again for changed rows.
     regroups: u64,
+    /// The rows as an Item Source describes them.
+    items: Description,
+    /// Where each of the description's relations is read from.
+    relations: Vec<RelationRead>,
+    /// Which rows changed since which version, for the Item Source's
+    /// deltas.
+    journal: Journal,
+}
+
+/// Where an Item Source relation of a described table is read from: the
+/// first foreign key marked with a Relation that relates the row, or one
+/// unmarked foreign key (a reference column), by its index in the schema.
+#[derive(Clone, Debug)]
+enum RelationRead {
+    Marked(Relation),
+    Key(usize),
 }
 
 /// A verb's run waiting on its subjects' outcomes.
@@ -412,6 +432,9 @@ impl DescribedSource {
             random: std_random,
             held: None,
             regroups: 0,
+            items: Description::default(),
+            relations: Vec::new(),
+            journal: Journal::default(),
         };
         source.open_watch();
         source
@@ -1565,6 +1588,7 @@ impl DescribedSource {
                 .map(|(c, _)| c.key)
                 .collect();
             if !changed.is_empty() {
+                self.journal.changed(self.row_keys[at]);
                 changes.push((at, changed));
             }
         }
@@ -1593,6 +1617,7 @@ impl DescribedSource {
             self.row_keys.push(key);
             self.rows.push(values);
             self.raw.push(row);
+            self.journal.changed(key);
             added.push(key);
         }
         self.grouped.source_mut().appended(&self.rows, &added)
@@ -1616,6 +1641,7 @@ impl DescribedSource {
             let values = std::mem::take(&mut self.rows[at]);
             self.forget_mismatches(&values);
             let key = self.row_keys[at];
+            self.journal.changed(key);
             self.forget_row(key);
             if let Some(unconfirmed) = &mut self.unconfirmed {
                 unconfirmed.remove(&key);
@@ -1749,6 +1775,7 @@ impl DescribedSource {
         }
         self.grouped = GroupedMemory::new(source);
         self.grouped.set_zones(self.zones.clone());
+        self.redescribe();
         // `first` and `last` order by the first date-time column of role
         // `time` where a value names no order.
         let time = (self.columns.iter())
@@ -2218,5 +2245,179 @@ fn column_role(field: &Field) -> Role {
     match roles().any(|r| r == Role::Time) {
         true => Role::Time,
         false => roles().find(|r| *r != Role::None).unwrap_or_default(),
+    }
+}
+
+/// One held row read as an item: its Key is its id, and each column's
+/// value as the In-Memory Table Source reads it (its Stable Text, and its
+/// number or date) its value there.
+struct RowItem<'a> {
+    source: &'a DescribedSource,
+    at: usize,
+}
+
+impl ItemRead for RowItem<'_> {
+    fn id(&self) -> ItemId {
+        self.source.row_keys[self.at]
+    }
+
+    fn values(&self, field: usize) -> Cow<'_, [binnacle_core::Value]> {
+        let Some(field) = self.source.items.fields.get(field) else {
+            return Cow::Borrowed(&[]);
+        };
+        let row = &self.source.rows[self.at];
+        match self.source.grouped.source().value(field.key, row) {
+            binnacle_core::Value::Blank => Cow::Borrowed(&[]),
+            value => Cow::Owned(vec![value]),
+        }
+    }
+
+    fn scalar(&self, field: usize) -> Option<binnacle_core::Scalar> {
+        let field = self.source.items.fields.get(field)?;
+        (self.source.grouped.source()).scalar(field.key, &self.source.rows[self.at])
+    }
+
+    fn related(&self, relation: usize) -> Option<ItemId> {
+        self.source.related(self.at, relation)
+    }
+}
+
+impl DescribedSource {
+    /// Describes the rows again as an Item Source, from the schema and the
+    /// columns: each column a field (a number or a date continuous, the
+    /// rest categorical); the subject's kind, when the schema names one,
+    /// its one kind; and its foreign keys the Relations: the keys marked
+    /// `parent` one relation, those marked `facet-of` another, each read
+    /// from the first such key that relates a row as
+    /// [`DescribedSource::row_related`] reads it, and every other key a
+    /// relation of its own (unmarked, a reference column). A row's related
+    /// item is the row whose primary key the key's values are, when the key
+    /// refers to this table's primary key, or to another table (taken to
+    /// refer to its primary key): a row's Key is a hash
+    /// of its primary-key tuple, so the id is the same whether or not the
+    /// row is held, here or in its own table's source. Every row may have
+    /// changed, so the Item Source's deltas start again.
+    fn redescribe(&mut self) {
+        let fields = (self.columns.iter())
+            .map(|c| {
+                let attribute = match c.expected {
+                    ValueType::Int | ValueType::UInt | ValueType::Number | ValueType::DateTime => {
+                        Attribute::Continuous
+                    }
+                    _ => Attribute::Categorical,
+                };
+                ItemField::new(c.key, c.field.name.clone(), attribute)
+            })
+            .collect();
+        let mut relations = Vec::new();
+        let mut reads = Vec::new();
+        if let Some(schema) = &self.schema {
+            for (i, fk) in schema.foreign_keys.iter().enumerate() {
+                let Some(field) = (fk.fields.first()).and_then(|f| self.column_key(f)) else {
+                    continue;
+                };
+                let read = match &fk.relation {
+                    Some(relation @ (Relation::Parent | Relation::FacetOf)) => {
+                        if reads
+                            .iter()
+                            .any(|r| matches!(r, RelationRead::Marked(m) if m == relation))
+                        {
+                            continue;
+                        }
+                        RelationRead::Marked(relation.clone())
+                    }
+                    _ => RelationRead::Key(i),
+                };
+                relations.push(RelationField {
+                    field,
+                    relation: fk.relation.clone(),
+                    resource: fk.resource.clone(),
+                });
+                reads.push(read);
+            }
+        }
+        let subject = self.schema.as_ref().and_then(|s| s.subject.as_ref());
+        self.items = Description {
+            fields,
+            kinds: subject.and_then(|s| s.kind.clone()).into_iter().collect(),
+            kind: None,
+            relations,
+        };
+        self.relations = reads;
+        self.journal.reset();
+    }
+
+    /// The held row row `at` refers to by the description's relation
+    /// `relation`.
+    fn related(&self, at: usize, relation: usize) -> Option<ItemId> {
+        let schema = self.schema.as_ref()?;
+        let raw = self.raw.get(at)?;
+        let values = |fk: &ForeignKey| -> Option<Vec<Wire>> {
+            let values = (fk.fields.iter())
+                .map(|f| raw.get(f).filter(|v| **v != Wire::Null).cloned())
+                .collect::<Option<Vec<Wire>>>()?;
+            (!values.is_empty()).then_some(values)
+        };
+        let (fk, values) = match self.relations.get(relation)? {
+            RelationRead::Marked(marked) => (schema.foreign_keys.iter())
+                .filter(|fk| fk.relation.as_ref() == Some(marked))
+                .find_map(|fk| Some((fk, values(fk)?)))?,
+            RelationRead::Key(i) => {
+                let fk = schema.foreign_keys.get(*i)?;
+                (fk, values(fk)?)
+            }
+        };
+        // A row's Key is a hash of its primary-key tuple, the same in every
+        // source, so a key naming one names its Key whether or not it is
+        // held, or held here. Only a key on this table's primary key, or on
+        // another table's, names a row.
+        match &fk.resource {
+            None if fk.reference_fields != self.primary => None,
+            None => Some(self.row_ids.stable(&identity(&values))),
+            Some(_) => Some(StableKeys::default().stable(&identity(&values))),
+        }
+    }
+
+    fn row_item(&self, at: usize) -> Item {
+        Item::read(&RowItem { source: self, at }, &self.items)
+    }
+}
+
+/// A Described Table as an Item Source: its held rows are the items, keyed
+/// by their row Keys, and its grouped queries are answered over them by
+/// the shared engine, through the In-Memory Table Source that holds them
+/// ([`GroupedMemory::query`]). Its deltas reach back over the last
+/// [`binnacle_group::items::JOURNAL`] row changes; a new description (a
+/// `table` message, or a new time zone) starts them again.
+impl ItemSource for DescribedSource {
+    fn description(&self) -> &Description {
+        &self.items
+    }
+
+    fn version(&self) -> Version {
+        self.journal.version()
+    }
+
+    fn snapshot(&self, out: &mut Vec<Item>) -> Version {
+        out.clear();
+        out.extend((0..self.rows.len()).map(|at| self.row_item(at)));
+        out.sort_by_key(|item| item.id);
+        self.journal.version()
+    }
+
+    fn deltas(&self, since: Version, out: &mut Vec<Delta>) -> Option<Version> {
+        out.clear();
+        for id in self.journal.since(since)? {
+            out.push(match self.row_at.get(&id) {
+                Some(&at) => Delta::Upsert(self.row_item(at)),
+                None => Delta::Remove(id),
+            });
+        }
+        Some(self.journal.version())
+    }
+
+    fn query(&self, query: &Query) -> Response {
+        let related = |at: usize, relation: usize| self.related(at, relation);
+        self.grouped.query(&self.rows, &self.items, &related, query)
     }
 }

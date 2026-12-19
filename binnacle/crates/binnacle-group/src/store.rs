@@ -99,7 +99,7 @@ impl ItemStore {
     /// item it replaces changes nothing.
     pub fn upsert(&mut self, item: Item) {
         match self.items.binary_search_by_key(&item.id, |i| i.id) {
-            Ok(at) if self.items[at] == item => return,
+            Ok(at) if self.items[at] == item => {}
             Ok(at) => {
                 self.journal.changed(item.id);
                 self.items[at] = item;

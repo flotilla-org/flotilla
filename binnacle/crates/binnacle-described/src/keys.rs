@@ -61,6 +61,13 @@ impl StableKeys {
         self.keys.len()
     }
 
+    /// The Key `identity` has, or would have if interned now: its own hash
+    /// unless a collision gave it another.
+    pub fn stable(&self, identity: &[u8]) -> Key {
+        self.key(identity)
+            .unwrap_or(Key((self.hash)(identity) & !SUMMARY_BIT))
+    }
+
     pub fn key(&self, identity: &[u8]) -> Option<Key> {
         self.keys.get(identity).copied()
     }
