@@ -271,11 +271,25 @@ impl Sessions {
         cause: String,
         now: Timestamp,
     ) -> Result<bool, String> {
+        self.observe_stop(name, activity, cause, None, now)
+    }
+
+    /// [`Self::observe`], with the harness's own notice that it stopped the turn when the hook
+    /// carried one (#4906): the same activity is written again when it brings a notice other than
+    /// the one held.
+    pub fn observe_stop(
+        &self,
+        name: &str,
+        activity: flotilla_state_machines::machines::agent_session::Activity,
+        cause: String,
+        stop: Option<flotilla_state_machines::machines::agent_session::ObservedStop>,
+        now: Timestamp,
+    ) -> Result<bool, String> {
         use flotilla_state_machines::{
             machines::agent_session::{AgentSessionRefusal, Observe},
             WriteError,
         };
-        match self.home.apply(name, Observe { activity, cause }, &MemoryAgentSessionWorld::default(), now) {
+        match self.home.apply(name, Observe { activity, cause, stop }, &MemoryAgentSessionWorld::default(), now) {
             Ok(_) => {
                 let _ = self.observed.send(SessionObserved::Activity(name.to_owned(), activity));
                 Ok(true)

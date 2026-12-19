@@ -79,7 +79,7 @@ impl Log<AgentSession> for Racing {
 }
 
 fn observe(activity: Activity, cause: &str) -> Observe {
-    Observe { activity, cause: cause.into() }
+    Observe { activity, cause: cause.into(), stop: None }
 }
 
 /// A session `s` in a shared log, and a writer of it whose first read another writer's `race`

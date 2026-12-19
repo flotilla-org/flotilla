@@ -1674,6 +1674,8 @@ impl ConvoyVesselWake {
             .filter_map(|change| async move {
                 match change {
                     Ok(AccountChange::Binding { convoy, .. } | AccountChange::Provision { convoy, .. }) => convoy.map(ConvoyWoken::Convoy),
+                    // A reported limit is recorded on a binding, whose change wakes the vessel.
+                    Ok(AccountChange::Limit { .. }) => None,
                     Err(error) => {
                         warn!(%error, "the vessels' account bindings could not be read");
                         None

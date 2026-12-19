@@ -5,8 +5,8 @@ use flotilla_schema::{Code, CodeEnum, Timestamp};
 use flotilla_state_machines::{
     machines::agent_session::{
         Activity, ActivityObservation, AgentSession, AgentSessionEdgeKind, AgentSessionLabel, AgentSessionRefusal, AgentSessionState,
-        Attach, Channel, ChannelPresence, Detach, End, EndReason, Holds, Identify, MemoryAgentSessionWorld, Observe, Receive, Retire,
-        SessionEnd,
+        Attach, Channel, ChannelPresence, Detach, End, EndReason, Holds, Identify, MemoryAgentSessionWorld, Observe, ObservedStop, Receive,
+        Retire, SessionEnd, StopNotice,
     },
     Coded, Diagram, Home, InputRead, Machine, Ref, Transport, Version, WriteError,
 };
@@ -84,7 +84,7 @@ fn codes_and_names_are_pinned() {
 #[test]
 fn mermaid_is_pinned() {
     let head = "---\ntitle: AgentSession\n---\nstateDiagram-v2\n  direction LR\n  [*] --> Live\n";
-    let channel = "  Live --> Live: attach [channel]\n  Live --> Live: detach [channel]\n  Live --> Live: receive\n  Live --> Live: observe [activity, activity_since, activity_cause]\n  Live --> Live: identify [harness, thread_id]\n";
+    let channel = "  Live --> Live: attach [channel]\n  Live --> Live: detach [channel]\n  Live --> Live: receive\n  Live --> Live: observe [activity, activity_since, activity_cause, stop_notice, stop_resets_at]\n  Live --> Live: identify [harness, thread_id]\n";
     let rest = "  Live --> Ended: end [reason]\n  Ended --> Retired: retire\n  Retired --> [*]\n  note right of Retired: the session ended and nothing holds it\n";
     let definition = AgentSession::definition();
     assert_eq!(definition.mermaid(Diagram::Full), format!("{head}{channel}{rest}"));
@@ -217,7 +217,7 @@ fn the_harness_and_thread_are_those_last_identified() {
     h.apply("s", identify("t2"), &channel(None), at(2)).expect("a new thread");
     assert_eq!(state(&h).identity(), Some(("claude-code", "t2")));
     h.apply("s", attach(), &channel(Some(true)), at(3)).expect("attached");
-    h.apply("s", Observe { activity: Activity::Working, cause: "run".into() }, &channel(None), at(4)).expect("observed");
+    h.apply("s", Observe { activity: Activity::Working, cause: "run".into(), stop: None }, &channel(None), at(4)).expect("observed");
     h.apply("s", end(EndReason::Completed), &ended_with(Some(EndReason::Completed)), at(5)).expect("ended");
     assert_eq!(state(&h).identity(), Some(("claude-code", "t2")));
     assert_eq!(h.apply("s", identify("t3"), &channel(None), at(6)).err(), refused(AgentSessionRefusal::AlreadyEnded));
@@ -236,16 +236,28 @@ fn activity_observations_change_only_on_a_real_change(tc: hegel::TestCase) {
         let activity = [Activity::Working, Activity::NeedsInput, Activity::Idle, Activity::Interrupted]
             [tc.draw(gs::integers::<usize>().min_value(0).max_value(3))];
         let cause = format!("event-{}", tc.draw(gs::integers::<u8>().min_value(0).max_value(3)));
+        // A hook carries the harness's stop notice now and then (#4906): one of two notices, with a
+        // reset time or without.
+        let stop = match tc.draw(gs::integers::<u8>().min_value(0).max_value(4)) {
+            0..=2 => None,
+            notice => Some(ObservedStop {
+                notice: format!("You've hit your limit {notice}"),
+                resets_at: tc.draw(gs::booleans()).then(|| at(1_000 + i64::from(notice))),
+            }),
+        };
+        let notice = stop.as_ref().map(|stop| StopNotice { text: stop.notice.as_str().into(), resets_at: stop.resets_at });
         let before = h.get("s").expect("the log reads").unwrap().clone();
-        let result = h.apply("s", Observe { activity, cause: cause.clone() }, &world, at(tick));
-        if before.state().observation().is_some_and(|old| old.activity == activity) {
+        let result = h.apply("s", Observe { activity, cause: cause.clone(), stop }, &world, at(tick));
+        // The same activity is no change, unless it brings a notice other than the one held.
+        if before.state().observation().is_some_and(|old| old.activity == activity && (notice.is_none() || old.stop == notice)) {
             assert_eq!(result.err(), refused(AgentSessionRefusal::UnchangedActivity));
             assert_eq!(h.get("s").expect("the log reads").unwrap(), before);
         } else {
             result.expect("activity changed");
+            // A change writes the notice it was observed with, and clears one it was not.
             assert_eq!(
                 state(&h).observation(),
-                Some(ActivityObservation { activity, activity_since: at(tick), activity_cause: cause.into(), stop: None })
+                Some(ActivityObservation { activity, activity_since: at(tick), activity_cause: cause.into(), stop: notice })
             );
             assert!(h.get("s").expect("the log reads").unwrap().version() > before.version());
         }
@@ -261,10 +273,31 @@ fn activity_observations_change_only_on_a_real_change(tc: hegel::TestCase) {
     assert_eq!(state(&h).observation(), observation);
     let before = h.get("s").expect("the log reads").unwrap().clone();
     assert_eq!(
-        h.apply("s", Observe { activity: Activity::Working, cause: "late".into() }, &world, at(43)).err(),
+        h.apply("s", Observe { activity: Activity::Working, cause: "late".into(), stop: None }, &world, at(43)).err(),
         refused(AgentSessionRefusal::AlreadyEnded)
     );
     assert_eq!(h.get("s").expect("the log reads").unwrap(), before);
+}
+
+// Merge danger (#4906): an Observe edge's arguments, as this build logs them with a stop notice,
+// decode on an older build, whose Observe has no `stop` and ignores it; and an older build's
+// arguments, which carry none, decode here with no notice.
+#[test]
+fn observe_arguments_read_across_builds() {
+    #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct OlderObserve {
+        activity: Activity,
+        cause: String,
+    }
+    let limits = &flotilla_schema::INLINE_LIMITS;
+    let stop = ObservedStop { notice: "You've hit your weekly limit · resets Dec 20, 6pm (UTC)".into(), resets_at: Some(at(9)) };
+    let newer = Observe { activity: Activity::Idle, cause: "StopFailure".into(), stop: Some(stop) };
+    let bytes = flotilla_cbor::to_vec(&newer, limits).expect("encode");
+    let read: OlderObserve = flotilla_cbor::from_slice(&bytes, limits).expect("an older build decodes the newer edge");
+    assert_eq!(read, OlderObserve { activity: Activity::Idle, cause: "StopFailure".into() });
+    let older = flotilla_cbor::to_vec(&OlderObserve { activity: Activity::Working, cause: "PreToolUse".into() }, limits).expect("encode");
+    let read: Observe = flotilla_cbor::from_slice(&older, limits).expect("this build decodes the older edge");
+    assert_eq!(read, Observe { activity: Activity::Working, cause: "PreToolUse".into(), stop: None });
 }
 
 // Behaviour (#4906): the harness's stop notice is observed data the state keeps beside its

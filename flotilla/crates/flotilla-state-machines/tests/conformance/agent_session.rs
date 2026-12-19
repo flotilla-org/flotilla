@@ -96,7 +96,7 @@ impl Conformance for SessionConformance {
                     "Interrupted" => Activity::Interrupted,
                     other => panic!("activity {other}"),
                 };
-                outcome(home.apply(NAME, Observe { activity, cause: text(&o["cause"]).into() }, &world, tick(number(&o["at"]))))
+                outcome(home.apply(NAME, Observe { activity, cause: text(&o["cause"]).into(), stop: None }, &world, tick(number(&o["at"]))))
             }
             "Receive" => {
                 let transport = match text(&o["transport"]) {
