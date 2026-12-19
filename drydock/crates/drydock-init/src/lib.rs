@@ -83,9 +83,8 @@ pub mod scsi {
 
     /// The block device name (`sdb`) of the disk at `lun` in `devices`, a
     /// directory laid out as [`DEVICES`]; none until the disk has one. A VM
-    /// has one SCSI controller, so two disks at one LUN is an error.
+    /// has one SCSI controller, so the LUN alone names the disk.
     pub fn disk_at(devices: &Path, lun: u32) -> io::Result<Option<String>> {
-        let mut found = None;
         for entry in std::fs::read_dir(devices)? {
             let entry = entry?;
             let name = entry.file_name();
@@ -98,18 +97,13 @@ pub mod scsi {
             if at != lun {
                 continue;
             }
-            let disk = match std::fs::read_dir(entry.path().join("block")) {
-                Ok(mut disks) => disks.next().transpose()?.map(|disk| disk.file_name().to_string_lossy().into_owned()),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-                Err(e) => return Err(e),
+            return match std::fs::read_dir(entry.path().join("block")) {
+                Ok(mut disks) => Ok(disks.next().transpose()?.map(|disk| disk.file_name().to_string_lossy().into_owned())),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e),
             };
-            if let Some(disk) = disk
-                && found.replace(disk).is_some()
-            {
-                return Err(io::Error::other(format!("two SCSI disks are at LUN {lun}")));
-            }
         }
-        Ok(found)
+        Ok(None)
     }
 }
 
@@ -688,8 +682,7 @@ mod tests {
 
     // Each disk is found by its LUN whatever name Linux gave it, as sysfs
     // lists SCSI devices (hosts and targets beside them): names are dealt
-    // to LUNs in any order, a disk with no block device yet is not found,
-    // and two disks at one LUN are refused.
+    // to LUNs in any order, and a disk with no block device yet is not found.
     #[hegel::test]
     fn disks_are_found_by_lun_whatever_their_name(tc: hegel::TestCase) {
         let devices = tempfile::tempdir().unwrap();
@@ -713,12 +706,6 @@ mod tests {
             assert_eq!(&scsi::disk_at(devices.path(), lun as u32).unwrap(), name);
         }
         assert_eq!(scsi::disk_at(devices.path(), count).unwrap(), None);
-        std::fs::create_dir_all(devices.path().join("1:0:0:0/block/sde")).unwrap();
-        if expected[0].is_some() {
-            assert!(scsi::disk_at(devices.path(), 0).is_err(), "two disks at LUN 0 are refused");
-        } else {
-            assert_eq!(scsi::disk_at(devices.path(), 0).unwrap().as_deref(), Some("sde"));
-        }
     }
 
     // A builder's job survives its command line, which carries the Hyper-V

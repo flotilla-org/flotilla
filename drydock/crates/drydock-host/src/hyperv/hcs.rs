@@ -60,10 +60,10 @@ fn wide(text: &str) -> Vec<u16> {
     debug_assert!(!text.contains('\0'), "an HCS string holds a NUL: {text:?}");
     text.encode_utf16().chain(Some(0)).collect()
 }
-fn wide_path(path: &Path) -> Vec<u16> {
+pub(super) fn wide_path(path: &Path) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
     let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
-    debug_assert!(!wide.contains(&0), "an HCS path holds a NUL: {}", path.display());
+    debug_assert!(!wide.contains(&0), "a Windows path holds a NUL: {}", path.display());
     wide.into_iter().chain(Some(0)).collect()
 }
 /// The text of a NUL-terminated UTF-16 string HCS owns.

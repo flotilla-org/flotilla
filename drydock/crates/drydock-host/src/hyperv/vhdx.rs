@@ -7,6 +7,7 @@
 //! References: `CreateVirtualDisk` in
 //! <https://learn.microsoft.com/en-us/windows/win32/api/virtdisk/nf-virtdisk-createvirtualdisk>,
 //! and the VHD footer in the Virtual Hard Disk Image Format Specification.
+use super::hcs::wide_path;
 use std::{
     fs::OpenOptions,
     io::{self, Write},
@@ -46,12 +47,12 @@ pub fn empty(out: &Path, size: u64) -> io::Result<()> {
 /// names by its absolute path: every block reads from the parent until the
 /// VM writes it. The parent must not be written after, or it no longer matches.
 pub fn differencing(parent: &Path, out: &Path) -> io::Result<()> {
-    let parent = wide(&std::path::absolute(parent)?);
+    let parent = wide_path(&std::path::absolute(parent)?);
     create(out, CREATE_VIRTUAL_DISK_PARAMETERS_0_1 { ParentPath: parent.as_ptr(), ..Default::default() })
 }
 
 fn create(out: &Path, version2: CREATE_VIRTUAL_DISK_PARAMETERS_0_1) -> io::Result<()> {
-    let path = wide(out);
+    let path = wide_path(out);
     let kind = VIRTUAL_STORAGE_TYPE { DeviceId: VIRTUAL_STORAGE_TYPE_DEVICE_VHDX, VendorId: VIRTUAL_STORAGE_TYPE_VENDOR_MICROSOFT };
     let parameters = CREATE_VIRTUAL_DISK_PARAMETERS {
         Version: CREATE_VIRTUAL_DISK_VERSION_2,
@@ -80,11 +81,6 @@ fn create(out: &Path, version2: CREATE_VIRTUAL_DISK_PARAMETERS_0_1) -> io::Resul
     // SAFETY: the handle CreateVirtualDisk opened, closed once.
     unsafe { CloseHandle(handle) };
     Ok(())
-}
-
-fn wide(path: &Path) -> Vec<u16> {
-    use std::os::windows::ffi::OsStrExt;
-    path.as_os_str().encode_wide().chain(Some(0)).collect()
 }
 
 /// The raw image at `raw` (whole 512-byte sectors) made the fixed VHD
