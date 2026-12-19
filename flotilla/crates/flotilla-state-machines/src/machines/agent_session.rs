@@ -51,22 +51,39 @@ pub enum EndReason {
 }
 
 /// The latest hook observation; absent until a hook reports activity.
-#[derive(Clone, Debug, PartialEq, Eq, Stored)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActivityObservation {
     pub activity: Activity,
     pub activity_since: Timestamp,
     pub activity_cause: Text,
+    /// The harness's own notice that it stopped the turn, when the hook carried one.
+    pub stop: Option<StopNotice>,
+}
+
+/// A harness's own notice that it stopped its turn on an error (#4906), as it reported it: Claude
+/// Code's `StopFailure` hook, such as a usage limit's "You've hit your weekly limit · resets Dec 20,
+/// 6pm (UTC)". Read from the harness, never inferred from a quiet session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StopNotice {
+    /// The notice's text, as the harness wrote it.
+    pub text: Text,
+    /// When the limit the notice names resets, where the notice states it.
+    pub resets_at: Option<Timestamp>,
 }
 
 states! {
     /// Lifecycle labels are Live, Ended and Retired; activity, the harness and
-    /// the harness's thread id are observed data, absent until observed.
+    /// the harness's thread id are observed data, absent until observed. The `stop_*` fields are
+    /// the harness's own notice that it stopped its turn ([`StopNotice`]), absent unless the
+    /// activity was observed with one.
     pub enum AgentSessionState => AgentSessionLabel {
         Live {
             channel: Channel,
             activity: Option<Activity>,
             activity_since: Option<Timestamp>,
             activity_cause: Option<Text>,
+            stop_notice: Option<Text>,
+            stop_resets_at: Option<Timestamp>,
             harness: Option<Text>,
             thread_id: Option<Text>,
         } = "li",
@@ -75,6 +92,8 @@ states! {
             activity: Option<Activity>,
             activity_since: Option<Timestamp>,
             activity_cause: Option<Text>,
+            stop_notice: Option<Text>,
+            stop_resets_at: Option<Timestamp>,
             harness: Option<Text>,
             thread_id: Option<Text>,
         } = "en",
@@ -85,6 +104,8 @@ states! {
             activity: Option<Activity>,
             activity_since: Option<Timestamp>,
             activity_cause: Option<Text>,
+            stop_notice: Option<Text>,
+            stop_resets_at: Option<Timestamp>,
             harness: Option<Text>,
             thread_id: Option<Text>,
         } = "re",
@@ -93,23 +114,36 @@ states! {
 
 impl AgentSessionState {
     pub fn observation(&self) -> Option<ActivityObservation> {
-        let (activity, activity_since, activity_cause) = match self {
-            Self::Live { activity, activity_since, activity_cause, .. }
-            | Self::Ended { activity, activity_since, activity_cause, .. }
-            | Self::Retired { activity, activity_since, activity_cause, .. } => (activity, activity_since, activity_cause),
+        let (activity, activity_since, activity_cause, stop_notice, stop_resets_at) = match self {
+            Self::Live { activity, activity_since, activity_cause, stop_notice, stop_resets_at, .. }
+            | Self::Ended { activity, activity_since, activity_cause, stop_notice, stop_resets_at, .. }
+            | Self::Retired { activity, activity_since, activity_cause, stop_notice, stop_resets_at, .. } => {
+                (activity, activity_since, activity_cause, stop_notice, stop_resets_at)
+            }
         };
-        Some(ActivityObservation { activity: (*activity)?, activity_since: (*activity_since)?, activity_cause: activity_cause.clone()? })
+        let stop = stop_notice.as_ref().map(|text| StopNotice { text: text.clone(), resets_at: *stop_resets_at });
+        Some(ActivityObservation {
+            activity: (*activity)?,
+            activity_since: (*activity_since)?,
+            activity_cause: activity_cause.clone()?,
+            stop,
+        })
     }
 
     pub fn with_observation(mut self, observation: Option<ActivityObservation>) -> Self {
-        let (activity, activity_since, activity_cause) = match &mut self {
-            Self::Live { activity, activity_since, activity_cause, .. }
-            | Self::Ended { activity, activity_since, activity_cause, .. }
-            | Self::Retired { activity, activity_since, activity_cause, .. } => (activity, activity_since, activity_cause),
+        let (activity, activity_since, activity_cause, stop_notice, stop_resets_at) = match &mut self {
+            Self::Live { activity, activity_since, activity_cause, stop_notice, stop_resets_at, .. }
+            | Self::Ended { activity, activity_since, activity_cause, stop_notice, stop_resets_at, .. }
+            | Self::Retired { activity, activity_since, activity_cause, stop_notice, stop_resets_at, .. } => {
+                (activity, activity_since, activity_cause, stop_notice, stop_resets_at)
+            }
         };
+        let stop = observation.as_ref().and_then(|o| o.stop.clone());
         *activity = observation.as_ref().map(|o| o.activity);
         *activity_since = observation.as_ref().map(|o| o.activity_since);
         *activity_cause = observation.map(|o| o.activity_cause);
+        *stop_resets_at = stop.as_ref().and_then(|stop| stop.resets_at);
+        *stop_notice = stop.map(|stop| stop.text);
         self
     }
 
@@ -126,11 +160,29 @@ impl AgentSessionState {
     }
 
     pub fn live(channel: Channel) -> Self {
-        Self::Live { channel, activity: None, activity_since: None, activity_cause: None, harness: None, thread_id: None }
+        Self::Live {
+            channel,
+            activity: None,
+            activity_since: None,
+            activity_cause: None,
+            stop_notice: None,
+            stop_resets_at: None,
+            harness: None,
+            thread_id: None,
+        }
     }
 
     pub fn ended(reason: EndReason) -> Self {
-        Self::Ended { reason, activity: None, activity_since: None, activity_cause: None, harness: None, thread_id: None }
+        Self::Ended {
+            reason,
+            activity: None,
+            activity_since: None,
+            activity_cause: None,
+            stop_notice: None,
+            stop_resets_at: None,
+            harness: None,
+            thread_id: None,
+        }
     }
 
     /// The channel, while Live.
@@ -450,6 +502,7 @@ impl Machine for AgentSession {
                                 activity: edge.activity,
                                 activity_since: h.now(),
                                 activity_cause: edge.cause.as_str().into(),
+                                stop: None,
                             }))
                             .with_identity_of(&state)
                     }),
@@ -469,11 +522,15 @@ impl Machine for AgentSession {
                         _ => Ok(()),
                     })
                     .effect(|_, state, edge| match state {
-                        AgentSessionState::Live { channel, activity, activity_since, activity_cause, .. } => AgentSessionState::Live {
+                        AgentSessionState::Live {
+                            channel, activity, activity_since, activity_cause, stop_notice, stop_resets_at, ..
+                        } => AgentSessionState::Live {
                             channel,
                             activity,
                             activity_since,
                             activity_cause,
+                            stop_notice,
+                            stop_resets_at,
                             harness: Some(edge.harness.as_str().into()),
                             thread_id: Some(edge.thread_id.as_str().into()),
                         },
@@ -492,9 +549,25 @@ impl Machine for AgentSession {
             )
             .edge(EdgeDef::<Self, Retire>::new().from([Ended]).to([Retired]).gate("ended, and nothing holds it", gate_retire).effect(
                 |_, state, _| match state {
-                    AgentSessionState::Ended { reason, activity, activity_since, activity_cause, harness, thread_id } => {
-                        AgentSessionState::Retired { reason, activity, activity_since, activity_cause, harness, thread_id }
-                    }
+                    AgentSessionState::Ended {
+                        reason,
+                        activity,
+                        activity_since,
+                        activity_cause,
+                        stop_notice,
+                        stop_resets_at,
+                        harness,
+                        thread_id,
+                    } => AgentSessionState::Retired {
+                        reason,
+                        activity,
+                        activity_since,
+                        activity_cause,
+                        stop_notice,
+                        stop_resets_at,
+                        harness,
+                        thread_id,
+                    },
                     other => other,
                 },
             ))

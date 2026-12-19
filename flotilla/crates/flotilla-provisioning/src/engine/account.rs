@@ -28,7 +28,7 @@ use flotilla_resources::account_access::{
 use flotilla_resources::engine_records::{KindRecords, LogPosition, Record, Since, Ticks, WriteError as RecordWriteError};
 use flotilla_resources::ownership::{OwnerRule, Ownership};
 use flotilla_resources::CONVOY_LABEL;
-use flotilla_schema::{Identity, Kind, KindCode, NewChange, Ref, State, Text, Timestamp};
+use flotilla_schema::{Identity, Kind, KindCode, NewChange, Records, Ref, State, Text, Timestamp};
 use flotilla_schema_sqlite::{stream::Service, Write};
 use flotilla_state_machines::{EdgeEventOf, Home, InputRead, Log, LogError, Machine, Resource, StoredState, Version, WriteError};
 use futures::stream::BoxStream;
@@ -237,6 +237,8 @@ pub fn binding_spec(old: &AccountBindingSpec) -> BindingSpec {
         exclusions: old.exclusions.iter().map(|(name, reason)| (name.clone(), reason.into())).collect(),
         selection: old.selection.clone(),
         epochs: old.epochs.clone(),
+        // The old shape records no limits.
+        limits: Records::new(),
         opened_at: old.opened_at,
     }
 }
