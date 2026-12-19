@@ -1,0 +1,2065 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Presentations prototype, fourth pass (#967)</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<!--
+  PROTOTYPE, throwaway (#953; passes two to four #967). Non-normative, not part of the build. Map #954.
+  Fourth pass: favourite Presentations as icons at the top; the Adjust sheet
+  edits the Presentation it was opened from, one block per level (what, then
+  how it looks); every level is "Then group by" a field, convoy included.
+  Question: with #960, #965 and #966 decided, does the model still feel right?
+
+  Everything on screen is one Presentation: plain data naming an Item Source, a
+  Structure (filter, levels, sort) and the Profiles chosen at each scope. The
+  data panel (top left) shows the Presentation, the ladder each resolved setting
+  came from, and the view state, which is kept apart from it.
+
+  - Structure levels: each groups by one categorical field (project, convoy,
+    status, host, kind, or spend in bands); a Scatter level places by three
+    continuous ones (x, y, size). Convoy comes from the parent relation. A Group fetches only
+    its aggregates; its members (its narrowed source) are built lazily once the
+    group is big enough on screen, within one budget per window, and paged.
+  - Named Presentations: favourites as icons at the top, "…" for the full
+    list, Save as, Update, Revert and Adjust (key a).
+  - Profiles: one ladder (built-in, source, shared, area, instance), look
+    only. The ‹ › switchers on a group's title and an open item's card cap
+    are the instance rung; the sheet's per-level switchers are the area rung.
+    Faded = inherited, * = edited here.
+  - Item Views: a registry by kind with families (agent uses vessel's views)
+    and a generic fallback from the description (terminal and workspace have
+    no views of their own). The Layout limits what can be picked: Index rows
+    stay rows. Press v to label each Item View.
+  - Items: a mixed source with facet-address ids; the sheet's kinds filter it.
+    Group by Host shows convoys spanning hosts (several values) and the
+    Settings workspace (no value), with switchable policies.
+  - Open: click flies in and resolves the best workspace by walking up the
+    address (see the toast). Right-click for "open as its own workspace" and
+    "open in split". Opening a Group zooms into its narrowed source.
+  - Scatter: channels bound to aggregates, with an N/A strip.
+
+  The workspaces, statuses and terminal text are made up and tick on a timer.
+  Run: open docs/design/presentations-prototype.html in a browser. No network.
+-->
+<style>
+:root{
+  color-scheme:dark;
+  --bg:#0f1012; --panel:#202227; --panel2:#25282e; --line:#33363d;
+  --text:#d7d9de; --dim:#8a8f99; --faint:#5d626b;
+  --proto-bg:#f4f1e8; --proto-fg:#1f1f1f; --proto-dim:#5a564c; --proto-line:#d6d0c2;
+  --ui:system-ui,-apple-system,"Segoe UI",sans-serif; --mono:ui-monospace,Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--text);font:13px var(--ui);overflow:hidden}
+#scene{position:fixed;inset:0;width:100vw;height:100vh;display:block;touch-action:none;cursor:grab}
+#scene.dragging{cursor:grabbing}
+#scene.hot{cursor:pointer}
+
+.glass{
+  position:relative;isolation:isolate;color:#eef0f4;
+  background:linear-gradient(180deg,rgba(255,255,255,.11),rgba(255,255,255,.025) 62%),rgba(24,26,32,.42);
+  -webkit-backdrop-filter:blur(18px) saturate(180%);backdrop-filter:blur(18px) saturate(180%);
+  border:1px solid rgba(255,255,255,.16);border-radius:999px;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.32),inset 0 -1px 1px rgba(255,255,255,.05),
+             0 12px 32px -10px rgba(0,0,0,.65),0 1px 2px rgba(0,0,0,.35);
+}
+.glass::before{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;z-index:-1;
+  background:radial-gradient(80% 130% at 18% -40%,rgba(255,255,255,.24),transparent 58%)}
+.dock{position:fixed;display:flex;gap:8px;align-items:center;z-index:10}
+#dock-bc{left:50%;transform:translateX(-50%);bottom:calc(18px + env(safe-area-inset-bottom,0px))}
+#dock-surf{left:50%;transform:translateX(-50%);bottom:calc(66px + env(safe-area-inset-bottom,0px))}
+#dock-bl{left:18px;bottom:calc(18px + env(safe-area-inset-bottom,0px))}
+#dock-br{right:18px;bottom:calc(18px + env(safe-area-inset-bottom,0px))}
+#dock-tc{left:50%;transform:translateX(-50%);top:16px}
+#sheet{position:fixed;right:16px;top:64px;bottom:16px;width:372px;z-index:19;border-radius:18px;overflow:auto;padding:4px 16px 16px;color:#eef0f4;font-size:12.5px}
+#sheet[hidden]{display:none}
+#sheet h3{font:600 11px var(--ui);color:#aab0ba;text-transform:uppercase;letter-spacing:.07em;margin:18px 0 6px;display:flex;align-items:center;gap:8px}
+#sheet h3 small{text-transform:none;letter-spacing:0;font-weight:400;color:#8a8f99}
+#sheet .row{display:grid;grid-template-columns:104px 1fr;gap:3px 8px;align-items:center;margin:5px 0}
+#sheet select,#sheet input[type=text]{background:#0008;color:#eef0f4;border:1px solid #ffffff30;border-radius:8px;font:12px var(--ui);padding:5px 7px;min-width:0}
+#sheet .org{grid-column:2;color:#9aa0aa;font-size:11px;margin-top:-1px}
+#sheet .org.top{color:#ffd76a}
+#sheet .chips{display:flex;flex-wrap:wrap;gap:4px}
+#sheet .chip{appearance:none;border:1px solid #ffffff2e;border-radius:999px;padding:4px 10px;font:12px var(--ui);cursor:pointer;background:none;color:inherit}
+#sheet .chip small{opacity:.65}
+#sheet .chip[aria-pressed=true]{background:#f2f4f8e6;color:#16171b;border-color:transparent}
+#sheet .chip.empty{opacity:.4}
+#sheet .sw{background:#0003;border-radius:999px;display:inline-flex;width:max-content}
+#sheet .sw .btn{height:30px}
+#sheet .note{color:#9aa0aa;font-size:11.5px;line-height:1.45;margin:4px 0}
+#sheet .note.warn{color:#ffd76a}
+#sheet .close{position:sticky;top:0;display:flex;justify-content:space-between;align-items:center;padding:10px 0 2px;background:transparent}
+#sheet .close b{font-size:14px}
+#gsw{position:fixed;z-index:9;display:none;transform:scale(.9);transform-origin:left top}
+#gsw.on{display:flex}
+#viewPill .lvl{color:#aab0ba}
+#viewPill .ico{width:38px;padding:0;justify-content:center;font-size:16px;position:relative}
+#viewPill .ico[aria-pressed=true]{background:#f2f4f8e6;color:#16171b}
+#viewPill .ico .ed{position:absolute;right:5px;top:3px;margin:0;font-size:13px;color:#c08a00}
+#viewPill .cur{font-weight:600;padding:0 6px 0 4px;white-space:nowrap}
+#viewPill .cur .ed{margin-left:1px}
+#sheet .blk{border:1px solid #ffffff1c;border-radius:12px;padding:2px 10px 8px;margin:10px 0;background:#ffffff06}
+#sheet .blk h3{margin-top:10px}
+#sheet .sub{font:600 10.5px var(--ui);color:#8a8f99;text-transform:uppercase;letter-spacing:.06em;margin:10px 0 2px}
+#dock-tr{right:18px;top:16px}
+.btn{appearance:none;border:0;background:none;color:inherit;font:500 13px/1 var(--ui);height:36px;padding:0 15px;
+  border-radius:999px;cursor:pointer;display:inline-flex;align-items:center;gap:7px;white-space:nowrap}
+.btn:hover{background:rgba(255,255,255,.08)}
+.btn:focus-visible{outline:2px solid #fff;outline-offset:-3px}
+.btn .car{opacity:.6;font-size:10px}
+.btn b{font-weight:600}
+.pair{display:flex;padding:0}
+.pair .btn{width:40px;padding:0;justify-content:center;font-size:15px}
+.seg{display:flex;padding:3px;gap:1px}
+.seg .btn{height:30px;padding:0 12px}
+.seg .btn[aria-pressed=true]{background:rgba(242,244,248,.9);color:#16171b}
+#kinds .btn.empty{opacity:.38}
+#kinds .btn small{opacity:.65;font-weight:400}
+#search{display:flex;align-items:center;height:36px;padding:0 6px 0 14px;gap:8px;width:210px}
+#search input{flex:1;min-width:0;background:none;border:0;outline:0;color:inherit;font:13px var(--ui)}
+#search input::placeholder{color:#b9bdc6}
+kbd{font:11px var(--mono);border:1px solid rgba(255,255,255,.25);border-radius:5px;padding:1px 6px;color:#cfd3da}
+.badge{background:rgba(242,197,92,.9);color:#1b1b1b;border-radius:999px;font:600 10px/16px var(--ui);padding:0 6px}
+/* the one switcher, used at every scope */
+.sw{display:flex;align-items:center;padding:0 2px}
+.sw .lvl{padding:0 2px 0 12px;color:#aab0ba;font-size:12px;white-space:nowrap}
+.sw .btn{padding:0 8px}
+.sw .nm{font-weight:600;min-width:52px;justify-content:center}
+.sw .nm.inh{opacity:.5;font-weight:500;font-style:italic}
+.sw .ed{color:#ffd76a;margin-left:-5px}
+.sw .sep{width:1px;height:18px;background:rgba(255,255,255,.18);margin:0 2px}
+.menu{position:fixed;z-index:30;border-radius:16px;padding:6px;min-width:230px;max-width:420px;display:grid;gap:1px;max-height:80vh;overflow:auto}
+.menu .mi{appearance:none;border:0;background:none;color:inherit;font:13px var(--ui);text-align:left;padding:8px 12px;border-radius:10px;
+  cursor:pointer;display:flex;align-items:center;gap:10px}
+.menu .mi:hover,.menu .mi:focus-visible{background:rgba(255,255,255,.1);outline:0}
+.menu .mi[disabled]{opacity:.45;cursor:default}
+.menu .ck{width:14px;flex:none;text-align:center}
+.menu .mh{padding:8px 12px 4px;color:#aab0ba;font-size:12px}
+.menu .sep{height:1px;background:rgba(255,255,255,.12);margin:4px 8px}
+.menu .note{color:#9aa0aa;font-size:11px;margin-left:auto;padding-left:12px}
+.menu .fld{display:grid;grid-template-columns:96px 1fr;gap:2px 8px;align-items:center;padding:5px 10px}
+.menu .fld .org{grid-column:2;color:#9aa0aa;font-size:11px}
+.menu .fld .org.top{color:#ffd76a}
+.menu select,.menu input{background:#0008;color:#eef0f4;border:1px solid #ffffff30;border-radius:8px;font:12px var(--ui);padding:5px 7px;min-width:0}
+.menu .inrow{display:flex;gap:6px;padding:6px 10px}
+.menu .inrow input{flex:1}
+#opencap{position:fixed;left:50%;transform:translateX(-50%);top:64px;z-index:10;display:none;align-items:center;padding:0 4px;max-width:calc(100vw - 40px)}
+#opencap.on{display:flex}
+#opencap .t{padding:0 10px;max-width:40vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#opencap .t small{color:#aab0ba}
+#lbnav{position:fixed;z-index:12;display:none;transform:translateX(-50%)}
+#lbnav.on{display:flex}
+#toast{position:fixed;left:50%;transform:translateX(-50%);bottom:118px;z-index:15;border-radius:14px;padding:10px 16px;max-width:min(720px,90vw);
+  font-size:12.5px;line-height:1.5;display:none}
+#toast.on{display:block}
+#toast b{font-weight:600}
+#toast small{color:#b9bdc6;display:block}
+
+.proto{font:12px var(--ui);color:var(--proto-fg)}
+#data{position:fixed;left:16px;top:16px;width:360px;max-width:calc(100vw - 32px);max-height:calc(100vh - 130px);overflow:auto;
+  background:var(--proto-bg);border:1px solid var(--proto-line);border-radius:10px;box-shadow:0 8px 28px #0009;z-index:20}
+#data summary{cursor:pointer;padding:9px 12px;font-weight:600;list-style:none;display:flex;gap:8px;align-items:baseline;position:sticky;top:0;background:var(--proto-bg);z-index:1}
+#data summary::-webkit-details-marker{display:none}
+#data summary .tag{background:#1f1f1f;color:var(--proto-bg);border-radius:4px;padding:1px 6px;font-size:11px}
+#data summary .tw{margin-left:auto;color:var(--proto-dim);font-weight:400}
+#data[open] summary .tw::after{content:"hide"} #data:not([open]) summary .tw::after{content:"show"}
+#data .sec{padding:0 12px 10px}
+#data h4{margin:10px 0 4px;font-size:12px}
+#data h4 small{font-weight:400;color:var(--proto-dim)}
+#json,#vstate,#srcdesc{font:11px/1.45 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;margin:0;border-radius:6px}
+#json{background:#fffdf7;border:1px solid var(--proto-line);padding:6px 0;overflow:auto;max-height:300px}
+#json .jl{padding:0 8px}
+#json .jl.chg{animation:chg 2.2s ease-out}
+@keyframes chg{0%,35%{background:#ffd76a}100%{background:transparent}}
+#json .k{color:#7a5a1f} #json .s{color:#2f6b3a} #json .n{color:#8a3b8f} #json .b{color:#2b55a6}
+#ladder{font:11px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;margin:0;border-radius:8px;background:#0005;border:1px solid #ffffff1c;padding:8px;color:#d7d9de}
+#ladder .r{color:#c9a8ff} #ladder .hd{font-weight:700;color:#fff} #ladder .dim{color:#9aa0aa}
+#vstate,#srcdesc{color:var(--proto-dim);background:#efe9dc;border:1px dashed var(--proto-line);padding:6px 8px}
+#log{font:11px/1.45 var(--mono);margin:0;padding:0;list-style:none}
+#log li{padding:3px 0;border-top:1px solid var(--proto-line)}
+#log li b{font-family:var(--ui);font-weight:600}
+#log li span{display:block;color:var(--proto-dim);overflow-wrap:anywhere}
+#data .help{color:var(--proto-dim);line-height:1.5}
+#data .help kbd{color:inherit;border-color:#bbb}
+@media (prefers-reduced-motion:reduce){#json .jl.chg{animation:none;background:#ffd76a}}
+</style>
+
+<canvas id="scene" aria-label="Overview surface"></canvas>
+
+<details id="data" class="proto" open>
+  <summary><span class="tag">PROTOTYPE, throwaway (#967)</span> Presentation data <span class="tw"></span></summary>
+  <div class="sec">
+    <p class="help">Click flies in and opens the best workspace (toast). Right-click an item or group for its actions.
+      Click a group to zoom into its narrowed source. <kbd>Esc</kbd> pulls back, <kbd>←</kbd>/<kbd>→</kbd> step,
+      <kbd>1</kbd>–<kbd>7</kbd> top-level Layouts, <kbd>a</kbd> Adjust, <kbd>v</kbd> label Item Views, <kbd>/</kbd> search, <kbd>f</kbd> fit.</p>
+    <h4>Presentation <small>every control edits this</small></h4>
+    <pre id="json"></pre>
+    <h4>Presentation Actions <small>latest first</small></h4>
+    <ul id="log"></ul>
+    <h4>View state <small>not part of the Presentation</small></h4>
+    <pre id="vstate"></pre>
+    <h4>Item Source description <small>what the client knows</small></h4>
+    <pre id="srcdesc"></pre>
+  </div>
+</details>
+
+<div id="dock-tc" class="dock">
+  <div class="glass sw" id="viewPill"></div>
+  <div class="glass seg" id="scope" role="group" aria-label="Scope">
+    <button class="btn" data-scope="all">All</button>
+    <button class="btn" data-scope="needs-you">Needs you</button>
+    <button class="btn" data-scope="working">Working</button>
+  </div>
+</div>
+<div id="dock-tr" class="dock">
+  <label class="glass" id="search"><span aria-hidden="true">⌕</span><input id="q" placeholder="Search" autocomplete="off" spellcheck="false"><kbd>/</kbd></label>
+  <button class="glass btn icon" id="moreBtn" aria-label="More" style="width:38px;padding:0;justify-content:center">⋯</button>
+</div>
+<aside id="sheet" class="glass" aria-label="Adjust this Presentation" hidden>
+  <div class="close"><b id="sheetTitle">Adjust this Presentation</b><button class="btn" id="sheetClose" aria-label="Close">✕</button></div>
+  <div id="sheetBody"></div>
+  <h3>Resolved settings <small>field = value ← rung</small></h3>
+  <pre id="ladder"></pre>
+</aside>
+<div id="gsw" class="glass sw" aria-label="Group Profile"></div>
+<div id="opencap" class="glass" aria-live="polite"></div>
+<div id="toast" class="glass" role="status" aria-live="polite"></div>
+<div id="lbnav" class="glass">
+  <button class="btn" id="lbPrev">‹ Previous</button>
+  <button class="btn" id="lbNext">Next ›</button>
+  <button class="btn" id="lbClose">Close</button>
+</div>
+
+<div id="dock-bl" class="dock">
+  <div class="glass pair">
+    <button class="btn" id="pauseBtn" aria-label="Pause motion" title="Pause motion">❚❚</button>
+    <button class="btn" id="fsBtn" aria-label="Fullscreen" title="Fullscreen">⤢</button>
+  </div>
+</div>
+<div id="dock-br" class="dock">
+  <div class="glass pair">
+    <button class="btn" id="zoomOut" aria-label="Zoom out" title="Zoom out">−</button>
+    <button class="btn" id="fitBtn" aria-label="Fit all" title="Fit all (f)" style="width:auto;padding:0 12px;font-size:13px">Fit</button>
+    <button class="btn" id="zoomIn" aria-label="Zoom in" title="Zoom in">+</button>
+  </div>
+</div>
+
+<script>
+'use strict';
+// =====================================================================
+// small helpers
+// =====================================================================
+const $=id=>document.getElementById(id);
+const clamp=(v,a,b)=>v<a?a:v>b?b:v;
+const lerp=(a,b,t)=>a+(b-a)*t;
+const easeOut=t=>1-Math.pow(1-t,3);
+const add=(a,b)=>[a[0]+b[0],a[1]+b[1],a[2]+b[2]];
+const sub=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]];
+const mul=(a,k)=>[a[0]*k,a[1]*k,a[2]*k];
+const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+const norm=a=>{const l=Math.hypot(a[0],a[1],a[2])||1;return [a[0]/l,a[1]/l,a[2]/l]};
+const vlerp=(a,b,t)=>[lerp(a[0],b[0],t),lerp(a[1],b[1],t),lerp(a[2],b[2],t)];
+function rotY(v,b){const c=Math.cos(b),s=Math.sin(b);return [v[0]*c-v[2]*s,v[1],v[0]*s+v[2]*c]}
+function rotX(v,a){const c=Math.cos(a),s=Math.sin(a);return [v[0],v[1]*c-v[2]*s,v[1]*s+v[2]*c]}
+const angDiff=(a,b)=>{let d=(b-a)%(2*Math.PI);if(d>Math.PI)d-=2*Math.PI;if(d<-Math.PI)d+=2*Math.PI;return d};
+function hash(s){let h=2166136261;for(let i=0;i<s.length;i++){h^=s.charCodeAt(i);h=Math.imul(h,16777619)}return h>>>0}
+function rng(seed){let s=seed>>>0||1;return()=>{s^=s<<13;s>>>=0;s^=s>>>17;s^=s<<5;s>>>=0;return s/4294967296}}
+const rand=rng(967);
+const pick=a=>a[Math.floor(rand()*a.length)];
+const clone=o=>JSON.parse(JSON.stringify(o));
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function ago(t){const s=Math.max(0,Math.round((Date.now()-t)/1000));if(s<5)return 'just now';if(s<60)return s+'s ago';const m=Math.round(s/60);if(m<60)return m+'m ago';return Math.round(m/60)+'h ago'}
+
+// =====================================================================
+// Item Source: one mixed, local source ("workspace subjects"). Ids are facet
+// addresses (flotilla#4781), so the parent Relation is the address prefix.
+// =====================================================================
+const STATUS_LABEL={working:'working',waiting:'waiting on you',idle:'idle',failed:'failed'};
+const STATUS_COLOR={working:'#8fb4ec',waiting:'#f2c55c',idle:'#7d838d',failed:'#f08a80'};
+const STATUS_HUE={waiting:42,failed:5,working:215,idle:220};
+const ATTENTION={waiting:0,failed:1,working:2,idle:3};
+// pk and sk spread the projects across the scatter; revenue is known only for some projects (the N/A strip)
+const PROJECTS=[['wheelhouse',38,1,1,120],['flotilla',205,.7,1.5,340],['cleat',160,.45,.5,null],['binnacle',280,1.4,.45,90],['rigging',12,.3,.25,null],['fearnought',330,.9,1.1,60]]
+  .map(([id,hue,pk,sk,revenue])=>({id,hue,pk,sk,revenue}));
+const PROJ=Object.fromEntries(PROJECTS.map(p=>[p.id,p]));
+const CONVOYS={
+  wheelhouse:['overview-camera-450','presentations-953','glass-caps-923','sidebar-summary-835','accesskit-948'],
+  flotilla:['vessel-delivery-3964','replicator-backoff-4130','convoy-resume-4775','inbox-4710'],
+  cleat:['many-views-399','clipboard-poll-401'],
+  binnacle:['table-explorer-506','described-tree-512','pivots-498'],
+  rigging:['verbs-envelope-77','invoke-rules-81'],
+  fearnought:['withdraw-pin-24','queue-drain-31','prompt-stubs-29'],
+};
+const HOSTS=['local','feta','gov','lab-2','lab-3'];
+const ROLE_SETS=[['coder'],['coder','reviewer'],['coder','reviewer','shepherd'],['coder','reviewer']];
+const TASKS=['fit-all camera','globe layout','fallback order','cluster shading','search filter','wall clamp','packing pass','delta replay','status chip','scroll budget','titles by distinction','pill bar','index rows','spend metric'];
+const TERMINALS={wheelhouse:['zsh wheelhouse','cargo watch'],flotilla:['flotilla logs'],cleat:['zsh cleat'],binnacle:['psql binnacle'],fearnought:['htop']};
+const LINES={
+  agent:['● Read src/overview/layout.rs','  ⎿  Read 214 lines','● Edit src/overview/globe.rs','  ⎿  Updated with 18 additions and 4 removals','✻ Thinking…',
+    '● Bash(cargo test -p overview)','  ⎿  test result: ok. 42 passed; 0 failed','● Grep "ItemView" in core/','  ⎿  Found 9 files',
+    '● Update(docs/design/overview-scene.md)','● Write tests for the fit camera','● Bash(gh pr checks)','  ⎿  12 of 14 checks passed',
+    '✻ Weighing the fallback order…','● Reading the issue body','● Edit src/structure/sort.rs','  ⎿  Updated with 6 additions'],
+  waiting:['? Keep the 4 MB model reserve, or drop it? (y/n)','? The tests need a GPU host. Run them on feta?','? Approve: git push --force-with-lease','? Two layouts disagree on the fit. Which wins?'],
+  terminal:['$ cargo build -p wheelhouse-core','   Compiling overview v0.3.0','    Finished dev [unoptimized] in 4.21s',
+    '$ cargo watch -x check','[Running cargo check]','$ git status --short',' M src/overview/scene.rs','$ uptime',' 10:41  up 3 days, load 2.14'],
+  convoy:['coder ✓ → reviewer … → shepherd','step reviewer started on {host}','PR checks: 12 of 14 passed','review: 3 comments, 1 blocking','shepherd: rebased onto main',
+    'convoy resumed at home','step coder finished in 14m','waiting for checks on {host}'],
+  vessel:['vessel attached on {host}','$ git fetch origin','$ git rebase origin/main','Successfully rebased and updated refs','$ cargo nextest run',
+    '    PASS [0.42s] scene::fit_all','    PASS [0.31s] layout::globe_no_overlap','$ gh pr view --json state','{"state":"OPEN"}'],
+  workspace:['theme: glass dark','bindings: 42 keys','font: 13px','profiles: 3 of yours'],
+  failed:['error[E0308]: mismatched types','  --> src/overview/globe.rs:88:17','test layout::wall_clamp ... FAILED','process exited with status 101'],
+};
+const FILES=['scene.rs','layout.rs','globe.rs','structure.rs','views.rs','camera.rs','sort.rs','filter.rs'];
+
+const NOW0=Date.now();
+const ITEMS=[], BYID=new Map();
+let ordinal=0, taskN=0;
+function randStatus(){const r=rand();return r<.42?'working':r<.58?'waiting':r<.92?'idle':'failed'}
+function nextLine(it){
+  const pool=it.status==='failed'?LINES.failed:(it.status==='waiting'&&rand()<.6)?LINES.waiting:LINES[it.kind];
+  return pick(pool).replace('{host}',it.host);
+}
+function addItem(it){
+  it.order=ordinal++; it.buf=[]; it.scroll=0; it.inGroups=[];
+  it.host=it.hosts.join('+')||'none';
+  it.last=NOW0-(it.status==='working'?rand()*60e3:rand()*40*60e3);
+  for(let i=0;i<40;i++) it.buf.push(nextLine(it));
+  it.scroll=it.buf.length;
+  ITEMS.push(it); BYID.set(it.id,it);
+  return it;
+}
+for(const p of PROJECTS){
+  for(const conv of CONVOYS[p.id]){
+    const home=pick(HOSTS.slice(1)), split=rand()<.4;
+    const cid=`project:${p.id}/convoy:${conv}`;
+    const cv=addItem({id:cid,kind:'convoy',title:conv,project:p.id,convoy:conv,convoyId:cid,parent:`project:${p.id}`,hosts:[home],status:randStatus(),prs:Math.round((1+rand()*3)*p.pk*1.6),spend:Math.round(rand()*6)});
+    for(const role of pick(ROLE_SETS)){
+      // some convoys spread their vessels over hosts: several values for "host"
+      const host=split&&role!=='coder'?pick(HOSTS.slice(1).filter(h=>h!==home)):home;
+      if(!cv.hosts.includes(host)){cv.hosts.push(host);cv.host=cv.hosts.join('+')}
+      const vid=`${cid}/vessel:${role}`;
+      addItem({id:vid,kind:'vessel',title:role,project:p.id,convoy:conv,convoyId:cid,role,parent:cid,hosts:[host],status:randStatus(),prs:rand()<.3?1:0,spend:0});
+      const n=rand()<.35?2:1;
+      for(let k=1;k<=n;k++){
+        const sid=(hash(vid+k)%0xfff0+16).toString(16);
+        addItem({id:`${vid}/session:${sid}`,kind:'agent',title:TASKS[(taskN++)%TASKS.length],agent:rand()<.7?'claude':'codex',project:p.id,convoy:conv,convoyId:cid,role,parent:vid,hosts:[host],status:randStatus(),prs:0,spend:Math.round((4+rand()*38)*p.sk)});
+      }
+    }
+  }
+  // a session in no vessel has a host address (flotilla#4781); it still has a project for its working directory
+  (TERMINALS[p.id]||[]).forEach(t=>addItem({id:`host:local/terminal:${t.replace(/ /g,'-')}`,kind:'terminal',title:t,project:p.id,convoy:null,convoyId:null,parent:'host:local',hosts:['local'],status:rand()<.5?'working':'idle',prs:0,spend:0}));
+}
+addItem({id:'host:local',kind:'workspace',title:'Home',project:null,convoy:null,convoyId:null,parent:null,hosts:['local'],status:'idle',prs:0,spend:0});
+addItem({id:'workspace:settings',kind:'workspace',title:'Settings',project:null,convoy:null,convoyId:null,parent:null,hosts:[],status:'idle',prs:0,spend:0});
+
+const SOURCE={
+  name:'workspace-subjects',
+  kinds:['agent','vessel','convoy','terminal','workspace'],
+  fields:{title:'text',kind:'kind',status:'category',host:'category, several values',project:'category, may be missing',prs:'number',spend:'number',last:'time'},
+  relations:{parent:'address prefix'},
+  aggregates:['count','sum(prs)','sum(spend)','needsYou','revenue (project groups only)','convoys'],
+};
+const SPEND_BANDS=['<$10','$10–40','>$40'];
+const spendBand=v=>v<=0?null:v<10?'<$10':v<=40?'$10–40':'>$40';
+const KIND_LABEL={agent:'Agents',vessel:'Vessels',convoy:'Convoys',terminal:'Terminals',workspace:'Workspaces'};
+
+let paused=false;
+function tick(){
+  if(paused) return;
+  const now=Date.now();
+  for(let i=0;i<5;i++){
+    const it=pick(ITEMS), r=rand();
+    if(it.kind==='workspace') continue;
+    if(it.status==='working'){ if(r<.07) it.status=rand()<.65?'waiting':'idle'; else if(r<.085) it.status='failed'; }
+    else if(it.status==='idle'){ if(r<.2){ it.status='working'; it.last=now; } }
+    else if(it.status==='waiting'){ if(r<.12){ it.status='working'; it.last=now; it.buf.push('› yes, go ahead'); } }
+    else if(r<.08){ it.status='working'; it.last=now; it.buf.push('$ retrying the step'); }
+  }
+  for(const it of ITEMS){
+    if(it.status==='working' && rand()<.22){ it.buf.push(nextLine(it)); it.last=now; }
+    if(it.buf.length>80){ const k=it.buf.length-80; it.buf.splice(0,k); it.scroll-=k; }
+  }
+}
+setInterval(tick,600);
+
+// =====================================================================
+// Workspaces that exist (Wheelhouse's side). "Best workspace" is resolved here.
+// =====================================================================
+const WORKSPACES=new Map([['host:local',{title:'Home (local)'}],['workspace:settings',{title:'Settings'}],['project:wheelhouse',{title:'wheelhouse (project workspace)'}]]);
+for(const it of ITEMS){
+  if(it.kind==='convoy'&&rand()<.3) WORKSPACES.set(it.id,{title:`convoy ${it.title}`});
+  if(it.kind==='vessel'&&rand()<.4) WORKSPACES.set(it.id,{title:`${it.title} in ${it.convoy}`});
+}
+const wsTitle=a=>WORKSPACES.get(a)?.title||a;
+// A workspace qualifies only if it can focus the item: its subject is the item, or it holds the
+// item's pane or terminal (a session's vessel). Convoy, project and host are aggregates: no walk past them.
+const HOLDS_PANES=new Set(['vessel']);
+const segKind=a=>a.split('/').pop().split(':')[0];
+function bestWorkspace(it){
+  if(WORKSPACES.has(it.id)) return {ws:it.id,why:'an existing workspace has it as its subject'};
+  const segs=it.id.split('/');
+  for(let i=segs.length-1;i>0;i--){
+    const a=segs.slice(0,i).join('/'), k=segKind(a);
+    if(!HOLDS_PANES.has(k)) break; // an aggregate-only level: stop
+    if(WORKSPACES.has(a)) return {ws:a,why:`its ${k}'s workspace holds its pane`,focus:'its session terminal'};
+  }
+  const home=it.kind==='agent'?it.parent:it.kind==='terminal'?it.parent:it.id;
+  const existed=WORKSPACES.has(home);
+  if(!existed){const t=it.kind==='agent'?`${BYID.get(it.parent)?.title||'vessel'} in ${it.convoy}`:it.kind==='terminal'?`Home (${it.hosts[0]})`:`${it.kind} ${it.title}`; WORKSPACES.set(home,{title:t+' (new)'})}
+  return {ws:home,why:`no workspace up the address can focus it, so the ${it.kind}'s home${existed?'':' was created'}`,focus:it.kind==='agent'||it.kind==='terminal'?'its terminal':null};
+}
+
+// =====================================================================
+// Profiles: named, partial bundles of settings for one target, on a ladder.
+// Targets: 'groups' (how a level's groups are arranged), 'members' (how a
+// group's members are arranged), 'item' (an item kind's Item View features).
+// =====================================================================
+const RUNGS=['built-in','source','shared','area','instance'];
+const AGGS=['count','sum(prs)','sum(spend)','needsYou','revenue'];
+const AGG_LABEL={count:'Items','sum(prs)':'Open PRs','sum(spend)':'Spend per day',needsYou:'Need you',revenue:'Revenue'};
+// an item's continuous fields, for a Scatter of items
+const ITEM_NUMS=['age','spend','prs'];
+const ITEM_NUM={age:{label:'Minutes since activity',v:it=>(Date.now()-it.last)/60e3},spend:{label:'Spend per day',v:it=>it.spend,money:true},prs:{label:'Open PRs',v:it=>it.prs}};
+const LAYOUT_LABEL={rows:'Rows',grid:'Grid',globe:'Globe',bubbles:'Bubbles',wall:'Wall',table:'Index',scatter:'Scatter',strip:'Strip'};
+const PROFILE_DEFS={
+  groups:{
+    'built-in':{Rows:{layout:'rows'},Grid:{layout:'grid'},Globe:{layout:'globe'},Bubbles:{layout:'bubbles'},Wall:{layout:'wall'},Index:{layout:'table'},
+      Scatter:{layout:'scatter'}},
+    shared:{'Cost vs revenue':{layout:'scatter','bindings.x':'sum(spend)','bindings.y':'revenue','bindings.size':'count'},
+      Projects:{layout:'rows','bindings.size':'needsYou'}},
+    user:{},
+  },
+  members:{
+    'built-in':{Strip:{layout:'strip'},Grid:{layout:'grid'},Bubbles:{layout:'bubbles'},Globe:{layout:'globe'},Scatter:{layout:'scatter'}},
+    shared:{Review:{layout:'grid',clusters:'tint',itemProfile:'Detailed'},
+      'Spend map':{layout:'scatter','bindings.x':'age','bindings.y':'spend','bindings.size':'prs'}},
+    user:{},
+  },
+  item:{ // by kind family
+    vessel:{'built-in':{Default:{rank:'tile>card>chip',labels:true},Detailed:{rank:'live-preview>tile>card>chip',labels:true,preview:true},Compact:{rank:'card>chip',labels:false}},
+      shared:{Review:{rank:'live-preview>card>chip',labels:true,preview:true}},user:{}},
+    convoy:{'built-in':{Default:{rank:'tile>card>chip',labels:true},Compact:{rank:'card>chip',labels:false}},shared:{},user:{}},
+    generic:{'built-in':{Default:{rank:'card>chip'},Compact:{rank:'chip'}},shared:{},user:{}},
+  },
+};
+// the lower three rungs, which the user doesn't edit here
+const DEFAULTS={
+  groups:{'built-in':{profile:'Globe'},source:{edits:{'bindings.x':'sum(prs)','bindings.y':'sum(spend)'}},shared:{edits:{'bindings.size':'count'}}},
+  members:{'built-in':{profile:'Strip'},source:{edits:{clusters:'outline','bindings.x':'age','bindings.y':'spend'}},shared:{edits:{}}},
+  item:{'built-in':{profile:'Default'},source:{edits:{labels:true}},shared:{edits:{}}},
+};
+const FIELDS={
+  groups:[['layout',['rows','grid','globe','bubbles','wall','table','scatter']],['bindings.x',AGGS],['bindings.y',AGGS],['bindings.size',['',...AGGS]]],
+  members:[['layout',['strip','grid','bubbles','globe','scatter']],['clusters',['outline','tint','none']],['itemProfile',['','Default','Detailed','Compact','Review']],
+    ['bindings.x',ITEM_NUMS],['bindings.y',ITEM_NUMS],['bindings.size',['',...ITEM_NUMS]]],
+  item:[['rank',['live-preview>tile>card>chip','tile>card>chip','live-preview>card>chip','card>chip','chip']],['labels',[true,false]],['preview',[true,false]]],
+};
+// Item View registry, by kind, with families; anything unregistered gets the generic view from the description
+const REG={vessel:['chip','card','tile','live-preview'],convoy:['chip','card','tile']};
+const FAMILY_PARENT={agent:'vessel'}; // agent = convoy/vessel/session: uses vessel's views
+function registryFor(kind){let k=kind;while(k){if(REG[k]) return {views:REG[k],via:k};k=FAMILY_PARENT[k]}return {views:['chip','generic'],via:'generic'}}
+const familyOf=kind=>registryFor(kind).via;
+function lookupProfile(target,family,name){
+  const T=target==='item'?PROFILE_DEFS.item[family]:PROFILE_DEFS[target];
+  if(!T||!name) return null;
+  for(const from of ['user','shared','built-in']) if(T[from][name]) return {def:T[from][name],from};
+  return null;
+}
+function profileNames(target,family){
+  const T=target==='item'?PROFILE_DEFS.item[family]:PROFILE_DEFS[target];
+  return [...new Set([...Object.keys(T['built-in']),...Object.keys(T.shared),...Object.keys(T.user)])];
+}
+
+// =====================================================================
+// The Presentation: plain data. Presentation Actions edit it; nothing else does.
+// =====================================================================
+const BASE_P={
+  name:'Overview',
+  source:'workspace-subjects',
+  structure:{
+    filter:{scope:'all',kinds:[],status:[],hosts:[],text:''},
+    levels:[
+      {by:'project',many:'each',none:'overflow',sort:'natural'},
+      {by:'convoy',many:'each',none:'overflow'},
+    ],
+    sort:{by:'sidebar'},
+  },
+  profiles:{
+    groups:{profile:'Rows'},   // area rung for level 1
+    members:{profile:'Strip'}, // area rung for a group's members
+    instances:{},              // instance rung: one group's members ("g:…"), or one item ("item:…")
+  },
+};
+const NAMED={
+  'built-in':{
+    'Overview':BASE_P,
+    'Convoys by host':{...clone(BASE_P),name:'Convoys by host',structure:{...clone(BASE_P.structure),filter:{...BASE_P.structure.filter,kinds:['convoy']},
+      levels:[{by:'host',many:'each',none:'overflow',sort:'natural'},{by:'none',many:'each',none:'overflow'}]},profiles:{groups:{profile:'Grid'},members:{profile:'Grid'},instances:{}}},
+    'Agents by host':{...clone(BASE_P),name:'Agents by host',structure:{...clone(BASE_P.structure),filter:{...BASE_P.structure.filter,kinds:['agent']},
+      levels:[{by:'host',many:'each',none:'overflow',sort:'natural'},{by:'convoy',many:'each',none:'overflow'}]},profiles:{groups:{profile:'Rows'},members:{profile:'Strip'},instances:{}}},
+    'Cost vs revenue':{...clone(BASE_P),name:'Cost vs revenue',profiles:{groups:{profile:'Cost vs revenue'},members:{profile:'Globe'},instances:{}}},
+    'Index':{...clone(BASE_P),name:'Index',profiles:{groups:{profile:'Index'},members:{profile:'Strip'},instances:{}}},
+    'Agents by spend':{...clone(BASE_P),name:'Agents by spend',structure:{...clone(BASE_P.structure),filter:{...BASE_P.structure.filter,kinds:['agent']},
+      levels:[{by:'spend',many:'each',none:'hide',sort:'natural'},{by:'project',many:'each',none:'overflow'}]},profiles:{groups:{profile:'Grid'},members:{profile:'Grid'},instances:{}}},
+  },
+  user:{},
+};
+let P=clone(BASE_P);
+{
+  const L=new URLSearchParams(location.search).get('layout'), n=Object.entries(PROFILE_DEFS.groups['built-in']).find(([,d])=>d.layout===L);
+  if(n) P.profiles.groups={profile:n[0]};
+}
+const namedDef=name=>NAMED.user[name]||NAMED['built-in'][name];
+
+// ---------- the ladder ----------
+const RES=new Map();
+function flatEdits(o){return Object.entries(o||{})}
+function rungsFor(target,{family,gid,id}){
+  const D=DEFAULTS[target], r=[D['built-in'],D.source,D.shared,null,null];
+  if(target==='groups') r[3]=P.profiles.groups;
+  if(target==='members'){ r[3]=P.profiles.members; if(gid) r[4]=P.profiles.instances[gid]; }
+  if(target==='item'){
+    const ip=resolve('members',{gid}).values.itemProfile;
+    if(ip&&lookupProfile('item',family,ip)) r[3]={profile:ip,via:'named by the members Profile'};
+    if(id) r[4]=P.profiles.instances['item:'+id];
+  }
+  return r;
+}
+function resolve(target,o={}){
+  const family=o.family||'vessel', gid=o.gid||null, id=o.id&&P.profiles.instances['item:'+o.id]?o.id:null;
+  const key=`${target}|${family}|${gid}|${id}`;
+  if(RES.has(key)) return RES.get(key);
+  const values={}, from={};
+  rungsFor(target,{family,gid,id}).forEach((r,i)=>{
+    if(!r) return;
+    if(r.profile){const L=lookupProfile(target,family,r.profile); if(L) for(const [k,v] of flatEdits(L.def)){values[k]=v;from[k]=`${RUNGS[i]} · ‹${r.profile}›${L.from!=='built-in'?' ('+L.from+' table)':''}${r.via?' '+r.via:''}`}}
+    for(const [k,v] of flatEdits(r.edits)){values[k]=v;from[k]=`${RUNGS[i]} · ${i>=3?'edit *':'setting'}`}
+  });
+  const res={values,from}; RES.set(key,res); return res;
+}
+const groupsSettings=()=>resolve('groups').values;
+const membersOf=gid=>resolve('members',{gid}).values;
+const itemSettings=(it,gid)=>resolve('item',{family:familyOf(it.kind),gid,id:it.id});
+
+// =====================================================================
+// Structure: filter, then levels, then sort. Each level groups by one field, with a
+// policy for several values and none. Groups carry only their aggregates and a
+// link to their narrowed source.
+// =====================================================================
+const LEVEL_KEYS={
+  project:{label:'Project',plural:'Projects',keys:it=>it.project?[it.project]:[],order:PROJECTS.map(p=>p.id)},
+  host:{label:'Host',plural:'Hosts',keys:it=>it.hosts,order:HOSTS},
+  status:{label:'Status',plural:'Statuses',keys:it=>[it.status],order:['waiting','failed','working','idle']},
+  kind:{label:'Kind',plural:'Kinds',keys:it=>[it.kind],order:SOURCE.kinds},
+  // convoy is the parent relation (the convoy ancestor in the address); to the user it is one more field
+  convoy:{label:'Convoy',plural:'Convoys',keys:it=>it.convoyId?[it.convoyId]:[],order:ITEMS.filter(i=>i.kind==='convoy').map(i=>i.id)},
+  // a continuous field bucketed into a categorical one
+  spend:{label:'Spend',plural:'Spend bands',keys:it=>{const b=spendBand(it.spend);return b?[b]:[]},order:SPEND_BANDS,note:'spend per day, bucketed <$10 / $10–40 / >$40'},
+  none:{label:'Nothing',plural:'All',keys:()=>['all'],order:['all']},
+};
+const GROUP_BY=['none','project','convoy','status','host','kind','spend'];
+function keysFor(L,it){
+  const def=LEVEL_KEYS[L.by]; let ks=def.keys(it);
+  if(ks.length>1){ if(L.many==='mixed') ks=['(several)']; else if(L.many==='first') ks=[[...ks].sort((a,b)=>def.order.indexOf(a)-def.order.indexOf(b))[0]]; }
+  if(!ks.length) ks=L.none==='hide'?[]:['N/A'];
+  return ks;
+}
+const keyOrder=(by,set)=>[...LEVEL_KEYS[by].order,'(several)','N/A'].filter(k=>set.has(k));
+const hueFor=(by,k)=>k==='N/A'?220:by==='project'?PROJ[k]?.hue??220:by==='status'?STATUS_HUE[k]??220:hash(k)%360;
+let PK=new Map(), PKG=new Map(); // placement key -> item, -> group id. A copy in a second group is "id~key".
+const baseOf=k=>String(k).split('~')[0];
+const itemOf=k=>PK.get(k)||BYID.get(baseOf(k));
+function passes(it,f,q,ignoreKind){
+  if(f.scope==='needs-you' && !(it.status==='waiting'||it.status==='failed')) return false;
+  if(f.scope==='working' && it.status!=='working') return false;
+  if(f.status&&f.status.length&&!f.status.includes(it.status)) return false;
+  if(f.hosts&&f.hosts.length&&!it.hosts.some(h=>f.hosts.includes(h))) return false;
+  if(!ignoreKind&&f.kinds&&f.kinds.length&&!f.kinds.includes(it.kind)) return false;
+  if(q && !`${it.title} ${it.project||''} ${it.convoy||''} ${it.host} ${it.kind} ${it.role||''} ${it.id}`.toLowerCase().includes(q)) return false;
+  return true;
+}
+function groupTitle(by,k){
+  if(k==='N/A') return `No ${LEVEL_KEYS[by].label.toLowerCase()} (N/A)`;
+  if(k==='(several)') return `Several ${LEVEL_KEYS[by].plural.toLowerCase()}`;
+  if(by==='status') return STATUS_LABEL[k].replace(/^./,c=>c.toUpperCase());
+  if(by==='kind') return KIND_LABEL[k];
+  if(by==='none') return 'Everything';
+  if(by==='convoy') return BYID.get(k)?.title||k;
+  if(by==='spend') return `Spend ${k} a day`;
+  return k;
+}
+function runStructure(items,S){
+  const f=S.filter||{}, q=(f.text||'').trim().toLowerCase();
+  const kindCounts={}; for(const k of SOURCE.kinds) kindCounts[k]=0;
+  for(const it of items) if(passes(it,f,q,true)) kindCounts[it.kind]++;
+  const xs=items.filter(it=>passes(it,f,q,false));
+  const sortBy=(S.sort&&S.sort.by)||'sidebar', seed=(S.sort&&S.sort.seed)||0;
+  const key=it=>sortBy==='activity'?[-it.last]:sortBy==='attention'?[ATTENTION[it.status],-it.last]:sortBy==='shuffle'?[hash(it.id+':'+seed)]:[it.order];
+  const cmp=(a,b)=>{const ka=key(a),kb=key(b);for(let i=0;i<ka.length;i++) if(ka[i]!==kb[i]) return ka[i]-kb[i];return a.order-b.order};
+  const L0=S.levels[0], L1=S.levels[1]&&S.levels[1].by!=='none'&&S.levels[1].by!==L0.by?S.levels[1]:null;
+  const buckets=new Map(), memberships=new Map(); let hidden=0, hidden2=0;
+  for(const it of items) it.inGroups=[];
+  for(const it of xs){
+    const ks=keysFor(L0,it);
+    if(!ks.length){hidden++;continue}
+    memberships.set(it.id,ks); it.inGroups=ks;
+    for(const k of ks){ if(!buckets.has(k)) buckets.set(k,[]); buckets.get(k).push(it); }
+  }
+  PK=new Map(); PKG=new Map();
+  const seen=new Set(), groups=[];
+  for(const k of keyOrder(L0.by,new Set(buckets.keys()))){
+    const gid=`g:${L0.by}:${k}`, its=buckets.get(k).sort(cmp);
+    // the next level: the same kind of grouping, inside this group. A copy gets its own placement key.
+    const m=new Map();
+    for(const it of its){
+      const cks=L1?keysFor(L1,it):['all'];
+      if(!cks.length){hidden2++;continue}
+      for(const ck of cks){if(!m.has(ck)) m.set(ck,[]); m.get(ck).push(it)}
+    }
+    const cord=L1?keyOrder(L1.by,new Set(m.keys())):['all'];
+    if(L1&&L1.by==='convoy'&&sortBy!=='sidebar') cord.sort((a,b)=>((a==='N/A')-(b==='N/A'))||cmp(m.get(a)[0],m.get(b)[0]));
+    const clusters=cord.map(ck=>({id:`${gid}/${ck}`,key:ck,title:L1?groupTitle(L1.by,ck):'',hue:L1?hueFor(L1.by,ck):0,overflow:ck==='N/A',
+      entries:m.get(ck).map(it=>{let pk=it.id; if(seen.has(pk)) pk=`${it.id}~${k}`; if(seen.has(pk)) pk=`${it.id}~${k}~${ck}`; seen.add(pk); PK.set(pk,it); PKG.set(pk,gid); return {pk,it}})}));
+    const ents=clusters.flatMap(c=>c.entries);
+    const counts={working:0,waiting:0,idle:0,failed:0}; for(const e of ents) counts[e.it.status]++;
+    groups.push({
+      id:gid,kind:'group',key:k,by:L0.by,title:groupTitle(L0.by,k),hue:hueFor(L0.by,k),
+      clusters,entries:ents,counts,
+      agg:{count:ents.length,'sum(prs)':ents.reduce((s,e)=>s+e.it.prs,0),'sum(spend)':ents.reduce((s,e)=>s+e.it.spend,0),
+        needsYou:counts.waiting+counts.failed,revenue:L0.by==='project'?(PROJ[k]?.revenue??null):null,
+        convoys:new Set(ents.map(e=>e.it.convoyId).filter(Boolean)).size},
+      link:`${SOURCE.name}?${L0.by}=${k==='N/A'?'(missing)':encodeURIComponent(k)}`,
+    });
+  }
+  const gs=L0.sort||'natural', na=g=>g.key==='N/A'||g.key==='(several)';
+  if(gs!=='natural') groups.sort((a,b)=>(na(a)-na(b))||(gs==='count'?b.agg.count-a.agg.count:gs==='needs'?b.agg.needsYou-a.agg.needsYou:a.title.localeCompare(b.title)));
+  const multi=[...memberships.values()].filter(ks=>ks.length>1).length;
+  return {groups,order:groups.flatMap(g=>g.entries.map(e=>e.pk)),distinct:memberships.size,placements:groups.reduce((s,g)=>s+g.agg.count,0),multi,hidden,hidden2,kindCounts};
+}
+
+// =====================================================================
+// Layouts. Rows, Grid, Bubbles and Scatter arrange Groups (sized from their
+// aggregates); each Group's members are a nested Presentation, built lazily.
+// Globe, Wall and Index arrange the items themselves, with groups as regions.
+// =====================================================================
+const TW=160, TH=100, GAP=14, POINT=64, HEAD=44, PAGE=30;
+const SPATIAL=['live-preview','tile','card','generic','chip'];
+const LAYOUT_VIEWS={table:['row']};
+let VW=innerWidth, VH=innerHeight, DPR=Math.min(2,devicePixelRatio||1);
+const leftInset=()=>{const d=document.getElementById('data');return d&&d.open&&VW>=900?386:0};
+const rightInset=()=>{const d=document.getElementById('sheet');return d&&!d.hidden&&VW>=900?396:0};
+const availW=()=>Math.max(240,VW-80-leftInset()-rightInset()), availH=()=>Math.max(240,VH-150);
+const shiftX=w=>(rightInset()-leftInset())/2*w/VW;
+function rectPlace(x,y,w,h,extra){return Object.assign({c:[x+w/2,y+h/2,0],r:[1,0,0],d:[0,1,0],w,h,shape:'rect'},extra)}
+function fitBox(x0,y0,x1,y1,cz=0,pad=1.06){
+  const bw=(x1-x0)*pad, bh=(y1-y0)*pad;
+  const w=Math.max(bw*VW/availW(), bh*VW/availH(), 40);
+  return {cx:(x0+x1)/2+shiftX(w), cy:(y0+y1)/2+4*w/VW, cz, w, yaw:0, pitch:0};
+}
+const pages=new Map(); // view state: pages of each narrowed source that are open
+function runLayout(tree){
+  const G=groupsSettings();
+  switch(G.layout){
+    case 'rows': return layoutGroupsRows(tree);
+    case 'grid': return layoutGroupsGrid(tree);
+    case 'bubbles': return layoutGroupsBubbles(tree);
+    case 'scatter': return layoutScatter(tree,G);
+    case 'wall': return layoutWall(tree);
+    case 'table': return layoutTable(tree);
+    default: return layoutGlobe(tree);
+  }
+}
+function base(kind){return {kind,place:new Map(),decor:[],orbit:{mode:'none'},order:[],composite:false}}
+// The box a group gets is sized from its aggregates and its members Profile, never from its members.
+const SURFACES=new Set(['globe','wall']);
+function effMembers(gid){
+  const M=membersOf(gid);
+  if(M.layout==='strip'&&SURFACES.has(groupsSettings().layout)) return {...M,layout:'grid',coerced:'strip'};
+  if(M.layout==='scatter'&&groupsSettings().layout==='table') return {...M,layout:'strip',coerced:'scatter'};
+  return M;
+}
+// a grid starts each titled cluster on a new row, under its title; sized from the cluster counts alone
+function gridPlan(g,n,showCl){
+  const cols=Math.max(2,Math.ceil(Math.sqrt(n*1.4))), cls=pagedClusters(g,n), blocks=[]; let y=0;
+  for(const cl of cls){const t=showCl&&cl.title, rows=Math.ceil(cl.entries.length/cols); blocks.push({cl,y0:y,head:t?28:0,rows}); y+=(t?28:0)+rows*(TH+GAP)+(t?12:0)}
+  if(!showCl){const rows=Math.ceil(n/cols); return {cols,blocks:[{cl:{entries:cls.flatMap(c=>c.entries)},y0:0,head:0,rows}],h:rows*(TH+GAP)}}
+  return {cols,blocks,h:y};
+}
+const SC_W=900, SC_H=560;
+function memberNatural(g){
+  const M=effMembers(g.id), n=Math.max(1,Math.min(g.agg.count,PAGE*(pages.get(g.id)||1)));
+  const cl=M.clusters==='none'?0:g.clusters.filter(c=>c.title).length;
+  switch(M.layout){
+    case 'grid': {const gp=gridPlan(g,n,M.clusters!=='none'); return {w:gp.cols*(TW+GAP)-GAP+16,h:gp.h+16}}
+    case 'scatter': return {w:SC_W+120,h:SC_H+110};
+    case 'bubbles': {const d=2*Math.sqrt(n)*60+40; return {w:d,h:d,round:true}}
+    case 'globe': {const R=Math.max(200,Math.sqrt(n*TW*TH*1.6/(4*Math.PI))); const d=2*(R+TW*.35); return {w:d,h:d,round:true}}
+    default: return {w:n*(TW+GAP)+cl*18+16,h:TH+(cl?30:0)+16};
+  }
+}
+function groupBox(g,x,y){const m=memberNatural(g), w=Math.max(m.w+24,260), h=m.h+HEAD+12;
+  return rectPlace(x,y,w,h,{isGroup:true,inner:{x:12,y:HEAD,w:w-24,h:m.h}})}
+function layoutGroupsRows(tree){
+  const L=base('rows'); L.composite=true; let y=0, maxX=0;
+  for(const g of tree.groups){const p=groupBox(g,0,y); L.place.set(g.id,p); L.order.push(g.id); y+=p.h+28; maxX=Math.max(maxX,p.w)}
+  L.fit=fitBox(-20,-10,Math.min(maxX,8*(TW+GAP)+24),y-20);
+  L.fit.cx=-20-(leftInset()+40-VW/2)*L.fit.w/VW; // rows overflow to the right: start at the left edge
+  return L;
+}
+function layoutGroupsGrid(tree){
+  const L=base('grid'); L.composite=true;
+  const ps=tree.groups.map(g=>[g,groupBox(g,0,0)]);
+  const area=ps.reduce((s,[,p])=>s+p.w*p.h,0);
+  const maxW=Math.max(Math.max(0,...ps.map(([,p])=>p.w)),Math.sqrt(area*availW()/availH())*1.1);
+  let x=0,y=0,rowH=0,mx=0;
+  for(const [g] of ps){
+    let p=groupBox(g,x,y); if(x>0&&x+p.w>maxW){x=0;y+=rowH+40;rowH=0;p=groupBox(g,x,y)}
+    L.place.set(g.id,p); L.order.push(g.id); x+=p.w+40; rowH=Math.max(rowH,p.h); mx=Math.max(mx,x);
+  }
+  L.fit=fitBox(-10,-10,mx-30,y+rowH+10);
+  return L;
+}
+function layoutGroupsBubbles(tree){
+  const L=base('bubbles'); L.composite=true;
+  const rs=tree.groups.map(g=>{const m=memberNatural(g);return (m.round?m.w/2:Math.hypot(m.w,m.h)/2)+30});
+  const order=tree.groups.map((g,i)=>[g,rs[i]]).sort((a,b)=>b[1]-a[1]);
+  const pk=pack(order.map(o=>o[1]+40));
+  order.forEach(([g,r],i)=>{L.place.set(g.id,{c:[pk[i].x,pk[i].y,0],r:[1,0,0],d:[0,1,0],w:2*r,h:2*r,shape:'circle',isGroup:true})});
+  L.order=tree.groups.map(g=>g.id);
+  const all=enclose(order.map(([,r],i)=>({x:pk[i].x,y:pk[i].y,r:r+50})));
+  L.fit=fitBox(all.cx-all.R,all.cy-all.R,all.cx+all.R,all.cy+all.R);
+  return L;
+}
+function niceMax(v){const p=Math.pow(10,Math.floor(Math.log10(Math.max(1,v))));for(const m of [1,2,2.5,5,10]) if(m*p>=v) return m*p;return 10*p}
+const money=b=>b==='sum(spend)'||b==='revenue';
+function layoutScatter(tree,G){
+  const L=base('scatter'); L.composite=true; const W=1700, H=1050;
+  const bx=G['bindings.x']||'count', by=G['bindings.y']||'count', bs=G['bindings.size']||'';
+  const val=(g,b)=>b?g.agg[b]:null;
+  const ok=tree.groups.filter(g=>val(g,bx)!=null&&val(g,by)!=null), na=tree.groups.filter(g=>!ok.includes(g));
+  const xmax=niceMax(Math.max(1,...ok.map(g=>val(g,bx)))*1.15), ymax=niceMax(Math.max(1,...ok.map(g=>val(g,by)))*1.15);
+  const smax=bs?Math.max(1,...tree.groups.map(g=>val(g,bs)||0)):1;
+  const dia=g=>bs&&val(g,bs)!=null?50+110*Math.sqrt(val(g,bs)/smax):POINT;
+  for(let i=0;i<=5;i++){
+    const x=i/5*W, y=H-i/5*H;
+    L.decor.push({t:'line',a:[x,0],b:[x,H],stroke:i?'#1f2227':'#4a4e57'});
+    L.decor.push({t:'line',a:[0,y],b:[W,y],stroke:i?'#1f2227':'#4a4e57'});
+    L.decor.push({t:'text',p:[x,H+30,0],size:14,text:(money(bx)?'$':'')+Math.round(xmax*i/5),color:'#8a8f99',align:'center',maxPx:13,minPx:10});
+    L.decor.push({t:'text',p:[-14,y+5,0],size:14,text:(money(by)?'$':'')+Math.round(ymax*i/5),color:'#8a8f99',align:'right',maxPx:13,minPx:10});
+  }
+  L.decor.push({t:'text',p:[W/2,H+66,0],size:18,text:`x: ${AGG_LABEL[bx]} (${bx})`,color:'#c3c7cf',align:'center',weight:600,maxPx:15,minPx:12});
+  L.decor.push({t:'text',p:[-14,-26,0],size:18,text:`y: ${AGG_LABEL[by]} (${by})`,color:'#c3c7cf',align:'right',weight:600,maxPx:15,minPx:12});
+  if(bs) L.decor.push({t:'text',p:[W,-26,0],size:16,text:`size: ${AGG_LABEL[bs]} (${bs})`,color:'#8a8f99',align:'right',maxPx:13,minPx:11});
+  for(const g of ok){
+    const x=val(g,bx)/xmax*W, y=H-val(g,by)/ymax*H, d=dia(g);
+    L.place.set(g.id,{c:[x,y,0],r:[1,0,0],d:[0,1,0],w:d,h:d,shape:'circle',isGroup:true}); L.order.push(g.id);
+  }
+  if(na.length){ // values a channel can't place go to an N/A strip, never vanish
+    const y0=H+110;
+    L.decor.push({t:'rect',x:0,y:y0,w:W,h:170,fill:'#ffffff06',stroke:'#ffffff26',lw:1,r:10,dash:true});
+    const miss=[...new Set(na.flatMap(g=>[bx,by].filter(b=>val(g,b)==null)))].map(b=>AGG_LABEL[b]).join(', ');
+    L.decor.push({t:'text',p:[14,y0+26,0],size:15,text:`N/A: no value for ${miss}`,color:'#aab0ba',weight:600,maxPx:14,minPx:10});
+    na.forEach((g,i)=>{const d=dia(g); L.place.set(g.id,{c:[(i+.5)*W/na.length,y0+100,0],r:[1,0,0],d:[0,1,0],w:d,h:d,shape:'circle',isGroup:true}); L.order.push(g.id)});
+  }
+  L.fit=fitBox(-150,-60,W+60,na.length?H+300:H+90);
+  return L;
+}
+const TABLE_COLS=[['#',0],['Title',.05],['Status',.34],['Kind',.49],['Convoy',.58],['Host',.78],['Last activity',.9]];
+function layoutTable(tree){
+  const L=base('table'); const W=980, RH=30; let y=0;
+  TABLE_COLS.forEach(([t,f])=>L.decor.push({t:'text',p:[f*W+10,y,0],size:12,text:t,color:'#8a8f99',weight:600,maxPx:13}));
+  L.decor.push({t:'line',a:[0,y+10],b:[W,y+10],stroke:'#33363d'});
+  y+=24;
+  for(const g of tree.groups){
+    L.decor.push({t:'text',p:[4,y+26,0],size:18,text:`${g.title}  ${g.agg.count}`,weight:700,color:'#fff',gid:g.id,maxPx:20});
+    y+=40; let n=1;
+    for(const cl of g.clusters){
+      if(cl.title){L.decor.push({t:'text',p:[14,y+14,0],size:12,text:`▾ ${cl.title}`,color:cl.overflow?'#8a8f99':`hsl(${cl.hue} 55% 70%)`,weight:600,maxPx:13});y+=22}
+      for(const e of cl.entries){L.place.set(e.pk,rectPlace(cl.title?14:0,y,cl.title?W-14:W,RH-4,{gid:g.id,index:n++}));L.order.push(e.pk);y+=RH}
+    }
+    y+=16;
+  }
+  const w=W/Math.min(.74,availW()/VW);
+  L.fit={cx:W/2+shiftX(w),cy:-30+(VH/2-110)*w/VW,cz:0,w,yaw:0,pitch:0};
+  return L;
+}
+function sphereBasis(n){let d=sub([0,1,0],mul(n,n[1]));d=Math.hypot(...d)<1e-3?[0,0,-1]:norm(d);return {d,r:cross(d,n)}}
+function fib(ids,R){
+  const n=Math.max(1,ids.length), golden=Math.PI*(3-Math.sqrt(5)), out=new Map();
+  ids.forEach((id,i)=>{const yN=1-2*(i+.5)/n, rad=Math.sqrt(1-yN*yN), th=golden*i, nrm=[Math.cos(th)*rad,-yN,Math.sin(th)*rad];
+    const {r,d}=sphereBasis(nrm); out.set(id,{c:mul(nrm,R),r,d,n:nrm,w:TW,h:TH,shape:'rect'})});
+  return out;
+}
+function patchBox(g){const m=memberNatural(g); if(m.round) return {w:m.w,h:m.w,round:true};
+  const p=groupBox(g,0,0); return {w:p.w,h:p.h,inner:p.inner}}
+// Globe arranges groups, never items: each group gets a patch facing out, sized from its aggregates;
+// the members level draws inside the patch (a grid facing out, a smaller globe, …).
+function layoutGlobe(tree){
+  const L=base('globe'); L.composite=true;
+  const gs=tree.groups, n=Math.max(1,gs.length), boxes=gs.map(patchBox);
+  const spacing=Math.min(Math.PI*.9,Math.sqrt(4*Math.PI/n)), hd=Math.max(200,...boxes.map(b=>Math.hypot(b.w,b.h)/2));
+  const R=Math.max(420,hd*1.6/spacing);
+  const dirs=[...fib(gs.map((_,i)=>i),1).values()].map(p=>p.n);
+  gs.forEach((g,i)=>{const nrm=dirs[i], {r,d}=sphereBasis(nrm), b=boxes[i];
+    L.place.set(g.id,{c:mul(nrm,R),r,d,n:nrm,w:b.w,h:b.h,shape:b.round?'circle':'rect',isGroup:true,inner:b.inner})});
+  L.order=gs.map(g=>g.id);
+  L.decor.unshift({t:'glow',c:[0,0,0],r:R});
+  L.R=R; L.orbit={mode:'sphere',pivot:[0,0,0],yaw:.4,pitch:-.32};
+  const Dc=2.3*(R+hd*.4)*VW/(0.828*Math.min(availW(),availH()));
+  L.fit={cx:shiftX((Dc-R)/1.2),cy:12*Dc/VW,cz:R,w:Math.max(60,(Dc-R)/1.2),yaw:L.orbit.yaw,pitch:L.orbit.pitch};
+  return L;
+}
+function pack(rs){
+  const P_=[];
+  for(const r of rs){
+    if(!P_.length){P_.push({x:0,y:0,r});continue}
+    if(P_.length===1){P_.push({x:P_[0].r+r,y:0,r});continue}
+    let best=null,bd=Infinity;
+    for(let i=0;i<P_.length;i++) for(let j=i+1;j<P_.length;j++){
+      const A=P_[i],B=P_[j],dx=B.x-A.x,dy=B.y-A.y,d=Math.hypot(dx,dy),ra=A.r+r,rb=B.r+r;
+      if(d>ra+rb||d<Math.abs(ra-rb)||d===0) continue;
+      const a=(ra*ra-rb*rb+d*d)/(2*d), h=Math.sqrt(Math.max(0,ra*ra-a*a));
+      const mx=A.x+a*dx/d, my=A.y+a*dy/d;
+      for(const s of [1,-1]){
+        const x=mx-s*h*dy/d, y=my+s*h*dx/d, dist=Math.hypot(x,y);
+        if(dist>=bd) continue;
+        let ok=true; for(const C of P_) if(Math.hypot(C.x-x,C.y-y)<C.r+r-1e-6){ok=false;break}
+        if(ok){bd=dist;best={x,y,r}}
+      }
+    }
+    P_.push(best||{x:(P_.length*40),y:0,r});
+  }
+  return P_;
+}
+function enclose(cs){
+  let x0=Infinity,y0=Infinity,x1=-Infinity,y1=-Infinity;
+  for(const c of cs){x0=Math.min(x0,c.x-c.r);y0=Math.min(y0,c.y-c.r);x1=Math.max(x1,c.x+c.r);y1=Math.max(y1,c.y+c.r)}
+  const cx=(x0+x1)/2,cy=(y0+y1)/2; let R=0; for(const c of cs) R=Math.max(R,Math.hypot(c.x-cx,c.y-cy)+c.r);
+  return {cx,cy,R};
+}
+const bubbleR=it=>20+64*Math.exp(-(Date.now()-it.last)/(7*60e3));
+// Wall arranges groups along the curve: each a patch facing the viewer, members inside.
+function layoutWall(tree){
+  const L=base('wall'); L.composite=true;
+  const boxes=tree.groups.map(patchBox), GAPW=80;
+  const Ltot=Math.max(1,boxes.reduce((s,b)=>s+b.w,0)+GAPW*Math.max(0,boxes.length-1));
+  const Rc=Math.max(1000,Ltot/(1.25*Math.PI)), H=Math.max(200,...boxes.map(b=>b.h));
+  let s=0;
+  tree.groups.forEach((g,i)=>{const b=boxes[i], phi=(s+b.w/2-Ltot/2)/Rc;
+    L.place.set(g.id,{c:[Rc*Math.sin(phi),0,Rc*(1-Math.cos(phi))],r:[Math.cos(phi),0,Math.sin(phi)],d:[0,1,0],n:[-Math.sin(phi),0,Math.cos(phi)],
+      w:b.w,h:b.h,shape:b.round?'circle':'rect',isGroup:true,inner:b.inner});
+    L.order.push(g.id); s+=b.w+GAPW});
+  const lim=Math.max(0,(Ltot/2-Math.min(...boxes.map(b=>b.w),400)/2)/Rc);
+  L.orbit={mode:'cylinder',pivot:[0,0,Rc],yaw:0,pitch:0,min:-lim,max:lim};
+  L.Rc=Rc;
+  const w=Math.max(H*1.25*VW/availH(),TW*4);
+  L.fit={cx:shiftX(w),cy:6*w/VW,cz:0,w,yaw:0,pitch:0};
+  return L;
+}
+
+// ---------- members layouts: a Group's narrowed source, in the group's own coordinates ----------
+function pagedClusters(g,n){let left=n;const out=[];for(const c of g.clusters){if(left<=0)break;const es=c.entries.slice(0,left);left-=es.length;out.push({...c,entries:es})}return out}
+function bounds(place,decor){
+  let x0=Infinity,y0=Infinity,x1=-Infinity,y1=-Infinity;
+  for(const p of place.values()){x0=Math.min(x0,p.c[0]-p.w/2);y0=Math.min(y0,p.c[1]-p.h/2);x1=Math.max(x1,p.c[0]+p.w/2);y1=Math.max(y1,p.c[1]+p.h/2)}
+  for(const o of decor) if(o.t==='rect'){x0=Math.min(x0,o.x);y0=Math.min(y0,o.y);x1=Math.max(x1,o.x+o.w);y1=Math.max(y1,o.y+o.h)} else if(o.t==='text'){y0=Math.min(y0,o.p[1]-14)}
+  if(x0===Infinity) return {x0:0,y0:0,x1:TW,y1:TH};
+  return {x0:x0-8,y0:y0-8,x1:x1+8,y1:y1+8};
+}
+// outline: a line round the cluster, its title above. tint: a filled slab with its title inside a band.
+function clusterMark(decor,cl,style,x,y,w,h){
+  const hue=cl.hue, dim=cl.overflow;
+  if(style==='tint'){
+    decor.push({t:'rect',x,y:y-26,w,h:h+30,fill:`hsl(${hue} 55% 42% / ${dim?.12:.34})`,r:10});
+    decor.push({t:'rect',x,y:y-26,w,h:22,fill:`hsl(${hue} 55% 36% / ${dim?.2:.7})`,r:10});
+    decor.push({t:'text',p:[x+10,y-10,0],size:12,text:cl.title,color:dim?'#b8bcc4':'#fff',weight:600,minPx:8,maxPx:14});
+  } else {
+    decor.push({t:'rect',x,y:y-4,w,h:h+4,stroke:`hsl(${hue} 60% 62% / ${dim?.4:.85})`,lw:2,r:10,dash:dim});
+    decor.push({t:'text',p:[x+2,y-11,0],size:12,text:cl.title,color:dim?'#8a8f99':`hsl(${hue} 60% 74%)`,weight:600,minPx:8,maxPx:14});
+  }
+}
+function memberLayout(g,M){
+  const n=Math.min(g.entries.length,PAGE*(pages.get(g.id)||1)), cls=pagedClusters(g,n), ents=cls.flatMap(c=>c.entries);
+  const place=new Map(), decor=[]; let round=false, rad=0, centre;
+  const showCl=M.clusters!=='none';
+  if(M.layout==='grid'){
+    const gp=gridPlan(g,n,showCl);
+    for(const b of gp.blocks){
+      const y0=b.y0+b.head, used=Math.min(gp.cols,b.cl.entries.length);
+      b.cl.entries.forEach((e,i)=>place.set(e.pk,rectPlace((i%gp.cols)*(TW+GAP),y0+Math.floor(i/gp.cols)*(TH+GAP),TW,TH)));
+      if(b.head) clusterMark(decor,b.cl,M.clusters,-8,y0,used*(TW+GAP)-GAP+16,b.rows*(TH+GAP)-GAP+8);
+    }
+  } else if(M.layout==='scatter'){
+    const S=M, bx=S['bindings.x']||'age', by=S['bindings.y']||'spend', bs=S['bindings.size']||'';
+    const fx=ITEM_NUM[bx], fy=ITEM_NUM[by], fs=bs?ITEM_NUM[bs]:null;
+    const xmax=niceMax(Math.max(1,...ents.map(e=>fx.v(e.it)))*1.1), ymax=niceMax(Math.max(1,...ents.map(e=>fy.v(e.it)))*1.1), smax=fs?Math.max(1,...ents.map(e=>fs.v(e.it))):1;
+    decor.push({t:'rect',x:-70,y:-40,w:SC_W+110,h:SC_H+100,fill:'#ffffff05',r:10});
+    for(let i=0;i<=4;i++){const x=i/4*SC_W, y=SC_H-i/4*SC_H;
+      decor.push({t:'line',a:[x,0],b:[x,SC_H],stroke:i?'#24272d':'#4a4e57'},{t:'line',a:[0,y],b:[SC_W,y],stroke:i?'#24272d':'#4a4e57'});
+      decor.push({t:'text',p:[x,SC_H+22,0],size:13,text:(fx.money?'$':'')+Math.round(xmax*i/4),color:'#8a8f99',align:'center',maxPx:12,minPx:8});
+      decor.push({t:'text',p:[-10,y+4,0],size:13,text:(fy.money?'$':'')+Math.round(ymax*i/4),color:'#8a8f99',align:'right',maxPx:12,minPx:8})}
+    decor.push({t:'text',p:[SC_W/2,SC_H+48,0],size:15,text:`x: ${fx.label}`,color:'#c3c7cf',align:'center',weight:600,maxPx:14,minPx:9});
+    decor.push({t:'text',p:[0,-16,0],size:15,text:`y: ${fy.label}${fs?`   size: ${fs.label}`:''}`,color:'#c3c7cf',weight:600,maxPx:14,minPx:9});
+    for(const e of ents){const w=fs?96+90*Math.sqrt(fs.v(e.it)/smax):110, h=w*.62;
+      place.set(e.pk,{c:[fx.v(e.it)/xmax*SC_W,SC_H-fy.v(e.it)/ymax*SC_H,0],r:[1,0,0],d:[0,1,0],w,h,shape:'rect'})}
+  } else if(M.layout==='bubbles'){
+    const sorted=[...ents].sort((a,b)=>bubbleR(b.it)-bubbleR(a.it)), cs=pack(sorted.map(e=>bubbleR(e.it))), en=enclose(cs);
+    sorted.forEach((e,i)=>place.set(e.pk,{c:[cs[i].x,cs[i].y,0],r:[1,0,0],d:[0,1,0],w:cs[i].r*2,h:cs[i].r*2,shape:'circle'}));
+    round=true; rad=en.R; centre=[en.cx,en.cy,0];
+  } else if(M.layout==='globe'){
+    const R=Math.max(200,Math.sqrt(n*TW*TH*1.6/(4*Math.PI)));
+    for(const [id,p] of fib(ents.map(e=>e.pk),R)) place.set(id,p);
+    round=true; rad=R+TW*.35; centre=[0,0,0];
+  } else { // strip, the next level as clusters along it
+    let x=0;
+    for(const cl of cls){
+      const x0=x; for(const e of cl.entries){place.set(e.pk,rectPlace(x,0,TW,TH));x+=TW+GAP}
+      if(cl.title&&showCl){clusterMark(decor,cl,M.clusters,x0-8,0,x-GAP-x0+16,TH+8); x+=18}
+    }
+  }
+  const b=round?{x0:centre[0]-rad,y0:centre[1]-rad,x1:centre[0]+rad,y1:centre[1]+rad}:bounds(place,decor);
+  if(!centre) centre=[(b.x0+b.x1)/2,(b.y0+b.y1)/2,0];
+  return {place,decor,b,round,rad:round?rad:Math.hypot(b.x1-b.x0,b.y1-b.y0)/2,centre,order:ents.map(e=>e.pk),more:g.entries.length-n,n};
+}
+
+// =====================================================================
+// Item Views: the registry gives a kind's views (through its family, or the
+// generic view from the description); the Layout limits which are eligible;
+// the item's Profile ranks them; the richest that fits its slot wins.
+// =====================================================================
+const VIEWS={
+  chip:{min:[0,0],draw:drawChip},
+  row:{min:[260,16],draw:drawRow},
+  card:{min:[92,52],draw:drawCard},
+  generic:{min:[92,52],draw:drawGeneric},
+  tile:{min:[176,108],draw:drawTile},
+  'live-preview':{min:[330,200],draw:drawLive},
+};
+function pickItemView(it,gid,views,bw,bh){
+  const S=itemSettings(it,gid), reg=registryFor(it.kind);
+  let rank=String(S.values.rank||'card>chip').split('>');
+  if(S.values.preview!==true) rank=rank.filter(v=>v!=='live-preview');
+  for(const name of rank){
+    let v=name;
+    if(!reg.views.includes(v)){ if(reg.via==='generic'&&v!=='chip') v='generic'; else continue; }
+    if(!views.includes(v)) continue;
+    const [mw,mh]=VIEWS[v].min;
+    if(bw>=mw&&bh>=mh) return {view:v,via:reg.via,S};
+  }
+  return {view:views.includes('row')?'row':'chip',via:reg.via,S};
+}
+// "Big enough on screen" means its members would draw at a useful size, not that the box is big.
+function pickGroupView(p,bw,bh,was){
+  const h=was?.75:1; // hysteresis: a built group is dropped only below 75% of its build size
+  if(p.shape==='circle') return bw>=230*h?'presentation':bw>=40?'card':'chip';
+  const s=bh/p.h; // screen px per world unit; members sit at their natural size in a rect box
+  return TW*s>=44*h&&bw>=140*h?'presentation':bw>=70&&bh>=34?'card':'chip';
+}
+
+const UI='system-ui,-apple-system,"Segoe UI",sans-serif', MONO='ui-monospace,Menlo,Consolas,monospace';
+function rr(ctx,x,y,w,h,r){ctx.beginPath();r=Math.max(0,Math.min(r,w/2,h/2));ctx.moveTo(x+r,y);ctx.arcTo(x+w,y,x+w,y+h,r);ctx.arcTo(x+w,y+h,x,y+h,r);ctx.arcTo(x,y+h,x,y,r);ctx.arcTo(x,y,x+w,y,r);ctx.closePath()}
+// a rounded quad through four projected corners
+function quad(ctx,q,r){
+  ctx.beginPath(); const n=q.length, mid=(a,b)=>[(a[0]+b[0])/2,(a[1]+b[1])/2], m0=mid(q[3],q[0]);
+  ctx.moveTo(m0[0],m0[1]);
+  for(let i=0;i<n;i++){const a=q[i], b=q[(i+1)%n], len=Math.hypot(b[0]-a[0],b[1]-a[1]), pv=q[(i+n-1)%n], lp=Math.hypot(a[0]-pv[0],a[1]-pv[1]);
+    ctx.arcTo(a[0],a[1],b[0],b[1],Math.max(0,Math.min(r,len/2,lp/2)))}
+  ctx.closePath();
+}
+function circ(ctx,x,y,r){ctx.beginPath();ctx.arc(x,y,Math.max(0,r),0,Math.PI*2)}
+function fitText(ctx,s,max){
+  s=String(s); if(max<=6) return '';
+  const w=ctx.measureText(s).width; if(w<=max) return s;
+  let n=Math.floor(s.length*max/w); while(n>0&&ctx.measureText(s.slice(0,n)+'…').width>max) n--;
+  return n>0?s.slice(0,n)+'…':'';
+}
+const hueOf=it=>PROJ[it.project]?.hue??220;
+function subtitle(it){
+  if(it.kind==='agent') return `${it.agent} in ${it.role}, ${it.convoy}`;
+  if(it.kind==='vessel') return `vessel in ${it.convoy}`;
+  if(it.kind==='convoy') return `convoy in ${it.project}, on ${it.host}`;
+  if(it.kind==='terminal') return `terminal on ${it.host}, in ${it.project}`;
+  return 'workspace';
+}
+function clipShape(ctx,w,h,d){ if(d.shape==='circle'){circ(ctx,w/2,h/2,Math.min(w,h)/2);ctx.clip();return true} return false }
+
+function drawChip(ctx,it,w,h,d){
+  const col=STATUS_COLOR[it.status];
+  if(d.shape==='circle'){
+    const r=Math.min(w,h)/2;
+    circ(ctx,w/2,h/2,r); ctx.fillStyle=`hsl(${hueOf(it)} 22% 22%)`; ctx.fill();
+    ctx.lineWidth=Math.max(1,r*.13); ctx.strokeStyle=col; circ(ctx,w/2,h/2,r-ctx.lineWidth/2); ctx.stroke();
+    if(r>24){ctx.fillStyle='#e8eaee';ctx.font=`600 ${clamp(r*.27,9,12)}px ${UI}`;ctx.textAlign='center';ctx.textBaseline='middle';
+      ctx.fillText(fitText(ctx,it.title,r*1.6),w/2,h/2);ctx.textAlign='left';ctx.textBaseline='alphabetic'}
+    return;
+  }
+  if(w<30||h<10){ circ(ctx,w/2,h/2,clamp(Math.min(w,h)*.42,1.6,5)); ctx.fillStyle=col; ctx.fill(); return; }
+  const ph=Math.min(h,22), y0=(h-ph)/2;
+  rr(ctx,0,y0,w,ph,ph/2); ctx.fillStyle='#1d1f24'; ctx.fill(); ctx.strokeStyle='#ffffff1c'; ctx.lineWidth=1; ctx.stroke();
+  const dr=Math.min(4,ph*.2); circ(ctx,ph*.5,h/2,dr); ctx.fillStyle=col; ctx.fill();
+  if(w>40){ctx.fillStyle='#d7d9de';ctx.font=`500 ${clamp(ph*.5,8,12)}px ${UI}`;ctx.textBaseline='middle';ctx.fillText(fitText(ctx,it.title,w-ph*.5-dr-10),ph*.5+dr+5,h/2+.5);ctx.textBaseline='alphabetic'}
+}
+// The row is generic: columns are how it arranges the description's fields, for any kind.
+function drawRow(ctx,it,w,h,d){
+  const col=STATUS_COLOR[it.status];
+  rr(ctx,0,0,w,h,5); ctx.fillStyle=d.hover?'#262930':(d.p&&d.p.index%2)?'#1b1d21':'#17181c'; ctx.fill();
+  const fs=clamp(h*.46,9,13); ctx.font=`${fs}px ${UI}`; ctx.textBaseline='middle'; const y=h/2+.5;
+  const cell=(i,s,color,font)=>{const x=TABLE_COLS[i][1]*w+10, nx=(i+1<TABLE_COLS.length?TABLE_COLS[i+1][1]*w:w)-6;
+    if(font)ctx.font=font; ctx.fillStyle=color; ctx.fillText(fitText(ctx,s,nx-x),x,y)};
+  cell(0,String(d.p?d.p.index:''),'#5d626b');
+  cell(1,it.title,'#e8eaee',`600 ${fs}px ${UI}`);
+  ctx.font=`${fs}px ${UI}`;
+  circ(ctx,TABLE_COLS[2][1]*w+14,y,3.5); ctx.fillStyle=col; ctx.fill();
+  ctx.fillStyle=col; ctx.fillText(fitText(ctx,STATUS_LABEL[it.status],(TABLE_COLS[3][1]-TABLE_COLS[2][1])*w-26),TABLE_COLS[2][1]*w+22,y);
+  cell(3,it.kind,'#8a8f99'); cell(4,it.convoy||'none','#8a8f99'); cell(5,it.host,'#8a8f99'); cell(6,ago(it.last),'#8a8f99');
+  ctx.textBaseline='alphabetic';
+}
+function drawCard(ctx,it,w,h,d){
+  const col=STATUS_COLOR[it.status], labels=d.S?.values.labels!==false;
+  if(d.shape==='circle'){
+    const r=Math.min(w,h)/2;
+    circ(ctx,w/2,h/2,r); ctx.fillStyle='#202227'; ctx.fill();
+    ctx.lineWidth=Math.max(1.5,r*.07); ctx.strokeStyle=col; circ(ctx,w/2,h/2,r-ctx.lineWidth/2); ctx.stroke();
+    const fs=clamp(r*.2,10,14); ctx.textAlign='center';
+    ctx.font=`600 ${fs}px ${UI}`; ctx.fillStyle='#eef0f3'; ctx.fillText(fitText(ctx,it.title,r*1.55),w/2,h/2-fs*.2);
+    ctx.font=`${fs*.86}px ${UI}`; ctx.fillStyle=col; ctx.fillText(STATUS_LABEL[it.status],w/2,h/2+fs*1.05);
+    if(labels){ctx.fillStyle='#8a8f99'; ctx.fillText(fitText(ctx,it.kind+' on '+it.host,r*1.4),w/2,h/2+fs*2.1);}
+    ctx.textAlign='left'; return;
+  }
+  rr(ctx,0,0,w,h,8); ctx.fillStyle='#202227'; ctx.fill(); ctx.strokeStyle='#ffffff14'; ctx.lineWidth=1; ctx.stroke();
+  ctx.save(); rr(ctx,0,0,w,h,8); ctx.clip(); ctx.fillStyle=col; ctx.fillRect(0,0,3,h); ctx.restore();
+  const fs=clamp(h/6.4,10,13), pad=fs*.9, lh=fs*1.42;
+  ctx.font=`600 ${fs}px ${UI}`; ctx.fillStyle='#eef0f3'; ctx.fillText(fitText(ctx,it.title,w-pad*2),pad,pad+fs*.85);
+  ctx.font=`${fs*.92}px ${UI}`;
+  circ(ctx,pad+3,pad+fs*.55+lh,3); ctx.fillStyle=col; ctx.fill();
+  ctx.fillText(fitText(ctx,STATUS_LABEL[it.status],w-pad*2-10),pad+10,pad+fs*.85+lh);
+  ctx.fillStyle='#8a8f99';
+  if(labels&&h>pad+lh*3) ctx.fillText(fitText(ctx,subtitle(it),w-pad*2),pad,pad+fs*.85+lh*2);
+  if(labels&&h>pad+lh*4) ctx.fillText(fitText(ctx,`${it.host}, ${ago(it.last)}`,w-pad*2),pad,pad+fs*.85+lh*3);
+}
+// Built from the description alone: what an unregistered kind (terminal, workspace) gets.
+function drawGeneric(ctx,it,w,h,d){
+  if(d.shape==='circle'){ctx.save();circ(ctx,w/2,h/2,Math.min(w,h)/2);ctx.clip()}
+  rr(ctx,0,0,w,h,8); ctx.fillStyle='#1b1d21'; ctx.fill(); ctx.setLineDash([4,3]); ctx.strokeStyle='#ffffff38'; ctx.lineWidth=1; ctx.stroke(); ctx.setLineDash([]);
+  const fs=clamp(h/7,9,13), pad=d.shape==='circle'?w*.18:fs*.8, lh=fs*1.38;
+  let y=d.shape==='circle'?h*.3:pad+fs*.75;
+  ctx.font=`600 ${fs*.78}px ${MONO}`; ctx.fillStyle='#8a8f99'; ctx.fillText(fitText(ctx,`${it.kind} · generic`,w-pad*2),pad,y); y+=lh;
+  ctx.font=`600 ${fs}px ${UI}`; ctx.fillStyle='#eef0f3'; ctx.fillText(fitText(ctx,it.title,w-pad*2),pad,y); y+=lh;
+  ctx.font=`${fs*.82}px ${MONO}`; ctx.fillStyle='#9aa0aa';
+  for(const [k,v] of [['status',STATUS_LABEL[it.status]],['host',it.host],['project',it.project||'—']]){ if(y>h-pad*.4) break; ctx.fillText(fitText(ctx,`${k}: ${v}`,w-pad*2),pad,y); y+=lh*.9; }
+  if(d.shape==='circle') ctx.restore();
+}
+function drawTerminal(ctx,it,x,y,w,h,fs,live,now){
+  ctx.fillStyle='#121316'; ctx.fillRect(x,y,w,h);
+  ctx.save(); ctx.beginPath(); ctx.rect(x,y,w,h); ctx.clip();
+  const lh=fs*1.45, pad=fs*.8, n=Math.max(1,Math.floor((h-pad*2)/lh));
+  const sc=live?it.scroll:it.buf.length;
+  ctx.font=`${fs}px ${MONO}`;
+  for(let idx=Math.max(0,Math.floor(sc-n)-1);idx<it.buf.length;idx++){
+    const row=idx-(sc-n); if(row<-1||row>n) continue;
+    const s=it.buf[idx];
+    ctx.fillStyle=s.startsWith('?')?'#f2c55c':s.startsWith('●')||s.startsWith('$')?'#e1e4ea':s.startsWith('error')||s.includes('FAILED')?'#f08a80':'#9da3ad';
+    ctx.fillText(fitText(ctx,s,w-pad*2),x+pad,y+pad+fs+row*lh-lh*.15);
+  }
+  if(live&&Math.floor(now/530)%2===0&&it.status!=='idle'){ctx.fillStyle=STATUS_COLOR[it.status]; ctx.fillRect(x+pad,y+h-pad-fs*.95,fs*.6,fs*1.1)}
+  ctx.restore();
+}
+function drawTile(ctx,it,w,h,d,now){
+  const s=w/320, W=320, H=h/s;
+  ctx.save(); ctx.scale(s,s);
+  if(!clipShape(ctx,W,H,d)){rr(ctx,0,0,W,H,8);ctx.clip()}
+  ctx.fillStyle='#202227'; ctx.fillRect(0,0,W,H);
+  const hue=hueOf(it); ctx.fillStyle=`hsl(${hue} 34% 26%)`; ctx.fillRect(0,0,W,26);
+  ctx.font=`600 12px ${UI}`; ctx.fillStyle='#fff'; ctx.fillText(fitText(ctx,it.title,W-110),10,17);
+  ctx.font=`11px ${UI}`; ctx.fillStyle=STATUS_COLOR[it.status]; ctx.textAlign='right'; ctx.fillText(STATUS_LABEL[it.status],W-10,17); ctx.textAlign='left';
+  ctx.fillStyle='#1c1e22'; ctx.fillRect(0,26,30,H-26);
+  for(let i=0;i<3;i++){rr(ctx,8,36+i*24,14,14,3);ctx.fillStyle=i===0?`hsl(${hue} 50% 60%)`:'#ffffff1c';ctx.fill()}
+  drawTerminal(ctx,it,32,28,W*.68,H-28,9.5,false,now);
+  ctx.fillStyle='#25282e'; ctx.fillRect(34+W*.68,28,W,H);
+  ctx.font=`9.5px ${UI}`;
+  FILES.slice(hash(it.id)%3,hash(it.id)%3+6).forEach((f,i)=>{ctx.fillStyle=i===0?'#d7d9de':'#8a8f99';ctx.fillText(fitText(ctx,f,W*.3-8),40+W*.68,44+i*15)});
+  ctx.restore();
+}
+function drawLive(ctx,it,w,h,d,now){
+  const s=clamp(w/560,.6,1.12), W=w/s, H=h/s;
+  ctx.save(); ctx.scale(s,s);
+  if(!clipShape(ctx,W,H,d)){rr(ctx,0,0,W,H,10);ctx.clip()}
+  ctx.fillStyle='#202227'; ctx.fillRect(0,0,W,H);
+  const hue=hueOf(it), col=STATUS_COLOR[it.status];
+  ctx.fillStyle=`hsl(${hue} 34% 26%)`; ctx.fillRect(0,0,W,34);
+  ctx.font=`600 14px ${UI}`; ctx.fillStyle='#fff'; ctx.fillText(fitText(ctx,it.title,W*.45),14,22);
+  const tw=Math.min(ctx.measureText(it.title).width,W*.45);
+  ctx.font=`12px ${UI}`; ctx.fillStyle='#ffffffa0'; ctx.fillText(fitText(ctx,subtitle(it),W*.55-tw-110),24+tw,22);
+  ctx.textAlign='right'; ctx.fillStyle=col; ctx.fillText(STATUS_LABEL[it.status],W-30,22); ctx.textAlign='left';
+  circ(ctx,W-16,18,4); ctx.fillStyle=it.status==='working'&&Math.floor(now/700)%2?'#f08a80':'#ffffff40'; ctx.fill();
+  drawTerminal(ctx,it,0,34,W,H-34-24,12,true,now);
+  ctx.fillStyle='#1a1c20'; ctx.fillRect(0,H-24,W,24);
+  ctx.font=`11px ${UI}`; ctx.fillStyle='#8a8f99';
+  ctx.fillText(fitText(ctx,`${it.host}, active ${ago(it.last)}`,W*.4),12,H-8);
+  ctx.textAlign='right'; ctx.fillText(fitText(ctx,it.id,W*.55),W-12,H-8); ctx.textAlign='left';
+  ctx.restore();
+}
+// ---------- Group views: a Group is an item. Collapsed, it draws its aggregates. ----------
+function pie(ctx,g,cx,cy,r,lw){
+  let a=-Math.PI/2; const tot=g.agg.count||1;
+  for(const st of ['waiting','failed','working','idle']){ const n=g.counts[st]; if(!n) continue;
+    const da=n/tot*Math.PI*2; ctx.beginPath(); ctx.arc(cx,cy,r,a,a+da); ctx.strokeStyle=STATUS_COLOR[st]; ctx.lineWidth=lw; ctx.stroke(); a+=da; }
+}
+function needsYou(g){const n=g.agg.needsYou;return n?`${n} need${n===1?'s':''} you`:''}
+function aggLine(g){return [`${g.agg.count} items`,needsYou(g),g.agg.convoys?`${g.agg.convoys} convoys`:''].filter(Boolean).join(' · ')}
+function groupName(ctx,g,w,y,fs,sub){
+  ctx.textAlign='center'; ctx.font=`700 ${fs}px ${UI}`; ctx.fillStyle='#fff'; ctx.fillText(g.title,w/2,y);
+  if(sub){ctx.font=`${fs*.72}px ${UI}`;ctx.fillStyle='#9aa0aa';ctx.fillText(sub,w/2,y+fs*1.2)} ctx.textAlign='left';
+}
+function drawGroup(ctx,g,w,h,d){
+  if(d.shape==='circle'){
+    const r=Math.min(w,h)/2;
+    if(d.view==='presentation'){
+      circ(ctx,w/2,h/2,r); ctx.fillStyle=`hsl(${g.hue} 30% 22% / .32)`; ctx.fill();
+      ctx.lineWidth=1.5; ctx.strokeStyle=`hsl(${g.hue} 55% 62% / .55)`; ctx.stroke(); pie(ctx,g,w/2,h/2,r+5,3);
+      const fs=clamp(r*.07,13,22); groupName(ctx,g,w,-fs*1.9-8,fs,aggLine(g)); return;
+    }
+    circ(ctx,w/2,h/2,r*.78); ctx.fillStyle=`hsl(${g.hue} 40% 30%)`; ctx.fill(); pie(ctx,g,w/2,h/2,r*.9,Math.max(2,r*.12));
+    if(d.view==='card'){
+      ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.font=`700 ${clamp(r*.42,10,28)}px ${UI}`; ctx.fillStyle='#fff';
+      ctx.fillText(String(g.agg.count),w/2,h/2+1); ctx.textAlign='left'; ctx.textBaseline='alphabetic';
+      groupName(ctx,g,w,h+18,clamp(r*.24,12,16),[needsYou(g),d.overBudget?'over budget: aggregates only':''].filter(Boolean).join(' · '));
+    } else if(r>6) groupName(ctx,g,w,h+15,12,'');
+    return;
+  }
+  const na=g.key==='N/A'||g.key==='(several)';
+  rr(ctx,0,0,w,h,10); ctx.fillStyle=d.hover?'#1a1d22':'#15171b'; ctx.fill();
+  ctx.setLineDash(na?[7,5]:[]); ctx.strokeStyle=`hsl(${g.hue} 45% 58% / ${na?.45:.55})`; ctx.lineWidth=1.3; ctx.stroke(); ctx.setLineDash([]);
+  const s=d.bw/d.p.w, fs=d.bw>110?clamp(20*s,10,20):20*s; // a title stays legible on a small patch
+  if(d.view==='chip'){ if(w>40&&h>14){ctx.font=`600 ${clamp(h*.4,8,12)}px ${UI}`;ctx.fillStyle='#fff';ctx.textBaseline='middle';ctx.fillText(fitText(ctx,g.title,w-10),6,h/2);ctx.textBaseline='alphabetic'} return; }
+  if(fs>=7){
+    ctx.font=`700 ${fs}px ${UI}`; ctx.fillStyle='#fff'; ctx.fillText(fitText(ctx,g.title,w*.45),14*s,28*s);
+    const tw=Math.min(ctx.measureText(g.title).width,w*.45);
+    ctx.font=`${fs*.66}px ${UI}`; ctx.fillStyle='#9aa0aa';
+    const n=d.nest, pg=n&&n.more>0?` · page ${pages.get(g.id)||1}, ${n.more} more`:'';
+    ctx.fillText(fitText(ctx,aggLine(g)+pg,w-tw-34*s),14*s+tw+12*s,28*s);
+  }
+  if(d.view==='card'){ // collapsed: only the group and its aggregates were fetched
+    const r=Math.min(w,h-40*s)*.3, cy=h/2+14*s, cx=Math.min(w/2,r+24*s+6);
+    if(r>4){ pie(ctx,g,cx,cy,r,Math.max(2,r*.18)); ctx.textAlign='center'; ctx.textBaseline='middle';
+      ctx.font=`700 ${clamp(r*.6,9,26)}px ${UI}`; ctx.fillStyle='#fff'; ctx.fillText(String(g.agg.count),cx,cy+1);
+      ctx.textAlign='left'; ctx.font=`${clamp(r*.4,9,12)}px ${UI}`; ctx.fillStyle='#8a8f99';
+      const note=d.overBudget?'over the window budget: aggregates only':'aggregates only: members not fetched until big enough or opened';
+      if(cx<w/2) ctx.fillText(fitText(ctx,note,w-cx-r-30),cx+r+14,cy); else ctx.fillText(fitText(ctx,note,w-20),10,h-10);
+      ctx.textBaseline='alphabetic'; }
+  }
+}
+
+// =====================================================================
+// View state: camera, selection, open stack, built nests. Not part of the Presentation.
+// =====================================================================
+const FOVK=0.828;
+let tree=runStructure(ITEMS,P.structure), LAY=runLayout(tree);
+let cam={...LAY.fit};
+let flight=null, trans=null, drag=null, lightbox=null, menu=null;
+let selected=null, hover=null, openStack=[];
+let reduce=matchMedia('(prefers-reduced-motion: reduce)').matches, showNames=false;
+let draws=[], drawById=new Map(), labelHits=[], lastDrawn=new Map(), viewCounts={};
+let lastInteract=0, ITEM_BUDGET=240, SRC_BUDGET=12, budgetUse={items:0,srcs:0};
+const spin=new Map(), nestCache=new Map(), built=new Map();
+const motionOK=now=>!paused&&!reduce&&!drag&&!flight&&!trans&&!lightbox&&openStack.length===0&&now-lastInteract>2200;
+
+const canvas=$('scene'), ctx=canvas.getContext('2d');
+function resize(){
+  VW=innerWidth; VH=innerHeight; DPR=Math.min(2,devicePixelRatio||1);
+  canvas.width=Math.round(VW*DPR); canvas.height=Math.round(VH*DPR);
+  LAY=runLayout(tree); nestCache.clear();
+}
+addEventListener('resize',resize); resize(); cam={...LAY.fit};
+
+const camPos=()=>[cam.cx,cam.cy,cam.cz+cam.w/FOVK];
+function project(p,cp){const d=cp[2]-p[2]; if(d<4) return null; const s=VW/(FOVK*d); return [VW/2+(p[0]-cam.cx)*s, VH/2+(p[1]-cam.cy)*s, d, s]}
+function orbitFn(L,yaw,pitch){
+  if(L.orbit.mode==='sphere') return v=>rotX(rotY(v,yaw),pitch);
+  if(L.orbit.mode==='cylinder') return v=>rotY(v,yaw);
+  return null;
+}
+function orbitPlace(L,p,yaw,pitch){const f=orbitFn(L,yaw,pitch); if(!f) return p; const pv=L.orbit.pivot; return {...p,c:add(pv,f(sub(p.c,pv))),r:f(p.r),d:f(p.d)}}
+function orbitPoint(L,pt,yaw,pitch){const f=orbitFn(L,yaw,pitch); if(!f) return pt; return add(L.orbit.pivot,f(sub(pt,L.orbit.pivot)))}
+function lerpPlace(a,b,t){return {...b,c:vlerp(a.c,b.c,t),r:norm(vlerp(a.r,b.r,t)),d:norm(vlerp(a.d,b.d,t)),w:lerp(a.w,b.w,t),h:lerp(a.h,b.h,t)}}
+
+// ---------- nested Presentations: a Group's narrowed source, fitted into its box ----------
+function groupById(id){return tree.groups.find(g=>g.id===id)}
+function getNest(gid){
+  if(nestCache.has(gid)) return nestCache.get(gid);
+  const g=groupById(gid), gp=LAY.place.get(gid); if(!g||!gp) return null;
+  const M=effMembers(gid), lay=memberLayout(g,M);
+  let k, off=[0,0];
+  if(gp.shape==='circle') k=(gp.w/2*.9)/lay.rad;
+  else {const inn=gp.inner, bw=lay.b.x1-lay.b.x0, bh=lay.b.y1-lay.b.y0; k=Math.min(inn.w/bw,inn.h/bh); off=[inn.x+inn.w/2-gp.w/2,inn.y+inn.h/2-gp.h/2];
+    if(!lay.round&&bw*k<inn.w) off[0]-= (inn.w-bw*k)/2; } // left-align strips and grids
+  const n={gid,kind:M.layout,lay,centre:lay.centre,k,off,order:lay.order,more:lay.more};
+  nestCache.set(gid,n); return n;
+}
+function spinOf(gid){if(!spin.has(gid)) spin.set(gid,{yaw:(hash(gid)%628)/100,pitch:-.3});return spin.get(gid)}
+function nestPoint(gp,nest,x,y,grow){const k=nest.k*grow;
+  return add(gp.c,add(mul(gp.r,nest.off[0]+(x-nest.centre[0])*k),mul(gp.d,nest.off[1]+(y-nest.centre[1])*k)))}
+function nestedPlace(gp,nest,lp,sp,grow){
+  const k=nest.k*grow; let c=sub(lp.c,nest.centre), r=lp.r, d=lp.d, n=lp.n;
+  if(nest.kind==='globe'){const f=v=>rotX(rotY(v,sp.yaw),sp.pitch); c=f(c); r=f(r); d=f(d); if(n) n=f(n)}
+  // the patch's frame: right, down and its outward normal
+  const gn=cross(gp.r,gp.d), M=v=>add(add(mul(gp.r,v[0]),mul(gp.d,v[1])),mul(gn,v[2]));
+  const o=add(mul(gp.r,nest.off[0]),mul(gp.d,nest.off[1]));
+  return {c:add(add(gp.c,o),M(mul(c,k))),r:M(r),d:M(d),w:lp.w*k,h:lp.h*k,shape:lp.shape,n:lp.n};
+}
+
+// ---------- building the frame's draw list ----------
+function addDraw(id,p,level,isGroup,nd,camP,extra={}){
+  const it=isGroup?groupById(id):itemOf(id); if(!it) return null;
+  nd.set(id,p);
+  if(p.w<.01) return null;
+  const toCam=sub(camP,p.c), nrm=cross(p.r,p.d), depth=Math.hypot(toCam[0],toCam[1],toCam[2]);
+  if(dot(nrm,toCam)<=0){const pc=project(p.c,camP); if(pc) draws.push({back:true,x:pc[0],y:pc[1],depth,it,r:clamp(p.w*pc[3]*.03,1,3)}); return null}
+  const hw=mul(p.r,p.w/2), hh=mul(p.d,p.h/2);
+  const tl=project(sub(sub(p.c,hw),hh),camP), tr=project(sub(add(p.c,hw),hh),camP), bl=project(add(sub(p.c,hw),hh),camP), br=project(add(add(p.c,hw),hh),camP);
+  if(!tl||!tr||!bl||!br) return null;
+  const xs=[tl[0],tr[0],bl[0],br[0]], ys=[tl[1],tr[1],bl[1],br[1]];
+  if(Math.max(...xs)<-60||Math.min(...xs)>VW+60||Math.max(...ys)<-60||Math.min(...ys)>VH+60) return null;
+  const bw=Math.hypot(tr[0]-tl[0],tr[1]-tl[1]), bh=Math.hypot(bl[0]-tl[0],bl[1]-tl[1]);
+  if(bw<.6) return null;
+  const gid=isGroup?null:(extra.gid||p.gid||PKG.get(id));
+  let view, via=null, S=null;
+  if(isGroup) view=pickGroupView(p,bw,bh,built.has(id));
+  else ({view,via,S}=pickItemView(it,gid,extra.views||LAYOUT_VIEWS[LAY.kind]||SPATIAL,bw,bh));
+  const rec={id,it,isGroup,view,via,S,tl,tr,bl,br,bw,bh,depth,shape:p.shape,level,p,gid};
+  draws.push(rec); return rec;
+}
+function computeDraws(now){
+  draws=[]; const nd=new Map(), camP=camPos(); let tt=1;
+  if(trans){tt=easeOut(clamp((now-trans.t0)/trans.ms,0,1)); if(now-trans.t0>=trans.ms) trans=null}
+  if(trans){
+    for(const [id,to] of trans.to){
+      const from=trans.from.get(id)||{...to,w:0,h:0};
+      if(to.ghost&&tt>=.999) continue;
+      addDraw(id,lerpPlace(from,to,tt),'top',!!to.isGroup,nd,camP,{gid:to.gid});
+    }
+  } else for(const [id,lp] of LAY.place) addDraw(id,orbitPlace(LAY,lp,cam.yaw,cam.pitch),'top',!!lp.isGroup,nd,camP,{gid:lp.gid});
+  draws.sort((a,b)=>b.depth-a.depth);
+  budgetUse={items:0,srcs:0};
+  if(LAY.composite&&!trans){
+    // one budget per window: the biggest groups on screen open their sources first
+    const cands=draws.filter(d=>d.isGroup&&d.view==='presentation').sort((a,b)=>b.bw*b.bh-a.bw*a.bh), keep=new Set();
+    for(const d of cands){const n=Math.min(d.it.agg.count,PAGE*(pages.get(d.id)||1));
+      if(budgetUse.srcs<SRC_BUDGET&&budgetUse.items+n<=ITEM_BUDGET){keep.add(d.id);budgetUse.items+=n;budgetUse.srcs++} else {d.view='card';d.overBudget=true}}
+    for(const id of [...built.keys()]) if(!keep.has(id)) built.delete(id);
+    const top=draws, nested=new Map();
+    for(const d of cands){
+      if(!keep.has(d.id)) continue;
+      if(!built.has(d.id)) built.set(d.id,now);
+      const nest=getNest(d.id); if(!nest) continue;
+      const grow=reduce?1:easeOut(clamp((now-built.get(d.id))/320,0,1)), sp=spinOf(d.id);
+      d.nest=nest; d.grow=grow;
+      draws=[];
+      for(const [cid,lp] of nest.lay.place) addDraw(cid,nestedPlace(d.p,nest,lp,sp,grow),'nested',false,nd,camP,{gid:d.id,views:SPATIAL});
+      draws.sort((a,b)=>b.depth-a.depth); nested.set(d.id,draws);
+    }
+    draws=[]; for(const d of top){draws.push(d); const l=nested.get(d.id); if(l) draws.push(...l)}
+  }
+  drawById=new Map(); viewCounts={};
+  for(const d of draws){ if(d.back) continue; drawById.set(d.id,d); const k=d.isGroup?'group:'+d.view:d.view; viewCounts[k]=(viewCounts[k]||0)+1; }
+  lastDrawn=nd;
+  return tt;
+}
+
+// ---------- drawing ----------
+function drawDecorList(list,tt,camP,toWorld,scale){
+  for(const o of list){
+    if(o.t==='glow'){
+      const pc=project(orbitPoint(LAY,o.c,cam.yaw,cam.pitch),camP); if(!pc) continue;
+      const r=o.r*pc[3]*1.15, g=ctx.createRadialGradient(pc[0],pc[1],r*.2,pc[0],pc[1],r*1.25);
+      g.addColorStop(0,'rgba(120,150,220,.10)'); g.addColorStop(1,'rgba(120,150,220,0)');
+      ctx.fillStyle=g; circ(ctx,pc[0],pc[1],r*1.25); ctx.fill();
+    } else if(o.t==='rect'){
+      const q=[[o.x,o.y],[o.x+o.w,o.y],[o.x+o.w,o.y+o.h],[o.x,o.y+o.h]].map(([x,y])=>project(toWorld(x,y),camP)); if(q.some(p=>!p)) continue;
+      quad(ctx,q,(o.r||0)*q[0][3]*scale);
+      if(o.fill){ctx.fillStyle=o.fill;ctx.fill()} if(o.stroke){ctx.setLineDash(o.dash?[6,4]:[]);ctx.strokeStyle=o.stroke;ctx.lineWidth=o.lw||1;ctx.stroke();ctx.setLineDash([])}
+    } else if(o.t==='line'){
+      const a=project(toWorld(o.a[0],o.a[1]),camP), b=project(toWorld(o.b[0],o.b[1]),camP); if(!a||!b) continue;
+      ctx.beginPath(); ctx.moveTo(a[0],a[1]); ctx.lineTo(b[0],b[1]); ctx.strokeStyle=o.stroke; ctx.lineWidth=1; ctx.stroke();
+    } else if(o.t==='text'){
+      const a=project(toWorld(o.p[0],o.p[1]),camP); if(!a) continue;
+      let px=o.size*a[3]*scale; if(px<(o.minPx?Math.min(6,o.minPx*.7):6)) continue; px=clamp(px,o.minPx||0,o.maxPx||34);
+      ctx.font=`${o.weight||400} ${px}px ${UI}`; ctx.fillStyle=o.color||'#fff'; ctx.textAlign=o.align||'left';
+      ctx.fillText(o.text,a[0],a[1]);
+      if(o.gid){const w=ctx.measureText(o.text).width, x=o.align==='center'?a[0]-w/2:o.align==='right'?a[0]-w:a[0]; labelHits.push({x,y:a[1]-px,w,h:px*1.3,gid:o.gid})}
+      ctx.textAlign='left';
+    }
+  }
+}
+function drawDecor(tt,camP){ctx.globalAlpha=trans?tt:1; labelHits=[]; drawDecorList(LAY.decor,tt,camP,(x,y)=>[x,y,0],1); ctx.globalAlpha=1}
+function drawNestDecor(d,camP){
+  const n=d.nest; if(!n||!n.lay.decor.length) return;
+  ctx.setTransform(DPR,0,0,DPR,0,0); ctx.globalAlpha=dimFor(d)*d.grow;
+  drawDecorList(n.lay.decor,1,camP,(x,y)=>nestPoint(d.p,n,x,y,d.grow),n.k*d.grow);
+  ctx.globalAlpha=1;
+}
+function drawLabels3(tt,camP){
+  for(const o of LAY.decor){
+    if(o.t!=='text3') continue;
+    const p=orbitPoint(LAY,o.p,cam.yaw,cam.pitch), f=orbitFn(LAY,cam.yaw,cam.pitch), n=f?f(o.n):o.n;
+    const face=dot(n,norm(sub(camP,p))); if(face<.1) continue;
+    const a=project(p,camP); if(!a) continue;
+    const px=Math.min(30,o.size*a[3]); if(px<7) continue;
+    ctx.globalAlpha=clamp(face*2,0,1)*(trans?tt:1);
+    ctx.font=`700 ${px}px ${UI}`; ctx.textAlign=o.align||'center';
+    ctx.lineWidth=4; ctx.strokeStyle='rgba(10,11,13,.75)'; ctx.strokeText(o.text,a[0],a[1]);
+    ctx.fillStyle='#fff'; ctx.fillText(o.text,a[0],a[1]); ctx.textAlign='left';
+    const w=ctx.measureText(o.text).width, x=o.align==='left'?a[0]:a[0]-w/2; labelHits.push({x,y:a[1]-px,w,h:px*1.3,gid:o.gid});
+  }
+  ctx.globalAlpha=1;
+}
+function dimFor(d){
+  const top=openStack[openStack.length-1]; if(!top) return 1;
+  if(top.isGroup) return (d.isGroup?d.id!==top.id:d.gid!==top.id&&PKG.get(d.id)!==top.id)?.42:1;
+  return baseOf(d.id)===baseOf(top.id)?1:.32;
+}
+function drawRec(d,now){
+  const a=(d.tr[0]-d.tl[0])/d.bw, b=(d.tr[1]-d.tl[1])/d.bw, c=(d.bl[0]-d.tl[0])/d.bh, e=(d.bl[1]-d.tl[1])/d.bh;
+  ctx.setTransform(DPR*a,DPR*b,DPR*c,DPR*e,DPR*d.tl[0],DPR*d.tl[1]);
+  ctx.globalAlpha=dimFor(d);
+  d.hover=d.id===hover;
+  ctx.save();
+  if(d.isGroup) drawGroup(ctx,d.it,d.bw,d.bh,d); else VIEWS[d.view].draw(ctx,d.it,d.bw,d.bh,d,now);
+  ctx.restore();
+  // linked selection: every copy of the selected item is marked, the clicked one solid
+  const sel=selected&&!d.isGroup&&baseOf(d.id)===baseOf(selected), selG=d.isGroup&&d.id===selected;
+  if(sel||selG||d.hover){
+    ctx.lineWidth=sel||selG?2:1; ctx.strokeStyle=sel||selG?'#ffffff':'#ffffff70'; ctx.setLineDash(sel&&d.id!==selected?[5,4]:[]);
+    if(d.shape==='circle'){circ(ctx,d.bw/2,d.bh/2,Math.min(d.bw,d.bh)/2+3)} else rr(ctx,-3,-3,d.bw+6,d.bh+6,9);
+    ctx.stroke(); ctx.setLineDash([]);
+  }
+  if(!d.isGroup&&d.it.inGroups.length>1&&d.bw>64&&d.bh>20){ // "also in…": a copy under each of its groups
+    const mine=groupById(PKG.get(d.id))?.key, others=d.it.inGroups.filter(k=>k!==mine);
+    if(others.length){const t='also in '+others.join(', '); ctx.font=`600 ${clamp(d.bh*.11,8,11)}px ${UI}`; const w=Math.min(ctx.measureText(t).width+10,d.bw-8), h=clamp(d.bh*.16,12,17);
+      ctx.fillStyle='#2b55a6e0'; rr(ctx,d.bw-w-4,d.bh-h-4,w,h,h/2); ctx.fill(); ctx.fillStyle='#fff'; ctx.textBaseline='middle'; ctx.fillText(fitText(ctx,t,w-8),d.bw-w+1,d.bh-4-h/2+.5); ctx.textBaseline='alphabetic'}
+  }
+  if(showNames&&d.bw>14){
+    const t=d.isGroup?`group: ${d.view}${d.overBudget?' (budget)':''}`:`${d.view}${d.via&&d.via!==d.it.kind?' via '+d.via:''}`;
+    ctx.font=`600 9px ${MONO}`; const w=ctx.measureText(t).width+8;
+    ctx.fillStyle='#000000c0'; rr(ctx,2,2,w,13,3); ctx.fill(); ctx.fillStyle='#ffd76a'; ctx.fillText(t,6,12);
+  }
+  ctx.globalAlpha=1;
+}
+function drawLightbox(now){
+  if(!lightbox) return;
+  const it=itemOf(lightbox.id); if(!it) return;
+  const e=reduce?1:easeOut(clamp((now-lightbox.t0)/280,0,1));
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+  ctx.fillStyle=`rgba(6,7,9,${.62*e})`; ctx.fillRect(0,0,VW,VH);
+  const T=lbRect(), F=lightbox.from||T;
+  const x=lerp(F.x,T.x,e), y=lerp(F.y,T.y,e), w=lerp(F.w,T.w,e), h=lerp(F.h,T.h,e);
+  ctx.setTransform(DPR,0,0,DPR,DPR*x,DPR*y);
+  ctx.shadowColor='rgba(0,0,0,.6)'; ctx.shadowBlur=40;
+  rr(ctx,0,0,w,h,10); ctx.fillStyle='#202227'; ctx.fill(); ctx.shadowBlur=0;
+  const reg=registryFor(it.kind);
+  (reg.views.includes('live-preview')?drawLive:drawGeneric)(ctx,it,w,h,{shape:'rect'},now);
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+}
+function lbRect(){const w=Math.min(availW()*.92,1000),h=Math.min(w*.6,VH-260);return {x:(VW-w+leftInset()-rightInset())/2,y:(VH-h)/2-20,w,h}}
+
+let lastT=performance.now();
+function frame(now){
+  const dt=Math.min(.05,(now-lastT)/1000); lastT=now;
+  if(flight) stepFlight(now);
+  if(motionOK(now)){
+    if(LAY.orbit.mode==='sphere') cam.yaw-=dt*.07;
+    else if(LAY.orbit.mode==='cylinder'){cam.yaw+=dt*.025*(cam.drift||1); if(cam.yaw>LAY.orbit.max){cam.yaw=LAY.orbit.max;cam.drift=-1} if(cam.yaw<LAY.orbit.min){cam.yaw=LAY.orbit.min;cam.drift=1}}
+  }
+  if(!paused&&!reduce){
+    for(const [gid] of built){ if(openStack.some(e=>e.id===gid||e.gid===gid)) continue; const n=nestCache.get(gid); if(n&&n.kind==='globe') spinOf(gid).yaw-=dt*.22; }
+    for(const it of ITEMS) it.scroll+=(it.buf.length-it.scroll)*Math.min(1,dt*6);
+  } else for(const it of ITEMS) it.scroll=it.buf.length;
+  const tt=computeDraws(now), camP=camPos();
+  syncGsw(now);
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+  const bg=ctx.createRadialGradient(VW/2,VH*.45,0,VW/2,VH*.45,Math.max(VW,VH)*.75);
+  bg.addColorStop(0,'#16181d'); bg.addColorStop(1,'#0c0d10'); ctx.fillStyle=bg; ctx.fillRect(0,0,VW,VH);
+  drawDecor(tt,camP);
+  for(const d of draws){
+    if(d.back){ctx.setTransform(DPR,0,0,DPR,0,0);ctx.globalAlpha=.22;circ(ctx,d.x,d.y,d.r);ctx.fillStyle=STATUS_COLOR[d.it.status]||'#888';ctx.fill();ctx.globalAlpha=1;continue}
+    drawRec(d,now);
+    if(d.isGroup&&d.nest) drawNestDecor(d,camP);
+  }
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+  drawLabels3(tt,camP);
+  drawLightbox(now);
+  requestAnimationFrame(frame);
+}
+
+// =====================================================================
+// Camera flights (van Wijk & Nuij 2003), from overview-scene.md
+// =====================================================================
+function zoomPath(a,b,rho){
+  const dx=b.cx-a.cx, dy=b.cy-a.cy, d2=dx*dx+dy*dy, r2=rho*rho, r4=r2*r2;
+  if(d2<1e-9){const S=Math.log(b.w/a.w)/rho;return {S:Math.abs(S),at:t=>({cx:a.cx+t*dx,cy:a.cy+t*dy,w:a.w*Math.exp(rho*t*S)})}}
+  const d1=Math.sqrt(d2);
+  const b0=(b.w*b.w-a.w*a.w+r4*d2)/(2*a.w*r2*d1), b1=(b.w*b.w-a.w*a.w-r4*d2)/(2*b.w*r2*d1);
+  const q0=Math.log(Math.sqrt(b0*b0+1)-b0), q1=Math.log(Math.sqrt(b1*b1+1)-b1), S=(q1-q0)/rho;
+  return {S,at:t=>{const s=t*S,c0=Math.cosh(q0),u=a.w/(r2*d1)*(c0*Math.tanh(rho*s+q0)-Math.sinh(q0));
+    return {cx:a.cx+u*dx,cy:a.cy+u*dy,w:a.w*c0/Math.cosh(rho*s+q0)}}};
+}
+function flyTo(target,spinT){
+  target={...cam,...target};
+  if(reduce){Object.assign(cam,target); if(spinT) spin.set(spinT.gid,{...spinT.to}); flight=null; return}
+  const path=zoomPath(cam,target,1.4);
+  const dyaw=LAY.orbit.mode==='sphere'?angDiff(cam.yaw,target.yaw):target.yaw-cam.yaw;
+  let ang=Math.abs(dyaw)+Math.abs(target.pitch-cam.pitch), spinFrom=null;
+  if(spinT){spinFrom={...spinOf(spinT.gid)}; ang+=Math.abs(angDiff(spinFrom.yaw,spinT.to.yaw))*.5}
+  const S=Math.max(Math.abs(path.S),ang*.7);
+  if(!(S>1e-4)&&Math.abs(target.cz-cam.cz)<1e-3){Object.assign(cam,target);flight=null;return}
+  let ms=clamp((S||0)*280,240,580); if(flight) ms=Math.max(120,ms*.5);
+  flight={path,from:{...cam},target,t0:performance.now(),ms,dyaw,spinT,spinFrom};
+}
+function stepFlight(now){
+  const f=flight, t=clamp((now-f.t0)/f.ms,0,1), e=easeOut(t), p=f.path.at(e);
+  if(isFinite(p.cx)&&isFinite(p.w)){cam.cx=p.cx; cam.cy=p.cy; cam.w=p.w}
+  cam.cz=lerp(f.from.cz,f.target.cz,e);
+  cam.yaw=f.from.yaw+f.dyaw*e; cam.pitch=lerp(f.from.pitch,f.target.pitch,e);
+  if(f.spinT){const s=spinOf(f.spinT.gid); s.yaw=f.spinFrom.yaw+angDiff(f.spinFrom.yaw,f.spinT.to.yaw)*e; s.pitch=lerp(f.spinFrom.pitch,f.spinT.to.pitch,e)}
+  if(t>=1){Object.assign(cam,f.target);flight=null}
+}
+function fitPlace(p,yaw,pitch,maxW){
+  const vw=maxW?Math.min(p.w,maxW):p.w;
+  const w=Math.max(vw*VW/(availW()*.96),p.h*VW/(availH()-20));
+  const cx=maxW&&p.w>maxW?p.c[0]-p.w/2+vw/2:p.c[0];
+  return {cx:cx+shiftX(w),cy:p.c[1]+8*w/VW,cz:p.c[2],w,yaw,pitch};
+}
+function faceAngles(n){const yaw=Math.atan2(n[0],n[2]), v=rotY(n,yaw); return {yaw,pitch:Math.atan2(v[1],v[2])}}
+function faceFor(p){
+  if(LAY.orbit.mode==='sphere'&&p.n){const f=faceAngles(p.n); return {yaw:cam.yaw+angDiff(cam.yaw,f.yaw),pitch:f.pitch}}
+  if(LAY.orbit.mode==='cylinder'&&p.n) return {yaw:clamp(faceAngles(p.n).yaw,LAY.orbit.min,LAY.orbit.max),pitch:0};
+  return {yaw:cam.yaw,pitch:cam.pitch};
+}
+function camForEntry(e){
+  if(e.isGroup){
+    const gp0=LAY.place.get(e.id); if(!gp0) return null;
+    const a=faceFor(gp0), gp=orbitPlace(LAY,gp0,a.yaw,a.pitch);
+    if(gp.shape==='circle'){const w=gp.w*1.25*VW/Math.min(availW(),availH()); return {target:{cx:gp.c[0]+shiftX(w),cy:gp.c[1]+14*w/VW,cz:gp.c[2],w,yaw:a.yaw,pitch:a.pitch}}}
+    return {target:fitPlace(gp,a.yaw,a.pitch,8*(TW+GAP)+24)};
+  }
+  if(e.gid&&LAY.composite){
+    const nest=getNest(e.gid), gp0=LAY.place.get(e.gid); if(!nest||!gp0) return null;
+    const lp=nest.lay.place.get(e.id); if(!lp) return null;
+    const a=faceFor(gp0), gp=orbitPlace(LAY,gp0,a.yaw,a.pitch);
+    const sp=nest.kind==='globe'?faceAngles(lp.n):spinOf(e.gid);
+    return {target:fitPlace(nestedPlace(gp,nest,lp,sp,1),a.yaw,a.pitch),spinT:{gid:e.gid,to:{yaw:sp.yaw,pitch:sp.pitch}}};
+  }
+  const lp=LAY.place.get(e.id); if(!lp) return null;
+  return {target:fitPlace(lp,cam.yaw,cam.pitch)};
+}
+function flyEntry(e){const c=camForEntry(e); if(c) flyTo(c.target,c.spinT)}
+
+// ---------- opening: "open" is the primary Item Action; the Layout supplies the transition ----------
+let toastTimer=0;
+function toast(html){const t=$('toast'); t.innerHTML=html; t.classList.add('on'); clearTimeout(toastTimer); toastTimer=setTimeout(()=>t.classList.remove('on'),6500)}
+function openItemAction(it,mode){
+  if(mode==='own'){const a=`own:${it.id}`; WORKSPACES.set(a,{title:`${it.title} (its own)`});
+    toast(`<b>Open as its own workspace:</b> ${esc(it.title)}<small>a new focused workspace with <code>${esc(it.id)}</code> as its subject; the address search is skipped</small>`); return}
+  if(mode==='split'){toast(`<b>Open in split:</b> ${esc(it.title)}<small>placed beside what's showing, in the current workspace</small>`); return}
+  const r=bestWorkspace(it);
+  toast(`<b>Open</b> ${esc(it.title)} → <b>${esc(wsTitle(r.ws))}</b><small>${esc(r.why)}${r.focus?`; focus: ${esc(r.focus)}`:''}</small><small><code>${esc(it.id)}</code></small>`);
+}
+function openRec(rec,{quiet=false}={}){
+  if(!rec) return;
+  if(!rec.isGroup&&LAY.kind==='table'){openLightbox(rec.id,rec); if(!quiet) openItemAction(rec.it); return}
+  const top=openStack[openStack.length-1];
+  if(top&&top.id===rec.id) return;
+  const e={id:rec.id,isGroup:!!rec.isGroup,gid:rec.isGroup?null:(LAY.composite?rec.gid:null),returnCam:{...cam}};
+  if(top&&top.isGroup===e.isGroup){e.returnCam=top.returnCam;openStack[openStack.length-1]=e}
+  else openStack.push(e);
+  selected=rec.id; flyEntry(e); syncCaption();
+  if(quiet) return;
+  if(rec.isGroup){const g=rec.it; toast(`<b>Open group</b> ${esc(g.title)} → its narrowed source<small><code>${esc(g.link)}</code>: ${g.agg.count} items, fetched a page of ${PAGE} at a time; the parent fetched only the groups and their aggregates</small>`)}
+  else openItemAction(rec.it);
+}
+function siblings(e){
+  if(e.isGroup) return LAY.composite?LAY.order:tree.groups.map(g=>g.id);
+  if(e.gid){const n=getNest(e.gid);return n?n.order:[]}
+  return LAY.order;
+}
+function step(dir){
+  const top=openStack[openStack.length-1]; if(!top) return;
+  const sib=siblings(top), i=sib.indexOf(top.id); if(!sib.length) return;
+  const id=sib[(i+dir+sib.length)%sib.length];
+  const e={...top,id}; openStack[openStack.length-1]=e; selected=id; flyEntry(e); syncCaption();
+}
+function back(){
+  if(menu){closeMenu();return}
+  if(lightbox){closeLightbox();return}
+  const e=openStack.pop();
+  if(e){flyTo(e.returnCam); syncCaption(); return}
+  flyTo(LAY.fit);
+}
+function openLightbox(id,rec){
+  const from=rec?{x:Math.min(rec.tl[0],rec.bl[0]),y:Math.min(rec.tl[1],rec.tr[1]),w:rec.bw,h:rec.bh}:null;
+  lightbox={id,t0:performance.now(),from}; selected=id; syncLightbox(); syncCaption();
+}
+function closeLightbox(){lightbox=null;syncLightbox();syncCaption()}
+function lbStep(dir){const o=LAY.order, i=o.indexOf(lightbox.id); if(!o.length) return; lightbox={id:o[(i+dir+o.length)%o.length],t0:performance.now()-1000,from:null}; selected=lightbox.id; syncLightbox(); syncCaption()}
+function syncLightbox(){const n=$('lbnav'); n.classList.toggle('on',!!lightbox); if(lightbox){const r=lbRect(); n.style.left=(r.x+r.w/2)+'px'; n.style.top=(r.y+r.h+18)+'px'}}
+function titleOf(id){const g=groupById(id); if(g) return g.title; const it=itemOf(id); if(!it) return id; return `${it.project||it.host} / ${it.convoy?it.convoy+' / ':''}${it.kind==='convoy'?'convoy':it.title}`}
+function spatial(dx,dy){
+  const top=openStack[openStack.length-1];
+  const pool=[...drawById.values()].filter(d=>top&&top.isGroup?d.gid===top.id:d.level==='top');
+  if(!pool.length) return;
+  const cen=d=>[(d.tl[0]+d.br[0])/2,(d.tl[1]+d.br[1])/2];
+  const cur=drawById.get(selected);
+  if(!cur){let best=null,bd=Infinity;for(const d of pool){const c=cen(d),dd=Math.hypot(c[0]-VW/2,c[1]-VH/2);if(dd<bd){bd=dd;best=d}} selected=best.id; return}
+  const c0=cen(cur); let best=null,bs=Infinity;
+  for(const d of pool){ if(d===cur) continue; const c=cen(d), vx=c[0]-c0[0], vy=c[1]-c0[1], along=vx*dx+vy*dy, perp=Math.abs(vx*dy-vy*dx);
+    if(along<6) continue; const s=along+perp*2.5; if(s<bs){bs=s;best=d} }
+  if(best) selected=best.id;
+}
+
+// =====================================================================
+// Presentation Actions: every pill, switcher, ⚙ and menu item edits the data
+// =====================================================================
+const LOG=[];
+function getPath(o,path){return path.split('.').reduce((a,k)=>a==null?a:a[k],o)}
+function setPath(o,path,v){const ks=path.split('.'),last=ks.pop();const t=ks.reduce((a,k)=>(a[k]??=({})),o); if(v===undefined) delete t[last]; else t[last]=v}
+function diffPaths(a,b,path='',out=new Set()){
+  const isObj=x=>x&&typeof x==='object'&&!Array.isArray(x);
+  if(isObj(a)&&isObj(b)){for(const k of new Set([...Object.keys(a),...Object.keys(b)])) diffPaths(a[k],b[k],path?path+'.'+k:k,out)}
+  else if(JSON.stringify(a)!==JSON.stringify(b)) out.add(path);
+  return out;
+}
+// paths into profiles.instances use the group or item id as one key, so split on the first dots only
+function pathSet(path,v){
+  const m=path.match(/^profiles\.instances\.(.+)$/);
+  if(m){ if(v===undefined) delete P.profiles.instances[m[1]]; else P.profiles.instances[m[1]]=v; return }
+  setPath(P,path,v);
+}
+function commit(before,label,lines){
+  RES.clear();
+  const changed=diffPaths(before,P);
+  if(!changed.size) return;
+  const entry={label,lines};
+  if(LOG[0]&&LOG[0].label===label&&label==='Search') LOG[0]=entry; else LOG.unshift(entry);
+  LOG.length=Math.min(LOG.length,8);
+  RES.clear(); const gB=(()=>{const s=P;P=before;RES.clear();const v=groupsSettings().layout;P=s;RES.clear();return v})();
+  const layoutChanged=gB!==groupsSettings().layout;
+  const regroup=JSON.stringify(before.structure.levels)!==JSON.stringify(P.structure.levels)||JSON.stringify(before.structure.filter)!==JSON.stringify(P.structure.filter);
+  restructure({refit:layoutChanged||regroup,layoutChanged});
+  if(groupsSettings().layout!=='table') closeLightbox();
+  renderData(changed); syncPills(); syncCaption();
+}
+function edit(changes,label){
+  const before=clone(P);
+  for(const [path,v] of changes) pathSet(path,v);
+  commit(before,label,changes.map(([p,v])=>v===undefined?`delete ${p}`:`${p} = ${JSON.stringify(v)}`));
+}
+function restructure({refit=false,layoutChanged=false}={}){
+  const newTree=runStructure(ITEMS,P.structure);
+  tree=newTree; nestCache.clear();
+  const newLay=runLayout(newTree);
+  if(layoutChanged){cam.yaw=newLay.fit.yaw;cam.pitch=newLay.fit.pitch;cam.drift=1}
+  const to=new Map();
+  for(const [id,p] of newLay.place) to.set(id,orbitPlace(newLay,p,cam.yaw,cam.pitch));
+  if(newLay.composite) for(const g of newTree.groups){const gp=to.get(g.id); if(gp) for(const e of g.entries) if(!to.has(e.pk)&&lastDrawn.has(e.pk)) to.set(e.pk,{...gp,w:0,h:0,ghost:true,isGroup:false,shape:'rect'})}
+  trans=(!reduce&&lastDrawn.size)?{t0:performance.now(),ms:350,from:new Map(lastDrawn),to}:null;
+  LAY=newLay;
+  for(const k of built.keys()) built.set(k,performance.now()+350);
+  const top=openStack[openStack.length-1];
+  if(top&&(top.isGroup?!LAY.place.has(top.id):(top.gid?!(LAY.composite&&LAY.place.has(top.gid)):!LAY.place.has(top.id)))) openStack=[];
+  if(LAY.kind==='table') openStack=[];
+  const now=openStack[openStack.length-1];
+  if(refit||layoutChanged){ if(now&&!now.gid) flyEntry(now); else {openStack=[];flyTo(LAY.fit)} }
+  syncCaption();
+}
+setInterval(()=>{
+  if(paused||drag||lightbox||openStack.length||menu) return;
+  const s=P.structure, live=s.sort.by==='activity'||s.sort.by==='attention'||s.filter.scope!=='all'||s.filter.status.length||s.levels.some(l=>l.by==='status'||l.by==='spend');
+  if(live) restructure({});
+},3000);
+
+// ---------- scopes: where a switcher, ⋯ and ⚙ write ----------
+// 'groups' and 'members' are the area rung; 'g:<gid>' is one group's members (instance);
+// 'i:<pk>' is one item (instance).
+function scopeOf(s){
+  if(s==='groups') return {s,target:'groups',rung:'area',path:'profiles.groups',label:LEVEL_KEYS[P.structure.levels[0].by].plural};
+  if(s==='members') return {s,target:'members',rung:'area',path:'profiles.members',label:'Members'};
+  if(s.startsWith('g:')){const g=groupById(s); return {s,target:'members',rung:'instance',gid:s,path:`profiles.instances.${s}`,label:`${g?g.title:s}: members`}}
+  const pk=s.slice(2), it=itemOf(pk), gid=PKG.get(pk);
+  return {s,target:'item',rung:'instance',pk,id:it?.id,gid,family:familyOf(it?.kind||'vessel'),path:`profiles.instances.item:${it?.id}`,label:it?.title||pk};
+}
+const rungOf=sc=>sc.path.startsWith('profiles.instances.')?P.profiles.instances[sc.path.slice('profiles.instances.'.length)]:getPath(P,sc.path);
+function inheritedName(sc){
+  if(sc.target==='groups') return DEFAULTS.groups['built-in'].profile;
+  if(sc.target==='members'&&sc.rung==='area') return DEFAULTS.members['built-in'].profile;
+  if(sc.target==='members') return P.profiles.members?.profile||DEFAULTS.members['built-in'].profile;
+  const ip=membersOf(sc.gid).itemProfile; return ip&&lookupProfile('item',sc.family,ip)?ip:DEFAULTS.item['built-in'].profile;
+}
+function scopeInfo(sc){
+  const r=rungOf(sc), names=profileNames(sc.target,sc.family);
+  const own=!!(r&&r.profile), name=own?r.profile:inheritedName(sc);
+  const L=lookupProfile(sc.target,sc.family,name);
+  return {r,names,name,inherited:!own,edited:!!(r&&r.edits&&Object.keys(r.edits).length),from:L?.from||'?'};
+}
+function resolvedAt(sc){
+  if(sc.target==='groups') return resolve('groups');
+  if(sc.target==='members') return resolve('members',{gid:sc.rung==='instance'?sc.gid:null});
+  return resolve('item',{family:sc.family,gid:sc.gid,id:sc.id});
+}
+function setProfile(sc,name){const r=rungOf(sc); edit([[sc.path,{profile:name}]],`${sc.label}: ‹${name}›${r&&r.edits&&Object.keys(r.edits).length?' (edits dropped)':''}`)}
+function cycle(sc,dir){const s=scopeInfo(sc), i=s.names.indexOf(s.name); setProfile(sc,s.names[(i+dir+s.names.length)%s.names.length])}
+function setField(sc,field,v){
+  const r=clone(rungOf(sc)||{}); r.edits={...(r.edits||{})};
+  if(v===''||v===undefined) delete r.edits[field]; else r.edits[field]=v;
+  if(!Object.keys(r.edits).length) delete r.edits;
+  edit([[sc.path,Object.keys(r).length?r:undefined]],`⚙ ${sc.label}`);
+}
+function profileTable(sc){return sc.target==='item'?PROFILE_DEFS.item[sc.family]:PROFILE_DEFS[sc.target]}
+function saveAs(sc,name){
+  name=name.trim(); if(!name) return;
+  const s=scopeInfo(sc), L=lookupProfile(sc.target,sc.family,s.name);
+  profileTable(sc).user[name]={...(L?L.def:{}),...(s.r?.edits||{})}; // the partial bundle at this scope, into your table
+  edit([[sc.path,{profile:name}]],`Save as ‹${name}› (your table)`);
+}
+function updateProfile(sc){
+  const s=scopeInfo(sc); const T=profileTable(sc); if(!T.user[s.name]) return;
+  T.user[s.name]={...T.user[s.name],...(s.r?.edits||{})};
+  edit([[sc.path,{profile:s.name}]],`Update ‹${s.name}› (your table)`);
+}
+function scopeMenu(sc){
+  const s=scopeInfo(sc), items=[{head:`${sc.label}: ${sc.rung} rung`}];
+  items.push(...s.names.map(n=>{const L=lookupProfile(sc.target,sc.family,n);return {label:n,note:L.from==='built-in'?'':L.from,checked:n===s.name,run:()=>setProfile(sc,n)}}));
+  items.push({sep:1});
+  items.push({input:true,placeholder:'Save as… (your table)',run:v=>saveAs(sc,v)});
+  if(s.from==='user'&&s.edited) items.push({label:`Update ‹${s.name}›`,note:'your table',run:()=>updateProfile(sc)});
+  if(s.edited) items.push({label:'Reset edits',note:'drop the *',run:()=>{const r=clone(rungOf(sc)); delete r.edits; edit([[sc.path,Object.keys(r).length?r:undefined]],`${sc.label}: reset edits`)}});
+  if(sc.rung==='instance'){
+    if(sc.target==='members') items.push({label:`Use for all ${LEVEL_KEYS[P.structure.levels[0].by].plural.toLowerCase()}`,note:'promote to area',disabled:!s.r,run:()=>{const r=clone(rungOf(sc)); edit([['profiles.members',r],[sc.path,undefined]],`${sc.label}: use for all`)}});
+    else items.push({label:'Use for all items in this level',note:'promote to area',disabled:!s.r?.profile,run:()=>{const m=clone(P.profiles.members||{}); m.edits={...(m.edits||{}),itemProfile:s.r.profile}; edit([['profiles.members',m],[sc.path,undefined]],`${sc.label}: use for all`)}});
+    items.push({label:'Reset to level',note:'inherit',disabled:!s.r,run:()=>edit([[sc.path,undefined]],`${sc.label}: reset to level`)});
+  } else items.push({label:'Reset to built-in',disabled:!s.r,run:()=>edit([[sc.path,undefined]],`${sc.label}: reset to built-in`)});
+  items.push({label:'Share to project…',note:'out of scope (#965)',disabled:true,run:()=>{}});
+  return items;
+}
+function gearMenu(sc){
+  const R=resolvedAt(sc), r=rungOf(sc), out=[{head:`${sc.label}: features (${sc.rung} rung)`}];
+  for(const [f,opts] of FIELDS[sc.target]){
+    if(f.startsWith('bindings.')&&R.values.layout!=='scatter') continue;
+    const mine=r&&r.edits&&f in r.edits;
+    out.push({field:true,label:f.replace('bindings.','channel ').replace('itemProfile','item Profile'),options:opts,value:R.values[f]??'',from:R.from[f]||'unset',mine,run:v=>setField(sc,f,v==='true'?true:v==='false'?false:v)});
+  }
+  if(sc.target==='groups'&&R.values.layout!=='scatter') out.push({head:'Channels appear with a Layout that declares them (Scatter: x, y, size)'});
+  return out;
+}
+
+// ---------- the data panel ----------
+function colorize(t){
+  return esc(t).replace(/^(\s*)(&quot;[^&]*?&quot;|"[^"]*")(: )/,'$1<span class="k">$2</span>$3')
+    .replace(/: ("[^"]*")(,?)$/,': <span class="s">$1</span>$2')
+    .replace(/: (-?\d[\d.]*)(,?)$/,': <span class="n">$1</span>$2').replace(/: (true|false|null)(,?)$/,': <span class="b">$1</span>$2');
+}
+function renderData(changed=new Set()){
+  const lines=[];
+  (function walk(v,path,ind,key,last){
+    const pad='  '.repeat(ind), kp=key!=null?`"${key}": `:'', comma=last?'':',';
+    if(v&&typeof v==='object'&&!Array.isArray(v)){
+      const ks=Object.keys(v);
+      if(!ks.length){lines.push([pad+kp+'{}'+comma,path]);return}
+      lines.push([pad+kp+'{',path,1]); ks.forEach((k,i)=>walk(v[k],path?path+'.'+k:k,ind+1,k,i===ks.length-1)); lines.push([pad+'}'+comma,path,1]);
+    } else if(Array.isArray(v)&&v.some(x=>x&&typeof x==='object')){
+      lines.push([pad+kp+'[',path,1]); v.forEach((x,i)=>walk(x,path+'.'+i,ind+1,null,i===v.length-1)); lines.push([pad+']'+comma,path,1]);
+    } else lines.push([pad+kp+(Array.isArray(v)?'['+v.map(x=>JSON.stringify(x)).join(', ')+']':JSON.stringify(v))+comma,path]);
+  })(P,'',0,null,true);
+  const hit=p=>[...changed].some(c=>p===c||p.startsWith(c+'.'));
+  $('json').innerHTML=lines.map(([t,p,br])=>`<div class="jl${!br&&hit(p)?' chg':''}">${colorize(t)}</div>`).join('');
+  $('log').innerHTML=LOG.map(e=>`<li><b>${esc(e.label)}</b>${e.lines.map(l=>`<span>${esc(l)}</span>`).join('')}</li>`).join('')||'<li><span>none yet: use a pill or a switcher</span></li>';
+  renderLadder();
+}
+function ladderBlock(title,R){
+  const ks=Object.keys(R.values);
+  return `<span class="hd">${esc(title)}</span>\n`+ks.map(k=>`  ${esc(k)} = ${esc(JSON.stringify(R.values[k]))} <span class="r">← ${esc(R.from[k])}</span>`).join('\n');
+}
+function focusGroup(){const top=openStack[openStack.length-1]; if(top&&top.isGroup) return top.id; if(selected&&groupById(selected)) return selected; if(selected&&PKG.get(selected)) return PKG.get(selected); return tree.groups[0]?.id}
+function renderLadder(){
+  const gid=focusGroup(), g=groupById(gid), parts=[ladderBlock(`groups (level 1: ${P.structure.levels[0].by})`,resolve('groups'))];
+  if(g) parts.push(ladderBlock(`members of ${g.title}`,resolve('members',{gid})));
+  const it=selected&&!groupById(selected)?itemOf(selected):null;
+  if(it) parts.push(ladderBlock(`item ${it.title} (${it.kind}, family ${familyOf(it.kind)})`,itemSettings(it,PKG.get(selected))));
+  else parts.push('<span class="dim">select an item to see its Item View settings</span>');
+  const user=['groups','members'].flatMap(t=>Object.keys(PROFILE_DEFS[t].user).map(n=>`${t}:${n}`)).concat(Object.entries(PROFILE_DEFS.item).flatMap(([f,T])=>Object.keys(T.user).map(n=>`item/${f}:${n}`)));
+  parts.push(`<span class="hd">your Profile table</span>\n  ${user.length?esc(user.join(', ')):'<span class="dim">empty: ⋯ › Save as…</span>'}`);
+  $('ladder').innerHTML=parts.join('\n');
+}
+function renderViewState(){
+  const r=x=>Math.round(x*100)/100;
+  const counts=Object.entries(viewCounts).map(([k,v])=>`${k} ${v}`).join(', ');
+  const open=[...built.keys()].map(k=>{const g=groupById(k);const n=nestCache.get(k);return g?`${g.title}${n&&n.more>0?` (page ${pages.get(k)||1}, ${n.more} more)`:''}`:k});
+  $('vstate').textContent=
+`selected: ${selected?baseOf(selected)+(selected.includes('~')?' (copy)':''):'none'}
+open: ${openStack.length?openStack.map(e=>titleOf(e.id)).join(' > '):'none'}${lightbox?'\nlightbox: '+titleOf(lightbox.id):''}
+camera: cx ${Math.round(cam.cx)}, cy ${Math.round(cam.cy)}, w ${Math.round(cam.w)}, yaw ${r(cam.yaw)}, pitch ${r(cam.pitch)}
+Item Views drawn: ${counts||'none'}
+${LAY.composite?`narrowed sources open: ${open.length?open.join(', '):'none'}
+window budget: ${budgetUse.items} of ${ITEM_BUDGET} items, ${budgetUse.srcs} of ${SRC_BUDGET} sources
+groups as aggregates only: ${tree.groups.length-built.size}`:`${LAY.kind} arranges the items directly: the members level is flattened`}
+items: ${totalLine()}${tree.hidden?`, ${tree.hidden} hidden (no value)`:''}, of ${ITEMS.length}`;
+}
+setInterval(()=>{renderViewState();if(!$('sheet').hidden) renderLadder()},250);
+function renderSrc(){
+  const kinds=SOURCE.kinds.map(k=>{const r=registryFor(k);return `${k}${r.via!==k?` (views: ${r.via})`:''}`}).join(', ');
+  $('srcdesc').textContent=`${SOURCE.name}: local, in memory
+ids: facet addresses, e.g.
+  project:wheelhouse/convoy:…/vessel:coder/session:1a2b
+  host:local/terminal:zsh-cleat
+kinds: ${kinds}
+fields: ${Object.entries(SOURCE.fields).map(([k,v])=>`${k} (${v})`).join(', ')}
+relations: parent = ${SOURCE.relations.parent}
+aggregates: ${SOURCE.aggregates.join(', ')}
+workspaces that exist: ${WORKSPACES.size}`;
+}
+
+// ---------- pills ----------
+const SORTS=[['sidebar','Sidebar order'],['activity','Recent activity'],['attention','Needs attention first'],['shuffle','Shuffle']];
+function switcherHTML(s,label,{gear=true}={}){
+  const sc=scopeOf(s), i=scopeInfo(sc);
+  return `${label?`<span class="lvl">${esc(label)}</span>`:''}<button class="btn" data-sw="${esc(s)}" data-act="prev" aria-label="Previous Profile">‹</button>`+
+    `<button class="btn nm${i.inherited?' inh':''}" data-sw="${esc(s)}" data-act="list" title="${i.inherited?'inherited':'chosen here'}${i.edited?', edited here':''}; from the ${i.from} table">${esc(i.name)}${i.edited?'<span class="ed">*</span>':''}</button>`+
+    `<button class="btn" data-sw="${esc(s)}" data-act="next" aria-label="Next Profile">›</button><span class="sep"></span>`+
+    `<button class="btn" data-sw="${esc(s)}" data-act="more" aria-label="Profile actions">⋯</button>${gear?`<button class="btn" data-sw="${esc(s)}" data-act="gear" aria-label="Features">⚙</button>`:''}`;
+}
+document.addEventListener('click',e=>{
+  const b=e.target.closest('[data-sw]'); if(!b) return;
+  e.stopPropagation();
+  const s=b.dataset.sw, act=b.dataset.act;
+  if(s==='pres'){presAct(act,b);return}
+  const sc=scopeOf(s);
+  if(act==='prev') cycle(sc,-1); else if(act==='next') cycle(sc,1);
+  else if(act==='list'||act==='more') openMenu(b,()=>scopeMenu(sc),{keepOpenKey:s+act});
+  else if(act==='gear') openMenu(b,()=>gearMenu(sc),{keepOpenKey:s+act});
+},true);
+// Named Presentations: favourites as icons at the top; "…" has the full list, Save as, Update, Revert and Adjust.
+let presChosen=false;
+const FAVS=['Overview','Agents by host','Cost vs revenue','Index'];
+const PRES_ICON={'Overview':'▦','Convoys by host':'⬢','Agents by host':'◎','Cost vs revenue':'⁙','Index':'☰','Agents by spend':'$'};
+const presIcon=n=>PRES_ICON[n]||n.trim()[0].toUpperCase();
+function presNames(){return [...new Set([...Object.keys(NAMED['built-in']),...Object.keys(NAMED.user)])]}
+function presEdited(){const d=namedDef(P.name); if(!d) return true; const a=clone(P), b=clone(d); delete a.name; delete b.name; return JSON.stringify(a)!==JSON.stringify(b)}
+function setPresentation(name){const before=clone(P); P=clone(namedDef(name)); P.name=name; presChosen=true; openStack=[]; commit(before,`Presentation ‹${name}›`,[`(whole Presentation) = ‹${name}›`])}
+function savePresentation(v){v=v.trim(); if(!v) return; const before=clone(P), upd=v===P.name; P.name=v; NAMED.user[v]=clone(P); presChosen=true;
+  if(!upd&&!FAVS.includes(v)) FAVS.push(v);
+  commit(before,upd?`Update ‹${v}›`:`Save Presentation as ‹${v}›`,[upd?`‹${v}› = this Presentation (your table)`:`name = "${v}"`]); syncPills()}
+function presAct(act,b){
+  if(act==='pick') return setPresentation(b.dataset.name);
+  if(act==='sheet') return toggleSheet();
+  const ns=presNames(), fav=FAVS.includes(P.name);
+  openMenu(b,()=>[{head:'Named Presentations: Source, Structure and Profiles'},...ns.map(n=>({label:`${presIcon(n)}  ${n}`,note:(NAMED.user[n]?'yours ':'')+(FAVS.includes(n)?'★':''),checked:n===P.name,run:()=>setPresentation(n)})),{sep:1},
+    {label:fav?`Remove ‹${P.name}› from the bar`:`Add ‹${P.name}› to the bar`,note:fav?'★':'☆',run:()=>{const i=FAVS.indexOf(P.name); if(i>=0) FAVS.splice(i,1); else FAVS.push(P.name); syncPills()}},
+    {input:true,placeholder:'Save as…',run:savePresentation},
+    {label:`Update ‹${P.name}›`,disabled:!presEdited(),run:()=>savePresentation(P.name)},
+    {label:'Revert',disabled:!presEdited(),run:()=>setPresentation(P.name)},
+    {label:'Adjust…',note:'a',run:()=>toggleSheet(true)}]);
+}
+function toggleSheet(force){
+  const sh=$('sheet'), open=force??sh.hidden; sh.hidden=!open; syncPills();
+  LAY=runLayout(tree); nestCache.clear(); if(!openStack.length&&!drag) flyTo(LAY.fit);
+}
+function syncPills(){
+  document.querySelectorAll('#scope .btn').forEach(b=>b.setAttribute('aria-pressed',b.dataset.scope===P.structure.filter.scope));
+  const ed=presEdited(), shown=FAVS.includes(P.name)?FAVS:[...FAVS,P.name];
+  $('viewPill').innerHTML=shown.map(n=>{const cur=n===P.name;
+      return `<button class="btn ico" data-sw="pres" data-act="pick" data-name="${esc(n)}" aria-pressed="${cur}" title="${esc(n)}${cur&&ed?' (edited)':''}" aria-label="${esc(n)}">${esc(presIcon(n))}${cur&&ed?'<span class="ed">*</span>':''}</button>`}).join('')+
+    `<span class="cur${presChosen?'':' inh'}" title="${presChosen?'chosen':'the default, not chosen yet'}">${esc(P.name)}${ed?'<span class="ed">*</span>':''}</span>`+
+    `<button class="btn ico" data-sw="pres" data-act="more" aria-label="All Presentations, Save, Adjust">…</button>`;
+  if(document.activeElement!==$('q')) $('q').value=P.structure.filter.text;
+  $('pauseBtn').textContent=paused?'▶':'❚❚';
+  gswFor=null;
+  renderSrc(); renderSheet();
+}
+// a level's total: group counts include copies, so say how many items sit in several groups
+function totalLine(){const c=tree.placements-tree.distinct, by=LEVEL_KEYS[P.structure.levels[0].by].plural.toLowerCase();
+  return `${tree.distinct} distinct${c&&tree.multi?` (${tree.multi} on several ${by})`:''} in ${tree.groups.length} group${tree.groups.length===1?'':'s'}`}
+// ---------- the Adjust sheet: edits the Presentation it was opened from, one block per level ----------
+function fieldRow(sc,f,opts,label,labels){
+  const R=resolvedAt(sc), r=rungOf(sc), mine=!!(r&&r.edits&&f in r.edits);
+  return `<div class="row"><span>${esc(label)}</span><select data-scope="${esc(sc.s)}" data-field="${esc(f)}">${opts.map(o=>`<option value="${esc(o)}"${String(o)===String(R.values[f]??'')?' selected':''}>${esc(labels?.[o]??(o===''?'(none)':o))}</option>`).join('')}</select><span class="org${mine?' top':''}">← ${esc(R.from[f]||'unset')}</span></div>`;
+}
+function structRow(label,path,opts,val){return `<div class="row"><span>${esc(label)}</span><select data-path="${path}">${opts.map(([v,l])=>`<option value="${esc(v)}"${String(v)===String(val)?' selected':''}>${esc(l)}</option>`).join('')}</select></div>`}
+// A Profile that sets one thing is just that thing: show the Layout picker. A bundle gets its own row.
+function bundleOf(sc){const i=scopeInfo(sc), L=lookupProfile(sc.target,sc.family,i.name), ks=L?Object.keys(L.def):[]; return ks.length>1?{name:i.name,keys:ks,info:i}:null}
+function layoutRow(sc,layouts){
+  const R=resolvedAt(sc), cur=R.values.layout, b=bundleOf(sc), r=rungOf(sc), mine=!!(r&&r.edits&&'layout' in r.edits);
+  const bundles=profileNames(sc.target).filter(n=>Object.keys(lookupProfile(sc.target,null,n).def).length>1);
+  const opts=layouts.map(l=>`<option value="${l}"${l===cur?' selected':''}>${esc(LAYOUT_LABEL[l])}${l===cur&&b?` (${esc(b.name)} profile${mine?', edited':''})`:''}</option>`).join('');
+  const bo=bundles.map(n=>{const d=lookupProfile(sc.target,null,n).def; return `<option value="profile:${esc(n)}">${esc(n)}: ${esc(Object.keys(d).map(k=>k==='layout'?LAYOUT_LABEL[d[k]]:k.replace('bindings.','')).join(', '))}</option>`}).join('');
+  return `<div class="row"><span>Layout</span><select data-layout="${esc(sc.s)}">${opts}${bo?`<optgroup label="Profiles that set more">${bo}</optgroup>`:''}</select><span class="org${mine?' top':''}">← ${esc(R.from.layout||'unset')}</span></div>`+
+    (b?`<div class="row"><span>Profile</span><div class="sw">${switcherHTML(sc.s,'',{gear:false})}</div><span class="org">bundles ${esc(b.keys.map(k=>k.replace('bindings.','')).join(', '))}; look only</span></div>`:'');
+}
+function groupByRow(i,L,prev){
+  const opts=GROUP_BY.filter(k=>k==='none'||!prev.includes(k)).map(k=>[k,k==='none'?'nothing':k==='spend'?'spend, bucketed <$10 / $10–40 / >$40':LEVEL_KEYS[k].label.toLowerCase()]);
+  return structRow(i?'Then group by':'Group by',`structure.levels.${i}.by`,opts,L.by);
+}
+function policyRows(i,L){
+  if(L.by==='none') return '';
+  const lbl=LEVEL_KEYS[L.by].label.toLowerCase();
+  return structRow('Several values',`structure.levels.${i}.many`,[['each','In each of its groups'],['mixed','In one "several" group'],['first','In its first group only']],L.many||'each')+
+    structRow('No value',`structure.levels.${i}.none`,[['overflow',`In a "no ${lbl}" group, last`],['hide','Hidden, counted']],L.none||'overflow');
+}
+function scatterRows(sc,fields,labels,what){
+  return `<div class="sub">Place by: three continuous ${esc(what)}</div>`+['x','y','size'].map(a=>fieldRow(sc,'bindings.'+a,a==='size'?['',...fields]:fields,a,labels)).join('');
+}
+function renderSheet(){
+  if($('sheet').hidden) return;
+  const G=groupsSettings(), f=P.structure.filter, [L0,L1]=P.structure.levels, kc=tree.kindCounts;
+  const gid=focusGroup(), M=gid?effMembers(gid):membersOf(null), h=[], ed=presEdited();
+  $('sheetTitle').innerHTML=`Adjusting ${esc(presIcon(P.name))} ‹${esc(P.name)}›${ed?'<span class="ed" style="color:#ffd76a">*</span>':''}`;
+  h.push(`<form class="row" data-form="savepres"><input type="text" placeholder="Save as…"><button class="btn" style="height:28px">Save</button></form>`+
+    `<div class="chips"><button class="chip" data-act2="update"${ed?'':' disabled'}>Update ‹${esc(P.name)}›</button><button class="chip" data-act2="revert"${ed?'':' disabled'}>Revert</button></div>`);
+  h.push(`<h3>Items</h3><div class="row"><span>Source</span><select disabled><option>${SOURCE.name} (local)</option></select></div>`+
+    `<div class="row"><span>Kinds</span><div class="chips">${SOURCE.kinds.map(k=>`<button class="chip${kc[k]?'':' empty'}" data-kind="${k}" aria-pressed="${f.kinds.includes(k)}">${KIND_LABEL[k]} <small>${kc[k]}</small></button>`).join('')}</div></div>`+
+    `<div class="note">${f.kinds.length?'Only '+f.kinds.join(', ')+'.':'No kind filter: a mixed set, each item drawn with its own kind’s Item View.'} Empty kinds fade.</div>`+
+    `<div class="row"><span>Status</span><div class="chips">${['working','waiting','idle','failed'].map(x=>`<button class="chip" data-tog="structure.filter.status" data-v="${x}" aria-pressed="${f.status.includes(x)}">${STATUS_LABEL[x]}</button>`).join('')}</div></div>`+
+    `<div class="row"><span>Host</span><div class="chips">${HOSTS.map(x=>`<button class="chip" data-tog="structure.filter.hosts" data-v="${x}" aria-pressed="${f.hosts.includes(x)}">${x}</button>`).join('')}</div></div>`);
+  // level 1: what, then how it looks
+  const gs=scopeOf('groups');
+  h.push(`<div class="blk"><h3>Level 1 <small>${esc(totalLine())}</small></h3>`+
+    groupByRow(0,L0,[])+policyRows(0,L0)+
+    (tree.hidden?`<div class="note">${tree.hidden} hidden for having no ${esc(LEVEL_KEYS[L0.by].label.toLowerCase())}.</div>`:'')+
+    (L0.by!=='none'?structRow('Order groups','structure.levels.0.sort',[['natural','Natural order'],['count','Most items first'],['needs','Most needing you first'],['name','A to Z']],L0.sort||'natural'):'')+
+    `<div class="sub">How it looks</div>`+layoutRow(gs,FIELDS.groups[0][1])+
+    (G.layout==='scatter'?scatterRows(gs,AGGS,AGG_LABEL,'aggregates of each group'):'')+
+    (G.layout==='table'?'<div class="note">Index keeps a section per group, headed by the group; its members are rows.</div>':'')+
+    (SURFACES.has(G.layout)?'<div class="note">Each group gets a patch on the surface, facing out, sized from its aggregates.</div>':'')+
+    (tree.placements>tree.distinct?'<div class="note">Group counts include copies.</div>':'')+`</div>`);
+  // level 2: the members of each group
+  const ms=scopeOf('members');
+  h.push(`<div class="blk"><h3>Level 2 <small>inside each group</small></h3>`+
+    groupByRow(1,L1,L0.by==='none'?[]:[L0.by])+policyRows(1,L1)+
+    (tree.hidden2?`<div class="note">${tree.hidden2} hidden for having no ${esc(LEVEL_KEYS[L1.by].label.toLowerCase())}.</div>`:'')+
+    structRow('Sort items','structure.sort.by',SORTS,P.structure.sort.by)+
+    `<div class="sub">How it looks</div>`+layoutRow(ms,FIELDS.members[0][1])+
+    (M.coerced==='strip'?`<div class="note warn">A ${esc(G.layout)} patch can’t hold a strip, so it wraps into a grid facing out.</div>`:'')+
+    (M.coerced==='scatter'?`<div class="note warn">Index sections are rows; a scatter shows as a strip when a group opens.</div>`:'')+
+    (L1.by!=='none'&&!['bubbles','globe','scatter'].includes(M.layout)?fieldRow(ms,'clusters',FIELDS.members[1][1],`Show ${LEVEL_KEYS[L1.by].plural.toLowerCase()} as`,{outline:'outlines',tint:'tinted blocks',none:'not shown'}):'')+
+    (L1.by!=='none'&&['bubbles','globe'].includes(M.layout)?`<div class="note">${esc(LAYOUT_LABEL[M.layout])} doesn’t draw the ${esc(LEVEL_KEYS[L1.by].label.toLowerCase())} groups; it keeps their order.</div>`:'')+
+    (M.layout==='scatter'?scatterRows(ms,ITEM_NUMS,Object.fromEntries(ITEM_NUMS.map(k=>[k,ITEM_NUM[k].label])),'fields of each item'):'')+
+    fieldRow(ms,'itemProfile',FIELDS.members[2][1],'Item View',{'':'each kind’s Default'})+
+    `<div class="note">Registry: ${SOURCE.kinds.map(k=>{const r=registryFor(k);return `${k} → ${r.via==='generic'?'the generic view':r.via===k?r.views.join(', '):'the views of '+r.via}`}).join('; ')}. The Layout limits the choice (Index: rows only) and the richest that fits wins. One group can override its look with the ‹ › on its title, one item with the ‹ › on its card cap.</div></div>`);
+  $('sheetBody').innerHTML=h.join('');
+}
+$('sheet').addEventListener('change',e=>{
+  const t=e.target;
+  if(t.dataset.layout){const sc=scopeOf(t.dataset.layout), v=t.value;
+    if(v.startsWith('profile:')) return setProfile(sc,v.slice(8));
+    if(bundleOf(sc)) return setField(sc,'layout',v);
+    const n=Object.entries(PROFILE_DEFS[sc.target]['built-in']).find(([,d])=>d.layout===v)?.[0], r=rungOf(sc);
+    return edit([[sc.path,{profile:n,...(r?.edits?{edits:r.edits}:{})}]],`${sc.label}: ${LAYOUT_LABEL[v]}`);}
+  if(t.dataset.scope){const v=t.value; setField(scopeOf(t.dataset.scope),t.dataset.field,v==='true'?true:v==='false'?false:v); return}
+  if(t.dataset.path){const p=t.dataset.path, v=t.value;
+    if(p==='structure.sort.by') return edit([['structure.sort',v==='shuffle'?{by:v,seed:Math.floor(Math.random()*1e4)}:{by:v}]],'Sort items');
+    const ch=[[p,v]];
+    // a field already grouped at an earlier level can't be grouped again below it
+    if(p==='structure.levels.0.by'&&v!=='none'&&P.structure.levels[1].by===v) ch.push(['structure.levels.1.by','none']);
+    edit(ch,p.endsWith('.by')?(p.includes('.1.')?'Then group by':'Group by'):p.endsWith('many')?'Several values':p.endsWith('sort')?'Order groups':'No value');}
+});
+$('sheet').addEventListener('click',e=>{
+  const b=e.target.closest('button'); if(!b||b.dataset.sw) return;
+  if(b.id==='sheetClose') return toggleSheet(false);
+  if(b.dataset.kind){const k=[...P.structure.filter.kinds], i=k.indexOf(b.dataset.kind); if(i>=0) k.splice(i,1); else k.push(b.dataset.kind); return edit([['structure.filter.kinds',k]],'Kinds')}
+  if(b.dataset.tog) return toggleIn(b.dataset.tog,b.dataset.v);
+  if(b.dataset.act2==='revert') return setPresentation(P.name);
+  if(b.dataset.act2==='update') return savePresentation(P.name);
+});
+$('sheet').addEventListener('submit',e=>{e.preventDefault(); const i=e.target.querySelector('input'); savePresentation(i.value); i.value=''});
+// ---------- the look-only ‹ › on a group's title: that group's members Profile (instance rung) ----------
+let gswFor=null, gswHold=null, gswUntil=0, gswOver=false;
+$('gsw').addEventListener('pointerenter',()=>{gswOver=true}); $('gsw').addEventListener('pointerleave',()=>{gswOver=false;gswUntil=performance.now()+600});
+function syncGsw(now){
+  const el=$('gsw'), top=openStack[openStack.length-1];
+  let gid=top&&top.isGroup?top.id:top&&top.gid?top.gid:null;
+  if(!gid&&LAY.composite){const h=hover&&(groupById(hover)?hover:PKG.get(hover)); if(h){gswHold=h;gswUntil=now+1500} if(gswOver||now<gswUntil) gid=gswHold}
+  if(menu&&gswFor) gid=gswFor; // keep it while its menu is open
+  const d=gid&&drawById.get(gid);
+  if(!d||!LAY.composite||d.bw<150){el.classList.remove('on'); gswFor=null; return}
+  if(gswFor!==gid){el.innerHTML=switcherHTML(gid,'',{gear:true}); gswFor=gid}
+  el.classList.add('on');
+  let x,y;
+  if(d.shape==='circle'){x=(d.tl[0]+d.br[0])/2-el.offsetWidth*.45; y=Math.max(d.bl[1],d.br[1])+10}
+  else {x=d.tr[0]-el.offsetWidth*.9-12; y=d.tr[1]+6}
+  el.style.left=Math.round(clamp(x,8,VW-el.offsetWidth-8))+'px'; el.style.top=Math.round(clamp(y,58,VH-50))+'px';
+}
+function syncCaption(){
+  const top=openStack[openStack.length-1], c=$('opencap');
+  const lbIt=lightbox?lightbox.id:null, cur=top?top.id:lbIt;
+  c.classList.toggle('on',!!cur);
+  if(!cur){c.innerHTML='';return}
+  if(top&&top.isGroup){ // the group cap: its narrowed source and paging (its Profile is on its title)
+    const g=groupById(top.id), n=nestCache.get(top.id);
+    c.innerHTML=`<div class="t">${esc(g?g.title:top.id)} <small>narrowed source ${g?esc(g.link):''}${n&&n.more>0?` · ${n.more} more`:''}</small></div>`+
+      (n&&n.more>0?`<button class="btn" id="capMore">Next page</button>`:'')+
+      `<button class="btn" id="capPrev" aria-label="Previous">‹</button><button class="btn" id="capNext" aria-label="Next">›</button><button class="btn" id="capBack">Esc</button>`;
+    const m=$('capMore'); if(m) m.onclick=()=>{pages.set(top.id,(pages.get(top.id)||1)+1); nestCache.delete(top.id); restructure({}); setTimeout(()=>flyEntry(top),0)};
+  } else { // the card cap: this item's Profile
+    const it=itemOf(cur);
+    c.innerHTML=`<div class="sw">${switcherHTML('i:'+cur,'')}</div><div class="t">${esc(titleOf(cur))} <small>${it?esc(it.kind):''}</small></div>`+
+      `<button class="btn" id="capPrev" aria-label="Previous">‹</button><button class="btn" id="capNext" aria-label="Next">›</button><button class="btn" id="capBack">Esc</button>`;
+  }
+  $('capPrev').onclick=()=>lightbox?lbStep(-1):step(-1); $('capNext').onclick=()=>lightbox?lbStep(1):step(1); $('capBack').onclick=()=>back();
+}
+function setLayout(k){const n=Object.entries(PROFILE_DEFS.groups['built-in']).find(([,d])=>d.layout===k); if(n) setProfile(scopeOf('groups'),n[0])}
+document.querySelectorAll('#scope .btn').forEach(b=>b.onclick=()=>edit([['structure.filter.scope',b.dataset.scope]],'Scope'));
+
+function closeMenu(){if(menu){menu.el.remove();menu=null}}
+function openMenu(anchor,build,{below=null,keepOpenKey=null,at=null}={}){
+  const same=menu&&((keepOpenKey&&menu.key===keepOpenKey)||(!keepOpenKey&&anchor&&menu.anchor===anchor)); closeMenu(); if(same) return;
+  const el=document.createElement('div'); el.className='glass menu'; el.setAttribute('role','menu');
+  document.body.appendChild(el); menu={el,anchor,build,below,key:keepOpenKey,at,rect:anchor?anchor.getBoundingClientRect():null};
+  renderMenu();
+  el.querySelector('.mi,select,input')?.focus({preventScroll:true});
+}
+function renderMenu(){
+  const {el,build,below,at,rect}=menu; el.innerHTML='';
+  for(const m of build()){
+    if(m.sep){el.appendChild(Object.assign(document.createElement('div'),{className:'sep'}));continue}
+    if(m.head){el.appendChild(Object.assign(document.createElement('div'),{className:'mh',textContent:m.head}));continue}
+    if(m.input){
+      const row=document.createElement('form'); row.className='inrow';
+      row.innerHTML=`<input placeholder="${esc(m.placeholder)}"><button class="btn" style="height:28px">Save</button>`;
+      row.onsubmit=ev=>{ev.preventDefault(); const v=row.querySelector('input').value; closeMenu(); m.run(v)};
+      el.appendChild(row); continue;
+    }
+    if(m.field){
+      const row=document.createElement('div'); row.className='fld';
+      row.innerHTML=`<span>${esc(m.label)}</span><select>${m.options.map(o=>`<option value="${esc(o)}"${String(o)===String(m.value)?' selected':''}>${esc(o===''?'(unset)':o)}</option>`).join('')}</select><span class="org${m.mine?' top':''}">← ${esc(m.from)}</span>`;
+      row.querySelector('select').onchange=ev=>{m.run(ev.target.value); if(menu) renderMenu()};
+      el.appendChild(row); continue;
+    }
+    const b=document.createElement('button'); b.className='mi'; b.setAttribute('role','menuitem'); if(m.disabled) b.disabled=true;
+    b.innerHTML=`<span class="ck">${m.checked?'✓':''}</span>${esc(m.label)}${m.note?`<span class="note">${esc(m.note)}</span>`:''}`;
+    b.onclick=()=>{if(m.disabled) return; m.run(); if(m.keep&&menu) renderMenu(); else closeMenu()};
+    el.appendChild(b);
+  }
+  const mw=el.offsetWidth, mh=el.offsetHeight;
+  if(at){el.style.left=clamp(at.x,8,VW-mw-8)+'px'; el.style.top=clamp(at.y,8,VH-mh-8)+'px'; return}
+  const r=rect, dn=below??(r.top<VH/2);
+  el.style.left=clamp(r.left,8,VW-mw-8)+'px';
+  el.style.top=clamp(dn?r.bottom+10:r.top-10-mh,8,VH-mh-8)+'px';
+}
+function toggleIn(path,v){const a=[...getPath(P,path)];const i=a.indexOf(v);if(i>=0)a.splice(i,1);else a.push(v);edit([[path,a]],'Filter')}
+$('moreBtn').onclick=e=>{e.stopPropagation();openMenu($('moreBtn'),()=>[
+  {head:'Window budget for nested Presentations (view state)'},
+  ...[60,120,240,600].map(n=>({label:`${n} items, ${SRC_BUDGET} sources`,checked:ITEM_BUDGET===n,keep:true,run:()=>{ITEM_BUDGET=n}})),
+  {sep:1},
+  {label:'Adjust this Presentation…',note:'a',run:()=>toggleSheet(true)},
+  {label:'Label each Item View',note:'v',checked:showNames,keep:true,run:()=>{showNames=!showNames}},
+  {label:'Reduce motion',checked:reduce,keep:true,run:()=>{reduce=!reduce;flight=null;trans=null}},
+  {label:'Show the Presentation data',checked:$('data').open,keep:true,run:()=>{$('data').open=!$('data').open}},
+],{below:true})};
+document.addEventListener('pointerdown',e=>{if(menu&&!menu.el.contains(e.target)&&e.target!==menu.anchor&&!(menu.anchor&&menu.anchor.contains&&menu.anchor.contains(e.target))&&!e.target.closest('[data-sw]')) closeMenu()});
+let qTimer=0;
+$('q').addEventListener('input',()=>{clearTimeout(qTimer);qTimer=setTimeout(()=>edit([['structure.filter.text',$('q').value]],'Search'),140)});
+$('pauseBtn').onclick=()=>{paused=!paused;syncPills()};
+$('fsBtn').onclick=()=>{document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen?.()};
+$('zoomIn').onclick=()=>flyTo({w:Math.max(8,cam.w/1.7)});
+$('zoomOut').onclick=()=>flyTo({w:Math.min(LAY.fit.w*5,cam.w*1.7)});
+$('fitBtn').onclick=()=>{openStack=[];syncCaption();flyTo(LAY.fit)};
+$('lbPrev').onclick=()=>lbStep(-1); $('lbNext').onclick=()=>lbStep(1); $('lbClose').onclick=()=>closeLightbox();
+
+// ---------- pointer and keys ----------
+function inRec(d,x,y){
+  if(d.shape==='circle'){const cx=(d.tl[0]+d.br[0])/2,cy=(d.tl[1]+d.br[1])/2;return Math.hypot(x-cx,y-cy)<=Math.max(d.bw,d.bh)/2}
+  const q=[d.tl,d.tr,d.br,d.bl]; let s=0;
+  for(let i=0;i<4;i++){const a=q[i],b=q[(i+1)%4],c=(b[0]-a[0])*(y-a[1])-(b[1]-a[1])*(x-a[0]); if(c===0) continue; if(!s) s=Math.sign(c); else if(Math.sign(c)!==s) return false}
+  return true;
+}
+function hitTest(x,y){for(let i=draws.length-1;i>=0;i--){const d=draws[i]; if(!d.back&&inRec(d,x,y)) return d} return null}
+const labelAt=(x,y)=>labelHits.find(h=>x>=h.x&&x<=h.x+h.w&&y>=h.y&&y<=h.y+h.h);
+canvas.addEventListener('pointerdown',e=>{
+  if(e.button!==0) return;
+  closeMenu(); canvas.setPointerCapture(e.pointerId);
+  drag={x:e.clientX,y:e.clientY,x0:e.clientX,y0:e.clientY,moved:false}; lastInteract=performance.now();
+});
+canvas.addEventListener('pointermove',e=>{
+  if(!drag){const d=hitTest(e.clientX,e.clientY); hover=d?d.id:null; canvas.classList.toggle('hot',!!d||!!labelAt(e.clientX,e.clientY)); return}
+  const dx=e.clientX-drag.x, dy=e.clientY-drag.y; drag.x=e.clientX; drag.y=e.clientY;
+  if(!drag.moved&&Math.hypot(e.clientX-drag.x0,e.clientY-drag.y0)>4){drag.moved=true;canvas.classList.add('dragging');flight=null}
+  if(!drag.moved) return;
+  lastInteract=performance.now();
+  const wpp=cam.w/VW;
+  if(LAY.orbit.mode==='sphere'&&!trans){cam.yaw-=dx*.006;cam.pitch=clamp(cam.pitch-dy*.006,-1.35,1.35)}
+  else if(LAY.orbit.mode==='cylinder'&&!trans){cam.yaw=clamp(cam.yaw+dx*wpp/LAY.Rc*1.4,LAY.orbit.min,LAY.orbit.max);cam.cy-=dy*wpp}
+  else {cam.cx-=dx*wpp;cam.cy-=dy*wpp}
+});
+function groupRecFor(gid){return drawById.get(gid)||{id:gid,isGroup:true,it:groupById(gid)}}
+canvas.addEventListener('pointerup',e=>{
+  const d=drag; drag=null; canvas.classList.remove('dragging'); if(!d||d.moved) return;
+  const lh=labelAt(e.clientX,e.clientY);
+  if(lh&&!LAY.composite){ // a group heading on a flattening Layout: fit its region
+    const g=groupById(lh.gid); if(!g) return;
+    const ps=[...LAY.place.entries()].filter(([,p])=>p.gid===lh.gid).map(([,p])=>orbitPlace(LAY,p,cam.yaw,cam.pitch));
+    if(LAY.orbit.mode==='none'&&ps.length){const x0=Math.min(...ps.map(p=>p.c[0]-p.w/2)),y0=Math.min(...ps.map(p=>p.c[1]-p.h/2)),x1=Math.max(...ps.map(p=>p.c[0]+p.w/2)),y1=Math.max(...ps.map(p=>p.c[1]+p.h/2)); flyTo(fitBox(x0,y0-40,x1,y1))}
+    selected=lh.gid;
+    toast(`<b>Open group</b> ${esc(g.title)} → its narrowed source<small><code>${esc(g.link)}</code>: ${g.agg.count} items. ${esc(LAY.kind)} arranges items directly, so this fits the group's region</small>`);
+    return;
+  }
+  const rec=hitTest(e.clientX,e.clientY);
+  if(rec) openRec(rec);
+});
+canvas.addEventListener('contextmenu',e=>{
+  e.preventDefault();
+  const rec=hitTest(e.clientX,e.clientY); if(!rec) return;
+  const at={x:e.clientX+4,y:e.clientY+4};
+  if(rec.isGroup){
+    const g=rec.it, sc=scopeOf(g.id);
+    openMenu(null,()=>[{head:`${g.title}: ${aggLine(g)}`},{label:'Open: zoom into its narrowed source',note:g.link,run:()=>openRec(rec)},
+      {sep:1},{head:'Members Profile for this group (instance)'},
+      ...scopeInfo(sc).names.map(n=>({label:n,checked:scopeInfo(sc).name===n&&!scopeInfo(sc).inherited,run:()=>setProfile(sc,n)})),
+      {label:'Reset to level',disabled:!rungOf(sc),run:()=>edit([[sc.path,undefined]],`${sc.label}: reset to level`)}],{at});
+  } else {
+    const it=rec.it, sc=scopeOf('i:'+rec.id);
+    openMenu(null,()=>[{head:`${it.title} (${it.kind})`},
+      {label:'Open',note:'best workspace',run:()=>{openRec(rec)}},
+      {label:'Open as its own workspace',run:()=>{openRec(rec,{quiet:true});openItemAction(it,'own')}},
+      {label:'Open in split',run:()=>{openRec(rec,{quiet:true});openItemAction(it,'split')}},
+      {sep:1},{head:`Item Profile for this ${it.kind} (instance)`},
+      ...scopeInfo(sc).names.map(n=>({label:n,checked:scopeInfo(sc).name===n&&!scopeInfo(sc).inherited,run:()=>setProfile(sc,n)})),
+      {label:'Reset to level',disabled:!rungOf(sc),run:()=>edit([[sc.path,undefined]],`${sc.label}: reset to level`)}],{at});
+  }
+});
+canvas.addEventListener('wheel',e=>{
+  e.preventDefault(); flight=null; lastInteract=performance.now();
+  if(LAY.kind==='table'&&!e.ctrlKey){cam.cy+=e.deltaY*cam.w/VW;cam.cx+=e.deltaX*cam.w/VW;return}
+  const f=Math.exp(e.deltaY*(e.ctrlKey?.01:.0018)), nw=clamp(cam.w*f,8,LAY.fit.w*5);
+  if(LAY.orbit.mode==='none'){
+    const wx=cam.cx+(e.clientX-VW/2)*cam.w/VW, wy=cam.cy+(e.clientY-VH/2)*cam.w/VW;
+    cam.w=nw; cam.cx=wx-(e.clientX-VW/2)*nw/VW; cam.cy=wy-(e.clientY-VH/2)*nw/VW;
+  } else cam.w=nw;
+},{passive:false});
+addEventListener('keydown',e=>{
+  const inInput=e.target.matches&&e.target.matches('input,textarea,select,[contenteditable]');
+  if(inInput){if(e.key==='Escape'){e.target.blur();closeMenu();e.preventDefault()} return}
+  if(e.metaKey||e.ctrlKey||e.altKey) return;
+  lastInteract=performance.now();
+  const top=openStack[openStack.length-1];
+  switch(e.key){
+    case '/': e.preventDefault(); $('q').focus(); $('q').select(); break;
+    case 'Escape': back(); break;
+    case 'ArrowLeft': case 'ArrowRight': {
+      const dir=e.key==='ArrowLeft'?-1:1; e.preventDefault();
+      if(lightbox) lbStep(dir); else if(top&&!top.isGroup) step(dir); else spatial(dir,0); break;
+    }
+    case 'ArrowUp': case 'ArrowDown': e.preventDefault(); if(!lightbox&&!(top&&!top.isGroup)) spatial(0,e.key==='ArrowUp'?-1:1); break;
+    case 'Enter': { const d=drawById.get(selected); if(d) openRec(d); else if(selected&&groupById(selected)) openRec(groupRecFor(selected)); break; }
+    case 'v': showNames=!showNames; break;
+    case 'a': toggleSheet(); break;
+    case 'f': openStack=[]; syncCaption(); flyTo(LAY.fit); break;
+    case '+': case '=': $('zoomIn').click(); break;
+    case '-': $('zoomOut').click(); break;
+    default: if(/^[1-7]$/.test(e.key)) setLayout(['rows','grid','globe','bubbles','wall','table','scatter'][+e.key-1]);
+  }
+});
+if(innerWidth<900) $('data').open=false;
+$('data').addEventListener('toggle',()=>{LAY=runLayout(tree);nestCache.clear();if(!openStack.length&&!drag) flyTo(LAY.fit)});
+renderData(); syncPills(); renderViewState();
+requestAnimationFrame(frame);
+</script>
