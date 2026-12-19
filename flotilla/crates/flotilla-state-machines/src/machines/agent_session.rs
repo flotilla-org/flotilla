@@ -65,8 +65,6 @@ pub struct ActivityObservation {
 /// 6pm (UTC)". Read from the harness, never inferred from a quiet session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StopNotice {
-    /// The harness's name for the error, as it gave it: `rate_limit`, `billing_error`, …
-    pub error: Text,
     /// The notice's text, as the harness wrote it.
     pub text: Text,
     /// When the limit the notice names resets, where the notice states it.
@@ -84,7 +82,6 @@ states! {
             activity: Option<Activity>,
             activity_since: Option<Timestamp>,
             activity_cause: Option<Text>,
-            stop_error: Option<Text>,
             stop_notice: Option<Text>,
             stop_resets_at: Option<Timestamp>,
             harness: Option<Text>,
@@ -95,7 +92,6 @@ states! {
             activity: Option<Activity>,
             activity_since: Option<Timestamp>,
             activity_cause: Option<Text>,
-            stop_error: Option<Text>,
             stop_notice: Option<Text>,
             stop_resets_at: Option<Timestamp>,
             harness: Option<Text>,
@@ -108,7 +104,6 @@ states! {
             activity: Option<Activity>,
             activity_since: Option<Timestamp>,
             activity_cause: Option<Text>,
-            stop_error: Option<Text>,
             stop_notice: Option<Text>,
             stop_resets_at: Option<Timestamp>,
             harness: Option<Text>,
@@ -119,17 +114,14 @@ states! {
 
 impl AgentSessionState {
     pub fn observation(&self) -> Option<ActivityObservation> {
-        let (activity, activity_since, activity_cause, stop_error, stop_notice, stop_resets_at) = match self {
-            Self::Live { activity, activity_since, activity_cause, stop_error, stop_notice, stop_resets_at, .. }
-            | Self::Ended { activity, activity_since, activity_cause, stop_error, stop_notice, stop_resets_at, .. }
-            | Self::Retired { activity, activity_since, activity_cause, stop_error, stop_notice, stop_resets_at, .. } => {
-                (activity, activity_since, activity_cause, stop_error, stop_notice, stop_resets_at)
+        let (activity, activity_since, activity_cause, stop_notice, stop_resets_at) = match self {
+            Self::Live { activity, activity_since, activity_cause, stop_notice, stop_resets_at, .. }
+            | Self::Ended { activity, activity_since, activity_cause, stop_notice, stop_resets_at, .. }
+            | Self::Retired { activity, activity_since, activity_cause, stop_notice, stop_resets_at, .. } => {
+                (activity, activity_since, activity_cause, stop_notice, stop_resets_at)
             }
         };
-        let stop = match (stop_error, stop_notice) {
-            (Some(error), Some(text)) => Some(StopNotice { error: error.clone(), text: text.clone(), resets_at: *stop_resets_at }),
-            _ => None,
-        };
+        let stop = stop_notice.as_ref().map(|text| StopNotice { text: text.clone(), resets_at: *stop_resets_at });
         Some(ActivityObservation {
             activity: (*activity)?,
             activity_since: (*activity_since)?,
@@ -139,11 +131,11 @@ impl AgentSessionState {
     }
 
     pub fn with_observation(mut self, observation: Option<ActivityObservation>) -> Self {
-        let (activity, activity_since, activity_cause, stop_error, stop_notice, stop_resets_at) = match &mut self {
-            Self::Live { activity, activity_since, activity_cause, stop_error, stop_notice, stop_resets_at, .. }
-            | Self::Ended { activity, activity_since, activity_cause, stop_error, stop_notice, stop_resets_at, .. }
-            | Self::Retired { activity, activity_since, activity_cause, stop_error, stop_notice, stop_resets_at, .. } => {
-                (activity, activity_since, activity_cause, stop_error, stop_notice, stop_resets_at)
+        let (activity, activity_since, activity_cause, stop_notice, stop_resets_at) = match &mut self {
+            Self::Live { activity, activity_since, activity_cause, stop_notice, stop_resets_at, .. }
+            | Self::Ended { activity, activity_since, activity_cause, stop_notice, stop_resets_at, .. }
+            | Self::Retired { activity, activity_since, activity_cause, stop_notice, stop_resets_at, .. } => {
+                (activity, activity_since, activity_cause, stop_notice, stop_resets_at)
             }
         };
         let stop = observation.as_ref().and_then(|o| o.stop.clone());
@@ -151,7 +143,6 @@ impl AgentSessionState {
         *activity_since = observation.as_ref().map(|o| o.activity_since);
         *activity_cause = observation.map(|o| o.activity_cause);
         *stop_resets_at = stop.as_ref().and_then(|stop| stop.resets_at);
-        *stop_error = stop.as_ref().map(|stop| stop.error.clone());
         *stop_notice = stop.map(|stop| stop.text);
         self
     }
@@ -174,7 +165,6 @@ impl AgentSessionState {
             activity: None,
             activity_since: None,
             activity_cause: None,
-            stop_error: None,
             stop_notice: None,
             stop_resets_at: None,
             harness: None,
@@ -188,7 +178,6 @@ impl AgentSessionState {
             activity: None,
             activity_since: None,
             activity_cause: None,
-            stop_error: None,
             stop_notice: None,
             stop_resets_at: None,
             harness: None,
@@ -534,20 +523,12 @@ impl Machine for AgentSession {
                     })
                     .effect(|_, state, edge| match state {
                         AgentSessionState::Live {
-                            channel,
-                            activity,
-                            activity_since,
-                            activity_cause,
-                            stop_error,
-                            stop_notice,
-                            stop_resets_at,
-                            ..
+                            channel, activity, activity_since, activity_cause, stop_notice, stop_resets_at, ..
                         } => AgentSessionState::Live {
                             channel,
                             activity,
                             activity_since,
                             activity_cause,
-                            stop_error,
                             stop_notice,
                             stop_resets_at,
                             harness: Some(edge.harness.as_str().into()),
@@ -573,7 +554,6 @@ impl Machine for AgentSession {
                         activity,
                         activity_since,
                         activity_cause,
-                        stop_error,
                         stop_notice,
                         stop_resets_at,
                         harness,
@@ -583,7 +563,6 @@ impl Machine for AgentSession {
                         activity,
                         activity_since,
                         activity_cause,
-                        stop_error,
                         stop_notice,
                         stop_resets_at,
                         harness,

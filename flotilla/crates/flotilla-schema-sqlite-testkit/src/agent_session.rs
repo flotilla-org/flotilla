@@ -31,7 +31,6 @@ pub fn state_value(tc: &TestCase, pick: Pick) -> AgentSessionState {
             activity: None,
             activity_since: None,
             activity_cause: None,
-            stop_error: None,
             stop_notice: None,
             stop_resets_at: None,
             harness: None,
@@ -46,9 +45,7 @@ pub fn state_value(tc: &TestCase, pick: Pick) -> AgentSessionState {
             activity_cause: name(tc).into(),
             stop: match pick.digit(tc, 3, 30) {
                 0 => None,
-                with_reset => {
-                    Some(StopNotice { error: name(tc).into(), text: name(tc).into(), resets_at: (with_reset == 2).then(|| timestamp(tc)) })
-                }
+                with_reset => Some(StopNotice { text: name(tc).into(), resets_at: (with_reset == 2).then(|| timestamp(tc)) }),
             },
         }),
     };

@@ -288,7 +288,6 @@ fn stop_notice_round_trip(tc: hegel::TestCase) {
             activity: None,
             activity_since: None,
             activity_cause: None,
-            stop_error: None,
             stop_notice: None,
             stop_resets_at: None,
             harness: None,
@@ -298,7 +297,6 @@ fn stop_notice_round_trip(tc: hegel::TestCase) {
     let stop = match draw(2) {
         0 => None,
         with_reset => Some(StopNotice {
-            error: "rate_limit".into(),
             text: "You've hit your weekly limit · resets Dec 20, 6pm (UTC)".into(),
             resets_at: (with_reset == 2).then(|| at(tc.draw(gs::integers::<i64>().min_value(0).max_value(1 << 40)))),
         }),

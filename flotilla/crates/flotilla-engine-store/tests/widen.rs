@@ -424,18 +424,9 @@ async fn a_session_table_predating_its_convoy_and_harness_gains_them_at_open() {
         .replace("\"agent_session\" (", "\"agent_session_before\" (")
         .lines()
         .filter(|line| {
-            ![
-                "  \"convoy\"",
-                "  \"vessel\"",
-                "  \"role\"",
-                "  \"harness\"",
-                "  \"thread_id\"",
-                "  \"stop_error\"",
-                "  \"stop_notice\"",
-                "  \"stop_resets_at\"",
-            ]
-            .iter()
-            .any(|column| line.starts_with(column))
+            !["  \"convoy\"", "  \"vessel\"", "  \"role\"", "  \"harness\"", "  \"thread_id\"", "  \"stop_notice\"", "  \"stop_resets_at\""]
+                .iter()
+                .any(|column| line.starts_with(column))
         })
         .collect::<Vec<_>>()
         .join("\n");
