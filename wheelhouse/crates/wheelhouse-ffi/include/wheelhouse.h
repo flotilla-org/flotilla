@@ -975,6 +975,8 @@ typedef struct BinnacleGrid BinnacleGrid;
 
 #define WHEELHOUSE_INTENT_SET_WORKSPACE_MOOD 11
 
+#define WHEELHOUSE_INTENT_DISMISS_CONVOY 12
+
 // How a level menu item shows: a Show filter, on or off; one of the
 // level's orders, the chosen one checked; or Reset.
 #define WHEELHOUSE_LEVEL_MENU_CHECK 0
@@ -2468,7 +2470,7 @@ typedef struct {
 
 // An intent (WHEELHOUSE_INTENT_*). Each kind reads some fields:
 // ACTIVATE_PLACEMENT and TOGGLE_PLACEMENT a node's `key`; COPY_SUBJECT_URL,
-// ACTIVATE and REMOVE_ENDED an `entity`; SET_VARIABLE `key`, the variable's `name`, and
+// ACTIVATE, REMOVE_ENDED and DISMISS_CONVOY an `entity`; SET_VARIABLE `key`, the variable's `name`, and
 // `value` when `has_value` (none resets it); TOGGLE_DISPLAY_VARIABLE `name`.
 // A key is one a delta gave. NEW_WORKSPACE reads `workspace_id` (the
 // host makes it), `name` (empty: the default name), `group` and
@@ -3012,6 +3014,12 @@ uint32_t wheelhouse_effects_get(const WheelhouseEffects *e, size_t index, Wheelh
 // Queue a COPY_URL effect for a subject's current forge URL.
 uint32_t wheelhouse_copy_subject_url(WheelhouseCore *h, WheelhouseEntity entity, char **error_out);
 
+// 1 if `entity` is a failed convoy whose home is known, so that the
+// DISMISS_CONVOY intent can abandon it there. Its row offers Dismiss only then.
+uint32_t wheelhouse_convoy_dismissible(WheelhouseCore *h,
+                                       WheelhouseEntity entity,
+                                       char **error_out);
+
 void wheelhouse_snapshot_release(WheelhouseSnapshot *s);
 
 void wheelhouse_effects_release(WheelhouseEffects *e);
@@ -3230,7 +3238,8 @@ uint32_t wheelhouse_card(const WheelhouseCard *c, WheelhouseCardInfo *out);
 
 // A card's action: index 0 is its primary action (intent open-url,
 // focus-workspace, materialize-workspace or inspect; kind ACTIVATE),
-// index 1 copies its URL (kind COPY_SUBJECT_URL; 0 when it has none).
+// index 1 copies its URL (kind COPY_SUBJECT_URL; 0 when it has none),
+// index 2 dismisses a failed convoy (kind DISMISS_CONVOY; 0 for any other).
 uint32_t wheelhouse_card_action(const WheelhouseCard *c, size_t index, WheelhouseCardAction *out);
 
 uint32_t wheelhouse_card_field(const WheelhouseCard *c, size_t field, WheelhouseDetailField *out);

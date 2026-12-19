@@ -232,6 +232,7 @@ const KEY_FLOTILLA_PROJECT: &str = "flotilla.project";
 /// A project's kind: what a local workspace's `flotilla.project` names.
 const KIND_PROJECT: &str = "project";
 const KEY_CONVOY_SUPERSEDED: &str = "flotilla.convoy.superseded";
+use crate::presentation::{KEY_CONVOY_HOME, KEY_CONVOY_NAME, KEY_CONVOY_PROJECT_REF};
 const FOCUSED_CWD_PRECEDENCE: i64 = 100;
 const NORMAL_CWD_PRECEDENCE: i64 = 0;
 // Opener-owned identity must outrank observational discovery such as cwd-derived associations.
@@ -4941,6 +4942,27 @@ impl ControllerState {
         }
         url.push_str(rest);
         (url.starts_with("https://") || url.starts_with("http://")).then_some(url)
+    }
+
+    /// The command that dismisses a failed convoy, which is to abandon it at
+    /// its home; none for any other subject, or one whose home isn't known.
+    /// A failed convoy stays published, resumable, until it is abandoned.
+    pub fn convoy_dismissal(&self, subject: &EntityRef) -> Option<Vec<String>> {
+        if subject.kind != "convoy" {
+            return None;
+        }
+        let facts = self.metadata.resolved(&EntityId::Entity(subject.clone()), self.now());
+        let phase = metadata_entry_text(&facts, KEY_SUBJECT_STATE).or_else(|| metadata_entry_text(&facts, KEY_CONVOY_PHASE))?;
+        if !phase.eq_ignore_ascii_case("failed") {
+            return None;
+        }
+        let text = |key| metadata_entry_text(&facts, key).filter(|text| !text.is_empty());
+        let (home, name, project) = (text(KEY_CONVOY_HOME)?, text(KEY_CONVOY_NAME)?, text(KEY_CONVOY_PROJECT_REF)?);
+        Some(
+            ["flotilla", "host", home, "convoy", "abandon", &format!("{name}@{project}"), "--reason", "Dismissed from Wheelhouse"]
+                .map(str::to_owned)
+                .to_vec(),
+        )
     }
 
     pub fn activation_for_entity(&self, subject: &EntityRef) -> Option<EntityActivation> {

@@ -53,6 +53,11 @@ pub enum Intent {
     CopySubjectUrl {
         entity: EntityRef,
     },
+    /// Dismiss a failed convoy by abandoning it at its home. The convoy
+    /// leaves when Flotilla publishes it abandoned; nothing is hidden here.
+    DismissConvoy {
+        entity: EntityRef,
+    },
     /// Activate this appearance, focusing its exact workspace when already live.
     ActivatePlacement {
         key: PlacementKey,
@@ -173,6 +178,7 @@ impl Intent {
     pub fn name(&self) -> &'static str {
         match self {
             Self::CopySubjectUrl { .. } => "copy-subject-url",
+            Self::DismissConvoy { .. } => "dismiss-convoy",
             Self::ActivatePlacement { .. } => "activate-placement",
             Self::Activate { .. } => "activate",
             Self::TogglePlacement { .. } => "toggle-placement",
@@ -277,6 +283,10 @@ pub enum HostEffect {
     },
     CopyUrl {
         url: String,
+    },
+    /// Run this command (program first) and let it finish on its own.
+    RunCommand {
+        argv: Vec<String>,
     },
     Focus {
         request_id: u64,
@@ -1937,6 +1947,11 @@ impl Sidebar {
         self.state.evaluation_time()
     }
 
+    /// The command that dismisses `entity`, if it is a failed convoy.
+    pub fn convoy_dismissal(&self, entity: &EntityRef) -> Option<Vec<String>> {
+        self.state.convoy_dismissal(entity)
+    }
+
     pub fn subject_url(&self, entity: &EntityRef) -> Option<String> {
         self.state.subject_url(entity)
     }
@@ -1982,6 +1997,10 @@ impl Sidebar {
             Intent::CopySubjectUrl { entity } => {
                 let url = self.state.subject_url(&entity).ok_or("subject URL unavailable")?;
                 Ok(vec![HostEffect::CopyUrl { url }])
+            }
+            Intent::DismissConvoy { entity } => {
+                let argv = self.state.convoy_dismissal(&entity).ok_or("only a failed convoy with a known home can be dismissed")?;
+                Ok(vec![HostEffect::RunCommand { argv }])
             }
             // A summary shows what its filter hides, or hides it again
             // (sidebar-rules.md, decision 12).
