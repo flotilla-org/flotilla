@@ -11132,6 +11132,8 @@ dependencies = [
 name = "wheelhouse-core"
 version = "0.1.0"
 dependencies = [
+ "binnacle-core",
+ "binnacle-group",
  "foldhash 0.2.0",
  "hegeltest 0.49.2",
  "insta",
@@ -11148,6 +11150,7 @@ version = "0.1.0"
 dependencies = [
  "binnacle-core",
  "binnacle-ffi",
+ "binnacle-group",
  "binnacle-memory",
  "conversation-events",
  "fearnought",
@@ -11250,6 +11253,7 @@ dependencies = [
  "binnacle-described",
  "binnacle-described-http",
  "binnacle-format",
+ "binnacle-group",
  "binnacle-layout",
  "binnacle-memory",
  "binnacle-testkit",

@@ -210,6 +210,42 @@ fn passes(slicer: &Slicer<'_>, item: &impl ItemRead) -> bool {
     kept != not
 }
 
+/// Conditions read against a description and ANDed, as a Structure's
+/// slicers are: a narrowed source keeps the items it passes, by the rules
+/// the engine slices with.
+pub struct Predicate<'a> {
+    slicers: Vec<Slicer<'a>>,
+    not_applied: Vec<usize>,
+}
+
+impl<'a> Predicate<'a> {
+    pub fn new(description: &Description, conditions: &'a [Condition]) -> Self {
+        let mut slicers = Vec::with_capacity(conditions.len());
+        let mut not_applied = Vec::new();
+        for (i, condition) in conditions.iter().enumerate() {
+            match slicer(description, condition) {
+                Some(s) => slicers.push(s),
+                None => not_applied.push(i),
+            }
+        }
+        Predicate {
+            slicers,
+            not_applied,
+        }
+    }
+
+    /// Whether `item` passes every condition applied.
+    pub fn keeps(&self, item: &impl ItemRead) -> bool {
+        self.slicers.iter().all(|s| passes(s, item))
+    }
+
+    /// The conditions it left out, by index: on a field the description
+    /// lacks, or of a kind it cannot read (a Native condition).
+    pub fn not_applied(&self) -> &[usize] {
+        &self.not_applied
+    }
+}
+
 /// Reads items by id, for walking relations.
 struct Items<'a, I> {
     items: &'a [I],

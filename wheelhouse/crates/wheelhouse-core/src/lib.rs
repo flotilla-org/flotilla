@@ -38,6 +38,7 @@ pub mod sidebar_arrangement;
 pub mod slots;
 pub mod state;
 pub mod stream;
+pub mod subject_source;
 pub mod suggested_layout;
 pub use sidebar::Sidebar;
 pub mod target_resolution;

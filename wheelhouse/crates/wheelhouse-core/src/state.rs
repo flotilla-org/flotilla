@@ -1400,6 +1400,10 @@ impl ControllerState {
         expired
     }
 
+    pub(crate) fn metadata_store(&self) -> &MetadataStore {
+        &self.metadata
+    }
+
     /// What changed in the facts since the last call.
     pub(crate) fn take_metadata_changes(&mut self) -> crate::metadata::Changed {
         self.metadata.take_changed()

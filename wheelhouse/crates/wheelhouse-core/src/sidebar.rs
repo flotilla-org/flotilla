@@ -1943,6 +1943,10 @@ impl Sidebar {
         self.state.strip_in(self.evaluation(), subject)
     }
 
+    pub(crate) fn controller_state(&self) -> &ControllerState {
+        &self.state
+    }
+
     pub fn now_ms(&self) -> u64 {
         self.state.evaluation_time()
     }
