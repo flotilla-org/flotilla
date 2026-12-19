@@ -434,13 +434,9 @@ impl HyperV {
         blocking("making the builder's target disk", move || vhdx::empty(&to, size)).await?;
         let tar_disk = match tar {
             Some((tar, _)) => {
-                let disk = work.join("tar.vhdx");
+                let disk = work.join("tar.vhd");
                 let (from, to) = (tar.to_owned(), disk.clone());
-                blocking("making the builder's tar disk", move || {
-                    vhdx::from_raw(&from, &to)?;
-                    std::fs::remove_file(&from)
-                })
-                .await?;
+                blocking("making the builder's tar disk", move || vhdx::fixed(&from, &to)).await?;
                 Some(disk)
             }
             None => None,
@@ -541,15 +537,11 @@ impl HyperV {
         }
     }
 
-    /// The disk a builder made at `built`, checked fit to be a parent and
-    /// stored at `to`.
+    /// The disk a builder made at `built`, stored at `to`.
     async fn copy_back(&self, built: &Path, to: &Path, console: &str) -> Result<()> {
-        let checked = built.to_owned();
-        let stored = async {
-            tokio::task::spawn_blocking(move || vhdx::parent_ready(&checked)).await.map_err(std::io::Error::other)??;
-            tokio::fs::rename(built, to).await
-        };
-        stored.await.map_err(|e| BuildFailure::new(BuildStep::CopyBack, format!("storing {}: {e}", to.display()), console).error())
+        tokio::fs::rename(built, to)
+            .await
+            .map_err(|e| BuildFailure::new(BuildStep::CopyBack, format!("storing {}: {e}", to.display()), console).error())
     }
 
     async fn kernel_unchanged(&self) -> Result<()> {

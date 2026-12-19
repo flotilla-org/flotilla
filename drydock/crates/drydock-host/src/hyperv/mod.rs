@@ -22,8 +22,6 @@
 mod document;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod host;
-#[cfg_attr(not(windows), allow(dead_code))]
-mod vhdx;
 
 #[cfg(windows)]
 mod hcs;
@@ -31,6 +29,8 @@ mod hcs;
 mod hvsock;
 #[cfg(windows)]
 mod provider;
+#[cfg(windows)]
+mod vhdx;
 #[cfg(windows)]
 pub use provider::HyperVModule;
 

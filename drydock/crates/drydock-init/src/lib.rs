@@ -364,7 +364,7 @@ pub mod builder {
         Boot,
         /// mke2fs in the guest, or the guest stopping while it ran.
         Mke2fs,
-        /// Taking the made disk back: checking it and storing it.
+        /// Taking the made disk back: storing it.
         CopyBack,
     }
     impl std::fmt::Display for Step {

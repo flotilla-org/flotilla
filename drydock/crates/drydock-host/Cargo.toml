@@ -54,13 +54,12 @@ drydock-init = {workspace = true}
 flate2 = {workspace = true}
 tempfile = {workspace = true}
 
-# The Hyper-V module's VHDX files: their GUIDs and checksums.
+# The Hyper-V module's compute system ids and the tar disk's VHD footer.
 uuid = {workspace = true, features = ["v4"]}
-crc32c = {workspace = true}
 
-# The Hyper-V module: HCS, Hyper-V sockets and the account's SID.
+# The Hyper-V module: HCS, virtdisk, Hyper-V sockets and the account's SID.
 [target.'cfg(windows)'.dependencies]
-windows-sys = {workspace = true, features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_Security", "Win32_System_HostComputeSystem", "Win32_System_Hypervisor", "Win32_System_LibraryLoader"]}
+windows-sys = {workspace = true, features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_Security", "Win32_Storage_Vhd", "Win32_System_HostComputeSystem", "Win32_System_Hypervisor", "Win32_System_IO", "Win32_System_LibraryLoader"]}
 
 # The Firecracker module: systemd over D-Bus.
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -78,5 +77,3 @@ hegeltest = {workspace = true}
 http.workspace = true
 bytes = {workspace = true}
 drydock-agent = {workspace = true}
-# An independent reader of the VHDX files the Hyper-V module writes.
-vhdx-reader = {workspace = true}
