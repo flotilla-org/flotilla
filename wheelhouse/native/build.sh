@@ -58,7 +58,7 @@ if [ "$needs_cleat" = "1" ]; then
   else
     echo "[cleat features: none]"
   fi
-  (cd "$cleat_dir" && CARGO_TARGET_DIR="$cleat_target_dir" cargo build --manifest-path "$cleat_manifest" -p cleat --locked --no-default-features $cargo_profile_flags "${cleat_feature_flags[@]}")
+  (cd "$cleat_dir" && CARGO_TARGET_DIR="$cleat_target_dir" cargo build --manifest-path "$cleat_manifest" -p cleat --locked --no-default-features $cargo_profile_flags ${cleat_feature_flags[@]+"${cleat_feature_flags[@]}"})
   if [ -n "${cleat+x}" ]; then didbuild=1; fi
   auto_compile_flags="$auto_compile_flags -I$cleat_dir/crates/cleat/include"
   cleat_link="-L$cleat_lib_dir -lcleat -Wl,-rpath,$cleat_lib_dir"
@@ -78,7 +78,7 @@ if [ -n "${wheelhouse+x}" ]; then
   jackstay_target_dir=$(absolute_target_dir "$jackstay_target_dir")
   jackstay_native_flags=()
   if [ "$(uname -s)" = Darwin ]; then jackstay_native_flags=(--features backend-macos); fi
-  cargo build --manifest-path "$jackstay_manifest" -p jackstay --locked --target-dir "$jackstay_target_dir" $cargo_profile_flags "${jackstay_native_flags[@]}"
+  cargo build --manifest-path "$jackstay_manifest" -p jackstay --locked --target-dir "$jackstay_target_dir" $cargo_profile_flags ${jackstay_native_flags[@]+"${jackstay_native_flags[@]}"}
   auto_compile_flags="$auto_compile_flags -DWHEELHOUSE_JACKSTAY=1 -I$jackstay_dir/crates/jackstay/include"
   jackstay_link="-L$jackstay_target_dir/$cargo_profile -ljackstay -Wl,-rpath,$jackstay_target_dir/$cargo_profile"
 fi
