@@ -3893,7 +3893,6 @@ rust_library(
         "//third-party:base64-0_22",
         "//third-party:bytes",
         "//third-party:chrono",
-        "//third-party:crc32c",
         "//third-party:data-encoding",
         "//third-party:flate2",
         "//third-party:futures",
@@ -3972,7 +3971,6 @@ rust_test(
         "//third-party:base64-0_22",
         "//third-party:bytes",
         "//third-party:chrono",
-        "//third-party:crc32c",
         "//third-party:data-encoding",
         "//third-party:flate2",
         "//third-party:futures",
@@ -4001,9 +3999,7 @@ rust_test(
         "//third-party:uuid",
         "//third-party:zbus",
     ],
-    named_deps = {
-        "vhdx_reader": "//third-party:vhdx-core",
-    },
+    named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_drydock-host": "$(location :drydock-host-bin-drydock-host)",
@@ -4060,7 +4056,6 @@ rust_binary(
         "//third-party:base64-0_22",
         "//third-party:bytes",
         "//third-party:chrono",
-        "//third-party:crc32c",
         "//third-party:data-encoding",
         "//third-party:flate2",
         "//third-party:futures",
@@ -4142,7 +4137,6 @@ rust_test(
         "//third-party:base64-0_22",
         "//third-party:bytes",
         "//third-party:chrono",
-        "//third-party:crc32c",
         "//third-party:data-encoding",
         "//third-party:flate2",
         "//third-party:futures",
@@ -4172,9 +4166,7 @@ rust_test(
         "//third-party:zbus",
         ":drydock-host",
     ],
-    named_deps = {
-        "vhdx_reader": "//third-party:vhdx-core",
-    },
+    named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_drydock-host": "$(location :drydock-host-bin-drydock-host)",
@@ -4236,7 +4228,6 @@ rust_test(
         "//third-party:base64-0_22",
         "//third-party:bytes",
         "//third-party:chrono",
-        "//third-party:crc32c",
         "//third-party:data-encoding",
         "//third-party:flate2",
         "//third-party:futures",
@@ -4266,9 +4257,7 @@ rust_test(
         "//third-party:zbus",
         ":drydock-host",
     ],
-    named_deps = {
-        "vhdx_reader": "//third-party:vhdx-core",
-    },
+    named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_drydock-host": "$(location :drydock-host-bin-drydock-host)",
@@ -4330,7 +4319,6 @@ rust_test(
         "//third-party:base64-0_22",
         "//third-party:bytes",
         "//third-party:chrono",
-        "//third-party:crc32c",
         "//third-party:data-encoding",
         "//third-party:flate2",
         "//third-party:futures",
@@ -4360,9 +4348,7 @@ rust_test(
         "//third-party:zbus",
         ":drydock-host",
     ],
-    named_deps = {
-        "vhdx_reader": "//third-party:vhdx-core",
-    },
+    named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_drydock-host": "$(location :drydock-host-bin-drydock-host)",
@@ -4424,7 +4410,6 @@ rust_test(
         "//third-party:base64-0_22",
         "//third-party:bytes",
         "//third-party:chrono",
-        "//third-party:crc32c",
         "//third-party:data-encoding",
         "//third-party:flate2",
         "//third-party:futures",
@@ -4454,9 +4439,7 @@ rust_test(
         "//third-party:zbus",
         ":drydock-host",
     ],
-    named_deps = {
-        "vhdx_reader": "//third-party:vhdx-core",
-    },
+    named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_drydock-host": "$(location :drydock-host-bin-drydock-host)",
@@ -4518,7 +4501,6 @@ rust_test(
         "//third-party:base64-0_22",
         "//third-party:bytes",
         "//third-party:chrono",
-        "//third-party:crc32c",
         "//third-party:data-encoding",
         "//third-party:flate2",
         "//third-party:futures",
@@ -4548,9 +4530,7 @@ rust_test(
         "//third-party:zbus",
         ":drydock-host",
     ],
-    named_deps = {
-        "vhdx_reader": "//third-party:vhdx-core",
-    },
+    named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_drydock-host": "$(location :drydock-host-bin-drydock-host)",
@@ -4612,7 +4592,6 @@ rust_test(
         "//third-party:base64-0_22",
         "//third-party:bytes",
         "//third-party:chrono",
-        "//third-party:crc32c",
         "//third-party:data-encoding",
         "//third-party:flate2",
         "//third-party:futures",
@@ -4642,9 +4621,7 @@ rust_test(
         "//third-party:zbus",
         ":drydock-host",
     ],
-    named_deps = {
-        "vhdx_reader": "//third-party:vhdx-core",
-    },
+    named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_drydock-host": "$(location :drydock-host-bin-drydock-host)",
@@ -4706,7 +4683,6 @@ rust_test(
         "//third-party:base64-0_22",
         "//third-party:bytes",
         "//third-party:chrono",
-        "//third-party:crc32c",
         "//third-party:data-encoding",
         "//third-party:flate2",
         "//third-party:futures",
@@ -4736,9 +4712,7 @@ rust_test(
         "//third-party:zbus",
         ":drydock-host",
     ],
-    named_deps = {
-        "vhdx_reader": "//third-party:vhdx-core",
-    },
+    named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_BIN_EXE_drydock-host": "$(location :drydock-host-bin-drydock-host)",
