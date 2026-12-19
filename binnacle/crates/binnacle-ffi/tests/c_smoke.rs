@@ -9,11 +9,13 @@ use std::process::Command;
 use binnacle_ffi::*;
 
 /// What the Rust standard library needs from the system when linked
-/// statically (`--print native-static-libs`).
+/// statically (`--print native-static-libs`). On Linux the program is not
+/// position-independent: Buck builds the static library without PIC.
 const NATIVE_LIBS: &[&str] = if cfg!(target_os = "macos") {
     &["-lSystem", "-lc", "-lm"]
 } else {
     &[
+        "-no-pie",
         "-lgcc_s",
         "-lutil",
         "-lrt",
@@ -24,12 +26,18 @@ const NATIVE_LIBS: &[&str] = if cfg!(target_os = "macos") {
     ]
 };
 
-/// The static library, built now so cargo puts it in the profile's
-/// directory (`target/debug`): a test's own dependencies, since Rust 1.100,
-/// sit under `build` in a directory per hash. Cargo does nothing when it is
-/// fresh.
+/// The static library: the one Buck built for this test, named in
+/// BINNACLE_FFI_STATICLIB, or under Cargo built now so cargo puts it in the
+/// profile's directory (`target/debug`): a test's own dependencies, since
+/// Rust 1.100, sit under `build` in a directory per hash. Cargo does nothing
+/// when it is fresh.
 #[cfg(unix)]
 fn staticlib() -> std::path::PathBuf {
+    if let Some(built) =
+        std::env::var_os("BINNACLE_FFI_STATICLIB").filter(|value| !value.is_empty())
+    {
+        return built.into();
+    }
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let profile = if cfg!(debug_assertions) {
         "--profile=dev"

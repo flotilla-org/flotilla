@@ -58,11 +58,15 @@ async fn clients_reach_a_host_over_the_local_endpoint() {
 }
 
 // drydockd finds drydock-host beside its own binary by the platform's file
-// name: `drydock-host.exe` on Windows. Cargo's test binaries live in `deps/`,
-// so the lookup's step above `deps/` finds the binary Cargo built.
+// name: `drydock-host.exe` on Windows. The directory stands in for an
+// installation: drydockd and its hosts in one directory.
 #[test]
 fn hosts_are_found_beside_drydock_by_the_platforms_file_name() {
-    let found = drydock::local::companion("drydock-host", "DRYDOCK_TEST_HOST_BIN_UNSET").unwrap();
-    let built = std::path::Path::new(env!("CARGO_BIN_EXE_drydock-host"));
-    assert_eq!(std::fs::canonicalize(found).unwrap(), std::fs::canonicalize(built).unwrap());
+    let installed = tempfile::tempdir().unwrap();
+    let file = |name: &str| installed.path().join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    for name in ["drydockd", "drydock-host"] {
+        std::fs::write(file(name), "").unwrap();
+    }
+    let found = drydock::local::companion_beside("drydock-host", "DRYDOCK_TEST_HOST_BIN_UNSET", || Ok(file("drydockd"))).unwrap();
+    assert_eq!(found, file("drydock-host"));
 }

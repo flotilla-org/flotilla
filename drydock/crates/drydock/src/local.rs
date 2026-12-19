@@ -10,9 +10,14 @@ use std::{
 };
 
 pub fn companion(name: &str, override_var: &str) -> Result<PathBuf, String> {
+    companion_beside(name, override_var, std::env::current_exe)
+}
+
+/// [`companion`] for a process whose executable `current_exe` names.
+pub fn companion_beside(name: &str, override_var: &str, current_exe: impl FnOnce() -> std::io::Result<PathBuf>) -> Result<PathBuf, String> {
     // The file's name carries the platform's suffix: `drydock-host.exe` on Windows.
     let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
-    rigging_process::resolve_sibling_binary(&file, override_var, &rigging_process::ProcessEnvVars, std::env::current_exe, |p| p.is_file())
+    rigging_process::resolve_sibling_binary(&file, override_var, &rigging_process::ProcessEnvVars, current_exe, |p| p.is_file())
 }
 /// Puts this process in a job that ends every process in it when its last
 /// handle closes, which is when this process ends, however it ends. The

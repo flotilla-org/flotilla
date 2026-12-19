@@ -25,8 +25,56 @@ const TTL: u32 = 30;
 const LEASE_SECONDS: u64 = 60;
 const FIRST: u32 = u32::from_be_bytes([198, 18, 0, 0]);
 const CAPACITY: u32 = 1 << 17;
-pub(crate) const RESERVED_PORTS: [u16; 3] = [DNS_PORT, CAPTURE_PORT, PROXY_PORT];
 const MAX_CONNECTIONS: usize = 128;
+
+/// The ports capture listens on. A vessel's redirects deliver to the fixed
+/// defaults; a stand-in vessel, whose guest is the test host, takes ports
+/// that are free there instead, so agents beside each other can capture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CapturePorts {
+    /// Where redirected TCP arrives, on both families.
+    pub capture: u16,
+    /// The explicit proxy on 127.0.0.1, as `HTTPS_PROXY` names it.
+    pub proxy: u16,
+    /// Where redirected DNS arrives, over TCP and UDP.
+    pub dns: u16,
+}
+impl Default for CapturePorts {
+    fn default() -> Self {
+        Self { capture: CAPTURE_PORT, proxy: PROXY_PORT, dns: DNS_PORT }
+    }
+}
+impl CapturePorts {
+    /// Three distinct ports the OS reports free on this host, for a stand-in
+    /// vessel's agent. Each is bound as capture binds it and released again,
+    /// so another process can take one before the agent does; on the test
+    /// host that is as unlikely as for any ephemeral port.
+    pub fn unused() -> io::Result<Self> {
+        // The wildcard, as capture's own listeners take both families.
+        let wildcard = || {
+            std::net::TcpListener::bind((std::net::Ipv6Addr::UNSPECIFIED, 0))
+                .or_else(|_| std::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)))
+        };
+        // Held until all three are chosen, so the OS hands out distinct ones.
+        let capture = wildcard()?;
+        let proxy = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let (dns, _udp) = loop {
+            let dns = wildcard()?;
+            let port = dns.local_addr()?.port();
+            // DNS also takes the port over UDP, which TCP's choice says nothing about.
+            let udp = std::net::UdpSocket::bind((std::net::Ipv6Addr::UNSPECIFIED, port))
+                .or_else(|_| std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)));
+            if let Ok(udp) = udp {
+                break (dns, udp);
+            }
+        };
+        Ok(Self { capture: capture.local_addr()?.port(), proxy: proxy.local_addr()?.port(), dns: dns.local_addr()?.port() })
+    }
+    /// Whether an outward forward on `port` would take one of these.
+    pub(crate) fn reserves(&self, port: u16) -> bool {
+        [self.dns, self.capture, self.proxy].contains(&port)
+    }
+}
 /// How long an upstream may take to answer a CONNECT before the connection fails.
 const CONNECT_RESPONSE_DEADLINE: Duration = Duration::from_secs(30);
 const MAX_DNS_QUERY: usize = 4096;
@@ -449,10 +497,8 @@ pub(crate) struct Capture {
 impl Capture {
     /// Bind all listeners before changing global guest state. Dropping a refused
     /// preparation releases every listener and connection task.
-    pub(crate) async fn prepare(outward: Arc<Outward>, egress: Egress) -> io::Result<Self> {
-        Self::prepare_at(outward, egress, CAPTURE_PORT, PROXY_PORT, DNS_PORT).await
-    }
-    async fn prepare_at(outward: Arc<Outward>, egress: Egress, capture_port: u16, proxy_port: u16, dns_port: u16) -> io::Result<Self> {
+    pub(crate) async fn prepare(outward: Arc<Outward>, egress: Egress, ports: CapturePorts) -> io::Result<Self> {
+        let CapturePorts { capture: capture_port, proxy: proxy_port, dns: dns_port } = ports;
         if !cfg!(target_os = "linux") {
             return Err(io::Error::new(io::ErrorKind::Unsupported, "egress capture is Linux-only"));
         }
@@ -558,7 +604,7 @@ fn original_destination(_: &TcpStream) -> io::Result<SocketAddr> {
 /// The capture table for this state: empty without egress, else redirects
 /// with exemptions for agent sockets, the proxy, loopback forward listeners
 /// and, after DNS, all loopback.
-pub(crate) fn rules(egress: bool, exempt: &[SocketAddr]) -> String {
+pub(crate) fn rules(egress: bool, exempt: &[SocketAddr], ports: CapturePorts) -> String {
     // add is idempotent, flush + rebuild are a single nft transaction. Agent
     // sockets carry SO_MARK; a child with the same uid receives no exemption.
     let mut rules = String::from("add table inet drydock_egress\nflush table inet drydock_egress\n");
@@ -567,7 +613,7 @@ pub(crate) fn rules(egress: bool, exempt: &[SocketAddr]) -> String {
     }
     rules.push_str(concat!("add chain inet drydock_egress output { ", "type nat hook output priority -100; policy accept; }\n",));
     rules.push_str(&format!("add rule inet drydock_egress output meta mark {SOCKET_MARK} return\n"));
-    rules.push_str(&format!("add rule inet drydock_egress output ip daddr 127.0.0.1 tcp dport {PROXY_PORT} return\n"));
+    rules.push_str(&format!("add rule inet drydock_egress output ip daddr 127.0.0.1 tcp dport {} return\n", ports.proxy));
     for addr in exempt {
         let family = if addr.is_ipv4() { "ip" } else { "ip6" };
         rules.push_str(&format!("add rule inet drydock_egress output {family} daddr {} tcp dport {} return\n", addr.ip(), addr.port()));
@@ -583,8 +629,8 @@ pub(crate) fn rules(egress: bool, exempt: &[SocketAddr]) -> String {
             "add rule inet drydock_egress output ip6 daddr ::1 return\n",
             "add rule inet drydock_egress output meta l4proto tcp redirect to :{capture_port}\n",
         ),
-        dns_port = DNS_PORT,
-        capture_port = CAPTURE_PORT,
+        dns_port = ports.dns,
+        capture_port = ports.capture,
     ));
     rules
 }
@@ -619,16 +665,17 @@ pub(crate) fn trust_bundle(ca: &str) -> String {
 pub(crate) struct System {
     pub(crate) nft: std::path::PathBuf,
     pub(crate) ca: std::path::PathBuf,
+    pub(crate) ports: CapturePorts,
 }
 impl Default for System {
     fn default() -> Self {
         let nft = NFT.iter().map(std::path::Path::new).find(|path| path.exists()).unwrap_or(std::path::Path::new(NFT[0]));
-        Self { nft: nft.into(), ca: CA_PATH.into() }
+        Self { nft: nft.into(), ca: CA_PATH.into(), ports: CapturePorts::default() }
     }
 }
 impl System {
     pub(crate) async fn install(&self, egress: bool, exempt: &[SocketAddr]) -> io::Result<()> {
-        self.transaction(&rules(egress, exempt)).await
+        self.transaction(&rules(egress, exempt, self.ports)).await
     }
     /// Whether a capture table is installed, as an earlier agent process may
     /// have left it. Without the nft executable no agent can have installed one.
@@ -667,6 +714,11 @@ mod tests {
     use super::*;
     use hegel::generators as gs;
     use hickory_proto::{op::Query, rr::Name};
+
+    /// Each listener on a port the OS chooses, so these tests bind none of a
+    /// vessel's fixed ports on the test host.
+    #[cfg(target_os = "linux")]
+    const UNUSED: CapturePorts = CapturePorts { capture: 0, proxy: 0, dns: 0 };
 
     // ADR 0069: live fake leases are unique, repeat lookups preserve identity,
     // expiry invalidates reverse lookup, and the bounded pool reuses old slots.
@@ -785,8 +837,7 @@ mod tests {
         client.register_host_endpoint("egress".into(), Endpoint::Tcp(proxy.local_addr().unwrap())).unwrap();
         let credential = dir.path().join("proxy-authorization");
         std::fs::write(&credential, "client-id:s3cret\n").unwrap();
-        let capture =
-            Capture::prepare_at(outward.clone(), Egress { upstream: "egress".into(), authorization: None }, 0, 0, 0).await.unwrap();
+        let capture = Capture::prepare(outward.clone(), Egress { upstream: "egress".into(), authorization: None }, UNUSED).await.unwrap();
         let mut query = Message::new();
         query.set_id(123).add_query(Query::query(Name::from_ascii("original.example.").unwrap(), RecordType::A));
         let query_bytes = query.to_vec().unwrap();
@@ -1142,7 +1193,7 @@ mod tests {
     async fn capture_connection_budget_is_shared_and_released() {
         let events = Arc::new(crate::events::Events::new("test".into()));
         let outward = Arc::new(Outward::new(events, crate::CLAIM_DEADLINE));
-        let capture = Capture::prepare_at(outward, Egress { upstream: "proxy".into(), authorization: None }, 0, 0, 0).await.unwrap();
+        let capture = Capture::prepare(outward, Egress { upstream: "proxy".into(), authorization: None }, UNUSED).await.unwrap();
         let mut held = Vec::new();
         for _ in 0..MAX_CONNECTIONS {
             held.push(TcpStream::connect(capture.dns_address).await.unwrap());
@@ -1275,7 +1326,7 @@ mod tests {
     // and only agent-marked sockets, local forwards and loopback bypass capture.
     #[test]
     fn nft_rules_cover_both_families_without_uid_exemption() {
-        let text = rules(true, &["127.0.0.1:9000".parse().unwrap()]);
+        let text = rules(true, &["127.0.0.1:9000".parse().unwrap()], CapturePorts::default());
         assert!(text.contains("table inet drydock_egress"));
         assert!(text.contains(&format!("meta mark {SOCKET_MARK} return")));
         assert!(!text.contains("skuid"));
@@ -1296,7 +1347,7 @@ mod tests {
         .map(|rule| text.find(rule).unwrap())
         .collect();
         assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
-        let disabled = rules(false, &["127.0.0.1:9000".parse().unwrap()]);
+        let disabled = rules(false, &["127.0.0.1:9000".parse().unwrap()], CapturePorts::default());
         assert_eq!(disabled, "add table inet drydock_egress\nflush table inet drydock_egress\n");
         assert!(!disabled.contains("redirect"));
     }

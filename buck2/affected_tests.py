@@ -15,9 +15,7 @@ fixture), so it selects every test above its project, as a changed BUCK does.
 Renames are read as a deletion and an addition, so a file moved out of a glob
 counts as deleted from its old project.
 
-Targets listed in buck2/not-under-buck.txt (tests that run Cargo themselves
-or rely on Cargo's target/ layout) are left out; `--all` prints every test
-target but those.
+`--all` prints every test target.
 
 Run it from the tree's root with buck2 on PATH; <base> and <head> are any Git
 revisions (for a pull request, `git merge-base origin/main HEAD` and HEAD).
@@ -30,12 +28,6 @@ import sys
 # Paths whose change can alter every target.
 GLOBAL = (".buckconfig", ".cargo/", ".buckroot", ".buckversion", "reindeer.toml", "rust-toolchain.toml", "toolchains/", "buck2/", "third-party/", "BUCK")
 TESTS = 'kind("rust_test", {})'
-NOT_UNDER_BUCK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "not-under-buck.txt")
-
-
-def not_under_buck():
-    lines = (line.split("#")[0].split() for line in open(NOT_UNDER_BUCK))
-    return {"root" + words[0] for words in lines if words}
 
 
 def git(*args):
@@ -80,5 +72,5 @@ if __name__ == "__main__":
         selected = main(sys.argv[1], sys.argv[2])
     else:
         sys.exit(__doc__)
-    for target in sorted(selected - not_under_buck()):
+    for target in sorted(selected):
         print(target)
