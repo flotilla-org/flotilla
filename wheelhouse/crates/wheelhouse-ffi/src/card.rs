@@ -11,6 +11,7 @@ pub struct WheelhouseCard {
     now_ms: u64,
     card: DetailCard,
     has_url: bool,
+    dismissible: bool,
     /// Its entity's provider was stale when the card was taken.
     stale: bool,
 }
@@ -74,6 +75,7 @@ pub unsafe extern "C" fn wheelhouse_card_acquire(
                 revision: h.sidebar.revision(),
                 now_ms: h.sidebar.now_ms(),
                 has_url: h.sidebar.subject_url(&card.entity).is_some(),
+                dismissible: h.sidebar.convoy_dismissal(&card.entity).is_some(),
                 stale: h.sidebar.provider_is_stale(&card.entity.provider),
                 card,
             })),
@@ -120,7 +122,8 @@ pub unsafe extern "C" fn wheelhouse_card(c: *const WheelhouseCard, out: *mut Car
 
 /// A card's action: index 0 is its primary action (intent open-url,
 /// focus-workspace, materialize-workspace or inspect; kind ACTIVATE),
-/// index 1 copies its URL (kind COPY_SUBJECT_URL; 0 when it has none).
+/// index 1 copies its URL (kind COPY_SUBJECT_URL; 0 when it has none),
+/// index 2 dismisses a failed convoy (kind DISMISS_CONVOY; 0 for any other).
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_card_action(c: *const WheelhouseCard, index: usize, out: *mut CardActionView) -> u32 {
     let (Some(c), Some(out)) = (c.as_ref(), out.as_mut()) else {
@@ -129,6 +132,7 @@ pub unsafe extern "C" fn wheelhouse_card_action(c: *const WheelhouseCard, index:
     let (intent, label, kind) = match index {
         0 => (c.card.primary_intent.as_str(), c.card.primary_label.as_str(), WHEELHOUSE_INTENT_ACTIVATE),
         1 if c.has_url => ("copy-url", "Copy URL", WHEELHOUSE_INTENT_COPY_SUBJECT_URL),
+        2 if c.dismissible => ("dismiss-convoy", "Dismiss", WHEELHOUSE_INTENT_DISMISS_CONVOY),
         _ => return 0,
     };
     *out = CardActionView { intent: Text::borrowed(intent), label: Text::borrowed(label), kind, entity: EntityView::of(&c.card.entity) };

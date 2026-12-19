@@ -72,6 +72,11 @@ mod native {
                     Ok(None)
                 }
                 HostEffect::CopyUrl { .. } => Err(io::Error::other("clipboard is not implemented")),
+                HostEffect::RunCommand { argv } => {
+                    let (program, args) = argv.split_first().ok_or_else(|| io::Error::other("empty command"))?;
+                    let status = Command::new(program).args(args).status()?;
+                    status.success().then_some(None).ok_or_else(|| io::Error::other(format!("{program} exited with {status}")))
+                }
                 HostEffect::Inspect { .. } => Err(io::Error::other("inspect is not implemented")),
                 // Only lifecycle intents return these, and this host sends none.
                 HostEffect::OpenWorkspace { .. } | HostEffect::CloseWorkspace { .. } | HostEffect::ShowWorkspace { .. } => {
@@ -110,6 +115,7 @@ mod native {
             HostEffect::Inspect { .. }
             | HostEffect::OpenUrl { .. }
             | HostEffect::CopyUrl { .. }
+            | HostEffect::RunCommand { .. }
             | HostEffect::OpenWorkspace { .. }
             | HostEffect::CloseWorkspace { .. }
             | HostEffect::ShowWorkspace { .. } => None,
