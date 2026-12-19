@@ -215,6 +215,10 @@ read_only global String8 uishell_store_runtime_keys[] =
   // ("unavailable", "held" or "failed"); absent while it resolves. The Slot
   // Host reads it (uishell_store_view_slot).
   str8_lit_comp("content_state"),
+  // The words for why it waits when the core knows a reason (wheelhouse_slot_wait),
+  // for the Renderer's placeholder; absent for "no route yet".
+  str8_lit_comp("wait_title"),
+  str8_lit_comp("wait_detail"),
   // The Facet of its entity it shows, and all of them, space-separated, when
   // that entity lists Facets (CONTEXT.md, "Facet"); its View Dock offers them.
   str8_lit_comp("facet"),
@@ -2223,6 +2227,24 @@ uishell_store_plan_owner(UIShell_SidebarState *state, CFG_Node *owner)
       else { uishell_store_drop_setting(view, str8_lit("asks")); }
       if(content_state.size) { uishell_store_set_setting(view, str8_lit("content_state"), content_state); }
       else { uishell_store_drop_setting(view, str8_lit("content_state")); }
+      WheelhouseSlotWait *wait = 0;
+      if(str8_match(content_state, str8_lit("unavailable"), 0))
+      {
+        char *wait_error = 0;
+        wait = UIShell_StoreCall(state, wheelhouse_slot_wait(state->core, workspace, uishell_sidebar_text(key), &wait_error));
+        wheelhouse_string_free(wait_error);
+      }
+      if(wait && wait->reason != 0)
+      {
+        uishell_store_set_setting(view, str8_lit("wait_title"), uishell_sidebar_string(wait->title));
+        uishell_store_set_setting(view, str8_lit("wait_detail"), uishell_sidebar_string(wait->detail));
+      }
+      else
+      {
+        uishell_store_drop_setting(view, str8_lit("wait_title"));
+        uishell_store_drop_setting(view, str8_lit("wait_detail"));
+      }
+      if(wait) { wheelhouse_slot_wait_free(wait); }
       if(facets.size) { uishell_store_set_setting(view, str8_lit("facet"), facet); uishell_store_set_setting(view, str8_lit("facets"), facets); }
       else { uishell_store_drop_setting(view, str8_lit("facet")); uishell_store_drop_setting(view, str8_lit("facets")); }
       if(label.size) { uishell_store_set_setting(view, str8_lit("entity_label"), label); }

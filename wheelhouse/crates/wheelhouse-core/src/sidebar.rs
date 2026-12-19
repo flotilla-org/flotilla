@@ -10,6 +10,8 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use crate::wait::{SlotWait, WaitReason};
+
 use crate::{
     automation::{workspace_node, Node},
     detail::DetailCard,
@@ -1565,6 +1567,16 @@ impl Sidebar {
         let mut plan = self.managed.plan_slot(workspace, key, source, slot.rebind, applied);
         plan.saved = saved;
         Ok(plan)
+    }
+
+    /// Why a slot waits for a resolution, and for which host.
+    pub fn slot_wait(&self, workspace: WorkspaceId, key: &str) -> Result<SlotWait, String> {
+        let record = self.workspace(workspace)?;
+        let slot = record.slot(key)?;
+        Ok(match record.slot_source(&slot, &self.managed) {
+            SlotSource::Provider { entity, slot } => self.state.slot_wait(&entity, &slot),
+            _ => SlotWait { reason: WaitReason::NoRoute, host: None },
+        })
     }
 
     /// The portable Target Resolution saved for a slot, if any (see
