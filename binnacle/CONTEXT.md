@@ -222,7 +222,7 @@ The named cause of a requested View Spec, such as cycling a column's sort, appli
 _Avoid_: View change, view event, view command
 
 **Layout**:
-The portable, versioned document of how a table is presented, by the Table Source's IDs: its View Spec, a partial order of its items per axis (those listed first, the rest in the source's order), its pins, its Size Overrides, its Header Band thicknesses and its `charts`, each part optional. A source ships one as its default view and a user's saved layout is another, laid over it part by part: each part the user's sets replaces the default's (a user's `charts` the default's whole list), but the order layers per axis and Size Overrides merge per item. Its IDs name every item of their axis, Group Items included. `charts` is a list of Chart Specs, each with an `id` unique in the Layout that keys its live state and a host's placement; the Grid neither restores nor reads them, and a layout read after a restore keeps them (`Layout::keeping`, `readLayout`). It is version 3; versions 1 (less the order) and 2 (less the charts) still read. It reads and writes as JSON (the web's and the Rust crate's alike) or CBOR.
+The portable, versioned document of how a table is presented, by the Table Source's IDs: its View Spec, a partial order of its items per axis (those listed first, the rest in the source's order), its pins, its Size Overrides, its Header Band thicknesses and its `charts`, each part optional. A source ships one as its default view and a user's saved layout is another, laid over it part by part (the source and area Rungs of the ladder, which shared and instance Rungs extend): each part the user's sets replaces the default's (a user's `charts` the default's whole list), but the order layers per axis and Size Overrides merge per item. Its IDs name every item of their axis, Group Items included. `charts` is a list of Chart Specs, each with an `id` unique in the Layout that keys its live state and a host's placement; the Grid neither restores nor reads them, and a layout read after a restore keeps them (`Layout::keeping`, `readLayout`). It is version 3; versions 1 (less the order) and 2 (less the charts) still read. It reads and writes as JSON (the web's and the Rust crate's alike) or CBOR.
 _Avoid_: Saved layout (as a term), view state, preset, profile
 
 **Default View**:
@@ -421,6 +421,54 @@ _Avoid_: Chooser (the hidden-items list), lookup, autocomplete
 **Refused Drop**:
 A drop target the source turns down as the user drags, with why: between groups (a Leaf moves only within its own group) or a Summary Item (Group Items and totals never move). The adapters draw the drop line in the error colour with a caption, and nothing moves on release. Editing a Summary Item's figures is refused the same way, the edit cancelled.
 _Avoid_: Invalid drop, blocked move
+
+### Items and Structure
+
+The shared Presentation model's data side (flotilla-org/wheelhouse#960, #966, #973): a table, the overview and the sidebar are each a Presentation of an Item Source through a Structure. It lives in `binnacle_group::items`.
+
+**Item Source**:
+A described set of items that answers grouped queries: its description (each field with its Attribute, the kinds it holds and the field naming each item's kind, and its Relations), its items as a snapshot followed by deltas keyed by stable id (a snapshot plus the deltas since equals a fresh snapshot; a source that no longer has the deltas says so, and the client takes a snapshot again), and the answer to a grouped Query. A server table (`DescribedSource`) and a local source (Wheelhouse's workspace subjects, through `ItemRead`) implement it alike. `ItemSource`, with `ItemStore` the one in memory.
+_Avoid_: Data source, provider, model (for the whole)
+
+**Item**:
+One thing an Item Source holds, keyed by a stable id (a Key) that view state follows: per field, none, one or several values and a number or date, and per Relation the item it refers to. A Group is drawn as an item too, but is the Structure's, not the source's.
+_Avoid_: Row (outside a table), record, entity (for this)
+
+**Relation**:
+A field whose values refer to other items: `parent` (the tree a surface shows), `facet-of` (what the item opens), or with none named a reference column. It names the item by its id whether or not the source holds it; a Described Table's row Key is a hash of its primary-key tuple, so a key on its own table or another names the same Key that table gives the row. `Relation` and `RelationField`; a Described Table reads its foreign keys as them.
+_Avoid_: Link, foreign key (for the model's term)
+
+**Attribute**:
+What a field's values are to a level: categorical (a value from a set) or continuous (a number or a date). A grouping level takes one categorical attribute; a level given a continuous one is not applied. Bucketing and projection, which would translate between them, come later.
+_Avoid_: Field type (the wire's), dimension, measure
+
+**Structure**:
+What a Presentation shows of an Item Source and in what order: the slicers (a kind filter among them), the levels, the values each group carries, the groups' order and the members' sort. How things look (Layouts, Item Views, Profiles) is never in it, so switching a Profile never hides or moves an item.
+_Avoid_: Query (for the whole), view, grouping (for the whole)
+
+**Structure Level**:
+One level of a Structure: by field, an item's values in one categorical field, or by relation, the item its Relation refers it to (its parent). Consecutive levels on one relation walk up the tree, the innermost by the parent, the next by the parent's parent; an item whose chain stops short has none there. `GroupBy`.
+_Avoid_: Tier (a Header Band's), depth
+
+**Value Policy**:
+What a by-field level does with an item holding several values there, `each` (the default: a copy in the group of each value), `mixed` (one group of such items) or `first`; and with an item holding none, at any level, `overflow` (the default: an N/A group, sorted last, after the mixed group) or `hide` (in no group, counted as hidden). `Several` and `Missing`.
+_Avoid_: Multi-value mode, null handling
+
+**Group**:
+One group of a Structure Level in a grouped response: its key (a value, a parent item, mixed or overflow), its count of items (each once), its figures over them and its Narrowed Source. Group counts include copies, so siblings' counts may sum past their parent's; the parent's totals count distinct ids, with how many items no group holds (hidden) and how many several do (copies).
+_Avoid_: Group Item (a grouped Grid's Summary Item), bucket, cluster
+
+**Narrowed Source**:
+A Group's members, as the query the response links it to: the same Structure narrowed through the group's key. Followed, it answers the next level's Groups, or past the last level a page of the group's members in the Structure's sort; members open lazily and page on their own. Clients follow these links and never build a query. `Group::members`, a `Query`.
+_Avoid_: Drill-down (a Grid cell's), child query, subquery
+
+**Grouping Engine**:
+The one in-memory implementation of grouped queries (`binnacle_group::items::answer`), over any items read through `ItemRead`: `ItemStore`, a small table (`GroupedMemory::query`, which a Described Table answers through) and a host's own store. Its figures are the In-Memory Table Source's own aggregate arithmetic.
+_Avoid_: Group engine (for the Grouping Layer), aggregator
+
+**Rung**:
+One step of the layering ladder a Layout is laid up: built-in (a kind's or a Layout's), source (a server's Default View), shared (a team's, then a project's), area (a Presentation level's, or a user's saved Layout) and instance (one group's or item's own). Each rung lays over those below field by field as `Layout::layered` lays two (`Layout::ladder` over `Rungs`); a Described Table's generic default Layout is under its built-in rung (`presentation_ladder`).
+_Avoid_: Layer (for one step), level, precedence
 
 ### Inside an In-Memory Table Source
 
