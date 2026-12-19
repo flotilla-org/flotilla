@@ -252,14 +252,16 @@ genrule(
 
 # The repo's only Swift: the Jackstay native-surface driver
 # tools/test-jackstay-native.py compiles with swiftc. swiftc comes from the
-# pinned Xcode ([xcode] developer_dir).
+# pinned Xcode ([xcode] developer_dir). Built unoptimised, as the script
+# builds it: the driver's resize and close calls sit inside assert(), which
+# -O compiles out.
 XCODE = read_root_config("xcode", "developer_dir", "/Applications/Xcode.app/Contents/Developer")
 
 genrule(
     name = "jackstay-native-driver",
     srcs = ["tools/jackstay-native-driver.swift"],
     out = "jackstay-native-driver",
-    cmd = "DEVELOPER_DIR=" + XCODE + " /usr/bin/xcrun swiftc -O $SRCDIR/tools/jackstay-native-driver.swift -o $OUT",
+    cmd = "DEVELOPER_DIR=" + XCODE + " /usr/bin/xcrun swiftc $SRCDIR/tools/jackstay-native-driver.swift -o $OUT",
     target_compatible_with = ["prelude//os:macos"],
 )
 
