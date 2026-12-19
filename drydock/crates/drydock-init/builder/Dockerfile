@@ -1,6 +1,6 @@
-# The Hyper-V module's builder initramfs: drydock-builder as /init, and
-# Debian's mke2fs (1.47.1 or later, which loads libarchive at run time) with
-# the libraries it and libarchive link. Build it from the repository root:
+# The initramfs every Hyper-V VM boots, a vessel or the module's builder:
+# drydock-builder as /init, and Debian's mke2fs (1.47.1 or later, which loads
+# libarchive at run time) with the libraries it and libarchive link. Build it from the repository root:
 #
 #   docker build -f crates/drydock-init/builder/Dockerfile --output type=local,dest=out .
 #
@@ -19,12 +19,13 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends e2fsprogs libarchive13t64 cpio \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /drydock-builder /initramfs/init
-# mke2fs as /sbin/mke2fs; libarchive, which it opens at run time, and the
-# libraries both link, at their own paths with a cache naming them; mtab for
-# mke2fs's mounted check. Its banner must say 1.47.1 or later (tar input).
+# Mount points for /dev, /proc, /sys and a vessel's base (root); mke2fs as
+# /sbin/mke2fs; libarchive, which it opens at run time, and the libraries
+# both link, at their own paths with a cache naming them; mtab for mke2fs's
+# mounted check. Its banner must say 1.47.1 or later (tar input).
 RUN set -eu; \
     cd /initramfs; \
-    mkdir -p dev proc sbin etc; \
+    mkdir -p dev proc sys root sbin etc; \
     mke2fs="$(command -v mke2fs)"; \
     cp "$mke2fs" sbin/mke2fs; \
     cp /etc/mke2fs.conf etc/; \

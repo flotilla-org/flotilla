@@ -116,7 +116,7 @@ struct Record {
     platform: Platform,
     prepared: String,
     kernel: String,
-    /// The shared files the VM was granted: its kernel and parents.
+    /// The shared files the VM was granted: its kernel, initramfs and parents.
     shared: Vec<PathBuf>,
 }
 
@@ -429,7 +429,7 @@ impl HyperV {
     /// removed. Answers the builder's console.
     async fn build_ext4(&self, work: &Path, target: &Path, bytes: u64, tar: Option<(&Path, u64)>) -> Result<String> {
         self.kernel_unchanged().await?;
-        let builder = self.settings.builder.as_ref().expect("parse requires a builder").path.as_path();
+        let builder = self.initramfs();
         let (to, size) = (target.to_owned(), bytes);
         blocking("making the builder's target disk", move || vhdx::empty(&to, size)).await?;
         let tar_disk = match tar {
@@ -544,6 +544,11 @@ impl HyperV {
             .map_err(|e| BuildFailure::new(BuildStep::CopyBack, format!("storing {}: {e}", to.display()), console).error())
     }
 
+    /// The initramfs every VM boots from, a guest or a builder.
+    fn initramfs(&self) -> &Path {
+        self.settings.builder.as_ref().expect("parse requires a builder").path.as_path()
+    }
+
     async fn kernel_unchanged(&self) -> Result<()> {
         kernel_unchanged(self.settings.kernel.as_ref().expect("configure requires a kernel"), &self.kernel_identity).await
     }
@@ -551,7 +556,8 @@ impl HyperV {
     /// The compute system document of the VM `id`.
     fn document(&self, id: &str, size: &Size) -> Result<serde_json::Value> {
         let dir = self.vms.dir(id);
-        let guest = guest_config(id, self.settings.vsock_port, self.settings.nofile, "/dev/sdb", "/dev/sdc");
+        let (upper, data) = (drydock_init::lun_link(drydock_init::HYPERV_UPPER_LUN), drydock_init::lun_link(drydock_init::HYPERV_DATA_LUN));
+        let guest = guest_config(id, self.settings.vsock_port, self.settings.nofile, &upper, &data);
         let command_line = guest.command_line(Boot::HyperV).map_err(|e| refused(format!("the guest's kernel command line: {e}")))?;
         let account = rigging_process::current_user_sid().map_err(HYPERV.io_failure("reading this account's SID"))?;
         let (root, writable, data) = (dir.join(ROOT), dir.join(WRITABLE), dir.join(DATA));
@@ -559,12 +565,13 @@ impl HyperV {
         let vm = document::Vm {
             owner: &self.owner,
             kernel: &self.kernel,
-            initrd: None,
+            initrd: Some(self.initramfs()),
             command_line: &command_line,
             // Whole, 1 to 64: provision checked, so the casts are exact.
             cpus: size.cpus as u32,
             memory_mib: size.memory_bytes / MIB,
-            // The root is the base's child: written by no guest.
+            // The root is the base's child: written by no guest. Each is at
+            // the LUN the initramfs finds it by.
             drives: vec![
                 document::Drive { path: &root, read_only: true },
                 document::Drive { path: &writable, read_only: false },
@@ -768,7 +775,8 @@ impl Provider for HyperV {
         let provisioning = self.vms.provisioning(&id);
         let dir = self.vms.dir(&id);
         let system = self.system_id(&id);
-        let shared: Vec<PathBuf> = [&self.kernel, &base, &writable_template, &data_template].into_iter().cloned().collect();
+        let shared: Vec<PathBuf> =
+            [self.kernel.as_path(), self.initramfs(), &base, &writable_template, &data_template].into_iter().map(Path::to_owned).collect();
         let record = Record {
             label: r.label.clone(),
             size: size.clone(),
