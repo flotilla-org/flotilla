@@ -8,37 +8,10 @@ use serde_json::{Map, Value as Json};
 use crate::message::Field;
 use crate::wire::Wire;
 
-/// What a foreign key says about the row it refers to, beyond naming it.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum Relation {
-    /// The row it refers to is this row's parent, in the tree a surface
-    /// shows (an agent session's convoy, a convoy's project).
-    Parent,
-    /// This row is a way to open the row it refers to (a terminal launch
-    /// opens its agent session).
-    FacetOf,
-    /// A relation this crate does not know, by its name.
-    Other(String),
-}
-
-impl Relation {
-    pub fn from_name(name: &str) -> Relation {
-        match name {
-            "parent" => Relation::Parent,
-            "facet-of" => Relation::FacetOf,
-            other => Relation::Other(other.to_owned()),
-        }
-    }
-
-    pub fn name(&self) -> &str {
-        match self {
-            Relation::Parent => "parent",
-            Relation::FacetOf => "facet-of",
-            Relation::Other(name) => name,
-        }
-    }
-}
+/// What a foreign key says about the row it refers to, beyond naming it:
+/// the shared Presentation model's Relation, which an Item Source's
+/// description carries.
+pub use binnacle_group::items::Relation;
 
 /// Where a Facet's recipe gets its fields.
 #[derive(Clone, Debug, PartialEq, Eq)]

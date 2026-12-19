@@ -3,7 +3,8 @@
 //! order of the items, the pinned items, Size Overrides and the Header
 //! Band thicknesses, each part optional. A source ships one as its default
 //! view, a user's saved layout is another, and [`Layout::layered`] lays the
-//! second over the first.
+//! second over the first. [`Layout::ladder`] lays the whole ladder of
+//! [`Rungs`]: built-in, source, shared, area and instance.
 //!
 //! It also holds the table's charts, each a Chart Spec with an `id`
 //! ([`chart`]).
@@ -382,6 +383,59 @@ impl<RowId: PartialEq, ColId: PartialEq> Layout<RowId, ColId> {
             bands: user.bands.or(default.bands),
             charts: user.charts.or(default.charts),
         }
+    }
+}
+
+/// The rungs of the layering ladder, lowest first, each a partial Layout
+/// or unset: the built-in one (a kind's or a Layout's), the source's
+/// default view, the shared ones (a team's, then a project's), the area's
+/// (a Presentation level's, or a user's saved layout) and the instance's
+/// (one group's or item's own). [`Layout::ladder`] lays each over the ones
+/// below it, field by field as [`Layout::layered`] does, so a higher rung
+/// wins each part it sets and keeps the lower rungs' others.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rungs<RowId, ColId> {
+    pub built_in: Option<Layout<RowId, ColId>>,
+    pub source: Option<Layout<RowId, ColId>>,
+    /// The team's, then the project's, each over the last.
+    pub shared: Vec<Layout<RowId, ColId>>,
+    pub area: Option<Layout<RowId, ColId>>,
+    pub instance: Option<Layout<RowId, ColId>>,
+}
+
+impl<RowId, ColId> Default for Rungs<RowId, ColId> {
+    fn default() -> Self {
+        Rungs {
+            built_in: None,
+            source: None,
+            shared: Vec::new(),
+            area: None,
+            instance: None,
+        }
+    }
+}
+
+impl<RowId, ColId> Rungs<RowId, ColId> {
+    /// The rungs set, lowest first.
+    pub fn into_layouts(self) -> impl Iterator<Item = Layout<RowId, ColId>> {
+        (self.built_in.into_iter())
+            .chain(self.source)
+            .chain(self.shared)
+            .chain(self.area)
+            .chain(self.instance)
+    }
+}
+
+impl<RowId: PartialEq, ColId: PartialEq> Layout<RowId, ColId> {
+    /// The rungs laid each over the ones below, lowest first, field by
+    /// field ([`Layout::layered`]): built-in, source, shared, area,
+    /// instance. With no rung set it is the empty Layout. The two-rung
+    /// [`Layout::layered`] is the ladder with only `source` and `area`.
+    pub fn ladder(rungs: Rungs<RowId, ColId>) -> Self {
+        rungs
+            .into_layouts()
+            .reduce(Layout::layered)
+            .unwrap_or_default()
     }
 }
 

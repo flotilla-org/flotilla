@@ -3,7 +3,7 @@
 
 use binnacle_core::{Axis, FindQuery, Key, Searched, ViewSpec};
 use binnacle_layout::view::AxisView;
-use binnacle_layout::{EdgePins, IdMap, JsonId, Layout, Pins, ViewSpec as LayoutView};
+use binnacle_layout::{EdgePins, IdMap, JsonId, Layout, Pins, Rungs, ViewSpec as LayoutView};
 use serde_json::Value as Json;
 
 use crate::source::{Column, DescribedSource};
@@ -137,11 +137,30 @@ impl DescribedSource {
         default_view: Option<&Layout<JsonId, JsonId>>,
         user: Option<&Layout<JsonId, JsonId>>,
     ) -> Layout<JsonId, JsonId> {
-        let layered = |under, over: Option<&Layout<JsonId, JsonId>>| match over {
-            Some(over) => Layout::layered(under, over.clone()),
-            None => under,
-        };
-        layered(layered(self.default_layout(), default_view), user)
+        self.presentation_ladder(Rungs {
+            source: default_view.cloned(),
+            area: user.cloned(),
+            ..Rungs::default()
+        })
+    }
+
+    /// How the table is presented through the whole ladder of `rungs`
+    /// ([`Layout::ladder`]): built-in, source, shared, area and instance,
+    /// each laid over the ones below field by field. The built-in rung is
+    /// the generic [`default_layout`], with `rungs.built_in` (a kind's or a
+    /// Layout's own) over it; the server's default view is the source rung,
+    /// and a user's saved Layout the area rung. [`presentation`] is the
+    /// ladder of those two alone.
+    ///
+    /// [`default_layout`]: DescribedSource::default_layout
+    /// [`presentation`]: DescribedSource::presentation
+    pub fn presentation_ladder(&self, mut rungs: Rungs<JsonId, JsonId>) -> Layout<JsonId, JsonId> {
+        let generic = self.default_layout();
+        rungs.built_in = Some(match rungs.built_in.take() {
+            Some(own) => Layout::layered(generic, own),
+            None => generic,
+        });
+        Layout::ladder(rungs)
     }
 
     /// `spec` with a quick filter on the rows that searches `Shown` made

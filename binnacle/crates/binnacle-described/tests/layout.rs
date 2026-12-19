@@ -233,6 +233,60 @@ fn a_user_layout_with_only_sizes_keeps_the_views_parts_and_wins_per_column() {
 }
 
 #[test]
+fn the_ladder_puts_shared_rungs_between_the_view_and_the_user_and_the_instance_on_top() {
+    let s = hosts();
+    let sized = |cols: Vec<(JsonId, f64)>| Doc {
+        sizes: Some(Sizes {
+            rows: Vec::new(),
+            cols,
+        }),
+        ..Doc::default()
+    };
+    let mut view = view_doc();
+    view.sizes = Some(Sizes {
+        rows: Vec::new(),
+        cols: vec![
+            (id("metadata.name"), 12.0),
+            (id("spec"), 14.0),
+            (id("status.phase"), 9.0),
+        ],
+    });
+    let team = sized(vec![(id("spec"), 20.0), (id("status.phase"), 21.0)]);
+    let project = sized(vec![(id("spec"), 30.0)]);
+    let user = sized(vec![(id("metadata.name"), 31.0)]);
+    let instance = Doc {
+        pins: Some(Pins::default()),
+        ..sized(vec![(id("metadata.name"), 40.0)])
+    };
+    let layout = s.source.0.presentation_ladder(binnacle_layout::Rungs {
+        source: Some(view.clone()),
+        shared: vec![team, project],
+        area: Some(user.clone()),
+        instance: Some(instance),
+        ..binnacle_layout::Rungs::default()
+    });
+    assert_eq!(
+        layout.sizes.unwrap().cols,
+        [
+            (id("metadata.name"), 40.0),
+            (id("spec"), 30.0),
+            (id("status.phase"), 21.0)
+        ]
+    );
+    // The view's parts the rungs above leave unset stay; the instance's
+    // pins replace the generic ones.
+    assert_eq!(layout.view, view.view);
+    assert_eq!(layout.pins, Some(Pins::default()));
+    // The ladder of the view and the user alone is the two-rung layering.
+    let two = s.source.0.presentation_ladder(binnacle_layout::Rungs {
+        source: Some(view.clone()),
+        area: Some(user.clone()),
+        ..binnacle_layout::Rungs::default()
+    });
+    assert_eq!(two, s.source.0.presentation(Some(&view), Some(&user)));
+}
+
+#[test]
 fn a_user_layout_with_only_pins_changes_only_the_pins() {
     let mut s = hosts();
     let user = Doc {

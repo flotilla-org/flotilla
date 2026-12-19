@@ -9,6 +9,7 @@ Status: planning. The design is being worked out as a wayfinder map: the issue l
 - `crates/binnacle-core/`: the Grid and every type on its boundary. No toolkit dependencies.
 - `crates/binnacle-chart/`: the Chart, a sans-IO chart view controller beside the Grid, fed by the same Table Sources.
 - `crates/binnacle-format/`: Typed Values and the shared formatter every host draws them with. Pure and sans-IO, with no dependency on the Grid.
+- `crates/binnacle-group/`: the Grouping Layer and the grouped In-Memory Table Source, and in `items` the shared Presentation model's data side: the Item Source (Relations, snapshot plus deltas), Structures and grouped queries, and the in-memory Grouping Engine that answers them.
 - `crates/binnacle-memory/`: Table Sources for in-memory data (so far the identity source).
 - `crates/binnacle-ratatui/`: the ratatui adapter and the demo (`cargo run -p binnacle-ratatui --bin binnacle-demo`, and the Typed Values with `--bin binnacle-values`), and a live chart, bar, stat or gauge (`cargo run -p binnacle-ratatui --example bar-chart`).
 - `crates/binnacle-ffi/`: the internal C API for wheelhouse, declared by hand in `include/binnacle.h`.
