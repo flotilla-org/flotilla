@@ -40,6 +40,7 @@ fn outcome<T>(result: Result<T, WriteError<AgentSession>>) -> Step {
         Err(WriteError::Refused(AgentSessionRefusal::AlreadyEnded)) => refusal("AlreadyEnded"),
         Err(WriteError::Refused(AgentSessionRefusal::WrongChannel)) => refusal("WrongChannel"),
         Err(WriteError::Refused(AgentSessionRefusal::UnchangedActivity)) => refusal("UnchangedActivity"),
+        Err(WriteError::Refused(AgentSessionRefusal::StopHeld)) => refusal("StopHeld"),
         Err(WriteError::Refused(AgentSessionRefusal::MissingEvidence)) => refusal("MissingEvidence"),
         Err(WriteError::Refused(AgentSessionRefusal::AlreadyIdentified)) => refusal("AlreadyIdentified"),
         Err(WriteError::Refused(AgentSessionRefusal::NotEnded)) => refusal("NotEnded"),

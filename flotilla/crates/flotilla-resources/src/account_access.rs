@@ -399,9 +399,9 @@ pub enum AccountChange {
     Binding { name: String, convoy: Option<String> },
     /// A provision of binding `binding`, by its record name.
     Provision { name: String, binding: String, convoy: Option<String> },
-    /// A requester of `convoy` reported a usage limit its bindings record (#4906): its AgentSession,
-    /// by its record name, holds a stop notice that states a reset.
-    Limit { session: String, convoy: String },
+    /// A requester of `convoy` reported a usage limit its bindings record (#4906): its AgentSession
+    /// holds a stop notice that states a reset.
+    Limit { convoy: String },
 }
 
 /// How a version-checked provision write ended.
@@ -449,20 +449,14 @@ pub trait AccountRecords: Send + Sync {
     async fn observe_epoch(&self, namespace: &str, binding: &BindingRecord, epoch: EpochEntry) -> Result<(), String>;
     /// The usage limit a requester's harness reports now (#4906), by role, for `convoy`'s
     /// requesters: the stop notice its AgentSession holds with the reset time the notice states.
-    /// A port that reads no sessions reports none.
-    async fn reported_limits(&self, _namespace: &str, _convoy: &str) -> Result<BTreeMap<String, UsageLimitEntry>, String> {
-        Ok(BTreeMap::new())
-    }
+    async fn reported_limits(&self, namespace: &str, convoy: &str) -> Result<BTreeMap<String, UsageLimitEntry>, String>;
     /// Appends a usage limit the requester's harness reported to an open binding, answering
-    /// whether it did: the latest one again records nothing.
-    async fn observe_limit(&self, _namespace: &str, binding: &BindingRecord, _limit: UsageLimitEntry) -> Result<bool, String> {
-        Err(format!("account binding `{}`: this port records no usage limits", binding.name))
-    }
+    /// whether it did: the latest one again, or one reported before the binding opened, records
+    /// nothing.
+    async fn observe_limit(&self, namespace: &str, binding: &BindingRecord, limit: UsageLimitEntry) -> Result<bool, String>;
     /// The latest usage limit each credential's bindings record (#4906), every home's, open and
     /// ended: a draw skips a credential until that limit resets.
-    async fn credential_limits(&self, _namespace: &str) -> Result<BTreeMap<CredentialName, UsageLimitEntry>, String> {
-        Ok(BTreeMap::new())
-    }
+    async fn credential_limits(&self, namespace: &str) -> Result<BTreeMap<CredentialName, UsageLimitEntry>, String>;
     /// An explicit rebind (#3882): the requester's open binding, if any, closes for `rebind` with
     /// `delivered_until`, kept for attribution, and `opened` opens in its place.
     async fn rebind(

@@ -37,7 +37,8 @@ use futures::stream::BoxStream;
 use super::reads::{logged_since, written_since, StoreReads};
 use super::watch::EngineWatch;
 use crate::stored::account::{
-    AccountBinding, BindingEdge, BindingSpec, BindingState, Close, ObserveEpoch, ObserveLimit, ProvisionSpec, Regrant, Revoke,
+    AccountBinding, BindingEdge, BindingRefusal, BindingSpec, BindingState, Close, ObserveEpoch, ObserveLimit, ProvisionSpec, Regrant,
+    Revoke,
 };
 
 /// The writer recorded on this home's account writes.
@@ -125,6 +126,16 @@ impl EngineAccounts {
     }
 
     fn apply(&self, binding: &BindingRecord, edge: impl Into<BindingEdge>, now: Timestamp) -> Result<(), String> {
+        self.try_apply(binding, edge, now)?.map_err(|refusal| format!("account binding `{}` refused: {refusal:?}", binding.name))
+    }
+
+    /// [`Self::apply`], answering the binding machine's refusal apart from every other failure.
+    fn try_apply(
+        &self,
+        binding: &BindingRecord,
+        edge: impl Into<BindingEdge>,
+        now: Timestamp,
+    ) -> Result<Result<(), BindingRefusal>, String> {
         if binding.home != self.home {
             return Err(BINDING_OWNERSHIP.refusal(&binding.name, &[&binding.home]));
         }
@@ -134,10 +145,11 @@ impl EngineAccounts {
             Some(_) => return Err(format!("account binding `{}` moved since it was read", binding.name)),
             None => return Err(format!("account binding `{}` is not held here", binding.name)),
         };
-        self.bindings.apply_to(&current, edge, &(), now).map(drop).map_err(|error| match error {
-            WriteError::Refused(refusal) => format!("account binding `{}` refused: {refusal:?}", binding.name),
-            other => format!("account binding `{}`: {other:?}", binding.name),
-        })
+        match self.bindings.apply_to(&current, edge, &(), now) {
+            Ok(_) => Ok(Ok(())),
+            Err(WriteError::Refused(refusal)) => Ok(Err(refusal)),
+            Err(other) => Err(format!("account binding `{}`: {other:?}", binding.name)),
+        }
     }
 }
 
@@ -427,20 +439,15 @@ impl AccountRecords for EngineAccounts {
     }
 
     async fn observe_limit(&self, _namespace: &str, binding: &BindingRecord, limit: UsageLimitEntry) -> Result<bool, String> {
-        // The latest limit again records nothing: the reconciler passes while the notice stands.
-        // Nor does one reported before the binding opened: after a rebind the session still holds
-        // the closed binding's notice until its next turn.
-        let held = self.bindings.get(&binding.name).map_err(|error| format!("account binding `{}`: {error}", binding.name))?;
-        let Some(held) = held else { return Err(format!("account binding `{}` is not held here", binding.name)) };
-        let spec = held.spec();
-        let latest = spec.limits.last().map(|row| &row.record);
-        if limit.observed_at < spec.opened_at
-            || latest.is_some_and(|latest| latest.notice == limit.notice && latest.resets_at == limit.resets_at)
-        {
-            return Ok(false);
-        }
+        // The gate judges what records nothing: the latest limit again, as the reconciler passes
+        // while the notice stands, and one reported before the binding opened, as after a rebind
+        // the session still holds the closed binding's notice until its next turn.
         let edge = ObserveLimit { notice: limit.notice.to_string(), resets_at: limit.resets_at, observed_at: limit.observed_at };
-        self.apply(binding, edge, self.now()).map(|()| true)
+        match self.try_apply(binding, edge, self.now())? {
+            Ok(()) => Ok(true),
+            Err(BindingRefusal::Unchanged | BindingRefusal::BeforeOpening) => Ok(false),
+            Err(refusal) => Err(format!("account binding `{}` refused: {refusal:?}", binding.name)),
+        }
     }
 
     async fn credential_limits(&self, _namespace: &str) -> Result<BTreeMap<CredentialName, UsageLimitEntry>, String> {
@@ -587,7 +594,7 @@ fn change(read: &ViewRead, identity: &Identity) -> Option<AccountChange> {
         let session = read.get::<Resource<AgentSession>>(&identity.name, &identity.home)?;
         session.state().observation()?.stop?.resets_at?;
         let convoy = session.spec().convoy.as_ref()?.name.to_string();
-        return Some(AccountChange::Limit { session: identity.name.clone(), convoy });
+        return Some(AccountChange::Limit { convoy });
     }
     Some(match read.get::<ProvisionSpec>(&identity.name, &identity.home) {
         Some(provision) => AccountChange::Provision {

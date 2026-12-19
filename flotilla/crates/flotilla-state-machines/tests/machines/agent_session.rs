@@ -225,7 +225,7 @@ fn the_harness_and_thread_are_those_last_identified() {
 
 // Owner ruling #3625: only changes write the observation and the home log;
 // all lifecycle edges preserve it, and an ended session refuses Observe.
-// Generate all four activities, repeated causes, both channel states and both ends.
+// Generate all four activities, repeated causes, stop notices, both channel states and both ends.
 #[hegel::test]
 fn activity_observations_change_only_on_a_real_change(tc: hegel::TestCase) {
     use hegel::generators as gs;
@@ -248,9 +248,15 @@ fn activity_observations_change_only_on_a_real_change(tc: hegel::TestCase) {
         let notice = stop.as_ref().map(|stop| StopNotice { text: stop.notice.as_str().into(), resets_at: stop.resets_at });
         let before = h.get("s").expect("the log reads").unwrap().clone();
         let result = h.apply("s", Observe { activity, cause: cause.clone(), stop }, &world, at(tick));
-        // The same activity is no change, unless it brings a notice other than the one held.
-        if before.state().observation().is_some_and(|old| old.activity == activity && (notice.is_none() || old.stop == notice)) {
+        // The same activity is no change, unless it brings a notice other than the one held; and
+        // a held notice stands until the next turn's Working or another stop, so a screen read of
+        // the harness's menu (NeedsInput) does not erase it.
+        let old = before.state().observation();
+        if old.as_ref().is_some_and(|old| old.activity == activity && (notice.is_none() || old.stop == notice)) {
             assert_eq!(result.err(), refused(AgentSessionRefusal::UnchangedActivity));
+            assert_eq!(h.get("s").expect("the log reads").unwrap(), before);
+        } else if old.as_ref().is_some_and(|old| old.stop.is_some()) && notice.is_none() && activity != Activity::Working {
+            assert_eq!(result.err(), refused(AgentSessionRefusal::StopHeld));
             assert_eq!(h.get("s").expect("the log reads").unwrap(), before);
         } else {
             result.expect("activity changed");

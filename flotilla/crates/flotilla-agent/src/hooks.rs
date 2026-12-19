@@ -640,7 +640,7 @@ pub fn stop_notice_resets_at(
     let (_, after) = notice.rsplit_once("resets ")?;
     let stated = after.split(" \u{b7} ").next()?.trim();
     let (when, zone) = stated.strip_suffix(')')?.rsplit_once(" (")?;
-    if !matches!(zone, "UTC" | "Etc/UTC" | "GMT" | "Etc/GMT") {
+    if zone != "UTC" {
         return None;
     }
     let mut parts = when.split(", ").collect::<Vec<_>>();
@@ -1177,6 +1177,11 @@ mod tests {
     fn a_reset_in_another_zone_is_not_guessed() {
         let now = at(RECORDED_AT);
         assert_eq!(stop_notice_resets_at("You've hit your weekly limit \u{b7} resets Dec 21, 6pm (Europe/London)", now), None);
+        assert_eq!(
+            stop_notice_resets_at("You've hit your weekly limit \u{b7} resets Dec 21, 6pm (Etc/UTC)", now),
+            None,
+            "only the zone Claude Code was seen to print"
+        );
         assert_eq!(stop_notice_resets_at("You've hit your weekly limit", now), None);
         assert_eq!(stop_notice_resets_at("You've hit your weekly limit \u{b7} resets soon", now), None);
     }

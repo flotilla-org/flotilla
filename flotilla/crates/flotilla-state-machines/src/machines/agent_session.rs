@@ -278,6 +278,10 @@ pub enum AgentSessionRefusal {
     WrongChannel,
     MissingEvidence,
     UnchangedActivity,
+    /// An observation other than the next turn's Working, or another stop, while the harness's
+    /// stop notice stands (#4906): the harness waits at its prompt until a person starts a turn,
+    /// and a screen read of its menu says no more than the notice does.
+    StopHeld,
     AlreadyIdentified,
     /// Retire on a Live session: only an ended one retires.
     NotEnded,
@@ -508,15 +512,21 @@ impl Machine for AgentSession {
                     .from([Live])
                     .to([Live])
                     .changes(["activity", "activity_since", "activity_cause", "stop_notice", "stop_resets_at"])
-                    .gate("the observed activity, or the harness's stop notice with it, differs from the current", |h, edge| {
-                        let stop = edge.stop.as_ref().map(ObservedStop::notice);
-                        if h.state().observation().is_some_and(|old| old.activity == edge.activity && (stop.is_none() || old.stop == stop))
-                        {
-                            Err(AgentSessionRefusal::UnchangedActivity)
-                        } else {
-                            Ok(())
-                        }
-                    })
+                    .gate(
+                        "the observed activity, or the harness's stop notice with it, differs from the current; and a held stop \
+                         notice ends only with the next turn's Working, or another stop",
+                        |h, edge| {
+                            let stop = edge.stop.as_ref().map(ObservedStop::notice);
+                            let Some(old) = h.state().observation() else { return Ok(()) };
+                            if old.activity == edge.activity && (stop.is_none() || old.stop == stop) {
+                                Err(AgentSessionRefusal::UnchangedActivity)
+                            } else if old.stop.is_some() && stop.is_none() && edge.activity != Activity::Working {
+                                Err(AgentSessionRefusal::StopHeld)
+                            } else {
+                                Ok(())
+                            }
+                        },
+                    )
                     .effect(|h, state, edge| {
                         AgentSessionState::live(state.channel().expect("observe is Live only"))
                             .with_observation(Some(ActivityObservation {

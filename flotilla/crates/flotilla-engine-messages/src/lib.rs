@@ -294,7 +294,9 @@ impl Sessions {
                 let _ = self.observed.send(SessionObserved::Activity(name.to_owned(), activity));
                 Ok(true)
             }
-            Err(WriteError::Refused(AgentSessionRefusal::UnchangedActivity | AgentSessionRefusal::AlreadyEnded)) => Ok(false),
+            Err(WriteError::Refused(
+                AgentSessionRefusal::UnchangedActivity | AgentSessionRefusal::StopHeld | AgentSessionRefusal::AlreadyEnded,
+            )) => Ok(false),
             Err(error) => Err(format!("AgentSession `{name}`: {error:?}")),
         }
     }

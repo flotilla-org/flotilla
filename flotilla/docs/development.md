@@ -363,7 +363,9 @@ as at the account's usage limit (#4906). It reports Idle with cause `StopFailure
 and the harness's notice (its last assistant message, else the error), and the
 AgentSession reading carries that notice and, when the notice states a reset in
 UTC, the reset time. Unlike Stop, a stop notice is evidence of inability at once,
-with no idle grace: the harness waits at its prompt for a person. A notice with a
+with no idle grace: the harness waits at its prompt for a person. The notice stands over
+later observations, a screen read of the harness's menu included, until the next
+turn's Working. A notice with a
 reset is recorded on the requester's open AccountBinding as a usage limit, and
 admission and rebind draws skip a credential whose latest limit has not reset,
 naming the reset and the harness that reported it.
