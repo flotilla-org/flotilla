@@ -58,13 +58,13 @@ case "escape":
   key(53, false, [.maskControl, .maskShift])
 case "resize":
   var size = CGSize(width: Double(args[3])!, height: Double(args[4])!)
-  assert(
-    AXUIElementSetAttributeValue(
-      window, kAXSizeAttribute as CFString, AXValueCreate(.cgSize, &size)!) == .success)
+  let resized = AXUIElementSetAttributeValue(
+    window, kAXSizeAttribute as CFString, AXValueCreate(.cgSize, &size)!)
+  guard resized == .success else { fatalError("resize failed: \(resized)") }
 case "close":
   var button: CFTypeRef?
-  assert(
-    AXUIElementCopyAttributeValue(window, kAXCloseButtonAttribute as CFString, &button) == .success)
+  let found = AXUIElementCopyAttributeValue(window, kAXCloseButtonAttribute as CFString, &button)
+  guard found == .success else { fatalError("no close button: \(found)") }
   AXUIElementPerformAction(button as! AXUIElement, kAXPressAction as CFString)
 default: fatalError("unknown operation")
 }
