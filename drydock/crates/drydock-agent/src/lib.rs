@@ -49,6 +49,8 @@ pub use artifacts::{Collected, collect};
 pub use client::{Client, Download, ExecOutput, Process};
 pub use drydock_protocol::service::{ExitStatus, Service, ServiceInfo, ServiceOutput, ServiceState};
 use drydock_transport::ByteStream;
+#[cfg(unix)]
+pub use egress::CapturePorts;
 use serde::{Deserialize, Serialize};
 #[cfg(unix)]
 pub use server::Agent;

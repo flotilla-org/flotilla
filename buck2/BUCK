@@ -5,3 +5,20 @@ sh_binary(
     main = "in-crate.sh",
     visibility = ["PUBLIC"],
 )
+
+# The tree's dependency graph for tests that would ask Cargo for it
+# (buck2/gen_first_party.py writes it).
+export_file(
+    name = "workspace-graph.json",
+    visibility = ["PUBLIC"],
+)
+
+# Programs that must fail to compile are compatible only with this
+# (compile_fail_diagnostics in defs.bzl).
+constraint_setting(name = "compile-fail")
+
+constraint_value(
+    name = "compile-fail-case",
+    constraint_setting = ":compile-fail",
+    visibility = ["PUBLIC"],
+)

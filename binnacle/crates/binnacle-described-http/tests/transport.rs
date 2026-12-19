@@ -622,26 +622,54 @@ impl Drop for TempDir {
     }
 }
 
+/// The packages (`name version`) `package` reaches through normal
+/// dependencies, on every target (so wasm's count) and with every feature.
+/// They come from the tree's dependency graph, which buck2/regenerate.sh
+/// writes from `cargo metadata` and checks is current: Buck names it in
+/// FLOTILLA_WORKSPACE_GRAPH, and under Cargo it sits at the tree's root, in
+/// buck2/.
+fn reached(package: &str) -> std::collections::BTreeSet<String> {
+    let path = std::env::var_os("FLOTILLA_WORKSPACE_GRAPH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../buck2/workspace-graph.json")
+        });
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    let graph: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let graph = graph.as_object().unwrap();
+    let start = graph
+        .keys()
+        .find(|key| key.split(' ').next() == Some(package))
+        .unwrap_or_else(|| panic!("{package} is not in the graph"));
+    let mut reached = std::collections::BTreeSet::new();
+    let mut pending = vec![start.clone()];
+    while let Some(key) = pending.pop() {
+        if reached.insert(key.clone()) {
+            pending.extend(
+                graph[&key]["dependencies"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|dependency| dependency.as_str().unwrap().to_owned()),
+            );
+        }
+    }
+    reached
+}
+
 #[test]
 fn no_other_crate_reaches_tokio() {
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-    // On every target, so a target-specific dependency (wasm's) counts.
-    let tree = |package: &str| {
-        let output = std::process::Command::new(&cargo)
-            .args(["tree", "-e", "normal", "-i", "tokio", "--target", "all"])
-            .args(["-p", package])
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
-            .output()
-            .unwrap();
-        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
-        (
-            output.status.success(),
-            text(&output.stdout),
-            text(&output.stderr),
-        )
+    let tokio = |package: &str| {
+        reached(package)
+            .into_iter()
+            .filter(|key| key.starts_with("tokio "))
+            .collect::<Vec<_>>()
     };
-    let (ok, stdout, _) = tree("binnacle-described-http");
-    assert!(ok && stdout.contains("tokio v"), "the check can see it");
+    assert!(
+        !tokio("binnacle-described-http").is_empty(),
+        "the check can see it"
+    );
     for package in [
         "binnacle-core",
         "binnacle-memory",
@@ -649,18 +677,8 @@ fn no_other_crate_reaches_tokio() {
         "binnacle-ffi",
         "binnacle-described",
     ] {
-        // Only cargo's two ways of saying no path passes: a tree is tokio
-        // reached (or `package` gone, which prints the whole workspace's),
-        // and any other error is the check not running.
-        let (ok, stdout, stderr) = tree(package);
-        let none = match ok {
-            false => stderr.contains("`tokio` did not match any packages"),
-            true => stderr.contains("nothing to print"),
-        };
-        assert!(
-            none && stdout.is_empty(),
-            "{package} reaches tokio, or the check failed:\n{stdout}{stderr}"
-        );
+        let found = tokio(package);
+        assert!(found.is_empty(), "{package} reaches {found:?}");
     }
 }
 

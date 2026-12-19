@@ -26,9 +26,12 @@ pub struct Gateway {
     executable: PathBuf,
     /// Stands in for nft: it takes the capture table and installs nothing,
     /// so captured connections reach the agent only through its explicit
-    /// proxy port. Capture binds that port and the others on this host. The
-    /// last table it was given is left in `nft.rules` beside it.
+    /// proxy port. The last table it was given is left in `nft.rules` beside it.
     nft: PathBuf,
+    /// Capture binds its ports on this host, so each gateway's agent takes
+    /// ports that were free here rather than a vessel's fixed ones. Every
+    /// agent it serves keeps them, as a restarted vessel agent keeps its own.
+    ports: drydock_agent::CapturePorts,
     fingerprint: String,
     platform: Platform,
     /// The agent's own environment, where it is not this test's.
@@ -81,6 +84,7 @@ impl Gateway {
             agent_socket: directory.join("agent.sock"),
             executable: directory.join("drydock-agent"),
             nft: directory.join("nft"),
+            ports: drydock_agent::CapturePorts::unused()?,
             fingerprint: format!("{:x}", Sha256::digest(build)),
             platform,
             environment,
@@ -116,7 +120,8 @@ impl Gateway {
         let listener = UnixListener::bind(&self.agent_socket)?;
         let mut agent = drydock_agent::Agent::new(listener, self.fingerprint.clone(), self.executable.clone())
             .with_platform(self.platform.clone())
-            .with_capture_system(self.nft.clone(), self.agent_socket.with_file_name("ca.pem"));
+            .with_capture_system(self.nft.clone(), self.agent_socket.with_file_name("ca.pem"))
+            .with_capture_ports(self.ports);
         if let Some(environment) = &self.environment {
             agent = agent.with_environment(environment.iter().cloned());
         }
@@ -124,6 +129,12 @@ impl Gateway {
             let _ = agent.run().await;
         }));
         Ok(())
+    }
+
+    /// The port of the agent's explicit proxy on 127.0.0.1, which a vessel's
+    /// clients name in `HTTPS_PROXY`.
+    pub fn proxy_port(&self) -> u16 {
+        self.ports.proxy
     }
 
     /// How many times a client dialled, refused dials included.

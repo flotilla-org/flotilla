@@ -1093,7 +1093,7 @@ dependency = { path = "../dependency" }
             ("toolchain", true, Some("line-tables-only"), true),
         ] {
             let log = temp.path().join(format!("{case}.log"));
-            let cargo = if contained { shim_dir.join("cargo") } else { std::env::var_os("CARGO").expect("Cargo executable").into() };
+            let cargo = if contained { shim_dir.join("cargo") } else { toolchain_cargo() };
             let mut command = ProcessCommand::new(cargo);
             if selector {
                 let Ok(toolchain) = std::env::var("RUSTUP_TOOLCHAIN") else {
@@ -1155,6 +1155,18 @@ dependency = { path = "../dependency" }
         }
     }
 
+    /// The toolchain's own Cargo, not rustup's proxy, which rewrites PATH: the one running these
+    /// tests, or, where nothing names it (Buck runs no Cargo), the one beside the rustc on PATH.
+    #[cfg(unix)]
+    fn toolchain_cargo() -> std::path::PathBuf {
+        if let Some(cargo) = std::env::var_os("CARGO") {
+            return cargo.into();
+        }
+        let sysroot = ProcessCommand::new("rustc").args(["--print", "sysroot"]).output().expect("rustc on PATH");
+        assert!(sysroot.status.success(), "rustc --print sysroot: {}", String::from_utf8_lossy(&sysroot.stderr));
+        std::path::Path::new(String::from_utf8(sysroot.stdout).expect("UTF-8 sysroot").trim()).join("bin").join("cargo")
+    }
+
     // Missing Cargo and path aliases back to this shim must fail promptly with a useful diagnostic.
     // This is process-boundary glue: no compiler is needed for the missing-executable case.
     #[cfg(unix)]
@@ -1213,7 +1225,7 @@ dependency = { path = "../dependency" }
             .expect("compiler probe");
         fs::set_permissions(&compiler_probe, fs::Permissions::from_mode(0o755)).expect("executable compiler probe");
         let build = |rustflags: Option<&str>| {
-            let mut command = ProcessCommand::new("cargo");
+            let mut command = ProcessCommand::new(toolchain_cargo());
             command
                 .args(["build", "--offline", "--manifest-path", repo.join("Cargo.toml").to_str().expect("UTF-8 manifest")])
                 .current_dir(&repo)

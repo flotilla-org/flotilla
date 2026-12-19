@@ -210,8 +210,15 @@ impl Agent {
     /// `ca`, instead of the vessel's own. Only stand-in vessels use it, whose
     /// guest is the test host.
     pub fn with_capture_system(mut self, nft: PathBuf, ca: PathBuf) -> Self {
-        Arc::get_mut(&mut self.shared).expect("the capture system is chosen before the agent runs").egress_system =
-            crate::egress::System { nft, ca };
+        let system = &mut Arc::get_mut(&mut self.shared).expect("the capture system is chosen before the agent runs").egress_system;
+        (system.nft, system.ca) = (nft, ca);
+        self
+    }
+    /// Listen for capture on `ports` instead of the vessel's fixed ones.
+    /// Only stand-in vessels use it, whose guest is the test host, where
+    /// other agents capture at the same time.
+    pub fn with_capture_ports(mut self, ports: crate::CapturePorts) -> Self {
+        Arc::get_mut(&mut self.shared).expect("the capture ports are chosen before the agent runs").egress_system.ports = ports;
         self
     }
     /// Start every process from `environment` instead of this process's own.
@@ -478,8 +485,7 @@ async fn apply(op: &str, s: &Shared, settings: &mut Settings, config: Configurat
             }
             crate::egress::Credential::read(path).await.map_err(|e| AgentError::io(op, "egress.authorization", e))?;
         }
-        if let Some(conflict) =
-            settings.outward.values().find(|l| l.forward.tcp.is_some_and(|a| crate::egress::RESERVED_PORTS.contains(&a.port())))
+        if let Some(conflict) = settings.outward.values().find(|l| l.forward.tcp.is_some_and(|a| s.egress_system.ports.reserves(a.port())))
         {
             return Err(AgentError::new(
                 op,
@@ -491,7 +497,7 @@ async fn apply(op: &str, s: &Shared, settings: &mut Settings, config: Configurat
     }
     let mut prepared_capture = match (&settings.capture, &config.egress) {
         (None, Some(egress)) => Some(
-            crate::egress::Capture::prepare(s.outward.clone(), egress.clone())
+            crate::egress::Capture::prepare(s.outward.clone(), egress.clone(), s.egress_system.ports)
                 .await
                 .map_err(|e| AgentError::io("egress.prepare", "listeners", e))?,
         ),
@@ -687,7 +693,7 @@ async fn put_outward(State(s): State<Arc<Shared>>, Path(id): Path<String>, Json(
         return Err(AgentError::new(OP, &id, ErrorKind::Conflict, message));
     }
     let capture = settings.capture.is_some();
-    if capture && forward.tcp.is_some_and(|a| crate::egress::RESERVED_PORTS.contains(&a.port())) {
+    if capture && forward.tcp.is_some_and(|a| s.egress_system.ports.reserves(a.port())) {
         return Err(AgentError::new(OP, &id, ErrorKind::Conflict, "forward conflicts with an egress listener"));
     }
     let existed = old.is_some();
@@ -1165,7 +1171,7 @@ mod tests {
         std::fs::set_permissions(&nft, std::fs::Permissions::from_mode(0o755)).unwrap();
         let log = nft.with_extension("log");
         let transactions = || std::fs::read_to_string(&log).unwrap_or_default();
-        let stand_in = || crate::egress::System { nft: nft.clone(), ca: dir.path().join("ca.pem") };
+        let stand_in = || crate::egress::System { nft: nft.clone(), ca: dir.path().join("ca.pem"), ..Default::default() };
         let started = |agent: &Agent| {
             let shared = agent.shared.clone();
             async move {
@@ -1212,7 +1218,8 @@ mod tests {
         std::fs::write(&nft, "#!/bin/sh\n[ \"$1\" = list ] && exit 1\ncat >> \"$0.log\"\n").unwrap();
         std::fs::set_permissions(&nft, std::fs::Permissions::from_mode(0o755)).unwrap();
         let (_host, mut agent) = agent(dir.path()).await;
-        Arc::get_mut(&mut agent.shared).unwrap().egress_system = crate::egress::System { nft: nft.clone(), ca: dir.path().join("ca.pem") };
+        Arc::get_mut(&mut agent.shared).unwrap().egress_system =
+            crate::egress::System { nft: nft.clone(), ca: dir.path().join("ca.pem"), ..Default::default() };
         let shared = agent.shared.clone();
         let running = tokio::spawn(agent.run());
         // Startup sweeps the store after probing nft; wait for a served route.
@@ -1275,13 +1282,15 @@ printf '\n--transaction--\n' >> "$0.log"
             if fail_persist {
                 std::fs::create_dir(&ca).unwrap();
             }
-            Arc::get_mut(&mut agent.shared).unwrap().egress_system = crate::egress::System { nft, ca };
+            // Ports free on this host, which the checks below find released.
+            let ports = crate::CapturePorts::unused().unwrap();
+            Arc::get_mut(&mut agent.shared).unwrap().egress_system = crate::egress::System { nft, ca, ports };
             if !fail_persist {
                 // Refused before any listener is prepared: a forward holds a capture port.
                 let f = OutwardForward {
                     id: "dns".into(),
                     unix: dir.path().join("forward"),
-                    tcp: Some("127.0.0.1:1053".parse().unwrap()),
+                    tcp: Some((std::net::Ipv4Addr::LOCALHOST, ports.dns).into()),
                     user: None,
                 };
                 put_outward(State(agent.shared.clone()), Path(f.id.clone()), Json(f)).await.unwrap();
@@ -1319,8 +1328,7 @@ printf '\n--transaction--\n' >> "$0.log"
             // refuses a live listener. Another test forking at this moment
             // can hold a copy of a descriptor until its exec, so a bind
             // refused by that window alone is retried briefly.
-            let listen = |address: &str| {
-                let address: std::net::SocketAddr = address.parse().unwrap();
+            let listen = |address: std::net::SocketAddr| {
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
                 loop {
                     let socket = socket2::Socket::new(socket2::Domain::for_address(address), socket2::Type::STREAM, None).unwrap();
@@ -1334,10 +1342,11 @@ printf '\n--transaction--\n' >> "$0.log"
                     }
                 }
             };
-            let _dns = listen("[::]:1053");
-            let _capture = listen("[::]:15001");
-            let _proxy = listen("127.0.0.1:15002");
-            let _udp = std::net::UdpSocket::bind("[::]:1053").unwrap();
+            let wildcard = |port| (std::net::Ipv6Addr::UNSPECIFIED, port).into();
+            let _dns = listen(wildcard(ports.dns));
+            let _capture = listen(wildcard(ports.capture));
+            let _proxy = listen((std::net::Ipv4Addr::LOCALHOST, ports.proxy).into());
+            let _udp = std::net::UdpSocket::bind(("::", ports.dns)).unwrap();
         }
     }
 }

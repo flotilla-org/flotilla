@@ -49,7 +49,8 @@ for flag in CARGO_ENV.get("LIBSQLITE3_FLAGS", "").split():
 TEST_ENV = {name: value for name, value in CARGO_ENV.items() if isinstance(value, str) and name != "LIBSQLITE3_FLAGS"}
 meta = json.load(open(sys.argv[1]))
 renames = json.load(open(sys.argv[2]))
-everything = json.load(open(sys.argv[3]))["packages"]
+meta_all = json.load(open(sys.argv[3]))
+everything = meta_all["packages"]
 pk = {p["id"]: p for p in meta["packages"]}
 for extra_pkg in everything:
     pk.setdefault(extra_pkg["id"], extra_pkg)
@@ -81,6 +82,43 @@ TEST_INPUTS = {
     "flotilla-fake-forge": ["crates/flotilla-forgejo-providers/src/fixtures/**"],
     "xtask": ["apps/macos/bundle/**"],
 }
+
+# Examples a crate's tests run. Cargo builds every example for `cargo test`;
+# Buck builds these as `<package>-example-<name>` binaries.
+EXAMPLES = {"binnacle-integration-tests": ["binnacle-tables"]}
+
+# What a crate's tests run or read that Cargo would find by running Cargo or
+# through its target/ layout: another package's binary, an example, a static
+# library, the workspace's dependency graph. Each is a dependency of the
+# crate's tests, its path in the named variable when they run; under Cargo
+# the variable is unset and the test falls back to Cargo's way.
+WORKSPACE_GRAPH = {"FLOTILLA_WORKSPACE_GRAPH": "$(location //buck2:workspace-graph.json)"}
+DRYDOCK_AGENT = {"DRYDOCK_TEST_AGENT_BIN": "$(location //drydock:drydock-agent-bin-drydock-agent)"}
+TEST_RUN_ENV = {
+    "binnacle-cli": WORKSPACE_GRAPH,
+    "binnacle-described-http": WORKSPACE_GRAPH,
+    "binnacle-ffi": {"BINNACLE_FFI_STATICLIB": "$(location :binnacle-ffi[staticlib])"},
+    "binnacle-integration-tests": {"BINNACLE_TABLES_EXAMPLE": "$(location :binnacle-integration-tests-example-binnacle-tables)"},
+    "drydock": DRYDOCK_AGENT | {"DRYDOCK_TEST_HOST_BIN": "$(location :drydock-host-bin-drydock-host)"},
+    "drydock-host": DRYDOCK_AGENT,
+    "flotilla": WORKSPACE_GRAPH,
+    "flotilla-daemon": {
+        "FEARNOUGHT_TEST_BIN": "$(location //fearnought:fearnought-bin-fearnought)",
+        "FEARNOUGHT_TEST_FEEDER_BIN": "$(location //fearnought:fearnought-bin-fearnought-test-feeder)",
+        "FEARNOUGHT_TEST_FEEDERS": "$(location //fearnought:feeders)/feeders",
+    },
+    "flotilla-forge-github": {"RIGGING_PROCESS_SOURCE": "$(location //rigging:rigging-process-source)/crates/rigging-process/src/lib.rs"},
+    "flotilla-schema": {"FLOTILLA_SCHEMA_UI_DIAGNOSTICS": "$(location :flotilla-schema-compile-fail)"},
+    "xtask": WORKSPACE_GRAPH,
+}
+# Files of a project that another project's tests read, as a filegroup.
+EXPORTED_FILES = {
+    "fearnought": {"feeders": ["feeders/**"]},
+    "rigging": {"rigging-process-source": ["crates/rigging-process/src/lib.rs"]},
+}
+# Programs a crate's tests expect to fail to compile, with rustc's diagnostics
+# in a directory of `<case>.txt` (buck2/defs.bzl): trybuild's cases under Cargo.
+COMPILE_FAIL = {"flotilla-schema": "tests/ui"}
 
 # What a build script reads from Git or Cargo under Cargo comes from Buck:
 # the tree commit is stamped with `-c flotilla.tree_commit=<sha>` (an unstamped
@@ -333,8 +371,6 @@ for pid in sorted(ws, key=lambda i: pk[i]["name"]):
         "CARGO_PKG_HOMEPAGE": p.get("homepage") or "",
         "CARGO_PKG_LICENSE": p.get("license") or "",
         "CARGO_PKG_RUST_VERSION": p.get("rust_version") or "",
-        # Cargo itself, for the few tests that run it (they cannot run sandboxed).
-        "CARGO": "cargo",
     }
     version = p["version"].split("+")[0]
     core, _, pre = version.partition("-")
@@ -437,7 +473,7 @@ buildscript_run(
     # Buck test has no such sibling, so its run gets CARGO_BIN_EXE_<bin>.
     # Buck's test runner passes no SHELL from the caller; cleat's sessions
     # start $SHELL (else /bin/sh, whose `cd` its leader-cwd tests do not see).
-    run_env = dict(TEST_ENV, CARGO_MANIFEST_DIR=rel(crate_dir), INSTA_WORKSPACE_ROOT=".", SHELL="/bin/bash", **bin_env)
+    run_env = dict(TEST_ENV, CARGO_MANIFEST_DIR=rel(crate_dir), INSTA_WORKSPACE_ROOT=".", SHELL="/bin/bash", **bin_env, **TEST_RUN_ENV.get(name, {}))
     probe = crate_dir
     while probe.startswith(ROOT) and probe != ROOT:
         if os.path.isfile(os.path.join(probe, "hegel.toml")):
@@ -471,6 +507,72 @@ buildscript_run(
         tenv = dict(env, CARGO_CRATE_NAME=t["name"].replace("-", "_"), CARGO_TARGET_TMPDIR="/tmp", **bin_env)
         framework = "" if t.get("harness", True) else "\n    framework = False,"
         target("rust_test", f"{name}-test-{t['name']}", t, sorted(set(tplain + own)), tnamed, test_srcs, tenv, framework + incremental)
+    for t in p["targets"]:
+        if "example" in t["kind"] and t["name"] in EXAMPLES.get(name, []):
+            summary["binaries"] += 1
+            # An example compiles with the dev-dependencies, as Cargo builds it.
+            eenv = dict(env, CARGO_CRATE_NAME=t["name"].replace("-", "_"), **bin_env)
+            target("rust_binary", f"{name}-example-{t['name']}", t, sorted(set(tplain + own)), tnamed, test_srcs, eenv, incremental)
+    if name in COMPILE_FAIL:
+        # Each case is a binary built with the package's library and
+        # dev-dependencies, as trybuild builds it. It cannot build, so it is
+        # compatible only with the configuration compile_fail_diagnostics
+        # gives it, and `buck2 build //...` skips it.
+        cases = {}
+        for case in sorted(globmod.glob(os.path.join(crate_dir, COMPILE_FAIL[name], "*.rs"))):
+            stem = os.path.basename(case)[:-3]
+            cases[stem] = f":{name}-compile-fail-{stem}"
+            rules.append(f"""rust_binary(
+    name = {q(name + '-compile-fail-' + stem)},
+    srcs = [{q(os.path.relpath(case, proj_dir))}],
+    crate = {q(stem)},
+    crate_root = {q(os.path.relpath(case, proj_dir))},
+    edition = {q(lt['edition'])},
+    deps = {fmt_list(sorted(set(tplain + own)))},
+    named_deps = {fmt_dict(tnamed)},
+    labels = ["compile-fail"],
+    target_compatible_with = ["//buck2:compile-fail-case"],
+)
+""")
+        rules.append(f"""compile_fail_diagnostics(
+    name = {q(name + '-compile-fail')},
+    cases = {fmt_dict(cases)},
+)
+""")
+
+for proj, groups in EXPORTED_FILES.items():
+    for group, patterns in groups.items():
+        out[proj].append(f"""filegroup(
+    name = {q(group)},
+    srcs = glob({json.dumps(patterns)}),
+    visibility = ["PUBLIC"],
+)
+""")
+
+# The workspace's dependency graph, for tests that would ask Cargo for it
+# (`cargo tree`, `cargo metadata`): every package of the resolution with
+# every feature, its normal dependencies on any target, and for a workspace
+# member its directory and binaries. buck2/workspace-graph.json, one package
+# per line; a test reads it from FLOTILLA_WORKSPACE_GRAPH under Buck and
+# beside this script under Cargo.
+graph_packages = {p["id"]: p for p in meta_all["packages"]}
+graph_ws = set(meta_all["workspace_members"])
+
+
+def graph_key(pid):
+    return f"{graph_packages[pid]['name']} {graph_packages[pid]['version']}"
+
+
+graph = {}
+for node in meta_all["resolve"]["nodes"]:
+    entry = {"dependencies": sorted({graph_key(d["pkg"]) for d in node["deps"] if any(k["kind"] is None for k in d["dep_kinds"])})}
+    if node["id"] in graph_ws:
+        p = graph_packages[node["id"]]
+        entry["directory"] = rel(os.path.dirname(p["manifest_path"]))
+        entry["binaries"] = sorted(t["name"] for t in p["targets"] if "bin" in t["kind"])
+    graph[graph_key(node["id"])] = entry
+with open(os.path.join(ROOT, "buck2", "workspace-graph.json"), "w") as f:
+    f.write("{\n" + ",\n".join(f"{json.dumps(k)}: {json.dumps(v, sort_keys=True)}" for k, v in sorted(graph.items())) + "\n}\n")
 
 # The binaries' build id: a digest of every first-party source they compile
 # and of the lock, as flotilla/crates/build_identity.rs computes under Cargo.
@@ -505,7 +607,7 @@ out["flotilla"].append(f"""genrule(
 
 HEADER = """# @generated by buck2/regenerate.sh from `cargo metadata` (#4884). Do not edit.
 load("@prelude//rust:cargo_buildscript.bzl", "buildscript_run")
-load("//buck2:defs.bzl", "incremental")
+load("//buck2:defs.bzl", "compile_fail_diagnostics", "incremental")
 """
 for proj, rules in sorted(out.items()):
     with open(os.path.join(ROOT, proj, "BUCK"), "w") as f:
