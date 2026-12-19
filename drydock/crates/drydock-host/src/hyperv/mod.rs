@@ -6,7 +6,7 @@
 //! digest; a writable drive and a data drive, children of empty ext4
 //! templates made once per size. Windows has no usable mke2fs, so every ext4
 //! filesystem is made by a builder VM: a short-lived compute system booting
-//! the same kernel with the builder's initramfs, which runs Linux's mke2fs on
+//! the same kernel and initramfs as a vessel, which runs Linux's mke2fs on
 //! an empty VHDX, filling it from the image's tar. The guest has no network adapter: drydockd
 //! reaches the agent's vsock listener over a Hyper-V socket, and the guest's
 //! only way out is the agent's capture, carried over that same socket.
@@ -22,8 +22,6 @@
 mod document;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod host;
-#[cfg_attr(not(windows), allow(dead_code))]
-mod vhdx;
 
 #[cfg(windows)]
 mod hcs;
@@ -31,6 +29,8 @@ mod hcs;
 mod hvsock;
 #[cfg(windows)]
 mod provider;
+#[cfg(windows)]
+mod vhdx;
 #[cfg(windows)]
 pub use provider::HyperVModule;
 
@@ -51,9 +51,10 @@ pub struct Settings {
     pub cache: Option<PathBuf>,
     /// drydock's guest kernel as a bzImage, with its `.config` beside it.
     pub kernel: Option<KernelSetting>,
-    /// The builder VM's initramfs (`crates/drydock-init/builder`), with
-    /// Linux's mke2fs, by path and digest: bases and empty drives are made in
-    /// a short-lived VM booting the kernel with it.
+    /// The initramfs every VM boots from (`crates/drydock-init/builder`),
+    /// by path and digest: it finds a guest's drives by LUN and hands over to
+    /// the init, and in a short-lived builder VM it makes bases and empty
+    /// drives with Linux's mke2fs, which it carries.
     pub builder: Option<PinnedFile>,
     /// How often drydockd lists VMs.
     pub poll_seconds: u64,

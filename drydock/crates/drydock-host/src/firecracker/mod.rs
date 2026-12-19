@@ -358,6 +358,7 @@ impl Firecracker {
                 (vendor, state)
             }
         };
+        let (vendor_state, state) = self.vms.observed(id, vendor_state, state);
         Ok(Environment {
             id: id.to_owned(),
             provider: self.name.clone(),
@@ -605,6 +606,7 @@ impl Provider for Firecracker {
             Err(ProtocolError::NotFound { .. }) => {}
             Err(error) => return Err(error.into()),
         }
+        let provisioning = self.vms.provisioning(&id);
         let dir = self.vms.dir(&id);
         let record = Record {
             label: r.label.clone(),
@@ -630,6 +632,7 @@ impl Provider for Firecracker {
         }
         let left = |error: ProtocolError| ProvisionFailure::made(error, &self.name, &id);
         self.start_unit(&id, size, Some(&dir.join(CONFIG))).await.map_err(left)?;
+        drop(provisioning);
         self.find(&id).await.map(Provisioned::Created).map_err(left)
     }
     async fn list(&self, _: &Credentials) -> Result<Vec<Environment>> {

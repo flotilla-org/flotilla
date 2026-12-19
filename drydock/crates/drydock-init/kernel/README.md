@@ -47,7 +47,7 @@ before that section was added must be built again. With both vsock
 transports built in, Linux takes only the first to register, which is
 virtio's; the Hyper-V module's kernel command line therefore carries
 `initcall_blacklist=virtio_vsock_init`, so hv_sock registers instead.
-The same kernel boots the Hyper-V module's builder VM from an initramfs
+The same kernel boots every Hyper-V VM, a vessel or the builder, from an initramfs
 ([`../builder/Dockerfile`](../builder/Dockerfile)), so the fragment requires
 `BLK_DEV_INITRD`: a kernel whose `.config` lacks it is refused, naming it.
 

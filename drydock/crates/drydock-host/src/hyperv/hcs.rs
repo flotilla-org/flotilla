@@ -1,23 +1,17 @@
 //! The Host Compute Service, through `computecore.dll`: loaded when first
 //! used, so a host without it runs every other module and refuses this one
-//! with the reason. Each call is an HCS operation whose completion callback
-//! answers a future, bounded by the per-operation timeout the caller names;
-//! a compute system's own events (its exit) arrive through its callback.
-//! Nothing here polls.
+//! with the reason. Each call is an HCS operation, waited for on a blocking
+//! thread with `HcsWaitForOperationResult` within the per-operation timeout
+//! the caller names; a compute system's own events (its exit) arrive through
+//! its callback. Nothing here polls.
 use super::host::{failure, hresult::HCS_E_SYSTEM_NOT_FOUND};
 use crate::module::Result;
 use drydock_protocol::ProtocolError;
-use std::{
-    ffi::c_void,
-    path::Path,
-    ptr,
-    sync::{Mutex, OnceLock, PoisonError},
-    time::Duration,
-};
-use tokio::sync::{mpsc, oneshot};
+use std::{ffi::c_void, path::Path, ptr, sync::OnceLock, time::Duration};
+use tokio::sync::mpsc;
 use windows_sys::{
     Win32::{
-        Foundation::{GENERIC_ALL, LocalFree},
+        Foundation::{GENERIC_ALL, HCS_E_OPERATION_TIMEOUT, LocalFree},
         System::{
             HostComputeSystem::{HCS_EVENT, HCS_EVENT_CALLBACK, HCS_OPERATION, HCS_OPERATION_COMPLETION, HCS_SYSTEM, HcsEventOptionNone},
             LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
@@ -30,7 +24,7 @@ pub use windows_sys::Win32::System::HostComputeSystem::HcsEventSystemExited as S
 
 type CreateOperation = unsafe extern "system" fn(*const c_void, HCS_OPERATION_COMPLETION) -> HCS_OPERATION;
 type CloseOperation = unsafe extern "system" fn(HCS_OPERATION);
-type OperationResult = unsafe extern "system" fn(HCS_OPERATION, *mut PWSTR) -> HRESULT;
+type WaitForResult = unsafe extern "system" fn(HCS_OPERATION, u32, *mut PWSTR) -> HRESULT;
 type CreateSystem = unsafe extern "system" fn(PCWSTR, PCWSTR, HCS_OPERATION, *const c_void, *mut HCS_SYSTEM) -> HRESULT;
 type OpenSystem = unsafe extern "system" fn(PCWSTR, u32, *mut HCS_SYSTEM) -> HRESULT;
 type CloseSystem = unsafe extern "system" fn(HCS_SYSTEM);
@@ -44,7 +38,7 @@ type VmAccess = unsafe extern "system" fn(PCWSTR, PCWSTR) -> HRESULT;
 struct Api {
     create_operation: CreateOperation,
     close_operation: CloseOperation,
-    operation_result: OperationResult,
+    wait: WaitForResult,
     create: CreateSystem,
     open: OpenSystem,
     close: CloseSystem,
@@ -66,10 +60,10 @@ fn wide(text: &str) -> Vec<u16> {
     debug_assert!(!text.contains('\0'), "an HCS string holds a NUL: {text:?}");
     text.encode_utf16().chain(Some(0)).collect()
 }
-fn wide_path(path: &Path) -> Vec<u16> {
+pub(super) fn wide_path(path: &Path) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
     let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
-    debug_assert!(!wide.contains(&0), "an HCS path holds a NUL: {}", path.display());
+    debug_assert!(!wide.contains(&0), "a Windows path holds a NUL: {}", path.display());
     wide.into_iter().chain(Some(0)).collect()
 }
 /// The text of a NUL-terminated UTF-16 string HCS owns.
@@ -120,7 +114,7 @@ fn load() -> std::result::Result<Api, String> {
     Ok(Api {
         create_operation: function!("HcsCreateOperation", CreateOperation),
         close_operation: function!("HcsCloseOperation", CloseOperation),
-        operation_result: function!("HcsGetOperationResult", OperationResult),
+        wait: function!("HcsWaitForOperationResult", WaitForResult),
         create: function!("HcsCreateComputeSystem", CreateSystem),
         open: function!("HcsOpenComputeSystem", OpenSystem),
         close: function!("HcsCloseComputeSystem", CloseSystem),
@@ -137,21 +131,8 @@ fn load() -> std::result::Result<Api, String> {
     })
 }
 
-/// What an operation's completion callback answers.
-struct Waiting(Mutex<Option<oneshot::Sender<()>>>);
-
-unsafe extern "system" fn completed(_: HCS_OPERATION, context: *const c_void) {
-    // SAFETY: the context is the `Waiting` `run` made, freed only after this
-    // answer arrives; it is not touched after the sender is taken.
-    let waiting = unsafe { &*context.cast::<Waiting>() };
-    let sender = waiting.0.lock().unwrap_or_else(PoisonError::into_inner).take();
-    if let Some(sender) = sender {
-        let _ = sender.send(());
-    }
-}
-
-/// One HCS operation: `call` starts it, its completion callback ends the
-/// wait, and its result document comes back. `doing` names it in errors.
+/// One HCS operation: `call` starts it, and its result document comes
+/// back. `doing` names it in errors.
 async fn run(doing: &str, timeout: Duration, call: impl FnOnce(&Api, HCS_OPERATION) -> HRESULT) -> Result<Option<String>> {
     match outcome(doing, timeout, call).await? {
         (hr, text) if hr < 0 => Err(failure(doing, hr, text.as_deref())),
@@ -159,61 +140,15 @@ async fn run(doing: &str, timeout: Duration, call: impl FnOnce(&Api, HCS_OPERATI
     }
 }
 
-/// An operation in flight and its callback's context, held across the wait.
-/// Dropped before its callback came (a timeout, or a caller that gave up),
-/// it leaves a task that closes the operation and frees the context once
-/// the callback does come: nothing is freed under a callback that may still
-/// read it, and nothing stays behind once it has.
-struct Pending {
-    operation: HCS_OPERATION,
-    /// Null once the operation is closed and the context freed, or left.
-    waiting: *mut Waiting,
-    done: oneshot::Receiver<()>,
-}
-// SAFETY: HCS operations may be used from any thread, and the context is
-// only read through its mutex.
-unsafe impl Send for Pending {}
-
-/// What a dropped [`Pending`] hands its cleanup task.
-struct Late {
-    operation: HCS_OPERATION,
-    waiting: *mut Waiting,
-}
-// SAFETY: as for `Pending`.
-unsafe impl Send for Late {}
-impl Late {
-    /// Closes the operation and frees its context.
-    ///
-    /// # Safety
-    /// The operation's callback has run, or the operation never started.
-    unsafe fn close(self) {
+/// An operation, closed when dropped.
+struct Operation(HCS_OPERATION);
+// SAFETY: HCS operations may be used from any thread.
+unsafe impl Send for Operation {}
+impl Drop for Operation {
+    fn drop(&mut self) {
         if let Ok(api) = api() {
             // SAFETY: the operation is ours, closed once.
-            unsafe { (api.close_operation)(self.operation) };
-        }
-        // SAFETY: per the contract above, no callback reads the context.
-        drop(unsafe { Box::from_raw(self.waiting) });
-    }
-}
-
-impl Drop for Pending {
-    fn drop(&mut self) {
-        if self.waiting.is_null() {
-            return;
-        }
-        let late = Late { operation: self.operation, waiting: self.waiting };
-        let (_, done) = oneshot::channel();
-        let done = std::mem::replace(&mut self.done, done);
-        // Woken by the callback alone; with no runtime (the process is
-        // ending) the operation and its context are left.
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(async move {
-                if done.await.is_ok() {
-                    // SAFETY: the callback sent, so it had taken the sender,
-                    // after which it touches the context no more.
-                    unsafe { late.close() };
-                }
-            });
+            unsafe { (api.close_operation)(self.0) };
         }
     }
 }
@@ -222,49 +157,40 @@ impl Drop for Pending {
 /// an error only when the operation could not be made or did not end in time.
 async fn outcome(doing: &str, timeout: Duration, call: impl FnOnce(&Api, HCS_OPERATION) -> HRESULT) -> Result<(HRESULT, Option<String>)> {
     let api = api()?;
-    let (sender, done) = oneshot::channel();
-    let waiting = Box::into_raw(Box::new(Waiting(Mutex::new(Some(sender)))));
-    // SAFETY: the callback and its context outlive the operation (below).
-    let operation = unsafe { (api.create_operation)(waiting.cast(), Some(completed)) };
-    if operation.is_null() {
-        // SAFETY: no operation holds the context.
-        drop(unsafe { Box::from_raw(waiting) });
+    // SAFETY: no callback and no context: the operation is waited for.
+    let operation = Operation(unsafe { (api.create_operation)(ptr::null(), None) });
+    if operation.0.is_null() {
         return Err(failure(doing, super::host::hresult::E_OUTOFMEMORY, None));
     }
-    let mut pending = Pending { operation, waiting, done };
-    let started = call(api, pending.operation);
+    let started = call(api, operation.0);
     if started < 0 {
-        // A call that fails starts nothing. HCS does not document that a
-        // failed call never invokes the completion callback, so the context
-        // (one small box per failed call) is leaked rather than freed under
-        // a callback that might still read it.
-        // SAFETY: the operation is ours to close.
-        unsafe { (api.close_operation)(pending.operation) };
-        pending.waiting = ptr::null_mut();
         return Ok((started, None));
     }
-    if tokio::time::timeout(timeout, &mut pending.done).await.is_err() {
-        // The callback may still come: dropping `pending` leaves its cleanup.
+    // INFINITE is u32::MAX: a longer timeout waits one millisecond less than forever.
+    let millis = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX - 1);
+    let waited = tokio::task::spawn_blocking(move || {
+        let operation = operation;
+        let mut document: PWSTR = ptr::null_mut();
+        // SAFETY: a started operation; HCS allocates the document.
+        let hr = unsafe { (api.wait)(operation.0, millis, &mut document) };
+        // SAFETY: null or a NUL-terminated string HCS allocated.
+        let text = unsafe { read(document) };
+        if !document.is_null() {
+            // SAFETY: freed once, with LocalFree, as the caller must.
+            unsafe { LocalFree(document.cast()) };
+        }
+        (hr, text)
+    })
+    .await
+    .map_err(|e| ProtocolError::Internal { reason: format!("waiting for HCS {doing} stopped"), provider_error: e.to_string() })?;
+    if waited.0 == HCS_E_OPERATION_TIMEOUT {
         return Err(ProtocolError::Unavailable {
             reason: format!("HCS {doing} did not complete within {timeout:?}"),
             retry_after: None,
             provider_error: None,
         });
     }
-    let mut document: PWSTR = ptr::null_mut();
-    // SAFETY: the operation has completed; HCS allocates the document.
-    let hr = unsafe { (api.operation_result)(pending.operation, &mut document) };
-    // SAFETY: as above; the document was allocated with LocalAlloc.
-    let text = unsafe { read(document) };
-    if !document.is_null() {
-        // SAFETY: freed once, as HcsGetOperationResult's caller must.
-        unsafe { LocalFree(document.cast()) };
-    }
-    let late = Late { operation: pending.operation, waiting: pending.waiting };
-    pending.waiting = ptr::null_mut();
-    // SAFETY: the callback has run and no longer reads its context.
-    unsafe { late.close() };
-    Ok((hr, text))
+    Ok(waited)
 }
 
 /// One compute system's event, as its callback received it.
