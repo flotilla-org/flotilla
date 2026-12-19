@@ -47,20 +47,65 @@ pub fn firecracker_appends(devices: usize) -> usize {
 /// guest would stay behind by the time it was suspended.
 const BOOT_PARAMETERS: &str = "console=ttyS0 reboot=k panic=1 nomodule i8042.noaux i8042.nomux i8042.dumbkbd swiotlb=noforce \
      dummy.numdummies=0 clocksource=kvm-clock ro";
-/// The kernel parameters a Hyper-V guest boots with, where nothing is
+/// The kernel parameters a Hyper-V VM boots with, where nothing is
 /// appended: the serial console on COM1, quiet, since every byte on the
 /// emulated UART slows the boot; `panic=1`, so a panic resets the VM, which
-/// the compute system's `StopOnReset` turns into its end. The root is the
-/// read-only base, the first disk on the VM's SCSI controller; LUNs are
-/// scanned in order (`scsi_mod.scan=sync`), so the writable and data drives
-/// are the second and third, and `rootwait` waits for VMBus to offer them.
+/// the compute system's `StopOnReset` turns into its end. Every Hyper-V VM,
+/// a guest or a builder, boots from the initramfs (`rdinit=/init`), which
+/// finds each drive by its LUN: Linux names SCSI disks in the order their
+/// probes finish, which varies from boot to boot.
 /// `initcall_blacklist=virtio_vsock_init`: Linux takes one vsock transport, and the shared kernel's virtio one would leave hv_sock EBUSY.
 macro_rules! hyperv_shared_parameters {
     () => {
-        "console=ttyS0 quiet panic=1 nomodule scsi_mod.scan=sync initcall_blacklist=virtio_vsock_init"
+        "console=ttyS0 quiet panic=1 nomodule rdinit=/init initcall_blacklist=virtio_vsock_init"
     };
 }
-const HYPERV_BOOT_PARAMETERS: &str = concat!(hyperv_shared_parameters!(), " dummy.numdummies=0 root=/dev/sda rootwait ro");
+const HYPERV_BOOT_PARAMETERS: &str = concat!(hyperv_shared_parameters!(), " dummy.numdummies=0");
+
+/// A Hyper-V guest's drives, by LUN on its one SCSI controller: the base,
+/// read-only, which the initramfs mounts as the root; the writable drive;
+/// and the data drive.
+pub const HYPERV_ROOT_LUN: u32 = 0;
+pub const HYPERV_UPPER_LUN: u32 = 1;
+pub const HYPERV_DATA_LUN: u32 = 2;
+/// Where the initramfs links a Hyper-V guest's drive at `lun` before it
+/// hands over to the init, which mounts the writable and data drives there.
+pub fn lun_link(lun: u32) -> String {
+    format!("/dev/disk/by-lun/{lun}")
+}
+
+/// SCSI disks found by address in sysfs, whatever name Linux gave them.
+pub mod scsi {
+    use std::{io, path::Path};
+
+    /// Where sysfs lists SCSI devices, each by its `host:channel:target:lun` address.
+    pub const DEVICES: &str = "/sys/bus/scsi/devices";
+
+    /// The block device name (`sdb`) of the disk at `lun` in `devices`, a
+    /// directory laid out as [`DEVICES`]; none until the disk has one. A VM
+    /// has one SCSI controller, so the LUN alone names the disk.
+    pub fn disk_at(devices: &Path, lun: u32) -> io::Result<Option<String>> {
+        for entry in std::fs::read_dir(devices)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let mut address = name.to_str().unwrap_or_default().split(':').map(|part| part.parse::<u32>().ok());
+            let (Some(Some(_)), Some(Some(_)), Some(Some(_)), Some(Some(at)), None) =
+                (address.next(), address.next(), address.next(), address.next(), address.next())
+            else {
+                continue;
+            };
+            if at != lun {
+                continue;
+            }
+            return match std::fs::read_dir(entry.path().join("block")) {
+                Ok(mut disks) => Ok(disks.next().transpose()?.map(|disk| disk.file_name().to_string_lossy().into_owned())),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e),
+            };
+        }
+        Ok(None)
+    }
+}
 
 /// The hypervisor a guest boots under, which decides the kernel parameters
 /// beside the init's.
@@ -70,7 +115,7 @@ pub enum Boot {
     /// its own.
     Firecracker { devices: usize },
     /// A Hyper-V compute system booting the kernel directly
-    /// (`LinuxKernelDirect`): the line is passed as it is.
+    /// (`LinuxKernelDirect`) with the initramfs: the line is passed as it is.
     HyperV,
 }
 impl Boot {
@@ -280,20 +325,22 @@ impl Config {
     }
 }
 
-/// The Hyper-V module's builder: a short-lived VM that makes an ext4
-/// filesystem with Linux's mke2fs, since Windows has none that keeps a tar's
-/// extended attributes. It boots drydock's kernel with the builder's
-/// initramfs, whose `/init` is `drydock-builder` and which carries mke2fs.
-/// The drive to make is the first on the VM's SCSI controller and the tar,
-/// when there is one, the second, read-only. The builder says how it went on
-/// the serial console, in the lines this module names; the host reads them.
+/// The initramfs every Hyper-V VM boots from, whose `/init` is
+/// `drydock-builder`. Booting a guest, it mounts the base at
+/// [`HYPERV_ROOT_LUN`] as the root, links each drive at [`lun_link`], and
+/// hands over to the init. Booting the module's builder, a short-lived VM
+/// that makes an ext4 filesystem with Linux's mke2fs, since Windows has none
+/// that keeps a tar's extended attributes, it runs mke2fs, which it carries.
+/// The builder's drive to make is at LUN 0 and the tar, when there is one,
+/// at LUN 1, read-only. The builder says how it went on the serial console,
+/// in the lines this module names; the host reads them.
 pub mod builder {
     use super::ConfigError;
 
-    /// The drive the filesystem is made on: LUN 0.
-    pub const TARGET: &str = "/dev/sda";
-    /// The tar it is filled from: LUN 1.
-    pub const TAR: &str = "/dev/sdb";
+    /// The drive the filesystem is made on.
+    pub const TARGET_LUN: u32 = 0;
+    /// The tar it is filled from.
+    pub const TAR_LUN: u32 = 1;
     /// Where the initramfs carries mke2fs.
     pub const MKE2FS: &str = "/sbin/mke2fs";
     /// Printed once the builder runs, with the console open.
@@ -317,12 +364,13 @@ pub mod builder {
                 Some(inodes) => format!("tar:{inodes}"),
                 None => "empty".into(),
             };
-            format!("{} rdinit=/init {KEY}{job}", hyperv_shared_parameters!())
+            format!("{} {KEY}{job}", hyperv_shared_parameters!())
         }
-        /// The job from a whole command line, as `/proc/cmdline` holds it.
-        pub fn decode(command_line: &str) -> Result<Self, ConfigError> {
+        /// The job from a whole command line, as `/proc/cmdline` holds it:
+        /// none when the line boots a guest.
+        pub fn decode(command_line: &str) -> Result<Option<Self>, ConfigError> {
             let mut jobs = command_line.split_ascii_whitespace().filter_map(|p| p.strip_prefix(KEY));
-            let job = jobs.next().ok_or(ConfigError::Missing("build"))?;
+            let Some(job) = jobs.next() else { return Ok(None) };
             if jobs.next().is_some() {
                 return Err(ConfigError::Repeated("build"));
             }
@@ -336,7 +384,7 @@ pub mod builder {
                 ),
                 None => return Err(ConfigError::Invalid { key: "build", reason: format!("{job:?} is neither empty nor tar:<inodes>") }),
             };
-            Ok(Self { inodes })
+            Ok(Some(Self { inodes }))
         }
     }
 
@@ -364,7 +412,7 @@ pub mod builder {
         Boot,
         /// mke2fs in the guest, or the guest stopping while it ran.
         Mke2fs,
-        /// Taking the made disk back: checking it and storing it.
+        /// Taking the made disk back: storing it.
         CopyBack,
     }
     impl std::fmt::Display for Step {
@@ -632,9 +680,38 @@ mod tests {
         assert_eq!(kernel::release(&config), Some("6.18.65"));
     }
 
+    // Each disk is found by its LUN whatever name Linux gave it, as sysfs
+    // lists SCSI devices (hosts and targets beside them): names are dealt
+    // to LUNs in any order, and a disk with no block device yet is not found.
+    #[hegel::test]
+    fn disks_are_found_by_lun_whatever_their_name(tc: hegel::TestCase) {
+        let devices = tempfile::tempdir().unwrap();
+        for other in ["host0", "target0:0:0"] {
+            std::fs::create_dir(devices.path().join(other)).unwrap();
+        }
+        let mut names = vec!["sda", "sdb", "sdc", "sdd"];
+        let count = tc.draw(gs::integers::<u32>().min_value(1).max_value(4));
+        let mut expected = Vec::new();
+        for lun in 0..count {
+            let name = names.remove(tc.draw(gs::integers::<usize>().min_value(0).max_value(names.len() - 1)));
+            let device = devices.path().join(format!("0:0:0:{lun}"));
+            std::fs::create_dir(&device).unwrap();
+            let probed = tc.draw(gs::booleans());
+            if probed {
+                std::fs::create_dir_all(device.join("block").join(name)).unwrap();
+            }
+            expected.push(probed.then(|| name.to_owned()));
+        }
+        for (lun, name) in expected.iter().enumerate() {
+            assert_eq!(&scsi::disk_at(devices.path(), lun as u32).unwrap(), name);
+        }
+        assert_eq!(scsi::disk_at(devices.path(), count).unwrap(), None);
+    }
+
     // A builder's job survives its command line, which carries the Hyper-V
-    // boot's shared parameters and nothing the VM's init reads; a line with
-    // no job, two, or a bad count is refused. Its console reads as the last
+    // boot's shared parameters and nothing the VM's init reads; a guest's
+    // line, booting the same initramfs, has no job; a line with two jobs, or
+    // a bad count, is refused. Its console reads as the last
     // builder line printed: none, started, failed with the reason, or made.
     #[hegel::test]
     fn builder_jobs_and_outcomes_read_back(tc: hegel::TestCase) {
@@ -642,10 +719,12 @@ mod tests {
         let inodes = tc.draw(gs::optional(gs::integers::<u64>().min_value(1)));
         let job = Job { inodes };
         let line = job.command_line();
-        assert_eq!(Job::decode(&line), Ok(job));
+        assert_eq!(Job::decode(&line), Ok(Some(job)));
         assert!(line.contains("initcall_blacklist=virtio_vsock_init") && line.contains("rdinit=/init"), "{line}");
         assert!(line.len() <= COMMAND_LINE_LIMIT);
-        assert_eq!(Job::decode("console=ttyS0"), Err(ConfigError::Missing("build")));
+        let guest = example().command_line(Boot::HyperV).unwrap();
+        assert!(guest.contains("rdinit=/init"), "{guest}");
+        assert_eq!(Job::decode(&guest), Ok(None));
         assert_eq!(Job::decode(&format!("{line} drydock.build=empty")), Err(ConfigError::Repeated("build")));
         assert!(matches!(Job::decode("drydock.build=tar:0"), Err(ConfigError::Invalid { key: "build", .. })));
         let boot = "[    0.000000] Linux version 6.18\r\n";

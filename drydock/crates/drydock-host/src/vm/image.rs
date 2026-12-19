@@ -130,8 +130,8 @@ impl Entry {
 
 /// `path` without a leading `./` or `/` or a trailing `/`; refused when it
 /// leaves the root.
-fn normal(path: &Path) -> std::result::Result<String, String> {
-    let text = path.to_str().ok_or_else(|| format!("layer path {} is not UTF-8", path.display()))?;
+fn normal(path: &[u8]) -> std::result::Result<String, String> {
+    let text = std::str::from_utf8(path).map_err(|_| format!("layer path {} is not UTF-8", String::from_utf8_lossy(path)))?;
     let trimmed = text.trim_start_matches("./").trim_start_matches('/').trim_end_matches('/');
     let parts: Vec<&str> = trimmed.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
     if parts.contains(&"..") {
@@ -162,13 +162,13 @@ fn read_layer(layer: usize, tar: &Path) -> std::result::Result<Vec<Entry>, Strin
         if kind.is_gnu_sparse() {
             return Err(format!("layer {layer} holds a sparse file, which drydock does not flatten"));
         }
-        let path = normal(&entry.path().map_err(failed)?)?;
+        let path = normal(&entry.path_bytes())?;
         if path.is_empty() {
             continue;
         }
-        let link = match entry.link_name().map_err(failed)? {
+        let link = match entry.link_name_bytes() {
             Some(target) if kind.is_hard_link() => Some(normal(&target)?),
-            Some(target) => Some(target.to_str().ok_or_else(|| format!("link target of {path} is not UTF-8"))?.to_owned()),
+            Some(target) => Some(String::from_utf8(target.into_owned()).map_err(|_| format!("link target of {path} is not UTF-8"))?),
             None => None,
         };
         let mut xattrs = Vec::new();
@@ -314,6 +314,54 @@ pub fn flatten(layers: &[PathBuf], directories: &[&str], out: impl Write) -> std
     write(layers, &kept, out)
 }
 
+/// The length of a tar header's name and link fields; a name or link that
+/// does not fit with a NUL after it goes before the entry in a GNU long-name
+/// or long-link record, as GNU tar writes it.
+const NAME_FIELD: usize = 100;
+
+/// Appends `header` naming `name` and linking to `link` (empty for none),
+/// with `data`. The names go into the archive as the bytes they are: the tar
+/// crate's path setters rewrite `\` to `/` on Windows.
+fn append_named(
+    builder: &mut tar::Builder<impl Write>,
+    header: &mut tar::Header,
+    name: &[u8],
+    link: &[u8],
+    data: impl Read,
+) -> io::Result<()> {
+    fn long(builder: &mut tar::Builder<impl Write>, kind: u8, bytes: &[u8]) -> io::Result<()> {
+        let mut header = tar::Header::new_gnu();
+        fill(&mut header.as_old_mut().name, b"././@LongLink");
+        header.set_mode(0o644);
+        header.set_uid(0);
+        header.set_gid(0);
+        header.set_mtime(0);
+        header.set_size(bytes.len() as u64 + 1);
+        header.set_entry_type(tar::EntryType::new(kind));
+        header.set_cksum();
+        builder.append(&header, bytes.chain(&[0u8][..]))
+    }
+    fn fill(field: &mut [u8], bytes: &[u8]) {
+        field.fill(0);
+        let length = bytes.len().min(field.len());
+        field[..length].copy_from_slice(&bytes[..length]);
+    }
+    if name.len() >= NAME_FIELD {
+        long(builder, b'L', name)?;
+    }
+    if link.len() >= NAME_FIELD {
+        long(builder, b'K', link)?;
+    }
+    fill(&mut header.as_old_mut().name, name);
+    fill(&mut header.as_old_mut().linkname, link);
+    // A ustar header from a layer may carry the start of its old name here.
+    if let Some(ustar) = header.as_ustar_mut() {
+        ustar.prefix.fill(0);
+    }
+    header.set_cksum();
+    builder.append(header, data)
+}
+
 fn write(layers: &[PathBuf], kept: &[Entry], out: impl Write) -> std::result::Result<Flattened, String> {
     let failed = |e: io::Error| format!("cannot write the flattened image: {e}");
     let mut sources = layers.iter().map(File::open).collect::<io::Result<Vec<_>>>().map_err(failed)?;
@@ -325,17 +373,19 @@ fn write(layers: &[PathBuf], kept: &[Entry], out: impl Write) -> std::result::Re
             builder.append_pax_extensions(entry.xattrs.iter().map(|(k, v)| (k.as_str(), v.as_slice()))).map_err(failed)?;
         }
         let kind = header.entry_type();
+        let name = entry.path.as_bytes();
         if kind.is_symlink() || kind.is_hard_link() {
-            builder.append_link(&mut header, &entry.path, entry.link.as_deref().unwrap_or_default()).map_err(failed)?;
+            let link = entry.link.as_deref().unwrap_or_default().as_bytes();
+            append_named(&mut builder, &mut header, name, link, io::empty()).map_err(failed)?;
         } else if kind.is_file() || kind == tar::EntryType::Continuous {
             let size = header.size().map_err(failed)?;
             let source = &mut sources[entry.layer];
             source.seek(SeekFrom::Start(entry.data)).map_err(failed)?;
-            builder.append_data(&mut header, &entry.path, Read::take(&mut *source, size)).map_err(failed)?;
+            append_named(&mut builder, &mut header, name, b"", Read::take(&mut *source, size)).map_err(failed)?;
             flattened.blocks += size.div_ceil(BLOCK);
         } else {
             header.set_size(0);
-            builder.append_data(&mut header, &entry.path, io::empty()).map_err(failed)?;
+            append_named(&mut builder, &mut header, name, b"", io::empty()).map_err(failed)?;
         }
         if !entry.is_dir() {
             flattened.files.insert(format!("/{}", entry.path));
@@ -684,15 +734,15 @@ mod tests {
         let mut archive = tar::Archive::new(&out[..]);
         for entry in archive.entries().unwrap() {
             let mut entry = entry.unwrap();
-            let path = normal(&entry.path().unwrap()).unwrap();
+            let path = normal(&entry.path_bytes()).unwrap();
             assert!(ancestors(&path).all(|a| found.contains_key(a)), "{path} comes before its parent");
             let header = entry.header().clone();
             let mode = header.mode().unwrap() & 0o7777;
             let node = match header.entry_type() {
                 tar::EntryType::Directory => Node::Dir(mode),
-                tar::EntryType::Symlink => Node::Link(entry.link_name().unwrap().unwrap().to_str().unwrap().to_owned()),
+                tar::EntryType::Symlink => Node::Link(String::from_utf8(entry.link_name_bytes().unwrap().into_owned()).unwrap()),
                 tar::EntryType::Link => {
-                    let target = normal(&entry.link_name().unwrap().unwrap()).unwrap();
+                    let target = normal(&entry.link_name_bytes().unwrap()).unwrap();
                     found.get(&target).cloned().unwrap_or_else(|| panic!("hard link {path} comes before its target {target}"))
                 }
                 _ => {
@@ -710,6 +760,52 @@ mod tests {
         assert_eq!(found, expected);
         let files: BTreeSet<String> = found.iter().filter(|(_, n)| !matches!(n, Node::Dir(_))).map(|(p, _)| format!("/{p}")).collect();
         assert_eq!(flattened.files, files);
+    }
+
+    // Names and link targets come out of the flattened tar as the bytes the
+    // layer held, on every host: a backslash is part of a name (systemd's
+    // `system-systemd\x2dcryptsetup.slice`), not a separator, and names and
+    // targets too long for the header's fields go through long-name records.
+    #[hegel::test]
+    fn names_and_link_targets_keep_their_bytes(tc: hegel::TestCase) {
+        let draw = |tc: &hegel::TestCase, min: usize| -> String {
+            let alphabet = ['a', '\\', '-', 'x', '\u{e9}'];
+            let length = tc.draw(gs::integers::<usize>().min_value(min).max_value(130));
+            (0..length).map(|_| alphabet[tc.draw(gs::integers::<usize>().min_value(0).max_value(alphabet.len() - 1))]).collect()
+        };
+        let name = format!("d/{}", draw(&tc, 1));
+        let target = draw(&tc, 1);
+        let entry = |kind: tar::EntryType| {
+            let mut header = tar::Header::new_ustar();
+            header.set_entry_type(kind);
+            header.set_mode(0o644);
+            header.set_size(0);
+            header
+        };
+        let mut builder = tar::Builder::new(Vec::new());
+        append_named(&mut builder, &mut entry(tar::EntryType::Directory), b"d", b"", io::empty()).unwrap();
+        append_named(&mut builder, &mut entry(tar::EntryType::Regular), name.as_bytes(), b"", io::empty()).unwrap();
+        append_named(&mut builder, &mut entry(tar::EntryType::Symlink), b"d/symlink", target.as_bytes(), io::empty()).unwrap();
+        append_named(&mut builder, &mut entry(tar::EntryType::Link), b"d/hard", name.as_bytes(), io::empty()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let layer = dir.path().join("layer.tar");
+        std::fs::write(&layer, builder.into_inner().unwrap()).unwrap();
+        let mut out = Vec::new();
+        flatten(&[layer], &[], &mut out).unwrap();
+
+        let mut found = BTreeMap::new();
+        for entry in tar::Archive::new(&out[..]).entries().unwrap() {
+            let entry = entry.unwrap();
+            let link = entry.link_name_bytes().map(|l| l.into_owned());
+            found.insert(entry.path_bytes().into_owned(), link);
+        }
+        let expected = BTreeMap::from([
+            (b"d".to_vec(), None),
+            (name.clone().into_bytes(), None),
+            (b"d/symlink".to_vec(), Some(target.into_bytes())),
+            (b"d/hard".to_vec(), Some(name.into_bytes())),
+        ]);
+        assert_eq!(found, expected);
     }
 
     // A probe leaves nothing in `work`, whether mke2fs works or not; and the
