@@ -200,9 +200,27 @@ uishell_table_utc_offset(void)
   return ((days*24 + ((S32)local.hour - (S32)utc.hour))*60 + ((S32)local.min - (S32)utc.min))*60;
 }
 
+// Defined with the sidebar, which this file is built before.
+internal WheelhouseCore *uishell_sidebar_window_core(CFG_Node *window);
+
+// The table named "subjects" is the debug table of the window's workspace
+// subjects (wheelhouse#975), kept by their deltas each frame.
+read_only global String8 uishell_table_subjects = str8_lit_comp("subjects");
+
+internal WheelhouseCore *
+uishell_table_core(void)
+{
+  return uishell_sidebar_window_core(cfg_node_from_id(uishell_regs()->window));
+}
+
 internal WheelhouseTable *
 uishell_table_open(String8 name, F32 line, F32 digit)
 {
+  if(str8_match(name, uishell_table_subjects, 0))
+  {
+    WheelhouseCore *core = uishell_table_core();
+    return core != 0 ? wheelhouse_table_open_subjects(core, line, digit) : 0;
+  }
   return wheelhouse_table_open((WheelhouseText){name.str, name.size}, line, digit, uishell_table_utc_offset(), wm_send_wakeup_event);
 }
 
@@ -1274,7 +1292,8 @@ WH_VIEW_UI_FUNCTION_DEF(table)
       MemoryCopy(state->name, name.str, name.size);
       state->name_size = name.size;
     }
-    if(!state->table)
+    // The subjects table waits for the window's core rather than failing.
+    if(!state->table && !str8_match(name, uishell_table_subjects, 0))
     {
       MemoryCopy(state->failed, name.str, name.size);
       state->failed_size = name.size;
@@ -1539,6 +1558,7 @@ WH_VIEW_UI_FUNCTION_DEF(table)
 
   // The frame: the core answers and fills, then the Grid lays out.
   U64 now = now_time_us();
+  if(str8_match(name, uishell_table_subjects, 0)) { wheelhouse_table_sync_subjects(state->table, uishell_table_core()); }
   U64 wake = wheelhouse_table_frame(state->table, grid_dim.x, grid_dim.y, now);
   WheelhouseText copied = wheelhouse_table_take_copy(state->table);
   if(copied.data != 0) { wm_set_clipboard_text(uishell_table_text(copied)); }

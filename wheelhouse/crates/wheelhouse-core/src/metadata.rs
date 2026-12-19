@@ -1,6 +1,7 @@
 #[cfg(test)]
 use crate::census::Census;
 use crate::facts::Shapes;
+use crate::subject_source::SubjectIndex;
 use crate::{FastHashMap, FastHashSet};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -289,6 +290,8 @@ pub struct MetadataStore {
     /// The same, for the catalog (`take_catalog_changes`), which reads it
     /// when it evaluates rather than when facts arrive.
     catalog_changed: RefCell<Changed>,
+    /// The entity records as an Item Source keeps them (`subject_source`).
+    subjects: SubjectIndex,
 }
 
 /// An entity's facts as one record, which is also their resolution. A
@@ -356,6 +359,9 @@ impl MetadataStore {
     }
 
     fn touch(&mut self, target: &EntityId) {
+        if let EntityId::Entity(entity) = target {
+            self.subjects.changed(entity, self.records.contains_key(target));
+        }
         if let Some(stored) = self.entries.get_mut(target) {
             *stored.resolved.get_mut() = None;
         }
@@ -384,6 +390,24 @@ impl MetadataStore {
     /// What changed since the last call.
     pub fn take_changed(&mut self) -> Changed {
         std::mem::take(&mut self.changed)
+    }
+
+    pub(crate) fn subjects(&self) -> &SubjectIndex {
+        &self.subjects
+    }
+
+    /// Every entity's record: the entity and its facts.
+    pub(crate) fn entity_records(&self) -> impl Iterator<Item = (&EntityRef, &ResolvedFacts)> {
+        self.records.iter().filter_map(|(target, record)| match target {
+            EntityId::Entity(entity) => Some((entity, &*record.facts)),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn entity_record(&self, entity: &EntityRef) -> Option<&ResolvedFacts> {
+        // The map is keyed by target; a lookup needs one, which shares the
+        // entity's parts rather than copying them.
+        self.records.get(&EntityId::Entity(entity.clone())).map(|record| &*record.facts)
     }
 
     pub fn targets(&self) -> impl Iterator<Item = &EntityId> {
