@@ -6,8 +6,9 @@ mod support;
 
 use binnacle_core::{Key, Searched as KeySearched};
 use binnacle_layout::view::{Searched, ViewSpec};
-use binnacle_layout::{IdTable, JsonId, Layout, Sizes};
+use binnacle_layout::{IdTable, JsonId, Layout, Rungs, Sizes};
 use hegel::TestCase;
+use hegel::generators as gs;
 
 #[hegel::test(test_cases = 300)]
 fn a_layout_round_trips_through_json_and_cbor(tc: TestCase) {
@@ -263,4 +264,79 @@ fn ids_read_as_json_values_so_a_row_may_be_named_by_a_key_of_several_values() {
             "{doc}"
         );
     }
+}
+
+#[hegel::test(test_cases = 300)]
+fn the_ladder_lets_the_highest_rung_setting_a_part_win(tc: TestCase) {
+    let rung = |tc: &TestCase| match tc.draw(gs::booleans()) {
+        true => Some(support::layout(tc)),
+        false => None,
+    };
+    let rungs: Rungs<String, String> = Rungs {
+        built_in: rung(&tc),
+        source: rung(&tc),
+        shared: (0..tc.draw(gs::integers::<usize>().max_value(2)))
+            .map(|_| support::layout(&tc))
+            .collect(),
+        area: rung(&tc),
+        instance: rung(&tc),
+    };
+    let layouts: Vec<Layout<String, String>> = rungs.clone().into_layouts().collect();
+    let laddered = Layout::ladder(rungs);
+    // Each part is the highest rung's that sets it.
+    let highest =
+        |part: fn(&Layout<String, String>) -> bool| layouts.iter().rev().find(|l| part(l));
+    assert_eq!(
+        laddered.view,
+        highest(|l| l.view.is_some()).and_then(|l| l.view.clone())
+    );
+    assert_eq!(
+        laddered.pins,
+        highest(|l| l.pins.is_some()).and_then(|l| l.pins.clone())
+    );
+    assert_eq!(
+        laddered.bands,
+        highest(|l| l.bands.is_some()).and_then(|l| l.bands)
+    );
+    assert_eq!(
+        laddered.charts,
+        highest(|l| l.charts.is_some()).and_then(|l| l.charts.clone())
+    );
+    for rows in [true, false] {
+        let axis = |l: &Layout<String, String>| {
+            (l.order.as_ref()).and_then(|o| if rows { o.rows.clone() } else { o.cols.clone() })
+        };
+        let want = layouts.iter().rev().find_map(axis);
+        assert_eq!(axis(&laddered), want, "order, rows {rows}");
+    }
+    // A Size Override is the highest rung's that sizes the item.
+    let sized: Vec<&(String, f64)> = (layouts.iter())
+        .filter_map(|l| l.sizes.as_ref())
+        .flat_map(|s| &s.rows)
+        .collect();
+    for (id, _) in &sized {
+        let want = (layouts.iter().rev())
+            .filter_map(|l| l.sizes.as_ref())
+            .find_map(|s| size_of(&s.rows, id));
+        assert_eq!(
+            size_of(&laddered.sizes.as_ref().unwrap().rows, id),
+            want,
+            "{id:?}"
+        );
+    }
+    // The two-rung layering is the ladder of the source and the area.
+    if layouts.len() == 2 {
+        assert_eq!(
+            laddered,
+            Layout::layered(layouts[0].clone(), layouts[1].clone())
+        );
+    }
+}
+
+#[test]
+fn an_empty_ladder_is_the_empty_layout() {
+    assert_eq!(
+        Layout::ladder(Rungs::<String, String>::default()),
+        Layout::default()
+    );
 }

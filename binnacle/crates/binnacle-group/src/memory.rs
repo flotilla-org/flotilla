@@ -94,12 +94,12 @@ pub struct Reading {
 /// value in a field, which counts count and an unbucketed level groups by,
 /// and `scalar(field, i)` its number or date there, which sums take and a
 /// bucket buckets; each row and column level's bucket, parsed.
-struct Read<'a> {
-    value: &'a dyn Fn(Key, usize) -> Value,
-    scalar: &'a dyn Fn(Key, usize) -> Option<Scalar>,
-    levels: &'a [Option<Bucketing>],
-    columns: &'a [Option<Bucketing>],
-    time: Option<Key>,
+pub(crate) struct Read<'a> {
+    pub(crate) value: &'a dyn Fn(Key, usize) -> Value,
+    pub(crate) scalar: &'a dyn Fn(Key, usize) -> Option<Scalar>,
+    pub(crate) levels: &'a [Option<Bucketing>],
+    pub(crate) columns: &'a [Option<Bucketing>],
+    pub(crate) time: Option<Key>,
 }
 
 impl Read<'_> {
@@ -158,7 +158,7 @@ fn ordering(params: &[String], time: Option<Key>) -> Option<Key> {
 }
 
 /// The aggregate `value` of the rows `rows`, read by `read`.
-fn figure(aggregate: &AggregateValue, rows: &[usize], read: &Read<'_>) -> Figure {
+pub(crate) fn figure(aggregate: &AggregateValue, rows: &[usize], read: &Read<'_>) -> Figure {
     let Some(field) = aggregate.field else {
         return match aggregate.aggregate.as_str() {
             "count" => Figure::Count(rows.len() as u64),
@@ -1952,5 +1952,71 @@ impl<R> GroupedMemory<R> {
             totals.cols = None;
         }
         totals
+    }
+}
+
+/// One base row of a [`GroupedMemory`] read as an item: its Key is its id,
+/// each field's one value its value there (a blank is none), and the
+/// host's `related` its relations.
+struct RowItem<'a, R> {
+    source: &'a MemorySource<R>,
+    row: &'a R,
+    index: usize,
+    id: Key,
+    fields: &'a [crate::items::ItemField],
+    related: &'a dyn Fn(usize, usize) -> Option<Key>,
+}
+
+impl<R> crate::items::ItemRead for RowItem<'_, R> {
+    fn id(&self) -> Key {
+        self.id
+    }
+
+    fn values(&self, field: usize) -> std::borrow::Cow<'_, [Value]> {
+        let Some(field) = self.fields.get(field) else {
+            return std::borrow::Cow::Borrowed(&[]);
+        };
+        match self.source.value(field.key, self.row) {
+            Value::Blank => std::borrow::Cow::Borrowed(&[]),
+            value => std::borrow::Cow::Owned(vec![value]),
+        }
+    }
+
+    fn scalar(&self, field: usize) -> Option<Scalar> {
+        let field = self.fields.get(field)?;
+        self.source.scalar(field.key, self.row)
+    }
+
+    fn related(&self, relation: usize) -> Option<Key> {
+        (self.related)(self.index, relation)
+    }
+}
+
+impl<R> GroupedMemory<R> {
+    /// The answer to a grouped query over every base row of `rows`, each an
+    /// item whose id is its Key and whose fields are the columns
+    /// `description` names: what a small table answers through the shared
+    /// engine, behind the Item Source interface a server table answers.
+    /// `related(row, relation)` is the item base row `row` refers to by
+    /// `description`'s relation at that index. The View Spec in force plays
+    /// no part: the query's Structure says which rows and how they group.
+    pub fn query(
+        &self,
+        rows: &[R],
+        description: &crate::items::Description,
+        related: &dyn Fn(usize, usize) -> Option<Key>,
+        query: &crate::items::Query,
+    ) -> crate::items::Response {
+        let items: Vec<RowItem<'_, R>> = (rows.iter().enumerate())
+            .map(|(index, row)| RowItem {
+                source: &self.source,
+                row,
+                index,
+                id: self.source.base_key(Axis::Rows, index),
+                fields: &description.fields,
+                related,
+            })
+            .collect();
+        crate::items::answer(description, &items, query)
     }
 }
