@@ -2,10 +2,13 @@
 
 The tools image is drydock's agent and the Firecracker guest's static init, built for linux/amd64 and linux/arm64 as one
 OCI index. Its final stage is scratch: only `/opt/drydock/drydock-agent` and `/opt/drydock/drydock-init`, with no
-base OS, entrypoint, command, container init, cleat or Flotilla CLI. Debian bookworm glibc
-2.36 builds run on Ubuntu 24.04 (glibc 2.39). Both build stages receive the exact
-Rust version from the revision's `rust-toolchain.toml`; there is no second pin in
-the Dockerfile. Static builds are deferred.
+base OS, entrypoint, command, container init, cleat or Flotilla CLI. Both binaries are static,
+so neither needs the image's C library (Alpine runs them): the agent is built for the
+`*-unknown-linux-musl` target of the build platform, and the init with static glibc.
+The build stages receive the exact Rust version from the revision's
+`rust-toolchain.toml`; there is no second pin in the Dockerfile. The one glibc build is
+`tools_probe`, a test helper that runs on the base image (Debian bookworm's glibc 2.36
+runs on Ubuntu 24.04's 2.39).
 
 ## Build and release
 
