@@ -5229,110 +5229,6 @@ third_party.buildscript_run(
     version = "0.3.2",
 )
 
-alias(
-    name = "crc32c",
-    actual = ":crc32c-0.6",
-    visibility = ["PUBLIC"],
-)
-
-http_archive(
-    name = "crc32c-0.6.9.crate",
-    sha256 = "7f132a176423ee852e8f0a35d43088d1850966b50745be818a88b76f64b1c6cb",
-    size_bytes = 19751,
-    strip_prefix = "crc32c-0.6.9",
-    urls = ["https://static.crates.io/crates/crc32c/0.6.9/download"],
-    visibility = [],
-)
-
-third_party.rust_library(
-    name = "crc32c-0.6",
-    srcs = [":crc32c-0.6.9.crate"],
-    crate = "crc32c",
-    crate_root = "crc32c-0.6.9.crate/src/lib.rs",
-    edition = "2018",
-    env = {
-        "CARGO_BIN_NAME": "crc32c",
-        "CARGO_CRATE_NAME": "crc32c",
-        "CARGO_MANIFEST_DIR": "crc32c-0.6.9.crate",
-        "CARGO_PKG_AUTHORS": "Zack Owens",
-        "CARGO_PKG_DESCRIPTION": "Safe implementation for hardware accelerated CRC32C instructions with software fallback",
-        "CARGO_PKG_HOMEPAGE": "https://github.com/zowens/crc32c",
-        "CARGO_PKG_NAME": "crc32c",
-        "CARGO_PKG_README": "README.md",
-        "CARGO_PKG_REPOSITORY": "https://github.com/zowens/crc32c",
-        "CARGO_PKG_RUST_VERSION": "",
-        "CARGO_PKG_VERSION": "0.6.9",
-        "CARGO_PKG_VERSION_MAJOR": "0",
-        "CARGO_PKG_VERSION_MINOR": "6",
-        "CARGO_PKG_VERSION_PATCH": "9",
-        "CARGO_PKG_VERSION_PRE": "",
-        "OUT_DIR": "$(location :crc32c-0.6-build-script-run[out_dir])",
-    },
-    platform = {
-        "linux-x86_64": dict(),
-        "macos-arm64": dict(),
-        "windows-msvc": dict(),
-    },
-    rustc_flags = ["@$(location :crc32c-0.6-build-script-run[rustc_flags])"],
-    visibility = [],
-)
-
-third_party.rust_binary(
-    name = "crc32c-0.6-build-script-build",
-    srcs = [":crc32c-0.6.9.crate"],
-    crate = "build_script_build",
-    crate_root = "crc32c-0.6.9.crate/build.rs",
-    edition = "2018",
-    env = {
-        "CARGO_BIN_NAME": "build-script-build",
-        "CARGO_CRATE_NAME": "build_script_build",
-        "CARGO_MANIFEST_DIR": "crc32c-0.6.9.crate",
-        "CARGO_PKG_AUTHORS": "Zack Owens",
-        "CARGO_PKG_DESCRIPTION": "Safe implementation for hardware accelerated CRC32C instructions with software fallback",
-        "CARGO_PKG_HOMEPAGE": "https://github.com/zowens/crc32c",
-        "CARGO_PKG_NAME": "crc32c",
-        "CARGO_PKG_README": "README.md",
-        "CARGO_PKG_REPOSITORY": "https://github.com/zowens/crc32c",
-        "CARGO_PKG_RUST_VERSION": "",
-        "CARGO_PKG_VERSION": "0.6.9",
-        "CARGO_PKG_VERSION_MAJOR": "0",
-        "CARGO_PKG_VERSION_MINOR": "6",
-        "CARGO_PKG_VERSION_PATCH": "9",
-        "CARGO_PKG_VERSION_PRE": "",
-    },
-    platform = {
-        "linux-x86_64": dict(),
-        "macos-arm64": dict(),
-        "windows-msvc": dict(),
-    },
-    visibility = [],
-    deps = [":rustc_version-0.4"],
-)
-
-third_party.buildscript_run(
-    name = "crc32c-0.6-build-script-run",
-    package_name = "crc32c",
-    buildscript_rule = ":crc32c-0.6-build-script-build",
-    env = {
-        "CARGO_PKG_AUTHORS": "Zack Owens",
-        "CARGO_PKG_DESCRIPTION": "Safe implementation for hardware accelerated CRC32C instructions with software fallback",
-        "CARGO_PKG_HOMEPAGE": "https://github.com/zowens/crc32c",
-        "CARGO_PKG_README": "README.md",
-        "CARGO_PKG_REPOSITORY": "https://github.com/zowens/crc32c",
-        "CARGO_PKG_RUST_VERSION": "",
-        "CARGO_PKG_VERSION_MAJOR": "0",
-        "CARGO_PKG_VERSION_MINOR": "6",
-        "CARGO_PKG_VERSION_PATCH": "9",
-        "CARGO_PKG_VERSION_PRE": "",
-    },
-    platform = {
-        "linux-x86_64": dict(),
-        "macos-arm64": dict(),
-        "windows-msvc": dict(),
-    },
-    version = "0.6.9",
-)
-
 http_archive(
     name = "crc32fast-1.5.6.crate",
     sha256 = "fd9ae8fcb3ea71b0b26338b4ffb13006bb175de8fd07921089a906ce7e5e6945",
@@ -31456,53 +31352,6 @@ third_party.rust_library(
 )
 
 alias(
-    name = "vhdx-core",
-    actual = ":vhdx-core-0.4",
-    visibility = ["PUBLIC"],
-)
-
-http_archive(
-    name = "vhdx-core-0.4.1.crate",
-    sha256 = "f4c7136e2f91e025a113cebc69a67a22852f77091f630f5b8c8d9595bb985122",
-    size_bytes = 28120,
-    strip_prefix = "vhdx-core-0.4.1",
-    urls = ["https://static.crates.io/crates/vhdx-core/0.4.1/download"],
-    visibility = [],
-)
-
-third_party.rust_library(
-    name = "vhdx-core-0.4",
-    srcs = [":vhdx-core-0.4.1.crate"],
-    crate = "vhdx",
-    crate_root = "vhdx-core-0.4.1.crate/src/lib.rs",
-    edition = "2021",
-    env = {
-        "CARGO_BIN_NAME": "vhdx",
-        "CARGO_CRATE_NAME": "vhdx",
-        "CARGO_MANIFEST_DIR": "vhdx-core-0.4.1.crate",
-        "CARGO_PKG_AUTHORS": "Albert Hui",
-        "CARGO_PKG_DESCRIPTION": "Pure-Rust VHDX (Hyper-V) virtual-disk container library — reader (writer planned), hardened for forensic use",
-        "CARGO_PKG_HOMEPAGE": "https://github.com/SecurityRonin/vhdx-forensic",
-        "CARGO_PKG_NAME": "vhdx-core",
-        "CARGO_PKG_README": "README.md",
-        "CARGO_PKG_REPOSITORY": "https://github.com/SecurityRonin/vhdx-forensic",
-        "CARGO_PKG_RUST_VERSION": "1.85",
-        "CARGO_PKG_VERSION": "0.4.1",
-        "CARGO_PKG_VERSION_MAJOR": "0",
-        "CARGO_PKG_VERSION_MINOR": "4",
-        "CARGO_PKG_VERSION_PATCH": "1",
-        "CARGO_PKG_VERSION_PRE": "",
-    },
-    platform = {
-        "linux-x86_64": dict(),
-        "macos-arm64": dict(),
-        "windows-msvc": dict(),
-    },
-    visibility = [],
-    deps = [":thiserror-2"],
-)
-
-alias(
     name = "visibility",
     actual = ":visibility-0.1",
     visibility = ["PUBLIC"],
@@ -33350,6 +33199,7 @@ third_party.rust_library(
         "Win32_Security_Cryptography",
         "Win32_Storage",
         "Win32_Storage_FileSystem",
+        "Win32_Storage_Vhd",
         "Win32_Storage_Xps",
         "Win32_System",
         "Win32_System_Console",
