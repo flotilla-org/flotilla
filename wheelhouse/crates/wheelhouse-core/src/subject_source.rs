@@ -14,6 +14,7 @@ use binnacle_group::items::{
 use crate::metadata::{MetadataStore, ResolvedFacts};
 use crate::presentation::KEY_SUBJECT_NUMBER;
 use crate::sidebar::{Intent, IntentReceipt, Sidebar};
+pub use crate::state::{KEY_DISPLAY_LABEL, KEY_SUBJECT_PARENT, KEY_SUBJECT_STATE};
 use crate::{EntityRef, FastHashMap, MetadataValue};
 
 /// The fields every subject has, by Key: the Key is the field's index.
@@ -38,10 +39,7 @@ const FIELDS: [(&str, Attribute); 8] = [
     ("parent", Attribute::Categorical),
 ];
 
-pub const KEY_LABEL: &str = "display.label";
-pub const KEY_STATE: &str = "subject.state";
 pub const KEY_BADGES: &str = "card.badges";
-pub const KEY_PARENT: &str = "subject.parent";
 
 /// The top bit is binnacle's mark of a summary row's Key, so ids keep clear
 /// of it.
@@ -159,14 +157,10 @@ impl<'a> SubjectRead<'a> {
     }
 
     fn parent(&self) -> Option<&'a EntityRef> {
-        match self.value(KEY_PARENT)? {
+        match self.value(KEY_SUBJECT_PARENT)? {
             MetadataValue::EntityRefs(refs) => refs.first(),
             _ => None,
         }
-    }
-
-    pub fn entity(&self) -> &'a EntityRef {
-        self.entity
     }
 }
 
@@ -181,11 +175,11 @@ impl ItemRead for SubjectRead<'_> {
             FIELD_KIND => one(subject_kind(self.entity)),
             FIELD_PROVIDER => one(&self.entity.provider),
             FIELD_ADDRESS => one(&self.entity.id),
-            FIELD_LABEL => match self.value(KEY_LABEL) {
+            FIELD_LABEL => match self.value(KEY_DISPLAY_LABEL) {
                 Some(MetadataValue::Text(label)) if !label.is_empty() => one(label),
                 _ => one(&self.entity.id),
             },
-            FIELD_STATE => Cow::Owned(texts(self.value(KEY_STATE))),
+            FIELD_STATE => Cow::Owned(texts(self.value(KEY_SUBJECT_STATE))),
             FIELD_BADGES => Cow::Owned(texts(self.value(KEY_BADGES))),
             FIELD_NUMBER => Cow::Owned(self.scalar(field).map(|_| texts(self.value(KEY_SUBJECT_NUMBER))).unwrap_or_default()),
             FIELD_PARENT => Cow::Owned(self.parent().map(|parent| vec![Value::Text(parent.id.clone())]).unwrap_or_default()),
@@ -441,7 +435,8 @@ impl Sidebar {
         };
         (SubjectVerb::ALL.into_iter())
             .filter(|verb| match verb {
-                SubjectVerb::Activate | SubjectVerb::RemoveEnded => true,
+                SubjectVerb::Activate => true,
+                SubjectVerb::RemoveEnded => self.removable_ended(entity),
                 SubjectVerb::CopyUrl => self.subject_url(entity).is_some(),
                 SubjectVerb::DismissConvoy => self.convoy_dismissal(entity).is_some(),
             })

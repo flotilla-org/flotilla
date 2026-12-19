@@ -868,6 +868,12 @@ impl Sidebar {
         Ok(effects)
     }
 
+    /// Whether removing `entity` as ended would act: it has ended, and a
+    /// workspace keeps it.
+    pub(crate) fn removable_ended(&self, entity: &EntityRef) -> bool {
+        self.state.subject_ended(entity) && self.retained_paths.values().any(|path| path.contains(entity))
+    }
+
     fn remove_ended(&mut self, entity: &EntityRef) -> Result<Vec<HostEffect>, String> {
         if !self.state.subject_ended(entity) {
             return Err(format!("{} has not ended", entity.id));

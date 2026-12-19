@@ -19,7 +19,8 @@ use hegel::TestCase;
 use wheelhouse_core::sidebar::{Intent, IntentReceipt};
 use wheelhouse_core::subject_source::{
     subject_id, Narrowed, Polled, SubjectVerb, FIELD_ADDRESS, FIELD_BADGES, FIELD_KIND, FIELD_LABEL, FIELD_NUMBER, FIELD_PARENT,
-    FIELD_PROVIDER, FIELD_STATE, KEY_BADGES, KEY_LABEL, KEY_PARENT, KEY_STATE,
+    FIELD_PROVIDER, FIELD_STATE, KEY_BADGES, KEY_DISPLAY_LABEL as KEY_LABEL, KEY_SUBJECT_PARENT as KEY_PARENT,
+    KEY_SUBJECT_STATE as KEY_STATE,
 };
 use wheelhouse_core::{EntityRef, MetadataPatch, MetadataTarget, MetadataValue, Sidebar};
 
@@ -368,6 +369,8 @@ fn verbs_are_the_workspace_actions_on_a_subject() {
     let id = subject_id(&agent);
     let verbs = sidebar.subject_verbs(id);
     assert!(verbs.contains(&SubjectVerb::Activate));
+    // A live subject has not ended: removing it as ended would be refused.
+    assert!(!verbs.contains(&SubjectVerb::RemoveEnded));
     assert_eq!(SubjectVerb::Activate.intent(agent.clone()), Intent::Activate { entity: agent.clone() });
     assert_eq!(SubjectVerb::RemoveEnded.name(), "remove-ended");
     // The verb is the intent: the same receipt as sending it.

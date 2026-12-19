@@ -219,14 +219,14 @@ const KEY_ACTION_TARGET: &str = "action.primary.target";
 const KEY_MATERIALIZE_RECIPE: &str = "action.primary.recipe";
 const KEY_CHECKOUT_PATH: &str = "git.root";
 const KEY_STATUS_STATE: &str = "status.state";
-const KEY_DISPLAY_LABEL: &str = "display.label";
+pub const KEY_DISPLAY_LABEL: &str = "display.label";
 const DISPLAY_SHOW_FINISHED: &str = "show-finished";
 const KEY_CONVOY_PHASE: &str = "flotilla.convoy.phase";
 /// A subject's state as flotillad's tables name it: a convoy's phase
 /// (`Landed`), an agent session's state (`Ended`).
-const KEY_SUBJECT_STATE: &str = "subject.state";
+pub const KEY_SUBJECT_STATE: &str = "subject.state";
 /// A subject's parents, as flotillad's tables name them.
-const KEY_SUBJECT_PARENT: &str = "subject.parent";
+pub const KEY_SUBJECT_PARENT: &str = "subject.parent";
 /// The project a local workspace lives with, by its ID.
 const KEY_FLOTILLA_PROJECT: &str = "flotilla.project";
 /// A project's kind: what a local workspace's `flotilla.project` names.

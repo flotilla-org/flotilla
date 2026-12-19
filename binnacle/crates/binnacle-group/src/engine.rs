@@ -50,7 +50,7 @@ enum Slicer<'a> {
 struct Applied<'a> {
     structure: Structure,
     levels: Vec<Level>,
-    slicers: Vec<Slicer<'a>>,
+    slicers: Predicate<'a>,
     values: Vec<AggregateValue>,
     sort: Vec<(usize, SortDirection)>,
     not_applied: Vec<NotApplied>,
@@ -167,7 +167,7 @@ fn applied<'a>(description: &Description, structure: &'a Structure) -> Applied<'
             sort: kept_sort,
         },
         levels,
-        slicers,
+        slicers: Predicate { slicers },
         values,
         sort,
         not_applied,
@@ -211,38 +211,25 @@ fn passes(slicer: &Slicer<'_>, item: &impl ItemRead) -> bool {
 }
 
 /// Conditions read against a description and ANDed, as a Structure's
-/// slicers are: a narrowed source keeps the items it passes, by the rules
-/// the engine slices with.
+/// slicers are: the engine slices with one, and a narrowed source keeps the
+/// items it passes. A condition it cannot read (on a field the description
+/// lacks, or a Native one) is left out.
 pub struct Predicate<'a> {
     slicers: Vec<Slicer<'a>>,
-    not_applied: Vec<usize>,
 }
 
 impl<'a> Predicate<'a> {
     pub fn new(description: &Description, conditions: &'a [Condition]) -> Self {
-        let mut slicers = Vec::with_capacity(conditions.len());
-        let mut not_applied = Vec::new();
-        for (i, condition) in conditions.iter().enumerate() {
-            match slicer(description, condition) {
-                Some(s) => slicers.push(s),
-                None => not_applied.push(i),
-            }
-        }
         Predicate {
-            slicers,
-            not_applied,
+            slicers: (conditions.iter())
+                .filter_map(|c| slicer(description, c))
+                .collect(),
         }
     }
 
     /// Whether `item` passes every condition applied.
     pub fn keeps(&self, item: &impl ItemRead) -> bool {
         self.slicers.iter().all(|s| passes(s, item))
-    }
-
-    /// The conditions it left out, by index: on a field the description
-    /// lacks, or of a kind it cannot read (a Native condition).
-    pub fn not_applied(&self) -> &[usize] {
-        &self.not_applied
     }
 }
 
@@ -345,7 +332,7 @@ pub fn answer<I: ItemRead>(description: &Description, items: &[I], query: &Query
         },
     };
     let mut kept: Vec<usize> = (0..items.len())
-        .filter(|&i| applied.slicers.iter().all(|s| passes(s, &items[i])))
+        .filter(|&i| applied.slicers.keeps(&items[i]))
         .collect();
     if query.within.len() > applied.levels.len() {
         not_applied.push(NotApplied::Within);
