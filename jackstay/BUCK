@@ -9,10 +9,16 @@ rust_binary(
     crate_root = "crates/jackstay/build.rs",
     edition = "2024",
     features = [
-        "backend-linux",
         "backend-macos",
-        "backend-windows",
-    ],
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "backend-windows",
+        ],
+        "DEFAULT": [
+            "backend-linux",
+        ],
+    }),
     env = {
         "CARGO_MANIFEST_DIR": "crates/jackstay",
         "CARGO_PKG_AUTHORS": "",
@@ -51,10 +57,16 @@ buildscript_run(
     buildscript_rule = ":jackstay-build-script-in-crate",
     manifest_files = {"jackstay/crates/jackstay/" + f.removeprefix("crates/jackstay/"): f for f in glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**", "crates/jackstay/tests/**", "crates/jackstay/benches/**"])},
     features = [
-        "backend-linux",
         "backend-macos",
-        "backend-windows",
-    ],
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "backend-windows",
+        ],
+        "DEFAULT": [
+            "backend-linux",
+        ],
+    }),
     env = {
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
@@ -81,10 +93,16 @@ rust_library(
     crate_root = "crates/jackstay/src/lib.rs",
     edition = "2024",
     features = [
-        "backend-linux",
         "backend-macos",
-        "backend-windows",
-    ],
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "backend-windows",
+        ],
+        "DEFAULT": [
+            "backend-linux",
+        ],
+    }),
     env = {
         "CARGO_CRATE_NAME": "jackstay",
         "CARGO_MANIFEST_DIR": "crates/jackstay",
@@ -131,10 +149,16 @@ rust_test(
     crate_root = "crates/jackstay/src/lib.rs",
     edition = "2024",
     features = [
-        "backend-linux",
         "backend-macos",
-        "backend-windows",
-    ],
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "backend-windows",
+        ],
+        "DEFAULT": [
+            "backend-linux",
+        ],
+    }),
     env = {
         "CARGO_CRATE_NAME": "jackstay",
         "CARGO_MANIFEST_DIR": "crates/jackstay",
@@ -188,10 +212,16 @@ rust_test(
     crate_root = "crates/jackstay/tests/acquisition_admission.rs",
     edition = "2024",
     features = [
-        "backend-linux",
         "backend-macos",
-        "backend-windows",
-    ],
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "backend-windows",
+        ],
+        "DEFAULT": [
+            "backend-linux",
+        ],
+    }),
     env = {
         "CARGO_CRATE_NAME": "acquisition_admission",
         "CARGO_MANIFEST_DIR": "crates/jackstay",
@@ -247,10 +277,16 @@ rust_test(
     crate_root = "crates/jackstay/tests/acquisition_arena.rs",
     edition = "2024",
     features = [
-        "backend-linux",
         "backend-macos",
-        "backend-windows",
-    ],
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "backend-windows",
+        ],
+        "DEFAULT": [
+            "backend-linux",
+        ],
+    }),
     env = {
         "CARGO_CRATE_NAME": "acquisition_arena",
         "CARGO_MANIFEST_DIR": "crates/jackstay",
@@ -306,10 +342,16 @@ rust_test(
     crate_root = "crates/jackstay/tests/acquisition_cleanup.rs",
     edition = "2024",
     features = [
-        "backend-linux",
         "backend-macos",
-        "backend-windows",
-    ],
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "backend-windows",
+        ],
+        "DEFAULT": [
+            "backend-linux",
+        ],
+    }),
     env = {
         "CARGO_CRATE_NAME": "acquisition_cleanup",
         "CARGO_MANIFEST_DIR": "crates/jackstay",
@@ -365,10 +407,16 @@ rust_test(
     crate_root = "crates/jackstay/tests/acquisition_cpu_server_ffi.rs",
     edition = "2024",
     features = [
-        "backend-linux",
         "backend-macos",
-        "backend-windows",
-    ],
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "backend-windows",
+        ],
+        "DEFAULT": [
+            "backend-linux",
+        ],
+    }),
     env = {
         "CARGO_CRATE_NAME": "acquisition_cpu_server_ffi",
         "CARGO_MANIFEST_DIR": "crates/jackstay",
@@ -424,10 +472,16 @@ rust_test(
     crate_root = "crates/jackstay/tests/acquisition_d3d11_ffi.rs",
     edition = "2024",
     features = [
-        "backend-linux",
         "backend-macos",
-        "backend-windows",
-    ],
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "backend-windows",
+        ],
+        "DEFAULT": [
+            "backend-linux",
+        ],
+    }),
     env = {
         "CARGO_CRATE_NAME": "acquisition_d3d11_ffi",
         "CARGO_MANIFEST_DIR": "crates/jackstay",
@@ -483,10 +537,16 @@ rust_test(
     crate_root = "crates/jackstay/tests/acquisition_ffi.rs",
     edition = "2024",
     features = [
-        "backend-linux",
         "backend-macos",
-        "backend-windows",
-    ],
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "backend-windows",
+        ],
+        "DEFAULT": [
+            "backend-linux",
+        ],
+    }),
     env = {
         "CARGO_CRATE_NAME": "acquisition_ffi",
         "CARGO_MANIFEST_DIR": "crates/jackstay",
@@ -542,10 +602,16 @@ rust_test(
     crate_root = "crates/jackstay/tests/acquisition_producer_ffi.rs",
     edition = "2024",
     features = [
-        "backend-linux",
         "backend-macos",
-        "backend-windows",
-    ],
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "backend-windows",
+        ],
+        "DEFAULT": [
+            "backend-linux",
+        ],
+    }),
     env = {
         "CARGO_CRATE_NAME": "acquisition_producer_ffi",
         "CARGO_MANIFEST_DIR": "crates/jackstay",
@@ -601,10 +667,16 @@ rust_test(
     crate_root = "crates/jackstay/tests/acquisition_reconfiguration.rs",
     edition = "2024",
     features = [
-        "backend-linux",
         "backend-macos",
-        "backend-windows",
-    ],
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "backend-windows",
+        ],
+        "DEFAULT": [
+            "backend-linux",
+        ],
+    }),
     env = {
         "CARGO_CRATE_NAME": "acquisition_reconfiguration",
         "CARGO_MANIFEST_DIR": "crates/jackstay",
@@ -660,10 +732,16 @@ rust_test(
     crate_root = "crates/jackstay/tests/acquisition_release.rs",
     edition = "2024",
     features = [
-        "backend-linux",
         "backend-macos",
-        "backend-windows",
-    ],
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "backend-windows",
+        ],
+        "DEFAULT": [
+            "backend-linux",
+        ],
+    }),
     env = {
         "CARGO_CRATE_NAME": "acquisition_release",
         "CARGO_MANIFEST_DIR": "crates/jackstay",
@@ -719,10 +797,16 @@ rust_test(
     crate_root = "crates/jackstay/tests/acquisition_retirement.rs",
     edition = "2024",
     features = [
-        "backend-linux",
         "backend-macos",
-        "backend-windows",
-    ],
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "backend-windows",
+        ],
+        "DEFAULT": [
+            "backend-linux",
+        ],
+    }),
     env = {
         "CARGO_CRATE_NAME": "acquisition_retirement",
         "CARGO_MANIFEST_DIR": "crates/jackstay",
@@ -778,10 +862,16 @@ rust_test(
     crate_root = "crates/jackstay/tests/acquisition_session.rs",
     edition = "2024",
     features = [
-        "backend-linux",
         "backend-macos",
-        "backend-windows",
-    ],
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "backend-windows",
+        ],
+        "DEFAULT": [
+            "backend-linux",
+        ],
+    }),
     env = {
         "CARGO_CRATE_NAME": "acquisition_session",
         "CARGO_MANIFEST_DIR": "crates/jackstay",
@@ -837,10 +927,16 @@ rust_test(
     crate_root = "crates/jackstay/tests/acquisition_socket.rs",
     edition = "2024",
     features = [
-        "backend-linux",
         "backend-macos",
-        "backend-windows",
-    ],
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "backend-windows",
+        ],
+        "DEFAULT": [
+            "backend-linux",
+        ],
+    }),
     env = {
         "CARGO_CRATE_NAME": "acquisition_socket",
         "CARGO_MANIFEST_DIR": "crates/jackstay",
@@ -896,10 +992,16 @@ rust_test(
     crate_root = "crates/jackstay/tests/acquisition_wait.rs",
     edition = "2024",
     features = [
-        "backend-linux",
         "backend-macos",
-        "backend-windows",
-    ],
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "backend-windows",
+        ],
+        "DEFAULT": [
+            "backend-linux",
+        ],
+    }),
     env = {
         "CARGO_CRATE_NAME": "acquisition_wait",
         "CARGO_MANIFEST_DIR": "crates/jackstay",
@@ -955,10 +1057,16 @@ rust_test(
     crate_root = "crates/jackstay/tests/acquisition_writer.rs",
     edition = "2024",
     features = [
-        "backend-linux",
         "backend-macos",
-        "backend-windows",
-    ],
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "backend-windows",
+        ],
+        "DEFAULT": [
+            "backend-linux",
+        ],
+    }),
     env = {
         "CARGO_CRATE_NAME": "acquisition_writer",
         "CARGO_MANIFEST_DIR": "crates/jackstay",
@@ -1014,10 +1122,16 @@ rust_test(
     crate_root = "crates/jackstay/tests/affordances_ffi.rs",
     edition = "2024",
     features = [
-        "backend-linux",
         "backend-macos",
-        "backend-windows",
-    ],
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "backend-windows",
+        ],
+        "DEFAULT": [
+            "backend-linux",
+        ],
+    }),
     env = {
         "CARGO_CRATE_NAME": "affordances_ffi",
         "CARGO_MANIFEST_DIR": "crates/jackstay",
@@ -1073,10 +1187,16 @@ rust_test(
     crate_root = "crates/jackstay/tests/handshake.rs",
     edition = "2024",
     features = [
-        "backend-linux",
         "backend-macos",
-        "backend-windows",
-    ],
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "backend-windows",
+        ],
+        "DEFAULT": [
+            "backend-linux",
+        ],
+    }),
     env = {
         "CARGO_CRATE_NAME": "handshake",
         "CARGO_MANIFEST_DIR": "crates/jackstay",
@@ -1132,10 +1252,16 @@ rust_test(
     crate_root = "crates/jackstay/tests/handshake_ffi.rs",
     edition = "2024",
     features = [
-        "backend-linux",
         "backend-macos",
-        "backend-windows",
-    ],
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "backend-windows",
+        ],
+        "DEFAULT": [
+            "backend-linux",
+        ],
+    }),
     env = {
         "CARGO_CRATE_NAME": "handshake_ffi",
         "CARGO_MANIFEST_DIR": "crates/jackstay",
@@ -1191,10 +1317,16 @@ rust_test(
     crate_root = "crates/jackstay/tests/input_ffi.rs",
     edition = "2024",
     features = [
-        "backend-linux",
         "backend-macos",
-        "backend-windows",
-    ],
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "backend-windows",
+        ],
+        "DEFAULT": [
+            "backend-linux",
+        ],
+    }),
     env = {
         "CARGO_CRATE_NAME": "input_ffi",
         "CARGO_MANIFEST_DIR": "crates/jackstay",
@@ -1250,10 +1382,16 @@ rust_test(
     crate_root = "crates/jackstay/tests/input_sessions.rs",
     edition = "2024",
     features = [
-        "backend-linux",
         "backend-macos",
-        "backend-windows",
-    ],
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "backend-windows",
+        ],
+        "DEFAULT": [
+            "backend-linux",
+        ],
+    }),
     env = {
         "CARGO_CRATE_NAME": "input_sessions",
         "CARGO_MANIFEST_DIR": "crates/jackstay",
@@ -1309,10 +1447,16 @@ rust_test(
     crate_root = "crates/jackstay/tests/input_transport.rs",
     edition = "2024",
     features = [
-        "backend-linux",
         "backend-macos",
-        "backend-windows",
-    ],
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "backend-windows",
+        ],
+        "DEFAULT": [
+            "backend-linux",
+        ],
+    }),
     env = {
         "CARGO_CRATE_NAME": "input_transport",
         "CARGO_MANIFEST_DIR": "crates/jackstay",
@@ -1368,10 +1512,16 @@ rust_test(
     crate_root = "crates/jackstay/tests/local_ffi_process.rs",
     edition = "2024",
     features = [
-        "backend-linux",
         "backend-macos",
-        "backend-windows",
-    ],
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "backend-windows",
+        ],
+        "DEFAULT": [
+            "backend-linux",
+        ],
+    }),
     env = {
         "CARGO_CRATE_NAME": "local_ffi_process",
         "CARGO_MANIFEST_DIR": "crates/jackstay",
@@ -1427,10 +1577,16 @@ rust_test(
     crate_root = "crates/jackstay/tests/native_arena_macos.rs",
     edition = "2024",
     features = [
-        "backend-linux",
         "backend-macos",
-        "backend-windows",
-    ],
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "backend-windows",
+        ],
+        "DEFAULT": [
+            "backend-linux",
+        ],
+    }),
     env = {
         "CARGO_CRATE_NAME": "native_arena_macos",
         "CARGO_MANIFEST_DIR": "crates/jackstay",
@@ -1486,10 +1642,16 @@ rust_test(
     crate_root = "crates/jackstay/tests/native_arena_windows.rs",
     edition = "2024",
     features = [
-        "backend-linux",
         "backend-macos",
-        "backend-windows",
-    ],
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "backend-windows",
+        ],
+        "DEFAULT": [
+            "backend-linux",
+        ],
+    }),
     env = {
         "CARGO_CRATE_NAME": "native_arena_windows",
         "CARGO_MANIFEST_DIR": "crates/jackstay",
@@ -1545,10 +1707,16 @@ rust_test(
     crate_root = "crates/jackstay/tests/native_arena_windows_process.rs",
     edition = "2024",
     features = [
-        "backend-linux",
         "backend-macos",
-        "backend-windows",
-    ],
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "backend-windows",
+        ],
+        "DEFAULT": [
+            "backend-linux",
+        ],
+    }),
     env = {
         "CARGO_CRATE_NAME": "native_arena_windows_process",
         "CARGO_MANIFEST_DIR": "crates/jackstay",
@@ -1604,10 +1772,16 @@ rust_test(
     crate_root = "crates/jackstay/tests/native_arena_xpc.rs",
     edition = "2024",
     features = [
-        "backend-linux",
         "backend-macos",
-        "backend-windows",
-    ],
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "backend-windows",
+        ],
+        "DEFAULT": [
+            "backend-linux",
+        ],
+    }),
     env = {
         "CARGO_CRATE_NAME": "native_arena_xpc",
         "CARGO_MANIFEST_DIR": "crates/jackstay",
@@ -1663,10 +1837,16 @@ rust_test(
     crate_root = "crates/jackstay/tests/native_arena_xpc_process.rs",
     edition = "2024",
     features = [
-        "backend-linux",
         "backend-macos",
-        "backend-windows",
-    ],
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "backend-windows",
+        ],
+        "DEFAULT": [
+            "backend-linux",
+        ],
+    }),
     env = {
         "CARGO_CRATE_NAME": "native_arena_xpc_process",
         "CARGO_MANIFEST_DIR": "crates/jackstay",
@@ -1722,10 +1902,16 @@ rust_test(
     crate_root = "crates/jackstay/tests/playback.rs",
     edition = "2024",
     features = [
-        "backend-linux",
         "backend-macos",
-        "backend-windows",
-    ],
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "backend-windows",
+        ],
+        "DEFAULT": [
+            "backend-linux",
+        ],
+    }),
     env = {
         "CARGO_CRATE_NAME": "playback",
         "CARGO_MANIFEST_DIR": "crates/jackstay",
@@ -1781,10 +1967,16 @@ rust_test(
     crate_root = "crates/jackstay/tests/playback_ffi.rs",
     edition = "2024",
     features = [
-        "backend-linux",
         "backend-macos",
-        "backend-windows",
-    ],
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "backend-windows",
+        ],
+        "DEFAULT": [
+            "backend-linux",
+        ],
+    }),
     env = {
         "CARGO_CRATE_NAME": "playback_ffi",
         "CARGO_MANIFEST_DIR": "crates/jackstay",
@@ -1840,10 +2032,16 @@ rust_test(
     crate_root = "crates/jackstay/tests/recording.rs",
     edition = "2024",
     features = [
-        "backend-linux",
         "backend-macos",
-        "backend-windows",
-    ],
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "backend-windows",
+        ],
+        "DEFAULT": [
+            "backend-linux",
+        ],
+    }),
     env = {
         "CARGO_CRATE_NAME": "recording",
         "CARGO_MANIFEST_DIR": "crates/jackstay",
@@ -1899,10 +2097,16 @@ rust_test(
     crate_root = "crates/jackstay/tests/scroll_metadata.rs",
     edition = "2024",
     features = [
-        "backend-linux",
         "backend-macos",
-        "backend-windows",
-    ],
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "backend-windows",
+        ],
+        "DEFAULT": [
+            "backend-linux",
+        ],
+    }),
     env = {
         "CARGO_CRATE_NAME": "scroll_metadata",
         "CARGO_MANIFEST_DIR": "crates/jackstay",
@@ -1958,10 +2162,16 @@ rust_test(
     crate_root = "crates/jackstay/tests/swift_bindings.rs",
     edition = "2024",
     features = [
-        "backend-linux",
         "backend-macos",
-        "backend-windows",
-    ],
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "backend-windows",
+        ],
+        "DEFAULT": [
+            "backend-linux",
+        ],
+    }),
     env = {
         "CARGO_CRATE_NAME": "swift_bindings",
         "CARGO_MANIFEST_DIR": "crates/jackstay",
@@ -2017,10 +2227,16 @@ rust_test(
     crate_root = "crates/jackstay/tests/wgc_capture_windows.rs",
     edition = "2024",
     features = [
-        "backend-linux",
         "backend-macos",
-        "backend-windows",
-    ],
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "backend-windows",
+        ],
+        "DEFAULT": [
+            "backend-linux",
+        ],
+    }),
     env = {
         "CARGO_CRATE_NAME": "wgc_capture_windows",
         "CARGO_MANIFEST_DIR": "crates/jackstay",
