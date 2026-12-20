@@ -55,6 +55,10 @@ struct FluidPasses {
 
 mod shadows;
 mod plan;
+#[cfg(test)]
+mod resolve_test;
+#[cfg(all(test, feature = "performance"))]
+mod race_test;
 use plan::{Step, WaterTargets};
 mod adaptive;
 use shadows::bindings;
@@ -312,7 +316,43 @@ impl Composition {
     }
 }
 
+/// Sparse overrides for a view in a composition. Unset fields inherit the scene.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ViewFinish {
+    pub panels: [Option<crate::Panel>; 2],
+    pub grading: Option<[f32; 4]>,
+}
+
+struct Resolve {
+    lighting: Frame,
+    station: Option<u32>,
+    coverage: [u32; 4],
+}
+
+impl Resolve {
+    fn new(mut lighting: Frame, station: Option<u32>, coverage: [u32; 4]) -> Self {
+        // Only develop() and reveal() consume these. The uploaded frame keeps
+        // the actual values, including on a cache hit.
+        lighting.grade = [0.; 4];
+        lighting.aperture = [0.; 4];
+        lighting.crop = [0.; 4];
+        Self { lighting, station, coverage }
+    }
+
+    fn serves(&self, next: &Self) -> bool {
+        let [x, y, w, h] = self.coverage;
+        let [a, b, u, v] = next.coverage;
+        // Velocity-dependent taps can reach beyond the usual bloom margin.
+        let covered = self.coverage == next.coverage || (next.lighting.motion[1] == 0.
+            && x <= a && y <= b && x + w >= a + u && y + h >= b + v);
+        covered && self.station == next.station
+            && bytemuck::bytes_of(&self.lighting) == bytemuck::bytes_of(&next.lighting)
+    }
+}
+
 pub struct Renderer {
+    /// First and second shots, independent of observer submission order.
+    pub finishes: [ViewFinish; 2],
     pub livery: crate::Livery,
     pub grade: crate::Grade,
     pub panels: [Option<crate::Panel>; 2],
@@ -345,6 +385,8 @@ pub struct Renderer {
     facing_filter: Sampler,
     shadow_layouts: Vec<(BindGroupLayout, usize)>,
     resolved_reuses: u64,
+    #[cfg(test)]
+    force_fresh: bool,
     rails: [Option<crate::rail::Rail>; 2],
     offsets: Buffer,
     parts: Parts,
@@ -381,12 +423,18 @@ pub struct Renderer {
 }
 
 struct Views {
-    // A different-sized monitor can't overwrite this attachment. Keep the
-    // exact uniforms and caster selection for its most recent full resolve.
-    resolved: Option<(Frame, Option<u32>)>,
+    image: Box<OpticalImage>,
+    // A second lens needs only its resolved colour. All scratch attachments
+    // remain shared, including multisample colour, depth and water targets.
+    spare: Option<Box<OpticalImage>>,
+    evicted: Option<Resolve>,
     water: Option<WaterTargets>,
     ms_depth: TextureView,
     ms_color: TextureView,
+}
+
+struct OpticalImage {
+    resolved: Option<Resolve>,
     lit: TextureView,
     develop: BindGroup,
     reveal: BindGroup,
@@ -419,16 +467,61 @@ fn inputs(d: &Device, pass: &Pass, filter: &Sampler, views: &[&TextureView]) -> 
     })
 }
 
-impl Views {
+impl OpticalImage {
     fn new(d: &Device, w: u32, h: u32, finish: &Pass, reveal: &Pass) -> Self {
         let lit = texture(d, w, h, HDR);
         let filter = linear_filter(d);
         Self {
             resolved: None,
-            water: None,
             develop: inputs(d, finish, &filter, &[&lit]),
             reveal: inputs(d, reveal, &filter, &[&lit]),
             lit,
+        }
+    }
+
+    fn serves(&self, key: &Resolve) -> bool {
+        self.resolved.as_ref().is_some_and(|prior| prior.serves(key))
+    }
+}
+
+impl Views {
+    fn invalidate(&mut self) {
+        self.image.resolved = None;
+        self.evicted = None;
+        if let Some(spare) = &mut self.spare {
+            spare.resolved = None;
+        }
+    }
+
+    // Learn demand from A,B,A within one prepared scene. Ordinary A,B splits
+    // and one-shot camera changes never allocate a second image. The first
+    // return to A redraws it while retaining B for the next consumer.
+    fn select(&mut self, key: Resolve, allocate: impl FnOnce() -> OpticalImage) -> bool {
+        if self.image.serves(&key) {
+            return true;
+        }
+        if self.evicted.as_ref().is_some_and(|old| old.serves(&key)) {
+            self.spare = Some(Box::new(allocate()));
+            self.evicted = None;
+        }
+        if let Some(spare) = &mut self.spare {
+            std::mem::swap(&mut self.image, spare);
+            if self.image.serves(&key) {
+                return true;
+            }
+        } else {
+            self.evicted = self.image.resolved.take();
+        }
+        self.image.resolved = Some(key);
+        false
+    }
+
+    fn new(d: &Device, w: u32, h: u32, finish: &Pass, reveal: &Pass) -> Self {
+        Self {
+            image: Box::new(OpticalImage::new(d, w, h, finish, reveal)),
+            spare: None,
+            evicted: None,
+            water: None,
             ms_depth: attachment(d, w, h, DEPTH, AA),
             ms_color: attachment(d, w, h, HDR, AA),
         }
@@ -501,9 +594,9 @@ impl Renderer {
     }
 
     fn invalidate_resolves(&mut self) {
-        self.views.resolved = None;
+        self.views.invalidate();
         if let Some(other) = &mut self.audience {
-            other.resolved = None;
+            other.invalidate();
         }
     }
 
@@ -725,6 +818,7 @@ impl Renderer {
         Self {
             #[cfg(feature = "pass-timing")]
             timing: None,
+            finishes: Default::default(),
             livery: crate::Livery::configured(),
             grade: crate::Grade::configured(),
             panels: [None; 2],
@@ -795,6 +889,8 @@ impl Renderer {
             facing_filter,
             shadow_layouts,
             resolved_reuses: 0,
+            #[cfg(test)]
+            force_fresh: false,
             // Instance zero is the world origin. wgpu initializes it to zero.
             rails: [None, None],
             offsets: buffer(device, parts::STRIDE, BufferUsages::VERTEX),
@@ -885,7 +981,7 @@ impl Renderer {
         }
         match layout {
             Composition::Single { camera, original } => self.encode(
-                d, q, e, target, size, frame, camera, original, secondary, None, None, None,
+                d, q, e, target, size, frame, camera, original, self.finishes[0], secondary, None, None, None,
             ),
             Composition::Reveal {
                 cameras,
@@ -904,6 +1000,7 @@ impl Renderer {
                         frame,
                         cameras[0],
                         false,
+                        self.finishes[0],
                         secondary,
                         None,
                         arriving.then_some(Mask {
@@ -924,6 +1021,7 @@ impl Renderer {
                         frame,
                         cameras[1],
                         false,
+                        self.finishes[1],
                         secondary,
                         None,
                         outgoing.then_some(Mask {
@@ -964,6 +1062,7 @@ impl Renderer {
                         frame,
                         camera,
                         false,
+                        self.finishes[i],
                         secondary,
                         Some((origin, span)),
                         None,
@@ -1117,6 +1216,8 @@ impl Renderer {
 
     pub fn release_audience(&mut self) {
         self.shadows.release();
+        self.views.spare = None;
+        self.views.evicted = None;
         self.audience = None;
     }
 
@@ -1155,6 +1256,7 @@ impl Renderer {
         frame: Prepared,
         camera: Camera,
         original: bool,
+        finish: ViewFinish,
         secondary: bool,
         viewport: Option<([u32; 2], [u32; 2])>,
         aperture: Option<Mask>,
@@ -1196,10 +1298,9 @@ impl Renderer {
         } else {
             None
         };
-        let full = study.is_none()
-            && anchor.is_none()
-            && aperture.is_none()
-            && viewport.is_none();
+        let cacheable = study.is_none() && anchor.is_none();
+        #[cfg(test)]
+        let cacheable = cacheable && !self.force_fresh;
         let output = [w, h];
         let aspect = w as f32 / h as f32;
         // Preserve split-panel pixel crops and study registration. The final
@@ -1209,7 +1310,7 @@ impl Renderer {
             .map_or(output, |a| a.extent(output));
         let [sw, sh] = if viewport.is_none() { [w, h] } else { [sw, sh] };
         let matches = |v: &Views| {
-            let size = v.lit.texture().size();
+            let size = v.image.lit.texture().size();
             (size.width, size.height) == (w, h)
         };
         // Camera order can change each tick. Keep both scratch sizes warm
@@ -1235,7 +1336,7 @@ impl Renderer {
         let light = lh::proj::directx::orthographic(-22., 22., -15., 15., 1., 85.)
             * lh::view::look_at_mat4(center + sun * 42., center, Vec3::Y);
         let [a, b] = self.livery.panels();
-        let panels = [self.panels[0].or(a), self.panels[1].or(b)];
+        let panels = [finish.panels[0].or(self.panels[0]).or(a), finish.panels[1].or(self.panels[1]).or(b)];
         // Queue writes precede all encoded work. Only the first lens can
         // write directly. Later lenses switch uniforms on the GPU timeline.
         let staged = secondary || continuation;
@@ -1254,7 +1355,7 @@ impl Renderer {
             surface: panels.map(|p| p.map_or([0.; 4], |p| p.surface)),
             detail: panels.map(|p| p.map_or([0.; 4], |p| [p.detail[0], p.detail[1], 0., 0.])),
             equipment_finish: self.equipment_finish,
-            grade: self.grading.unwrap_or_else(|| self.grade.uniform()),
+            grade: finish.grading.or(self.grading).unwrap_or_else(|| self.grade.uniform()),
             patch: study.map_or([0.; 4], |s| s.controls),
             shaft: lighting.shaft,
             crop,
@@ -1292,14 +1393,24 @@ impl Renderer {
         if needs_water {
             v.water.get_or_insert_with(|| WaterTargets::new(d, w, h, &self.surface));
         }
-        let reuse = full
-            && v.resolved.as_ref().is_some_and(|(previous, selected)| {
-                *selected == station && bytemuck::bytes_of(previous) == bytemuck::bytes_of(&uniform)
-            });
+        // Keep the cache footprint identical to the actual world scissor.
+        let margin = if lighting.speed > 0. { 64 } else { 8 };
+        let coverage = if let Some(mask) = aperture.filter(|m| m.incoming && lighting.speed == 0.) {
+            mask.bounds(w, h, margin)
+        } else {
+            let x = ((w - sw) / 2).saturating_sub(margin);
+            let y = ((h - sh) / 2).saturating_sub(margin);
+            [x, y, w - 2 * x, h - 2 * y]
+        };
+        let key = Resolve::new(uniform, station, coverage);
+        let reuse = if cacheable {
+            v.select(key, || OpticalImage::new(d, w, h, &self.finish, &self.reveal))
+        } else {
+            v.invalidate();
+            false
+        };
         if reuse {
             self.resolved_reuses += 1;
-        } else {
-            v.resolved = full.then_some((uniform, station));
         }
         q.write_buffer(
             if staged {
@@ -1367,7 +1478,7 @@ impl Renderer {
             let colors = [color.map(|view| RenderPassColorAttachment {
                 view,
                 depth_slice: None,
-                resolve_target: world.then_some(&v.lit),
+                resolve_target: world.then_some(&v.image.lit),
                 ops: Operations {
                     load: if continuation && depth.is_none() {
                         LoadOp::Load
@@ -1423,9 +1534,9 @@ impl Renderer {
                 r.set_bind_group(
                     1,
                     if aperture.is_some() {
-                        &v.reveal
+                        &v.image.reveal
                     } else {
-                        &v.develop
+                        &v.image.develop
                     },
                     &[],
                 );
@@ -1435,15 +1546,8 @@ impl Renderer {
             if world {
                 // Only the final lens is cropped. Reflected and refracted rays
                 // still need the full source images. Leave room for bloom and flow.
-                let margin = if lighting.speed > 0. { 64 } else { 8 };
-                let x = ((w - sw) / 2).saturating_sub(margin);
-                let y = ((h - sh) / 2).saturating_sub(margin);
-                if let Some(mask) = incoming.filter(|_| lighting.speed == 0.) {
-                    let [x, y, width, height] = mask.bounds(w, h, margin);
-                    r.set_scissor_rect(x, y, width, height);
-                } else {
-                    r.set_scissor_rect(x, y, w - 2 * x, h - 2 * y);
-                }
+                let [x, y, width, height] = coverage;
+                r.set_scissor_rect(x, y, width, height);
                 #[cfg(feature = "pass-timing")]
                 if omitted("Prism pixel") {
                     // Keep geometry and attachments, restrict world fragments.
