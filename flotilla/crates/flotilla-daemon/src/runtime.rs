@@ -544,9 +544,11 @@ impl DaemonRuntime {
                 tasks.push(spawn_manifest_reconciler_task(
                     Arc::clone(&daemon),
                     options.namespace.clone(),
-                    manifests,
-                    named_fleet.clone(),
-                    crate::resource_manifest::manifest_follow_cache(config.state_dir().as_path()),
+                    tasks::ManifestSource {
+                        manifests,
+                        fleet: named_fleet.clone(),
+                        follow_cache: crate::resource_manifest::manifest_follow_cache(config.state_dir().as_path()),
+                    },
                     MANIFEST_RECONCILE_INTERVAL,
                     options.controller_supervision.clone(),
                     runtime_health.clone(),
