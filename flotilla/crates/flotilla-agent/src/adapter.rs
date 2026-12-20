@@ -475,7 +475,17 @@ pub fn append_convoy_work_context(
     if !credential_scopes.is_empty() {
         content.push_str("- Minted credential repository scope:\n");
         for (credential, scope) in credential_scopes {
-            content.push_str(&format!("  - `{credential}`:\n"));
+            if credential.ends_with(flotilla_resources::ISSUE_TRACKER_CREDENTIAL_SUFFIX) {
+                // The issues-only token for the crew's own tracker when its issue lives outside the code
+                // repositories (#4949). It is no code scope: the stall rule below does not apply to it.
+                content.push_str(&format!(
+                    "  - `{credential}` (issues-only; permissions: issues: write, metadata: read): for the crew's own issue tracker. \
+                     Commenting on and labelling the crew's issue with it is expected; it cannot push or open pull requests, and it \
+                     does not count as a code scope for the access check above:\n"
+                ));
+            } else {
+                content.push_str(&format!("  - `{credential}`:\n"));
+            }
             for repo_ref in scope {
                 let repository = convoy.spec.repositories.iter().find(|repository| &repository.repo_ref == repo_ref);
                 match repository {
@@ -1394,11 +1404,19 @@ pub struct Harness {
     pub binary: &'static str,
 }
 
+/// The adapters whose harness binary discovery looks for by default.
+const PROBED_ADAPTERS: [&str; 2] = ["claude-code", "codex"];
+
+/// Whether `binary` is a built-in harness's executable, so a probe of the harnesses looks for it.
+pub fn is_harness_binary(binary: &str) -> bool {
+    PROBED_ADAPTERS.into_iter().any(|adapter| harness_binary(adapter) == Some(binary))
+}
+
 /// The built-in harnesses, each running its [`harness_binary`], and the canary's where
 /// `env` enables it, as discovery does.
 pub fn built_in_harnesses(env: &dyn flotilla_provider_runtime::EnvVars) -> impl Iterator<Item = Harness> {
     let canary = (env.get(FLEET_CANARY_ENV).as_deref() == Some("1")).then_some(fleet_canary::HARNESS);
-    ["claude-code", "codex"].into_iter().filter_map(|adapter| Some(Harness { adapter, binary: harness_binary(adapter)? })).chain(canary)
+    PROBED_ADAPTERS.into_iter().filter_map(|adapter| Some(Harness { adapter, binary: harness_binary(adapter)? })).chain(canary)
 }
 
 /// Enables the credential-free canary adapter.
@@ -2286,6 +2304,30 @@ mod tests {
         assert!(content.contains("  - `github-app`:\n    - `repo_widgets` — https://github.com/flotilla-org/flotilla"));
         assert!(content.contains("- Bound pull request: `#1071` — Existing pull request (`repo_widgets`)"));
         assert!(content.contains("First issue body.\n\nSource-qualified reference: `https://github.com` / `flotilla-org/flotilla` / `810`"));
+    }
+
+    // #4949: a cross-repository issue's crew holds an issues-only token; the brief says its issue writes are expected.
+    #[test]
+    fn work_context_lists_issues_only_credential_beside_code_credential() {
+        let (convoy, repo_ref) = convoy_brief_fixture();
+        let tracker = RepositoryKey("repo_wheelhouse".to_string());
+        let mut content = String::new();
+        append_convoy_work_context(
+            &mut content,
+            &convoy,
+            std::slice::from_ref(&repo_ref),
+            &BTreeMap::from([
+                ("github-crew-pr".to_string(), BTreeSet::from([repo_ref.clone()])),
+                ("github-crew-pr#issues".to_string(), BTreeSet::from([tracker])),
+            ]),
+            None,
+        );
+
+        assert!(content.contains("  - `github-crew-pr`:\n    - `repo_widgets` — https://github.com/flotilla-org/flotilla"));
+        assert!(content.contains("  - `github-crew-pr#issues` (issues-only; permissions: issues: write, metadata: read)"));
+        assert!(content.contains("Commenting on and labelling the crew's issue with it is expected"));
+        assert!(content.contains("does not count as a code scope"));
+        assert!(content.contains("    - `repo_wheelhouse`\n"));
     }
 
     // #3966: a multi-repository vessel's work directory is a plain parent, so the brief names each checkout.
