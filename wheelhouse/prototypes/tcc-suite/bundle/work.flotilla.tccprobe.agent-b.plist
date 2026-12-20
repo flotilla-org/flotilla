@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>work.flotilla.tccprobe.agent-b</string>
+  <key>BundleProgram</key><string>Contents/Helpers/TCCProbeAgent.app/Contents/MacOS/probe-agent</string>
+  <key>AssociatedBundleIdentifiers</key><array><string>work.flotilla.tccprobe</string></array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>TCCPROBE_VARIANT</key><string>B</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>StartInterval</key><integer>60</integer>
+</dict>
+</plist>
