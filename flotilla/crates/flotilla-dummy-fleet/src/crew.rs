@@ -76,6 +76,8 @@ pub enum CrewScript {
     /// A standing governor: it resumes each stalled crew a supervision turn hands it, and runs
     /// until its convoy is stopped.
     Supervisor,
+    /// A task's worker (#4968): it puts a Markdown report and submits it to its `report` promise.
+    Reporter,
 }
 
 impl CrewScript {
@@ -131,6 +133,7 @@ impl CrewScript {
                 },
             },
             "supervisor" => Self::Supervisor,
+            "reporter" => Self::Reporter,
             other => return Err(format!("unknown dummy script `{other}`")),
         };
         match parameters.keys().next() {
@@ -158,6 +161,7 @@ impl CrewScript {
             Self::Responder { reply_to } => format!("responder reply={reply_to}"),
             Self::Governor { aide, turns } => format!("governor aide={aide} turns={turns}"),
             Self::Supervisor => "supervisor".into(),
+            Self::Reporter => "reporter".into(),
         }
     }
 }
@@ -245,7 +249,7 @@ impl CrewIdentity {
         }
     }
 
-    fn context(&self) -> CrewCommandContext {
+    pub(crate) fn context(&self) -> CrewCommandContext {
         CrewCommandContext {
             crew_id: Some(self.crew_id.clone()),
             namespace: Some(self.namespace.clone()),
@@ -381,6 +385,7 @@ impl Crew {
         match act {
             Act::Command(action) => self.fleet.execute(&link, action).await,
             Act::PublishLedger(body) => self.fleet.publish_ledger(&link, &body).await,
+            Act::PublishReport(body) => self.fleet.publish_report(&link, &body).await,
         }
     }
 
@@ -422,6 +427,7 @@ impl Crew {
                 CrewScript::Responder { reply_to } => self.respond(&reply_to).await,
                 CrewScript::Governor { aide, turns } => self.govern(&aide, turns).await,
                 CrewScript::Supervisor => self.supervise().await,
+                CrewScript::Reporter => self.report_findings().await,
             },
         };
         if matches!(ending, Some(Ending::Failed)) {
@@ -552,6 +558,15 @@ impl Crew {
             }
         }
         self.settle_promises().await
+    }
+
+    /// Put the task's report and submit it; the daemon keeps the promise.
+    async fn report_findings(&mut self) -> Option<Ending> {
+        let body = format!("# Report\n\nThe dummy script for {} found what it was asked to find at `src/lib.rs:1`.\n", self.identity.role);
+        self.persist(Act::PublishReport(body)).await?;
+        self.count(Counter::CrewsCompleted);
+        self.script_finished = true;
+        Some(Ending::Completed)
     }
 
     async fn respond(&mut self, reply_to: &str) -> Option<Ending> {
@@ -873,6 +888,8 @@ const MAX_HOOKS_PER_TURN: u32 = 1_000;
 enum Act {
     Command(CommandAction),
     PublishLedger(String),
+    /// A report put and submitted to the role's `report` promise.
+    PublishReport(String),
 }
 
 impl From<CommandAction> for Act {

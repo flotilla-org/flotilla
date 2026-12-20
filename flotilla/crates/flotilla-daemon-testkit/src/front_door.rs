@@ -133,8 +133,19 @@ pub fn install_socket_doors(daemon: &Arc<InProcessDaemon>, doors: HashMap<String
 /// `flotilla convoy abandon` and `convoy resume --prompt` do for an operator on this host, and
 /// returns the answer's status and JSON body.
 pub async fn invoke_verb(socket: &std::path::Path, verb: &str, subject: &str, params: serde_json::Value) -> (u16, serde_json::Value) {
+    invoke_verb_as(socket, verb, subject, params, &uuid::Uuid::new_v4().to_string()).await
+}
+
+/// [`invoke_verb`] under the caller's `invocation` id, as a caller repeating an invocation sends it.
+pub async fn invoke_verb_as(
+    socket: &std::path::Path,
+    verb: &str,
+    subject: &str,
+    params: serde_json::Value,
+    invocation: &str,
+) -> (u16, serde_json::Value) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let invocation = serde_json::json!({ "invocation": uuid::Uuid::new_v4().to_string(), "subjects": [subject], "params": params });
+    let invocation = serde_json::json!({ "invocation": invocation, "subjects": [subject], "params": params });
     let body = serde_json::to_vec(&invocation).expect("an invocation is JSON");
     let stream = tokio::net::UnixStream::connect(socket).await.expect("connect to the main socket");
     let mut stream = flotilla_transport::traffic::Tracked::new(stream);
