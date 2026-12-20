@@ -4,6 +4,10 @@ This repository holds twelve projects, one per top-level directory, built by one
 workspace at the root and, beside it, by Buck2. The move into one tree is tracked in
 flotilla-org/flotilla#4791.
 
+For work on adding or replacing components in running applications, see the
+[live composition proposal](docs/live-composition.md) for cross-project dependencies,
+experiments and open questions.
+
 ## Projects
 
 Before changing files in a project, read its agent doc. Where a project has none, read its
