@@ -18,6 +18,8 @@ pub struct Tile {
     current: u32,
     attention: u32,
     summary_count: u32,
+    label_bottom: f32,
+    cluster: u64,
 }
 const MAX: usize = 512;
 #[derive(Clone)]
@@ -72,10 +74,27 @@ fn worker(jobs: Receiver<Scene>, out: SyncSender<(u64, Texture)>) -> Result<(), 
             let [x, y, r, b] = t.rect;
             let p = v(((x + r) * 0.5 - 0.5) * w, 0., (0.5 - (y + b) * 0.5) * h);
             let size = [(r - x) * w, (b - y) * h];
+            // Tint the actual label cell, so split rows never span unrelated tiles.
+            let hue = (t.cluster % 360) as f32 * std::f32::consts::TAU / 360.;
+            let colour = v(hue.cos(), (hue - 2.094).cos(), (hue + 2.094).cos()) * 0.5 + Vec3::splat(0.5);
+            if t.label_bottom > b {
+                let depth = (t.label_bottom - b) * h;
+                slab(
+                    &mut mesh,
+                    p - Vec3::Y * 0.052 - Vec3::Z * ((size[1] + depth) * 0.5),
+                    size[0] * 1.035,
+                    depth,
+                    0.01,
+                    colour * 0.055 + Vec3::splat(0.009),
+                    0.,
+                );
+            }
             let accent = if t.attention != 0 {
                 v(1., 0.27, 0.03)
             } else if t.current != 0 {
                 v(0.03, 0.9, 0.68)
+            } else if t.label_bottom > b || t.summary_count > 1 {
+                colour * 0.48
             } else {
                 [v(0.08, 0.28, 0.6), v(0.32, 0.16, 0.55), v(0.02, 0.32, 0.43)][(t.group % 3) as usize]
             };

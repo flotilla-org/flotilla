@@ -34,8 +34,8 @@ uishell_overview_benchmark_init(CmdLine *cmd)
   b->directory = cmd_line_string(cmd, str8_lit("overview_benchmark"));
   if(b->directory.size == 0) { return; }
   b->count = (U32)u64_from_str8(cmd_line_string(cmd, str8_lit("overview_benchmark_count")), 10);
-  if(b->count != 1 && b->count != 16 && b->count != 48)
-  { fprintf(stderr, "overview benchmark count must be 1, 16 or 48\n"); abort_self(2); }
+  if(b->count != 1 && b->count != 16 && b->count != 32 && b->count != 48)
+  { fprintf(stderr, "overview benchmark count must be 1, 16, 32 or 48\n"); abort_self(2); }
 #if !OS_MAC
   fprintf(stderr, "overview benchmark native resize currently requires macOS\n");
   abort_self(2);

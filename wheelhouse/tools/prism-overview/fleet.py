@@ -1,0 +1,83 @@
+"""Exercise the original HTML fleet through the native overview and audit its rendered frames."""
+import ast
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+root = Path(sys.argv[1]).resolve()
+docs = Path('docs/design')
+grid = (docs / 'overview-grid-prototype.html').read_text()
+camera = (docs / 'overview-camera-prototype.html').read_text()
+example = ast.literal_eval(grid.split('const EXAMPLE = ', 1)[1].split(';', 1)[0])
+groups = camera.split('const GROUPS = ', 1)[1].split(';', 1)[0]
+groups = ast.literal_eval(re.sub(r'(\w+):', r"'\1':", groups).replace('true', 'True'))
+assert example == [[g['id'], [[c['id'], c['status'], c['vessels']] for c in g['convoys']]] for g in groups]
+assert len(groups) == 4 and sum(len(g['convoys']) for g in groups) == 12
+ids = {}
+
+
+def replay(name, mode, packing, collapsed):
+    rows, expected = [], {}
+    for g, (project, convoys) in enumerate(example):
+        rows.append(([project], 'home', False))
+        expected[g, 0] = (project, project, [(project, 'project', 'home')])
+        for c, (convoy, status, vessels) in enumerate(convoys, 1):
+            rows.append(([project, convoy], status, convoy in collapsed))
+            members = [(convoy, 'convoy', status)]
+            for role, state in vessels:
+                rows.append(([project, convoy, role], state, False))
+                members.append((role, 'vessel', state))
+            expected[g, c] = (project, convoy, members)
+    assert len(rows) == 32
+    run = root / name
+    run.mkdir(parents=True)
+    (run / 'dashboard').mkdir()
+    (run / 'dashboard/id').write_text('benchmark')
+    (run / 'presentation').mkdir()
+    (run / 'presentation/benchmark.wheelhouse').write_text('window:\n{\n size: 1540 980\n}\n')
+    (run / 'project').write_text('')
+    (run / 'user').write_text(f'overview_view_mode: {mode}\noverview_grid_packing: {packing}\noverview_readable_tile_width: 0\n')
+    cmd = ['build/wheelhouse', f'--user:{run}/user', f'--project:{run}/project', f'--dashboard:{run}/dashboard',
+           f'--overview_benchmark:{run}', '--overview_benchmark_count:32', '--overview_benchmark_phase_frames:90']
+    log = run / 'output.log'
+    with log.open('w') as out:
+        subprocess.run(cmd, env=dict(os.environ, WHEELHOUSE_PRISM='1', WHEELHOUSE_PRISM_TRACE='1',
+                                     WH_PROTOTYPE_FLEET=json.dumps(rows)), stdout=out, stderr=subprocess.STDOUT,
+                       check=True, timeout=75)
+    frames = log.read_text().split('Fleet begin\n')[1:]
+    assert frames and len(list(run.glob('phase-*.ppm'))) == 8
+    matched = False
+    for frame in frames:
+        clusters, tiles = {}, {}
+        for line in frame.split('Prism Metal')[0].splitlines():
+            if not line.startswith('Fleet '):
+                continue
+            _, kind, g, c, *fields = line.split()
+            key = int(g), int(c)
+            if kind == 'cluster':
+                clusters[key] = fields
+            else:
+                tiles.setdefault(key, []).append(fields)
+        assert list(clusters) == list(expected), clusters
+        for key, (project, label, members) in expected.items():
+            head, title, count, attention, opened, current, cid = clusters[key]
+            assert (head, title, int(count)) == (project, label, len(members)), (key, clusters[key])
+            assert int(attention) == sum(status == 'fail' for _, _, status in members)
+            assert ids.setdefault(key, cid) == cid
+            actual = [tuple(t[:3]) for t in tiles.get(key, [])]
+            assert actual == (members if int(opened) else []), (key, actual, members)
+            assert not int(current) or int(opened)
+        assert len(set(ids.values())) == 16
+        if {c[1] for c in clusters.values() if c[4] == '0'} == collapsed:
+            matched = True
+    assert matched
+    print(name, len(frames), 'imports verified, closed', sorted(collapsed), flush=True)
+
+
+manual = {c['id'] for g in groups for c in g['convoys'] if c.get('collapsed')}
+replay('rows', 'rows', 'shelves', manual)
+replay('shelves', 'grid', 'shelves', {c for c in manual if c.startswith('vessel-delivery')})
+replay('treemap', 'grid', 'treemap', set())

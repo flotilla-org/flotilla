@@ -98,7 +98,9 @@ if [ -n "${wheelhouse+x}" ]; then
   # AccessKit (#948) is on unless WHEELHOUSE_ACCESSKIT=0.
   accesskit_package=''
   if [ "${WHEELHOUSE_ACCESSKIT:-1}" != "0" ]; then accesskit_package='-p wheelhouse-accesskit'; fi
-  cargo build --manifest-path "$core_manifest" -p wheelhouse-ffi -p wheelhouse-ingress $accesskit_package -p wheelhouse-git-watcher --locked --target "$core_target" --target-dir "$core_target_dir" $cargo_profile_flags
+  fleet_flags=""
+  if [ "${WHEELHOUSE_FLEET_BUILD:-0}" = "1" ]; then fleet_flags="--features wheelhouse-ffi/overview-fleet"; fi
+  cargo build --manifest-path "$core_manifest" -p wheelhouse-ffi $fleet_flags -p wheelhouse-ingress $accesskit_package -p wheelhouse-git-watcher --locked --target "$core_target" --target-dir "$core_target_dir" $cargo_profile_flags
   core_lib_dir="$core_target_dir/$core_target/$cargo_profile"
   # binnacle.h comes with the binnacle-ffi the core links (#506).
   binnacle_include=$(python3 "$repo_root/tools/binnacle-include.py")

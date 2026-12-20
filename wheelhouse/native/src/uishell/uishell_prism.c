@@ -5,6 +5,8 @@ struct UIShell_PrismTile
   F32 rect[4];
   U64 group;
   U32 current, attention, summary_count;
+  F32 label_bottom;
+  U64 cluster;
 };
 
 extern void *wh_prism_new(void);
@@ -63,9 +65,14 @@ uishell_prism_layer(UIShell_Overview *o, Arena *arena, UI_Box *scene)
     s->prism_disabled = !s->prism;
   }
   if(s->prism_disabled || f->tile_count > 512) { return; }
+  // The ABI indexes clusters within their group, and stores them in group order.
+  if(f->group_count > 512 || f->cluster_count > 512) { return; }
+  U64 *first = push_array(arena, U64, f->group_count);
   U64 count = f->tile_count;
   for(U64 i = 0; i < f->cluster_count; i++)
   {
+    if(f->clusters[i].group >= f->group_count) { return; }
+    if(f->clusters[i].cluster == 0) { first[f->clusters[i].group] = i; }
     if(!f->clusters[i].open) { count++; }
   }
   if(!count || count > 512) { return; }
@@ -78,12 +85,17 @@ uishell_prism_layer(UIShell_Overview *o, Arena *arena, UI_Box *scene)
   {
     const WheelhouseOverviewTile *tile = &f->tiles[i];
     if(tile->group >= f->group_count) { return; }
+    U64 index = first[tile->group] + tile->cluster;
+    if(index >= f->cluster_count) { return; }
+    const WheelhouseOverviewCluster *owner = &f->clusters[index];
+    if(owner->group != tile->group || owner->cluster != tile->cluster) { return; }
     live += tile->view == WHEELHOUSE_ITEM_VIEW_LIVE_PREVIEW;
     cards += tile->view == WHEELHOUSE_ITEM_VIEW_CARD;
     WheelhouseOverviewRect r = tile->rect;
     parts[i] = (UIShell_PrismTile){{(r.x0-bounds.x0)/w, (r.y0-bounds.y0)/h,
                                     (r.x1-bounds.x0)/w, (r.y1-bounds.y0)/h},
-                                   f->groups[tile->group].group_id, tile->current, tile->attention, 0};
+                                   f->groups[tile->group].group_id, tile->current, tile->attention, 0,
+                                   owner->count > 1 ? (tile->label.y1-bounds.y0)/h : 0, owner->cluster_id};
   }
   U64 next = f->tile_count;
   for(U64 i = 0; i < f->cluster_count; i++)
@@ -95,7 +107,7 @@ uishell_prism_layer(UIShell_Overview *o, Arena *arena, UI_Box *scene)
     parts[next++] = (UIShell_PrismTile){{(r.x0-bounds.x0)/w, (r.y0-bounds.y0)/h,
                                          (r.x1-bounds.x0)/w, (r.y1-bounds.y0)/h},
                                         f->groups[cluster->group].group_id, cluster->current,
-                                        cluster->attention != 0, (U32)Min(cluster->count, 8)};
+                                        cluster->attention != 0, (U32)Min(cluster->count, 8), 0, cluster->cluster_id};
   }
   F64 scale = 1536./Max(w,h);
   void *raw = 0;
@@ -120,6 +132,25 @@ uishell_prism_layer(UIShell_Overview *o, Arena *arena, UI_Box *scene)
     s->prism_image = handle;
     if(s->prism_trace && !r_handle_match(handle, r_handle_zero()))
     {
+      if(uishell_overview_benchmark.enabled && uishell_overview_benchmark.count == 32 && getenv("WH_PROTOTYPE_FLEET"))
+      {
+        fprintf(stderr, "Fleet begin\n");
+        for(U64 i = 0; i < f->cluster_count; i++)
+        {
+          const WheelhouseOverviewCluster *c = &f->clusters[i];
+          WheelhouseText head = f->groups[c->group].heading;
+          fprintf(stderr, "Fleet cluster %zu %zu %.*s %.*s %zu %zu %u %u %llu\n",
+                  c->group, c->cluster, (int)head.len, head.data, (int)c->label.len, c->label.data,
+                  c->count, c->attention, c->open, c->current, (unsigned long long)c->cluster_id);
+        }
+        for(U64 i = 0; i < f->tile_count; i++)
+        {
+          const WheelhouseOverviewTile *t = &f->tiles[i];
+          fprintf(stderr, "Fleet tile %zu %zu %.*s %.*s %.*s %u %llu\n", t->group, t->cluster,
+                  (int)t->title.len, t->title.data, (int)t->kind.len, t->kind.data, (int)t->status.len,
+                  t->status.data, t->attention, (unsigned long long)t->item_id);
+        }
+      }
       fprintf(stderr, "Prism Metal tiles=%llu wait_us=%llu frame=%llu\n", (unsigned long long)f->tile_count,
               (unsigned long long)(now_time_us()-s->prism_pending_since), (unsigned long long)rd_state->frame_index);
     }

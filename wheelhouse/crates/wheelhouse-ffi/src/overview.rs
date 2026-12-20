@@ -11,6 +11,8 @@
 //! In rows every tile is 1 high; in a grid the largest are. A point
 //! (x, y) of the scene is at region.x0 + (x - view.x0) / (view.x1 - view.x0)
 //! * region width across, and likewise down.
+#[cfg(feature = "overview-fleet")]
+mod fleet;
 use super::*;
 use binnacle_core::Key;
 use binnacle_group::items::ItemSource;
@@ -227,8 +229,17 @@ pub unsafe extern "C" fn wheelhouse_overview_update(
         if h.overview_revision == Some(snapshot.revision) {
             h.overview.update_unchanged(current(current_workspace), aspect, now_ms);
         } else {
+            let input = entries(&snapshot.surface);
+            #[cfg(feature = "overview-fleet")]
+            let (input, closed) = {
+                let mut input = input;
+                let closed = fleet::apply(&mut input)?;
+                (input, closed)
+            };
             h.overview_revision = Some(snapshot.revision);
-            h.overview.update(entries(&snapshot.surface), current(current_workspace), aspect, now_ms);
+            h.overview.update(input, current(current_workspace), aspect, now_ms);
+            #[cfg(feature = "overview-fleet")]
+            fleet::collapse(&mut h.overview, &closed, now_ms);
         }
         Ok(())
     })

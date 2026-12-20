@@ -81,3 +81,30 @@ The scripted replay runs two separate app processes concurrently. Both use the s
 The separate live test uses 16 real terminal processes with generated output. All final markers arrived and seven captures passed in local/prism/matte-live. The signed binary b8086db6 loaded the updated local dylib 11b91fd4. One sequential pair without screenshots gave active shell p50/p95/max of 2.362/4.294/36.030 ms disabled and 2.458/4.569/39.972 ms enabled. The latter imported in 86.276 ms then 9.444–10.994 ms. This is a spot check. Earlier cold capture saw 1552 ms to first texture and a 90 ms initialization frame. A short replay can end with no Prism texture. Longer observation makes this detectable and does not fix startup.
 
 No personal dashboard was used. Each unplaced workspace makes its own cluster, so this does not verify multi-member stacks, real attention, or the usefulness of many adjacent counts of one. The paired run does not exercise sharing a device between windows in a single process. Next use a representative project tree with mixed attention and compare named summaries with singleton chips.
+
+## Prototype compatibility
+
+Use the original HTML files in docs/design as executable references. From wheelhouse on macOS, with Ghostty set up as above and Chrome installed, run the following in a dedicated worktree. Rebuild the native binary and its Prism library together whenever the internal plate struct changes.
+
+```sh
+WHEELHOUSE_FLEET_BUILD=1 WHEELHOUSE_PRISM_BUILD=1 bash native/build.sh wheelhouse release
+out=$(mktemp -d)
+python3 tools/prism-overview/fleet.py "$out/fleet"
+uv run --with playwright python tools/prism-overview/presentations.py
+cargo test --locked --release -p wheelhouse-ffi --features overview-fleet --lib overview
+cargo test --locked --release -p prism-overview --lib -- --nocapture
+```
+
+### Camera and grid (#450)
+
+The driver reads both HTML examples and checks that they agree before adding the paths to 32 scripted workspaces. Four projects have their own workspace each. Twelve convoys and sixteen vessels give sixteen clusters including the four project heads. Failed statuses request attention in this test. The input seam is after sidebar observation and before OverviewWindow grouping. It requires the fixture build, a 32-workspace benchmark and explicit fixture JSON. The sidebar still names the terminals Workspace 1 through 32. This exercises layout, camera and rendering, leaving real sidebar ingestion and actions on the injected entities untested.
+
+The native rows run starts with the camera example's two collapsed convoys. Shelves uses the grid example's one. Treemap opens all. At each matching Metal import we check stable cluster IDs, project and cluster order, visible titles, kinds, statuses, counts and aggregate attention. The current workspace can force a closed cluster open. Each mode passed five imports and captured eight checkpoints locally. Inspect phase-1.ppm. Matching label washes follow cluster identity across wraps. Their hues differ from HTML's name hash. The HTML tuning panel, all packing variants, collapsed workflow text and member status decorations aren't reproduced here.
+
+### Presentations (#967)
+
+The separate comparison opens the original Presentations page and reads the resolved default tree. It treats each item as an open workspace for the native core, preserving the parent paths and supplying implicit project ancestors. It compares group name, cluster label and ordered member IDs per item. It checks for duplicates and omissions. No Prism renderer, live dashboard or selector UI is exercised here.
+
+At d2eee56 the native default matches all 103 convoy, vessel and agent items out of 111. HTML has 25 clusters, native has 27. The six terminal items have a project field but a host parent. They land under Home in the native parent policy. Home and Settings are individual heads where HTML has one missing-project, missing-convoy bucket. The test prints the differences and rejects any mismatch outside terminal and workspace kinds.
+
+The overview currently uses Binnacle's open-item filter and fixed two-level parent policy. The HTML can group by independent fields with missing and multi-value policies. A terminal can belong to a project while staying a child of its host. Keep both facts. Resolve the chosen Structure in the item source and core. Give the renderer the resulting placement identities, aggregates and bounds. Do not infer missing projects from terminal titles or add a second grouping policy to Prism.
