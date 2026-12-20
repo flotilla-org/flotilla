@@ -8,6 +8,20 @@ use flotilla_protocol::{
 };
 use serde_json::{json, Map, Value};
 
+#[cfg(unix)]
+use crate::cli::args::Cli;
+
+/// Invokes `verb` with `invocation` through `POST /verbs/{verb}` on this host's daemon, starting
+/// the daemon first when it is not running, as the command route would.
+#[cfg(unix)]
+pub async fn invoke(cli: &Cli, verb: &str, invocation: &Invocation) -> Result<Invoked, String> {
+    super::connection::connect_daemon(cli).await.map_err(|error| error.to_string())?;
+    let socket = cli.client_paths()?.socket_path;
+    let body = serde_json::to_value(invocation).map_err(|error| format!("{verb} invocation: {error}"))?;
+    let answer = super::daemon_http::post_json(&socket, &format!("/verbs/{verb}"), &body, verb).await?;
+    serde_json::from_value(answer).map_err(|error| format!("{verb} answer: {error}"))
+}
+
 /// The verb `action` is, its subject's address and its parameters; none for any other action.
 pub fn verb_for(action: &CommandAction) -> Option<(&'static str, String, Map<String, Value>)> {
     let (verb, name, params) = match action {

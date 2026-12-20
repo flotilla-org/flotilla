@@ -474,12 +474,7 @@ async fn run_verb(
     invocation: flotilla_protocol::verbs::Invocation,
     format: OutputFormat,
 ) -> Result<()> {
-    // Started here when it is not running, as the command route would start it.
-    connect_daemon(cli).await?;
-    let socket = cli.client_paths().map_err(color_eyre::eyre::Report::msg)?.socket_path;
-    let body = serde_json::to_value(&invocation).expect("an invocation is JSON");
-    let answer = super::daemon_http::post_json(&socket, &format!("/verbs/{verb}"), &body, verb).await;
-    let invoked = match answer.and_then(|answer| serde_json::from_value(answer).map_err(|error| format!("{verb} answer: {error}"))) {
+    let invoked = match super::verbs::invoke(cli, verb, &invocation).await {
         Ok(invoked) => invoked,
         Err(message) => exit_command_error(message, format),
     };

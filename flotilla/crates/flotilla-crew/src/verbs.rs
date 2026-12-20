@@ -1,6 +1,6 @@
 //! The convoy verbs whose effects this crate performs: `convoy.abandon` and `convoy.resume`, each
-//! a thin wrapper over its crew operation, presented by `verbs/convoy.yaml`, and `convoy.start`
-//! on a project, the start a convoy is admitted by, presented by `verbs/project.yaml`. The verb
+//! a thin wrapper over its crew operation, and `convoy.start` on a project, the start a convoy is
+//! admitted by, all presented by `verbs/convoy.yaml`. The verb
 //! route runs a verb at its subject's home, and each runs there as that subject's command. The
 //! operation decides: its refusal is the subject's `refused` outcome, with its reason.
 use std::sync::Arc;
