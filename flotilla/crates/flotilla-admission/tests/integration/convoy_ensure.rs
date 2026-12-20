@@ -159,8 +159,8 @@ async fn ensure_roll_targets_the_running_convoy_home_over_an_explicit_other_host
 }
 
 #[tokio::test]
-async fn explicit_ensure_roll_readmits_current_config_and_retains_the_previous_generation() {
-    ensure_scenarios::explicit_ensure_roll_readmits_current_config_and_retains_the_previous_generation(&Controller).await;
+async fn explicit_ensure_roll_applies_current_config_in_place() {
+    ensure_scenarios::explicit_ensure_roll_applies_current_config_in_place(&Controller).await;
 }
 
 #[tokio::test]

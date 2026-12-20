@@ -1815,22 +1815,54 @@ async fn open_provisioning_lifecycles(
     ))
 }
 
-/// The harness thread launch `launch` of a crew continues (#4742): the one its newest earlier
-/// launch was identified with, where `harness`'s connector says its `shape` resumes. None starts
-/// a new thread, as an unreadable record does: a crew is never kept from launching by it.
+/// The sessions of crew launch `launch` aboard vessel launch `vessel` and of its earlier
+/// launches, oldest first: its session, `<..>-<vessel>-<role>`, as named aboard each launch of its
+/// work in its convoy held here up to `vessel`. Its own session alone where those cannot be read.
+fn session_lineage(reads: &dyn flotilla_resources::lifecycle_reads::LifecycleReads, launch: &str, vessel: &str) -> Vec<String> {
+    let Some((session, _)) = launch.rsplit_once('#') else { return Vec::new() };
+    let own = vec![session.to_owned()];
+    if vessel.is_empty() || !session.contains(vessel) {
+        return own;
+    }
+    let launches = reads.vessels().and_then(|vessels| {
+        let Some(record) = vessels.get(vessel, None)? else { return Ok(Vec::new()) };
+        vessels.launches(&record.convoy, &record.convoy_home, &record.launch_of, None)
+    });
+    let launches = match launches {
+        Ok(launches) => launches,
+        Err(error) => {
+            warn!(%launch, %error, "the crew's earlier vessel launches could not be read; its own session's launches are its earlier ones");
+            return own;
+        }
+    };
+    let Some(at) = launches.iter().position(|record| record.name == vessel) else { return own };
+    launches[..=at].iter().map(|record| session.replacen(vessel, &record.name, 1)).collect()
+}
+
+/// The harness thread launch `launch` of a crew aboard vessel launch `vessel` continues (#4742):
+/// the one its newest earlier launch was identified with, where `harness`'s connector says its
+/// `shape` resumes. Its earlier launches include those aboard its work's earlier vessel launches
+/// in its convoy, as a standing convoy relaunched in place runs them (#4957). None starts a new
+/// thread, as an unreadable record does: a crew is never kept from launching by it.
 async fn earlier_thread(
     daemon: &InProcessDaemon,
     harness: &str,
     shape: &str,
     launch: &str,
+    vessel: &str,
 ) -> Option<flotilla_agent::adapter::ResumedThread> {
     let launcher = flotilla_protocol::agent_choice::launcher(harness)?;
     if !launcher.resumes(&flotilla_agent_connector::ShapeId::new(shape)) {
         return None;
     }
     let sessions = Arc::clone(daemon.message_primitives().sessions());
-    let (named, recorded) = (launch.to_owned(), harness.to_owned());
-    let found = tokio::task::spawn_blocking(move || sessions.earlier_thread(&named, &recorded)).await;
+    let reads = daemon.lifecycle_reads();
+    let (named, recorded, vessel) = (launch.to_owned(), harness.to_owned(), vessel.to_owned());
+    let found = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
+        let lineage = session_lineage(&*reads, &named, &vessel);
+        sessions.earlier_thread_in(&lineage, &named, &recorded)
+    }))
+    .await;
     let earlier = match found {
         Ok(Ok(earlier)) => earlier?,
         Ok(Err(error)) => {

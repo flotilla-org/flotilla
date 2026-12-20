@@ -3074,10 +3074,24 @@ impl InProcessDaemon {
         let typed = flotilla_store::ConvoyName::parse(name);
         let placed = typed.placed_among(&identities)?;
         let selected = flotilla_store::ConvoyName { project: placed.as_deref(), name: typed.name }.select_indices(&identities)?;
+        let homes_of = |selected: &[usize]| {
+            let mut hosts = selected.iter().filter_map(|index| candidates[*index].resource.host.clone()).collect::<Vec<_>>();
+            hosts.sort();
+            hosts.dedup();
+            hosts
+        };
+        // Two homes number their launches apart, so an ended launch at one may share its name with
+        // the open launch at another: a standing role keeps its convoy while a superseded namesake
+        // ended (#4861, #4957). The open one answers to the name.
+        let mut selected = selected;
+        if homes_of(&selected).len() > 1 {
+            let open: Vec<usize> = selected.iter().copied().filter(|index| !identities[*index].terminal).collect();
+            if homes_of(&open).len() == 1 {
+                selected = open;
+            }
+        }
         let record_name = selected.first().map(|index| candidates[*index].resource.name.clone()).unwrap_or_else(|| name.to_string());
-        let mut hosts = selected.into_iter().filter_map(|index| candidates[index].resource.host.clone()).collect::<Vec<_>>();
-        hosts.sort();
-        hosts.dedup();
+        let hosts = homes_of(&selected);
 
         let home = match hosts.as_slice() {
             [] => return Ok(None),
@@ -3097,12 +3111,14 @@ impl InProcessDaemon {
             }
         };
 
-        // The record's home is the origin of the replica this host holds.
-        let replica =
-            self.keyed::<ResourceConvoy>().get_read(&namespace, &record_name).await.ok().and_then(|source| match source.provenance {
+        // The record's home is the origin of the replica this host holds; this host may hold an
+        // ended namesake of its own beside it.
+        let replica = self.keyed::<ResourceConvoy>().get_all(&namespace, &record_name).await.ok().and_then(|sources| {
+            sources.into_iter().find_map(|source| match source.provenance {
                 flotilla_resources::ResourceProvenance::Replica { origin_root, last_synced_at } => Some((origin_root, last_synced_at)),
                 flotilla_resources::ResourceProvenance::Local => None,
-            });
+            })
+        });
         let Some((node_id, last_seen_at)) = replica else {
             return Err(convoy_home_unreachable_message(&namespace, &record_name, &home, None, "this host holds no replica of it"));
         };

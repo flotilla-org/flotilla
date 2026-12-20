@@ -105,6 +105,12 @@ fn admitted_config(convoy: &ResourceObject<ResourceConvoy>) -> Result<String, St
     Ok(convoy.status.as_ref().and_then(|status| status.ensure_admission.as_ref()).map(ensure_config_hash).transpose()?.unwrap_or_default())
 }
 
+/// Whether a work of open standing convoy `convoy` failed, as its view reads it: its current crew
+/// launch's vessel failed, and waits for the role to relaunch it (#4957).
+fn crew_failed(convoy: &ResourceObject<ResourceConvoy>) -> bool {
+    convoy.status.as_ref().is_some_and(|status| status.work.values().any(|work| work.phase == flotilla_resources::WorkPhase::Failed))
+}
+
 /// An ended convoy's end as [`standing::fold`] reads it: admitted at its creation under the
 /// configuration its admission recorded, and ended as its phase says, at its finish (its admission
 /// when none was recorded). `None` while it runs.
@@ -360,9 +366,13 @@ impl EnsureReconciler {
         let subject = convoy.as_ref().map(|convoy| convoy.metadata.name.as_str());
         let (reading, attention, _) = standing_reading(&**attentions, namespace, ensure, subject, false, &values, now, false).await?;
         let open = convoy.as_ref().filter(|convoy| !ended(convoy));
-        // An open convoy's crew runs, unless its relaunch backs off or is held: a hold always
-        // raises its attention, so a resumed one, whose hold was cleared, runs.
+        // An open convoy's crew runs unless it failed since the convoy was admitted, its relaunch
+        // backing off or held: strikes of an earlier convoy hold no convoy admitted after them, and
+        // a hold always raises its attention, so a resumed one, whose hold was cleared, runs.
+        let admitted_since =
+            |convoy: &ResourceObject<ResourceConvoy>| values.backoff_from.is_none_or(|struck| convoy.metadata.creation_timestamp >= struck);
         let decision = match (open, reading.decision) {
+            (Some(convoy), _) if !crew_failed(convoy) && admitted_since(convoy) => Decision::Running,
             (Some(_), Decision::Admit) => Decision::Running,
             (Some(_), Decision::Held { .. }) if !attention.open => Decision::Running,
             (_, decision) => decision,
@@ -1341,8 +1351,11 @@ mod tests {
         crew: Arc<std::sync::Mutex<Vec<CrewLaunch>>>,
         /// Each relaunch in place: the works relaunched, and why.
         #[builder(skip)]
-        relaunched: Arc<std::sync::Mutex<Vec<(Vec<String>, RelaunchCause)>>>,
+        relaunched: Arc<std::sync::Mutex<Vec<Relaunched>>>,
     }
+
+    /// One relaunch in place: the works relaunched, and why.
+    type Relaunched = (Vec<String>, RelaunchCause);
 
     #[async_trait]
     impl ConvoyEnsureAdmission for Admission {
@@ -1886,6 +1899,8 @@ mod tests {
         let pass = || controller.reconcile_convoy_ensures(&admission, "test", EnsureSelection::Every, &Backing::Dead);
         pass().await.expect("admit");
         let convoy = current(&admission);
+        // Each launch runs its five seconds before it fails.
+        clock.advance(ChronoDuration::seconds(5));
         for strike in 1..=2u32 {
             admission.fail_crew("standing", clock.now(), ChronoDuration::seconds(5));
             pass().await.expect("count the failure");
