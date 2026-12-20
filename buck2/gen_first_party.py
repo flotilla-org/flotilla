@@ -167,6 +167,37 @@ for _plat, (_triple, _) in PLATFORMS.items():
         ["rustc", "--print", "cfg", "--target", _triple], capture_output=True, text=True, check=True).stdout.splitlines()}
 
 
+
+# --- features for each platform ----------------------------------------------------
+# `cargo metadata` unifies features across every target, even with
+# --filter-platform: jackstay would get backend-linux on Windows, from
+# portholed's `[target.'cfg(target_os = "linux")'.dependencies]` (#4993).
+# `cargo tree --target` resolves them as Cargo builds for that target. A
+# package used as both a normal and a build dependency is listed once for each;
+# it gets the union.
+def tree_features(triple):
+    by_package = collections.defaultdict(set)
+    lines = subprocess.run(
+        ["cargo", "tree", "--locked", "--workspace", "--target", triple, "--edges", "normal,build,dev",
+         "--prefix", "none", "--format", "{p}|{f}"],
+        cwd=ROOT, capture_output=True, text=True, check=True).stdout.splitlines()
+    for line in lines:
+        package, _, features = line.removesuffix(" (*)").partition("|")
+        by_package[package.replace(" (proc-macro)", "")].update(f for f in features.split(",") if f)
+    return by_package
+
+
+TREE_FEATURES = {plat: tree_features(triple) for plat, (triple, _) in PLATFORMS.items()}
+
+
+def platform_features(p):
+    """{plat: sorted features} for a workspace member."""
+    key = f"{p['name']} v{p['version']} ({os.path.dirname(p['manifest_path'])})"
+    for plat, features in TREE_FEATURES.items():
+        if key not in features:
+            sys.exit(f"gen_first_party: `cargo tree --target {PLATFORMS[plat][0]}` does not list {key}")
+    return {plat: sorted(features[key] | set(EXTRA_FEATURES.get(p["name"], []))) for plat, features in TREE_FEATURES.items()}
+
 def cfg_true(expr, plat="linux"):
     if expr is None:
         return True
@@ -355,7 +386,10 @@ for pid in sorted(ws, key=lambda i: pk[i]["name"]):
     cdir = os.path.relpath(crate_dir, proj_dir)
     prefix = "" if cdir == "." else cdir + "/"
     node = res[pid]
-    features = sorted(set(node["features"]) | set(EXTRA_FEATURES.get(name, [])))
+    features_by_plat = platform_features(p)
+    features = fmt_sel_list(features_by_plat)
+    # Every platform's, for the targets whose required features some platform has.
+    all_features = sorted(set().union(*features_by_plat.values()))
 
     # Each platform's dependencies, by kind: {plat: {kind: {pkg id: extern name}}}.
     kinds = {}
@@ -445,7 +479,7 @@ for pid in sorted(ws, key=lambda i: pk[i]["name"]):
     crate = "build_script_build",
     crate_root = {q(os.path.relpath(bs['src_path'], proj_dir))},
     edition = {q(bs['edition'])},
-    features = {fmt_list(features)},
+    features = {features},
     env = {fmt_dict(env)},
     deps = {fmt_sel_list(bplain)},
     named_deps = {fmt_sel_dict(bnamed)},
@@ -466,7 +500,7 @@ buildscript_run(
     package_name = {q(name)},
     buildscript_rule = {q(':' + name + '-build-script-in-crate')},
     manifest_files = {manifest},
-    features = {fmt_list(features)},
+    features = {features},
     env = {fmt_dict({k: q(v) for k, v in env.items() if k != 'CARGO_MANIFEST_DIR'} | BUILDSCRIPT_ENV.get(name, {}), raw=True)},
     version = {q(p['version'])},
     rustc_link_lib = {name not in BUILDSCRIPT_LINKS_BY_BUCK},
@@ -488,7 +522,7 @@ buildscript_run(
         return {plat: sorted(set(d + own)) for plat, d in deps.items()}
 
     def enabled(t):
-        return all(f in features for f in t.get("required-features") or [])
+        return all(f in all_features for f in t.get("required-features") or [])
 
     bins = [t for t in p["targets"] if "bin" in t["kind"] and enabled(t)]
     # Cargo gives integration tests and benches the package's binaries.
@@ -502,7 +536,7 @@ buildscript_run(
     crate = {q(t['name'].replace('-', '_'))},
     crate_root = {q(os.path.relpath(t['src_path'], proj_dir))},
     edition = {q(t['edition'])},
-    features = {fmt_list(features)},
+    features = {features},
     env = {fmt_dict(tenv)},
     rustc_flags = {fmt_list(rustc_flags + (flags or []))},
     deps = {fmt_sel_list(deps)},
