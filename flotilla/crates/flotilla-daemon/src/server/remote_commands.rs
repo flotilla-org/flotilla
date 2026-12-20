@@ -495,7 +495,7 @@ impl RemoteCommandRouter {
             | CommandAction::CrewFail { context, .. }
             | CommandAction::CrewStall { context, .. }
             | CommandAction::CrewHandoff { context, .. }
-            | CommandAction::QueryMessageContacts { context }
+            | CommandAction::QueryMessageContacts { context, .. }
             | CommandAction::QueryCrewList { context }
             | CommandAction::QueryCrewCapabilities { context } => context,
             _ => return Ok(()),

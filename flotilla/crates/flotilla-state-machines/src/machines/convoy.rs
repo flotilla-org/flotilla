@@ -1176,8 +1176,18 @@ pub struct Convoy;
 
 impl Machine for Convoy {
     const NAME: &'static str = "Convoy";
-    const DESCRIBED: &'static [Described] =
-        &[Described::Role { column: "launch_of", role: "caption" }, Described::Retired { column: "state", state: "Retired" }];
+    const DESCRIBED: &'static [Described] = &[
+        // What people call it (#4959): its title, else the name it is a launch of.
+        Described::Computed {
+            column: "named",
+            parts: &[Part::Otherwise { field: "title", parts: &[Part::Field { field: "launch_of", after: "", until: None }] }],
+        },
+        Described::Role { column: "named", role: "caption" },
+        // What started it (#4959): the starter's session row, so "what did this start" is a
+        // filter on the starter's address, derived on read.
+        Described::Parent { column: "started_by_session", table: "agent_session", key: "address" },
+        Described::Retired { column: "state", state: "Retired" },
+    ];
     // A subject link is a row under its convoy's subject row, named by its address. An unlinked
     // link is history, not a subject.
     const DESCRIBED_CHILDREN: &'static [(&'static str, &'static [Described])] = &[(

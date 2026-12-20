@@ -3013,7 +3013,7 @@ impl InProcessDaemon {
             | CommandAction::CrewFail { context, .. }
             | flotilla_protocol::CommandAction::CrewStall { context, .. }
             | flotilla_protocol::CommandAction::CrewHandoff { context, .. }
-            | flotilla_protocol::CommandAction::QueryMessageContacts { context }
+            | flotilla_protocol::CommandAction::QueryMessageContacts { context, .. }
             | flotilla_protocol::CommandAction::QueryCrewList { context } => {
                 let namespace = context.namespace.clone().unwrap_or(self.provisioning_namespace().await);
                 let name = context.convoy.as_deref().ok_or_else(|| "crew command was not resolved to a convoy".to_string())?;
@@ -6256,8 +6256,9 @@ impl projections_actions::ProjectionsActionPort for InProcessDaemon {
     async fn message_contacts_internal(
         &self,
         context: &flotilla_protocol::CrewCommandContext,
+        title: Option<&str>,
     ) -> Result<(String, serde_json::Value), String> {
-        let book = self.crew.message_contacts_internal(context, &crew_catalog(&self.resource_reads)).await?;
+        let book = self.crew.message_contacts_internal(context, &crew_catalog(&self.resource_reads), title).await?;
         Ok((book.render(), serde_json::to_value(book).map_err(|error| error.to_string())?))
     }
     async fn crew_list_internal(

@@ -39,6 +39,8 @@ pub enum ConvoyVerb {
     Link(ConvoyLinkArgs),
     /// Unlink a discovered subject and suppress automatic rediscovery
     Unlink(ConvoyUnlinkArgs),
+    /// Give a convoy a title, or an empty one to remove it; its name and address never change
+    Rename(ConvoyRenameArgs),
     /// Abandon a convoy; its teardown archives any work its checkouts hold
     Abandon(ConvoyAbandonArgs),
     /// Close a crew's account binding and open a new one; its harness restarts on it and continues its conversation
@@ -61,6 +63,12 @@ pub struct ConvoyExplainArgs {
 pub struct ConvoyLinkArgs {
     pub name: String,
     pub reference: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, clap::Args)]
+pub struct ConvoyRenameArgs {
+    pub name: String,
+    pub title: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, clap::Args)]
@@ -399,6 +407,16 @@ impl ConvoyNoun {
                 repo: RepoContext::None,
                 host: HostResolution::Local,
             }),
+            ConvoyVerb::Rename(ConvoyRenameArgs { name, title }) => Ok(Resolved::NeedsContext {
+                command: Command {
+                    node_id: None,
+                    provisioning_target: None,
+                    context_repo: None,
+                    action: CommandAction::ConvoyRename { namespace: None, name, title },
+                },
+                repo: RepoContext::None,
+                host: HostResolution::Local,
+            }),
             ConvoyVerb::Unlink(ConvoyUnlinkArgs { name, reference }) => Ok(Resolved::NeedsContext {
                 command: Command {
                     node_id: None,
@@ -673,6 +691,9 @@ impl std::fmt::Display for ConvoyNoun {
             ConvoyVerb::Unlink(ConvoyUnlinkArgs { name, reference }) => {
                 write!(f, " unlink {} {}", quote_value(name), quote_value(reference))?;
             }
+            ConvoyVerb::Rename(ConvoyRenameArgs { name, title }) => {
+                write!(f, " rename {} {}", quote_value(name), quote_value(title))?;
+            }
             ConvoyVerb::Abandon(ConvoyAbandonArgs { name, reason }) => {
                 write!(f, " abandon {} --reason {}", quote_value(name), quote_value(reason))?;
             }
@@ -907,6 +928,20 @@ mod tests {
             RepoContext::None,
             HostResolution::Local,
         );
+    }
+
+    #[test]
+    fn convoy_rename_resolves_and_round_trips() {
+        let rename = parse(&["convoy", "rename", "work#3", "Title with spaces"]).resolve().expect("rename command");
+        crate::test_utils::assert_needs_context(
+            rename,
+            CommandAction::ConvoyRename { namespace: None, name: "work#3".into(), title: "Title with spaces".into() },
+            RepoContext::None,
+            HostResolution::Local,
+        );
+        assert_round_trip::<ConvoyNoun>(&["convoy", "rename", "work#3", "Title with spaces"]);
+        assert_round_trip::<ConvoyNoun>(&["convoy", "rename", "work#3", ""]);
+        assert_round_trip::<ConvoyNoun>(&["convoy", "start", "--project", "flotilla", "--title", "A title"]);
     }
 
     #[test]

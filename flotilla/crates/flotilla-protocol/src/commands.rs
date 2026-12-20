@@ -1290,6 +1290,10 @@ pub enum CommandAction {
     },
     QueryMessageContacts {
         context: CrewCommandContext,
+        /// Resolve this title to convoy addresses, nearest first (#4959): what the caller
+        /// started, its own convoy, its project, then the fleet.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
     },
     QueryCrewList {
         context: CrewCommandContext,
