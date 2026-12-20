@@ -19,7 +19,7 @@ use binnacle_memory::{TextMatcher, compare_f64};
 use crate::items::Attribute;
 use crate::items::{
     Body, Description, Group, GroupBy, GroupKey, GroupOrder, Groups, ItemId, ItemRead, Members,
-    Missing, NotApplied, OrderBy, Query, Response, Several, Structure,
+    Membership, Missing, NotApplied, OrderBy, Query, Response, Several, Structure,
 };
 use crate::memory::{Figure, Read, figure};
 
@@ -297,7 +297,20 @@ struct Items<'a, I> {
     by_id: HashMap<ItemId, usize>,
 }
 
-impl<I: ItemRead> Items<'_, I> {
+impl<'a, I: ItemRead> Items<'a, I> {
+    fn new(items: &'a [I], levels: &[Level]) -> Self {
+        let by_id = if levels.iter().any(Level::walks) {
+            items
+                .iter()
+                .enumerate()
+                .map(|(i, item)| (item.id(), i))
+                .collect()
+        } else {
+            HashMap::new()
+        };
+        Self { items, by_id }
+    }
+
     /// The groups item `i` is in at `level`, each once.
     fn keys(&self, i: usize, level: &Level) -> Vec<GroupKey> {
         let item = &self.items[i];
@@ -402,6 +415,34 @@ fn by_figure(a: Figure, b: Figure) -> Ordering {
     }
 }
 
+/// Locate one selected item without querying or opening its sibling groups.
+/// Uses the same slicers, relation walks and value policies as [`answer`].
+/// Intended for a single focus change, not a loop over every item.
+pub fn membership<I: ItemRead>(
+    description: &Description,
+    items: &[I],
+    structure: &Structure,
+    id: ItemId,
+) -> Membership {
+    let applied = applied(description, structure);
+    let levels = items
+        .iter()
+        .position(|item| item.id() == id)
+        .filter(|&i| applied.slicers.keeps(&items[i]))
+        .map(|i| {
+            let lookup = Items::new(items, &applied.levels);
+            applied
+                .levels
+                .iter()
+                .map(|level| lookup.keys(i, level))
+                .collect()
+        });
+    Membership {
+        levels,
+        not_applied: applied.not_applied,
+    }
+}
+
 /// The answer to `query` over `items`, which `description` describes. Each
 /// item's id is its own; `items` may come in any order.
 ///
@@ -415,16 +456,7 @@ fn by_figure(a: Figure, b: Figure) -> Ordering {
 pub fn answer<I: ItemRead>(description: &Description, items: &[I], query: &Query) -> Response {
     let applied = applied(description, &query.structure);
     let mut not_applied = applied.not_applied.clone();
-    let needs_ids = applied.levels.iter().any(Level::walks);
-    let lookup = Items {
-        items,
-        by_id: match needs_ids {
-            true => (items.iter().enumerate())
-                .map(|(i, item)| (item.id(), i))
-                .collect(),
-            false => HashMap::new(),
-        },
-    };
+    let lookup = Items::new(items, &applied.levels);
     let mut kept: Vec<usize> = (0..items.len())
         .filter(|&i| applied.slicers.keeps(&items[i]))
         .collect();
