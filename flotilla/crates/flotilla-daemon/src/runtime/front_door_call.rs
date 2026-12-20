@@ -136,11 +136,13 @@ pub struct TenderDoors {
     daemon: Weak<InProcessDaemon>,
     /// This account's Tender runtime directory, or why there is none.
     tender: Result<PathBuf, String>,
+    /// This host's fleet: only its front doors are called (#4980).
+    fleet: String,
 }
 
 impl TenderDoors {
-    pub fn new(daemon: &Arc<InProcessDaemon>, tender: Result<PathBuf, String>) -> Self {
-        Self { daemon: Arc::downgrade(daemon), tender }
+    pub fn new(daemon: &Arc<InProcessDaemon>, tender: Result<PathBuf, String>, fleet: String) -> Self {
+        Self { daemon: Arc::downgrade(daemon), tender, fleet }
     }
 
     /// The name Tender's trusted group gives the member that publishes `home`'s front door.
@@ -149,7 +151,7 @@ impl TenderDoors {
         let bindings = control.bindings().await.ok()?;
         let owner = bindings
             .iter()
-            .find(|binding| front_door_home(&binding.publication.name) == Some(home))
+            .find(|binding| front_door_home(&self.fleet, &binding.publication.name) == Some(home))
             .and_then(|binding| binding.publication.scope.owner())?;
         let members = control.trusted().await.ok()?;
         members.into_iter().find(|member| member.fingerprint == owner).map(|member| member.instance.name)
@@ -170,10 +172,10 @@ impl FrontDoors for TenderDoors {
             .bindings()
             .await
             .map_err(|error| format!("this host's Tender instance did not list its Bindings: {error}"))?;
-        // The Binding whose publication names `home`; of several, an available one first.
+        // The Binding whose publication names `home` in this fleet; of several, an available one first.
         let binding = bindings
             .into_iter()
-            .filter(|binding: &BindingEntry| front_door_home(&binding.publication.name) == Some(home))
+            .filter(|binding: &BindingEntry| front_door_home(&self.fleet, &binding.publication.name) == Some(home))
             .min_by_key(|binding| !matches!(binding.state, BindingState::Available { .. }));
         match binding.map(|binding| (binding.state, binding.local_endpoint)) {
             Some((BindingState::Available { .. }, endpoint)) => Ok(endpoint),

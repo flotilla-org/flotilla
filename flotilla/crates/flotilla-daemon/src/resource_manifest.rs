@@ -107,7 +107,13 @@ pub struct ResourceManifestReconciler {
     warned_unmanaged: HashSet<ObjectIdentity>,
     warned_drift: HashSet<(ObjectIdentity, String, Option<String>)>,
     follow_cache: Option<PathBuf>,
+    /// The fleet this host belongs to, which a FleetDesignation document must name (#4980), and
+    /// where a refusal for naming another is reported, or cleared with `None`.
+    fleet: Option<(String, FleetReport)>,
 }
+
+/// Where a pass reports that the charter names another fleet than this host's, or clears it.
+pub type FleetReport = Arc<dyn Fn(Option<String>) + Send + Sync>;
 
 /// The private cache unbound declared roots fetch their sources into, under the daemon's state
 /// directory and never inside a development checkout (#4862).
@@ -192,7 +198,38 @@ impl ResourceManifestReconciler {
             warned_unmanaged: HashSet::new(),
             warned_drift: HashSet::new(),
             follow_cache: None,
+            fleet: None,
         }
+    }
+
+    /// Refuses a revision whose FleetDesignation names a fleet other than `fleet`, or none,
+    /// reporting it through `report` (#4980).
+    pub fn with_fleet(mut self, fleet: Option<String>, report: FleetReport) -> Self {
+        self.fleet = fleet.map(|fleet| (fleet, report));
+        self
+    }
+
+    /// Whether every FleetDesignation document of `files` names this host's fleet.
+    fn fleet_refusal(&self, files: &[LoadedManifestFile]) -> Option<String> {
+        let (fleet, _) = self.fleet.as_ref()?;
+        files.iter().find_map(|(path, parsed)| {
+            parsed
+                .as_ref()
+                .ok()?
+                .iter()
+                .filter(|document| document.get("kind").and_then(Value::as_str) == Some("FleetDesignation"))
+                .find_map(|document| match document.pointer("/spec/fleet").and_then(Value::as_str) {
+                    Some(named) if named == fleet => None,
+                    Some(named) => Some(format!(
+                        "{}: the charter's FleetDesignation names fleet `{named}`, and this host's fleet is `{fleet}`",
+                        path.display()
+                    )),
+                    None => Some(format!(
+                        "{}: the charter's FleetDesignation names no fleet, and this host's fleet is `{fleet}`",
+                        path.display()
+                    )),
+                })
+        })
     }
 
     fn root_name(&self) -> String {
@@ -381,6 +418,15 @@ impl ResourceManifestReconciler {
                         Err(error) => return Err(error.to_string()),
                     }
                 }
+            }
+        }
+        // A charter of another fleet is refused whole, before any resource writes (#4980).
+        if let Some((_, report)) = &self.fleet {
+            let refusal = self.fleet_refusal(&files);
+            report(refusal.clone());
+            if let Some(error) = refusal {
+                self.publish_source_failure(&error).await?;
+                return Err(error);
             }
         }
         // A bound revision is accepted as a whole. Validate all documents before
@@ -1241,7 +1287,10 @@ mod tests {
     use flotilla_protocol::HostName;
     use flotilla_provider_runtime::ProcessCommandRunner;
     use flotilla_read_surface::ResourceReads;
-    use flotilla_resources::{FulfilmentCostClass, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, InputMeta, WorkflowTemplate};
+    use flotilla_resources::{
+        FleetDesignation, FulfilmentCostClass, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, InputMeta, WorkflowTemplate,
+        FLEET_DESIGNATION_NAME,
+    };
     use flotilla_vcs::factory::GitVcsFactory;
 
     use crate::testkits::engine::engine;
@@ -1688,6 +1737,53 @@ mod tests {
         let applied = test_root(&backend).await.status.expect("status").applied_revision.expect("revision");
         assert_eq!(applied, git(source.path(), &["rev-parse", "HEAD"]));
         assert_ne!(applied, git(checkout.path(), &["rev-parse", "HEAD"]));
+    }
+
+    // Behaviour (#4980): a charter whose FleetDesignation names another fleet than this host's, or
+    // none, is refused whole: nothing it declares is applied, its root names both fleets, and the
+    // refusal is reported until a revision names this host's fleet, which then applies.
+    #[tokio::test]
+    async fn a_charter_of_another_fleet_is_refused_whole() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write(&dir.path().join("policy.yaml"), &manifest("beside", "one"));
+        let designation = |fleet: &str| {
+            format!("apiVersion: flotilla.work/v1\nkind: FleetDesignation\nmetadata:\n  name: fleet\nspec:\n{fleet}  project: fleet\n")
+        };
+        let backend = EngineReads::open(HOME);
+        let reported = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let report: FleetReport = {
+            let reported = Arc::clone(&reported);
+            Arc::new(move |refusal| reported.lock().expect("reports").push(refusal))
+        };
+        let mut reconciler =
+            ResourceManifestReconciler::new(backend.clone(), roots(&backend), NAMESPACE, dir.path()).with_fleet(Some("a".into()), report);
+        let nothing_applied = || async {
+            assert!(backend.keyed::<FulfilmentKind>().get(NAMESPACE, "beside").await.is_err(), "the refused charter's kind applied");
+            assert!(
+                backend.keyed::<FleetDesignation>().get(NAMESPACE, FLEET_DESIGNATION_NAME).await.is_err(),
+                "the refused charter's designation applied"
+            );
+        };
+
+        for (fleet, refused) in
+            [("  fleet: b\n", "names fleet `b`, and this host's fleet is `a`"), ("", "names no fleet, and this host's fleet is `a`")]
+        {
+            write(&dir.path().join("fleet.yaml"), &designation(fleet));
+            let error = reconciler.reconcile_once_for_test().await.expect_err("another fleet's charter is refused");
+            assert!(error.contains("fleet.yaml") && error.contains(refused), "{error}");
+            nothing_applied().await;
+            let status = test_root(&backend).await.status.expect("status");
+            assert_eq!(status.source_error.as_deref(), Some(error.as_str()));
+            assert_eq!(reported.lock().expect("reports").last(), Some(&Some(error)));
+        }
+
+        write(&dir.path().join("fleet.yaml"), &designation("  fleet: a\n"));
+        // The designation itself names a Project this charter does not declare, which refuses that
+        // document alone; the rest of the revision applies.
+        reconciler.reconcile_once_for_test().await.expect("this fleet's charter applies");
+        assert_eq!(backend.keyed::<FulfilmentKind>().get(NAMESPACE, "beside").await.expect("applied").spec.pool, "one");
+        assert_eq!(test_root(&backend).await.status.expect("status").source_error, None);
+        assert_eq!(reported.lock().expect("reports").last(), Some(&None), "the refusal is cleared");
     }
 
     #[tokio::test]

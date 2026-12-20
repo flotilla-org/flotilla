@@ -1,5 +1,25 @@
 # Configuration
 
+## A host's fleet
+
+Every host names the fleet it belongs to, first in `~/.config/flotilla/daemon.toml`:
+
+```toml
+fleet = "changedirection"
+```
+
+`flotillad` refuses to start without it, and `flotillad --check-config` says the key is
+missing. A fleet's name is letters, digits, `.`, `_` and `-`. `fleet-install` writes
+`fleet = "lab"` (or `FLEET_INSTALL_FLEET`) into a `daemon.toml` that names none.
+
+The host's front door is published through Tender as `flotilla/http/<fleet>/<home>`, and the
+host follows and calls only its own fleet's doors. One Tender may trust hosts of several
+fleets: Tender says who may connect, and the fleet is flotilla's boundary on top. A Binding of
+another fleet's door is ignored, with one `debug` line naming that fleet. A charter whose
+`FleetDesignation` names another fleet, or none, is refused whole before anything is applied:
+its ManifestRoot names both fleets as its source failure, and the host reports a `Fleet`
+condition until a revision names this host's fleet.
+
 ## Repo tracking
 
 Stored in `~/.config/flotilla/`:

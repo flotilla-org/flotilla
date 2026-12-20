@@ -13,7 +13,7 @@ use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FULFILMENT_KIND};
 use flotilla_protocol::{
     call::{CallEvent, CommandCall},
     commands::CommandValue,
-    result_set::front_door_publication_name,
+    result_set::front_door,
     verbs::{Invocation, Status},
     versions::{self, Interface},
     Command, CommandAction, CommandCaller, PrincipalRef, RepoSelector,
@@ -440,7 +440,8 @@ async fn a_verb_called_where_its_subject_is_not_homed_is_refused_naming_its_home
 /// Whether `listed` has `home`'s front door available.
 fn door_available(listed: &[PublicationEntry], home: &str) -> bool {
     listed.iter().any(|entry| {
-        entry.publication.id.name == front_door_publication_name(home) && entry.publication.availability == Availability::Available
+        front_door(&entry.publication.id.name).is_some_and(|(_, door)| door == home)
+            && entry.publication.availability == Availability::Available
     })
 }
 

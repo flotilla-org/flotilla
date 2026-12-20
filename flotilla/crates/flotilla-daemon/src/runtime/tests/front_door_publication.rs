@@ -43,9 +43,13 @@ async fn the_main_socket_is_published_and_republished_after_a_tender_restart() {
     let socket = dir.path().join("flotilla.sock");
     let serving = tokio::spawn(crate::stopped_store::serve_resource_socket(UnixListener::bind(&socket).expect("main socket"), daemon));
     let health = RuntimeHealth::default();
-    let publisher =
-        FrontDoorPublisher::new(TenderLink::new(Ok(tender.paths.runtime.clone()), health), socket.clone(), "kiwi-node".to_owned());
-    let id = PublicationId { scope: tender.scope().await, name: front_door_publication_name("kiwi-node") };
+    let publisher = FrontDoorPublisher::new(
+        TenderLink::new(Ok(tender.paths.runtime.clone()), health),
+        socket.clone(),
+        "lab".to_owned(),
+        "kiwi-node".to_owned(),
+    );
+    let id = PublicationId { scope: tender.scope().await, name: front_door_publication_name("lab", "kiwi-node") };
     let binding = binding_path(&tender.paths.runtime, &id);
     let following = publisher.follow();
     let script = async {
@@ -74,10 +78,11 @@ async fn the_main_socket_is_published_and_republished_after_a_tender_restart() {
     serving.abort();
 }
 
-// A pass withdraws the retired bare front door of this instance, and leaves another home's door,
-// which another daemon on the same Tender publishes, as it is.
+// A pass withdraws the retired names of this instance's front door, the bare one and the one
+// without a fleet, and leaves another home's door, which another daemon on the same Tender
+// publishes, as it is, in either shape.
 #[tokio::test]
-async fn a_pass_withdraws_only_the_retired_bare_front_door() {
+async fn a_pass_withdraws_only_the_retired_names_of_its_own_front_door() {
     let dir = TestSocketDir::new();
     let tender = TestTender::start(&dir.path().join("t")).await;
     let socket = dir.path().join("flotilla.sock");
@@ -85,9 +90,11 @@ async fn a_pass_withdraws_only_the_retired_bare_front_door() {
     let link = || TenderLink::new(Ok(tender.paths.runtime.clone()), RuntimeHealth::default());
     let scope = tender.scope().await;
     let old = PublicationId { scope: scope.clone(), name: FRONT_DOOR_PUBLICATION_NAME.to_owned() };
-    let other = PublicationId { scope: scope.clone(), name: front_door_publication_name("other-node") };
+    let unfleeted = PublicationId { scope: scope.clone(), name: format!("{FRONT_DOOR_PUBLICATION_NAME}/kiwi-node") };
+    let other_unfleeted = PublicationId { scope: scope.clone(), name: format!("{FRONT_DOOR_PUBLICATION_NAME}/other-node") };
+    let other = PublicationId { scope: scope.clone(), name: front_door_publication_name("lab", "other-node") };
     let control = TenderControl::open(&tender.paths.runtime).expect("control");
-    for id in [&old, &other] {
+    for id in [&old, &unfleeted, &other_unfleeted, &other] {
         let request = PublishEndpoint {
             id: id.clone(),
             label: Label(FRONT_DOOR_PUBLICATION_LABEL.to_owned()),
@@ -98,7 +105,7 @@ async fn a_pass_withdraws_only_the_retired_bare_front_door() {
         control.publish(&request).await.expect("published");
     }
 
-    FrontDoorPublisher::new(link(), socket.clone(), "kiwi-node".to_owned()).pass().await;
+    FrontDoorPublisher::new(link(), socket.clone(), "lab".to_owned(), "kiwi-node".to_owned()).pass().await;
 
     let mut live: Vec<String> = control
         .publications()
@@ -110,7 +117,10 @@ async fn a_pass_withdraws_only_the_retired_bare_front_door() {
         .map(|entry| entry.publication.id.name)
         .collect();
     live.sort();
-    assert_eq!(live, vec![front_door_publication_name("kiwi-node"), front_door_publication_name("other-node")]);
+    let mut expected =
+        vec![front_door_publication_name("lab", "kiwi-node"), front_door_publication_name("lab", "other-node"), other_unfleeted.name];
+    expected.sort();
+    assert_eq!(live, expected);
 }
 
 /// Waits until the Binding answers an HTTP request.

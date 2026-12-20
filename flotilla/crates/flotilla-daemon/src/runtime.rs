@@ -213,13 +213,20 @@ impl DaemonRuntime {
         let daemon_work: Arc<dyn ProcessComponent> = Arc::new(DaemonWork(Arc::downgrade(&daemon)));
         // Messages reach another home at its front door, through this account's Tender.
         let tender = options.tender_runtime.clone().unwrap_or_else(|| Err("this daemon runs without Tender".to_owned()));
+        let daemon_config = config.load_daemon_config()?;
+        // A host reaching Tender names its fleet: its front door is published under it, and only
+        // its fleet's doors are followed and called (#4980). `flotillad` refuses a start without it.
+        let named_fleet = match &tender {
+            Ok(_) => Some(daemon_config.fleet()?.to_owned()),
+            Err(_) => daemon_config.fleet.clone(),
+        };
+        let fleet = named_fleet.clone().unwrap_or_default();
         daemon.install_owner_calls(Arc::new(front_door_call::FrontDoorCalls::new(
             &daemon,
-            Arc::new(front_door_call::TenderDoors::new(&daemon, tender)),
+            Arc::new(front_door_call::TenderDoors::new(&daemon, tender, fleet.clone())),
         )))?;
         phase("set_provisioning_namespace", daemon.set_provisioning_namespace(options.namespace.clone())).await;
         let aggregator_projection_state = phase("aggregator_projection_state", daemon.aggregator_projection_state()).await;
-        let daemon_config = config.load_daemon_config()?;
         // ADR 0064 (#3108): the provisioning lifecycles run on the decided store, beside the
         // Message path the daemon opened over it.
         let (provisioning, lifecycle_followers) = open_provisioning_lifecycles(&daemon).await?;
@@ -312,7 +319,7 @@ impl DaemonRuntime {
         // The main socket, published through Tender once the controllers start, and withdrawn by a clean stop.
         let front_door = options.tender_runtime.clone().zip(daemon_socket_path.clone()).map(|(runtime, socket)| {
             let tender = tender_link::TenderLink::new(runtime, runtime_health.clone());
-            Arc::new(front_door_publication::FrontDoorPublisher::new(tender, socket, daemon.node_id().to_string()))
+            Arc::new(front_door_publication::FrontDoorPublisher::new(tender, socket, fleet.clone(), daemon.node_id().to_string()))
         });
         // Every other home's log is followed through its front door, as this account's Tender binds it.
         let replication = matches!(options.tender_runtime, Some(Ok(_)))
@@ -538,6 +545,7 @@ impl DaemonRuntime {
                     Arc::clone(&daemon),
                     options.namespace.clone(),
                     manifests,
+                    named_fleet.clone(),
                     crate::resource_manifest::manifest_follow_cache(config.state_dir().as_path()),
                     MANIFEST_RECONCILE_INTERVAL,
                     options.controller_supervision.clone(),
@@ -629,6 +637,8 @@ impl DaemonRuntime {
                     state: Arc::clone(&state),
                     manifests,
                     local_root: profile.host_id.clone(),
+                    fleet: named_fleet.clone(),
+                    runtime_health: runtime_health.clone(),
                 })),
             )
             .await;
@@ -656,6 +666,7 @@ impl DaemonRuntime {
                 .runtime_health(runtime_health)
                 .maybe_front_door(front_door.clone())
                 .maybe_replication(replication)
+                .fleet(fleet)
                 .build(),
         ));
 
@@ -681,6 +692,8 @@ struct StartupRestoration {
     front_door: Option<Arc<front_door_publication::FrontDoorPublisher>>,
     /// The following of other homes' logs, when the daemon has Tender to find their doors.
     replication: Option<Arc<Replication>>,
+    /// This host's fleet, whose front doors alone are followed.
+    fleet: String,
     /// The credential delivery controller, once its start pass has run.
     #[builder(skip)]
     credential_delivery: std::sync::Mutex<Option<CredentialDelivery>>,
@@ -794,6 +807,7 @@ impl StartupRestoration {
             let doors = state.door_changes.clone();
             controller_tasks.push(AbortOnDropHandle::new(tender_events::spawn_door_changes(
                 runtime.clone(),
+                self.fleet.clone(),
                 doors,
                 Arc::clone(replication),
             )));

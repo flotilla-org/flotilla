@@ -7,7 +7,8 @@
 //! restart (which withdraws every API publication under a new epoch) is answered by publishing
 //! again. A pass runs when Tender's control socket appears or goes. Several daemons of one account
 //! share its Tender, each publishing its own home's door; a daemon withdraws only its own, as a
-//! clean stop does, and the bare `flotilla/http` no daemon publishes any more.
+//! clean stop does, and the retired names of its door: the bare `flotilla/http`, and its home's
+//! `flotilla/http/<home>` from before the name carried the fleet (#4980).
 
 use std::{path::PathBuf, sync::Arc};
 
@@ -26,15 +27,17 @@ pub(super) struct FrontDoorPublisher {
     tender: TenderLink,
     /// The main socket, which Tender connects to as this daemon's own account.
     socket: PathBuf,
-    /// The home this front door serves: this host's node id, which names the publication.
+    /// The fleet this host belongs to, as `daemon.toml` names it, and the home this front door
+    /// serves (this host's node id): together they name the publication.
+    fleet: String,
     home: String,
     /// Set by a clean stop, which withdraws the door; held across a pass, so none publishes after.
     stopped: Mutex<bool>,
 }
 
 impl FrontDoorPublisher {
-    pub(super) fn new(tender: TenderLink, socket: PathBuf, home: String) -> Self {
-        Self { tender, socket, home, stopped: Mutex::new(false) }
+    pub(super) fn new(tender: TenderLink, socket: PathBuf, fleet: String, home: String) -> Self {
+        Self { tender, socket, fleet, home, stopped: Mutex::new(false) }
     }
 
     /// Publish the socket unless this instance already publishes exactly it.
@@ -50,18 +53,21 @@ impl FrontDoorPublisher {
             }
         };
         self.tender.reachable();
-        let id = PublicationId { scope: instance.clone(), name: front_door_publication_name(&self.home) };
-        // The bare `flotilla/http` is the old shape, from before the name carried the home: no host
-        // should keep a Binding of it. Another home's door is another daemon's, live or not.
+        let id = PublicationId { scope: instance.clone(), name: front_door_publication_name(&self.fleet, &self.home) };
+        // Shim `retired-front-door-names`: the bare `flotilla/http`, from before the name carried
+        // the home, and `flotilla/http/<home>`, from before it carried the fleet (#4980), are the old
+        // shapes: no host should keep a Binding of them. Another home's door is another daemon's,
+        // live or not.
+        let unfleeted = format!("{FRONT_DOOR_PUBLICATION_NAME}/{}", self.home);
         for retired in listing.publications.iter().filter(|entry| {
             entry.publication.id.scope == instance
-                && entry.publication.id.name == FRONT_DOOR_PUBLICATION_NAME
+                && (entry.publication.id.name == FRONT_DOOR_PUBLICATION_NAME || entry.publication.id.name == unfleeted)
                 && entry.publication.availability != Availability::Withdrawn
         }) {
             match control.withdraw(&retired.publication.id).await {
-                Ok(()) => info!(publication = %retired.publication.id, "withdrew the retired bare front door"),
+                Ok(()) => info!(publication = %retired.publication.id, "withdrew a retired name of the front door"),
                 Err(error) => {
-                    warn!(publication = %retired.publication.id, %error, "withdrawing the retired bare front door failed; retrying next pass")
+                    warn!(publication = %retired.publication.id, %error, "withdrawing a retired name of the front door failed; retrying next pass")
                 }
             }
         }
@@ -104,7 +110,7 @@ impl FrontDoorPublisher {
             Ok(found) => found,
             Err(reason) => return warn!(%reason, "the HTTP front door is not withdrawn: no Tender instance answers"),
         };
-        let id = PublicationId { scope: instance, name: front_door_publication_name(&self.home) };
+        let id = PublicationId { scope: instance, name: front_door_publication_name(&self.fleet, &self.home) };
         let held = listing.publications.iter().any(|entry| {
             entry.publication.id == id
                 && entry.publication.availability != Availability::Withdrawn

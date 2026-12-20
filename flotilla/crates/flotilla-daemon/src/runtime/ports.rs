@@ -32,6 +32,9 @@ pub(super) struct RuntimeOperatorReconciler {
     pub(super) state: Arc<ControllerRuntimeState>,
     pub(super) manifests: Option<flotilla_config::ResourceManifestsConfig>,
     pub(super) local_root: String,
+    /// This host's fleet, which the charter must name (#4980).
+    pub(super) fleet: Option<String>,
+    pub(super) runtime_health: super::health::RuntimeHealth,
 }
 
 #[async_trait]
@@ -56,7 +59,11 @@ impl OperatorReconciler for RuntimeOperatorReconciler {
                         .with_binding(manifests.binding.clone())
                         .with_vcs(if manifests.binding.is_some() { self.state.daemon.local_charter_vcs()? }
                             else { self.state.daemon.local_vcs_for_checkout(&manifests.dir).await? })
-                        .with_follow_cache(crate::resource_manifest::manifest_follow_cache(self.state.config.state_dir().as_path()));
+                        .with_follow_cache(crate::resource_manifest::manifest_follow_cache(self.state.config.state_dir().as_path()))
+                        .with_fleet(self.fleet.clone(), {
+                            let health = self.runtime_health.clone();
+                            Arc::new(move |refusal| health.report_fleet_refusal(refusal))
+                        });
                 let report = reconciler.reconcile_once().await?;
                 Ok(format!(
                     "manifest root {name}: {} created, {} updated, {} unchanged, {} errors",

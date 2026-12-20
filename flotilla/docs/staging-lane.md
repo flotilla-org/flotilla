@@ -16,7 +16,7 @@ forge; its pass or fail is the lane's health signal. The scripts are in
 | `setup-driver` | the build host, once | installs the driver's scripts and its `systemctl --user` timer |
 | `publish` | a machine that reaches every step's host (below) | refreshes the lane's scripts, uploads the generation to the package store, then commits `channels/staging.json` (or, with a local channel, copies the generation to each host and moves each host's channel file) |
 | `upload-generation` | (run by `publish` where the package write token is) | fetches the generation from the relay host, checks it against its `generation.json`, and uploads it |
-| `setup-host` | each lane host, once | writes `daemon.toml` (a `[dummy_fleet]` and its shared forge, no real credential), `fleet-follow.json` (`after_install`) and `~/staging-lane/lane.json` |
+| `setup-host` | each lane host, once | writes `daemon.toml` (`fleet = "staging"`, so a lane host never follows a lab host its Tender trusts, a `[dummy_fleet]` and its shared forge, no real credential), `fleet-follow.json` (`after_install`) and `~/staging-lane/lane.json` |
 | `scenario` | each lane host | the health check, below |
 | `after-install` | (the follower's `after_install`) | waits (up to 10 minutes, following the peer's follower journal) for the peer to report the same generation installed, since one channel commit wakes both hosts, then runs `scenario` for it |
 

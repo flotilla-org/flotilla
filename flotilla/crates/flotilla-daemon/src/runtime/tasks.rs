@@ -421,17 +421,21 @@ pub(super) fn spawn_manifest_reconciler_task(
     daemon: Arc<InProcessDaemon>,
     namespace: String,
     manifests: flotilla_config::ResourceManifestsConfig,
+    fleet: Option<String>,
     follow_cache: std::path::PathBuf,
     interval: Duration,
     supervision: ControllerSupervision,
     runtime_health: RuntimeHealth,
 ) -> JoinHandle<()> {
+    let fleet_health = runtime_health.clone();
     tokio::spawn(async move {
         supervise_controller("manifest", supervision, runtime_health, move || {
             let daemon = Arc::clone(&daemon);
             let namespace = namespace.clone();
             let manifests = manifests.clone();
             let follow_cache = follow_cache.clone();
+            let fleet = fleet.clone();
+            let health = fleet_health.clone();
             async move {
                 let roots = daemon.manifest_roots();
                 materialize_bound_manifest_root(&*roots, &namespace, &manifests).await.map_err(ResourceError::other)?;
@@ -446,6 +450,7 @@ pub(super) fn spawn_manifest_reconciler_task(
                     .with_binding(manifests.binding)
                     .with_vcs(vcs)
                     .with_follow_cache(follow_cache)
+                    .with_fleet(fleet, Arc::new(move |refusal| health.report_fleet_refusal(refusal)))
                     .run(interval)
                     .await
             }

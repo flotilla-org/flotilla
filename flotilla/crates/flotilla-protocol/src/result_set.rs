@@ -896,20 +896,28 @@ pub const FEARNOUGHT_PUBLICATION_NAME: &str = "agent-view/fearnought";
 pub const FRONT_DOOR_PUBLICATION_LABEL: &str = "http";
 
 /// The start of the name of flotillad's HTTP front door publication, under its Tender instance's
-/// own scope (`tender/<fingerprint>`). The name ends with the home the door serves, as
-/// [`front_door_publication_name`] makes it.
+/// own scope (`tender/<fingerprint>`). The name goes on with the fleet and then the home the door
+/// serves, as [`front_door_publication_name`] makes it.
 pub const FRONT_DOOR_PUBLICATION_NAME: &str = "flotilla/http";
 
-/// The name of the front door publication of `home`, the node id of the daemon it serves. The
-/// name is an identifier Tender carries to every Binding of it, so another host finds the door of
-/// a home from its Bindings alone.
-pub fn front_door_publication_name(home: &str) -> String {
-    format!("{FRONT_DOOR_PUBLICATION_NAME}/{home}")
+/// The name of the front door publication of `home`, the node id of the daemon it serves, in
+/// `fleet` (#4980): `flotilla/http/<fleet>/<home>`. The name is an identifier Tender carries to
+/// every Binding of it, so another host finds the door of a home, and its fleet, from its Bindings
+/// alone.
+pub fn front_door_publication_name(fleet: &str, home: &str) -> String {
+    format!("{FRONT_DOOR_PUBLICATION_NAME}/{fleet}/{home}")
 }
 
-/// The home a front door publication named `name` serves, if it is one.
-pub fn front_door_home(name: &str) -> Option<&str> {
-    name.strip_prefix(FRONT_DOOR_PUBLICATION_NAME)?.strip_prefix('/').filter(|home| !home.is_empty())
+/// The fleet and the home of the front door publication named `name`, if it is one. The bare
+/// `flotilla/http` and the `flotilla/http/<home>` of before #4980 are not.
+pub fn front_door(name: &str) -> Option<(&str, &str)> {
+    let (fleet, home) = name.strip_prefix(FRONT_DOOR_PUBLICATION_NAME)?.strip_prefix('/')?.split_once('/')?;
+    (!fleet.is_empty() && !home.is_empty()).then_some((fleet, home))
+}
+
+/// The home the front door publication named `name` serves, if it is a door of `fleet`.
+pub fn front_door_home<'a>(fleet: &str, name: &'a str) -> Option<&'a str> {
+    front_door(name).filter(|(door_fleet, _)| *door_fleet == fleet).map(|(_, home)| home)
 }
 
 /// The Tender identity a vessel's Cleat daemon is published under (#4401), and its label.
@@ -1943,5 +1951,33 @@ mod serde_category_tests {
         categories!(Priority, None, Urgent => Priority::Urgent, High => Priority::High, Medium => Priority::Medium, Low => Priority::Low);
         categories!(SubjectKind, None, ChangeRequest => SubjectKind::ChangeRequest, Issue => SubjectKind::Issue);
         categories!(Relationship, None, WorksOn => Relationship::WorksOn, Produces => Relationship::Produces, Adopts => Relationship::Adopts, Supersedes => Relationship::Supersedes, References => Relationship::References);
+    }
+}
+
+#[cfg(test)]
+mod front_door_names {
+    use hegel::generators as gs;
+
+    use super::{front_door, front_door_home, front_door_publication_name, FRONT_DOOR_PUBLICATION_NAME};
+
+    // Behaviour (#4980): a front door's name gives back the fleet and the home it was made from, and
+    // names a home only to its own fleet. The names of before the fleet, bare or with a home alone,
+    // are no door.
+    #[hegel::test]
+    fn a_door_names_its_fleet_and_home_and_serves_only_its_fleet(tc: hegel::TestCase) {
+        let fleet: String = tc.draw(gs::text().min_size(1).max_size(8));
+        let other: String = tc.draw(gs::text().min_size(1).max_size(8));
+        let home: String = tc.draw(gs::text().min_size(1).max_size(12));
+        tc.assume(!fleet.contains('/') && !other.contains('/'));
+        let name = front_door_publication_name(&fleet, &home);
+        assert_eq!(front_door(&name), Some((fleet.as_str(), home.as_str())));
+        assert_eq!(front_door_home(&fleet, &name), Some(home.as_str()));
+        if other != fleet {
+            assert_eq!(front_door_home(&other, &name), None);
+        }
+        if !home.contains('/') {
+            assert_eq!(front_door(&format!("{FRONT_DOOR_PUBLICATION_NAME}/{home}")), None);
+        }
+        assert_eq!(front_door(FRONT_DOOR_PUBLICATION_NAME), None);
     }
 }

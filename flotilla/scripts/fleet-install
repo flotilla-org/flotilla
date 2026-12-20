@@ -3,6 +3,8 @@ set -euo pipefail
 
 readonly FLEET_OWNER="${FLEET_INSTALL_OWNER:-lab}"
 readonly FLEET_PACKAGE="${FLEET_INSTALL_PACKAGE:-flotilla-fleet}"
+# The fleet a host belongs to, written to a daemon.toml that names none (#4980).
+readonly FLEET_NAME="${FLEET_INSTALL_FLEET:-lab}"
 readonly FLEET_API_URL="${FLEET_INSTALL_API_URL:-https://forgejo.lab.flotilla.work/api/v1}"
 readonly FLEET_PACKAGE_URL="${FLEET_INSTALL_PACKAGE_URL:-https://forgejo.lab.flotilla.work/api/packages}"
 readonly FLEET_ROOT="${FLEET_INSTALL_ROOT:-$HOME/.local/opt/flotilla-fleet}"
@@ -1515,6 +1517,20 @@ validate_stopped_store() {
   "$candidate" --config-dir "$DAEMON_CONFIG_DIR" --state-dir "$DAEMON_STATE_DIR" resource validate --from-store "$@" 9>&-
 }
 
+# Names this host's fleet in daemon.toml when it names none, as a start requires (#4980): the
+# line goes first, above every table. A file that names a fleet is left as it is. An older
+# generation ignores the key, so a rollback still starts.
+ensure_daemon_fleet() {
+  local config="$DAEMON_CONFIG_DIR/daemon.toml"
+  if [[ -f "$config" ]] && awk '/^[[:space:]]*\[/ { exit 1 } /^[[:space:]]*fleet[[:space:]]*=/ { found = 1; exit 0 } END { exit !found }' "$config"; then
+    return 0
+  fi
+  mkdir -p "$DAEMON_CONFIG_DIR"
+  { printf 'fleet = "%s"\n' "$FLEET_NAME"; [[ ! -f "$config" ]] || cat "$config"; } >"$config.fleet-new"
+  mv -f "$config.fleet-new" "$config"
+  printf 'fleet-install: named this host'"'"'s fleet %s in %s\n' "$FLEET_NAME" "$config"
+}
+
 # The candidate reads this host's configuration as its start would (daemon.toml, drydock.toml and
 # the provider instances each drydockd lists), opening no store and binding no socket.
 check_candidate_config() {
@@ -1575,6 +1591,7 @@ activate_staged_generation() {
   [[ -d "$release" ]] || die "staged generation is missing: $generation"
   [[ -f "$release/.generation.json" ]] || die "staged generation has no verified generation metadata: $generation"
   verify_installed_release "$release" "$release/.generation.json"
+  ensure_daemon_fleet
   if [[ -n "$(current_generation)" ]]; then
     local validation_args=(--skill-sources "$release/share/flotilla/skills" --skill-catalog "$release/share/flotilla/skills/.flotilla-skill-catalog.json")
     if [[ -n "$SKILL_PROBE_TOKENS" ]]; then

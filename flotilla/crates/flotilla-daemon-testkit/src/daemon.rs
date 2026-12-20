@@ -105,6 +105,8 @@ impl Drop for HostDir {
 /// What a restart rebuilds the daemon from.
 struct Composition {
     host: HostName,
+    /// The fleet `daemon.toml` names.
+    fleet: String,
     clock: Arc<dyn Clock>,
     resync: Duration,
     forges: Option<ForgeTransport>,
@@ -201,6 +203,7 @@ impl TestDaemon {
         let daemon_config: DaemonConfig = config.load_daemon_config().expect("daemon config");
         let composition = Composition {
             host: HostName::new(daemon_config.host_name.as_deref().expect("a host name")),
+            fleet: daemon_config.fleet().expect("a fleet").to_owned(),
             // The wall clock as the runtime measures it: the test's virtual time.
             clock: Arc::new(SystemClock),
             resync,
@@ -254,14 +257,15 @@ fn assert_virtual_time() {
     );
 }
 
-/// `daemon.toml`: `settings`, with the harness's host name unless it names
-/// one, then the dummy fleet's sections.
+/// `daemon.toml`: `settings`, with the harness's host name and the dummy fleet's
+/// `lab` fleet unless it names them, then the dummy fleet's sections.
 fn daemon_toml(settings: &str, agent: &str, environment: &str, change_request: &str, terminal: &str, vcs: &str) -> String {
     let table = |section: &str, lines: &str| -> toml::Table { lines.parse().unwrap_or_else(|error| panic!("{section}: {error}")) };
     let mut document = table("settings", settings);
     let host = document.get("host_name").and_then(toml::Value::as_str).unwrap_or("dummy-load").to_string();
     document.entry("host_name").or_insert_with(|| host.clone().into());
     document.entry("machine_id").or_insert_with(|| host.into());
+    document.entry("fleet").or_insert_with(|| "lab".into());
     let mut agent = table("agent", agent);
     agent.entry("long_runner_turns").or_insert_with(|| i64::from(LONG_RUNNER_TURNS).into());
     let mut dummy_fleet = toml::Table::new();
@@ -438,6 +442,11 @@ impl TestDaemon {
     /// The home this daemon is: its node id, as another home names it.
     pub fn home(&self) -> String {
         self.daemon.node_id().to_string()
+    }
+
+    /// The fleet this daemon's `daemon.toml` names.
+    pub fn fleet(&self) -> &str {
+        &self.composition.fleet
     }
 
     /// How this daemon names `home` to a person.
