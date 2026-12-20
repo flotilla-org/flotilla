@@ -144,6 +144,10 @@ rule "convoy" kind="convoy" {
 rule "session" kind="session" {
   apply-template "session/native"
 }
+// A session in no vessel (kind `terminal`) is drawn as a session, not by the default rule.
+rule "terminal" kind="terminal" {
+  apply-template "session/native"
+}
 rule "cr" kind="cr" {
   apply-template "cr/native"
 }
@@ -232,6 +236,9 @@ template "convoy/detail" slot="detail" node-kind="entity" {
   use "wheelhouse/subject-details"
 }
 template "session/detail" slot="detail" node-kind="entity" {
+  use "wheelhouse/subject-details"
+}
+template "terminal/detail" slot="detail" node-kind="entity" {
   use "wheelhouse/subject-details"
 }
 template "cr/detail" slot="detail" node-kind="entity" {

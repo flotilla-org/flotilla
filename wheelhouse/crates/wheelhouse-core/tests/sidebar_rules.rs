@@ -1080,3 +1080,22 @@ fn a_show_filter_is_declared_once() {
         .replace(r#"hide "issues" shown=true one="issue""#, r#"hide "issues" shown=true one="issue"; hide "finished" shown=true"#);
     assert!(Sidebar::new(&mixed).is_err());
 }
+
+/// The facts `flotilla attach` stamps on a pane (`flotilla-manifest`'s
+/// `pane_stamp`): the facet's address as `entity.id`, its kind as `entity.kind`.
+const TERMINAL_ADDRESS: &str = "host:feta/terminal:shell%232";
+
+/// A session in no vessel is a `terminal`: it is drawn as a session,
+/// not by the generic default, and it opens at the top while it has a workspace.
+#[test]
+fn a_terminal_stamped_with_its_address_is_drawn_as_a_terminal() {
+    let mut sidebar = Sidebar::new(DAILY_DRIVER).unwrap();
+    let t = entity("terminal", TERMINAL_ADDRESS);
+    sidebar.feed(100, [project(), subject("terminal", TERMINAL_ADDRESS, "shell#2", [], "Live"), bind(7, &t)]);
+    sidebar.observe(vec![workspace(7, "shell")], vec![]);
+    let snapshot = sidebar.snapshot().surface;
+    let node = tree(&snapshot).nodes.iter().find(|node| node.entity == t).expect("the terminal at the top").clone();
+    assert_eq!(node.content.template_name.as_deref(), Some("session/native"));
+    assert_eq!(node.state, PresentationState::Live { workspace_id: tab_workspace_id(7), selected: true });
+    assert_nothing_left_over(&snapshot);
+}
