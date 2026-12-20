@@ -3,11 +3,11 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use binnacle_core::{Condition, Key, Value};
-use binnacle_group::items::{answer, Body, GroupKey as BGroupKey, ItemId, Query};
+use binnacle_core::{Key, Value};
+use binnacle_group::items::{answer, membership, Body, GroupKey as BGroupKey, ItemId, Query};
 use binnacle_group::Figure;
 
-use super::items::{default_structure, OverviewItems, Subject, ITEM_ID};
+use super::items::{default_structure, OverviewItems, Subject};
 use super::views::ItemView;
 
 use crate::presentation::{PlacementNode, PresentationState, Presented, SurfaceSnapshot, UNPLACED_WORKSPACES_SECTION};
@@ -201,15 +201,8 @@ pub fn closed_layout(items: &OverviewItems, current: Option<WorkspaceId>, collap
         BGroupKey::Value(Value::Text(id)) => id.parse().ok().and_then(|id| items.get(Key(id))),
         _ => None,
     };
-    // Where the current workspace is: its group and cluster keys.
-    let current_path = current.and_then(|current| items.open_in(current)).and_then(|id| {
-        let mut only = structure.clone();
-        only.slicers.push(Condition::one_of(ITEM_ID, vec![Value::Text(id.0.to_string())]));
-        let Body::Groups(groups) = whole(items, &Query::new(only)) else { return None };
-        let group = groups.groups.into_iter().next()?;
-        let Body::Groups(clusters) = whole(items, &group.members) else { return None };
-        Some((group.key, clusters.groups.into_iter().next()?.key))
-    });
+    let focus =
+        current.and_then(|workspace| items.open_in(workspace)).map(|id| membership(&items.description, &items.read, &structure, id));
 
     let mut layout = LogicalLayout::default();
     let Body::Groups(groups) = whole(items, &Query::new(structure)) else { return layout };
@@ -223,7 +216,7 @@ pub fn closed_layout(items: &OverviewItems, current: Option<WorkspaceId>, collap
         let Body::Groups(inner) = whole(items, &group.members) else { continue };
         for cluster in inner.groups {
             let Some(item) = item_of(&cluster.key) else { continue };
-            let holds_current = current_path.as_ref().is_some_and(|(g, c)| *g == group.key && *c == cluster.key);
+            let holds_current = focus.as_ref().is_some_and(|m| m.contains(&cluster.members.within));
             clusters.push(Cluster {
                 id: item.id,
                 key: item.key.clone(),
