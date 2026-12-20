@@ -359,14 +359,14 @@ uishell_overview_diagnostics(CFG_Node *window)
   uishell_overview_end(&o);
 
   //- Clicking another workspace's tile picks it: the overview closes with
-  // a flight and the window switches.
+  // a flight and the window switches, through the Focus its item's action
+  // asks for, as a sidebar row's click does.
   ws->workspace_zoom_open = 1;
   o = uishell_overview_diagnostic_step(ws, 16, b, region); uishell_overview_end(&o);
   o = uishell_overview_diagnostic_step(ws, 1000, b, region); uishell_overview_end(&o);
-  U64 queued = uishell_workspace_lifecycle_queued(str8_lit("select_workspace"), a->id);
   OverviewCheck(uishell_overview_diagnostic_click(ws, window, b, region, scratch.arena, push_str8f(scratch.arena, "###overview_tile_%I64u", a->id)),
                 "the other workspace's tile");
-  OverviewCheck(uishell_workspace_lifecycle_queued(str8_lit("select_workspace"), a->id) == queued + 1, "a picked tile selects its workspace");
+  OverviewCheck(ws->root_controlled_split_selected_workspace_id == a->id, "a picked tile selects its workspace");
   OverviewCheck(!ws->workspace_zoom_open, "picking a tile closes the overview");
   o = uishell_overview_diagnostic_step(ws, 16, a, region);
   OverviewCheck(o.through_scene && o.frame->flying, "a pick flies into its tile");
@@ -429,7 +429,7 @@ uishell_overview_diagnostics(CFG_Node *window)
       { shown_tile = uishell_workspace_cfg_id_from_id(uishell_workspace_id_from_core(o.frame->tiles[i].workspace_id)); }
     }
     uishell_overview_end(&o);
-    U64 picks = uishell_workspace_lifecycle_queued(str8_lit("select_workspace"), shown_tile);
+    CFG_ID picks = ws->root_controlled_split_selected_workspace_id;
     String8 shown_key = push_str8f(scratch.arena, "###overview_tile_%I64u", shown_tile);
     B32 labels_read = 0;
     OverviewCheck(uishell_overview_diagnostic_drag(ws, window, b, region, scratch.arena, shown_key, v2f32(40, 0), 200, 0, &labels_read, v2f32(0, 0)),
@@ -438,7 +438,7 @@ uishell_overview_diagnostics(CFG_Node *window)
     o = uishell_overview_diagnostic_step(ws, 0, b, region);
     F64 released = o.frame->groups[long_row].slide;
     OverviewCheck(released > before, "dragging a long row slides it with the mouse");
-    OverviewCheck(uishell_workspace_lifecycle_queued(str8_lit("select_workspace"), shown_tile) == picks &&
+    OverviewCheck(ws->root_controlled_split_selected_workspace_id == picks &&
                   o.frame->mode == WHEELHOUSE_OVERVIEW_OVERVIEW, "a drag doesn't pick the tile it started on");
     uishell_overview_end(&o);
     //- A row let go of while moving glides on; one held still first stays
@@ -469,7 +469,7 @@ uishell_overview_diagnostics(CFG_Node *window)
     OverviewCheck(o.frame->groups[long_row].slide < 0 && o.frame->groups[long_row].slide > o.frame->groups[long_row].slide_min,
                   "a flicked row glides with room either side");
     uishell_overview_end(&o);
-    U64 catch_picks = uishell_workspace_lifecycle_queued(str8_lit("select_workspace"), shown_tile);
+    CFG_ID catch_picks = ws->root_controlled_split_selected_workspace_id;
     OverviewCheck(uishell_overview_diagnostic_drag(ws, window, b, region, scratch.arena, shown_key, v2f32(0, 0), 0, 0, &labels_read, v2f32(0, 0)),
                   "a tile of the gliding row to press");
     o = uishell_overview_diagnostic_step(ws, 0, b, region);
@@ -478,7 +478,7 @@ uishell_overview_diagnostics(CFG_Node *window)
     uishell_overview_diagnostic_drag(ws, window, b, region, scratch.arena, str8_lit("###overview_none"), v2f32(0, 0), 0, 8, &labels_read, v2f32(0, 0));
     o = uishell_overview_diagnostic_step(ws, 0, b, region);
     OverviewCheck(o.frame->groups[long_row].slide == caught && o.frame->flying == 0, "a press on a gliding row catches it");
-    OverviewCheck(uishell_workspace_lifecycle_queued(str8_lit("select_workspace"), shown_tile) == catch_picks &&
+    OverviewCheck(ws->root_controlled_split_selected_workspace_id == catch_picks &&
                   o.frame->mode == WHEELHOUSE_OVERVIEW_OVERVIEW, "a press that catches a row doesn't pick the tile under it");
     uishell_overview_end(&o);
     //- Dragged past its end, a row stretches, less than the mouse moved, and
@@ -554,7 +554,7 @@ uishell_overview_diagnostics(CFG_Node *window)
       if(o.frame->groups[i].slide_min >= 0 && at.y > 0 && at.y < short_dim.y && between.x == 0) { between = add_2f32(at, short_region.p0); }
     }
     uishell_overview_end(&o);
-    U64 pan_picks = uishell_workspace_lifecycle_queued(str8_lit("select_workspace"), pan_tile);
+    CFG_ID pan_picks = ws->root_controlled_split_selected_workspace_id;
     OverviewCheck(uishell_overview_diagnostic_drag(ws, window, b, short_region, scratch.arena,
                                                    push_str8f(scratch.arena, "###overview_tile_%I64u", pan_tile), v2f32(0, drag_y), 200, 0,
                                                    &labels_read, v2f32(0, 0)),
@@ -562,7 +562,7 @@ uishell_overview_diagnostics(CFG_Node *window)
     o = uishell_overview_diagnostic_step(ws, 0, b, short_region);
     F64 dragged_cy = (o.frame->view.y0 + o.frame->view.y1)/2;
     OverviewCheck(drag_y > 0 ? dragged_cy < cy : dragged_cy > cy, "dragging a tile up or down pans the overview");
-    OverviewCheck(uishell_workspace_lifecycle_queued(str8_lit("select_workspace"), pan_tile) == pan_picks &&
+    OverviewCheck(ws->root_controlled_split_selected_workspace_id == pan_picks &&
                   o.frame->mode == WHEELHOUSE_OVERVIEW_OVERVIEW, "a pan doesn't pick the tile it started on");
     uishell_overview_end(&o);
     OverviewCheck(between.x != 0, "a place between rows in the short region");
@@ -593,7 +593,7 @@ uishell_overview_diagnostics(CFG_Node *window)
     // press.
     OverviewCheck(uishell_overview_diagnostic_drag(ws, window, b, region, scratch.arena, shown_key, v2f32(3, 0), 0, 0, &labels_read, v2f32(0, 0)),
                   "a tile of the long row to click");
-    OverviewCheck(uishell_workspace_lifecycle_queued(str8_lit("select_workspace"), shown_tile) == picks + 1,
+    OverviewCheck(ws->root_controlled_split_selected_workspace_id == shown_tile,
                   "a click on a tile of a long row picks it, though the mouse moved a little");
   }
   //- The view mode switch: Grid lays the overview out in blocks and says so

@@ -1768,8 +1768,9 @@ fn a_cluster_opens_when_big_enough_and_closes_a_little_smaller() {
 
 /// The view an item draws as is the richest whose smallest size it
 /// reaches, a live preview only with a live workspace; one it already
-/// draws as is kept down to three quarters of that size; and a bigger
-/// item never draws a plainer view.
+/// draws as, or a plainer one, is kept down to three quarters of that size,
+/// so a shrinking item steps down one view at a time; and a bigger item
+/// never draws a plainer view.
 #[hegel::test(test_cases = 300)]
 fn an_item_draws_the_richest_view_that_fits(tc: TestCase) {
     let width = tc.draw(gs::floats::<f64>().min_value(0.0).max_value(400.0));
@@ -1779,7 +1780,7 @@ fn an_item_draws_the_richest_view_that_fits(tc: TestCase) {
     let view = ItemView::fitting(width, height, live, was);
     let fits = |v: ItemView, keep: f64| width >= v.min().0 * keep && height >= v.min().1 * keep;
     assert!(live || view != ItemView::LivePreview);
-    let keep = |v: ItemView| if was == Some(v) { 0.75 } else { 1.0 };
+    let keep = |v: ItemView| if was.is_some_and(|was| was >= v) { 0.75 } else { 1.0 };
     assert!(fits(view, keep(view)), "{view:?} at {width}×{height}");
     for richer in ItemView::ALL.into_iter().filter(|v| *v > view && (live || *v != ItemView::LivePreview)) {
         assert!(!fits(richer, keep(richer)), "{richer:?} fits {width}×{height} but {view:?} was drawn");
@@ -1789,8 +1790,9 @@ fn an_item_draws_the_richest_view_that_fits(tc: TestCase) {
 }
 
 /// The overview chooses each drawn item's view for the camera it rests at:
-/// a region too narrow for live previews draws cards, and the views change
-/// the content version where moving the camera doesn't.
+/// a region too narrow for live previews draws cards, but for the current
+/// workspace, which the camera flies out of; and the views change the
+/// content version where moving the camera doesn't.
 #[test]
 fn views_follow_the_resting_size_and_count_as_content() {
     let mut window = long_row();
@@ -1800,9 +1802,12 @@ fn views_follow_the_resting_size_and_count_as_content() {
     window.slide(0, -1.0, 6000.0);
     window.update_unchanged(window.current(), 1.6, 6000.0);
     assert_eq!(window.content_version(), version, "a slide moves, it changes nothing drawn");
-    // About 100 points a tile: a card, not a preview.
-    window.set_grid(GridPacking::Shelves, 0.0, 560.0, 7000.0);
+    // About 75 points a tile: a card, not a preview.
+    window.set_grid(GridPacking::Shelves, 0.0, 420.0, 7000.0);
     window.update_unchanged(window.current(), 1.6, 7000.0);
     assert!(window.content_version() > version);
-    assert_eq!(views(&window), BTreeSet::from([ItemView::Card]));
+    let current = window.current();
+    let drawn: Vec<(bool, ItemView)> =
+        window.layout().clusters().flat_map(|(_, _, c)| c.tiles.iter().map(|t| (Some(t.workspace_id) == current, t.view))).collect();
+    assert!(drawn.iter().all(|&(current, view)| view == if current { ItemView::LivePreview } else { ItemView::Card }), "{drawn:?}");
 }

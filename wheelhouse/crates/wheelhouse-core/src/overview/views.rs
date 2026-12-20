@@ -18,27 +18,28 @@ impl ItemView {
     pub const ALL: [ItemView; 3] = [ItemView::LivePreview, ItemView::Card, ItemView::Chip];
 
     /// The smallest size it is drawn at, in points: the prototype's, but a
-    /// live preview's, which is below the prototype's 330: a terminal is
-    /// legible down to about 140.
+    /// live preview's, which is below the prototype's 330: a row of the
+    /// native overview in a 1200 by 800 window rests at about 126.
     pub fn min(self) -> (f64, f64) {
         match self {
             ItemView::Chip => (0.0, 0.0),
             ItemView::Card => (92.0, 52.0),
-            ItemView::LivePreview => (140.0, 80.0),
+            ItemView::LivePreview => (112.0, 64.0),
         }
     }
 
     /// The richest view an item drawn `width` by `height` points fits. A
-    /// view it was drawn as before is kept down to three quarters of its
-    /// smallest size, so one at the edge doesn't flicker; a live preview
-    /// needs a live workspace.
+    /// view it was drawn as before, or one plainer than that, is kept down
+    /// to three quarters of its smallest size, so one at the edge doesn't
+    /// flicker and a shrinking one steps down a view at a time; a live
+    /// preview needs a live workspace.
     pub fn fitting(width: f64, height: f64, live: bool, was: Option<ItemView>) -> ItemView {
         Self::ALL
             .into_iter()
             .filter(|view| live || *view != ItemView::LivePreview)
             .find(|&view| {
                 let (w, h) = view.min();
-                let keep = if was == Some(view) { super::window::KEEP_OPEN } else { 1.0 };
+                let keep = if was.is_some_and(|was| was >= view) { super::window::KEEP_OPEN } else { 1.0 };
                 width >= w * keep && height >= h * keep
             })
             .unwrap_or(ItemView::Chip)

@@ -1047,7 +1047,9 @@ impl OverviewWindow {
         out
     }
 
-    /// Each opened item's view at `camera`, from its cell in `placed`.
+    /// Each opened item's view at `camera`, from its cell in `placed`. The
+    /// current workspace's is always its live preview: the camera flies
+    /// out of the open workspace into it and back, and it is built anyway.
     fn choose_views(&mut self, layout: &mut LogicalLayout, placed: &Scene, camera: Option<Camera>) {
         let scale = match camera {
             Some(camera) if camera.w > 0.0 && self.region_width > 0.0 => Some(self.region_width / camera.w),
@@ -1058,6 +1060,7 @@ impl OverviewWindow {
             let Some(cluster) = layout.groups.get_mut(cell.group).and_then(|g| g.clusters.get_mut(cell.cluster)) else { continue };
             for (tile, rect) in cluster.tiles.iter_mut().zip(&cell.cells) {
                 tile.view = match scale {
+                    _ if tile.current => ItemView::LivePreview,
                     Some(scale) => {
                         ItemView::fitting(rect.width() * scale, rect.height() * scale, true, self.views.get(&tile.item).copied())
                     }

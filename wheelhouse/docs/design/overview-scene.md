@@ -51,8 +51,8 @@ Three steps make the picture, each a function of the one before:
      width, so one at the edge doesn't flicker. A collapsed cluster takes one
      slot and stays closed.
    - An open cluster's items each draw as the richest Item View that fits
-     the size they rest at: a live preview of their workspace (from 140 by
-     80 points), a card with their title and status (from 92 by 52), or a
+     the size they rest at: a live preview of their workspace (from 112 by
+     64 points), a card with their title and status (from 92 by 52), or a
      chip. A view is kept down to three quarters of its size, by item id.
      Clicking an item runs its sidebar row's action (wheelhouse#974).
    - The context is which workspaces exist, which is current, the view mode
