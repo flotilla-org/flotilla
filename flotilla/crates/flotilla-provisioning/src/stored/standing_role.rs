@@ -18,8 +18,16 @@ pub struct StandingRoleRecord {
     pub backoff_from: Option<Timestamp>,
     /// The last strike's reason.
     pub last_failure: Option<Text>,
-    /// The launch number of the last generation whose end is folded in.
+    /// The launch number of the last generation whose end is folded in. Read only for a role
+    /// whose ends were folded per generation, before #4957; `counted_launch` replaces it.
     pub counted: Option<u64>,
+    /// The crew launch whose end was folded in last (#4957): a standing role keeps one convoy and
+    /// counts each launch of its crew in it, named `<vessel launch>@<its home>`. Additive: absent
+    /// on a role whose ends were folded per generation.
+    pub counted_launch: Option<Text>,
+    /// When that launch ended: an end at or before it is already folded in (#4957). Launches
+    /// at two vessel homes number apart, so the fold orders them by when they ended.
+    pub counted_through: Option<Timestamp>,
 }
 
 /// Registers StandingRole into `registry` under its code, `sr`: a plain kind.

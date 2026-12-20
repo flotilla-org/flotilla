@@ -459,6 +459,7 @@ fn convoy_and_awaiting_reply_round_trip() {
             call: Some("toolu_1".into()),
             session: project(),
         }),
+        configurations: Records::new(),
     };
     let state = State::new(
         ConvoyState::Abandoned { retired_duties: BTreeSet::from([DutyId(0)]), cause: AbandonCause::Operator, reason: "decision".into() },

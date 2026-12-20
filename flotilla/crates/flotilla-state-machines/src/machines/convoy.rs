@@ -15,9 +15,10 @@
 //! (#3627). Records change only through edges: an effect writes them as
 //! [`ConvoyWrite`]s, which the home applies once the log takes the edge and a
 //! store log writes as the edge's rows. Promise ids and seat names stay
-//! reserved for the convoy's life. Nothing rolls over: each generation of a
-//! standing role is its own convoy. The workflow, project, priority, frozen
-//! promise kinds and admission document never change after admission. The
+//! reserved for the convoy's life. The project and priority never change after
+//! admission. Admission's workflow, frozen promise kinds and admission document
+//! stand until a roll appends a [`Configuration`] (#4957, under schema
+//! look-over: no edge writes one yet). The
 //! admission document is opaque here ([`AdmissionBytes`]): the machine never
 //! reads it.
 //!
@@ -301,6 +302,26 @@ pub struct HeldBranch {
     pub branch: Text,
 }
 
+/// A configuration a standing convoy was rolled onto in place (#4957): the workflow, admission
+/// document and promise kinds a roll froze, replacing admission's for every reader from its
+/// version on. A standing role keeps one convoy for its life; a roll appends a row and relaunches
+/// the crew in it, and the newest row is the convoy's configuration. A convoy no roll reached has
+/// none, and its admission's stand. Rows stay: they are the convoy's roll history.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Stored)]
+pub struct Configuration {
+    /// The workflow template the roll resolved, interned (domain `wf`).
+    #[store(intern = "wf")]
+    pub workflow_ref: Text,
+    /// What else the roll froze, opaque here as admission's is.
+    #[store(frozen)]
+    pub admission: Frozen<AdmissionBytes>,
+    /// The promise kinds in force at the roll.
+    #[store(frozen)]
+    pub kinds: Frozen<PromiseKinds>,
+    /// What the roll changed, as the person running it was told.
+    pub changes: Text,
+}
+
 /// Where one of a convoy's features came from (#4783). A name both sources give is the
 /// dispatcher's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Stored)]
@@ -469,6 +490,11 @@ pub struct ConvoySpec {
     #[store(flatten)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_by: Option<StartedBy>,
+    /// The configurations rolls applied in place, oldest first (#4957). Additive: empty on a
+    /// launch no roll reached, and on every launch an older build stored.
+    #[store(records)]
+    #[serde(default)]
+    pub configurations: Records<Configuration>,
 }
 
 states! {
@@ -1440,6 +1466,7 @@ impl Machine for Convoy {
             features: request.features.into_iter().map(|(name, source)| (name.into(), source)).collect(),
             title: request.title.filter(|title| !title.is_empty()).map(Text::from),
             started_by: request.started_by,
+            configurations: Records::new(),
         };
         for branch in request.branches {
             spec.branches.append(0, branch).expect("a request holds fewer than 2^32 branches");
