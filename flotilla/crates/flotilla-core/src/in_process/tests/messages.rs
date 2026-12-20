@@ -481,4 +481,9 @@ async fn a_forwarded_crew_caller_carries_the_starter_its_host_read() {
     assert_eq!(started_by(&home.with_starter(start(), Some(&on_behalf_of)).await), None, "a crew's own claim is not taken");
     let unheld = calling.on_behalf_of(&crew("unknown#1")).await;
     assert_eq!(started_by(&home.with_starter(start(), Some(&forwarded(unheld))).await), None, "no session held, no starter");
+    // A host's caller, forwarded on, keeps what that host read: this host does not hold its session.
+    let mut relayed = forwarded(crew("unknown#1"));
+    relayed.crew.as_mut().expect("crew").started_by = Some(read.clone());
+    let relayed = calling.on_behalf_of(&relayed).await;
+    assert_eq!(relayed.crew.and_then(|crew| crew.started_by), Some(read), "a host's read is kept");
 }
