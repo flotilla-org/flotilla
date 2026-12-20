@@ -141,3 +141,21 @@ WH_SPATIAL_INPUT='110 p 910 450 0;111 m 825 475 0;112 m 715 500 0;113 r 715 500 
 On the local signed release, all three movement runs passed five frame imports each. Phase 1 of the pick, switch and rotate runs showed Workspaces 20, 2 and 13 respectively. The last pick was strip-wide-mode-484 at zoom 1.4333. One run per mode, frames 109–179, median frame_us minus event_wait_us was 2.67 ms Flat, 2.69 ms Wall and 2.14 ms Globe. Different visibility changes preview demand. These host intervals do not measure presentation latency.
 
 The panels preserve flat grouping internally. An edge-on panel can be hard to read and a sparse globe can hide neighbours. Deep zoom is atlas-limited. Nested 3D surfaces, inspector parity, physical gestures, live personal dashboards and other platforms remain unverified.
+
+### Native presentation trial for #976
+
+Use the fleet build with Prism enabled. Run from wheelhouse.
+
+```sh
+WHEELHOUSE_FLEET_BUILD=1 WHEELHOUSE_PRISM_BUILD=1 bash native/build.sh wheelhouse release
+python3 tools/prism-overview/fleet.py "$(mktemp -d)" profiles
+WH_OVERVIEW_ADJUST=1 python3 tools/prism-overview/fleet.py "$(mktemp -d)" flat --interactive
+```
+
+Open **Adjust** in a large overview. Projects preserves the sidebar tree, Roles groups kind then status, Triage separates attention then kind. The first two rows change the Binnacle Structure independently of Flat, Wall and Globe. Under a category, Items assigns one cluster per item. Preview choices cap the automatic size policy. The current workspace stays live. At small sizes even Live can resolve to a chip.
+
+Use the arrows to inspect a group and the group number to fit it. Local limits follow the group ID for the window lifetime, even across regrouping. Inherit removes that limit. Reset view returns to Projects and leaves local overrides and the saved default alone. Save default writes the two grouping fields and global limit to the user configuration. The isolated launcher uses a fresh user file each run. It leaves the real dashboard alone.
+
+The profiles replay drives the native client with the 32 workspaces from the grid and camera HTML. It checks Roles and Triage membership, counts, unique identities, attention, an override and its removal, then uses the resulting user file in a fresh Wall process. The group list in the panel is clipped to available height. The panel hides below 720 by 555 available points. There is no touch validation yet.
+
+This branch explores the picker pending upstream coordination. The three shortcuts and one saved default are provisional. Arbitrary saved profiles, deeper recursive grouping, full subject inspection and the separate 111-item Presentations reference remain outstanding. The decimal preference is local to the trial. The Prism host and the Binnacle changes have separate review boundaries.

@@ -12,7 +12,7 @@ typedef struct
 typedef struct
 {
   Rng2F32 rect, label;
-  String8 name;
+  String8 name,status;
   RD_SurfaceCacheNode *preview;
   B32 wrapper, current, attention;
 } WH_Cell;
@@ -139,7 +139,7 @@ internal UI_BOX_CUSTOM_DRAW(wh_spatial_draw)
           F32 mid = (r.y0+r.y1)*.5f;
           line.y0 = Max(r.y0,mid-18);
           line.y1 = Min(r.y1,mid+18);
-          wh_patch_label(d,line,cell->name,1);
+          wh_patch_label(d,line,cell->status.size ? cell->status : cell->name,1);
         }
         if(cell->attention || cell->current)
           dr_rect(r,cell->attention ? v4f32(1,.57f,.12f,1) : v4f32(.2f,.98f,.88f,1),2,3,1);
@@ -293,6 +293,7 @@ wh_spatial_ui(RD_WindowState *ws, UIShell_Overview *o, UI_Box *scene, UIShell_Ov
     cell->rect=wh_page_rect(d,t->rect);
     cell->label=wh_page_rect(d,t->label);
     cell->name=uishell_overview_text(arena,t->title);
+    if(t->view!=WHEELHOUSE_ITEM_VIEW_LIVE_PREVIEW){cell->status=uishell_overview_text(arena,t->status);}
     cell->current=t->current;
     cell->attention=t->attention;
     CFG_ID id=uishell_workspace_cfg_id_from_id(uishell_workspace_id_from_core(t->workspace_id));

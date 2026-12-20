@@ -19,6 +19,7 @@ struct UIShell_Overview
   UIShell_SidebarState *state;
   WheelhouseOverviewFrame *frame;
   Rng2F32 region;
+  B32 inspector;
   F64 now_ms;
   // Whether the overview moves smoothly (uishell_overview_motion) or cuts.
   B32 motion;
@@ -154,6 +155,21 @@ uishell_overview_begin(RD_WindowState *ws, CFG_Node *current, Rng2F32 region, B3
   o.motion = motion;
   WheelhouseWorkspaceId id = {0};
   if(current != &cfg_nil_node) { id = uishell_sidebar_workspace(uishell_workspace_id_from_cfg(current)); }
+#if WH_PRISM
+  if(!state->adjust_init && getenv("WHEELHOUSE_PRISM_SURFACE") && getenv("WHEELHOUSE_PRISM") && getenv("WHEELHOUSE_PRISM")[0]=='1')
+  {
+    state->adjust_init=1;
+    state->adjust_open=getenv("WH_OVERVIEW_ADJUST")!=0;
+    CFG_Node *user=cfg_node_child_from_string(cfg_node_root(),str8_lit("user"));
+    String8 value=cfg_node_child_from_string(user,str8_lit("overview_presentation"))->first->string;
+    U64 preset=value.size && value.size<=3 && str8_is_integer(value,10) ? u64_from_str8(value,10) : 2;
+    if(preset>333 || preset%10>2 || (preset/10)%10>3){preset=2;}
+    state->adjust_outer=preset/100;state->adjust_inner=(preset/10)%10;state->adjust_detail=preset%10;
+    wheelhouse_overview_present(state->core,state->adjust_outer,state->adjust_inner,state->adjust_detail,o.now_ms,0);
+  }
+  o.inspector=ws->workspace_zoom_open && state->adjust_open && dim_2f32(region).x>=720 && dim_2f32(region).y>=555;
+  if(o.inspector) {region.x1-=280; o.region=region;}
+#endif
   Vec2F32 dim = dim_2f32(region);
   wheelhouse_overview_update(state->core, id, dim.y > 0 ? dim.x/dim.y : 0, o.now_ms, motion, 0);
   U32 view_mode = uishell_overview_view_mode_setting();
@@ -374,6 +390,7 @@ uishell_overview_text(Arena *arena, WheelhouseText text)
 #if WH_PRISM
 #include "uishell/uishell_prism.c"
 #include "uishell/uishell_spatial.c"
+#include "uishell/uishell_adjust.c"
 #endif
 
 internal void
@@ -406,6 +423,9 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
     }
   }
 
+#if WH_PRISM
+  if(interactive && o->inspector){wh_adjust_panel(o);}
+#endif
   ui_set_next_rect(o->region);
   UI_Box *scene_box = ui_build_box_from_stringf(UI_BoxFlag_Clip|UI_BoxFlag_DrawBackground|
                                                 (interactive ? UI_BoxFlag_Clickable|UI_BoxFlag_Scroll|UI_BoxFlag_ScrollPrecise : 0),
@@ -453,6 +473,9 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
     B32 side = (side_rect.x1 > side_rect.x0);
 
 #if WH_PRISM
+    if(interactive && o->state->adjust_init && !o->inspector && dim.x>=720 && dim.y>=555 &&
+       wh_adjust_cell(10,7,82,str8_lit("Adjust"),0,0))
+    {o->state->adjust_open=1;rd_request_frame();}
     spatial = interactive && wh_lens_switch(o, (side ? side_rect.x0 : switch_rects[0].x0)-switch_gap);
     uishell_prism_layer(o, scratch.arena, scene_box);
     if(spatial)
@@ -603,6 +626,14 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
                   ui_box_equip_display_string(ui_build_box_from_stringf(UI_BoxFlag_DrawText, "###status"), uishell_overview_text(scratch.arena, tile->status));
                 }
               }
+#if WH_PRISM
+              else if(o->state->adjust_init && tile->status.len && dim_2f32(rect).x>40 && mid>line*.55f)
+              {
+                ui_set_next_rect(r2f32p(0,mid-line*.5f,dim_2f32(rect).x,mid+line*.5f));
+                UI_TagF(tile->attention ? "bad" : "weak")
+                  ui_box_equip_display_string(ui_build_box_from_stringf(UI_BoxFlag_DrawText,"###chip_state"),uishell_overview_text(scratch.arena,tile->status));
+              }
+#endif
               else if(tile->attention)
               {
                 F32 dot = Min(dim_2f32(rect).x, dim_2f32(rect).y)*0.4f;
@@ -633,6 +664,18 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
             }
           }
           UI_Signal sig = interactive ? ui_signal_from_box(box) : (UI_Signal){0};
+#if WH_PRISM
+          if(interactive && o->state->adjust_init && ui_hovering(sig))
+          {
+            for(UIShell_MaterializedWorkspace *w=split->inventory.first;w;w=w->next)
+            {
+              if(!uishell_workspace_id_match(w->workspace_id,uishell_workspace_id_from_core(tile->workspace_id))){continue;}
+              uishell_tool_strip_tooltip(sig,push_str8f(ui_build_arena(),"%S  /  %S  /  %S",w->display_name,
+                                        uishell_overview_text(scratch.arena,tile->title),uishell_overview_text(scratch.arena,tile->status)));
+              break;
+            }
+          }
+#endif
           if(interactive) { uishell_overview_drag(o, sig, tile->group, &move); }
           if(interactive && ui_clicked(sig) && !o->state->overview_dragged && !o->state->overview_caught)
           {

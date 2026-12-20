@@ -385,6 +385,10 @@ struct UIShell_SidebarState
   R_Handle prism_image, lens_atlas;
   U32 lens_mode;
   B32 lens_enabled, lens_init;
+  B32 adjust_open, adjust_init, adjust_saved;
+  U32 adjust_outer, adjust_inner, adjust_detail;
+  U64 adjust_group;
+  B32 adjust_pinned;
   F32 lens_yaw, lens_pitch, lens_zoom;
   Vec2F32 lens_drag;
   B32 prism_disabled, prism_trace;

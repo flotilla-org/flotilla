@@ -1,5 +1,6 @@
 """Exercise the original HTML fleet through the native overview and audit its rendered frames."""
 import ast
+from collections import Counter
 import json
 import os
 from pathlib import Path
@@ -19,7 +20,7 @@ assert len(groups) == 4 and sum(len(g['convoys']) for g in groups) == 12
 ids = {}
 
 
-def replay(name, mode, packing, collapsed, *, surface=None, events=None, interactive=False):
+def replay(name, mode, packing, collapsed, *, surface=None, events=None, interactive=False, profiles=False, restore=None):
     rows, expected = [], {}
     for g, (project, convoys) in enumerate(example):
         rows.append(([project], 'home', False))
@@ -40,6 +41,8 @@ def replay(name, mode, packing, collapsed, *, surface=None, events=None, interac
     (run / 'presentation/benchmark.wheelhouse').write_text('window:\n{\n size: 1540 980\n}\n')
     (run / 'project').write_text('')
     (run / 'user').write_text(f'overview_view_mode: {mode}\noverview_grid_packing: {packing}\noverview_readable_tile_width: 0\n')
+    if restore:
+        (run / 'user').write_bytes(restore.read_bytes())
     cmd = ['build/wheelhouse', f'--user:{run}/user', f'--project:{run}/project', f'--dashboard:{run}/dashboard',
            f'--overview_benchmark:{run}', '--overview_benchmark_count:32', '--overview_benchmark_phase_frames:90']
     log = run / 'output.log'
@@ -48,6 +51,8 @@ def replay(name, mode, packing, collapsed, *, surface=None, events=None, interac
     env.pop('WHEELHOUSE_PRISM_SURFACE', None)
     if surface:
         env['WHEELHOUSE_PRISM_SURFACE'] = surface
+    if profiles:
+        env['WH_OVERVIEW_ADJUST'] = '1'
     if events:
         env['WH_SPATIAL_INPUT'] = events
     if interactive:
@@ -60,6 +65,11 @@ def replay(name, mode, packing, collapsed, *, surface=None, events=None, interac
                        check=True, timeout=75)
     frames = log.read_text().split('Fleet begin\n')[1:]
     assert frames and len(list(run.glob('phase-*.ppm'))) == 8
+    if profiles:
+        audit_profiles(frames, expected, log.read_text(), bool(restore))
+        assert 'overview_presentation: 122' in (run / 'user').read_text().splitlines()
+        print(name, len(frames), 'native profile imports verified', flush=True)
+        return
     matched = False
     for frame in frames:
         clusters, tiles = {}, {}
@@ -88,6 +98,49 @@ def replay(name, mode, packing, collapsed, *, surface=None, events=None, interac
     print(name, len(frames), 'imports verified, closed', sorted(collapsed), flush=True)
 
 
+def audit_profiles(frames, expected, log, restored):
+    all_items = [item for _, _, members in expected.values() for item in members]
+    seen = set()
+    identities = {}
+    for frame in frames:
+        groups, tiles = {}, {}
+        for line in frame.split('Prism Metal')[0].splitlines():
+            if line.startswith('Fleet cluster '):
+                _, _, g, c, tail = line.split(maxsplit=4)
+                heading, inner, count, attention, opened, current, cid = tail.rsplit(maxsplit=6)
+                groups[g, c] = (heading, inner, int(count), int(attention), int(opened), int(current))
+            if line.startswith('Fleet tile '):
+                _, _, g, c, title, kind, state, alert, item = line.split()
+                assert identities.setdefault(item, (title, kind, state)) == (title, kind, state)
+                tiles.setdefault((g, c), []).append((title, kind, state, item))
+        first = groups['0', '0'][0]
+        seen.add(first)
+        if first == 'wheelhouse':
+            assert not restored
+            continue
+        assert first in ('project', 'Needs attention')
+        by_role = first == 'project'
+        wanted = {}
+        for title, kind, status in all_items:
+            pair = (kind, status) if by_role else ('Needs attention' if status == 'fail' else 'No alert', kind)
+            wanted.setdefault(pair, []).append((title, kind, status))
+        assert len(groups) == len(wanted)
+        assert sum(g[-1] for g in groups.values()) == 1
+        assert set(groups) == set(tiles)
+        assert len({item for batch in tiles.values() for *_, item in batch}) == 32
+        for key, (outer, inner, count, attention, opened, current) in groups.items():
+            batch = wanted.pop((outer, inner))
+            assert opened and count == len(batch) and attention == sum(t[2] == 'fail' for t in batch)
+            assert Counter(t[:3] for t in tiles[key]) == Counter(batch)
+    assert len(identities) == 32
+    if restored:
+        assert seen == {'project'} and 'Adjust group=' not in log
+    else:
+        assert seen == {'wheelhouse', 'project', 'Needs attention'}
+        changes = re.findall(r'Adjust group=(\d+) detail=(\d+)', log)
+        assert changes == [(changes[0][0], '0'), (changes[0][0], '3')]
+
+
 manual = {c['id'] for g in groups for c in g['convoys'] if c.get('collapsed')}
 if __name__ == '__main__':
     packed = {c for c in manual if c.startswith('vessel-delivery')}
@@ -95,9 +148,14 @@ if __name__ == '__main__':
         replay('rows', 'rows', 'shelves', manual)
         replay('shelves', 'grid', 'shelves', packed)
         replay('treemap', 'grid', 'treemap', set())
+    elif sys.argv[2] == 'profiles':
+        clicks = [(105, 1380, 94), (125, 1300, 485), (141, 1460, 536), (375, 1500, 485), (395, 1489, 94)]
+        events = ';'.join(f'{frame+d} {kind} {x} {y} 0' for frame, x, y in clicks for d, kind in [(0, 'p'), (2, 'r')])
+        replay('profiles', 'grid', 'shelves', packed, surface='flat', events=events, profiles=True)
+        replay('restore', 'grid', 'shelves', packed, surface='wall', profiles=True, restore=root / 'profiles/user')
     elif sys.argv[2] in ('flat', 'wall', 'globe'):
         mode = sys.argv[2]
         replay(mode, 'grid', 'shelves', packed, surface=mode, interactive='--interactive' in sys.argv,
                events=os.environ.get('WH_SPATIAL_INPUT'))
     else:
-        raise SystemExit('expected OUTPUT [flat|wall|globe [--interactive]]')
+        raise SystemExit('expected OUTPUT [profiles|flat|wall|globe [--interactive]]')
