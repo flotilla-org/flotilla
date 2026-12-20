@@ -204,6 +204,7 @@ fn key_of(level: &GroupBy) -> Key {
     match level {
         GroupBy::Field { field, .. } => *field,
         GroupBy::Relation { relation, .. } => *relation,
+        other => unreachable!("not drawn: {other:?}"),
     }
 }
 
@@ -233,6 +234,7 @@ fn keys(item: &Item, level: &GroupBy) -> Vec<GroupKey> {
             (None, Missing::Overflow) => vec![GroupKey::Overflow],
             (None, Missing::Hide) => vec![],
         },
+        other => unreachable!("not drawn: {other:?}"),
     }
 }
 

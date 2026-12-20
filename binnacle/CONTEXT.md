@@ -447,7 +447,7 @@ What a Presentation shows of an Item Source and in what order: the slicers (a ki
 _Avoid_: Query (for the whole), view, grouping (for the whole)
 
 **Structure Level**:
-One level of a Structure: by field, an item's values in one categorical field, or by relation, the item its Relation refers it to (its parent). Consecutive levels on one relation walk up the tree, the innermost by the parent, the next by the parent's parent; an item whose chain stops short has none there. `GroupBy`.
+One level of a Structure: by field, an item's values in one categorical field, or by relation, the item its Relation refers it to (its parent). Consecutive levels on one relation walk up the tree, the innermost by the parent, the next by the parent's parent; an item whose chain stops short has none there. An ancestor level counts from the other end: the item's ancestor a given depth below the root of its chain (the item itself at its own depth), so items at mixed depths group by the same level of their trees, a project and then a convoy, say. A first-of level takes the groups of the first of its alternatives that places the item: a local grouping if the item has one, else its tree. `GroupBy`.
 _Avoid_: Tier (a Header Band's), depth
 
 **Value Policy**:
