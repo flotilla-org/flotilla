@@ -18,6 +18,9 @@ pub use described::{Link, Wake};
 pub use menu::{Chip, MenuValue, MenuView};
 pub use provider::{route, Binding, Provider, Route, NO_HOME, NO_LOCAL, OVER_SSH};
 pub use readiness::{readiness, Observed, KEY_READINESS, UNKNOWN};
+/// An Item Action of a described table's row: a verb is named as its
+/// server names it.
+pub type ItemAction = wheelhouse_core::item_actions::ItemAction<String>;
 pub use subjects::{Subject, Subjects, TableId, KEY_BADGES, KEY_PARENT, KEY_STATE, SOURCE};
 
 use std::borrow::Cow;
@@ -25,12 +28,13 @@ use std::ops::Range;
 use std::time::Duration;
 
 use binnacle_core::{
-    Axis, AxisConfig, Distinct, DistinctQuery, Effect, FindDirection, FindMatch, FindQuery, Grid, ItemKind, Key, Located, Outline,
-    Position, Scalar, Stamped, Support, TextQuery, TextSupport, ViewSpec, Viewport,
+    Availability, Axis, AxisConfig, Distinct, DistinctQuery, Effect, FacetRoute, FindDirection, FindMatch, FindQuery, Grid, ItemKind, Key,
+    Located, Outline, Position, Scalar, Stamped, Support, TextQuery, TextSupport, ViewSpec, Viewport,
 };
 use binnacle_memory::column_filter::value_label;
 use binnacle_memory::copy::{gather, CopyText};
 use binnacle_memory::{pump, FindCount, FindStep, IdentitySource, MemorySource, Moved, PumpSource, Viewed};
+use wheelhouse_core::item_actions::ItemActions;
 
 /// The tables, by the name a host opens them with.
 pub const NAMES: [&str; 3] = ["records", "huge", "live"];
@@ -381,6 +385,15 @@ impl<S: PumpSource + ?Sized> PumpSource for Recording<'_, S> {
     fn move_items(&mut self, axis: Axis, keys: &[Key], to: Position) -> Result<Moved, String> {
         self.source.move_items(axis, keys, to)
     }
+    fn row_actions(&mut self, row: Key) -> Vec<(String, Availability)> {
+        self.source.row_actions(row)
+    }
+    fn row_subject(&mut self, row: Key) -> Option<String> {
+        self.source.row_subject(row)
+    }
+    fn facet_routes(&mut self, row: Key) -> Vec<(String, FacetRoute)> {
+        self.source.facet_routes(row)
+    }
 }
 
 /// Where a cell's text sits across it.
@@ -609,6 +622,7 @@ impl Table {
         let find = &mut self.find;
         let quick = &mut self.quick;
         let mut copy = None;
+        let mut invoked = Vec::new();
         // The last step answered, unless a new query came after it.
         let step = std::cell::Cell::new(None);
         let mut seen = |_: &mut Grid, stamped: Stamped| match &stamped.effect {
@@ -627,6 +641,11 @@ impl Table {
                 step.set(None);
                 pass_on(stamped);
             }
+            // A verb runs here; the host sees every action run all the same.
+            Effect::ActionInvoked { action, rows, values } => {
+                invoked.push((action.clone(), rows.clone(), values.clone()));
+                pass_on(stamped);
+            }
             _ => pass_on(stamped),
         };
         let recording = |source: &mut dyn PumpSource, grid: &mut Grid, seen: &mut dyn FnMut(&mut Grid, Stamped)| {
@@ -639,6 +658,9 @@ impl Table {
             Kind::Live(Live { rows, source, .. }) => recording(&mut source.over(rows), grid, &mut seen),
             Kind::Described(d) => {
                 recording(&mut d.source, grid, &mut seen);
+                for (action, rows, values) in &invoked {
+                    d.invoke(grid, action, rows, values);
+                }
                 d.serve();
             }
         }
@@ -647,6 +669,15 @@ impl Table {
         }
         if let Some(copy) = copy {
             self.copy(grid, &copy);
+        }
+    }
+
+    /// Row `row`'s Item Actions, for a described table's row with a subject:
+    /// its kind's, then its server's verbs for that kind. Built when asked.
+    pub fn item_actions(&self, row: Key) -> Option<ItemActions<String>> {
+        match &self.kind {
+            Kind::Described(d) => d.item_actions(row),
+            _ => None,
         }
     }
 

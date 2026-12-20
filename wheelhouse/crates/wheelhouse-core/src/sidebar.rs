@@ -10,6 +10,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use crate::item_actions::{Best, Opening};
 use crate::wait::{SlotWait, WaitReason};
 
 use crate::{
@@ -64,7 +65,18 @@ pub enum Intent {
     ActivatePlacement {
         key: PlacementKey,
     },
+    /// Open the subject in its best workspace (item_actions::best_workspace):
+    /// focus one that can focus it, else open its own.
     Activate {
+        entity: EntityRef,
+    },
+    /// Open the subject in a workspace of its own: focus the one whose
+    /// subject it is, else open one.
+    OpenOwnWorkspace {
+        entity: EntityRef,
+    },
+    /// Open the subject's primary in a split of the current workspace.
+    OpenInSplit {
         entity: EntityRef,
     },
     TogglePlacement {
@@ -183,6 +195,8 @@ impl Intent {
             Self::DismissConvoy { .. } => "dismiss-convoy",
             Self::ActivatePlacement { .. } => "activate-placement",
             Self::Activate { .. } => "activate",
+            Self::OpenOwnWorkspace { .. } => "open-own-workspace",
+            Self::OpenInSplit { .. } => "open-in-split",
             Self::TogglePlacement { .. } => "toggle-placement",
             Self::SetVariable { .. } => "set-variable",
             Self::ToggleDisplayVariable { .. } => "toggle-display-variable",
@@ -331,6 +345,14 @@ pub enum HostEffect {
     /// Show this workspace, after a close.
     ShowWorkspace {
         workspace: WorkspaceId,
+    },
+    /// Open the subject's primary in a split of the workspace shown: run
+    /// `recipe` in `cwd`, or, with no recipe, wait for its provider's.
+    OpenInSplit {
+        entity: EntityRef,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recipe: Option<String>,
+        cwd: Option<String>,
     },
     /// No materialization is available; the frontend can show its inspector.
     Inspect {
@@ -2014,6 +2036,87 @@ impl Sidebar {
         }
     }
 
+    /// Open `entity` as `opening` says: its URL if it has one, else in its
+    /// best workspace, its own, or a split (wheelhouse#974).
+    fn open(&mut self, entity: EntityRef, opening: Opening) -> Result<Vec<HostEffect>, String> {
+        if let Some(url) = self.state.subject_url(&entity) {
+            return Ok(vec![HostEffect::OpenUrl { url }]);
+        }
+        if self.entity_is_pending(&entity) {
+            return Ok(vec![]);
+        }
+        if opening == Opening::InSplit {
+            let request = self.state.split_opening(&entity).ok_or("nothing to open in a split")?;
+            let recipe = request.recipe.filter(|_| !self.state.primary_is_direct(&entity));
+            return Ok(vec![HostEffect::OpenInSplit { entity, recipe, cwd: request.checkout_path }]);
+        }
+        if opening == Opening::Best {
+            if let Best::Focus(workspace_id) = self.state.best_workspace(&entity) {
+                if self.errors.remove(&entity).is_some() {
+                    self.invalidate();
+                }
+                let request_id = self.request_id();
+                self.pending.insert(request_id, Pending::Focus(entity));
+                self.invalidate();
+                return Ok(vec![HostEffect::Focus { request_id, workspace_id }]);
+            }
+        }
+        let activation = self.state.activation_for_entity(&entity);
+        // Refusal comes before any change, so a refused intent leaves
+        // the error badge and the revision as they were.
+        let focus = match &activation {
+            Some(EntityActivation::FocusTab { position }) => {
+                Some(self.state.workspaces().iter().find(|w| w.position == *position).ok_or("workspace disappeared")?.tab_id)
+            }
+            _ => None,
+        };
+        if self.errors.remove(&entity).is_some() {
+            self.invalidate();
+        }
+        let effect = match activation {
+            Some(EntityActivation::FocusTab { .. }) => {
+                let workspace_id = focus.expect("resolved above");
+                let request_id = self.request_id();
+                self.pending.insert(request_id, Pending::Focus(entity));
+                HostEffect::Focus { request_id, workspace_id }
+            }
+            Some(EntityActivation::Materialize(request)) => {
+                if !self.state.begin_latent_materialization(&request) {
+                    return Ok(vec![]);
+                }
+                let request_id = self.request_id();
+                // A primary that opens no command, such as a direct
+                // Cleat session or a conversation, is no shell recipe:
+                // the host opens the workspace with its primary waiting,
+                // and the first plan of that slot fills it.
+                let recipe = request.recipe.clone().filter(|_| !self.state.primary_is_direct(&entity));
+                let primary_target = recipe
+                    .as_deref()
+                    .and_then(|recipe| self.state.managed_primary_target(&entity, recipe, request.checkout_path.as_deref()));
+                let effect = HostEffect::Materialize {
+                    request_id,
+                    entity: entity.clone(),
+                    name: request.name.clone(),
+                    recipe,
+                    cwd: request.checkout_path.clone(),
+                    primary_target,
+                    kept: self.kept_workspace(&entity),
+                };
+                self.pending.insert(request_id, Pending::Materialize(entity, request));
+                effect
+            }
+            None => {
+                // An opening presentation may be awaiting its first observation.
+                if self.state.entity_is_opening(&entity) {
+                    return Ok(vec![]);
+                }
+                HostEffect::Inspect { entity }
+            }
+        };
+        self.invalidate();
+        Ok(vec![effect])
+    }
+
     fn perform(&mut self, intent: Intent) -> Result<Vec<HostEffect>, String> {
         match intent {
             Intent::CopySubjectUrl { entity } => {
@@ -2065,68 +2168,9 @@ impl Sidebar {
                     self.perform(Intent::Activate { entity })
                 }
             }
-            Intent::Activate { entity } => {
-                if let Some(url) = self.state.subject_url(&entity) {
-                    return Ok(vec![HostEffect::OpenUrl { url }]);
-                }
-                if self.entity_is_pending(&entity) {
-                    return Ok(vec![]);
-                }
-                let activation = self.state.activation_for_entity(&entity);
-                // Refusal comes before any change, so a refused intent leaves
-                // the error badge and the revision as they were.
-                let focus = match &activation {
-                    Some(EntityActivation::FocusTab { position }) => {
-                        Some(self.state.workspaces().iter().find(|w| w.position == *position).ok_or("workspace disappeared")?.tab_id)
-                    }
-                    _ => None,
-                };
-                if self.errors.remove(&entity).is_some() {
-                    self.invalidate();
-                }
-                let effect = match activation {
-                    Some(EntityActivation::FocusTab { .. }) => {
-                        let workspace_id = focus.expect("resolved above");
-                        let request_id = self.request_id();
-                        self.pending.insert(request_id, Pending::Focus(entity));
-                        HostEffect::Focus { request_id, workspace_id }
-                    }
-                    Some(EntityActivation::Materialize(request)) => {
-                        if !self.state.begin_latent_materialization(&request) {
-                            return Ok(vec![]);
-                        }
-                        let request_id = self.request_id();
-                        // A primary that opens no command, such as a direct
-                        // Cleat session or a conversation, is no shell recipe:
-                        // the host opens the workspace with its primary waiting,
-                        // and the first plan of that slot fills it.
-                        let recipe = request.recipe.clone().filter(|_| !self.state.primary_is_direct(&entity));
-                        let primary_target = recipe
-                            .as_deref()
-                            .and_then(|recipe| self.state.managed_primary_target(&entity, recipe, request.checkout_path.as_deref()));
-                        let effect = HostEffect::Materialize {
-                            request_id,
-                            entity: entity.clone(),
-                            name: request.name.clone(),
-                            recipe,
-                            cwd: request.checkout_path.clone(),
-                            primary_target,
-                            kept: self.kept_workspace(&entity),
-                        };
-                        self.pending.insert(request_id, Pending::Materialize(entity, request));
-                        effect
-                    }
-                    None => {
-                        // An opening presentation may be awaiting its first observation.
-                        if self.state.entity_is_opening(&entity) {
-                            return Ok(vec![]);
-                        }
-                        HostEffect::Inspect { entity }
-                    }
-                };
-                self.invalidate();
-                Ok(vec![effect])
-            }
+            Intent::Activate { entity } => self.open(entity, Opening::Best),
+            Intent::OpenOwnWorkspace { entity } => self.open(entity, Opening::OwnWorkspace),
+            Intent::OpenInSplit { entity } => self.open(entity, Opening::InSplit),
             Intent::TogglePlacement { key } => {
                 if self.snapshot_shared().surface.node(&key).is_none() {
                     return Err("unknown placement".into());

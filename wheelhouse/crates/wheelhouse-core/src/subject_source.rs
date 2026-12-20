@@ -11,11 +11,12 @@ use binnacle_group::items::{
     RelationField, Response, Version,
 };
 
+use crate::item_actions::{item_actions, ItemAction, ItemActions, Opening, Role, SourceVerb};
 use crate::metadata::{MetadataStore, ResolvedFacts};
 use crate::presentation::KEY_SUBJECT_NUMBER;
 use crate::sidebar::{Intent, IntentReceipt, Sidebar};
 pub use crate::state::{KEY_DISPLAY_LABEL, KEY_SUBJECT_PARENT, KEY_SUBJECT_STATE};
-use crate::{EntityRef, FastHashMap, MetadataValue};
+use crate::{EntityRef, FastHashMap, MetadataValue, PlacementKey};
 
 /// The fields every subject has, by Key: the Key is the field's index.
 pub const FIELD_KIND: Key = Key(0);
@@ -410,6 +411,19 @@ impl SubjectVerb {
         self.intent(EntityRef::local("", "")).name()
     }
 
+    /// It as one of a subject's Item Actions: none for activate, which is
+    /// the subject's Open. Dismiss is a pill on the row; the others wait in
+    /// its `⋯`.
+    pub fn source_verb(self) -> Option<SourceVerb<SubjectVerb>> {
+        let (label, role) = match self {
+            SubjectVerb::Activate => return None,
+            SubjectVerb::CopyUrl => ("Copy URL", Role::Secondary),
+            SubjectVerb::DismissConvoy => ("Dismiss", Role::Inline),
+            SubjectVerb::RemoveEnded => ("Remove", Role::Secondary),
+        };
+        Some(SourceVerb { verb: self, label: Cow::Borrowed(label), role })
+    }
+
     /// The intent it sends for `entity`.
     pub fn intent(self, entity: EntityRef) -> Intent {
         match self {
@@ -433,14 +447,49 @@ impl Sidebar {
         let Some(entity) = self.subjects().entity(id) else {
             return Vec::new();
         };
-        (SubjectVerb::ALL.into_iter())
-            .filter(|verb| match verb {
-                SubjectVerb::Activate => true,
-                SubjectVerb::RemoveEnded => self.removable_ended(entity),
-                SubjectVerb::CopyUrl => self.subject_url(entity).is_some(),
-                SubjectVerb::DismissConvoy => self.convoy_dismissal(entity).is_some(),
-            })
-            .collect()
+        (SubjectVerb::ALL.into_iter()).filter(|verb| self.offers(entity, *verb)).collect()
+    }
+
+    /// Subject `id`'s Item Actions: its kind's, then the verbs it offers
+    /// now. Built when asked, as a menu opens or a row is activated.
+    pub fn subject_actions(&self, id: ItemId) -> Option<ItemActions<SubjectVerb>> {
+        let entity = self.subjects().entity(id)?;
+        Some(self.entity_actions(entity))
+    }
+
+    /// `entity`'s Item Actions, as [`Sidebar::subject_actions`] gives them.
+    pub fn entity_actions(&self, entity: &EntityRef) -> ItemActions<SubjectVerb> {
+        let verbs = (SubjectVerb::ALL.into_iter()).filter(|verb| self.offers(entity, *verb)).filter_map(SubjectVerb::source_verb);
+        item_actions(subject_kind(entity), verbs)
+    }
+
+    fn offers(&self, entity: &EntityRef, verb: SubjectVerb) -> bool {
+        match verb {
+            SubjectVerb::Activate => true,
+            SubjectVerb::RemoveEnded => self.removable_ended(entity),
+            SubjectVerb::CopyUrl => self.subject_url(entity).is_some(),
+            SubjectVerb::DismissConvoy => self.convoy_dismissal(entity).is_some(),
+        }
+    }
+
+    /// The intent Item Action `action` sends for `entity`.
+    pub fn item_intent(action: &ItemAction<SubjectVerb>, entity: EntityRef) -> Intent {
+        match action {
+            ItemAction::Open(Opening::Best) => Intent::Activate { entity },
+            ItemAction::Open(Opening::OwnWorkspace) => Intent::OpenOwnWorkspace { entity },
+            ItemAction::Open(Opening::InSplit) => Intent::OpenInSplit { entity },
+            ItemAction::Verb(verb) => verb.intent(entity),
+        }
+    }
+
+    /// The intent Item Action `action` sends from the sidebar row at `key`
+    /// presenting `entity`: opening it in its best workspace goes through
+    /// the row, which may already show it live.
+    pub fn placement_intent(key: &PlacementKey, action: &ItemAction<SubjectVerb>, entity: &EntityRef) -> Intent {
+        match action {
+            ItemAction::Open(Opening::Best) => Intent::ActivatePlacement { key: key.clone() },
+            _ => Sidebar::item_intent(action, entity.clone()),
+        }
     }
 
     /// Run `verb` on subject `id`: its intent, applied as any other.

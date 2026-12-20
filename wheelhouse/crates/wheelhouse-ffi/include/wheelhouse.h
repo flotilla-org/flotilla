@@ -136,6 +136,10 @@ typedef struct BinnacleGrid BinnacleGrid;
 // Show workspace_id, after a close; needs no completion.
 #define WHEELHOUSE_EFFECT_SHOW_WORKSPACE 7
 
+// Open entity's primary in a split of the workspace shown: run recipe
+// (empty for none yet) in cwd when has_cwd; needs no completion.
+#define WHEELHOUSE_EFFECT_OPEN_IN_SPLIT 8
+
 #define WHEELHOUSE_CHECKLIST_PENDING 0
 
 #define WHEELHOUSE_CHECKLIST_IN_PROGRESS 1
@@ -3241,10 +3245,11 @@ uint32_t wheelhouse_card_is_current(WheelhouseCore *h,
 
 uint32_t wheelhouse_card(const WheelhouseCard *c, WheelhouseCardInfo *out);
 
-// A card's action: index 0 is its primary action (intent open-url,
-// focus-workspace, materialize-workspace or inspect; kind ACTIVATE),
-// index 1 copies its URL (kind COPY_SUBJECT_URL; 0 when it has none),
-// index 2 dismisses a failed convoy (kind DISMISS_CONVOY; 0 for any other).
+// A card's action, one of its subject's Item Actions: index 0 is its
+// primary action, Open (intent open-url, focus-workspace,
+// materialize-workspace or inspect; kind ACTIVATE), index 1 copies its URL
+// (kind COPY_SUBJECT_URL; 0 when it has none), index 2 dismisses a failed
+// convoy (kind DISMISS_CONVOY; 0 for any other).
 uint32_t wheelhouse_card_action(const WheelhouseCard *c, size_t index, WheelhouseCardAction *out);
 
 uint32_t wheelhouse_card_field(const WheelhouseCard *c, size_t field, WheelhouseDetailField *out);
