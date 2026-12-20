@@ -83,7 +83,7 @@ void main()
     float _12[4] = float[](inst_corner_radii.y, inst_corner_radii.x, inst_corner_radii.w, inst_corner_radii.z);
     vec4 _16[4] = vec4[](inst_color01, inst_color00, inst_color11, inst_color10);
     vec3 p = vec3(vec2(mix(inst_dst_rect.x, inst_dst_rect.z, _78), mix(inst_dst_rect.y, inst_dst_rect.w, _101) + shear), 1.0);
-    float _172 = max(u.xform_scale.x, u.xform_scale.y);
+    float _172 = isnan(u.xform_scale.y) ? u.xform_scale.x : (isnan(u.xform_scale.x) ? u.xform_scale.y : max(u.xform_scale.x, u.xform_scale.y));
     vec2 half_size = (abs(inst_dst_rect.zw - inst_dst_rect.xy) * 0.5) * u.xform_scale;
     vec2 texcoord = vec2(mix(inst_src_rect.x, inst_src_rect.z, _78), mix(inst_src_rect.y, inst_src_rect.w, _101)) / u.texture_size;
     bool _22;

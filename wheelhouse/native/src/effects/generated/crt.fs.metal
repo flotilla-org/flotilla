@@ -119,7 +119,7 @@ float4 effect_0(float2 uv01_0, float2 frag_px_0, KernelContext_0 thread* kernelC
 
 
     thread float4 color_0 = _S3;
-    if(rgb_shift_px_0 > 0.00100000004749745f)
+    if(rgb_shift_px_0 > 0.0010000000474974513f)
     {
 
 #line 34
@@ -135,7 +135,7 @@ float4 effect_0(float2 uv01_0, float2 frag_px_0, KernelContext_0 thread* kernelC
     }
 
 #line 42
-    float s_0 = sin(uv_2.y * kernelContext_2->u_0->source_size_px_0.y * 3.14159274101257324f);
+    float s_0 = sin(uv_2.y * kernelContext_2->u_0->source_size_px_0.y * 3.1415927410125732f);
     float scan_0 = 1.0f - scanline_intensity_0 * (0.34999999403953552f + 0.64999997615814209f * s_0 * s_0);
 
 

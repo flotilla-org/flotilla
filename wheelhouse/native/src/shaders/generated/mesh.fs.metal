@@ -66,7 +66,7 @@ struct KernelContext_0
         {
 
 #line 73
-            _S2 = (albedo_0.w) > 0.00009999999747379f;
+            _S2 = (albedo_0.w) > 9.9999997473787516e-05f;
 
 #line 73
         }
