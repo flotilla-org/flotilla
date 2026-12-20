@@ -472,6 +472,8 @@ pub fn submission(
             let address = artifact_address(convoy, producer, OldKind::DecisionLedger.as_str(), convoy)?;
             Ok((address, submission.metadata.get("digest").cloned().unwrap_or_default()))
         }
+        // Stored type only, pending the schema look-over (#4968).
+        OldKind::Report => Err("report promises are not served yet (#4968)".to_owned()),
     }
 }
 

@@ -12,6 +12,8 @@ use crate::address::{Address, AddressKind, ForgeDirectory};
 pub enum PromiseKind {
     Pr,
     DecisionLedger,
+    /// A seat's report: the address of a Markdown artifact it put (#4968).
+    Report,
 }
 
 impl PromiseKind {
@@ -20,6 +22,7 @@ impl PromiseKind {
         match self {
             Self::Pr => "pr",
             Self::DecisionLedger => "decision-ledger",
+            Self::Report => "report",
         }
     }
 
@@ -35,7 +38,7 @@ impl PromiseKind {
                 literal: "true".into(),
                 optional_when_absent: true,
             }),
-            Self::DecisionLedger => None,
+            Self::DecisionLedger | Self::Report => None,
         }
     }
 }
@@ -43,10 +46,10 @@ impl PromiseKind {
 impl std::str::FromStr for PromiseKind {
     type Err = String;
     fn from_str(value: &str) -> Result<Self, String> {
-        [Self::Pr, Self::DecisionLedger]
+        [Self::Pr, Self::DecisionLedger, Self::Report]
             .into_iter()
             .find(|kind| kind.as_str() == value)
-            .ok_or_else(|| format!("unknown promise kind `{value}`; expected pr or decision-ledger"))
+            .ok_or_else(|| format!("unknown promise kind `{value}`; expected pr, decision-ledger or report"))
     }
 }
 
@@ -862,6 +865,8 @@ fn observed_verdict(
             }
             (true, "artifact", "decision ledger artifact exists")
         }
+        // Stored type only, pending the schema look-over (#4968): nothing keeps a report yet.
+        PromiseKind::Report => return None,
         PromiseKind::Pr => {
             let name = submission.subject_address(forges).and_then(|address| match address.kind() {
                 AddressKind::ChangeRequest => crate::address::record_name(&address).ok_or_else(|| format!("{address} names no record")),
