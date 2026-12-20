@@ -285,10 +285,15 @@ async fn a_crew_for_another_repositorys_issue_holds_an_issues_only_token_for_it(
 }
 
 // A crew for an issue of the repository its code token already reaches is delivered exactly as
-// before: one mint, one token, and its `gh` uses the code token for the tracker too.
+// before: one mint, one token, and its `gh` uses the code token for the tracker too. An issues-only
+// token minted for that tracker before a restart, while the code token did not reach it, is
+// removed rather than left for the wrapper to route to.
 #[tokio::test(start_paused = true)]
 async fn a_crew_for_its_own_repositorys_issue_gets_nothing_extra() {
     let fixture = TrackerDelivery::new("issue-tracker-flotilla", &[CODE_MINT]).await;
+    fs::create_dir_all(fixture.credential_file("")).expect("credential directory");
+    fs::write(fixture.credential_file("issues-token"), "stale-issues").expect("stale issues token");
+    fs::write(fixture.credential_file("issues-repositories"), "flotilla-org/flotilla\n").expect("stale trackers");
     fixture.dispatch("issue-scoped-tokens-4931", "flotilla-org/flotilla", 4931).await;
     fixture.deliver().await;
     // Passes enough for a second mint to have been tried.

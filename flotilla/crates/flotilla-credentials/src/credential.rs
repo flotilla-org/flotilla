@@ -2058,14 +2058,14 @@ impl CredentialStore {
     }
 
     /// An issues-only token whose trackers the code token now reaches: its files go, and it waits
-    /// for its scope to change.
+    /// for its scope to change. The files are removed even when this daemon minted none, as a
+    /// token minted before a restart may still lie beside the code token.
     async fn quiesce_issue_tracker(&self, key: &GithubAppKey, delivery: &GithubAppDelivery) -> Result<(), String> {
         let _delivery_guard = self.github_app_delivery_lock(key).await.lock_owned().await;
         let quiesced = self.github_app_deliveries.lock().await.update(
             key,
             |current| current.generation == delivery.generation,
             |current| {
-                let held = !current.request.repositories.is_empty();
                 current.request.repositories.clear();
                 current.effective_permissions = None;
                 current.scope_dirty = false;
@@ -2073,14 +2073,13 @@ impl CredentialStore {
                 current.next_refresh_attempt_at = None;
                 current.first_refresh_failure_at = None;
                 current.last_refresh_error = None;
-                held
             },
         );
         self.delivered_capabilities.lock().await.remove(key);
-        match quiesced {
-            Some(true) => remove_issue_tracker_files(&*delivery.runner, &delivery.token_file).await,
-            _ => Ok(()),
+        if quiesced.is_some() {
+            remove_issue_tracker_files(&*delivery.runner, &delivery.token_file).await?;
         }
+        Ok(())
     }
 
     async fn resolve_github_app_scope(&self, scope: &GithubAppScope) -> Result<Vec<String>, String> {

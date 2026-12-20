@@ -363,12 +363,6 @@ pub fn remote_change_request_subject(remote: &str, id: &str, forges: &[ForgeSpec
     Ok(Subject { kind: SubjectKind::ChangeRequest, source: subject_source_for_remote(remote, forges)?, id: number.to_string() })
 }
 
-/// The `IssueSource` a declared issue subject records when it is derived
-/// from a convoy's carried issue, where no Forge list is at hand (the spec's
-/// serializer derives it): public GitHub in its stored spelling, and any
-/// other source encoded into the service so installations sharing a host
-/// stay distinct. [`decode_service`] inverts the encoding. See
-/// [`subject_source_for_remote`] for why the subject spelling is kept.
 /// The `owner/name` of the github.com repository whose tracker holds issues from `source`, in
 /// either spelling a convoy keeps it: as dispatched (`https://github.com`) or as its subject's
 /// normalised source. None for any other tracker, a GitHub Enterprise host's among them.
@@ -382,6 +376,12 @@ pub fn github_issue_repository(source: &IssueSource) -> Option<String> {
     (!owner.is_empty() && !name.is_empty() && !name.contains('/')).then_some(scope)
 }
 
+/// The `IssueSource` a declared issue subject records when it is derived
+/// from a convoy's carried issue, where no Forge list is at hand (the spec's
+/// serializer derives it): public GitHub in its stored spelling, and any
+/// other source encoded into the service so installations sharing a host
+/// stay distinct. [`decode_service`] inverts the encoding. See
+/// [`subject_source_for_remote`] for why the subject spelling is kept.
 pub fn issue_subject_source(source: &IssueSource) -> IssueSource {
     let source = normalize_issue_source(source);
     let service_url = source.service.trim_end_matches('/');
