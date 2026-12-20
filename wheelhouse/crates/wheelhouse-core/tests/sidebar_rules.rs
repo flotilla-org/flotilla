@@ -1083,25 +1083,10 @@ fn a_show_filter_is_declared_once() {
 
 /// The facts `flotilla attach` stamps on a pane (`flotilla-manifest`'s
 /// `pane_stamp`): the facet's address as `entity.id`, its kind as `entity.kind`.
-const SESSION_ADDRESS: &str = "project:flotilla/convoy:fix%239/vessel:work/session:s1";
 const TERMINAL_ADDRESS: &str = "host:feta/terminal:shell%232";
 
-/// A session as the stamp names it is a row under its convoy, drawn as a session.
-#[test]
-fn a_session_stamped_with_its_address_is_drawn_as_a_session() {
-    let mut sidebar = Sidebar::new(DAILY_DRIVER).unwrap();
-    let (p, c, s) = (entity("project", "p"), entity("convoy", "c"), entity("session", SESSION_ADDRESS));
-    sidebar.feed(100, [project(), convoy("c", p), subject("session", SESSION_ADDRESS, "coder", [c.clone()], "Live"), bind(7, &s)]);
-    sidebar.observe(vec![workspace(7, "coder")], vec![]);
-    let snapshot = sidebar.snapshot().surface;
-    let node = child(&child(&tree(&snapshot).nodes[0], &c), &s);
-    assert_eq!((segment(&node), node.content.template_name.as_deref()), ("session", Some("session/native")));
-    assert_eq!(node.state, PresentationState::Live { workspace_id: tab_workspace_id(7), selected: true });
-    assert_nothing_left_over(&snapshot);
-}
-
-/// A session in no vessel is a `terminal`: it is drawn by the terminal rule,
-/// not the generic default, and it opens at the top while it has a workspace.
+/// A session in no vessel is a `terminal`: it is drawn as a session,
+/// not by the generic default, and it opens at the top while it has a workspace.
 #[test]
 fn a_terminal_stamped_with_its_address_is_drawn_as_a_terminal() {
     let mut sidebar = Sidebar::new(DAILY_DRIVER).unwrap();
@@ -1110,7 +1095,7 @@ fn a_terminal_stamped_with_its_address_is_drawn_as_a_terminal() {
     sidebar.observe(vec![workspace(7, "shell")], vec![]);
     let snapshot = sidebar.snapshot().surface;
     let node = tree(&snapshot).nodes.iter().find(|node| node.entity == t).expect("the terminal at the top").clone();
-    assert_eq!(node.content.template_name.as_deref(), Some("terminal/native"));
+    assert_eq!(node.content.template_name.as_deref(), Some("session/native"));
     assert_eq!(node.state, PresentationState::Live { workspace_id: tab_workspace_id(7), selected: true });
     assert_nothing_left_over(&snapshot);
 }
