@@ -62,11 +62,30 @@ pub struct FleetDesignationDefinition {
     pub project: Text,
     #[store(flatten)]
     pub image_cache: Option<ImageCacheBinding>,
+    /// The fleet's homes, by Tender instance fingerprint: the daemons that hold fleet state (#4981).
+    #[store(child)]
+    pub homes: BTreeSet<Text>,
+    /// The fleet's people, by name, each with the Tender instances that act for them (#4981).
+    #[store(child)]
+    pub people: BTreeMap<Text, FleetPersonDefinition>,
+}
+
+/// One person of the fleet, as stored: the Tender instances, by fingerprint, that act for them.
+#[derive(Clone, Debug, PartialEq, Eq, Stored)]
+pub struct FleetPersonDefinition {
+    #[store(child)]
+    pub instances: BTreeSet<Text>,
 }
 
 impl FleetDesignationDefinition {
     pub fn new(spec: &FleetDesignationSpec) -> Self {
-        Self { fleet: spec.fleet.as_deref().map(Text::from), project: Text::from(&spec.project), image_cache: spec.image_cache.clone() }
+        Self {
+            fleet: spec.fleet.as_deref().map(Text::from),
+            project: Text::from(&spec.project),
+            image_cache: spec.image_cache.clone(),
+            homes: BTreeSet::new(),
+            people: BTreeMap::new(),
+        }
     }
 
     pub fn spec(&self) -> FleetDesignationSpec {
