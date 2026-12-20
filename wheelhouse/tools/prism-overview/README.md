@@ -181,7 +181,15 @@ On normal exit the launcher copies the saved book to ignored `local/prism/user-p
 
 ### Fourth-pass presentation catalogue
 
-Build the native fleet client as above. Use the six named views with Adjust closed by default.
+Build the native fleet client as above. The [control audit](CONTROL-PARITY.md) describes the previous trial. In the catalogue trial a floating strip now owns the following actions.
+
+- Select the presentation name to open the list. Arrows step to the previous or next saved document on wide views. Switching to a different document discards unsaved edits. An asterisk marks an edited draft.
+- The adjoining layout button changes the outer arrangement of this draft. Choose a layout directly, including Wall or Globe. Revert, Update or Save copy in Adjust. On compact displays choose the layout from Adjust.
+- Adjust floats over the right side. Group by changes the field. Layout opens the catalogue for that level. The local override is specific to the selected group. Dismiss the panel to reveal the same underlying scene.
+- Workspace rows and Workspace grid at the foot of the chooser leave the document parked. Resume returns to the draft. The previous workspace mode no longer decides whether a named presentation resolves.
+- When inspecting a group use the lower-right path to return. Escape closes a menu or the inspector first.
+
+The menu currently lists all saved documents. Configurable pinned shortcuts, scope, search, full field provenance and simultaneous nested projections remain open. The 32-subject trial without a catalogue retains the older controls.
 
 ```sh
 python3 tools/prism-overview/demo.py "$(mktemp -d)" --interactive

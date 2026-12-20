@@ -187,6 +187,19 @@ wh_lens_reset(UIShell_SidebarState *s, U32 mode)
   s->lens_zoom=mode==2 ? 0 : 1;
 }
 
+internal void
+wh_lens_frame(UIShell_Overview *o)
+{
+  UIShell_SidebarState *s=o->state;
+  if(s->lens_mode==2 && s->lens_zoom==0)
+  {
+    WheelhouseOverviewFrame *f=o->frame;
+    U64 n=f->group_count==1 && f->cluster_count>1 ? f->cluster_count : f->group_count;
+    s->lens_pitch=asinf(1.f-1.f/Max(1,n));
+    s->lens_zoom=1;
+  }
+}
+
 internal B32
 wh_lens_switch(UIShell_Overview *o, F32 right)
 {
@@ -214,13 +227,7 @@ wh_lens_switch(UIShell_Overview *o, F32 right)
       if(ui_clicked(ui_signal_from_box(b))) { wh_lens_reset(s,i); rd_request_frame(); }
     }
   }
-  if(s->lens_mode==2 && s->lens_zoom==0)
-  {
-    WheelhouseOverviewFrame *f=o->frame;
-    U64 n=f->group_count==1 && f->cluster_count>1 ? f->cluster_count : f->group_count;
-    s->lens_pitch=asinf(1.f-1.f/Max(1,n));
-    s->lens_zoom=1;
-  }
+  wh_lens_frame(o);
   return s->lens_mode!=0;
 }
 

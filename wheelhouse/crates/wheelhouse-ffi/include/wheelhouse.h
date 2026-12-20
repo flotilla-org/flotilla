@@ -532,6 +532,12 @@ typedef struct BinnacleGrid BinnacleGrid;
 
 #define WHEELHOUSE_DETAIL_INHERIT 3
 
+#define WHEELHOUSE_PRESENTATION_WORKSPACES 15
+
+#define WHEELHOUSE_PRESENTATION_RESUME 16
+
+#define WHEELHOUSE_PRESENTATION_CHOOSE_PROFILE 17
+
 #define WHEELHOUSE_PRESENTATION_SELECT 14
 
 #define WHEELHOUSE_PRESENTATION_LOAD 1
@@ -3866,6 +3872,9 @@ WheelhouseText wheelhouse_presentation_json(WheelhouseCore *h);
 size_t wheelhouse_presentation_caption(WheelhouseCore *h, size_t i, WheelhouseCaption *out);
 
 WheelhouseText wheelhouse_presentation_name(WheelhouseCore *h, size_t index, uint32_t *selected);
+
+// Borrowed until the next presentation edit. Empty past the last choice.
+WheelhouseText wheelhouse_presentation_choice(WheelhouseCore *h, size_t level, size_t index);
 
 uint32_t wheelhouse_presentation_style(WheelhouseCore *h, WheelhousePresentationStyle *out);
 

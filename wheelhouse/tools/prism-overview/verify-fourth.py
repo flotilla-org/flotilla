@@ -7,15 +7,25 @@ import sys
 
 root = Path(sys.argv[1])
 driver = Path(__file__).with_name("demo.py")
+# Exercise the real chooser. Each row represents a saved presentation.
+def choose(frame, row):
+    return [(frame,870,58), (frame+8,960,139+34*row)]
+
+
 cases = [
-    ("totals", [(105,1080,56),(380,1260,56)], [3,4]),
-    ("hosts", [(107,682,55),(383,870,55)], [1,2]),
-    ("spend", [(380,1440,55)], [5]),
-    ("dive", [(105,1060,55),(132,1203,579),(381,1060,55),(408,1450,222)], [3]),
+    ("lens", choose(104,4)+[(123,1030,58),(132,960,173),(380,1150,58),(390,1458,190)], [4]),
+    ("totals", choose(105,3)+choose(380,4), [3,4]),
+    ("hosts", choose(107,1)+choose(383,2), [1,2]),
+    ("spend", choose(380,5), [5]),
+    ("dive", choose(105,3)+[(142,1203,560)]+choose(381,3)+[(414,1450,180)], [3]),
     ("custom", [], []),
+    ("adjust", [(381,1150,57)], []),
+    ("resume", choose(105,2)+[(125,870,58),(133,890,349),(381,1060,57)], [2]),
 ]
 for name, clicks, expected in cases:
     events = ';'.join(f'{frame+d} {kind} {x} {y} 0' for frame,x,y in clicks for d,kind in [(0,'p'),(2,'r')])
+    if name == "lens":
+        events += ";155 s 1040 620 -15"
     args = [sys.executable,driver,root/name,"--check-reference"]
     if name == 'custom':
         args.extend(['--add',driver.with_name('review.json')])
@@ -23,6 +33,18 @@ for name, clicks, expected in cases:
     log = (root/name/'output.log').read_text()
     rows = [int(x) for x in re.findall(r'Presentation op=14 row=(\d+) applied=1',log)]
     assert rows == expected, (name,rows)
+    if name == 'lens':
+        assert 'Presentation op=17 row=0 applied=1' in log and 'Spatial mode=2' in log
+        assert 'Presentation op=4 row=0 applied=1' in log
+    if name == 'adjust':
+        # The backdrop excludes the strip, sheet, sidebar and fit button.
+        def region(phase, x0, x1):
+            pixels = (root/name/f'phase-{phase}.ppm').read_bytes().split(b'\n255\n',1)[1]
+            return b''.join(pixels[(y*1540+x0)*3:(y*1540+x1)*3] for y in range(105,905))
+        assert region(1,395,1230) == region(4,395,1230)
+        assert region(1,1260,1520) != region(4,1260,1520)
+    if name == 'resume':
+        assert 'Presentation op=15 row=0 applied=1' in log and 'Presentation op=16 row=0 applied=1' in log
     assert 'Invalid Wheelhouse' not in log and 'panicked at' not in log
     assert (root/name/'phase-1.ppm').read_bytes() != (root/name/'phase-0.ppm').read_bytes()
     print(name,'passed, inspect phase-1 and phase-4 captures for appearance',flush=True)
@@ -30,7 +52,7 @@ for name, clicks, expected in cases:
 # Bracket the same source event in two host groups at the reference size.
 activity = root / 'activity'
 subprocess.run([sys.executable,driver,activity,'--live','--from-ms','39000','--check-reference'],
-               env=dict(os.environ,WH_SPATIAL_INPUT='107 p 682 55 0;109 r 682 55 0'),check=True)
+               env=dict(os.environ,WH_SPATIAL_INPUT='107 p 870 58 0;109 r 870 58 0;115 p 960 173 0;117 r 960 173 0'),check=True)
 
 
 def alerts(phase, x, y):
@@ -45,9 +67,9 @@ def alerts(phase, x, y):
     return count
 
 
-for host,x,y in [('feta',836,151), ('lab-3',972,572)]:
+for host,x,y in [('feta',835,113), ('lab-3',972,554)]:
     before,after = (alerts(phase,x,y) for phase in (1,4))
     assert before > 300 and after < 50, (host,before,after)
     print(host, 'sidebar-summary-835 alert cleared', before, after)
 # convoy-resume-4775 at the right of lab-3 stays in attention.
-assert min(alerts(phase,1220,572) for phase in (1,4)) > 300
+assert min(alerts(phase,1220,554) for phase in (1,4)) > 300

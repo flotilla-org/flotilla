@@ -84,6 +84,7 @@ if [ -n "${wheelhouse+x}" ]; then
 fi
 
 # --- Embedded sidebar core ---------------------------------------------------
+host_os=$(uname -s)
 core_link=''
 if [ -n "${wheelhouse+x}" ]; then
   # The core and the ingress are members of this repo's Cargo workspace (#440).
@@ -105,7 +106,11 @@ if [ -n "${wheelhouse+x}" ]; then
   # binnacle.h comes with the binnacle-ffi the core links (#506).
   binnacle_include=$(python3 "$repo_root/tools/binnacle-include.py")
   auto_compile_flags="$auto_compile_flags -I$repo_root/crates/wheelhouse-ffi/include -I$repo_root/crates/wheelhouse-ingress/include -I$binnacle_include"
-  core_link="-L$core_lib_dir -lwheelhouse_ffi -lwheelhouse_ingress -Wl,-rpath,$core_lib_dir"
+  # Cleat also adds the host Cargo output to the search path. A host test
+  # build there may lack the features requested for this native client.
+  ffi_link=-lwheelhouse_ffi
+  if [ "$host_os" = Darwin ]; then ffi_link="$core_lib_dir/libwheelhouse_ffi.dylib"; fi
+  core_link="-L$core_lib_dir $ffi_link -lwheelhouse_ingress -Wl,-rpath,$core_lib_dir"
   if [ -n "$accesskit_package" ]; then
     auto_compile_flags="$auto_compile_flags -DWHEELHOUSE_ACCESSKIT=1 -I$repo_root/crates/wheelhouse-accesskit/include"
     core_link="$core_link -lwheelhouse_accesskit"
@@ -118,7 +123,6 @@ git_hash=$(git describe --always --dirty 2>/dev/null || echo unknown)
 git_hash_full=$(git rev-parse HEAD 2>/dev/null || echo unknown)
 
 # --- Compile/Link Line Definitions -------------------------------------------
-host_os=$(uname -s)
 # The Wayland window manager's protocol code, generated from the system's
 # protocol XML on every Linux build (tools/wayland-include.py).
 if [ "$host_os" = "Linux" ]; then

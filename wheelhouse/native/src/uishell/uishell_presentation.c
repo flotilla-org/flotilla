@@ -3,9 +3,19 @@ internal B32 wh_style_is(WheelhouseText value,char *name);
 internal void
 wh_queue_edit(UIShell_SidebarState *s,U32 op,U64 row,U64 group)
 {
+  s->book_menu=0;
   s->book_pending=op;
   s->book_row=row;
   s->book_local=group;
+  rd_request_frame();
+}
+
+internal void
+wh_profile_menu(UIShell_SidebarState *s,U64 level)
+{
+  s->book_menu=(s->book_menu==2 && s->book_level==level) ? 0 : 2;
+  s->book_level=level;
+  s->book_page=0;
   rd_request_frame();
 }
 
@@ -15,7 +25,7 @@ wh_presentation(UIShell_Overview *o)
   UIShell_SidebarState *s=o->state;
   WheelhouseOverviewFrame *f=o->frame;
   Arena *a=ui_build_arena();
-  F32 height=dim_2f32(o->region).y;
+  F32 height=dim_2f32(o->region).y-(o->catalog ? 64 : 0);
   wh_adjust_label(10,str8_lit("Presentation"),1);
   if(wh_adjust_cell(205,8,61,str8_lit("Done"),1,0)){s->adjust_open=0;rd_request_frame();}
   if(f->view_mode!=WHEELHOUSE_OVERVIEW_GRID)
@@ -41,8 +51,8 @@ wh_presentation(UIShell_Overview *o)
   }
   WheelhousePresentationRow head={0};
   if(!wheelhouse_presentation_row(s->core,~(U64)0,s->adjust_group,&head)){return;}
-  if(wh_adjust_cell(14,46,34,str8_lit("<"),2,0)){wh_queue_edit(s,WHEELHOUSE_PRESENTATION_PREV,0,0);s->book_first=0;}
-  if(wh_adjust_cell(232,46,34,str8_lit(">"),3,0)){wh_queue_edit(s,WHEELHOUSE_PRESENTATION_NEXT,0,0);s->book_first=0;}
+  if(!o->catalog && wh_adjust_cell(14,46,34,str8_lit("<"),2,0)){wh_queue_edit(s,WHEELHOUSE_PRESENTATION_PREV,0,0);s->book_first=0;}
+  if(!o->catalog && wh_adjust_cell(232,46,34,str8_lit(">"),3,0)){wh_queue_edit(s,WHEELHOUSE_PRESENTATION_NEXT,0,0);s->book_first=0;}
   ui_set_next_rect(r2f32p(50,46,230,76));
   UI_TextAlignment(UI_TextAlign_Center)
     ui_box_equip_display_string(ui_build_box_from_stringf(UI_BoxFlag_DrawText,"###book_name"),push_str8f(a,"%S%s",uishell_overview_text(a,head.title),head.edited ? " *":""));
@@ -66,7 +76,7 @@ wh_presentation(UIShell_Overview *o)
     wheelhouse_presentation_row(s->core,i,0,&row);
     U32 id=100+(U32)i*4;
     if(wh_adjust_cell(14,y,94,uishell_overview_text(a,row.title),id,0)){wh_queue_edit(s,WHEELHOUSE_PRESENTATION_FIELD,i,0);}
-    if(wh_adjust_cell(112,y,80,uishell_overview_text(a,row.profile),id+1,0)){wh_queue_edit(s,WHEELHOUSE_PRESENTATION_PROFILE,i,0);}
+    if(wh_adjust_cell(112,y,80,uishell_overview_text(a,row.profile),id+1,0)){if(o->catalog){wh_profile_menu(s,i);}else{wh_queue_edit(s,WHEELHOUSE_PRESENTATION_PROFILE,i,0);}}
     if(i && wh_adjust_cell(196,y,33,str8_lit("↑"),id+2,0)){wh_queue_edit(s,WHEELHOUSE_PRESENTATION_EARLIER,i,0);}
     if(head.count>1 && wh_adjust_cell(233,y,33,str8_lit("−"),id+3,0)){wh_queue_edit(s,WHEELHOUSE_PRESENTATION_REMOVE,i,0);}
   }
@@ -75,7 +85,7 @@ wh_presentation(UIShell_Overview *o)
   WheelhousePresentationRow members={0};
   wheelhouse_presentation_row(s->core,head.count,0,&members);
   wh_adjust_label(y+48,str8_lit("Items"),1);
-  if(wh_adjust_cell(112,y+44,80,uishell_overview_text(a,members.profile),10,0)){wh_queue_edit(s,WHEELHOUSE_PRESENTATION_PROFILE,head.count,0);}
+  if(wh_adjust_cell(112,y+44,80,uishell_overview_text(a,members.profile),10,0)){if(o->catalog){wh_profile_menu(s,head.count);}else{wh_queue_edit(s,WHEELHOUSE_PRESENTATION_PROFILE,head.count,0);}}
   if(o->catalog && y+140<height-171)
   {
     wh_adjust_label(y+90,uishell_overview_text(a,o->style.description),0);
@@ -92,7 +102,7 @@ wh_presentation(UIShell_Overview *o)
       wh_queue_edit(s,WHEELHOUSE_PRESENTATION_LOCAL,0,s->adjust_group);
     if(wh_adjust_cell(140,height-78,126,str8_lit("Inherit"),12,!head.profile.len))
       wh_queue_edit(s,WHEELHOUSE_PRESENTATION_INHERIT,0,s->adjust_group);
-    wh_adjust_label(height-40,str8_lit("Click fields or layouts to cycle"),0);
+    wh_adjust_label(height-40,str8_lit("Choose layout or cycle field"),0);
   }
 }
 
@@ -102,44 +112,7 @@ wh_style_is(WheelhouseText value,char *name)
   return str8_match(str8((U8 *)value.data,value.len),str8_cstring(name),0);
 }
 
-internal void
-wh_favourites(UIShell_Overview *o)
-{
-  UIShell_SidebarState *s=o->state;
-  Rng2F32 r=o->region;
-  F32 w=dim_2f32(r).x;
-  U64 count=o->style.count,slots=Min(count,(U64)Max(1.f,floor_f32((w-94)/121.f)));
-  if(!slots){return;}
-  U64 pages=(count+slots-1)/slots;
-  if(s->book_page>=pages){s->book_page=0;}
-  F32 step=(w-(pages>1 ? 86 : 10))/slots;
-  ui_set_next_rect(r2f32p(r.x0,r.y0-42,r.x1,r.y0));
-  UI_Box *bar=0;
-  UI_TagF("floating") bar=ui_build_box_from_stringf(UI_BoxFlag_DrawBackground|UI_BoxFlag_Clip,"###named_presentations");
-  UI_Parent(bar)
-  {
-    for(U64 i=0;i<slots;i++)
-    {
-      U64 index=s->book_page*slots+i;
-      if(index>=count){break;}
-      U32 selected=0;
-      WheelhouseText name=wheelhouse_presentation_name(s->core,index,&selected);
-      if(wh_adjust_cell(5+step*i,6,step-4,uishell_overview_text(ui_build_arena(),name),50000+(U32)index,selected))
-      {
-        if(!selected){wh_queue_edit(s,WHEELHOUSE_PRESENTATION_SELECT,index,0);}
-        s->book_first=0;
-        s->adjust_pinned=0;
-        wh_lens_reset(s,0);
-        if(o->frame->mode==WHEELHOUSE_OVERVIEW_GROUP){wheelhouse_overview_back(s->core,o->now_ms,0);}
-      }
-    }
-    if(pages>1)
-    {
-      if(wh_adjust_cell(w-80,6,35,str8_lit("<"),60000,0)){s->book_page=(s->book_page+pages-1)%pages;}
-      if(wh_adjust_cell(w-40,6,35,str8_lit(">"),60001,0)){s->book_page=(s->book_page+1)%pages;}
-    }
-  }
-}
+#include "uishell/uishell_presentation_overlay.c"
 
 internal String8
 wh_measure(Arena *a,F64 v)

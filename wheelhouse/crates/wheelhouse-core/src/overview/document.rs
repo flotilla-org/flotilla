@@ -454,6 +454,20 @@ impl Book {
             };
         }
     }
+    pub fn choose_profile(&mut self, level: usize, name: &str) -> Result<(), String> {
+        let d = &mut self.draft;
+        let cat = d.catalog.as_ref().ok_or("No profile catalogue")?;
+        let target = if level == 0 { "groups" } else { "members" };
+        if level > d.levels.len() || !cat.names(target, "").iter().any(|n| n == name) {
+            return Err("Invalid level or profile".into());
+        }
+        if let Some(l) = d.levels.get_mut(level) {
+            name.clone_into(&mut l.profile);
+        } else {
+            name.clone_into(&mut d.members);
+        }
+        Ok(())
+    }
     pub fn profile(&mut self, i: usize, group: Option<u64>) {
         let d = &mut self.draft;
         let slot = if let Some(id) = group {

@@ -1,8 +1,15 @@
 # One presentation, one place to change it
 
-Review of [the fourth pass](../../docs/design/presentations-prototype.html) against the native trial at 133dc64. The recommendations below are proposed changes. The trial still has two rows of controls.
+Review of [the fourth pass](../../docs/design/presentations-prototype.html) against the native trial at 133dc64. The findings describe that baseline. The [native trial](README.md#fourth-pass-presentation-catalogue) now has a single overlay.
 
-## What the controls do today
+## First implementation
+
+- The chooser switches between documents or parks a draft to use standalone workspace rows or grid. Resume restores the parked draft. Switching to a different named presentation still discards edits.
+- The strip uses the resolved arrangement for its layout label. The catalogue supplies the choices in the strip and the inspector. A switch to Globe edits the document, and Revert restores the old layout. A fitted group can present its member layout independently.
+- The inspector floats over the existing camera. It can obscure content. Automatic reveal, field provenance, scope, search, pinning and spatial rendering at arbitrary nesting depths remain work for later passes.
+- Use verify-fourth.py for the current click targets. The commands below reproduce the **old** baseline only. The regression captures compare the unobscured scene, the sheet, and the two occurrences of a changing multi-host subject. No live provider or physical touch interaction is involved.
+
+## What the controls did at 133dc64
 
 | Control | Actual effect | Problem |
 |---|---|---|

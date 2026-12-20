@@ -66,7 +66,7 @@ if interactive:
             personal.with_suffix('.tmp').replace(personal)
 else:
     env['WHEELHOUSE_PRISM_TRACE']='1'
-    env['WH_SPATIAL_INPUT']=os.environ.get('WH_SPATIAL_INPUT','105 p 1080 56 0;107 r 1080 56 0;380 p 1260 56 0;382 r 1260 56 0')
+    env['WH_SPATIAL_INPUT']=os.environ.get('WH_SPATIAL_INPUT','105 p 870 58 0;107 r 870 58 0;113 p 960 241 0;115 r 960 241 0;380 p 870 58 0;382 r 870 58 0;388 p 960 275 0;390 r 960 275 0')
     with (root/'output.log').open('w') as output:
         subprocess.run(cmd,env=env,stdout=output,stderr=subprocess.STDOUT,timeout=120,check=True)
     log=(root/'output.log').read_text()

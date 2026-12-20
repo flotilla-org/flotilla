@@ -19,9 +19,8 @@ struct UIShell_Overview
   UIShell_SidebarState *state;
   WheelhouseOverviewFrame *frame;
   Rng2F32 region;
-  B32 inspector;
+  B32 inspector, catalog;
 #if WH_PRISM
-  B32 catalog;
   WheelhousePresentationStyle style;
 #endif
   F64 now_ms;
@@ -184,6 +183,16 @@ uishell_overview_begin(RD_WindowState *ws, CFG_Node *current, Rng2F32 region, B3
     U32 op=state->book_pending;
     state->book_pending=0;
     B32 applied=wheelhouse_presentation_edit(state->core,op,state->book_row,state->book_local,(WheelhouseText){0},o.now_ms,0);
+    if(applied && (op==WHEELHOUSE_PRESENTATION_SELECT || op==WHEELHOUSE_PRESENTATION_NEXT ||
+                   op==WHEELHOUSE_PRESENTATION_PREV || op==WHEELHOUSE_PRESENTATION_RESUME ||
+                   op==WHEELHOUSE_PRESENTATION_WORKSPACES))
+    {
+      state->book_workspace=op==WHEELHOUSE_PRESENTATION_WORKSPACES;
+      if(state->book_workspace){uishell_overview_set_view_mode_setting((U32)state->book_row);}
+      state->book_first=0;
+      state->adjust_pinned=0;
+      state->lens_init=0;
+    }
     if(applied && (op==WHEELHOUSE_PRESENTATION_UPDATE || op==WHEELHOUSE_PRESENTATION_COPY))
     {
       CFG_Node *user=cfg_node_child_from_string(cfg_node_root(),str8_lit("user"));
@@ -193,13 +202,17 @@ uishell_overview_begin(RD_WindowState *ws, CFG_Node *current, Rng2F32 region, B3
     if(state->prism_trace){fprintf(stderr,"Presentation op=%u row=%llu applied=%d\n",op,(unsigned long long)state->book_row,applied);}
   }
   o.catalog=ws->workspace_zoom_open && state->book_active && wheelhouse_presentation_style(state->core,&o.style);
-  if(o.catalog){region.y0+=42; o.region=region;}
-  o.inspector=ws->workspace_zoom_open && state->adjust_open && dim_2f32(region).x>=720 && dim_2f32(region).y>=555;
-  if(o.inspector) {region.x1-=280; o.region=region;}
+
+  o.inspector=ws->workspace_zoom_open && state->adjust_open && dim_2f32(region).x>=(o.catalog ? 300 : 720) && dim_2f32(region).y>=(o.catalog ? 535 : 555);
+  if(o.inspector && !o.catalog) {region.x1-=280; o.region=region;}
 #endif
   Vec2F32 dim = dim_2f32(region);
   wheelhouse_overview_update(state->core, id, dim.y > 0 ? dim.x/dim.y : 0, o.now_ms, motion, 0);
   U32 view_mode = uishell_overview_view_mode_setting();
+#if WH_PRISM
+  // The document path uses the core's free camera even when its layout is Rows.
+  if(o.catalog && !state->book_workspace){view_mode=WHEELHOUSE_OVERVIEW_GRID;}
+#endif
   if(view_mode != state->overview_view_mode_seen)
   {
     state->overview_view_mode_seen = view_mode;
@@ -233,7 +246,15 @@ uishell_overview_back(RD_WindowState *ws)
 {
   UIShell_SidebarState *state = uishell_sidebar_init(ws);
   if(state->core == 0) { ws->workspace_zoom_open = 0; return; }
-  UIShell_Overview o = {state, 0, r2f32p(0, 0, 0, 0), uishell_overview_clock_ms(state), 0};
+#if WH_PRISM
+  if(state->book_menu || (state->book_active && state->adjust_open))
+  {
+    if(state->book_menu){state->book_menu=0;}else{state->adjust_open=0;}
+    rd_request_frame();
+    return;
+  }
+#endif
+  UIShell_Overview o = {.state=state, .now_ms=uishell_overview_clock_ms(state)};
   wheelhouse_overview_back(state->core, o.now_ms, 0);
   uishell_overview_refresh(ws, &o);
   uishell_overview_end(&o);
@@ -451,8 +472,10 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
   }
 
 #if WH_PRISM
-  if(interactive && o->catalog){wh_favourites(o);}
-  if(interactive && o->inspector){wh_adjust_panel(o);}
+  // Shell drawing visits siblings last to first. Build the overlay first
+  // so its controls also claim input before the scene beneath it.
+  if(interactive && o->catalog){wh_presentations_overlay(o,&move);}
+  else if(interactive && o->inspector){wh_adjust_panel(o);}
 #endif
   ui_set_next_rect(o->region);
   UI_Box *scene_box = ui_build_box_from_stringf(UI_BoxFlag_Clip|UI_BoxFlag_DrawBackground|
@@ -473,7 +496,7 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
     Rng2F32 switch_rects[2] = {0};
     UI_Signal side_sig = {0};
     Rng2F32 side_rect = {0};
-    for(U64 i = 0; interactive && i < 2; i++)
+    for(U64 i = 0; interactive && !o->catalog && i < 2; i++)
     {
       F32 x1 = dim.x - switch_margin - (1 - i)*switch_size;
       switch_rects[i] = r2f32p(x1 - switch_size, switch_margin, x1, switch_margin + switch_size);
@@ -487,7 +510,7 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
         move.view_mode = switch_modes[i];
       }
     }
-    if((interactive && fitted) || zoomable)
+    if(!o->catalog && ((interactive && fitted) || zoomable))
     {
       F32 x1 = switch_rects[0].x0 - switch_gap;
       side_rect = r2f32p(x1 - switch_size, switch_margin, x1, switch_margin + switch_size);
@@ -501,24 +524,29 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
     B32 side = (side_rect.x1 > side_rect.x0);
 
 #if WH_PRISM
-    if(interactive && o->state->adjust_init && !o->inspector && dim.x>=720 && dim.y>=555 &&
+    if(interactive && !o->catalog && o->state->adjust_init && !o->inspector && dim.x>=720 && dim.y>=555 &&
        wh_adjust_cell(10,7,82,str8_lit("Adjust"),0,0))
     {o->state->adjust_open=1;rd_request_frame();}
-    spatial = interactive && wh_lens_switch(o, (side ? side_rect.x0 : switch_rects[0].x0)-switch_gap);
     B32 summary=0;
-    if(o->catalog && interactive && f->view_mode==WHEELHOUSE_OVERVIEW_GRID)
+    if(o->catalog && interactive)
     {
-      B32 globe=fitted && wh_style_is(o->style.inside,"globe");
-      if(o->state->nested_globe!=globe)
+      if(!o->state->book_workspace)
       {
-        o->state->nested_globe=globe;
-        wh_lens_reset(o->state,globe ? 2 : 0);
-        if(globe){o->state->lens_zoom=1;o->state->lens_pitch=1.1f;}
-        spatial=globe;
+        U32 lens=wh_document_lens(o,fitted);
+        if(!o->state->lens_init || lens!=o->state->lens_mode || fitted!=o->state->nested_globe)
+        {
+          wh_lens_reset(o->state,lens);
+          o->state->nested_globe=fitted;
+          o->state->lens_init=1;
+          if(lens==2 && fitted){o->state->lens_zoom=1;o->state->lens_pitch=1.1f;}
+        }
+        spatial=lens!=0;
+        if(spatial){wh_lens_frame(o);}
+        if(!spatial && !fitted){summary=wh_summary(o,&move);}
       }
-      if(globe){spatial=1;}
-      if(!spatial && !fitted){summary=wh_summary(o,&move);}
+      else {o->state->lens_mode=0;}
     }
+    else {spatial=interactive && wh_lens_switch(o,(side ? side_rect.x0 : switch_rects[0].x0)-switch_gap);}
     if(!summary){uishell_prism_layer(o, scratch.arena, scene_box);}
     if(summary){spatial=1;}
     else if(spatial)
@@ -771,7 +799,7 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
     }
     //- the controls, drawn over the scene: a plate behind each set of flat
     // buttons, the current mode's marked with a faint wash
-    if(interactive)
+    if(interactive && !o->catalog)
     {
       F32 pad = floor_f32(ui_top_font_size()*0.2f);
       for(U64 plate = 0; plate < (side ? 2 : 1); plate++)

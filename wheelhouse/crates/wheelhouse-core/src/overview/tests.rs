@@ -1938,6 +1938,23 @@ fn fourth_pass_placements() {
         assert_eq!(serde_json::to_value(actual).unwrap(), serde_json::to_value(expected).unwrap());
     }
 
+    book.jump(4);
+    let saved = book.draft().clone();
+    assert!(book.choose_profile(0, "Strip").is_err());
+    assert!(book.choose_profile(usize::MAX, "Grid").is_err());
+    assert_eq!(book.draft(), &saved);
+    book.choose_profile(0, "Globe").unwrap();
+    assert_eq!(book.draft().resolution(0, None).text("layout"), Some("globe"));
+    assert_eq!(book.draft().levels[1], saved.levels[1]);
+    book.revert();
+    assert_eq!(book.draft(), &saved);
+    book.choose_profile(0, "Wall").unwrap();
+    book.save(true);
+    let loaded = Book::read(book.encoded()).unwrap();
+    assert_eq!(loaded.draft().resolution(0, None).text("layout"), Some("wall"));
+    book.jump(4);
+    assert_eq!(book.draft(), &saved);
+
     use super::profiles::Setting;
     let cat = book.draft().catalog.as_ref().unwrap();
     let area = Setting { profile: Some("Detailed".into()), ..Default::default() };

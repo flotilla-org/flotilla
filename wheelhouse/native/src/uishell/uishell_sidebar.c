@@ -386,7 +386,9 @@ struct UIShell_SidebarState
   U32 lens_mode;
   B32 lens_enabled, lens_init;
   B32 adjust_open, adjust_init, adjust_saved;
-  B32 book_active;
+  B32 book_active, book_workspace;
+  U32 book_menu;
+  U64 book_level;
   U32 book_pending;
   U64 book_row, book_first, book_local;
   U32 adjust_outer, adjust_inner, adjust_detail;
