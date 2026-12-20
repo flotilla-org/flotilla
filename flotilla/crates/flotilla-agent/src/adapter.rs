@@ -2091,6 +2091,27 @@ mod tests {
         assert!(!brief.contains("No assignment was provided"));
     }
 
+    // Behaviour (#4968): a task's brief tells its crew to put a Markdown report and submit it to
+    // its `report` promise, and asks for no pull request.
+    #[test]
+    fn a_task_brief_delivers_a_report_not_a_pull_request() {
+        let options = CrewBriefRenderOptions { template: "task".into(), ..CrewBriefRenderOptions::default() };
+        let brief = build_crew_brief_with_options(
+            &TerminalCrewContext { namespace: "flotilla".into(), convoy: "find-x".into(), vessel_ref: "find-x-work".into() },
+            "work",
+            "worker",
+            CrewAssignment::Prompt("Find where X is decided."),
+            &[CrewBriefMember { role: "worker".into(), state: "active".into(), is_agent: true, vessel: None }],
+            &options,
+        )
+        .expect("render the task brief")
+        .content;
+        assert!(brief.contains("flotilla artifact put --kind report"), "{brief}");
+        assert!(brief.contains("flotilla crew submit --kind report"), "{brief}");
+        assert!(!brief.contains("flotilla crew submit --kind pr"), "{brief}");
+        assert!(brief.contains("Find where X is decided."), "{brief}");
+    }
+
     #[test]
     fn delivery_briefs_report_pending_checks_and_yield_for_platform_wake_up() {
         for template in ["crew.md", "shepherd", "diff-review"] {

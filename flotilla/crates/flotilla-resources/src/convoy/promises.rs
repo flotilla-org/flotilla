@@ -994,6 +994,71 @@ mod tests {
     use super::*;
     use crate::StatusPatch;
 
+    // Behaviour (#4968): a submitted report is kept once the store holds the Markdown artifact of
+    // kind `report` its own seat put in this convoy, at the submitted digest; anything else leaves it
+    // submitted, and submission is refused for the same reasons, each named.
+    #[test]
+    fn a_report_is_kept_on_its_seats_markdown_report_artifact() {
+        use crate::{Artifact, ArtifactSpec, ConvoyPhase, ObjectMeta, ResourceObject};
+        let digest = "a1".repeat(32);
+        let artifact = |kind: &str, media_type: &str, producer: &str, digest: &str| ResourceObject::<Artifact> {
+            metadata: ObjectMeta {
+                name: "artifact-report".into(),
+                namespace: "flotilla".into(),
+                resource_version: "1".into(),
+                labels: BTreeMap::new(),
+                annotations: BTreeMap::new(),
+                owner_references: Vec::new(),
+                finalizers: Vec::new(),
+                deletion_timestamp: None,
+                creation_timestamp: crate::clock::fixed(),
+                merge: None,
+            },
+            spec: ArtifactSpec::builder()
+                .convoy("demo".into())
+                .producer(producer.into())
+                .kind(kind.into())
+                .subject("demo".into())
+                .digest(digest.into())
+                .size(1)
+                .media_type(media_type.into())
+                .expires_at(crate::clock::fixed())
+                .build(),
+            status: None,
+        };
+        let mut status = ConvoyStatus { phase: ConvoyPhase::Active, ..Default::default() };
+        let submission = Submission {
+            reference: "artifact/artifact-report".into(),
+            metadata: BTreeMap::from([("producer".into(), "worker".into()), ("digest".into(), digest.clone())]),
+            submitted_at: Some(crate::clock::fixed()),
+            verdict: None,
+        };
+        let (id, kind, source) = ("template/report".to_owned(), PromiseKind::Report, PromiseSource::Template);
+        apply(&mut status, "work", "worker", &PromiseOperation::Declare { id: id.clone(), kind, source });
+        apply(&mut status, "work", "worker", &PromiseOperation::Submit { id, kind, source, submission });
+        let kept = |artifact: ResourceObject<Artifact>| {
+            let artifacts = BTreeMap::from([(artifact.metadata.name.clone(), artifact)]);
+            due_observations(&status, "demo", &BTreeMap::new(), &artifacts, &[], crate::clock::fixed(), std::time::Duration::MAX)
+                .into_iter()
+                .any(|patch| matches!(patch, super::super::ConvoyStatusPatch::ObservePromise { operation: PromiseOperation::Verdict { verdict, .. }, .. } if verdict.accepted))
+        };
+        assert!(kept(artifact("report", REPORT_MEDIA_TYPE, "worker", &digest)), "the seat's Markdown report keeps it");
+        for (refused, named) in [
+            (artifact("decision-ledger", REPORT_MEDIA_TYPE, "worker", &digest), "kind"),
+            (artifact("report", "text/html", "worker", &digest), "Markdown"),
+            (artifact("report", REPORT_MEDIA_TYPE, "coder", &digest), "put by `coder`"),
+        ] {
+            let refusal = report_refusal(&refused, "demo", "worker");
+            assert!(refusal.as_deref().is_some_and(|refusal| refusal.contains(named)), "{refusal:?} names {named}");
+            assert!(!kept(refused), "{named}: not kept");
+        }
+        assert!(!kept(artifact("report", REPORT_MEDIA_TYPE, "worker", &"b2".repeat(32))), "another digest is not the one submitted");
+        assert!(
+            report_refusal(&artifact("report", REPORT_MEDIA_TYPE, "worker", &digest), "other", "worker").is_some(),
+            "another convoy's report"
+        );
+    }
+
     // A kind a newer build declares decodes as `Unknown`, so the convoy holding it still reads,
     // and no author can name it: it is never parsed from text.
     #[test]
