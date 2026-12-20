@@ -25,7 +25,9 @@ names it with `-c wheelhouse.linux_sysroot=<dir>` (or in `.buckconfig.local`).
 
 On macOS the C toolchain is Xcode's clang through `/usr/bin`; on Windows it is MSVC, which the
 prelude finds with vswhere, and `buck2/fetch-tools.sh` runs from Git Bash. CI builds Wheelhouse
-on both (`buck2.yml`); `//...` there is Linux's.
+on both (`buck2.yml`); `//...` there is Linux's. In Git Bash, set `MSYS_NO_PATHCONV=1` before
+running `buck2`: otherwise MSYS rewrites a target such as `//wheelhouse:wheelhouse` as a path
+(`/wheelhouse:wheelhouse`), and Buck refuses it. `cmd` and PowerShell need nothing.
 
 ### Windows: symlinks
 
