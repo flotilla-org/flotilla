@@ -1,0 +1,226 @@
+//! Optional Wheelhouse overview underlay. See prism/README.md.
+use super::slab;
+use glam::{vec3 as v, Vec3};
+use prism_world::{Camera, Mesh, Renderer, Sun};
+use std::{
+    ffi::c_void,
+    ptr, slice,
+    sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError, TrySendError},
+    thread,
+};
+use wgpu::{hal::api::Metal, Extent3d, Instance, PollType, Texture, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages};
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Tile {
+    rect: [f32; 4],
+    group: u32,
+    current: u32,
+    attention: u32,
+}
+const MAX: usize = 512;
+#[derive(Clone)]
+struct Scene {
+    tiles: [Tile; MAX],
+    len: usize,
+    width: u32,
+    height: u32,
+    rev: u64,
+}
+impl Scene {
+    fn new() -> Self {
+        Self { tiles: [Tile::default(); MAX], len: 0, width: 0, height: 0, rev: 0 }
+    }
+    fn update(&mut self, tiles: &[Tile], width: u32, height: u32) {
+        if self.width != width || self.height != height || self.tiles[..self.len] != *tiles {
+            self.width = width;
+            self.height = height;
+            self.len = tiles.len();
+            self.tiles[..tiles.len()].copy_from_slice(tiles);
+            self.rev += 1;
+        }
+    }
+}
+pub struct Layer {
+    scene: Scene,
+    sent: u64,
+    shown: u64,
+    jobs: SyncSender<Scene>,
+    results: Receiver<(u64, Texture)>,
+    lease: Option<Texture>,
+}
+
+fn worker(jobs: Receiver<Scene>, out: SyncSender<(u64, Texture)>) -> Result<(), Box<dyn std::error::Error>> {
+    let adapter = pollster::block_on(Instance::default().request_adapter(&Default::default()))?;
+    let (d, q) = pollster::block_on(adapter.request_device(&Default::default()))?;
+    let format = TextureFormat::Rgba8UnormSrgb;
+    let mut renderer = Renderer::new(&d, format);
+    let mut mesh = Mesh::default();
+    let sun = Sun { direction: v(-0.5, 0.9, 0.35).normalize(), time: 0., speed: 0., shaft: [0.; 4], bend: Default::default() };
+    while let Ok(mut s) = jobs.recv() {
+        if let Ok(new) = jobs.try_recv() {
+            s = new
+        }
+        let aspect = s.width as f32 / s.height as f32;
+        let h = 9. / aspect.max(1.);
+        let w = h * aspect;
+        mesh.vertices.clear();
+        mesh.indices.clear();
+        slab(&mut mesh, v(0., -0.16, 0.), w * 1.3, h * 1.3, 0.1, v(0.008, 0.016, 0.032), 0.);
+        for t in &s.tiles[..s.len] {
+            let [x, y, r, b] = t.rect;
+            let p = v(((x + r) * 0.5 - 0.5) * w, 0., (0.5 - (y + b) * 0.5) * h);
+            let size = [(r - x) * w, (b - y) * h];
+            let accent = if t.attention != 0 {
+                v(1., 0.27, 0.03)
+            } else if t.current != 0 {
+                v(0.03, 0.9, 0.68)
+            } else {
+                [v(0.08, 0.28, 0.6), v(0.32, 0.16, 0.55), v(0.02, 0.32, 0.43)][t.group as usize % 3]
+            };
+            let edge = size[1] * if t.current != 0 || t.attention != 0 { 0.048 } else { 0.023 };
+            slab(
+                &mut mesh,
+                p - Vec3::Y * 0.06,
+                size[0] + edge * 2.,
+                size[1] + edge * 2.,
+                0.06,
+                accent,
+                if t.current != 0 || t.attention != 0 { 0.55 } else { 0.05 },
+            );
+        }
+        let fov_y = 0.45f32;
+        let cam = Camera { eye: v(0., h / (2. * (fov_y * 0.5).tan()), -0.0001), target: Vec3::ZERO, fov_y };
+        let size = Extent3d { width: s.width, height: s.height, depth_or_array_layers: 1 };
+        let texture = d.create_texture(&TextureDescriptor {
+            label: Some("Wheelhouse overview"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format,
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let mut e = d.create_command_encoder(&Default::default());
+        renderer.prepare(&d, &q, &mut e, &mesh, sun);
+        if !renderer.redraw(&d, &q, &mut e, &texture.create_view(&Default::default()), [s.width, s.height], cam, false) {
+            break;
+        }
+        q.submit([e.finish()]);
+        // Publish only an immutable, finished image. The UI never waits for the GPU.
+        d.poll(PollType::wait_indefinitely())?;
+        if out.send((s.rev, texture)).is_err() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+#[no_mangle]
+pub extern "C" fn wh_prism_new() -> *mut Layer {
+    let (jobs, rx) = sync_channel(1);
+    let (tx, results) = sync_channel(1);
+    if thread::Builder::new()
+        .name("wheelhouse-prism".into())
+        .spawn(move || {
+            if let Err(e) = worker(rx, tx) {
+                eprintln!("Prism unavailable: {e}")
+            }
+        })
+        .is_err()
+    {
+        return ptr::null_mut();
+    }
+    Box::into_raw(Box::new(Layer { scene: Scene::new(), sent: 0, shown: 0, jobs, results, lease: None }))
+}
+
+/// Caller provides an exclusive live layer and a valid tile slice. A returned
+/// texture is borrowed until the next call. Retain before encoding on Metal.
+#[no_mangle]
+pub unsafe extern "C" fn wh_prism_step(
+    layer: &mut Layer,
+    tiles: *const Tile,
+    count: usize,
+    width: u32,
+    height: u32,
+    texture: &mut *const c_void,
+) -> i32 {
+    if count == 0 || count > MAX || tiles.is_null() || !(32..=2048).contains(&width) || !(32..=2048).contains(&height) {
+        return -1;
+    }
+    layer.scene.update(slice::from_raw_parts(tiles, count), width, height);
+    if layer.sent != layer.scene.rev {
+        match layer.jobs.try_send(layer.scene.clone()) {
+            Ok(()) => layer.sent = layer.scene.rev,
+            Err(TrySendError::Disconnected(_)) => return -1,
+            Err(TrySendError::Full(_)) => {}
+        }
+    }
+    if layer.shown == layer.scene.rev {
+        return 0;
+    }
+    match layer.results.try_recv() {
+        Ok((rev, t)) if rev == layer.scene.rev => {
+            layer.lease = Some(t);
+            let Some(raw) = layer.lease.as_ref().and_then(|x| x.as_hal::<Metal>()) else { return -1 };
+            *texture = ptr::from_ref(raw.raw_handle()).cast();
+            layer.shown = rev;
+            2
+        }
+        Err(TryRecvError::Disconnected) => -1,
+        _ => 1,
+    }
+}
+#[no_mangle]
+pub unsafe extern "C" fn wh_prism_free(p: *mut Layer) {
+    if !p.is_null() {
+        drop(Box::from_raw(p))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+    struct Counter;
+    thread_local! {static ALLOCS:Cell<usize>=const{Cell::new(0)};}
+    #[global_allocator]
+    static ALLOC: Counter = Counter;
+    unsafe impl GlobalAlloc for Counter {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            ALLOCS.with(|n| n.set(n.get() + 1));
+            System.alloc(layout)
+        }
+        unsafe fn dealloc(&self, p: *mut u8, layout: Layout) {
+            System.dealloc(p, layout)
+        }
+    }
+    #[test]
+    fn overview_ui_path() {
+        let (jobs, rx) = sync_channel(1);
+        let (_out, results) = sync_channel(1);
+        let mut layer = Layer { scene: Scene::new(), sent: 0, shown: 0, jobs, results, lease: None };
+        let mut parts = [Tile::default(); 48];
+        let step = |l: &mut Layer, tiles: &[Tile]| unsafe { wh_prism_step(l, tiles.as_ptr(), tiles.len(), 1024, 768, &mut ptr::null()) };
+        assert_eq!(step(&mut layer, &parts), 1);
+        layer.shown = rx.recv().unwrap().rev;
+        ALLOCS.set(0);
+        for _ in 0..1000 {
+            assert_eq!(step(&mut layer, &parts), 0);
+        }
+        let idle = ALLOCS.get();
+        ALLOCS.set(0);
+        for i in 1..1001 {
+            parts[0].group = i;
+            assert_eq!(step(&mut layer, &parts), 1);
+        }
+        let busy = ALLOCS.get();
+        assert_eq!(rx.recv().unwrap().tiles[0].group, 1);
+        assert_eq!(step(&mut layer, &parts), 1);
+        assert_eq!(rx.recv().unwrap().tiles[0].group, 1000);
+        eprintln!("1000 UI calls: idle {idle} busy {busy}");
+        assert_eq!((idle, busy), (0, 0));
+    }
+}

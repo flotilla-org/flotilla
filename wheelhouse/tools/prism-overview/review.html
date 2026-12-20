@@ -1,0 +1,42 @@
+<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1">
+<title>Flotilla / Workspace map</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#10141d;color:#e5eaf0;font:15px system-ui}main{max-width:1280px;margin:auto;padding:18px}header,nav{display:flex;flex-wrap:wrap;align-items:center;gap:8px}header{justify-content:space-between}small{color:#98ded5;font:12px ui-monospace,monospace;letter-spacing:.12em}h1{font-size:clamp(21px,3vw,36px);margin:5px 0 12px}button,select,input{background:#202939;border:1px solid #3c485e;color:inherit;font:inherit;border-radius:6px;padding:8px;min-height:40px;max-width:100%}button{cursor:pointer}button:hover{background:#345166}input{width:14em}section{position:relative;width:100%;margin:auto;overflow:hidden;border-radius:8px}img{display:block;width:100%}svg{position:absolute;inset:0;width:100%;height:100%}polygon{cursor:pointer;fill:transparent;stroke-width:2;vector-effect:non-scaling-stroke}polygon:hover,.sel{stroke:white;fill:#ffffff33}p,footer{color:#bac6d6;line-height:1.55}output{display:block;min-height:3.3em;padding:9px 0;overflow-wrap:anywhere;color:#b5fcf0;font:14px ui-monospace,monospace}footer{margin-top:14px;font-size:13px}b{color:white}@media(max-width:620px){main{padding:10px}input{width:100%}nav{flex:1}output{min-height:4em}}
+</style>
+<main><header><div><small>WHEELHOUSE × PRISM</small><h1>Flotilla workspace map</h1></div>
+<nav><button id=all>Overview</button><select aria-label=Project id=projects></select><button id=turn></button><input type=search id=find list=pkgs placeholder="Find a crate…" aria-label="Find a crate"><datalist id=pkgs></datalist></nav></header>
+<output id=info></output>
+<section><img alt="Projected workspace layout"><svg viewBox="0 0 1000 1000" preserveAspectRatio=none></svg></section>
+<p id=links hidden></p>
+<p><b>Pick a tile</b> to inspect its project. Each tile is a Rust crate. Each small block is one dependency declaration. Colour marks local paths, grey marks other dependencies. Height grows logarithmically with the count.</p>
+<footer>Flotilla e2e07a7 · Cargo workspace metadata · Metal captures with projected hit regions. Wheelhouse computed each layout. The host frames the overview. Prism drew the geometry. These views use packages as stand-ins for open workspaces. They contain no terminal sessions or live activity.</footer></main>
+<script>
+const data=/*DATA*/;
+const $=id=>document.getElementById(id), svg=document.querySelector('svg'),pic=document.querySelector('img'),projects=$('projects'),find=$('find'),info=$('info');
+const tiles=data[0].views[0].marks;
+let vertical=matchMedia('(orientation:portrait)').matches?1:0, index=0,pin='';
+for(const [i,s] of data[0].views.entries())projects.add(new Option(s.name+' · '+s.marks.length,i));
+for(const [name] of tiles)$('pkgs').append(new Option(name,name));
+function describe(t){info.textContent=t?t[1]+' / '+t[0]+'   ·   '+t[2]+' dependencies   ·   '+t[3]+' local':tiles.length+' crates across '+(data[0].views.length-1)+' projects   ·   Select a tile or search by name'}
+function pick(t){pin=t[0];find.value=pin;index=data[0].views.findIndex(v=>v.name===t[1]);draw()}
+function draw(){
+ const v=data[vertical],s=v.views[index];projects.value=index;pic.style.aspectRatio=v.width+" / "+v.height;pic.src=s.image;pic.parentElement.style.maxWidth=vertical?'min(100%, 54vh)':'100%';$('turn').textContent=vertical?'Landscape':'Portrait';svg.replaceChildren();
+ const hint=$('links');hint.hidden=!s.links;
+ if(s.links)hint.textContent='Pick a highlighted control to open a project. Faders show the local dependency share for projects ranked by crate count. Pad brightness follows the square root of relative crate count.';
+ for(const [project,detail,face] of s.links||[]){
+  const el=document.createElementNS(svg.namespaceURI,'polygon');
+  el.setAttribute('points',face.map(([x,y])=>[x*1000,y*1000].join(',')).join(' '));
+  el.style.stroke='#8df6cf';el.style.strokeWidth='1.5px';
+  el.setAttribute('aria-label',project+' · '+detail);el.setAttribute('role','button');el.setAttribute('tabindex','0');
+  el.dataset.project=project;
+  el.onfocus=el.onpointerenter=()=>info.textContent=project+' · '+detail;
+  el.onblur=el.onpointerleave=()=>describe(s.marks.find(t=>t[0]===pin));
+  el.onclick=()=>{pin=find.value='';index=v.views.findIndex(q=>q.name===project);draw()};
+  el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();el.onclick()}};
+  svg.append(el)
+ }
+ const selected=s.marks.find(t=>t[0]===pin);describe(selected);
+ for(const t of s.marks){const p=document.createElementNS(svg.namespaceURI,'polygon');p.setAttribute('points',t[6].map(([x,y])=>[x*1000,y*1000].join(',')).join(' '));p.dataset.name=t[0];if(t===selected)p.classList.add('sel');p.onpointerenter=()=>describe(t);p.onpointerleave=()=>describe(selected);p.onclick=()=>pick(t);svg.append(p)}
+}
+projects.onchange=()=>{index=+projects.value;find.value=pin='';draw()};$('turn').onclick=()=>{vertical^=1;draw()};$('all').onclick=()=>{index=0;draw()};find.oninput=()=>{const t=tiles.find(t=>t[0]===find.value);if(t)pick(t)};document.onkeydown=e=>{if(e.key==='Escape')$('all').click()};draw()
+</script>

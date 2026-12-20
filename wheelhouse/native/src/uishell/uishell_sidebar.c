@@ -380,6 +380,12 @@ struct UIShell_SidebarState
   // or panning): whether the press has become one, what it moves, from
   // where, and its speed (scene units a millisecond) at the last move.
   // What's let go of while moving glides on, slowing.
+#if WH_PRISM
+  void *prism;
+  R_Handle prism_image;
+  B32 prism_disabled, prism_trace;
+  U64 prism_pending_since;
+#endif
   F64 overview_clock_ms;
   U64 overview_clock_frame;
   B32 overview_toggle_seen;
@@ -709,6 +715,15 @@ uishell_sidebar_release(UIShell_SidebarState *state)
 {
   if(state != 0)
   {
+#if WH_PRISM
+    if(state->prism)
+    {
+      extern void wh_prism_free(void *);
+      wh_prism_free(state->prism);
+      if(!r_handle_match(state->prism_image,r_handle_zero())) { r_tex2d_release(state->prism_image); }
+      state->prism = 0;
+    }
+#endif
     // What the window's sidebar holds is saved before its core goes.
     if(state->window && state->core)
     {

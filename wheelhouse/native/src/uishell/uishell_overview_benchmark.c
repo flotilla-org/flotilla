@@ -3,6 +3,30 @@
 
 // Deterministic rendering workload; this intentionally bypasses PTY/VT parsing.
 // Replay enters at the same render-update consumer as a live Cleat terminal.
+// Inspect the actual build before the shell restores the last presented
+// surface versions for windows without a drawable (including startup).
+internal void
+uishell_overview_benchmark_admission(RD_WindowState *ws)
+{
+  UIShell_OverviewBenchmark *b = &uishell_overview_benchmark;
+  if(!b->enabled || !b->initialized) { return; }
+  for(U64 i = 0; i < ws->workspace_surface_entry_count; i += 1)
+  {
+    RD_WorkspaceSurfaceEntry *entry = &ws->workspace_surface_entries[i];
+    if(entry->full_res || entry->composite)
+    {
+      RD_SurfaceCacheNode *node = rd_window_surface_node_lookup(ws, entry->box_key);
+      if(entry->defer_render || node == 0 || node->rendered_hash == 0 ||
+         node->workspace_content_version != entry->content_version_accum)
+      {
+        fprintf(stderr, "selected workspace missed render admission at frame %u (ready=%d, deferred=%d)\n",
+                b->frame, ws->render_ready, entry->defer_render);
+        abort_self(2);
+      }
+    }
+  }
+}
+
 internal void
 uishell_overview_benchmark_init(CmdLine *cmd)
 {
@@ -32,6 +56,7 @@ uishell_overview_benchmark_init(CmdLine *cmd)
   uishell_terminal_metrics = &b->terminal_metrics;
   rd_state->frame_replay.fixed_dt = b->interactive ? 0 : 1.f/60.f;
   rd_state->frame_replay.suppress_input = !b->interactive;
+  rd_state->frame_replay.inspect_window = uishell_overview_benchmark_admission;
   rd_state->frame_replay.prepare_window = uishell_overview_benchmark_window;
   b->phase_frames = 30;
   b->screenshots = !cmd_line_has_flag(cmd, str8_lit("overview_benchmark_no_screenshots"));
@@ -236,20 +261,12 @@ uishell_overview_benchmark_end(void)
     fprintf(stderr, "benchmark window lost\n"); abort_self(2);
   }
   B32 pending[48] = {0};
-  // Selected/expanding workspaces must never wait behind the preview queue.
   for(U64 i = 0; i < ws->workspace_surface_entry_count; i += 1)
   {
     RD_WorkspaceSurfaceEntry *entry = &ws->workspace_surface_entries[i];
     for(U32 j = 0; j < b->count; j += 1)
     {
       if(b->owners[j] == entry->workspace_id) { pending[j] = entry->defer_render; break; }
-    }
-    if(entry->full_res || entry->composite)
-    {
-      RD_SurfaceCacheNode *node = rd_window_surface_node_lookup(ws, entry->box_key);
-      if(entry->defer_render || node == 0 || node->rendered_hash == 0 ||
-         node->workspace_content_version != entry->content_version_accum)
-      { fprintf(stderr, "selected workspace missed render admission at frame %u\n", b->frame); abort_self(2); }
     }
   }
   for(U32 i = 0; i < b->count; i += 1)
@@ -332,7 +349,16 @@ uishell_overview_benchmark_end(void)
     B32 drained = live_final_count == b->count && b->terminal_metrics.deferred == 0 &&
                   b->shell_metrics.surface_deferred == 0 && b->terminal_metrics.snapshot_deferred == 0 &&
                   b->terminal_metrics.updates == 0 && b->terminal_metrics.rebuilds == 0 && b->shell_metrics.surface_admissions == 0;
+    // A final update can leave the app idle before the capture gets a
+    // drawable. Only the screenshot run requests extra presentation ticks.
+    drained = drained && ws->render_ready;
     if(drained) { phase = 6; }
+    else if(live_final_count == b->count && !(b->live_checkpoint_mask & (1u<<6)) &&
+            b->drain_requests < 2 + (b->count+3)/4)
+    {
+      b->drain_requests += 1;
+      rd_request_frame();
+    }
     phase_checkpoint = !(b->live_checkpoint_mask & (1u << phase)) &&
                        (drained || now_time_us()-b->start_us >= (2*phase+1)*1000000ull);
     if(phase_checkpoint) { b->live_checkpoint_mask |= 1u << phase; }

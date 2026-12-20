@@ -22,6 +22,7 @@ path = "lib.rs"
 "base64-0_22" = {version = "=0.22.1", package = "base64"}
 "bitflags" = {version = "=2.13.2", features = ["serde", "std"]}
 "bon" = {version = "=3.10.3"}
+"bytemuck" = {version = "=1.25.2", features = ["derive"]}
 "bytes" = {version = "=1.12.2"}
 "catppuccin" = {version = "=2.9.1", features = ["ratatui"]}
 "cbor2" = {version = "=1.1.6", default-features = false, features = ["std"]}
@@ -49,6 +50,7 @@ path = "lib.rs"
 "getrandom" = {version = "=0.4.4", features = ["std", "sys_rng"]}
 "getrandom-0_3" = {version = "=0.3.4", package = "getrandom", features = ["std"]}
 "getrandom-0_2" = {version = "=0.2.17", package = "getrandom", default-features = false, features = ["std"]}
+"glam" = {version = "=0.33.12", features = ["bytemuck"]}
 "hashbrown" = {version = "=0.17.2", features = ["default", "raw-entry"]}
 "hashbrown-0_16" = {version = "=0.16.1", package = "hashbrown", features = ["default", "raw-entry"]}
 "headers" = {version = "=0.4.2"}
@@ -88,6 +90,7 @@ path = "lib.rs"
 "percent-encoding" = {version = "=2.3.2"}
 "pkg-config" = {version = "=0.3.34"}
 "png-0_17" = {version = "=0.17.16", package = "png"}
+"pollster" = {version = "=0.4.0"}
 "postcard" = {version = "=1.2.0", features = ["alloc"]}
 "proc-macro2" = {version = "=1.0.107", features = ["default", "proc-macro"]}
 "prometheus-parse" = {version = "=0.2.5"}
@@ -163,6 +166,7 @@ path = "lib.rs"
 "wasm-bindgen-test" = {version = "=0.3.80"}
 "webpki-root-certs" = {version = "=1.0.12"}
 "webpki-roots" = {version = "=1.0.12"}
+"wgpu" = {version = "=30.0.2", default-features = false, features = ["metal", "parking_lot", "std", "wgsl"]}
 "zbus-5" = {version = "=5.19.0", package = "zbus", default-features = false, features = ["tokio"]}
 
 [target."cfg(any(unix, windows))".dependencies]

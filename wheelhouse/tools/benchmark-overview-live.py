@@ -32,6 +32,7 @@ def main():
     parser.add_argument('--no-render-budget', action='store_true')
     parser.add_argument('--screenshots', action='store_true', help='capture phase readbacks; adds GPU synchronization')
     parser.add_argument('--images', action='store_true')
+    parser.add_argument('--fit-grid', action='store_true', help='show every producer in the grid, including small tiles')
     parser.add_argument('--transitions', action='store_true')
     args = parser.parse_args()
     if sys.platform != 'darwin':
@@ -47,6 +48,8 @@ def main():
     (output / 'dashboard/id').write_text('benchmark')
     (output / 'presentation').mkdir()
     (output / 'presentation/benchmark.wheelhouse').write_text('window:\n{\n size: 1200 800\n}\n')
+    if args.fit_grid:
+        (output / 'user').write_text('overview_view_mode: grid\noverview_readable_tile_width: 0\n')
     command = shlex.join([sys.executable, str(source), '--duration', '14' if args.transitions else '8',
                           '--quiet-seconds', str(args.timeout)])
     if args.images:
