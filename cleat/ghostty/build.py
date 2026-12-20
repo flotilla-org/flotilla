@@ -32,7 +32,7 @@ for archive in sorted((srcdir / "pkg").iterdir()):
 offline = {name: "http://127.0.0.1:9" for name in ("https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY")}
 args = [
     str(zig), "build", "-Demit-lib-vt=true", "-Dsimd=true", "-Doptimize=ReleaseSafe", "-Dcpu=baseline",
-    "-Dversion-string=1.3.2-dev+1d7fb7a", "--prefix", str(out),
+    "-Dversion-string=1.3.2-dev+0c3337d", "--prefix", str(out),
 ]
 if windows:
     args.append("-Dtarget=x86_64-windows-gnu")
