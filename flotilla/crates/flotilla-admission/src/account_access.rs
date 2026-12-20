@@ -12,7 +12,7 @@ use std::{
 
 use flotilla_agent::{
     account_access::{AccountProvisioners, EnvironmentKind},
-    adapter::AgentRequirement,
+    adapter::{harness_binary, AgentRequirement},
 };
 use flotilla_protocol::{PlacementDecision, PlacementTargetHost};
 use flotilla_resources::{
@@ -20,8 +20,9 @@ use flotilla_resources::{
         binding_name, requester_address, requester_parts, AccessName, AccountBindingSpec, AccountRecords, BindingRecord, BindingState,
         CredentialName, EpochEntry, GrantName, GrantScope, PendingBinding, Selection, UsageLimitEntry,
     },
-    Convoy, ConvoyRepositorySpec, CredentialGrant, CredentialSpec, CrewSource, FulfilmentKind, FulfilmentKindSpec, Host as ResourceHost,
-    Repository, RepositoryKey, RepositoryTrust, ResourceError, ResourceObject, WorkflowTemplate, WorkflowTemplateSpec,
+    Convoy, ConvoyRepositorySpec, CredentialGrant, CredentialSpec, CrewSource, FulfilmentFacts, FulfilmentKind, FulfilmentKindSpec,
+    FulfilmentRealisation, Host as ResourceHost, Repository, RepositoryKey, RepositoryTrust, ResourceError, ResourceObject,
+    WorkflowTemplate, WorkflowTemplateSpec,
 };
 use flotilla_schema::{Records, State, Timestamp};
 use flotilla_store::{
@@ -51,6 +52,9 @@ pub struct Candidate {
     pub grants: BTreeMap<GrantName, GrantScope>,
     /// The credential's current authorization epoch.
     pub epoch: u32,
+    /// The binaries the credential's declaration requires where the agent runs
+    /// (`placement.binaries`).
+    pub binaries: BTreeSet<String>,
 }
 
 /// Authorized alternatives for one requester's requirement, with the candidates known to be
@@ -234,7 +238,12 @@ pub async fn current_alternatives(
                 let Some(supplied) = provisioner.supplies(&spec.consumer) else { continue };
                 candidates
                     .entry(CredentialName(name.as_str().into()))
-                    .or_insert_with(|| Candidate { account: supplied.account, grants: BTreeMap::new(), epoch: spec.authorization_epoch })
+                    .or_insert_with(|| Candidate {
+                        account: supplied.account,
+                        grants: BTreeMap::new(),
+                        epoch: spec.authorization_epoch,
+                        binaries: spec.placement.binaries.clone(),
+                    })
                     .grants
                     .insert(GrantName(grant.object.metadata.name.as_str().into()), GrantScope { scope: ACCOUNT_SCOPE.into() });
             }
@@ -252,6 +261,7 @@ pub fn check_placement(
     kind: EnvironmentKind,
     host_label: &str,
     held: Option<&BTreeSet<String>>,
+    binaries: &BinarySite<'_>,
 ) -> Result<(), String> {
     let provisioners = AccountProvisioners::seeded();
     for alternative in alternatives.iter_mut() {
@@ -264,6 +274,27 @@ pub fn check_placement(
                 }
             }
         }
+        for (name, candidate) in &alternative.candidates {
+            if alternative.exclusions.contains_key(name) {
+                continue;
+            }
+            for binary in &candidate.binaries {
+                match binaries.verdict(binary) {
+                    Some(true) => {}
+                    Some(false) => {
+                        alternative.exclusions.insert(name.clone(), format!("required binary `{binary}` is absent {}", binaries.side));
+                        break;
+                    }
+                    None => tracing::info!(
+                        credential = %name,
+                        binary,
+                        side = %binaries.side,
+                        "required binary is unknown {}: not refused, not confirmed",
+                        binaries.side
+                    ),
+                }
+            }
+        }
         if alternative.usable().is_empty() {
             let reasons = alternative.exclusions.iter().map(|(name, reason)| format!("`{name}`: {reason}")).collect::<Vec<_>>().join("; ");
             return Err(format!(
@@ -273,6 +304,40 @@ pub fn check_placement(
         }
     }
     Ok(())
+}
+
+/// Where a credential's required binaries are checked, and what the placement's probe observed
+/// there: inside the vessel image for an image-based kind, on the host for a host-direct one.
+/// What the probe did not observe is unknown, never satisfied or refused.
+pub struct BinarySite<'a> {
+    /// Names the side checked, for refusals and `convoy explain`: "in the vessel image `x`
+    /// (placement `k`)" or "on host `h` (host-direct placement `k`)".
+    pub side: String,
+    pub facts: Option<&'a FulfilmentFacts>,
+}
+
+impl BinarySite<'_> {
+    /// Whether `binary` is present where the agent runs: `None` when that is not observed.
+    /// Only a harness's binary is probed, so any other binary is unknown.
+    fn verdict(&self, binary: &str) -> Option<bool> {
+        let facts = self.facts?;
+        if facts.image.is_some() && facts.image_present != Some(true) {
+            return None;
+        }
+        let is_harness_binary = ["claude-code", "codex"].into_iter().any(|adapter| harness_binary(adapter) == Some(binary));
+        if !is_harness_binary {
+            return None;
+        }
+        Some(facts.harnesses.keys().any(|adapter| harness_binary(adapter) == Some(binary)))
+    }
+
+    fn new<'a>(spec: &FulfilmentKindSpec, host_label: &str, placement_name: &str, facts: Option<&'a FulfilmentFacts>) -> BinarySite<'a> {
+        let side = match &spec.realisation {
+            FulfilmentRealisation::HostDirect => format!("on host `{host_label}` (host-direct placement `{placement_name}`)"),
+            _ => format!("in the vessel image (placement `{placement_name}`), not on host `{host_label}`"),
+        };
+        BinarySite { side, facts }
+    }
 }
 
 /// Resolve alternatives and check them against a fulfilment kind, as admission does for each
@@ -305,8 +370,11 @@ async fn check_at_host(
 ) -> Result<(), String> {
     let host = authoritative_placement_host(&*reads.hosts, namespace, target, placement_name).await.ok();
     let kind = placement_environment_kind(spec, host.as_ref());
-    let held = host.as_ref().and_then(|host| host.status.as_ref()).and_then(|status| status.held_credentials().ok());
-    check_placement(alternatives, kind, &target.display_name, held.as_ref())
+    let status = host.as_ref().and_then(|host| host.status.as_ref());
+    let held = status.and_then(|status| status.held_credentials().ok());
+    let site =
+        BinarySite::new(spec, &target.display_name, placement_name, status.and_then(|status| status.fulfilment_facts.get(placement_name)));
+    check_placement(alternatives, kind, &target.display_name, held.as_ref(), &site)
 }
 
 /// A selected credential and how it was chosen.
@@ -738,12 +806,93 @@ mod tests {
                             account: Some(format!("{name}@example.com")),
                             grants: BTreeMap::from([(GrantName("claude-box-accounts".into()), GrantScope { scope: "account".into() })]),
                             epoch: 1,
+                            binaries: BTreeSet::new(),
                         },
                     )
                 })
                 .collect(),
             exclusions: excluded.iter().map(|name| (CredentialName((*name).into()), "host `b1` does not hold it".into())).collect(),
         }
+    }
+
+    fn needing_claude() -> RequesterAlternatives {
+        let mut set = alternatives(&["claude-max"], &[]);
+        set.candidates.get_mut(&CredentialName("claude-max".into())).expect("candidate").binaries = BTreeSet::from(["claude".to_string()]);
+        set
+    }
+
+    fn facts(harnesses: &[&str], image: Option<bool>) -> FulfilmentFacts {
+        FulfilmentFacts {
+            harnesses: harnesses.iter().map(|adapter| ((*adapter).to_string(), Default::default())).collect(),
+            image: image.map(|_| "crew:1".to_string().into()),
+            image_present: image,
+            ..Default::default()
+        }
+    }
+
+    fn check(
+        kind: EnvironmentKind,
+        spec: &FulfilmentKindSpec,
+        facts: Option<&FulfilmentFacts>,
+    ) -> (Result<(), String>, RequesterAlternatives) {
+        let mut set = [needing_claude()];
+        let site = BinarySite::new(spec, "b5", "docker-crew", facts);
+        let result = check_placement(&mut set, kind, "b5", None, &site);
+        let [set] = set;
+        (result, set)
+    }
+
+    fn docker_spec() -> FulfilmentKindSpec {
+        FulfilmentKindSpec::builder()
+            .host_ref("b5".into())
+            .pool("cleat".into())
+            .realisation(FulfilmentRealisation::DockerPerVessel { image: None })
+            .build()
+    }
+
+    fn direct_spec() -> FulfilmentKindSpec {
+        FulfilmentKindSpec::builder().host_ref("b5".into()).pool("cleat".into()).realisation(FulfilmentRealisation::HostDirect).build()
+    }
+
+    // Behaviour (#4950): a Docker crew's required binary is checked in its image, whatever the
+    // host has; the image's probe finding it places the crew.
+    #[test]
+    fn a_docker_crew_is_placed_when_its_image_has_the_required_binary() {
+        let (result, set) = check(EnvironmentKind::Docker, &docker_spec(), Some(&facts(&["claude-code"], Some(true))));
+        result.expect("placed");
+        assert!(set.exclusions.is_empty());
+    }
+
+    // Behaviour (#4950): the same requirement on a host-direct kind is refused when the host's
+    // probe does not find the binary, and the refusal names the host as the side checked.
+    #[test]
+    fn a_host_direct_crew_is_refused_without_the_binary_on_the_host() {
+        let (result, set) = check(EnvironmentKind::HostDirect, &direct_spec(), Some(&facts(&[], None)));
+        let error = result.expect_err("refused");
+        assert!(error.contains("required binary `claude` is absent on host `b5` (host-direct placement `docker-crew`)"), "{error}");
+        assert!(set.exclusions.values().next().expect("excluded").contains("on host `b5`"));
+    }
+
+    // Behaviour (#4950): an image without the binary refuses, naming the image side.
+    #[test]
+    fn a_docker_crew_is_refused_when_its_image_lacks_the_binary() {
+        let (result, _) = check(EnvironmentKind::Docker, &docker_spec(), Some(&facts(&["codex"], Some(true))));
+        assert!(result.expect_err("refused").contains("absent in the vessel image (placement `docker-crew`), not on host `b5`"));
+    }
+
+    // Behaviour (#4950): contents nobody observed (no facts, an image not present locally, a
+    // binary no probe looks for) are unknown: neither refused nor confirmed.
+    #[test]
+    fn unobserved_contents_are_unknown_and_not_refused() {
+        check(EnvironmentKind::Docker, &docker_spec(), None).0.expect("no facts");
+        check(EnvironmentKind::Docker, &docker_spec(), Some(&facts(&[], Some(false)))).0.expect("image not present");
+        let unchecked = FulfilmentFacts { image: Some("crew:1".to_string().into()), ..Default::default() };
+        check(EnvironmentKind::Docker, &docker_spec(), Some(&unchecked)).0.expect("image presence unknown");
+        let mut set = [needing_claude()];
+        set[0].candidates.values_mut().for_each(|candidate| candidate.binaries = BTreeSet::from(["jq".to_string()]));
+        let observed = facts(&["codex"], Some(true));
+        let site = BinarySite::new(&docker_spec(), "b5", "docker-crew", Some(&observed));
+        check_placement(&mut set, EnvironmentKind::Docker, "b5", None, &site).expect("unprobed binary");
     }
 
     // Behaviour (#3884): a fixed seed repeats its draw, the draw ranges over every usable

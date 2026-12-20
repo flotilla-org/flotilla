@@ -2193,9 +2193,8 @@ impl CredentialStore {
     }
 
     async fn source_is_available(&self, spec: &CredentialSpecSpec) -> bool {
-        if spec.placement.binaries.iter().any(|binary| self.host_bag.find_binary(binary).is_none()) {
-            return false;
-        }
+        // `placement.binaries` is not checked here: it is about where the agent runs, which
+        // placement checks against that side's observed facts (the image's for a Docker crew).
         match &spec.source {
             CredentialSource::File { path } => {
                 tokio::fs::metadata(self.expand_path(path)).await.is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
