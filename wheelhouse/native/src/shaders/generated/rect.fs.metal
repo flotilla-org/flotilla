@@ -10,11 +10,11 @@ float linear_from_srgb_0(float x_0)
 #line 9
     float _S1;
 
-    if(x_0 < 0.04044823721051216f)
+    if(x_0 < 0.040448237210512161f)
     {
 
 #line 11
-        _S1 = x_0 / 12.92000007629394531f;
+        _S1 = x_0 / 12.920000076293945f;
 
 #line 11
     }
@@ -22,7 +22,7 @@ float linear_from_srgb_0(float x_0)
     {
 
 #line 11
-        _S1 = pow((x_0 + 0.05499999970197678f) / 1.0549999475479126f, 2.40000009536743164f);
+        _S1 = pow((x_0 + 0.054999999701976776f) / 1.0549999475479126f, 2.4000000953674316f);
 
 #line 11
     }
@@ -113,7 +113,7 @@ struct KernelContext_0
 
 
             albedo_0 = raw_0;
-            if((raw_0.w) > 0.00009999999747379f)
+            if((raw_0.w) > 9.9999997473787516e-05f)
             {
                 albedo_0.xyz = albedo_0.xyz / float3(albedo_0.w) ;
 
@@ -138,7 +138,7 @@ struct KernelContext_0
     float _S3 = 2.0f * _S2.softness_0;
 
 #line 110
-    float _S4 = max(_S3, 0.00100000004749745f);
+    float _S4 = max(_S3, 0.0010000000474974513f);
 
 #line 110
     float border_t_0;
@@ -161,7 +161,7 @@ struct KernelContext_0
     }
 
 #line 117
-    if(border_t_0 < 0.00100000004749745f)
+    if(border_t_0 < 0.0010000000474974513f)
     {
         discard_fragment();
 
