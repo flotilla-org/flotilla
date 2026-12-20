@@ -610,7 +610,8 @@ carries the Message's first lines, and links to
 the addresses it pushed under its state directory (`notify/`) while they wait,
 so a restart pushes nothing again. An answered or acknowledged Message sends
 nothing more; a question that replaces it is a new Message and pushes once. A
-publish ntfy refuses is retried with backoff. The host pushes for every home it
+publish ntfy refuses is not recorded, and goes out with the next change to a
+person's inbox. The host pushes for every home it
 follows, so configure a person's topic on one host only.
 
 The daemon's HTTP router serves the answer page at
