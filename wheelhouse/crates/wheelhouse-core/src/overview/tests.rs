@@ -1739,23 +1739,24 @@ fn opened(window: &OverviewWindow) -> Vec<usize> {
 fn a_window_opens_no_more_than_its_budget() {
     let mut window = long_row();
     assert_eq!(opened(&window).len(), 12, "the default budget opens every one");
-    window.set_budget(Budget { clusters: 4, items: 240 });
+    window.set_budget(Budget { clusters: 4, ..Budget::default() });
     assert_eq!(opened(&window), vec![0, 1, 2, 3]);
-    window.set_budget(Budget { clusters: 64, items: 2 });
+    window.set_budget(Budget { items: 2, ..Budget::default() });
     assert_eq!(opened(&window), vec![0, 1]);
-    window.set_budget(Budget { clusters: 0, items: 0 });
+    window.set_budget(Budget { clusters: 0, items: 0, width: 0.0 });
     assert_eq!(opened(&window), vec![0], "the current workspace's cluster opens whatever the budget");
 }
 
-/// A cluster opens once its tiles would draw at the readable width, and
+/// A cluster opens once its tiles would draw at the budget's width, and
 /// closes only below three quarters of it: one at the edge doesn't flicker.
 #[test]
-fn a_cluster_opens_when_readable_and_closes_a_little_smaller() {
+fn a_cluster_opens_when_big_enough_and_closes_a_little_smaller() {
     let mut window = long_row();
     let share = window.scene().clusters[1].cells[0].width() / window.target().unwrap().w;
-    let readable = 100.0;
+    let width = 100.0;
+    window.set_budget(Budget { width, ..Budget::default() });
     let at = |window: &mut OverviewWindow, size: f64| {
-        window.set_grid(GridPacking::Shelves, readable, readable * size / share, 6000.0);
+        window.set_grid(GridPacking::Shelves, 0.0, width * size / share, 6000.0);
         window.update_unchanged(window.current(), 1.6, 6000.0);
         opened(window)
     };
