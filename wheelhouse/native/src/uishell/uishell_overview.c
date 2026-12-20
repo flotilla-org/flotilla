@@ -20,6 +20,10 @@ struct UIShell_Overview
   WheelhouseOverviewFrame *frame;
   Rng2F32 region;
   B32 inspector;
+#if WH_PRISM
+  B32 catalog;
+  WheelhousePresentationStyle style;
+#endif
   F64 now_ms;
   // Whether the overview moves smoothly (uishell_overview_motion) or cuts.
   B32 motion;
@@ -188,6 +192,8 @@ uishell_overview_begin(RD_WindowState *ws, CFG_Node *current, Rng2F32 region, B3
     }
     if(state->prism_trace){fprintf(stderr,"Presentation op=%u row=%llu applied=%d\n",op,(unsigned long long)state->book_row,applied);}
   }
+  o.catalog=ws->workspace_zoom_open && state->book_active && wheelhouse_presentation_style(state->core,&o.style);
+  if(o.catalog){region.y0+=42; o.region=region;}
   o.inspector=ws->workspace_zoom_open && state->adjust_open && dim_2f32(region).x>=720 && dim_2f32(region).y>=555;
   if(o.inspector) {region.x1-=280; o.region=region;}
 #endif
@@ -445,6 +451,7 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
   }
 
 #if WH_PRISM
+  if(interactive && o->catalog){wh_favourites(o);}
   if(interactive && o->inspector){wh_adjust_panel(o);}
 #endif
   ui_set_next_rect(o->region);
@@ -498,8 +505,23 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
        wh_adjust_cell(10,7,82,str8_lit("Adjust"),0,0))
     {o->state->adjust_open=1;rd_request_frame();}
     spatial = interactive && wh_lens_switch(o, (side ? side_rect.x0 : switch_rects[0].x0)-switch_gap);
-    uishell_prism_layer(o, scratch.arena, scene_box);
-    if(spatial)
+    B32 summary=0;
+    if(o->catalog && interactive && f->view_mode==WHEELHOUSE_OVERVIEW_GRID)
+    {
+      B32 globe=fitted && wh_style_is(o->style.inside,"globe");
+      if(o->state->nested_globe!=globe)
+      {
+        o->state->nested_globe=globe;
+        wh_lens_reset(o->state,globe ? 2 : 0);
+        if(globe){o->state->lens_zoom=1;o->state->lens_pitch=1.1f;}
+        spatial=globe;
+      }
+      if(globe){spatial=1;}
+      if(!spatial && !fitted){summary=wh_summary(o,&move);}
+    }
+    if(!summary){uishell_prism_layer(o, scratch.arena, scene_box);}
+    if(summary){spatial=1;}
+    else if(spatial)
     {
       wh_spatial_ui(ws,o,scene_box,&move);
       if(ui_clicked(switch_sigs[0]) || ui_clicked(switch_sigs[1])) { wh_lens_reset(o->state,0); rd_request_frame(); }
@@ -565,7 +587,7 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
       for(U64 i=0;i<wheelhouse_presentation_caption(o->state->core,i,&cap);i++)
       {
         Rng2F32 rect=uishell_overview_rect(o,cap.rect);
-        if(dim_2f32(rect).y<ui_top_font_size()*.76f || rect.y1<0 || rect.y0>dim.y){continue;}
+        if(rect.y0<40 || dim_2f32(rect).y<ui_top_font_size()*.76f || rect.y1<0 || rect.y0>dim.y){continue;}
         ui_set_next_rect(rect);
         UI_TagF("weak") UI_FontSize(Min(ui_top_font_size(),dim_2f32(rect).y*.83f))
           ui_box_equip_display_string(ui_build_box_from_stringf(UI_BoxFlag_DrawText,"###level_caption_%I64u",i),uishell_overview_text(scratch.arena,cap.text));
@@ -636,7 +658,7 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
           ui_set_next_rect(rect);
           UI_Box *box = ui_build_box_from_stringf(UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawBorder|
                                                   (interactive ? UI_BoxFlag_Clickable|UI_BoxFlag_DrawHotEffects : 0),
-                                                  "###overview_tile_%I64u", cfg_id);
+                                                  "###overview_tile_%I64u_%I64u", cfg_id,(U64)tile->group);
           if(uishell_placement_annotating)
           {
             uishell_placement_annotate_tile(box, split->owner_cfg, cfg_node_from_id(cfg_id), uishell_overview_text(scratch.arena, tile->title),
@@ -662,6 +684,18 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
                 }
               }
 #if WH_PRISM
+              else if(o->catalog && tile->status.len && dim_2f32(rect).x<=56 && mid>6)
+              {
+                // Below word size keep the subject family and the status legible.
+                String8 kind=uishell_overview_text(scratch.arena,tile->kind);
+                String8 status=uishell_overview_text(scratch.arena,tile->status);
+                String8 mark=str8_match(status,str8_lit("failed"),0) ? str8_lit("!") :
+                             str8_match(status,str8_lit("waiting"),0) ? str8_lit("?") :
+                             str8_match(status,str8_lit("working"),0) ? str8_lit(">") : str8_lit("-");
+                ui_set_next_rect(r2f32p(0,0,dim_2f32(rect).x,2*mid));
+                UI_FontSize(Min(ui_top_font_size(),mid)) UI_TagF(tile->attention ? "bad" : "weak")
+                  ui_labelf("%S %S",str8_prefix(kind,Min(kind.size,1)),mark);
+              }
               else if(o->state->adjust_init && tile->status.len && dim_2f32(rect).x>40 && mid>line*.55f)
               {
                 ui_set_next_rect(r2f32p(0,mid-line*.5f,dim_2f32(rect).x,mid+line*.5f));
@@ -723,7 +757,7 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
           ui_set_next_rect(label_rect);
           UI_TextAlignment(UI_TextAlign_Center) UI_Transparency(1.f - label_alpha) UI_TagF(tile->current ? "" : "weak")
           {
-            UI_Box *label = ui_build_box_from_stringf(UI_BoxFlag_DrawText, "###overview_tile_label_%I64u", cfg_id);
+            UI_Box *label = ui_build_box_from_stringf(UI_BoxFlag_DrawText, "###overview_tile_label_%I64u_%I64u", cfg_id,(U64)tile->group);
             ui_box_equip_display_string(label, uishell_overview_text(scratch.arena, tile->title));
           }
         }

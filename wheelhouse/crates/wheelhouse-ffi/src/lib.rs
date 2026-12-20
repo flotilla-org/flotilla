@@ -151,6 +151,7 @@ pub struct WheelhouseCore {
     effects: Vec<HostEffect>,
     /// The window's overview, and the sidebar revision it last read.
     overview: wheelhouse_core::overview::OverviewWindow,
+    resolved_presentation: overview::ResolvedPresentation,
     presentation_book: Option<wheelhouse_core::overview::document::Book>,
     overview_revision: Option<u64>,
     /// The subjects' version the overview last read.
@@ -288,6 +289,7 @@ pub unsafe extern "C" fn wheelhouse_create(config_kdl: *const u8, len: usize, er
             client: NEXT_CLIENT.fetch_add(1, Ordering::Relaxed),
             effects: vec![],
             overview: Default::default(),
+            resolved_presentation: Default::default(),
             presentation_book: None,
             overview_revision: None,
             overview_subjects: None,

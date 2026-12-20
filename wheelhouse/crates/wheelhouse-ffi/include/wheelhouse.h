@@ -532,6 +532,8 @@ typedef struct BinnacleGrid BinnacleGrid;
 
 #define WHEELHOUSE_DETAIL_INHERIT 3
 
+#define WHEELHOUSE_PRESENTATION_SELECT 14
+
 #define WHEELHOUSE_PRESENTATION_LOAD 1
 
 #define WHEELHOUSE_PRESENTATION_NEXT 2
@@ -2052,6 +2054,25 @@ typedef struct {
   WheelhouseOverviewRect rect;
   size_t group;
 } WheelhouseCaption;
+
+typedef struct {
+  WheelhouseText top;
+  WheelhouseText inside;
+  WheelhouseText axis_x;
+  WheelhouseText axis_y;
+  WheelhouseText description;
+  size_t selected;
+  size_t count;
+} WheelhousePresentationStyle;
+
+typedef struct {
+  double x;
+  double y;
+  double size;
+  double spend;
+  double prs;
+  double revenue;
+} WheelhousePlotPoint;
 
 // A node's Container role, kind and status, and a Tool Run's summary, as a
 // delta's node has them.
@@ -3843,6 +3864,12 @@ uint32_t wheelhouse_presentation_row(WheelhouseCore *h,
 WheelhouseText wheelhouse_presentation_json(WheelhouseCore *h);
 
 size_t wheelhouse_presentation_caption(WheelhouseCore *h, size_t i, WheelhouseCaption *out);
+
+WheelhouseText wheelhouse_presentation_name(WheelhouseCore *h, size_t index, uint32_t *selected);
+
+uint32_t wheelhouse_presentation_style(WheelhouseCore *h, WheelhousePresentationStyle *out);
+
+uint32_t wheelhouse_presentation_point(WheelhouseCore *h, size_t i, WheelhousePlotPoint *out);
 
 // Open UTF-8 markdown under 4 GiB; free it with wheelhouse_rich_text_free.
 // NULL with an error on invalid input (a NULL pointer with a length, or 4

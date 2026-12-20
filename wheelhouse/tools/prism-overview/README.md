@@ -178,3 +178,28 @@ In Adjust, click a field or layout to cycle it. Use the up arrow to reorder leve
 For a personal trial that carries saved documents between launches, run
 `python3 tools/prism-overview/fleet.py "$(mktemp -d)" flat --interactive --presentations`.
 On normal exit the launcher copies the saved book to ignored `local/prism/user-presentations.json`. Use one writer at a time. The replay command `python3 tools/prism-overview/fleet.py "$(mktemp -d)" documents` runs isolated edit and reload checks.
+
+### Fourth-pass presentation catalogue
+
+Build the native fleet client as above. Use the six named views with Adjust closed by default.
+
+```sh
+python3 tools/prism-overview/demo.py "$(mktemp -d)" --interactive
+python3 tools/prism-overview/demo.py "$(mktemp -d)" --interactive --add tools/prism-overview/review.json
+python3 tools/prism-overview/verify-fourth.py "$(mktemp -d)"
+cargo test --release --locked -p wheelhouse-core --lib fourth_pass_placements -- --ignored --nocapture
+```
+
+[The book](fourth.json) stores the initial selection, the list of favourites and the profile catalogue. A user or agent can supply an entire book with `--book PATH`, or a single [additional presentation](review.json) with `--add PATH`. These two modes leave the personal book alone. In the normal interactive trial, Save copy or Update followed by a normal exit saves to ignored `local/prism/fourth-user.json`. One writer at a time. Switching views discards unsaved edits. The launcher reads data only from supplied JSON. Node runs the repository's own fourth-pass HTML generator to seed the isolated source and check the reference book. The benchmark creates 111 synthetic workspaces. None of the demo spend, revenue, host or activity values come from a live account.
+
+A presentation names the fields in nesting order. Each level picks the profile that arranges its siblings. The top level references the groups table and deeper levels and the final items use the members table. Empty kinds includes all kinds. Binnacle handles ordered fields, several hosts per subject, missing project and convoy values, spend buckets, kind filtering, narrowed membership and group aggregates. An item with two hosts has two placements referring to the same workspace.
+
+The catalogue resolves fields from built-in, source, shared, area and instance in order. Within one rung a named profile is applied first, followed by explicit edits. An edit to one field leaves other fields inherited. Profile lookup prefers user over shared over built-in. The same name can mean different things for groups, members and item families. Agent items inherit the vessel family. The inspector shows the source for the top layout. The generic resolver also records field provenance internally. Root profile edits use key "0" in the presentation's edits map, member edits start at "1". For example, change the scatter axes with `"edits":{"0":{"bindings.x":"sum(prs)","bindings.y":"sum(spend)"}}`. A group instance ties its members profile to the group path. Item overrides are keyed by source ID.
+
+The top-level Index and Cost vs revenue layouts draw aggregate summaries. Click a row to fit its group or a chart point to explore its members on the Globe. Missing revenue has its own strip. The view selector is always outside the optional Adjust panel. The replay verifies injected selections and captures frames for visual review. The Rust comparison separately checks ordered placement IDs, aggregate values, group and member profile resolution against the HTML, and an inherited item override.
+
+Limits of this trial include the following.
+
+- Native item rendering has Chip, Card and Live. A requested Tile currently falls back to Card. Compact rows use a kind initial and a status symbol. A dense unzoomed row can truncate captions.
+- Globe members use the native spatial viewer after drilling in. Multiple simultaneous miniature globes, a general nested scatter/bubble layout, cluster tint and all the prototype's item renderers remain open. The top-level bubble arrangement is preliminary. Grid placement backs unsupported nested spatial arrangements.
+- Group controls and click targets use the standard shell widgets. Group instances can be adjusted at the first level. The complete field provenance inspector, named editing, live source integration, accessibility and touchscreen checks are outstanding.

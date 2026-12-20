@@ -233,7 +233,7 @@ pub unsafe extern "C" fn wheelhouse_overview_update(
             #[cfg(feature = "overview-fleet")]
             let (input, closed) = {
                 let mut input = input;
-                let closed = fleet::apply(&mut input)?;
+                let closed = fleet::apply(&mut h.overview, &mut input)?;
                 (input, closed)
             };
             h.overview_revision = Some(snapshot.revision);
@@ -560,7 +560,7 @@ pub unsafe extern "C" fn wheelhouse_overview_frame(
                     group: t.group,
                     cluster: t.cluster,
                     rect: t.rect.into(),
-                    label: t.label.into(),
+                    label: if tile.show_label { t.label } else { SceneRect::default() }.into(),
                     title: Text::borrowed(&tile.title),
                     kind: Text::borrowed(&tile.kind),
                     status: text(&tile.presented.status),
@@ -759,6 +759,7 @@ pub struct WheelhouseCaption {
     pub group: usize,
 }
 
+pub const WHEELHOUSE_PRESENTATION_SELECT: u32 = 14;
 pub const WHEELHOUSE_PRESENTATION_LOAD: u32 = 1;
 pub const WHEELHOUSE_PRESENTATION_NEXT: u32 = 2;
 pub const WHEELHOUSE_PRESENTATION_PREV: u32 = 3;
@@ -791,6 +792,7 @@ pub unsafe extern "C" fn wheelhouse_presentation_edit(
         let b = h.presentation_book.as_mut().ok_or("No presentation")?;
         match op {
             WHEELHOUSE_PRESENTATION_LOAD => {}
+            WHEELHOUSE_PRESENTATION_SELECT => b.jump(row),
             WHEELHOUSE_PRESENTATION_NEXT => b.select(true),
             WHEELHOUSE_PRESENTATION_PREV => b.select(false),
             WHEELHOUSE_PRESENTATION_REVERT => b.revert(),
@@ -805,6 +807,7 @@ pub unsafe extern "C" fn wheelhouse_presentation_edit(
             WHEELHOUSE_PRESENTATION_INHERIT => b.inherit(group),
             _ => return Err("Unknown presentation edit".into()),
         }
+        h.resolved_presentation = ResolvedPresentation::new(b);
         h.overview.set_document(Some(b.draft().clone()), now);
         Ok(1)
     })
@@ -832,6 +835,8 @@ pub unsafe extern "C" fn wheelhouse_presentation_row(
                     Field::Status => "Status",
                     Field::Kind => "Kind",
                     Field::Attention => "Attention",
+                    Field::Host => "Host",
+                    Field::Spend => "Spend",
                 },
                 l.profile.as_str(),
             )
@@ -861,6 +866,98 @@ pub unsafe extern "C" fn wheelhouse_presentation_caption(h: *mut WheelhouseCore,
             *out = WheelhouseCaption { text: Text::borrowed(&c.text), rect: c.rect.into(), group: c.group };
         }
         Ok(labels.len())
+    })
+    .unwrap_or(0)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_presentation_name(h: *mut WheelhouseCore, index: usize, selected: *mut u32) -> Text {
+    run(h, std::ptr::null_mut(), |h| {
+        let Some(b) = h.presentation_book.as_ref() else { return Ok(Text::borrowed("")) };
+        if let Some(s) = selected.as_mut() {
+            *s = (b.index() == index) as u32;
+        }
+        Ok(Text::borrowed(b.names().nth(index).unwrap_or("")))
+    })
+    .unwrap_or(Text::borrowed(""))
+}
+
+#[derive(Default)]
+pub(super) struct ResolvedPresentation {
+    top: String,
+    inside: String,
+    axis_x: String,
+    axis_y: String,
+    description: String,
+}
+impl ResolvedPresentation {
+    fn new(book: &Book) -> Self {
+        let doc = book.draft();
+        let groups = doc.resolution(0, None);
+        let members = doc.resolution(1, None);
+        let label = |s: &str| groups.text(s).unwrap_or("").to_string();
+        Self {
+            top: label("layout"),
+            inside: members.text("layout").unwrap_or("").into(),
+            axis_x: label("bindings.x"),
+            axis_y: label("bindings.y"),
+            description: groups.from.get("layout").cloned().unwrap_or_default(),
+        }
+    }
+}
+#[repr(C)]
+pub struct WheelhousePresentationStyle {
+    pub top: Text,
+    pub inside: Text,
+    pub axis_x: Text,
+    pub axis_y: Text,
+    pub description: Text,
+    pub selected: usize,
+    pub count: usize,
+}
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_presentation_style(h: *mut WheelhouseCore, out: *mut WheelhousePresentationStyle) -> u32 {
+    run(h, std::ptr::null_mut(), |h| {
+        let Some(book) = h.presentation_book.as_ref() else { return Ok(0) };
+        let r = &h.resolved_presentation;
+        if r.top.is_empty() {
+            return Ok(0);
+        }
+        *out.as_mut().ok_or("null style")? = WheelhousePresentationStyle {
+            top: Text::borrowed(&r.top),
+            inside: Text::borrowed(&r.inside),
+            axis_x: Text::borrowed(&r.axis_x),
+            axis_y: Text::borrowed(&r.axis_y),
+            description: Text::borrowed(&r.description),
+            selected: book.index(),
+            count: book.len(),
+        };
+        Ok(1)
+    })
+    .unwrap_or(0)
+}
+#[repr(C)]
+pub struct WheelhousePlotPoint {
+    pub x: f64,
+    pub y: f64,
+    pub size: f64,
+    pub spend: f64,
+    pub prs: f64,
+    pub revenue: f64,
+}
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_presentation_point(h: *mut WheelhouseCore, i: usize, out: *mut WheelhousePlotPoint) -> u32 {
+    run(h, std::ptr::null_mut(), |h| {
+        let Some(m) = h.overview.metrics().get(i) else { return Ok(0) };
+        *out.as_mut().ok_or("null point")? = WheelhousePlotPoint {
+            x: m.x.unwrap_or(f64::NAN),
+            y: m.y.unwrap_or(f64::NAN),
+            size: m.size,
+            spend: m.spend.unwrap_or(f64::NAN),
+            prs: m.prs.unwrap_or(f64::NAN),
+            revenue: m.revenue.unwrap_or(f64::NAN),
+        };
+        Ok(1)
     })
     .unwrap_or(0)
 }

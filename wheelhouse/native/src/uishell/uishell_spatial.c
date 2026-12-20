@@ -250,8 +250,17 @@ wh_spatial_ui(RD_WindowState *ws, UIShell_Overview *o, UI_Box *scene, UIShell_Ov
   d->atlas=s->lens_atlas;
   if(r_handle_match(d->atlas,r_handle_zero())) {wh_lens_reset(s,0);rd_request_frame();return;}
   if(scene->custom_draw==uishell_prism_draw) {d->base=s->prism_image;}
-  B32 single=f->group_count==1 && f->cluster_count>1;
-  d->count=single ? f->cluster_count : f->group_count;
+  B32 nested=s->nested_globe && f->mode==WHEELHOUSE_OVERVIEW_GROUP;
+  B32 single=nested || (f->group_count==1 && f->cluster_count>1);
+  U64 start=0,extent=f->cluster_count;
+  if(nested)
+  {
+    while(start<extent && f->clusters[start].group!=f->group){start++;}
+    extent=start;
+    while(extent<f->cluster_count && f->clusters[extent].group==f->group){extent++;}
+    if(extent==start){return;}
+  }
+  d->count=single ? extent-start : f->group_count;
   d->patches=push_array(arena,WH_Patch,d->count);
   U64 captions=single ? 0 : wheelhouse_presentation_caption(s->core,0,0);
   d->cells=push_array(arena,WH_Cell,f->tile_count+f->cluster_count+f->group_count+captions);
@@ -262,7 +271,7 @@ wh_spatial_ui(RD_WindowState *ws, UIShell_Overview *o, UI_Box *scene, UIShell_Ov
   for(U64 i=0;i<d->count;i++)
   {
     WH_Patch *p=d->patches+i;
-    p->rect=wh_patch_rect(single ? f->clusters[i].bounds : f->groups[i].bounds);
+    p->rect=wh_patch_rect(single ? f->clusters[start+i].bounds : f->groups[i].bounds);
     Vec2F32 sz=dim_2f32(p->rect);
     if(sz.x<=0 || sz.y<=0) {continue;}
     p->visible=wh_surface_patch(s->lens_mode,i,d->count,sz.x/sz.y,dim.x/dim.y,
@@ -295,6 +304,7 @@ wh_spatial_ui(RD_WindowState *ws, UIShell_Overview *o, UI_Box *scene, UIShell_Ov
   for(U64 i=0;i<f->tile_count;i++)
   {
     const WheelhouseOverviewTile *t=f->tiles+i;
+    if(nested && t->group!=f->group){continue;}
     U64 index=single ? t->cluster : t->group;
     if(index>=d->count || !d->patches[index].visible) {continue;}
     if(index==picked && (contains_2f32(wh_patch_rect(t->rect),point) || contains_2f32(wh_patch_rect(t->label),point)))
@@ -318,7 +328,8 @@ wh_spatial_ui(RD_WindowState *ws, UIShell_Overview *o, UI_Box *scene, UIShell_Ov
   for(U64 i=0;i<f->cluster_count;i++)
   {
     const WheelhouseOverviewCluster *c=f->clusters+i;
-    U64 index=single ? i : c->group;
+    if(nested && c->group!=f->group){continue;}
+    U64 index=single ? i-start : c->group;
     if(c->open || index>=d->count || !d->patches[index].visible) {continue;}
     WH_Cell *cell=d->cells+d->used++;
     cell->rect=wh_page_rect(d,c->bounds);
@@ -364,6 +375,6 @@ wh_spatial_ui(RD_WindowState *ws, UIShell_Overview *o, UI_Box *scene, UIShell_Ov
   if(ui_clicked(sig) && !s->overview_dragged && picked!=max_U64)
   {
     if(has_item){move->activates=1;move->activate_item=item;}
-    else {move->zooms=1;move->zoom_group=single ? 0 : picked;}
+    else {move->zooms=1;move->zoom_group=nested ? f->group : single ? 0 : picked;}
   }
 }

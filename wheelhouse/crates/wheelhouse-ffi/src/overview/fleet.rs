@@ -5,7 +5,24 @@ use wheelhouse_core::{
     EntityRef, PlacementKey,
 };
 
-pub(super) fn apply(entries: &mut [OverviewEntry]) -> Result<Vec<String>, String> {
+pub(super) fn apply(window: &mut OverviewWindow, entries: &mut [OverviewEntry]) -> Result<Vec<String>, String> {
+    if entries.len() == 111 && env::args_os().any(|s| s == "--overview_benchmark_count:111") {
+        let data = env::var("WH_FOURTH_SOURCE").map_err(|e| e.to_string())?;
+        let facts: Vec<wheelhouse_core::overview::Facts> = serde_json::from_str(&data).map_err(|e| e.to_string())?;
+        if facts.len() != entries.len() {
+            return Err("fixture size mismatch".into());
+        }
+        for (entry, f) in entries.iter_mut().zip(&facts) {
+            let entity = EntityRef::new("fleet", &f.kind, &f.id);
+            entry.path = vec![OverviewStep { key: PlacementKey::Subject(entity.clone()), entity, label: f.title.clone() }];
+            entry.section = "Fleet".into();
+            entry.unplaced = false;
+            entry.presented.attention = matches!(f.status.as_str(), "waiting" | "failed");
+            entry.presented.status = Some(f.status.clone());
+        }
+        window.set_facts(facts);
+        return Ok(vec![]);
+    }
     if entries.len() != 32 || !env::args_os().any(|s| s == "--overview_benchmark_count:32") {
         return Ok(vec![]);
     }

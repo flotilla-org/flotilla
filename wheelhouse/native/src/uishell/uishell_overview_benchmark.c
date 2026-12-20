@@ -34,8 +34,8 @@ uishell_overview_benchmark_init(CmdLine *cmd)
   b->directory = cmd_line_string(cmd, str8_lit("overview_benchmark"));
   if(b->directory.size == 0) { return; }
   b->count = (U32)u64_from_str8(cmd_line_string(cmd, str8_lit("overview_benchmark_count")), 10);
-  if(b->count != 1 && b->count != 16 && b->count != 32 && b->count != 48)
-  { fprintf(stderr, "overview benchmark count must be 1, 16, 32 or 48\n"); abort_self(2); }
+  if(b->count != 1 && b->count != 16 && b->count != 32 && b->count != 48 && b->count != 111)
+  { fprintf(stderr, "overview benchmark count must be 1, 16, 32, 48 or 111\n"); abort_self(2); }
 #if !OS_MAC
   fprintf(stderr, "overview benchmark native resize currently requires macOS\n");
   abort_self(2);
@@ -288,7 +288,7 @@ uishell_overview_benchmark_end(void)
     if(b->interactive) { fclose(b->metrics); b->metrics = 0; b->enabled = 0; return; }
     fprintf(stderr, "benchmark window lost\n"); abort_self(2);
   }
-  B32 pending[48] = {0};
+  B32 pending[111] = {0};
   for(U64 i = 0; i < ws->workspace_surface_entry_count; i += 1)
   {
     RD_WorkspaceSurfaceEntry *entry = &ws->workspace_surface_entries[i];

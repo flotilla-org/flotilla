@@ -12,14 +12,14 @@ struct UIShell_OverviewBenchmark
   U32 count, frame, phase_frames;
   B32 interrupt, busy, interactive, live, live_transitions;
   U32 live_phase, live_checkpoint_mask, drain_requests;
-  B32 live_image_seen[48];
+  B32 live_image_seen[111];
   String8 command;
   U64 start_us;
   U32 source_frame;
-  U32 pending_since[48];
+  U32 pending_since[111];
   RD_FrameMetrics shell_metrics;
   UIShell_TerminalMetrics terminal_metrics;
-  CFG_ID owners[48], views[48];
+  CFG_ID owners[111], views[111];
   String8 directory;
   FILE *metrics;
 };

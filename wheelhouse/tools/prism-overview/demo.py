@@ -1,0 +1,63 @@
+"""Run the fourth-pass source through the actual native Wheelhouse overview."""
+from pathlib import Path
+import json
+import os
+import subprocess
+import sys
+
+root = Path(sys.argv[1]).resolve()
+root.mkdir(exist_ok=True, parents=True)
+(root / 'dashboard').mkdir()
+(root / 'dashboard/id').write_text('benchmark')
+(root / 'presentation').mkdir()
+(root / 'presentation/benchmark.wheelhouse').write_text('window:\n{\n size: 1540 980\n}\n')
+(root / 'project').write_text('')
+(root / 'user').write_text('overview_view_mode: grid\noverview_grid_packing: shelves\noverview_readable_tile_width: 0\n')
+folder = Path(__file__).parent
+data = json.loads(subprocess.check_output(['node',folder / 'fourth.mjs']))
+def assemble(spec):
+    return [spec['selected'], [dict(doc, profiles={}, catalog=spec['catalog']) for doc in spec['presentations']]]
+
+
+spec = json.loads((folder/'fourth.json').read_text())
+if '--check-reference' in sys.argv and assemble(spec) != data['book']:
+    raise ValueError('The prototype changed. Review the exported profiles before updating fourth.json.')
+if '--book' in sys.argv:
+    spec = json.loads(Path(sys.argv[sys.argv.index('--book')+1]).read_text())
+if '--add' in sys.argv:
+    spec['presentations'].append(json.loads(Path(sys.argv[sys.argv.index('--add')+1]).read_text()))
+    spec['selected'] = len(spec['presentations']) - 1
+book = assemble(spec)
+interactive = '--interactive' in sys.argv
+personal = Path('local/prism/fourth-user.json')
+custom = '--book' in sys.argv or '--add' in sys.argv
+if interactive and not custom and personal.is_file():
+    book = assemble(json.loads(personal.read_text()))
+env = dict(os.environ,WHEELHOUSE_PRISM='1', WHEELHOUSE_PRISM_SURFACE='flat',
+           WH_PROTOTYPE_FLEET="[]", WH_FOURTH_SOURCE=json.dumps(data['facts']), WH_PRESENTATIONS=json.dumps(book))
+env.pop('WH_OVERVIEW_ADJUST',None)
+cmd=['build/wheelhouse',f'--user:{root}/user',f'--project:{root}/project',f'--dashboard:{root}/dashboard',
+     f'--overview_benchmark:{root}','--overview_benchmark_count:111','--overview_benchmark_phase_frames:90']
+if interactive:
+    subprocess.run(cmd+['--overview_benchmark_interactive','--overview_benchmark_no_screenshots'],env=env,check=True)
+    for line in (root/'user').read_text().splitlines():
+        if not custom and line.startswith('overview_documents: '):
+            saved=json.loads(json.loads(line.split(': ',1)[1]))
+            selected, docs = saved
+            catalog = docs[0]['catalog']
+            for doc in docs:
+                if doc.pop('catalog') != catalog:
+                    raise ValueError('Expected a shared profile catalog')
+                doc.pop('profiles')
+            saved = dict(selected=selected, presentations=docs, catalog=catalog)
+            personal.parent.mkdir(exist_ok=True,parents=True)
+            personal.with_suffix('.tmp').write_text(json.dumps(saved,indent=2,ensure_ascii=False)+'\n')
+            personal.with_suffix('.tmp').replace(personal)
+else:
+    env['WHEELHOUSE_PRISM_TRACE']='1'
+    env['WH_SPATIAL_INPUT']=os.environ.get('WH_SPATIAL_INPUT','105 p 1080 56 0;107 r 1080 56 0;380 p 1260 56 0;382 r 1260 56 0')
+    with (root/'output.log').open('w') as output:
+        subprocess.run(cmd,env=env,stdout=output,stderr=subprocess.STDOUT,timeout=120,check=True)
+    log=(root/'output.log').read_text()
+    assert 'Invalid Wheelhouse' not in log and 'applied=0' not in log and len(list(root.glob('phase-*.ppm')))==8
+    print([s for s in log.splitlines() if s.startswith('Presentation op')])

@@ -390,7 +390,8 @@ struct UIShell_SidebarState
   U32 book_pending;
   U64 book_row, book_first, book_local;
   U32 adjust_outer, adjust_inner, adjust_detail;
-  U64 adjust_group;
+  U64 adjust_group, book_page;
+  B32 nested_globe;
   B32 adjust_pinned;
   F32 lens_yaw, lens_pitch, lens_zoom;
   Vec2F32 lens_drag;
