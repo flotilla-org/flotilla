@@ -116,18 +116,51 @@ pub(super) struct Listener {
     listener: UnixListener,
     cancelled: AtomicBool,
     path: PathBuf,
+    /// Held for the listener's life: the exclusive lock on the endpoint's
+    /// sidecar file is what makes the endpoint "in use". The kernel drops it
+    /// when the process dies, so a crashed server never leaves one behind.
+    _lock: fs::File,
+    lock_path: PathBuf,
+}
+
+/// Takes the endpoint's lock, or reports [`Error::InUse`] while another
+/// listener holds it. Deciding this by connecting to the socket would put a
+/// dead connection in the live listener's accept queue, where it could be
+/// taken for half of a real link.
+fn lock_endpoint(socket: &std::path::Path) -> Result<(fs::File, PathBuf), Error> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let mut name = socket.as_os_str().to_owned();
+    name.push(".lock");
+    let lock_path = PathBuf::from(name);
+    loop {
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .mode(0o600)
+            .open(&lock_path)?;
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => return Err(Error::InUse),
+            Err(fs::TryLockError::Error(error)) => return Err(error.into()),
+        }
+        // A releasing listener unlinks the file while holding the lock; if we
+        // locked an unlinked file, someone else may lock its replacement.
+        match fs::metadata(&lock_path) {
+            Ok(on_disk) if on_disk.ino() == file.metadata()?.ino() => return Ok((file, lock_path)),
+            _ => continue,
+        }
+    }
 }
 
 impl Listener {
     pub(super) fn bind(endpoint: &Endpoint) -> Result<Self, Error> {
         private_directory(true)?;
         let path = render(endpoint)?;
+        // A live server keeps its endpoint; holding the lock makes any socket
+        // file still there a stale one from a crashed server, and it is replaced.
+        let (lock, lock_path) = lock_endpoint(&path)?;
         if fs::symlink_metadata(&path).is_ok() {
-            // A live server keeps its endpoint; a stale socket from a crashed
-            // one (nothing accepting) is replaced.
-            if UnixStream::connect(&path).is_ok() {
-                return Err(Error::InUse);
-            }
             fs::remove_file(&path)?;
         }
         let listener = UnixListener::bind(&path).map_err(|error| {
@@ -141,6 +174,8 @@ impl Listener {
             listener,
             cancelled: AtomicBool::new(false),
             path,
+            _lock: lock,
+            lock_path,
         })
     }
 
@@ -167,7 +202,7 @@ impl Listener {
                 return Err(error.into());
             }
             // Skip a client that already left without sending anything, such
-            // as another bind's liveness probe (macOS cannot even report its
+            // as a connect-and-close check (macOS cannot even report its
             // PID). It never held a session worth handing to the host.
             if !is_alive(&stream) {
                 continue;
@@ -190,6 +225,8 @@ impl Listener {
 impl Drop for Listener {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
+        // Unlink the lock file while still holding the lock (see lock_endpoint).
+        let _ = fs::remove_file(&self.lock_path);
     }
 }
 
@@ -246,6 +283,19 @@ mod tests {
             Transport::LocalStream,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn a_bind_refused_as_in_use_leaves_no_connection_for_the_live_listener() {
+        let endpoint = unique("probe");
+        let listener = super::super::Listener::bind(&endpoint).unwrap();
+        assert!(matches!(super::super::Listener::bind(&endpoint), Err(Error::InUse)));
+        listener.inner.listener.set_nonblocking(true).unwrap();
+        let queued = listener.inner.listener.accept();
+        assert!(
+            matches!(&queued, Err(error) if error.kind() == ErrorKind::WouldBlock),
+            "the refused bind must not queue a connection: {queued:?}"
+        );
     }
 
     #[test]
