@@ -13,6 +13,7 @@
 //! - the environment vendor, through [`TestDaemon::vendor`];
 //! - real forges, when `.forges(..)` installs the GitHub and Forgejo
 //!   providers behind a test's transports;
+//! - ntfy, when `.http(..)` stands in for the service `[[notify.ntfy]]` pushes are published to;
 //! - the daemon process, through [`TestDaemon::restart`] over the same store,
 //!   while vendor backings and running crews survive;
 //! - another daemon, through [`TestDaemon::link`], each calling and following the other through
@@ -107,6 +108,7 @@ struct Composition {
     clock: Arc<dyn Clock>,
     resync: Duration,
     forges: Option<ForgeTransport>,
+    http: Option<Arc<dyn HttpClient>>,
     host_direct: bool,
     fearnought: bool,
     tender: Option<Arc<TestTender>>,
@@ -169,6 +171,8 @@ impl TestDaemon {
         /// as on a host with `gh` and forge credentials. The dummy fleet makes
         /// them read-only, as it does on such a host.
         forges: Option<ForgeTransport>,
+        /// The HTTP client `[[notify.ntfy]]` pushes are published through: a stand-in for ntfy.
+        http: Option<Arc<dyn HttpClient>>,
         /// Run the dummy fleet's terminal pool, agent and VCS on the host itself, so crews can be
         /// placed on its host-direct kind. Such a host has no container vendor.
         #[builder(default)]
@@ -201,6 +205,7 @@ impl TestDaemon {
             clock: Arc::new(SystemClock),
             resync,
             forges,
+            http,
             host_direct,
             fearnought,
             tender: match tender_of {
@@ -362,6 +367,7 @@ async fn compose(
             .session_logs
             .as_ref()
             .map(|store| vec![(SESSION_LOG_STORE.to_owned(), Arc::clone(store) as Arc<dyn object_store::ObjectStore>)]),
+        push_http: composition.http.clone().map(flotilla_daemon::runtime::PushHttp),
         ..harness_options(composition.resync)
     };
     // With Tender beside it, the daemon serves its main socket, which its front door publishes

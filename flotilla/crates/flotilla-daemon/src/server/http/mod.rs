@@ -5,6 +5,7 @@
 //! resource-handler tests, a bare read surface) and needs no listener: tests drive it
 //! with `tower::ServiceExt::oneshot`.
 
+mod answer;
 mod auth;
 mod call;
 mod commands;
@@ -238,6 +239,7 @@ impl HttpRouter {
             .route("/tables/{table}/rows", get(table_api::rows))
             .route(surface::PATH, get(surface::upgrade))
             .route("/verbs/{name}", post(verb_api::invoke).layer(Extension(verbs)))
+            .route(answer::PATH, get(answer::show).post(answer::answer))
             .route(LOGIN_CODES_PATH, post(mint_login_code))
             .route(LOGIN_PATH, get(login))
             .route(LOGOUT_PATH, post(logout))

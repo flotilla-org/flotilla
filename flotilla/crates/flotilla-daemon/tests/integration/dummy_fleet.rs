@@ -1585,7 +1585,7 @@ async fn acknowledging_a_standing_convoys_hold_admits_its_next_generation() {
 /// Applies Project `project` over the catalog repository, whose charter declares `held` roles
 /// held by `principal:operator`, and creates convoy `name` in it, whose ladder ends at
 /// `principal:operator`: its record name.
-async fn stalling_convoy_in(fleet: &TestDaemon, project: &str, held: &[&str], name: &str) -> String {
+pub(crate) async fn stalling_convoy_in(fleet: &TestDaemon, project: &str, held: &[&str], name: &str) -> String {
     use flotilla_resources::{Project, ProjectRepositoryRole, ProjectRepositorySpec, RoleDefinition, SupervisionTarget};
 
     let forge = catalog::forge(&catalog_forge_url(fleet).await);
