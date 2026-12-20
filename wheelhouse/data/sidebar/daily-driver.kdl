@@ -76,17 +76,6 @@ workspace kind="session" {
   }
 }
 
-// A terminal in no vessel (`host:<home>/terminal:<name>`): its shell, and its
-// other opens beside it.
-workspace kind="terminal" {
-  layout "terminal-and-files" {
-    split axis="row" {
-      tabs id="agents" weight=3 { slots role="agent"; };
-      tabs id="files" weight=2 { slots role="files"; slots rest=true; };
-    };
-  }
-}
-
 // A project workspace's strip leaves finished convoys out. Nothing sets
 // strip-finished: the sidebar's levels choose what they show for themselves
 // (sidebar-rules.md, decision 12).
@@ -155,9 +144,9 @@ rule "convoy" kind="convoy" {
 rule "session" kind="session" {
   apply-template "session/native"
 }
-// A session in no vessel is drawn as a terminal, not by the default rule.
+// A session in no vessel (kind `terminal`) is drawn as a session, not by the default rule.
 rule "terminal" kind="terminal" {
-  apply-template "terminal/native"
+  apply-template "session/native"
 }
 rule "cr" kind="cr" {
   apply-template "cr/native"
@@ -185,12 +174,6 @@ template "convoy/native" {
   use "wheelhouse/subject-chip"
 }
 template "session/native" {
-  field "label" key="display.label"
-  field "kind" key="entity.kind"
-  field "status" key="status.state"
-  use "wheelhouse/subject-chip"
-}
-template "terminal/native" {
   field "label" key="display.label"
   field "kind" key="entity.kind"
   field "status" key="status.state"
