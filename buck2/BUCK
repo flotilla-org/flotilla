@@ -1,8 +1,9 @@
 # Support for the generated first-party BUCK files (buck2/gen_first_party.py).
 
-sh_binary(
+# Runs a first-party build script in its crate's directory (in_crate.py).
+python_bootstrap_binary(
     name = "in-crate",
-    main = "in-crate.sh",
+    main = "in_crate.py",
     visibility = ["PUBLIC"],
 )
 

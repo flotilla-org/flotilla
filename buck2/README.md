@@ -68,7 +68,9 @@ Third-party crates are `//third-party:<crate>`; a crate the tree uses at two ver
 older ones renamed (`base64-0_22`).
 
 Each first-party target's dependencies are Linux's, macOS's and Windows's, from Cargo's
-`cfg(...)` for each, as a `select()` where they differ.
+`cfg(...)` for each, as a `select()` where they differ. So are its features, from
+`cargo tree --target <triple>`: `cargo metadata` unifies features across every target, which
+gave jackstay `backend-linux` on Windows (#4993).
 
 ## Wheelhouse
 
@@ -114,7 +116,12 @@ cd wheelhouse
 python ci/run-windows-checks.py --only jackstay-geometry,ui-diagnostics,ui-diagnostics-preview,conpty-bundled,conpty-inbox
 ```
 
-or `native\run_tests.bat` for the UI diagnostics alone. Run them from the console session: they
+or `native\run_tests.bat` for the UI diagnostics alone.
+
+`buck2/check_windows_graph.py` checks the Windows graph without building it (on Windows the
+host's; elsewhere through `//buck2/platforms`): it fails if a build script would run through an
+`sh_binary`, which the prelude writes as a batch file on Windows, or if jackstay has
+`backend-linux` there (#4993). Run them from the console session: they
 open windows.
 
 ## After changing a Cargo.toml or Cargo.lock
@@ -137,7 +144,7 @@ Reindeer cannot place stops it, naming the fixup to add under
 ## Build scripts
 
 Third-party build scripts run as Reindeer's fixups say. First-party build scripts run
-hermetically: `buck2/in-crate.sh` runs each in its crate's directory inside a tree holding only
+hermetically: `buck2/in_crate.py` runs each in its crate's directory inside a tree holding only
 its declared inputs (its crate, plus `BUILDSCRIPT_INPUTS` in `buck2/gen_first_party.py`, such as
 `flotilla/stdlib/image-layers/**`), so `../../stdlib` resolves as under Cargo and an
 undeclared read fails rather than going stale.
@@ -153,9 +160,12 @@ What those scripts read from Git or Cargo under Cargo comes from Buck instead:
 A release built by Buck stamps the commit: `buck2 build -c flotilla.tree_commit=$(git rev-parse HEAD) ...`.
 Changing the stamp reruns only the scripts that read it.
 
-Under Buck no first-party build script runs Cargo or Git. `in-crate.sh` puts a refusing `cargo` and
+Under Buck no first-party build script runs Cargo or Git. `in_crate.py` puts a refusing `cargo` and
 `git` first on the script's `PATH` (and in `CARGO`), and fails the script's run if it called either,
-even when the script would have carried on without the answer. A script that needs another value
+even when the script would have carried on without the answer. On Windows the refusals are batch
+files, which Rust's `Command` does not find on `PATH`, so there `GIT_DIR` also names no repository
+and any Git command fails. It is Python, not a shell script, because on Windows the prelude runs an
+`sh_binary` as a batch file, and cmd.exe cannot read a shell script. A script that needs another value
 from Cargo or Git takes it as a declared input, as those above do.
 
 ## Tests
