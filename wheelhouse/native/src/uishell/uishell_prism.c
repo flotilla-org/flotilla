@@ -3,7 +3,8 @@ typedef struct UIShell_PrismTile UIShell_PrismTile;
 struct UIShell_PrismTile
 {
   F32 rect[4];
-  U32 group, current, attention;
+  U64 group;
+  U32 current, attention, summary_count;
 };
 
 extern void *wh_prism_new(void);
@@ -61,22 +62,51 @@ uishell_prism_layer(UIShell_Overview *o, Arena *arena, UI_Box *scene)
     }
     s->prism_disabled = !s->prism;
   }
-  if(s->prism_disabled || !f->tile_count || f->tile_count > 512) { return; }
+  if(s->prism_disabled || f->tile_count > 512) { return; }
+  U64 count = f->tile_count;
+  for(U64 i = 0; i < f->cluster_count; i++)
+  {
+    if(!f->clusters[i].open) { count++; }
+  }
+  if(!count || count > 512) { return; }
   WheelhouseOverviewRect bounds = f->bounds;
   F64 w = bounds.x1 - bounds.x0, h = bounds.y1 - bounds.y0;
   if(!(w > 0 && h > 0)) { return; }
-  UIShell_PrismTile *parts = push_array(arena, UIShell_PrismTile, f->tile_count);
+  UIShell_PrismTile *parts = push_array(arena, UIShell_PrismTile, count);
+  U64 live = 0, cards = 0;
   for(U64 i = 0; i < f->tile_count; i++)
   {
     const WheelhouseOverviewTile *tile = &f->tiles[i];
+    if(tile->group >= f->group_count) { return; }
+    live += tile->view == WHEELHOUSE_ITEM_VIEW_LIVE_PREVIEW;
+    cards += tile->view == WHEELHOUSE_ITEM_VIEW_CARD;
     WheelhouseOverviewRect r = tile->rect;
     parts[i] = (UIShell_PrismTile){{(r.x0-bounds.x0)/w, (r.y0-bounds.y0)/h,
                                     (r.x1-bounds.x0)/w, (r.y1-bounds.y0)/h},
-                                   (U32)tile->group, tile->current, tile->attention};
+                                   f->groups[tile->group].group_id, tile->current, tile->attention, 0};
+  }
+  U64 next = f->tile_count;
+  for(U64 i = 0; i < f->cluster_count; i++)
+  {
+    const WheelhouseOverviewCluster *cluster = &f->clusters[i];
+    if(cluster->open) { continue; }
+    if(cluster->group >= f->group_count) { return; }
+    WheelhouseOverviewRect r = cluster->bounds;
+    parts[next++] = (UIShell_PrismTile){{(r.x0-bounds.x0)/w, (r.y0-bounds.y0)/h,
+                                         (r.x1-bounds.x0)/w, (r.y1-bounds.y0)/h},
+                                        f->groups[cluster->group].group_id, cluster->current,
+                                        cluster->attention != 0, (U32)Min(cluster->count, 8)};
   }
   F64 scale = 1536./Max(w,h);
   void *raw = 0;
-  int result = wh_prism_step(s->prism, parts, f->tile_count, Max(32,w*scale), Max(32,h*scale), &raw);
+  int result = wh_prism_step(s->prism, parts, count, Max(32,w*scale), Max(32,h*scale), &raw);
+  if(s->prism_trace)
+  {
+    fprintf(stderr, "Prism frame=%llu version=%llu result=%d live=%llu card=%llu chip=%llu closed=%llu flying=%u\n",
+            (unsigned long long)rd_state->frame_index, (unsigned long long)f->content_version, result,
+            (unsigned long long)live, (unsigned long long)cards, (unsigned long long)(f->tile_count-live-cards),
+            (unsigned long long)(count-f->tile_count), f->flying);
+  }
   if(result == 1)
   {
     if(!s->prism_pending_since) { s->prism_pending_since = now_time_us(); }

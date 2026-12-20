@@ -14,9 +14,10 @@ use wgpu::{hal::api::Metal, Extent3d, Instance, PollType, Texture, TextureDescri
 #[derive(Clone, Copy, Default, PartialEq)]
 pub struct Tile {
     rect: [f32; 4],
-    group: u32,
+    group: u64,
     current: u32,
     attention: u32,
+    summary_count: u32,
 }
 const MAX: usize = 512;
 #[derive(Clone)]
@@ -76,18 +77,36 @@ fn worker(jobs: Receiver<Scene>, out: SyncSender<(u64, Texture)>) -> Result<(), 
             } else if t.current != 0 {
                 v(0.03, 0.9, 0.68)
             } else {
-                [v(0.08, 0.28, 0.6), v(0.32, 0.16, 0.55), v(0.02, 0.32, 0.43)][t.group as usize % 3]
+                [v(0.08, 0.28, 0.6), v(0.32, 0.16, 0.55), v(0.02, 0.32, 0.43)][(t.group % 3) as usize]
             };
-            let edge = size[1] * if t.current != 0 || t.attention != 0 { 0.048 } else { 0.023 };
+            // A closed cluster has no child tiles. Expose a bounded stack
+            // at its lower edge, leaving exact counts to the native label.
+            for k in (1..t.summary_count.min(8)).rev() {
+                let z = k as f32 / 8.;
+                slab(
+                    &mut mesh,
+                    p - Vec3::Y * (0.08 + z * 0.04) - Vec3::Z * (size[1] * (0.5 + z * 0.08)),
+                    size[0] * (1. - z * 0.14),
+                    size[1] * 0.035,
+                    0.01,
+                    accent * (1. - z * 0.65),
+                    0.08,
+                );
+            }
+            let active = t.current != 0 || t.attention != 0;
+            let edge = size[1] * if active { 0.048 } else { 0.016 };
             slab(
                 &mut mesh,
                 p - Vec3::Y * 0.06,
                 size[0] + edge * 2.,
                 size[1] + edge * 2.,
                 0.06,
-                accent,
-                if t.current != 0 || t.attention != 0 { 0.55 } else { 0.05 },
+                if active { accent } else { accent * 0.28 },
+                if active { 0.55 } else { 0.01 },
             );
+            // Native chips and summaries can be translucent. Keep the
+            // selection colour on the rim even when no preview covers it.
+            slab(&mut mesh, p + Vec3::Y * 0.001, size[0], size[1], 0.004, v(0.019, 0.024, 0.033) + accent * 0.028, 0.);
         }
         let fov_y = 0.45f32;
         let cam = Camera { eye: v(0., h / (2. * (fov_y * 0.5).tan()), -0.0001), target: Vec3::ZERO, fov_y };

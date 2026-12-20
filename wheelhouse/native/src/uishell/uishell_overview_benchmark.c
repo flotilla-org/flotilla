@@ -58,7 +58,9 @@ uishell_overview_benchmark_init(CmdLine *cmd)
   rd_state->frame_replay.suppress_input = !b->interactive;
   rd_state->frame_replay.inspect_window = uishell_overview_benchmark_admission;
   rd_state->frame_replay.prepare_window = uishell_overview_benchmark_window;
-  b->phase_frames = 30;
+  // A cold renderer may still be compiling pipelines when a short replay ends.
+  U64 frames = u64_from_str8(cmd_line_string(cmd, str8_lit("overview_benchmark_phase_frames")), 10);
+  b->phase_frames = !b->interactive && frames >= 30 && frames <= 600 ? (U32)frames : 30;
   b->screenshots = !cmd_line_has_flag(cmd, str8_lit("overview_benchmark_no_screenshots"));
   String8 path = push_str8f(rd_state->arena, "%S/frames.csv", b->directory);
   b->metrics = fopen((char *)path.str, "w");

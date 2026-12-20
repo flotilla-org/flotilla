@@ -76,7 +76,7 @@ pub fn run(mut compose: impl FnMut(&mut Mesh, &[Project<'_>], f32, &mut Camera) 
             presented: Presented::default(),
         });
     }
-    let layout = overview::logical_layout(&entries, None, &Default::default());
+    let layout = overview::logical_layout(&entries, &[], None, &Default::default());
     let mut projects: Vec<_> = layout.groups.iter().map(|g| Project {
         name: &g.heading, packages: 0, local: 0, dependencies: 0,
     }).collect();

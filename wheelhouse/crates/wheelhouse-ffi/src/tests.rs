@@ -1543,8 +1543,15 @@ fn the_overview_frame_names_its_items_and_activating_one_focuses_it() {
         // Panning moves the camera, not what is drawn.
         assert_eq!(wheelhouse_overview_pan(h, 0.0, 0.1, &mut error), 1);
         assert_eq!(read(6000.0), at_rest);
+        // A renderer may still be showing the last settled frame during a flight.
+        assert_eq!(wheelhouse_overview_close(h, 6100.0, &mut error), 1);
+        let _ = read(7500.0);
+        assert_eq!(wheelhouse_overview_open(h, 8000.0, &mut error), 1);
+        let moving = wheelhouse_overview_frame(h, 8016.0, &mut error);
+        assert_eq!((*moving).flying, 1);
+        wheelhouse_overview_frame_free(moving);
         let two = tiles.iter().find(|t| t.2 == second).unwrap().0;
-        assert_eq!(wheelhouse_overview_activate(h, two, 6000.0, &mut error), 1);
+        assert_eq!(wheelhouse_overview_activate(h, two, 8016.0, &mut error), 1);
         let effects = wheelhouse_effects_take(h, &mut error);
         assert_eq!(wheelhouse_effects_count(effects), 1);
         let mut effect = MaybeUninit::<EffectView>::uninit();
@@ -1552,8 +1559,8 @@ fn the_overview_frame_names_its_items_and_activating_one_focuses_it() {
         let effect = effect.assume_init();
         assert_eq!((effect.kind, WorkspaceId::from(effect.workspace_id)), (WHEELHOUSE_EFFECT_FOCUS, second));
         wheelhouse_effects_release(effects);
-        assert!(read(6000.0).0 > version, "the current tile changed, which is drawn");
-        assert_eq!(wheelhouse_overview_activate(h, 12345, 6000.0, &mut error), 0, "no such item");
+        assert!(read(8016.0).0 > version, "the current tile changed, which is drawn");
+        assert_eq!(wheelhouse_overview_activate(h, 12345, 8016.0, &mut error), 0, "no such item");
         assert!(error.is_null());
         wheelhouse_destroy(h);
     }
