@@ -27,6 +27,7 @@ use crate::memory::{Figure, Read, figure};
 enum Level {
     Field {
         field: usize,
+        ranks: HashMap<Value, usize>,
         several: Several,
         missing: Missing,
     },
@@ -50,6 +51,15 @@ enum Level {
 }
 
 impl Level {
+    fn rank(&self, key: &GroupKey) -> usize {
+        match (self, key) {
+            (Level::Field { ranks, .. }, GroupKey::Value(value)) => {
+                ranks.get(value).copied().unwrap_or(usize::MAX)
+            }
+            _ => usize::MAX,
+        }
+    }
+
     /// Whether reading it walks relations past an item's own parent.
     fn walks(&self) -> bool {
         match self {
@@ -73,10 +83,25 @@ fn read_level(
             field,
             several,
             missing: own,
+        }
+        | GroupBy::OrderedField {
+            field,
+            several,
+            missing: own,
+            ..
         } => description
             .field_at(*field)
             .filter(|&f| description.fields[f].attribute == Attribute::Categorical)
             .map(|field| Level::Field {
+                ranks: {
+                    let mut ranks = HashMap::new();
+                    if let GroupBy::OrderedField { order, .. } = level {
+                        for (i, value) in order.iter().enumerate() {
+                            ranks.entry(value.clone()).or_insert(i);
+                        }
+                    }
+                    ranks
+                },
                 field,
                 several: *several,
                 missing: missing.unwrap_or(*own),
@@ -336,6 +361,7 @@ impl<'a, I: ItemRead> Items<'a, I> {
                 .unwrap_or_else(|| none(missing)),
             Level::Field {
                 field,
+                ref ranks,
                 several,
                 missing,
             } => {
@@ -348,7 +374,15 @@ impl<'a, I: ItemRead> Items<'a, I> {
                 }
                 match (distinct.len(), several) {
                     (0, _) => none(missing),
-                    (1, _) | (_, Several::First) => vec![GroupKey::Value(distinct[0].clone())],
+                    (1, _) => vec![GroupKey::Value(distinct[0].clone())],
+                    (_, Several::First) => {
+                        let first = distinct
+                            .iter()
+                            .copied()
+                            .min_by_key(|v| ranks.get(*v).copied().unwrap_or(usize::MAX))
+                            .unwrap();
+                        vec![GroupKey::Value(first.clone())]
+                    }
                     (_, Several::Mixed) => vec![GroupKey::Mixed],
                     (_, Several::Each) => distinct
                         .into_iter()
@@ -569,10 +603,16 @@ pub fn answer<I: ItemRead>(description: &Description, items: &[I], query: &Query
                 SortDirection::Descending => o.reverse(),
             };
             match order.by {
-                OrderBy::Key => match order.direction {
-                    SortDirection::Ascending => a.0.cmp(&b.0),
-                    SortDirection::Descending => b.0.cmp(&a.0),
-                },
+                OrderBy::Key => {
+                    let cmp = level
+                        .rank(&a.0)
+                        .cmp(&level.rank(&b.0))
+                        .then_with(|| a.0.cmp(&b.0));
+                    match order.direction {
+                        SortDirection::Ascending => cmp,
+                        SortDirection::Descending => cmp.reverse(),
+                    }
+                }
                 _ => o.then_with(|| a.0.cmp(&b.0)),
             }
         }
