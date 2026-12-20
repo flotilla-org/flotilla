@@ -208,7 +208,7 @@ wh_lens_switch(UIShell_Overview *o, F32 right)
     ui_set_next_rect(r2f32p(x,7,x+width-1,35));
     UI_TagF(i==s->lens_mode ? "active" : "inactive") UI_TextAlignment(UI_TextAlign_Center)
     {
-      if(i==s->lens_mode) {ui_set_next_background_color(v4f32(.12f,.33f,.44f,1));}
+      if(i==s->lens_mode) {ui_set_next_background_color(uishell_sidebar_selection_fill(1));}
       UI_Box *b=ui_build_box_from_stringf(UI_BoxFlag_Clickable|UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawText|UI_BoxFlag_DrawHotEffects,"###lens_%u",i);
       ui_box_equip_display_string(b,labels[i]);
       if(ui_clicked(ui_signal_from_box(b))) { wh_lens_reset(s,i); rd_request_frame(); }
@@ -253,7 +253,8 @@ wh_spatial_ui(RD_WindowState *ws, UIShell_Overview *o, UI_Box *scene, UIShell_Ov
   B32 single=f->group_count==1 && f->cluster_count>1;
   d->count=single ? f->cluster_count : f->group_count;
   d->patches=push_array(arena,WH_Patch,d->count);
-  d->cells=push_array(arena,WH_Cell,f->tile_count+f->cluster_count+f->group_count);
+  U64 captions=single ? 0 : wheelhouse_presentation_caption(s->core,0,0);
+  d->cells=push_array(arena,WH_Cell,f->tile_count+f->cluster_count+f->group_count+captions);
   Vec2F32 cursor=sub_2f32(ui_mouse(),o->region.p0);
   F32 best=1e10f;
   Vec2F32 point={0};
@@ -279,6 +280,15 @@ wh_spatial_ui(RD_WindowState *ws, UIShell_Overview *o, UI_Box *scene, UIShell_Ov
       head->name=uishell_overview_text(arena,f->groups[i].heading);
       head->current=1;
     }
+  }
+  for(U64 i=0;i<captions;i++)
+  {
+    WheelhouseCaption cap={0};
+    wheelhouse_presentation_caption(s->core,i,&cap);
+    if(cap.group>=d->count || !d->patches[cap.group].visible){continue;}
+    WH_Cell *head=d->cells+d->used++;
+    head->label=wh_page_rect(d,cap.rect);
+    head->name=uishell_overview_text(arena,cap.text);
   }
   B32 has_item=0;
   U64 item=0;

@@ -161,11 +161,32 @@ uishell_overview_begin(RD_WindowState *ws, CFG_Node *current, Rng2F32 region, B3
     state->adjust_init=1;
     state->adjust_open=getenv("WH_OVERVIEW_ADJUST")!=0;
     CFG_Node *user=cfg_node_child_from_string(cfg_node_root(),str8_lit("user"));
+    char *documents=getenv("WH_PRESENTATIONS");
+    String8 saved=cfg_node_child_from_string(user,str8_lit("overview_documents"))->first->string;
+    if(documents || saved.size)
+    {
+      String8 source=saved.size ? saved : str8_cstring(documents);
+      state->book_active=wheelhouse_presentation_edit(state->core,WHEELHOUSE_PRESENTATION_LOAD,0,0,uishell_sidebar_text(source),o.now_ms,0);
+      if(!state->book_active){fprintf(stderr,"Invalid Wheelhouse presentation document\n");}
+    }
     String8 value=cfg_node_child_from_string(user,str8_lit("overview_presentation"))->first->string;
     U64 preset=value.size && value.size<=3 && str8_is_integer(value,10) ? u64_from_str8(value,10) : 2;
     if(preset>333 || preset%10>2 || (preset/10)%10>3){preset=2;}
     state->adjust_outer=preset/100;state->adjust_inner=(preset/10)%10;state->adjust_detail=preset%10;
     wheelhouse_overview_present(state->core,state->adjust_outer,state->adjust_inner,state->adjust_detail,o.now_ms,0);
+  }
+  if(state->book_pending)
+  {
+    U32 op=state->book_pending;
+    state->book_pending=0;
+    B32 applied=wheelhouse_presentation_edit(state->core,op,state->book_row,state->book_local,(WheelhouseText){0},o.now_ms,0);
+    if(applied && (op==WHEELHOUSE_PRESENTATION_UPDATE || op==WHEELHOUSE_PRESENTATION_COPY))
+    {
+      CFG_Node *user=cfg_node_child_from_string(cfg_node_root(),str8_lit("user"));
+      WheelhouseText book=wheelhouse_presentation_json(state->core);
+      if(user!=&cfg_nil_node){cfg_node_new_replace(rd_state->cfg,cfg_node_child_from_string_or_alloc(rd_state->cfg,user,str8_lit("overview_documents")),str8((U8 *)book.data,book.len));}
+    }
+    if(state->prism_trace){fprintf(stderr,"Presentation op=%u row=%llu applied=%d\n",op,(unsigned long long)state->book_row,applied);}
   }
   o.inspector=ws->workspace_zoom_open && state->adjust_open && dim_2f32(region).x>=720 && dim_2f32(region).y>=555;
   if(o.inspector) {region.x1-=280; o.region=region;}
@@ -537,6 +558,20 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
       }
     }
 
+#if WH_PRISM
+    if(o->state->book_active && interactive && !f->flying)
+    {
+      WheelhouseCaption cap={0};
+      for(U64 i=0;i<wheelhouse_presentation_caption(o->state->core,i,&cap);i++)
+      {
+        Rng2F32 rect=uishell_overview_rect(o,cap.rect);
+        if(dim_2f32(rect).y<ui_top_font_size()*.76f || rect.y1<0 || rect.y0>dim.y){continue;}
+        ui_set_next_rect(rect);
+        UI_TagF("weak") UI_FontSize(Min(ui_top_font_size(),dim_2f32(rect).y*.83f))
+          ui_box_equip_display_string(ui_build_box_from_stringf(UI_BoxFlag_DrawText,"###level_caption_%I64u",i),uishell_overview_text(scratch.arena,cap.text));
+      }
+    }
+#endif
     //- closed clusters: a summary over their slots, their label, how many
     // workspaces and how many want attention; clicking one fits its group,
     // where it opens once big enough

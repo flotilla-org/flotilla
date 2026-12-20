@@ -742,3 +742,125 @@ pub unsafe extern "C" fn wheelhouse_overview_set_detail(
     })
     .is_some() as u32
 }
+
+use wheelhouse_core::overview::document::{Book, Field};
+
+#[repr(C)]
+pub struct WheelhousePresentationRow {
+    pub title: Text,
+    pub profile: Text,
+    pub count: usize,
+    pub edited: u32,
+}
+#[repr(C)]
+pub struct WheelhouseCaption {
+    pub text: Text,
+    pub rect: WheelhouseOverviewRect,
+    pub group: usize,
+}
+
+pub const WHEELHOUSE_PRESENTATION_LOAD: u32 = 1;
+pub const WHEELHOUSE_PRESENTATION_NEXT: u32 = 2;
+pub const WHEELHOUSE_PRESENTATION_PREV: u32 = 3;
+pub const WHEELHOUSE_PRESENTATION_REVERT: u32 = 4;
+pub const WHEELHOUSE_PRESENTATION_UPDATE: u32 = 5;
+pub const WHEELHOUSE_PRESENTATION_COPY: u32 = 6;
+pub const WHEELHOUSE_PRESENTATION_ADD: u32 = 7;
+pub const WHEELHOUSE_PRESENTATION_REMOVE: u32 = 8;
+pub const WHEELHOUSE_PRESENTATION_EARLIER: u32 = 9;
+pub const WHEELHOUSE_PRESENTATION_FIELD: u32 = 10;
+pub const WHEELHOUSE_PRESENTATION_PROFILE: u32 = 11;
+pub const WHEELHOUSE_PRESENTATION_LOCAL: u32 = 12;
+pub const WHEELHOUSE_PRESENTATION_INHERIT: u32 = 13;
+
+/// Apply before borrowing the overview frame. Failed loads leave the previous book intact.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_presentation_edit(
+    h: *mut WheelhouseCore,
+    op: u32,
+    row: usize,
+    group: u64,
+    json: Text,
+    now: f64,
+    error: *mut *mut c_char,
+) -> u32 {
+    run(h, error, |h| {
+        if op == WHEELHOUSE_PRESENTATION_LOAD {
+            h.presentation_book = Some(Book::read(json.borrow()?)?);
+        }
+        let b = h.presentation_book.as_mut().ok_or("No presentation")?;
+        match op {
+            WHEELHOUSE_PRESENTATION_LOAD => {}
+            WHEELHOUSE_PRESENTATION_NEXT => b.select(true),
+            WHEELHOUSE_PRESENTATION_PREV => b.select(false),
+            WHEELHOUSE_PRESENTATION_REVERT => b.revert(),
+            WHEELHOUSE_PRESENTATION_UPDATE => b.save(false),
+            WHEELHOUSE_PRESENTATION_COPY => b.save(true),
+            WHEELHOUSE_PRESENTATION_ADD => b.add(),
+            WHEELHOUSE_PRESENTATION_REMOVE => b.remove(row),
+            WHEELHOUSE_PRESENTATION_EARLIER => b.earlier(row),
+            WHEELHOUSE_PRESENTATION_FIELD => b.field(row),
+            WHEELHOUSE_PRESENTATION_PROFILE => b.profile(row, None),
+            WHEELHOUSE_PRESENTATION_LOCAL => b.profile(row, Some(group)),
+            WHEELHOUSE_PRESENTATION_INHERIT => b.inherit(group),
+            _ => return Err("Unknown presentation edit".into()),
+        }
+        h.overview.set_document(Some(b.draft().clone()), now);
+        Ok(1)
+    })
+    .unwrap_or(0)
+}
+
+/// Borrowed until the next edit. SIZE_MAX reads the presentation, level count reads members.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_presentation_row(
+    h: *mut WheelhouseCore,
+    row: usize,
+    group: u64,
+    out: *mut WheelhousePresentationRow,
+) -> u32 {
+    run(h, std::ptr::null_mut(), |h| {
+        let Some(b) = h.presentation_book.as_ref() else { return Ok(0) };
+        let d = b.draft();
+        let (title, profile) = if row == usize::MAX {
+            (d.name.as_str(), d.instances.get(&group).map(String::as_str).unwrap_or(""))
+        } else if let Some(l) = d.levels.get(row) {
+            (
+                match l.by {
+                    Field::Project => "Project",
+                    Field::Convoy => "Convoy",
+                    Field::Status => "Status",
+                    Field::Kind => "Kind",
+                    Field::Attention => "Attention",
+                },
+                l.profile.as_str(),
+            )
+        } else {
+            ("Items", d.members.as_str())
+        };
+        *out.as_mut().ok_or("null row")? = WheelhousePresentationRow {
+            title: Text::borrowed(title),
+            profile: Text::borrowed(profile),
+            count: d.levels.len(),
+            edited: b.changed() as u32,
+        };
+        Ok(1)
+    })
+    .unwrap_or(0)
+}
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_presentation_json(h: *mut WheelhouseCore) -> Text {
+    run(h, std::ptr::null_mut(), |h| Ok(Text::borrowed(h.presentation_book.as_ref().map(Book::encoded).unwrap_or(""))))
+        .unwrap_or(Text::borrowed(""))
+}
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_presentation_caption(h: *mut WheelhouseCore, i: usize, out: *mut WheelhouseCaption) -> usize {
+    run(h, std::ptr::null_mut(), |h| {
+        let labels = h.overview.captions();
+        if let (Some(c), Some(out)) = (labels.get(i), out.as_mut()) {
+            *out = WheelhouseCaption { text: Text::borrowed(&c.text), rect: c.rect.into(), group: c.group };
+        }
+        Ok(labels.len())
+    })
+    .unwrap_or(0)
+}

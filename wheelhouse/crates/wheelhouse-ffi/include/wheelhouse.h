@@ -532,6 +532,32 @@ typedef struct BinnacleGrid BinnacleGrid;
 
 #define WHEELHOUSE_DETAIL_INHERIT 3
 
+#define WHEELHOUSE_PRESENTATION_LOAD 1
+
+#define WHEELHOUSE_PRESENTATION_NEXT 2
+
+#define WHEELHOUSE_PRESENTATION_PREV 3
+
+#define WHEELHOUSE_PRESENTATION_REVERT 4
+
+#define WHEELHOUSE_PRESENTATION_UPDATE 5
+
+#define WHEELHOUSE_PRESENTATION_COPY 6
+
+#define WHEELHOUSE_PRESENTATION_ADD 7
+
+#define WHEELHOUSE_PRESENTATION_REMOVE 8
+
+#define WHEELHOUSE_PRESENTATION_EARLIER 9
+
+#define WHEELHOUSE_PRESENTATION_FIELD 10
+
+#define WHEELHOUSE_PRESENTATION_PROFILE 11
+
+#define WHEELHOUSE_PRESENTATION_LOCAL 12
+
+#define WHEELHOUSE_PRESENTATION_INHERIT 13
+
 // A node's content, new or changed: read it with wheelhouse_rich_delta_node.
 #define WHEELHOUSE_RICH_OP_UPSERT 0
 
@@ -2013,6 +2039,19 @@ typedef struct {
   uint32_t zoomable;
   uint32_t fits_all;
 } WheelhouseOverviewFrame;
+
+typedef struct {
+  WheelhouseText title;
+  WheelhouseText profile;
+  size_t count;
+  uint32_t edited;
+} WheelhousePresentationRow;
+
+typedef struct {
+  WheelhouseText text;
+  WheelhouseOverviewRect rect;
+  size_t group;
+} WheelhouseCaption;
 
 // A node's Container role, kind and status, and a Tool Run's summary, as a
 // delta's node has them.
@@ -3785,6 +3824,25 @@ uint32_t wheelhouse_overview_set_detail(WheelhouseCore *h,
                                         uint32_t detail,
                                         double now_ms,
                                         char **error_out);
+
+// Apply before borrowing the overview frame. Failed loads leave the previous book intact.
+uint32_t wheelhouse_presentation_edit(WheelhouseCore *h,
+                                      uint32_t op,
+                                      size_t row,
+                                      uint64_t group,
+                                      WheelhouseText json,
+                                      double now,
+                                      char **error);
+
+// Borrowed until the next edit. SIZE_MAX reads the presentation, level count reads members.
+uint32_t wheelhouse_presentation_row(WheelhouseCore *h,
+                                     size_t row,
+                                     uint64_t group,
+                                     WheelhousePresentationRow *out);
+
+WheelhouseText wheelhouse_presentation_json(WheelhouseCore *h);
+
+size_t wheelhouse_presentation_caption(WheelhouseCore *h, size_t i, WheelhouseCaption *out);
 
 // Open UTF-8 markdown under 4 GiB; free it with wheelhouse_rich_text_free.
 // NULL with an error on invalid input (a NULL pointer with a length, or 4

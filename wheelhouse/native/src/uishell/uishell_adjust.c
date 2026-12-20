@@ -3,21 +3,20 @@ internal B32
 wh_adjust_cell(F32 x,F32 y,F32 w,String8 title,U32 id,B32 selected)
 {
   ui_set_next_rect(r2f32p(x,y,x+w,y+30));
-  ui_set_next_background_color(selected ? v4f32(.10f,.32f,.39f,1) : v4f32(.18f,.19f,.21f,1));
-  UI_Box *box=0;
-  UI_TextAlignment(UI_TextAlign_Center) UI_CornerRadius(5)
-    box=ui_build_box_from_stringf(UI_BoxFlag_Clickable|UI_BoxFlag_DrawText|UI_BoxFlag_DrawBackground|
-                                  UI_BoxFlag_DrawHotEffects|UI_BoxFlag_DrawActiveEffects,"###adjust_cell_%u",id);
-  ui_box_equip_display_string(box,title);
-  return ui_clicked(ui_signal_from_box(box));
+  if(selected){ui_set_next_background_color(uishell_sidebar_selection_fill(1));}
+  UI_Signal sig={0};
+  UI_TextAlignment(UI_TextAlign_Center) UI_CornerRadius(ui_top_font_size()*.25f)
+    sig=ui_buttonf("###adjust_cell_%u",id);
+  ui_box_equip_display_string(sig.box,title);
+  return ui_clicked(sig);
 }
 
 internal void
 wh_adjust_label(F32 y,String8 text,B32 strong)
 {
   ui_set_next_rect(r2f32p(14,y,266,y+24));
-  ui_set_next_text_color(strong ? v4f32(.95f,.97f,.99f,1) : v4f32(.61f,.72f,.78f,1));
-  UI_Box *b=ui_build_box_from_stringf(UI_BoxFlag_DrawText,"###adjust_label_%u",(U32)y);
+  UI_Box *b=0;
+  UI_TagF(strong ? "" : "weak") b=ui_build_box_from_stringf(UI_BoxFlag_DrawText,"###adjust_label_%u",(U32)y);
   ui_box_equip_display_string(b,text);
 }
 
@@ -35,6 +34,8 @@ wh_adjust_row(F32 y,U32 id,String8 *names,U32 count,U32 *selected)
   return changed;
 }
 
+#include "uishell/uishell_presentation.c"
+
 internal void
 wh_adjust_panel(UIShell_Overview *o)
 {
@@ -43,8 +44,11 @@ wh_adjust_panel(UIShell_Overview *o)
   Arena *a=ui_build_arena();
   F32 x=o->region.x1;
   ui_set_next_rect(r2f32p(x,o->region.y0,x+280,o->region.y1));
-  ui_set_next_background_color(v4f32(.11f,.12f,.14f,1));
-  UI_Box *panel=ui_build_box_from_stringf(UI_BoxFlag_Clip|UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawBorder,"###presentation_inspector");
+  ui_set_next_blur_size(10.f);
+  UI_Box *panel=0;
+  UI_TagF("floating") UI_CornerRadius(ui_top_font_size()*.4f)
+    panel=ui_build_box_from_stringf(UI_BoxFlag_DrawBackgroundBlur|UI_BoxFlag_Clip|UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawBorder,"###presentation_inspector");
+  if(s->book_active){UI_Parent(panel){wh_presentation(o);} return;}
   UI_Parent(panel)
   {
     wh_adjust_label(10,str8_lit("Overview profiles"),1);

@@ -138,3 +138,29 @@ fn presentation_updates_do_not_rebuild_identical_choices() {
         wheelhouse_destroy(h);
     }
 }
+
+#[test]
+fn nested_presentation_reads_are_idle() {
+    unsafe {
+        let (h, current) = sidebar();
+        let mut error = ptr::null_mut();
+        update(h, current, 1.0);
+        wheelhouse_overview_set_view_mode(h, WHEELHOUSE_OVERVIEW_GRID, 2.0, &mut error);
+        let book = text(include_str!("../../../tools/prism-overview/presentations.json"));
+        let busy =
+            allocations(|| assert_eq!(wheelhouse_presentation_edit(h, WHEELHOUSE_PRESENTATION_LOAD, 0, 0, book, 3.0, &mut error), 1));
+        let mut row = std::mem::MaybeUninit::uninit();
+        let mut caption = std::mem::MaybeUninit::uninit();
+        let quiet = allocations(|| {
+            for _ in 0..1000 {
+                assert_eq!(wheelhouse_presentation_row(h, 0, 0, row.as_mut_ptr()), 1);
+                wheelhouse_presentation_caption(h, 0, caption.as_mut_ptr());
+                wheelhouse_presentation_json(h);
+            }
+        });
+        eprintln!("nested load {busy}, 1000 reads {quiet}");
+        assert_eq!(quiet, 0);
+        assert!(busy > 0);
+        wheelhouse_destroy(h);
+    }
+}

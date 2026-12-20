@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 
@@ -18,6 +19,11 @@ groups = ast.literal_eval(re.sub(r'(\w+):', r"'\1':", groups).replace('true', 'T
 assert example == [[g['id'], [[c['id'], c['status'], c['vessels']] for c in g['convoys']]] for g in groups]
 assert len(groups) == 4 and sum(len(g['convoys']) for g in groups) == 12
 ids = {}
+
+
+def saved_book(path):
+    value = next((s for s in path.read_text().splitlines() if s.startswith('overview_documents: ')), None)
+    return json.loads(json.loads(value.split(': ', 1)[1])) if value else None
 
 
 def replay(name, mode, packing, collapsed, *, surface=None, events=None, interactive=False, profiles=False, restore=None):
@@ -59,12 +65,33 @@ def replay(name, mode, packing, collapsed, *, surface=None, events=None, interac
         cmd += ['--overview_benchmark_interactive', '--overview_benchmark_no_screenshots']
         env.pop('WHEELHOUSE_PRISM_TRACE')
         print('Drag, scroll or pinch. Click the active mode to reset.')
-        return subprocess.run(cmd, env=env, check=True)
+        book_path = Path('local/prism/user-presentations.json') if '--presentations' in sys.argv else None
+        if book_path:
+            source = book_path if book_path.is_file() else Path('tools/prism-overview/presentations.json')
+            env.update(WH_PRESENTATIONS=source.read_text(), WH_OVERVIEW_ADJUST='1')
+        subprocess.run(cmd, env=env, check=True)
+        if book_path and (book := saved_book(run / 'user')):
+            book_path.parent.mkdir(parents=True, exist_ok=True)
+            draft = run / 'presentations.json'
+            draft.write_text(json.dumps(book, indent=2, ensure_ascii=False) + '\n')
+            shutil.copyfile(draft, book_path)
+        return
     with log.open('w') as out:
         subprocess.run(cmd, env=env, stdout=out, stderr=subprocess.STDOUT,
                        check=True, timeout=75)
     frames = log.read_text().split('Fleet begin\n')[1:]
     assert frames and len(list(run.glob('phase-*.ppm'))) == 8
+    if env.get('WH_PRESENTATIONS'):
+        for frame in frames:
+            clusters = [line.rsplit(maxsplit=5)[1:] for line in frame.splitlines() if line.startswith('Fleet cluster ')]
+            assert sum(int(c[0]) for c in clusters) == 32
+            assert sum(int(c[1]) for c in clusters) == 2
+            assert sum(int(c[3]) for c in clusters) == 1
+            assert len(set(c[4] for c in clusters)) == len(clusters)
+            shown = [line.split()[-1] for line in frame.splitlines() if line.startswith('Fleet tile ')]
+            assert len(set(shown)) == len(shown) == sum(int(c[0]) for c in clusters if int(c[2]))
+        print(name, len(frames), 'nested imports verified', flush=True)
+        return
     if profiles:
         audit_profiles(frames, expected, log.read_text(), bool(restore))
         assert 'overview_presentation: 122' in (run / 'user').read_text().splitlines()
@@ -148,6 +175,25 @@ if __name__ == '__main__':
         replay('rows', 'rows', 'shelves', manual)
         replay('shelves', 'grid', 'shelves', packed)
         replay('treemap', 'grid', 'treemap', set())
+    elif sys.argv[2] == 'documents':
+        os.environ['WH_PRESENTATIONS'] = Path('tools/prism-overview/presentations.json').read_text()
+        os.environ['WH_OVERVIEW_ADJUST'] = '1'
+        clicks = [(106, 1350, 323), (120, 1410, 278), (136, 1470, 335), (153, 1308, 135),
+                  (380, 1326, 920), (398, 1400, 135), (416, 1508, 96)]
+        events = ';'.join(f'{frame+d} {kind} {x} {y} 0' for frame, x, y in clicks for d, kind in [(0, 'p'), (2, 'r')])
+        replay('edit', 'grid', 'shelves', packed, surface='flat', events=events)
+        ops = re.findall(r'Presentation op=(\d+) row=\d+ applied=1', (root / 'edit/output.log').read_text())
+        assert ops == ['7', '11', '9', '6', '12', '5', '2'], ops
+        user = root / 'edit/user'
+        index, documents = saved_book(user)
+        assert index == 3 and len(documents) == 4
+        doc = documents[index]
+        assert [(l['by'], l['profile']) for l in doc['levels']] == [('project', 'Grid'), ('kind', 'Strip'), ('convoy', 'Rows')]
+        assert list(doc['instances'].values()) == ['Grid']
+        replay('restored', 'grid', 'shelves', packed, surface='wall', restore=user)
+        assert saved_book(root / 'restored/user') == [index, documents]
+        log = (root / 'restored/output.log').read_text()
+        assert 'Invalid Wheelhouse' not in log and 'Fleet cluster 0 12 wheelhouse ' in log
     elif sys.argv[2] == 'profiles':
         clicks = [(105, 1380, 94), (125, 1300, 485), (141, 1460, 536), (375, 1500, 485), (395, 1489, 94)]
         events = ';'.join(f'{frame+d} {kind} {x} {y} 0' for frame, x, y in clicks for d, kind in [(0, 'p'), (2, 'r')])
@@ -158,4 +204,4 @@ if __name__ == '__main__':
         replay(mode, 'grid', 'shelves', packed, surface=mode, interactive='--interactive' in sys.argv,
                events=os.environ.get('WH_SPATIAL_INPUT'))
     else:
-        raise SystemExit('expected OUTPUT [profiles|flat|wall|globe [--interactive]]')
+        raise SystemExit('expected OUTPUT [documents|profiles|flat|wall|globe [--interactive]]')

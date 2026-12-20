@@ -159,3 +159,22 @@ Use the arrows to inspect a group and the group number to fit it. Local limits f
 The profiles replay drives the native client with the 32 workspaces from the grid and camera HTML. It checks Roles and Triage membership, counts, unique identities, attention, an override and its removal, then uses the resulting user file in a fresh Wall process. The group list in the panel is clipped to available height. The panel hides below 720 by 555 available points. There is no touch validation yet.
 
 This branch explores the picker pending upstream coordination. The three shortcuts and one saved default are provisional. Arbitrary saved profiles, deeper recursive grouping, full subject inspection and the separate 111-item Presentations reference remain outstanding. The decimal preference is local to the trial. The Prism host and the Binnacle changes have separate review boundaries.
+
+### Editable nested presentations (#967)
+
+The previous two-field trial stays available without a document. To run the fourth-pass work in the same native build, start in wheelhouse and use
+
+```sh
+WH_OVERVIEW_ADJUST=1 WH_PRESENTATIONS="$(cat tools/prism-overview/presentations.json)" \
+  python3 tools/prism-overview/fleet.py "$(mktemp -d)" flat --interactive
+```
+
+The file contains a selected index and an array of named presentations. The workspace source supplies Project and Convoy via the placement hierarchy and Kind, Status and Attention via categorical fields. Each level specifies the field and a named profile for arranging siblings at that level. The members profile arranges the workspaces inside a final group. Profiles currently name Grid, Rows (a vertical list) or Strip (a single horizontal line). Instance keys address a group by its full path independent of sibling order. An override replaces the arrangement immediately inside that group.
+
+Binnacle resolves the ordered levels. The overview measures from the leaves up, places from the root down, and keeps the final membership queries for the existing opening budget. The native scene indexes top-level groups and leaf clusters as before. Intermediate nodes contribute offsets and captions. Only top-level groups support independent camera fit and interactive profile overrides. Rows mode outside the document editor retains the older row scroller. Wall and Globe project the composed groups. They are still whole-scene choices.
+
+In Adjust, click a field or layout to cycle it. Use the up arrow to reorder levels, minus to remove one and Then group by to append. The top arrows select a saved presentation and discard unsaved edits. Update writes the book to the isolated user config and Save copy assigns a new numbered name. Each new launcher run starts with a fresh user config. The earlier trial's preview limits and the fourth pass's full profile inheritance ladder are separate work. The fixture exercises the 32 workspace source, without the 111-subject prototype's additional metadata.
+
+For a personal trial that carries saved documents between launches, run
+`python3 tools/prism-overview/fleet.py "$(mktemp -d)" flat --interactive --presentations`.
+On normal exit the launcher copies the saved book to ignored `local/prism/user-presentations.json`. Use one writer at a time. The replay command `python3 tools/prism-overview/fleet.py "$(mktemp -d)" documents` runs isolated edit and reload checks.
