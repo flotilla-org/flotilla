@@ -12,7 +12,8 @@
 //! (x, y) of the scene is at region.x0 + (x - view.x0) / (view.x1 - view.x0)
 //! * region width across, and likewise down.
 use super::*;
-use wheelhouse_core::overview::{entries, Camera, GridPacking, OverviewMode, SceneRect, ViewMode};
+use binnacle_group::items::ItemSource;
+use wheelhouse_core::overview::{entries, Camera, GridPacking, OverviewMode, SceneRect, Subject, ViewMode};
 
 /// The overview's mode: the current workspace is open.
 pub const WHEELHOUSE_OVERVIEW_WORKSPACE: u32 = 0;
@@ -156,6 +157,18 @@ pub unsafe extern "C" fn wheelhouse_overview_update(
 ) -> u32 {
     run(h, error_out, |h| {
         h.overview.set_motion(motion != 0);
+        let subjects = h.sidebar.subjects();
+        if h.overview_subjects != Some(subjects.version()) {
+            h.overview_subjects = Some(subjects.version());
+            let read = subjects.reads();
+            let subjects = read.iter().map(|read| Subject {
+                entity: read.entity().clone(),
+                parent: read.parent().cloned(),
+                label: read.label().to_owned(),
+            });
+            h.overview.set_subjects(subjects.collect());
+            h.overview_revision = None;
+        }
         let snapshot = h.sidebar.snapshot_shared();
         if h.overview_revision == Some(snapshot.revision) {
             h.overview.update_unchanged(current(current_workspace), aspect, now_ms);
