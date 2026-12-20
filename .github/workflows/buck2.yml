@@ -215,8 +215,12 @@ jobs:
     steps:
       # LF in the working tree, as Buck's generators write it, so the committed
       # generated sources compare byte for byte.
-      - name: Check out without line-ending conversion
-        run: git config --global core.autocrlf false
+      # Long paths too: Buck2 fetches the prelude cell with git, and some of its
+      # files are past Windows' 260-character limit.
+      - name: Check out without line-ending conversion, with long paths
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
