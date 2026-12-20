@@ -865,3 +865,23 @@ fn web_link_prefix_is_optional() {
     let config: DaemonConfig = toml::from_str("[web]\nlink_prefix = \"https://flotilla.work/flotilla\"").expect("[web] daemon config");
     assert_eq!(config.web.link_prefix.as_deref(), Some("https://flotilla.work/flotilla"));
 }
+
+// `[[notify.ntfy]]` is new: configs without it publish nothing, and a typo in it is refused, as
+// host-local config is strict.
+#[test]
+fn notify_ntfy_is_optional_and_strict() {
+    let config: DaemonConfig = toml::from_str("host_name = \"my-host\"").expect("pre-[notify] daemon config");
+    assert!(config.notify.ntfy.is_empty());
+    let config: DaemonConfig = toml::from_str(
+        "[[notify.ntfy]]\nperson = \"person:robert\"\nurl = \"https://ntfy.lab.flotilla.work\"\ntopic = \"robert-attention\"\ntoken_file = \"~/.config/flotilla/ntfy-robert-token\"",
+    )
+    .expect("[[notify.ntfy]] daemon config");
+    let [ntfy] = config.notify.ntfy.as_slice() else { panic!("one ntfy topic: {:?}", config.notify) };
+    assert_eq!((ntfy.person_name(), ntfy.topic.as_str()), (Ok("robert"), "robert-attention"));
+    let typo = toml::from_str::<DaemonConfig>(
+        "[[notify.ntfy]]\nperson = \"person:robert\"\nurl = \"https://ntfy\"\ntopic = \"t\"\ntoken_file = \"t\"\ntitle = \"x\"",
+    );
+    assert!(typo.expect_err("unknown field refused").to_string().contains("title"));
+    let unnamed = NtfyConfig { person: "robert".into(), url: "https://ntfy".into(), topic: "t".into(), token_file: "t".into() };
+    assert!(unnamed.person_name().is_err());
+}

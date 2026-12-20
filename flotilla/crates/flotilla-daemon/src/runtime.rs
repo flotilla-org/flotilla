@@ -119,9 +119,22 @@ pub struct RuntimeOptions {
     /// The stores session logs ship to, by location, in place of the `[[blob_stores]]` S3
     /// stores: a harness's in-memory store.
     pub session_log_stores: Option<Vec<(String, Arc<dyn object_store::ObjectStore>)>>,
+    /// What `[[notify.ntfy]]` pushes are published through, in place of the host's own HTTP
+    /// client: a harness's stand-in for ntfy.
+    pub push_http: Option<PushHttp>,
     /// Where following other homes' logs is counted (#3206).
     #[builder(default)]
     pub replication_metrics: Arc<flotilla_store::load_metrics::ReplicationLoadMetrics>,
+}
+
+/// The HTTP client `[[notify.ntfy]]` pushes are published through (#4961).
+#[derive(Clone)]
+pub struct PushHttp(pub Arc<dyn flotilla_provider_runtime::HttpClient>);
+
+impl std::fmt::Debug for PushHttp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PushHttp")
+    }
 }
 
 impl Default for RuntimeOptions {
@@ -138,6 +151,7 @@ impl Default for RuntimeOptions {
             hook_endpoint: None,
             tender_runtime: None,
             session_log_stores: None,
+            push_http: None,
             replication_metrics: Arc::default(),
             // Codex only proactively refreshes within 5 minutes of expiry; a
             // central login's access token lives far longer than that, so a
@@ -212,6 +226,7 @@ impl DaemonRuntime {
         daemon.require_lifecycle_reads_installed()?;
         let manifests = daemon_config.manifests;
         let relay = daemon_config.relay;
+        let ntfy = daemon_config.notify.ntfy;
         let forge_default_branches = crate::dummy_fleet::dummy_forge_default_branches(daemon_config.dummy_fleet.as_ref());
         let blob_store = Arc::new(TieredBlobStore::from_config(config.state_dir().as_path(), &daemon_config.blob_stores)?);
         phase(
@@ -441,6 +456,17 @@ impl DaemonRuntime {
         }
         if let Some(relay) = relay {
             tasks.push(crate::event_relay::spawn(Arc::clone(&daemon), relay, config.state_dir().as_path().to_path_buf())?);
+        }
+        let push_http = options.push_http.clone().map(|PushHttp(http)| http);
+        if let Some(pushes) = crate::notify::spawn(
+            &daemon,
+            options.namespace.clone(),
+            ntfy,
+            push_http,
+            config.base_path().as_path(),
+            config.state_dir().as_path(),
+        )? {
+            tasks.push(pushes);
         }
         for ssh in &ssh_profiles {
             tasks.push(spawn_ssh_fulfilment_probe_task(Arc::clone(&daemon), options.namespace.clone(), ssh.clone()));

@@ -378,6 +378,9 @@ pub struct DaemonConfig {
     pub manifests: Option<ResourceManifestsConfig>,
     #[serde(default)]
     pub relay: Option<RelayConfig>,
+    /// `[notify]`: where a person hears of each Message addressed to them (#4961).
+    #[serde(default)]
+    pub notify: NotifyConfig,
     #[serde(default)]
     pub blob_stores: Vec<BlobStoreConfig>,
     /// `[session_logs]`: when crews' session logs are shipped to the blob stores.
@@ -468,6 +471,7 @@ impl Default for DaemonConfig {
             environments: BTreeMap::new(),
             manifests: None,
             relay: None,
+            notify: NotifyConfig::default(),
             blob_stores: Vec::new(),
             session_logs: SessionLogsConfig::default(),
             artifact_retention_days: default_artifact_retention_days(),
@@ -521,6 +525,41 @@ pub struct RelayConfig {
     pub endpoint: String,
     pub install_id: String,
     pub consumer_token_file: PathBuf,
+}
+
+/// `[notify]` in `daemon.toml` (#4961): the push services this host publishes on when a Message
+/// addressed to a person is admitted. Absent means no pushes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct NotifyConfig {
+    /// `[[notify.ntfy]]`: one ntfy topic per person.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ntfy: Vec<NtfyConfig>,
+}
+
+/// One person's ntfy topic. The token file holds one publishing token and is read on each
+/// publish, so rotating it needs no restart; it is daemon-owned and never staged to crews.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct NtfyConfig {
+    /// `person:<name>`: the person whose Messages publish here.
+    pub person: String,
+    /// The ntfy server, such as `https://ntfy.lab.flotilla.work`.
+    pub url: String,
+    pub topic: String,
+    /// `~/.config/flotilla/...` is under this daemon's config directory, `~/...` under the home
+    /// directory, and a relative path under the config directory.
+    pub token_file: PathBuf,
+}
+
+impl NtfyConfig {
+    /// The person's name, from `person:<name>`.
+    pub fn person_name(&self) -> Result<&str, String> {
+        self.person
+            .strip_prefix("person:")
+            .filter(|name| !name.is_empty() && !name.contains('/'))
+            .ok_or_else(|| format!("[[notify.ntfy]] person `{}` must be `person:<name>`", self.person))
+    }
 }
 
 /// Fleet blob storage is configured only on the daemon. The referenced file
