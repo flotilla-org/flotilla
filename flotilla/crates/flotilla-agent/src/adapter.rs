@@ -411,9 +411,6 @@ pub fn multi_repository_checkouts<'a>(
         .collect()
 }
 
-/// What names an issues-only credential beside a code credential (`flotilla-credentials`' `#issues`).
-const ISSUES_ONLY_CREDENTIAL_SUFFIX: &str = "#issues";
-
 /// Appends the convoy's work context (branch, repositories, issue snapshots,
 /// human instruction) to a crew brief. Every brief whose assignment is
 /// [`CrewAssignment::CarriedIssue`] must pass through here — the assignment text
@@ -478,7 +475,7 @@ pub fn append_convoy_work_context(
     if !credential_scopes.is_empty() {
         content.push_str("- Minted credential repository scope:\n");
         for (credential, scope) in credential_scopes {
-            if credential.ends_with(ISSUES_ONLY_CREDENTIAL_SUFFIX) {
+            if credential.ends_with(flotilla_resources::ISSUE_TRACKER_CREDENTIAL_SUFFIX) {
                 // The issues-only token for the crew's own tracker when its issue lives outside the code
                 // repositories (#4949). It is no code scope: the stall rule below does not apply to it.
                 content.push_str(&format!(
