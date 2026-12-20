@@ -658,7 +658,7 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
           ui_set_next_rect(rect);
           UI_Box *box = ui_build_box_from_stringf(UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawBorder|
                                                   (interactive ? UI_BoxFlag_Clickable|UI_BoxFlag_DrawHotEffects : 0),
-                                                  "###overview_tile_%I64u_%I64u", cfg_id,(U64)tile->group);
+                                                  "###overview_tile_%I64u_%I64u_%I64u", cfg_id,(U64)tile->group,(U64)tile->cluster);
           if(uishell_placement_annotating)
           {
             uishell_placement_annotate_tile(box, split->owner_cfg, cfg_node_from_id(cfg_id), uishell_overview_text(scratch.arena, tile->title),
@@ -757,7 +757,7 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
           ui_set_next_rect(label_rect);
           UI_TextAlignment(UI_TextAlign_Center) UI_Transparency(1.f - label_alpha) UI_TagF(tile->current ? "" : "weak")
           {
-            UI_Box *label = ui_build_box_from_stringf(UI_BoxFlag_DrawText, "###overview_tile_label_%I64u_%I64u", cfg_id,(U64)tile->group);
+            UI_Box *label = ui_build_box_from_stringf(UI_BoxFlag_DrawText, "###overview_tile_label_%I64u_%I64u_%I64u", cfg_id,(U64)tile->group,(U64)tile->cluster);
             ui_box_equip_display_string(label, uishell_overview_text(scratch.arena, tile->title));
           }
         }

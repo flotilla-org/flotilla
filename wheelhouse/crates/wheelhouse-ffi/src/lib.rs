@@ -153,6 +153,8 @@ pub struct WheelhouseCore {
     overview: wheelhouse_core::overview::OverviewWindow,
     resolved_presentation: overview::ResolvedPresentation,
     presentation_book: Option<wheelhouse_core::overview::document::Book>,
+    #[cfg(feature = "overview-fleet")]
+    activity: overview::fleet::Activity,
     overview_revision: Option<u64>,
     /// The subjects' version the overview last read.
     overview_subjects: Option<Version>,
@@ -291,6 +293,8 @@ pub unsafe extern "C" fn wheelhouse_create(config_kdl: *const u8, len: usize, er
             overview: Default::default(),
             resolved_presentation: Default::default(),
             presentation_book: None,
+            #[cfg(feature = "overview-fleet")]
+            activity: Default::default(),
             overview_revision: None,
             overview_subjects: None,
             level_menu: vec![],

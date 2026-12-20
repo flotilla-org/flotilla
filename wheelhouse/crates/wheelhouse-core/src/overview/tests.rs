@@ -1902,7 +1902,7 @@ fn fourth_pass_placements() {
     items.enrich(&facts.into_iter().map(|f| (f.id.clone(), f)).collect());
     for (i, reference) in js["references"].as_array().unwrap().iter().enumerate() {
         book.jump(i);
-        let (mut layout, tree) = Tree::resolve(book.draft(), &items, None, &BTreeSet::new());
+        let (mut layout, mut tree) = Tree::resolve(book.draft(), &items, None, &BTreeSet::new());
         let expected = &js["expected"][i];
         for (level, target) in ["groups", "members"].iter().enumerate() {
             assert_eq!(serde_json::to_value(book.draft().resolution(level, None).values).unwrap(), expected[*target]);
@@ -1917,6 +1917,11 @@ fn fourth_pass_placements() {
             for c in 0..layout.groups[g].clusters.len() {
                 layout.open(&items, g, c, None);
             }
+        }
+        let scene = tree.place(&layout, SceneOptions::default(), &mut vec![]);
+        let mid = morph(&scene, &scene, 0.5);
+        for (a, b) in scene.tiles.iter().zip(&mid.tiles) {
+            assert_eq!(a.rect, b.rect, "{} {:?}", book.draft().name, a.workspace_id);
         }
         let actual: Vec<_> = layout
             .groups

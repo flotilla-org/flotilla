@@ -12,7 +12,7 @@
 //! (x, y) of the scene is at region.x0 + (x - view.x0) / (view.x1 - view.x0)
 //! * region width across, and likewise down.
 #[cfg(feature = "overview-fleet")]
-mod fleet;
+pub(crate) mod fleet;
 use super::*;
 use binnacle_core::Key;
 use binnacle_group::items::ItemSource;
@@ -226,6 +226,10 @@ pub unsafe extern "C" fn wheelhouse_overview_update(
             h.overview_revision = None;
         }
         let snapshot = h.sidebar.snapshot_shared();
+        #[cfg(feature = "overview-fleet")]
+        if h.activity.advance(now_ms) {
+            h.overview_revision = None;
+        }
         if h.overview_revision == Some(snapshot.revision) {
             h.overview.update_unchanged(current(current_workspace), aspect, now_ms);
         } else {
@@ -233,7 +237,7 @@ pub unsafe extern "C" fn wheelhouse_overview_update(
             #[cfg(feature = "overview-fleet")]
             let (input, closed) = {
                 let mut input = input;
-                let closed = fleet::apply(&mut h.overview, &mut input)?;
+                let closed = fleet::apply(&mut h.overview, &mut input, &mut h.activity, now_ms)?;
                 (input, closed)
             };
             h.overview_revision = Some(snapshot.revision);
