@@ -99,7 +99,7 @@ impl Outer {
     fn wait_readable(&self, limit: Duration) {
         let mut fd = libc::pollfd { fd: self.master.as_raw_fd(), events: libc::POLLIN, revents: 0 };
         // SAFETY: `fd` is one live pollfd for the owned master descriptor.
-        unsafe { libc::poll(&mut fd, 1, limit.as_millis().clamp(1, 100) as _) };
+        unsafe { libc::poll(&mut fd, 1, limit.as_millis().max(1) as _) };
         if fd.revents & libc::POLLHUP != 0 {
             // A hung-up master reports readable forever; avoid spinning.
             std::thread::sleep(Duration::from_millis(10));
