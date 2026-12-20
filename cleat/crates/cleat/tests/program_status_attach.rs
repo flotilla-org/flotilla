@@ -94,6 +94,21 @@ impl Outer {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
+    /// Answer the attachment's status probe the moment it appears. The attachment only
+    /// enables status for a reply within `PROBE_TIMEOUT` (200 ms) of its start, so this
+    /// spins on the PTY instead of polling on a 10 ms sleep, which a loaded host can stretch.
+    fn answer_probe(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            self.drain();
+            if self.bytes.windows(QUERY.len()).any(|b| b == QUERY) {
+                self.input(QUERY);
+                return;
+            }
+            assert!(Instant::now() < deadline, "attachment never sent its status probe; child {:?}", self.child.try_wait());
+            std::thread::yield_now();
+        }
+    }
     fn wait_screen(&mut self, expected: &str) {
         use cleat::vt::VtEngine;
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -168,12 +183,10 @@ fn answered_probe_replay_change_watchers_and_detach() {
     let session = Session::new(VtEngineKind::Ghostty, script, false);
     session.wait_status(cleat::program_status::ProgramState::Working);
     let mut driver = Outer::attach(session.root(), "attach", "auto");
-    driver.wait_for(QUERY);
-    driver.input(QUERY);
+    driver.answer_probe();
     driver.wait_for(WORKING);
     let mut watcher = Outer::attach(session.root(), "watch", "auto");
-    watcher.wait_for(QUERY);
-    watcher.input(QUERY);
+    watcher.answer_probe();
     watcher.wait_for(WORKING);
     let mut history = Outer::attach(session.root(), "watch", "on");
     history.wait_for(WORKING);
@@ -289,8 +302,7 @@ fn cleat_inside_cleat_has_exactly_one_query_reply() {
     service.create(Some("status".into()), Some(VtEngineKind::Ghostty), None, Some(command), false).unwrap();
     let session = Session { _temp: temp, service };
     let mut outer = Outer::attach(session.root(), "attach", "auto");
-    outer.wait_for(QUERY);
-    outer.input(QUERY);
+    outer.answer_probe();
     outer.wait_screen("READY");
     outer.input(b"\r");
     outer.wait_screen("REPLY=1b5d373530313b3f1b5c_END");
