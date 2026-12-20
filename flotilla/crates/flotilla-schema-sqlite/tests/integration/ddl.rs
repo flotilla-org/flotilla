@@ -72,7 +72,6 @@ fn every_table_is_strict_and_foreign_keys_hold() {
             "codes",
             "convoy",
             "convoy_branches",
-            "convoy_configurations",
             "convoy_duties",
             "convoy_duties_scope_promises",
             "convoy_features",

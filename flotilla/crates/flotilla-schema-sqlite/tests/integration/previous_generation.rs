@@ -1,7 +1,6 @@
 //! A store the previous generation wrote, before a lease stored its realisation and a convoy its
 //! held branches: its `vessel` table lacks `realisation` and keeps the retired `live_by_host`
-//! index, and it holds no `convoy_branches` table, nor the `convoy_configurations` a roll in place
-//! appends (#4957).
+//! index, and it holds no `convoy_branches` table.
 
 use flotilla_schema::Records;
 use flotilla_schema_sqlite::Store;
@@ -24,9 +23,7 @@ fn predate(conn: &Connection) {
          DELETE FROM codes WHERE kind = 've' AND field = 'realisation';
          CREATE INDEX \"vessel_live_by_host\" ON \"vessel\" (\"host\") WHERE \"state\" IN ('rq', 'rl', 'rg');
          DROP VIEW convoy_branches_view;
-         DROP TABLE convoy_branches;
-         DROP VIEW convoy_configurations_view;
-         DROP TABLE convoy_configurations;",
+         DROP TABLE convoy_branches;",
     )
     .expect("the previous generation's shape");
 }
@@ -37,11 +34,9 @@ fn predate(conn: &Connection) {
 #[hegel::test]
 fn a_store_the_previous_generation_wrote_opens_and_decodes(tc: hegel::TestCase) {
     let convoy = fixtures::convoy::generate(&tc, Pick::Draw);
-    let convoy = convoy.clone().with_spec(flotilla_state_machines::machines::convoy::ConvoySpec {
-        branches: Records::new(),
-        configurations: Records::new(),
-        ..convoy.spec().clone()
-    });
+    let convoy = convoy
+        .clone()
+        .with_spec(flotilla_state_machines::machines::convoy::ConvoySpec { branches: Records::new(), ..convoy.spec().clone() });
     let vessel = fixtures::vessel::generate(&tc, Pick::Draw);
     let vessel =
         vessel.clone().with_spec(flotilla_state_machines::machines::vessel::VesselSpec { realisation: None, ..vessel.spec().clone() });
@@ -61,6 +56,5 @@ fn a_store_the_previous_generation_wrote_opens_and_decodes(tc: hegel::TestCase) 
     assert_eq!(loaded_convoy.spec(), convoy.stamped(None, convoy_stamp.version).spec());
     assert_eq!(loaded_vessel.spec(), vessel.stamped(None, vessel_stamp.version).spec());
     assert!(loaded_convoy.spec().branches.is_empty());
-    assert!(loaded_convoy.spec().configurations.is_empty());
     assert_eq!(loaded_vessel.spec().realisation, None);
 }

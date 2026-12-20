@@ -14,7 +14,6 @@ Kind tables only; the shared tables are in `convoy.sql`.
 | `convoy_promises` | records | 12 | – | `convoy_promises_submissions` (records) | `by_label` (unique convoy, label) |
 | `convoy_promises_submissions` | records | 8 | – | – | `by_address` (address) |
 | `convoy_features` | child | 3 | – | – | – |
-| `convoy_configurations` | records | 7 | – | – | – |
 | `convoy_retired_duties` | state data | 2 | – | – | – |
 
 Tables wider than 30 columns:
@@ -56,4 +55,3 @@ Interned column domains:
 | `convoy_promises_submissions` | `address` | `ad` |
 | `convoy_promises_submissions` | `by_role` | `rl` |
 | `convoy_promises_submissions` | `by_seat` | `st` |
-| `convoy_configurations` | `workflow_ref` | `wf` |

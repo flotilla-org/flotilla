@@ -354,17 +354,6 @@ CREATE TABLE "convoy_features" (
   PRIMARY KEY ("convoy", "key"),
   FOREIGN KEY ("convoy") REFERENCES "convoy" ("id") ON DELETE CASCADE
 ) STRICT, WITHOUT ROWID;
-CREATE TABLE "convoy_configurations" (
-  "convoy" INTEGER NOT NULL,
-  "pos" INTEGER NOT NULL,
-  "version" INTEGER NOT NULL,
-  "workflow_ref" INTEGER NOT NULL REFERENCES "strings" ("id"),
-  "admission" BLOB NOT NULL REFERENCES "objects" ("hash"),
-  "kinds" BLOB NOT NULL REFERENCES "objects" ("hash"),
-  "changes" TEXT NOT NULL,
-  PRIMARY KEY ("convoy", "pos"),
-  FOREIGN KEY ("convoy") REFERENCES "convoy" ("id") ON DELETE CASCADE
-) STRICT, WITHOUT ROWID;
 CREATE TABLE "convoy_retired_duties" (
   "convoy" INTEGER NOT NULL,
   "value" INTEGER NOT NULL,
@@ -515,15 +504,6 @@ CREATE VIEW "convoy_features_view" AS SELECT
   "convoy_features"."key",
   (SELECT "name" FROM "codes" WHERE "kind" = 'cv' AND "field" = 'features.value' AND "code" = "convoy_features"."value") AS "value"
 FROM "convoy_features";
-CREATE VIEW "convoy_configurations_view" AS SELECT
-  "convoy_configurations"."convoy",
-  "convoy_configurations"."pos",
-  "convoy_configurations"."version",
-  (SELECT "s" FROM "strings" WHERE "id" = "convoy_configurations"."workflow_ref") AS "workflow_ref",
-  "convoy_configurations"."admission",
-  "convoy_configurations"."kinds",
-  "convoy_configurations"."changes"
-FROM "convoy_configurations";
 CREATE VIEW "convoy_retired_duties_view" AS SELECT
   "convoy_retired_duties"."convoy",
   "convoy_retired_duties"."value"

@@ -15,7 +15,6 @@ Kind tables only; the shared tables are in `fixtures.sql`.
 | `convoy_promises` | records | 12 | – | `convoy_promises_submissions` (records) | `by_label` (unique convoy, label) |
 | `convoy_promises_submissions` | records | 8 | – | – | `by_address` (address) |
 | `convoy_features` | child | 3 | – | – | – |
-| `convoy_configurations` | records | 7 | – | – | – |
 | `convoy_retired_duties` | state data | 2 | – | – | – |
 | `dossier` | root | 7 | – | `dossier_inputs` (child), `dossier_deliverables` (records) | – |
 | `dossier_inputs` | child | 5 | 3: `tag` 3 | `dossier_inputs_items` (child) | – |
@@ -85,7 +84,6 @@ Interned column domains:
 | `convoy_promises_submissions` | `address` | `ad` |
 | `convoy_promises_submissions` | `by_role` | `rl` |
 | `convoy_promises_submissions` | `by_seat` | `st` |
-| `convoy_configurations` | `workflow_ref` | `wf` |
 | `dossier_deliverables` | `label` | `lb` |
 | `dossier_deliverables` | `source_step` | `st` |
 | `dossier_deliverables_evidence` | `verdict_by` | `wr` |

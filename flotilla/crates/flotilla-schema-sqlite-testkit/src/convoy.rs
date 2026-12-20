@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use flotilla_schema::{Edge, Frozen, Records, State, Text, Timestamp};
 use flotilla_state_machines::{
     machines::convoy::{
-        Abandon, AbandonCause, AddSeat, AdmissionBytes, Authority, Configuration, Convoy, ConvoySpec, ConvoyState, ConvoyWorld, Declare, Deliver, Duty,
+        Abandon, AbandonCause, AddSeat, AdmissionBytes, Authority, Convoy, ConvoySpec, ConvoyState, ConvoyWorld, Declare, Deliver, Duty,
         DutyId, DutyScope, FailSeat, FeatureSource, HeldBranch, Keep, Link, LinkSource, MemoryConvoyWorld, Priority, Progress, Promise,
         PromiseId, PromiseKind, PromiseKinds, PromiseSource, Reassign, Reject, Rename, ReplaceSeat, Resupervise, Retire, RetireDuty,
         RetireSeat, Retract, Seat, SeatName, SubjectLink, Submission, Submit, Terms, Unlink,
@@ -138,12 +138,6 @@ pub fn spec(tc: &TestCase, pick: Pick) -> ConvoySpec {
         }),
         title: pick.nth(8).some(tc, SHAPES / 2).then(|| text(tc)).map(Text::from),
         started_by: super::agent_session::started_by(tc, pick.nth(9)),
-        configurations: records(tc, pick.nth(10), 2, |_| Configuration {
-            workflow_ref: name(tc).into(),
-            admission: Frozen::new(AdmissionBytes::new(name(tc).into_bytes())).expect("freeze"),
-            kinds: Frozen::new(PromiseKinds::default()).expect("freeze"),
-            changes: name(tc).into(),
-        }),
     }
 }
 
@@ -226,7 +220,6 @@ pub fn linking(subjects: impl IntoIterator<Item = flotilla_schema::Address>) -> 
         features: BTreeMap::new(),
         title: None,
         started_by: None,
-        configurations: Records::new(),
     };
     let open = ConvoyState::Open { retired_duties: BTreeSet::new() };
     resource(spec, State::new(open, Timestamp(0)))
@@ -349,7 +342,6 @@ impl Fixture for Resource<Convoy> {
             branches: self.spec().branches.clone(),
             seats: self.spec().seats.clone(),
             promises: self.spec().promises.clone(),
-            configurations: self.spec().configurations.clone(),
             ..drawn
         };
         self.clone().with_spec(spec)
@@ -359,8 +351,8 @@ impl Fixture for Resource<Convoy> {
         edge(tc, pick, self)
     }
 
-    /// Subject links, branches, seats, promises, configurations and each promise's submissions that
-    /// `before` lacks are stamped `version`.
+    /// Subject links, branches, seats, promises and each promise's submissions that `before` lacks are
+    /// stamped `version`.
     fn stamped(&self, before: Option<&Resource<Convoy>>, version: u64) -> Resource<Convoy> {
         let spec = self.spec();
         let before_spec = before.map(Resource::spec);
@@ -371,7 +363,6 @@ impl Fixture for Resource<Convoy> {
             submissions: stamp_flat(&promise.submissions, before.map(|before| &before.submissions), version),
             ..promise.clone()
         });
-        let configurations = stamp_flat(&spec.configurations, before_spec.map(|before| &before.configurations), version);
-        self.clone().with_spec(ConvoySpec { subjects, branches, seats, promises, configurations, ..spec.clone() })
+        self.clone().with_spec(ConvoySpec { subjects, branches, seats, promises, ..spec.clone() })
     }
 }

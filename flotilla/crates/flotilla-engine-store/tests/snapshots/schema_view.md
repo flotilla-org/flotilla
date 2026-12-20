@@ -15,7 +15,6 @@ Kind tables only; the shared tables are in `message.sql`.
 | `convoy_promises` | records | 12 | – | `convoy_promises_submissions` (records) | `by_label` (unique convoy, label) |
 | `convoy_promises_submissions` | records | 8 | – | – | `by_address` (address) |
 | `convoy_features` | child | 3 | – | – | – |
-| `convoy_configurations` | records | 7 | – | – | – |
 | `convoy_retired_duties` | state data | 2 | – | – | – |
 | `message` | root | 25 | 6: `expectation` 2, `reason` 4 | `message_references` (child) | `by_inbox` (inbox, state, admitted_seq), `delivered_by_inbox` (inbox, delivered_at), `settled_by_inbox` (inbox, state_since), `deadline` (deadline), `by_reply` (in_reply_to), `by_supersedes` (supersedes) |
 | `message_references` | child | 5 | – | – | – |
@@ -66,7 +65,6 @@ Interned column domains:
 | `convoy_promises_submissions` | `address` | `ad` |
 | `convoy_promises_submissions` | `by_role` | `rl` |
 | `convoy_promises_submissions` | `by_seat` | `st` |
-| `convoy_configurations` | `workflow_ref` | `wf` |
 | `message` | `sender` | `ad` |
 | `message` | `inbox` | `ad` |
 | `message` | `expectation_condition` | `ad` |
