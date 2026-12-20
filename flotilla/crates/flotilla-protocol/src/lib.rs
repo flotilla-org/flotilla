@@ -164,6 +164,11 @@ pub struct CallerCrew {
     pub crew_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_session: Option<String>,
+    /// What this crew records as a starter (#4959), as the host the crew called read it from the
+    /// crew's AgentSession. Only a host forwarding a call on the crew's behalf carries it, since
+    /// the home it calls does not hold the crew's session. Any other caller's is never read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by: Option<crate::StartedBy>,
 }
 
 impl fmt::Display for CommandCaller {

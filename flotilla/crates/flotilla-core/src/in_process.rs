@@ -3581,17 +3581,34 @@ impl InProcessDaemon {
     }
 
     /// `command` with the convoy start's starter as its caller makes it (#4959): a crew's own
-    /// session and thread; kept as given when a host forwards the command, since the router at
-    /// the host the caller called stamps it before forwarding; cleared for anyone else, whose
-    /// start records none. A client's own `started_by` never survives: the host it calls clears it.
+    /// session and thread; cleared for anyone else, whose start records none. A host forwarding
+    /// the command is trusted: the intent's starter, which the router at the host the caller
+    /// called stamped before forwarding a command, else the starter that host read for the crew it
+    /// acts for ([`Self::on_behalf_of`]), as a forwarded verb carries it. A client's own
+    /// `started_by` never survives: the host it calls clears it.
     pub async fn with_starter(&self, mut command: Command, caller: Option<&flotilla_protocol::CommandCaller>) -> Command {
         let CommandAction::ConvoyStart { intent } = &mut command.action else { return command };
         intent.started_by = match caller {
-            Some(caller) if caller.host.is_some() => intent.started_by.take(),
+            Some(caller) if caller.host.is_some() => {
+                intent.started_by.take().or_else(|| caller.crew.as_ref().and_then(|crew| crew.started_by.clone()))
+            }
             Some(flotilla_protocol::CommandCaller { crew: Some(crew), .. }) => self.starter(&crew.crew_id).await,
             _ => None,
         };
         command
+    }
+
+    /// `caller` as a call this host forwards on its behalf names it (#4959): a crew this host
+    /// authenticated carries the starter read from its session here, since the home called does
+    /// not hold it. A host's caller, forwarded on, keeps what that host read.
+    pub async fn on_behalf_of(&self, caller: &flotilla_protocol::CommandCaller) -> flotilla_protocol::CommandCaller {
+        let mut caller = caller.clone();
+        if caller.host.is_none() {
+            if let Some(crew) = caller.crew.as_mut() {
+                crew.started_by = self.starter(&crew.crew_id).await;
+            }
+        }
+        caller
     }
 
     /// What crew session `crew_id` records as a starter: none when it is not identified yet, or

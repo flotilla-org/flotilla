@@ -1667,6 +1667,7 @@ mod tests {
                 role: "coder".into(),
                 crew_id: format!("crew-{n}"),
                 terminal_session: None,
+                started_by: None,
             }),
             ..user()
         }
