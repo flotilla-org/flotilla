@@ -9,6 +9,7 @@ struct StripLight { float4 center, across, radiance; }
 struct SceneLighting { uint strips, fill, vehicles, sky; }
 static const uint CANYON_SKY = 1u;
 static const uint SEA_SKY = 2u;
+static const uint ALPINE_SKY = 3u;
 struct Frame {
     Transform camera, inverseCamera, light;
     float4 eye; // w = hardware sRGB
@@ -27,7 +28,7 @@ struct Frame {
     float4 lateral;
     float4 livery[2];
     float4 surface[2];
-    float4 detail[2];
+    float4 detail[2]; // xy = pigment, detail[0].zw = filtered pool reflections, contour
     float4 grade;
     float4 equipmentFinish;
 }
@@ -44,6 +45,9 @@ struct RoadVehicle { float4 center, axle; }
 [[vk::binding(1,1)]] Texture2D<float4> image; // mirror or resolved scene
 [[vk::binding(2,1)]] Texture2D<float4> bottom;
 bool water(float kind) { return abs(kind-1.)<.5; }
+// Alpine's shallow ford uses the shared planar capture at a raised datum.
+// Other scenes place their reflecting plane at zero.
+float waterline() { return frame.lighting.sky==ALPINE_SKY ? .60 : 0.; }
 struct Surface {
     float4 clip:SV_Position;
     float4 point:TEXCOORD0;
@@ -167,7 +171,7 @@ Surface projectSolid(float4 point:TEXCOORD0,float4 normal:TEXCOORD1,float4 paint
 Surface projectMirror(float4 point:TEXCOORD0,float4 normal:TEXCOORD1,float4 paint:TEXCOORD2,Placement pose) {
     Surface s=projectWorld(point,normal,paint,pose);
     point=s.point;
-    s.clip=frame.camera.apply(float4(point.x,-point.y,point.z,1.));
+    s.clip=frame.camera.apply(float4(point.x,2.*waterline()-point.y,point.z,1.));
     if(water(point.w)) s.clip=float4(0,0,-1,1);
     return s;
 }
@@ -177,6 +181,13 @@ ScreenPoint screen(uint id:SV_VertexID) {
     ScreenPoint s;
     s.ndc=float2(float((id<<1u)&2u),float(id&2u))*2.-1.;
     s.clip=float4(s.ndc,1.,1.);
+    return s;
+}
+
+[shader("vertex")]
+ScreenPoint screenFar(uint id:SV_VertexID) {
+    ScreenPoint s=screen(id);
+    s.clip.z=0.;
     return s;
 }
 
@@ -242,6 +253,12 @@ float3 environmentClear(float3 ray,float roughness) {
 }
 float3 environment(float3 ray,float roughness) {
     let clear=environmentClear(ray,roughness);
+    if(frame.lighting.sky==ALPINE_SKY) {
+        let haze=exp(-4.6*abs(ray.y));
+        let glow=pow(saturate(dot(ray,frame.sun.xyz)),9.);
+        let daylight=lerp(float3(.045,.17,.44),float3(.69,.86,1.04),haze);
+        return daylight+float3(1.35,1.02,.62)*glow+float3(.14,.1,.06)*clear;
+    }
     if(frame.lighting.sky==SEA_SKY) return seaSky(ray,roughness,clear);
     return clear;
 }
@@ -329,6 +346,12 @@ float visibility(float3 p,float3 n) {
 }
 
 float3 mist(float3 color,float3 delta) {
+    if(frame.lighting.sky==ALPINE_SKY) {
+        let range=length(delta);
+        let air=atmosphere(-normalize(delta));
+        let transmittance=exp(-range*float3(.012,.009,.006)*(1.-exp(-.045*range)));
+        return lerp(air,color,transmittance);
+    }
     return lerp(atmosphere(-normalize(delta)),color,exp(-.00031*dot(delta,delta)));
 }
 
@@ -439,6 +462,8 @@ float3 ringLight(float3 p,float3 n) {
     return float3(.15,.86,1.)*energy*(.32+.68*abs(n.y));
 }
 
+#include "shaders/mineral.slang"
+
 float3 shadeMaterial(Surface s,float3 eye,float4 bounce) {
     let p=s.point.xyz;
     let v=normalize(eye-p);
@@ -449,6 +474,10 @@ float3 shadeMaterial(Surface s,float3 eye,float4 bounce) {
     float rough=clamp(s.normal.w,.12,1.);
     float3 paint=s.paint.rgb;
     float access=1.-s.transfer.a;
+    if(abs(tag-24.5)<.75) {
+        let footprint=frame.motion.w/max(.00001,s.clip.w*max(.15,dot(n,v)));
+        mineralSurface(p,footprint,tag>24.5,paint,n,rough);
+    }
     if(abs(tag+4.5)<.75 && abs(s.station.x)<4.5) {
         if(frame.lighting.vehicles!=0u) access=roadSky(frame.course.z<0. ? p.xz : s.station);
         // Wheel polish runs with the road. Integrate out aggregate that
@@ -562,8 +591,12 @@ float3 shadeMaterial(Surface s,float3 eye,float4 bounce) {
     let diffuse=material.diffuse;
     // Rigid part transport modulates only indirect light. Preserve
     // incoming sunshine, lamp emission and moving shadow visibility.
-    float3 color=diffuse*ambient*(access+.52*s.transfer.rgb)+paint*(custom ? 0. : s.paint.w);
-    color+=float3(2.3,1.32,.75)*shadow*nl*((1.-f)*diffuse+f*min(spec,80.));
+    // On the alpine floor paint.w carries signed focused light from the
+    // surface field. Keep ambient light, shadowing and reflections separate.
+    let floorLight=frame.lighting.sky==ALPINE_SKY && abs(tag-24.)<.5;
+    float3 color=diffuse*ambient*(access+.52*s.transfer.rgb)+paint*(custom || floorLight ? 0. : s.paint.w);
+    let beam=floorLight ? clamp(1.+4.*s.paint.w,.15,4.) : 1.;
+    color+=float3(2.3,1.32,.75)*shadow*nl*beam*((1.-f)*diffuse+f*min(spec,80.));
     let r=reflect(-v,n);
     let env=environment(r,rough)+float3(.16,.75,1.3)*pow(saturate(dot(r,normalize(float3(1.,.5,-.2)))),10.);
     color+=access*lerp(env,bounce.rgb,bounce.a)*reflectedRay(material,nv)*(1.-.88*rough);
@@ -592,14 +625,20 @@ float3 shadeMaterial(Surface s,float3 eye,float4 bounce) {
 
 [shader("fragment")]
 float4 mirrored(Surface s):SV_Target {
-    if(s.point.y<0.) discard;
-    let eye=frame.eye.xyz*float3(1,-1,1);
+    if(s.point.y<waterline()) discard;
+    let eye=frame.eye.xyz*float3(1,-1,1)+float3(0.,2.*waterline(),0.);
     return float4(mist(solid(s,eye),eye-s.point.xyz),1.);
 }
 [shader("fragment")]
 float4 submerged(Surface s):SV_Target {
     // Keep the dry half of the lane in the refraction buffer. Filtering
     // across zero depth must fetch the adjacent road, never clear black.
+    let depth=waterline()-s.point.y;
+    if(frame.lighting.sky==ALPINE_SKY) {
+        // Permit the thin margin of a crest. Never refract a dry foreground object.
+        if(depth<-.016) discard;
+        return float4(solid(s,frame.eye.xyz),depth);
+    }
     if(s.point.y>0. && !(abs(s.point.w+4.)<.5 && abs(s.station.x)<4.6)) discard;
     return float4(solid(s,frame.eye.xyz),-s.point.y);
 }
@@ -680,15 +719,31 @@ float4 shade(Surface s):SV_Target {
     let delta=frame.eye.xyz-p;
     // Resolved alpha carries inverse clip W for moving scenery. Cars and
     // droplets stay sharp even where a gate crosses their silhouette.
-    if(!water(s.point.w)) return float4(aerial(mist(solid(s,frame.eye.xyz),delta),p),abs(s.point.w-5.)<.5?s.clip.w:0.);
+    if(!water(s.point.w)) {
+        // Positive inverse W enables the course shutter. Stationary solids
+        // carry negative inverse W only for the contour experiment.
+        let depth=abs(s.point.w-5.)<.5 ? s.clip.w : (frame.detail[0].w>.5 ? -s.clip.w : 0.);
+        return float4(aerial(mist(solid(s,frame.eye.xyz),delta),p),depth);
+    }
     let v=normalize(delta);
-    let t=frame.motion.x;
+    let ford=frame.lighting.sky==ALPINE_SKY;
+    let t=ford ? s.paint.x : frame.motion.x;
     let q=s.station+float2(0.,t*frame.motion.y);
     let footprint=max(length(ddx(q)),length(ddy(q)));
-    let ripple=sin(q*float2(15.,23.)+sin(q.yx*9.+t)+2.*sin(q*5.+q.yx*3.-t)+2.*t);
+    let clock=ford ? .78539816*t : t;
+    let ripplePhase=q*float2(15.,23.)+sin(q.yx*9.+clock)+2.*sin(q*5.+q.yx*3.-clock)+2.*clock;
+    let ripple=sin(ripplePhase);
     let tyreWake=frame.lighting.vehicles!=0u && frame.motion.y>0.;
     let sea=s.point.w<.94;
     float2 slope=.018*ripple;
+    if(ford) {
+        // Advect two bands of capillary detail, filtered to the lens footprint.
+        // Integer cycles per 8 second loop keep all cameras and replays in phase.
+        let phase=float2(dot(q,float2(65.,43.)),dot(q,float2(-122.,87.)));
+        let fade=1.-smoothstep(float2(.009,.005),float2(.042,.02),footprint);
+        slope=.009*ripple*(1.-smoothstep(.04,.15,footprint))
+              +(.012+.026*s.normal.w)*sin(phase+float2(-17.,27.)*(t*.78539816)+ripple)*fade;
+    }
     if(sea) {
         slope*=1.-smoothstep(.035,.14,footprint);
         let warp=sin(q.x*float3(.63,-.51,.37)+q.y*float3(-.42,.84,.96)-t*float3(2.,2.3,2.5));
@@ -706,34 +761,50 @@ float4 shade(Surface s):SV_Target {
         slope+=float2(.89,.46)*.061*tilt.x+float2(-.87,.49)*.037*tilt.y;
     }
     let n=normalize(s.normal.xyz+float3(slope.x,0.,slope.y));
-    let r=reflect(-v,n);
-    let uv=project(float3(p.x,0.,p.z));
-    let bend=frame.camera.apply(float4(n.x,0.,n.z,0.));
+    // Only filter reflection. The caustic Jacobian below needs the original
+    // normal, independent of screen-space derivatives of the ripple phase.
+    float3 specularNormal=n;
+    float rayVariance=0.;
+    if(frame.detail[0].z>0. && !sea && !tyreWake && s.point.w<=1.125) {
+        // Gaussian with the pixel box's second moment (1/12 per axis).
+        let dx=ddx(ripplePhase);
+        let dy=ddy(ripplePhase);
+        let response=exp(-(dx*dx+dy*dy)/24.);
+        let resolved=slope*response;
+        specularNormal=normalize(s.normal.xyz+float3(resolved.x,0.,resolved.y));
+        // Each sinusoid has variance A²/2. Average the missing energy over
+        // both axes and double the angle for the reflected ray.
+        rayVariance=.018*.018*max(0.,2.-dot(response,response));
+    }
+    let r=reflect(-v,specularNormal);
+    let uv=project(float3(p.x,waterline(),p.z));
+    let bend=frame.camera.apply(float4(specularNormal.x,0.,specularNormal.z,0.));
     float2 mirrorUV=uv+bend.xy*float2(.028,-.028);
-    if(tyreWake || sea) {
+    if(tyreWake || sea || ford) {
         // Approximate a short ray near the hull or tyre in the reflected camera.
         // With a flat surface at zero this projects to the original pixel.
         let target=p+r*.52;
-        mirrorUV=project(float3(target.x,-target.y,target.z));
+        mirrorUV=project(float3(target.x,2.*waterline()-target.y,target.z));
     }
     float4 reflected=image.SampleLevel(linearClamp,mirrorUV,0.);
-    if(tyreWake || sea) reflected*=screenCoverage(mirrorUV);
+    if(tyreWake || sea || ford) reflected*=screenCoverage(mirrorUV);
     // Tiny changes in the reflected normal sweep the horizon across
     // many cloud cells. Filter the cloud layer without widening the sun.
-    let skyLight=frame.lighting.sky==SEA_SKY ? seaSky(r,.55,environmentClear(r,0.)) : skyline(r,0.);
-    let reflection=reflected.rgb+(1.-reflected.a)*skyLight;
+    let skyLight=frame.lighting.sky==SEA_SKY ? seaSky(r,.55,environmentClear(r,0.)) : skyline(r,sqrt(rayVariance));
+    let reflection=reflected.rgb+(1.-reflected.a)*(ford ? environment(r,.1) : skyLight);
     let lanes=s.point.w>1.125;
     let entry=bottom.SampleLevel(linearClamp,lanes ? project(p) : uv,0.);
     let depth=entry.a;
+    let height=depth+(p.y-waterline());
     let path=refract(-v,n,.75);
-    let distanceInWater=max(0.,depth+p.y)/max(.35,-path.y);
+    let distanceInWater=max(0.,height)/max(.35,-path.y);
     let exitUV=project(p+path*distanceInWater);
     let exitSample=bottom.SampleLevel(linearClamp,exitUV,0.);
     // A screen-space ray can miss at a shoreline. Fall back to the entry texel.
     let bed=lerp(entry,exitSample,smoothstep(0.,.045,exitSample.a));
     // A shrinking footprint concentrates the same incident light on less floor.
     let light=refract(-frame.sun.xyz,n,.75);
-    let hit=p.xz+light.xz*(depth+p.y)/max(.3,-light.y);
+    let hit=p.xz+light.xz*height/max(.3,-light.y);
     let focus=clamp(area(p.xz)/max(.00000001,area(hit)),.15,6.);
     let sun=visibility(p,n);
     let through=exp(-distanceInWater*float3(5.,1.94,1.36));
@@ -743,12 +814,28 @@ float4 shade(Surface s):SV_Target {
     if(tyreWake || sea) transmission=lerp(scatter,transmission,screenCoverage(exitUV));
     let fresnel=.021+.979*pow(1.-saturate(dot(v,n)),5.);
     let f=lerp(fresnel,1.,.47*reflected.a*(1.-saturate(dot(v,n))));
-    let glint=pow(saturate(dot(r,frame.sun.xyz)),460.)*sun;
+    // Broaden the cosine lobe and keep its hemispherical integral fixed.
+    let exponent=460./(1.+460.*rayVariance);
+    let glint=pow(saturate(dot(r,frame.sun.xyz)),exponent)*sun*((exponent+1.)/461.);
     float3 color=lerp(transmission,reflection,f)+float3(4.,2.,.8)*glint;
     // Resolve the thin film against the actual road lighting. Capillary
     // ripples, focused light and the planar reflection build up together.
     if(lanes) color=lerp(entry.rgb,color,smoothstep(0.,.048,depth+p.y));
-    color=lerp(color,s.paint.rgb*(.8+sun),saturate(s.paint.w*1.42));
+    if(ford) {
+        // Beer-Lambert attenuation in metres. The bottom and wheel contact
+        // patches come from the same rendered geometry as the main pass.
+        let teal=float3(.012,.148,.142)*(.46+.54*sun);
+        // Water paint.y indicates an already focused refraction capture.
+        let lightGain=s.paint.y>.5 ? 1. : 1.+.36*(min(focus,3.)-1.)*sun;
+        let floorColor=bed.rgb*(.74*lightGain);
+        let transmitted=lerp(teal,floorColor,exp(-distanceInWater*float3(15.,6.,5.)));
+        // At the bank the wet film resolves to the unbent bed. Where the
+        // refracted ray leaves the capture use its entry sample instead.
+        let nearBed=entry.rgb*.81;
+        let film=lerp(nearBed,transmitted,screenCoverage(exitUV)*smoothstep(0.,.023,height));
+        let glossy=lerp(film,reflection,(.12+.88*f)*smoothstep(-.003,.012,height));
+        color=glossy+float3(3.2,2.8,2.25)*glint;
+    } else color=lerp(color,s.paint.rgb*(.8+sun),saturate(s.paint.w*1.42));
     if(s.normal.w>.001) {
         // Resolve the larger cavities first. Below a pixel, converge on
         // their average coverage instead of sparkling in the distance.
@@ -776,7 +863,32 @@ float4 shade(Surface s):SV_Target {
     return float4(aerial(mist(color,delta),p),0.);
 }
 
-float4 develop(float2 ndc) {
+float3 celLight(float3 color) {
+    let y=max(dot(color,float3(.2126,.7152,.0722)),0.);
+    let width=clamp(.55*fwidth(y),.005,.16);
+    let edges=float4(.045,.135,.31,.68);
+    let coverage=smoothstep(edges-width,edges+width,float4(y));
+    let bands=.016+dot(coverage,float4(.063,.127,.234,.49));
+    let ink=lerp(float3(.48,.72,1.),float3(1.),coverage.y);
+    let paint=color*(bands/max(y,.016))*ink;
+    return lerp(color,paint,.87*(1.-smoothstep(.95,1.7,y)));
+}
+
+float silhouette(float2 uv,float center) {
+    let dx=float2(frame.motion.z*1.2,0.);
+    let dy=float2(0.,frame.motion.w*1.2);
+    float2 lo=abs(float2(image.SampleLevel(linearClamp,uv-dx,0.).a,image.SampleLevel(linearClamp,uv-dy,0.).a));
+    float2 hi=abs(float2(image.SampleLevel(linearClamp,uv+dx,0.).a,image.SampleLevel(linearClamp,uv+dy,0.).a));
+    // Inverse W varies linearly along a projected plane. Compare opposing
+    // slopes so a foreshortened road stays clean until its orientation changes.
+    let scale=max(max(lo,hi),float2(max(center,.0001)));
+    let crease=abs(lo+hi-2.*center)/scale;
+    let peak=max(crease.x,crease.y);
+    let coverage=smoothstep(.001,.009,max(scale.x,scale.y));
+    return smoothstep(.007,.14,peak)*coverage*(center>0. ? .94 : .60);
+}
+
+float4 develop(float2 ndc, bool cel) {
     let uv=(ndc*float2(.5,-.5)+.5)*frame.crop.xy+frame.crop.zw;
     let pixel=image.SampleLevel(linearClamp,uv,0.);
     float3 scene=pixel.rgb;
@@ -820,19 +932,24 @@ float4 develop(float2 ndc) {
             let tap=(i==0 && j==0) ? pixel.rgb : image.SampleLevel(linearClamp,uv+float2(i,j)*frame.motion.zw*2.,0.).rgb;
             glow+=max(tap-.72,0.)*float((3-abs(i))*(3-abs(j)));
         }
+    if(cel) scene=celLight(scene);
     float3 hdr=scene+glow*(.34/81.);
     if(frame.grade.w<1.) {
         let y=dot(hdr,float3(.2126,.7152,.0722));
         hdr=frame.grade.rgb*lerp(float3(y),hdr,frame.grade.w);
     }
+    if(frame.detail[0].w>.5)
+        hdr=lerp(hdr,float3(.005,.004,.013),silhouette(uv,abs(pixel.a)));
     return display(hdr);
 }
 
 [shader("fragment")]
-float4 finish(float2 ndc:TEXCOORD0):SV_Target { return develop(ndc); }
+float4 finish(float2 ndc:TEXCOORD0):SV_Target { return develop(ndc,false); }
 
 [shader("fragment")]
-float4 reveal(float2 ndc:TEXCOORD0):SV_Target {
+float4 finishCel(float2 ndc:TEXCOORD0):SV_Target { return develop(ndc,true); }
+
+float4 apertureView(float2 ndc,bool cel) {
     let aspect=frame.optics.z;
     let p=(ndc-frame.aperture.zw)*float2(aspect,1.);
     float radius=length(p)*rsqrt(1.+aspect*aspect);
@@ -847,10 +964,16 @@ float4 reveal(float2 ndc:TEXCOORD0):SV_Target {
     let feather=max(fwidth(delta),1e-6);
     if(frame.aperture.x<0.) {
         if(delta < -4.*feather) discard;
-        return develop(ndc);
+        return develop(ndc,cel);
     }
     if(delta>feather) discard;
-    return float4(develop(ndc).rgb,1.-smoothstep(-feather,feather,delta));
+    return float4(develop(ndc,cel).rgb,1.-smoothstep(-feather,feather,delta));
 }
+
+[shader("fragment")]
+float4 reveal(float2 ndc:TEXCOORD0):SV_Target { return apertureView(ndc,false); }
+
+[shader("fragment")]
+float4 revealCel(float2 ndc:TEXCOORD0):SV_Target { return apertureView(ndc,true); }
 
 #include "study.slang"

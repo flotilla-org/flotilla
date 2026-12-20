@@ -332,6 +332,9 @@ impl World {
         out.mesh.placements.clear();
         out.mesh.panel_contacts = PanelContacts::default();
         out.mesh.alternate_stations = false;
+        out.mesh.discs.samples.clear();
+        out.mesh.discs.proxy = 0..0;
+        out.mesh.gravel.anchors.clear();
         out.mesh.vertices.clear();
         out.mesh.indices.clear();
         out.mesh.water_indices = 0..0;

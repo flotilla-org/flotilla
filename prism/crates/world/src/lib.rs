@@ -44,6 +44,7 @@ pub enum Sky {
     Clear = 0,
     Canyon = 1,
     Sea = 2,
+    Alpine = 3,
 }
 
 /// A ground occluder and rear light source. Independent of reflection cameras.
@@ -127,11 +128,42 @@ impl Clone for Assembly {
     }
 }
 
+pub const GRAVEL_LAYERS: [(f32,i32);5] = [(2.,19),(0.43,22),(0.102,16),(0.024,14),(0.006,12)];
+
+#[repr(C)]
+#[derive(Clone,Copy,Debug,PartialEq,bytemuck::Pod,bytemuck::Zeroable)]
+pub struct GrainAnchor {
+    pub centre: [f32;4],
+    pub cell: [i32;4],
+}
+#[derive(Default,Debug,PartialEq)]
+pub struct GravelPatch {
+    pub eye: [f32;2],
+    pub anchors: Vec<GrainAnchor>,
+}
+
 pub type Assemblies = prism_core::instances::Instances<Assembly>;
 pub type Emitters = prism_core::instances::Instances<StripLight>;
 
+/// World-space sample with radius in metres and signed curvature in inverse metres.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Disc {
+    pub centre: [f32; 4],
+    pub facing: [f32; 4],
+    pub tint: [f32; 4],
+}
+#[derive(Default, Debug, PartialEq)]
+pub struct DiscSet {
+    pub samples: Vec<Disc>,
+    /// Equivalent triangles retained for light and reflection views and fallback.
+    pub proxy: std::ops::Range<u32>,
+}
+
 #[derive(Default, Debug, PartialEq)]
 pub struct Mesh {
+    pub discs: DiscSet,
+    pub gravel: GravelPatch,
     pub assemblies: Assemblies,
     pub articulation: Option<std::sync::Arc<Articulation>>,
     pub palette: Vec<JointPose>,
@@ -152,7 +184,7 @@ pub struct Mesh {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
     /// Convex tinted shells, sharing vertex storage with the opaque body.
-    glazing: Vec<u32>,
+    pub glazing: Vec<u32>,
     rigid: Vec<Rigid>,
     trackside: Vec<Rigid>,
     #[cfg(feature = "water")]
@@ -369,7 +401,7 @@ mod render;
 #[cfg(feature = "pass-timing")]
 pub mod timing;
 pub use rail::{Course, Matter, ShellAnchor, TILE_BYTES};
-pub use render::{Aperture, Composition, Renderer, ViewFinish};
+pub use render::{Aperture, Composition, Renderer, ViewFinish, ViewRole};
 
 /// Shared by the sun disc, specular highlights and the shadow projector.
 #[derive(Clone, Copy)]

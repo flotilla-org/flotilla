@@ -9,6 +9,7 @@ pub(super) struct Adaptive {
     policy: Policy,
     limit: u32,
     trace: bool,
+    meter_only: Option<String>,
     latest: Option<(u64, f32, u32)>,
 }
 
@@ -82,13 +83,16 @@ impl Adaptive {
             policy: Policy::new(hz),
             limit: d.limits().max_texture_dimension_2d,
             latest: None,
+            meter_only: std::env::var("ORBIT_PRISM_METER_ONLY").ok().filter(|s| matches!(s.as_str(), "1" | "primary" | "world" | "reflection" | "gravel")),
             trace: std::env::var_os("ORBIT_PRISM_BUDGET_TRACE").is_some(),
         })
     }
 
     pub(super) fn begin(&mut self, d: &Device, e: &mut CommandEncoder) {
         if let Some(ms) = self.meter.poll(d) {
-            self.policy.observe(ms);
+            if self.meter_only.is_none() {
+                self.policy.observe(ms);
+            }
             let sample = self.latest.map_or(1, |(n, _, _)| n + 1);
             self.latest = Some((sample, ms, self.policy.eighths));
             if self.trace {
@@ -102,16 +106,39 @@ impl Adaptive {
         self.meter.begin(e);
     }
 
+    /// A held snapshot still renders its lenses. Only the full diagnostic
+    /// meter samples it. Keep resolution feedback on simulation ticks.
+    pub(super) fn begin_held(&mut self, d: &Device, e: &mut CommandEncoder) {
+        if self.sealed && self.meter_only.as_deref() == Some("1") {
+            self.begin(d, e);
+        }
+    }
+
     pub(super) fn reading(&self) -> Option<(u64, f32, u32)> {
         self.latest
+    }
+
+    pub(super) fn tag(&mut self, draw: u64) -> u64 {
+        // Redrawing a held snapshot must not relabel its pending queries.
+        if !self.sealed {
+            self.meter.tag(draw);
+        }
+        self.meter.last_origin()
     }
 
     pub(super) fn seal(&mut self) {
         self.sealed = true;
     }
 
-    pub(super) fn mark(&mut self) -> Option<RenderPassTimestampWrites<'_>> {
-        if self.sealed {
+    pub(super) fn mark(&mut self, label: &str, secondary: bool) -> Option<RenderPassTimestampWrites<'_>> {
+        if label == "Prism composite" && self.meter_only.as_deref() != Some("1") { return None; }
+        if self.sealed || match self.meter_only.as_deref() {
+            Some("gravel") => label != "Prism gravel",
+            Some("primary") => secondary,
+            Some("reflection") => secondary || label != "Prism reflection",
+            Some("world") => secondary || label != "Prism world",
+            _ => false,
+        } {
             return None;
         }
         self.meter.mark()

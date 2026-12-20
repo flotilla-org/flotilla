@@ -10,9 +10,11 @@ for variant in world plain; do
   if [[ $variant == world ]]; then equipment=1; fi
   "$compiler" src/world.slang -DPRISM_EQUIPMENT=$equipment -target wgsl \
   -entry projectFacing -entry captureFacing -entry projectMirror -entry mirrored -entry innerReflection -entry outerReflection -entry projectSolid -entry submerged \
-  -entry finish -entry reveal -entry sunlight -entry projectWorld -entry innerPane -entry outerPane -entry shade -entry screen -entry sky -entry study \
+  -entry finish -entry reveal -entry finishCel -entry revealCel -entry sunlight -entry projectWorld -entry innerPane -entry outerPane -entry shade -entry screen -entry screenFar -entry sky -entry study \
   -line-directive-mode none -o "src/$variant.wgsl"
 perl -0777 -pi -e 's/\n+\z/\n/' "src/$variant.wgsl"
+  "$compiler" src/surfel.slang -DPRISM_EQUIPMENT=$equipment -target wgsl -entry screen -entry developDisc -line-directive-mode none -o "src/surfel-$variant.wgsl"
+  perl -0777 -pi -e 's/\n+\z/\n/' "src/surfel-$variant.wgsl"
 done
 "$compiler" src/guide.slang -DPRISM_EQUIPMENT=1 -target wgsl \
   -entry guide -line-directive-mode none -o src/guide.wgsl

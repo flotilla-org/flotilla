@@ -23,6 +23,8 @@ bells = ["water"]
 soundstage = ["water"]
 clay = []
 pass-timing = []
+wide-topology-probe = []
+prefix-topology-probe = []
 
 [[test]]
 name = "circuit"

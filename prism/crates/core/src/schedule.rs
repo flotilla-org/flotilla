@@ -9,6 +9,7 @@ struct Phase {
 pub struct Schedule<const N: usize> {
     hz: [u32; N],
     phase: [Option<Phase>; N],
+    advance_us: [u32; N],
     last_us: Option<u64>,
 }
 
@@ -18,13 +19,21 @@ impl<const N: usize> Schedule<N> {
         Self {
             hz: hz.map(|rate| rate.min(1_000_000)),
             phase: [None; N],
+            advance_us: [0; N],
             last_us: None,
         }
     }
 
+    /// Shift periodic deadlines earlier, modulo each period. The first
+    /// observation still initializes all enabled outputs immediately.
+    pub fn staggered(hz: [u32; N], advance_us: [u32; N]) -> Self {
+        Self { advance_us, ..Self::new(hz) }
+    }
+
     /// Start every visible observer afresh, e.g. on a seek to a new epoch.
     pub fn reset(&mut self) {
-        *self = Self::new(self.hz);
+        self.phase.fill(None);
+        self.last_us = None;
     }
 
     /// Invalid edits leave the running schedule untouched.
@@ -51,17 +60,19 @@ impl<const N: usize> Schedule<N> {
                 self.phase[i] = None;
                 return false;
             }
+            let rate = u128::from(hz);
+            let advance = (u128::from(self.advance_us[i]) * rate) % 1_000_000;
             let Some(phase) = &mut self.phase[i] else {
                 self.phase[i] = Some(Phase {
                     start_us: now_us,
-                    slot: 0,
+                    slot: (advance + rate - 1) / 1_000_000,
                 });
                 return true;
             };
             // Invert floor(slot * 1_000_000 / hz) relative to the first
             // observation. Rounding individual periods would accumulate drift.
             let elapsed = u128::from(now_us - phase.start_us);
-            let slot = ((elapsed + 1) * u128::from(hz) - 1) / 1_000_000;
+            let slot = ((elapsed + 1) * rate + advance - 1) / 1_000_000;
             let due = slot != phase.slot;
             phase.slot = slot;
             due
@@ -116,5 +127,25 @@ mod tests {
         assert!(s.rebind(1, 5));
         assert_eq!(s.due(100_000, [true, true]), [true, false]);
         assert_eq!(s.due(250_000, [true, true]), [true, true]);
+    }
+}
+
+#[test]
+fn stagger_preserves_rates_and_restarts_together() {
+    let rates = [60, 30, 15, 2];
+    for fps in [60, 100, 120] {
+        let mut s = Schedule::staggered(rates, [0, 12000, 28000, 29000]);
+        for epoch in [5, 0] {
+            let mut totals = [0; 4];
+            assert_eq!(s.due(epoch, [true; 4]), [true; 4]);
+            for tick in 1..=fps * 10 {
+                let due = s.due(epoch + tick * 1_000_000 / fps, [true; 4]);
+                assert!(due.iter().filter(|&&v| v).count() <= if fps == 60 { 3 } else { 2 });
+                for (n, on) in totals.iter_mut().zip(due) {
+                    *n += u32::from(on);
+                }
+            }
+            assert_eq!(totals, rates.map(|r| r * 10));
+        }
     }
 }

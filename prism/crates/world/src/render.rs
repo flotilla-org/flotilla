@@ -1,4 +1,5 @@
 use crate::{Camera, Mesh, Vertex};
+mod topology;
 use glam::{camera::lh, Vec3};
 use wgpu::*;
 
@@ -53,6 +54,8 @@ struct FluidPasses {
     mist: [Pass; 2],
 }
 
+mod grit;
+mod surfel;
 mod shadows;
 mod plan;
 #[cfg(test)]
@@ -60,10 +63,25 @@ mod resolve_test;
 #[cfg(all(test, feature = "performance"))]
 mod race_test;
 use plan::{Step, WaterTargets};
+mod depth;
 mod adaptive;
+mod composite;
 use shadows::bindings;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewRole {
+    Primary,
+    Observer,
+}
+
+impl Pass {
+    fn lens(&self, reverse: bool) -> &RenderPipeline {
+        if reverse { self.reverse.as_ref().unwrap() } else { &self.pipeline }
+    }
+}
+
 struct Pass {
+    reverse: Option<RenderPipeline>,
     shadow_group: Option<usize>,
     pipeline: RenderPipeline,
     group: BindGroup,
@@ -132,6 +150,9 @@ fn crossing_the_waterline_keeps_both_passes_and_the_reflected_camera() {
 mod facing;
 pub(crate) mod parts;
 mod pose;
+mod detail;
+mod selection;
+mod visibility;
 mod assemblies;
 use parts::Parts;
 
@@ -351,6 +372,10 @@ impl Resolve {
 }
 
 pub struct Renderer {
+    depth: depth::Policy,
+    trace_depth: [bool; 2],
+    grit: Option<grit::Grit>,
+    surfels: Option<surfel::Resolver>,
     /// First and second shots, independent of observer submission order.
     pub finishes: [ViewFinish; 2],
     pub livery: crate::Livery,
@@ -366,9 +391,16 @@ pub struct Renderer {
     dynamic_mesh_bytes: u64,
     vertex_count: usize,
     topology: Vec<u32>,
+    partial_indices: bool,
     first_lens_pending: bool,
     prepared: Option<Prepared>,
     audience: Option<Views>,
+    composite: Option<composite::Composite>,
+    water_filter: bool,
+    contour: bool,
+    visibility: visibility::Visibility,
+    submitted: [u64; 2],
+    control_calls: u32,
     resident: Option<Resident>,
     assemblies: Vec<assemblies::Mounted>,
     strips: Buffer,
@@ -573,10 +605,24 @@ fn buffer(d: &Device, size: u64, usage: BufferUsages) -> Buffer {
 }
 
 impl Renderer {
+    /// Resident indices submitted by the primary lens, [world, reflection].
+    pub fn resident_indices(&self) -> [u64; 2] {
+        self.submitted
+    }
+
+    pub fn primary_control_draws(&self) -> u32 {
+        self.control_calls
+    }
+
     pub fn set_budget(&mut self, device: &Device, queue: &Queue, hz: Option<u32>) -> bool {
         self.adaptive = hz.filter(|v| (15..=240).contains(v))
             .and_then(|hz| adaptive::Adaptive::new(device, queue, hz));
         self.adaptive.is_some()
+    }
+
+    /// Tag this group before sealing. Return the origin of the latest result.
+    pub fn tag_budget(&mut self, draw: u64) -> u64 {
+        self.adaptive.as_mut().map_or(0, |a| a.tag(draw))
     }
 
     /// Close the group before any later presentation of the held snapshot.
@@ -638,7 +684,22 @@ impl Renderer {
         }
         true
     }
+    /// Compile reconstruction on the existing pipeline worker when a scene
+    /// expects discs. Visibility buffers still wait for a real lens and extent.
+    pub fn warm_discs(&mut self, d: &Device) {
+        if self.surfels.is_none() {
+            let lights = bindings(&self.frame, &self.map, &self.sampler, &self.facing_color,
+                &self.facing_filter, &self.strips, &self.road_vehicles,
+                #[cfg(feature = "equipment")] &self.receivers);
+            self.surfels = Some(surfel::Resolver::new(d, &lights, self.depth != depth::Policy::Forward));
+        }
+    }
+
     pub fn new(device: &Device, format: TextureFormat) -> Self {
+        Self::with_depth(device, format, depth::Policy::configured())
+    }
+
+    fn with_depth(device: &Device, format: TextureFormat, depth: depth::Policy) -> Self {
         let module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("Prism world"),
             #[cfg(feature = "equipment")]
@@ -712,7 +773,7 @@ impl Renderer {
                     samples: u32,
                     output: TextureFormat| {
             let mut target: ColorTargetState = output.into();
-            if fs == Some("reveal") {
+            if matches!(fs, Some("reveal" | "revealCel")) {
                 target.blend = Some(BlendState::ALPHA_BLENDING);
             }
             // Mirror alpha is coverage. The water shader fills the
@@ -750,7 +811,7 @@ impl Renderer {
             #[cfg(feature = "water")]
             let shader = if spray { &spray_module } else { shader };
             let targets = [Some(target)];
-            let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
+            let (pipeline, reverse) = depth::pipelines(device, &RenderPipelineDescriptor {
                 label: Some(vs),
                 layout: None,
                 vertex: VertexState {
@@ -795,7 +856,8 @@ impl Renderer {
                 }),
                 multiview_mask: None,
                 cache: None,
-            });
+            }, entries, depth != depth::Policy::Forward && fs.is_some()
+                && vs != "projectFacing" && (geometry || fs == Some("sky")));
             let group = device.create_bind_group(&BindGroupDescriptor {
                 label: Some(vs),
                 layout: &pipeline.get_bind_group_layout(0),
@@ -807,14 +869,16 @@ impl Renderer {
                 shadow_layouts.len() - 1
             });
             Pass {
+                reverse,
                 pipeline,
                 group,
                 shadow_group,
             }
         };
         let surface = pass("projectWorld", Some("shade"), true, &bindings, AA, HDR);
-        let reveal = pass("screen", Some("reveal"), false, &bindings[..1], 1, format);
-        let finish = pass("screen", Some("finish"), false, &bindings[..1], 1, format);
+        let cel = std::env::var("ORBIT_PRISM_CEL").as_deref() == Ok("1");
+        let reveal = pass("screen", Some(if cel { "revealCel" } else { "reveal" }), false, &bindings[..1], 1, format);
+        let finish = pass("screen", Some(if cel { "finishCel" } else { "finish" }), false, &bindings[..1], 1, format);
         Self {
             #[cfg(feature = "pass-timing")]
             timing: None,
@@ -833,8 +897,14 @@ impl Renderer {
             lens_offset: 0,
             prepare_count: 0,
             dynamic_mesh_bytes: 0,
+            grit: None,
+            surfels: None,
             vertex_count: 0,
             topology: Vec::new(),
+            partial_indices: cfg!(feature = "prefix-topology-probe")
+                || std::env::var("ORBIT_PRISM_PREFIX").as_deref() == Ok("1"),
+            depth,
+            trace_depth: [std::env::var("ORBIT_PRISM_DEPTH_TRACE").as_deref() == Ok("1"); 2],
             first_lens_pending: false,
             prepared: None,
             audience: None,
@@ -873,6 +943,12 @@ impl Renderer {
             sky: pass("screen", Some("sky"), false, &bindings[..3], AA, HDR),
             frame,
             map,
+            composite: None,
+            contour: std::env::var("ORBIT_PRISM_CONTOUR").as_deref() == Ok("1"),
+            water_filter: std::env::var("ORBIT_PRISM_WATER").as_deref() == Ok("1"),
+            visibility: Default::default(),
+            submitted: [0; 2],
+            control_calls: 0,
             resident: None,
             assemblies: Vec::new(),
             strips: strips.clone(),
@@ -964,6 +1040,23 @@ impl Renderer {
         update: Option<(&Mesh, crate::Sun)>,
         layout: Composition,
     ) -> bool {
+        self.compose_for(d, q, e, target, size, update, layout, ViewRole::Primary)
+    }
+
+    /// Role follows the destination even when a monitor draws first or
+    /// the main view redraws a previously prepared snapshot.
+    #[allow(clippy::too_many_arguments)]
+    pub fn compose_for(
+        &mut self,
+        d: &Device,
+        q: &Queue,
+        e: &mut CommandEncoder,
+        target: &TextureView,
+        size: [u32; 2],
+        update: Option<(&Mesh, crate::Sun)>,
+        layout: Composition,
+        role: ViewRole,
+    ) -> bool {
         if size.contains(&0) {
             return false;
         }
@@ -975,13 +1068,28 @@ impl Renderer {
         };
         let secondary = !std::mem::take(&mut self.first_lens_pending);
         if !secondary {
+            self.submitted = [0; 2];
+            self.control_calls = 0;
             if let Some(adaptive) = &mut self.adaptive {
                 adaptive.begin(d, e);
             }
+            // Build once before any observer reads the snapshot. Include
+            // compute in the same query interval as its consuming passes.
+            if let Some(grit) = self.grit.as_ref().filter(|g| g.count > 0) {
+                let writes = self.adaptive.as_mut().and_then(|a| a.mark("Prism gravel",false))
+                    .map(|w| ComputePassTimestampWrites {
+                        query_set: w.query_set,
+                        beginning_of_pass_write_index: w.beginning_of_pass_write_index,
+                        end_of_pass_write_index: w.end_of_pass_write_index,
+                    });
+                grit.construct(e, writes);
+            }
+        } else if let Some(adaptive) = &mut self.adaptive {
+            adaptive.begin_held(d, e);
         }
         match layout {
             Composition::Single { camera, original } => self.encode(
-                d, q, e, target, size, frame, camera, original, self.finishes[0], secondary, None, None, None,
+                d, q, e, target, size, frame, camera, original, self.finishes[0], role, secondary, None, None, None,
             ),
             Composition::Reveal {
                 cameras,
@@ -1001,6 +1109,7 @@ impl Renderer {
                         cameras[0],
                         false,
                         self.finishes[0],
+                        role,
                         secondary,
                         None,
                         arriving.then_some(Mask {
@@ -1022,6 +1131,7 @@ impl Renderer {
                         cameras[1],
                         false,
                         self.finishes[1],
+                        role,
                         secondary,
                         None,
                         outgoing.then_some(Mask {
@@ -1063,6 +1173,7 @@ impl Renderer {
                         camera,
                         false,
                         self.finishes[i],
+                        role,
                         secondary,
                         Some((origin, span)),
                         None,
@@ -1095,29 +1206,35 @@ impl Renderer {
         self.lens_offset = 0;
         self.prepare_count += 1;
         self.vertex_count = mesh.vertices.len();
+        if !mesh.discs.samples.is_empty() {
+            self.warm_discs(d);
+        }
+        if let Some(s) = &mut self.surfels {
+            s.prepare(d, q, &mesh.discs);
+        }
+        if !mesh.gravel.anchors.is_empty() || self.grit.is_some() {
+            let grit = self.grit.get_or_insert_with(|| grit::Grit::new(d,q));
+            grit.prepare(q,&mesh.gravel);
+        }
         // Water changes vertex positions each tick but usually keeps its triangles.
         // Compare exact indices and keep the shadow bounded even for large imports.
-        let indices = if self.topology.starts_with(&mesh.indices) {
-            &[][..]
-        } else {
-            self.topology.clear();
-            if mesh.indices.len() <= 512 * 1024 {
-                self.topology.reserve_exact(mesh.indices.len());
-                self.topology.extend_from_slice(&mesh.indices);
-            }
-            mesh.indices.as_slice()
-        };
-        for (buf, data) in [
+        let index_offset = topology::dirty_start(
+            &mut self.topology, &mesh.indices, self.indices.size(), self.partial_indices,
+        );
+        let indices = &mesh.indices[index_offset..];
+        let index_offset = (index_offset * size_of::<u32>()) as u64;
+        for (buf, data, offset) in [
             (
                 &mut self.vertices,
                 bytemuck::cast_slice::<_, u8>(&mesh.vertices),
+                0,
             ),
-            (&mut self.indices, bytemuck::cast_slice(indices)),
-            (&mut self.glazing, bytemuck::cast_slice(&mesh.glazing)),
+            (&mut self.indices, bytemuck::cast_slice(indices), index_offset),
+            (&mut self.glazing, bytemuck::cast_slice(&mesh.glazing), 0),
             #[cfg(feature = "water")]
-            (&mut self.fluid_passes.sheets, bytemuck::cast_slice(&mesh.sheets)),
+            (&mut self.fluid_passes.sheets, bytemuck::cast_slice(&mesh.sheets), 0),
             #[cfg(feature = "water")]
-            (&mut self.fluid_passes.spray, bytemuck::cast_slice(&mesh.spray)),
+            (&mut self.fluid_passes.spray, bytemuck::cast_slice(&mesh.spray), 0),
         ] {
             let len = data.len() as u64;
             if len > buf.size() {
@@ -1125,7 +1242,7 @@ impl Renderer {
             }
             if len != 0 {
                 self.dynamic_mesh_bytes += len;
-                q.write_buffer(buf, 0, data);
+                q.write_buffer(buf, offset, data);
             }
         }
         self.pane_count = mesh.glazing.len() as u32;
@@ -1147,13 +1264,14 @@ impl Renderer {
                 .is_none_or(|r| !std::sync::Arc::ptr_eq(source, &r.source))
             {
                 self.resident = Some(Resident::upload(d, source));
+                self.visibility = visibility::Visibility::upload(d, source);
             }
             self.placements
                 .extend(mesh.placements.iter().copied().map(Vec3::from));
             let rig = self.resident.as_ref().unwrap();
             let mut bounds = rig.bounds;
             if let Some(controls) = &rig.controls {
-                bounds = controls.prepare(q, e, &mesh.palette, bounds);
+                bounds = controls.prepare_selection(q, e, &mesh.palette, bounds, self.visibility.selection.as_mut());
             }
             if mesh.posed.is_empty() || !mesh.posed_vertices.is_empty() {
                 self.rig_bounds = Some(bounds.include(&mesh.vertices[mesh.posed_vertices.clone()]));
@@ -1257,6 +1375,7 @@ impl Renderer {
         camera: Camera,
         original: bool,
         finish: ViewFinish,
+        role: ViewRole,
         secondary: bool,
         viewport: Option<([u32; 2], [u32; 2])>,
         aperture: Option<Mask>,
@@ -1323,7 +1442,12 @@ impl Renderer {
             }
         }
         let original = original && study.is_some();
+        let reverse = self.depth.reversed(role) && study.is_none() && anchor.is_none();
+        if study.is_none() && anchor.is_none() && std::mem::take(&mut self.trace_depth[role as usize]) {
+            eprintln!("Prism lens {role:?} {w}x{h} reversed={reverse} secondary={secondary}");
+        }
         let view = match study {
+            _ if reverse => depth::projection(camera, aspect),
             Some(study) if original => study.projection(camera, aspect),
             _ => camera.matrix(aspect),
         };
@@ -1346,7 +1470,7 @@ impl Renderer {
             self.lens_upload = buffer(d, self.lens_upload.size(), BufferUsages::COPY_SRC);
             self.lens_offset = 0;
         }
-        let uniform = Frame {
+        let mut uniform = Frame {
             scene_lighting,
             rings,
             centers: self.pair.centers,
@@ -1375,6 +1499,8 @@ impl Renderer {
             motion: [lighting.time, lighting.speed, 1. / w as f32, 1. / h as f32],
             sun: sun.extend(1. / MAP as f32).to_array(),
         };
+        uniform.detail[0][2] = u8::from(self.water_filter) as f32;
+        uniform.detail[0][3] = u8::from(self.contour && study.is_none()) as f32;
         if anchor.is_some() {
             // Rail aiming runs on the GPU and may change the lens uniform.
             self.invalidate_resolves();
@@ -1432,6 +1558,7 @@ impl Renderer {
         }
         let plan = self.plan_shadow(d, station, study.is_some(), reuse);
         self.sync_pairs(d, e, plan.alternate);
+        let primary_light = !plan.alternate;
         let lighting_pass = self.shadows.lighting(&self.map, plan);
         let faces = facing::Bindings {
             extras: &self.extra_pairs,
@@ -1474,7 +1601,17 @@ impl Renderer {
                     None,
                 ),
             };
+            if step == Step::Develop && viewport.is_none() && aperture.is_none()
+                && anchor.is_none() && primary
+                && self.composite.as_mut().is_some_and(|c| c.capture(e, &self.frame, &v.image.develop))
+            {
+                continue;
+            }
             let world = step == Step::World;
+            let reversed = reverse && matches!(step, Step::World | Step::Reflection | Step::Refraction);
+            let computed = world && primary_light && self.surfels.as_mut().is_some_and(|s|
+                s.proxy.end <= (if instances == 0 { end } else { posed[0] })
+                    && s.resolve(d, e, &self.frame, [w, h]));
             let colors = [color.map(|view| RenderPassColorAttachment {
                 view,
                 depth_slice: None,
@@ -1492,7 +1629,7 @@ impl Renderer {
                     },
                 },
             })];
-            let timestamp_writes = self.adaptive.as_mut().and_then(|a| a.mark());
+            let timestamp_writes = self.adaptive.as_mut().and_then(|a| a.mark(label, secondary));
             #[cfg(feature = "pass-timing")]
             let timestamp_writes = timestamp_writes.or_else(|| self.timing.as_mut()
                 .map(|t| t.mark(label, secondary, continuation, station)));
@@ -1503,7 +1640,7 @@ impl Renderer {
                 depth_stencil_attachment: depth.map(|view| RenderPassDepthStencilAttachment {
                     view,
                     depth_ops: Some(Operations {
-                        load: LoadOp::Clear(1.),
+                        load: LoadOp::Clear(if reversed { 0. } else { 1. }),
                         store: if color.is_none() {
                             StoreOp::Store
                         } else {
@@ -1520,7 +1657,7 @@ impl Renderer {
             if omitted(label) {
                 continue;
             }
-            r.set_pipeline(&pass.pipeline);
+            r.set_pipeline(pass.lens(reversed));
             r.set_bind_group(0, lighting_pass.group(pass), &[]);
             let incoming = aperture.filter(|m| m.incoming);
             if depth.is_none() {
@@ -1594,10 +1731,15 @@ impl Renderer {
                 let slot = 1 + instances + index as u32;
                 assembly.draw(&mut r, slot, lighting.bend, pass_clip, mirror, submerged);
             }
+            let count_indices = !secondary && (mirror || world);
             if let Some(rig) = self.resident.as_ref().filter(|_| !range.is_empty()) {
                 r.set_vertex_buffer(0, rig.vertices.slice(..));
-                r.set_index_buffer(rig.indices.slice(..), IndexFormat::Uint32);
-                r.draw_indexed(0..rig.source.indices.len() as u32, 0, range.clone());
+                let indices = self.visibility.shell.as_ref().filter(|_| mirror).unwrap_or(&rig.indices);
+                r.set_index_buffer(indices.slice(..), IndexFormat::Uint32);
+                r.draw_indexed(0..(indices.size() / 4) as u32, 0, range.clone());
+                if count_indices {
+                    self.submitted[mirror as usize] += indices.size() / 4 * range.len() as u64;
+                }
             }
             r.set_vertex_buffer(0, self.vertices.slice(..));
             r.set_index_buffer(self.indices.slice(..), IndexFormat::Uint32);
@@ -1622,6 +1764,13 @@ impl Renderer {
             // spray and receivers appended after it in all passes.
             let [start, stop] = posed;
             let prefix = if instances == 0 { end } else { start };
+            if let Some(grit) = self.grit.as_ref().filter(|g| g.count > 0) {
+                r.set_vertex_buffer(0, grit.vertices.slice(..));
+                r.set_index_buffer(grit.indices.slice(..), IndexFormat::Uint32);
+                r.draw_indexed(0..grit.count, 0, 0..1);
+                r.set_vertex_buffer(0,self.vertices.slice(..));
+                r.set_index_buffer(self.indices.slice(..),IndexFormat::Uint32);
+            }
             let draw_water = world;
             #[cfg(feature = "pass-timing")]
             let draw_water = draw_water && !omitted("Prism water");
@@ -1632,6 +1781,10 @@ impl Renderer {
                 if water[1] < prefix {
                     faces.draw(&mut r, pass, false, water[1]..prefix);
                 }
+            } else if computed {
+                let proxy = &self.surfels.as_ref().unwrap().proxy;
+                if proxy.start > 0 { faces.draw(&mut r, pass, false, 0..proxy.start); }
+                if proxy.end < prefix { faces.draw(&mut r, pass, false, proxy.end..prefix); }
             } else if prefix > 0 {
                 faces.draw(&mut r, pass, false, 0..prefix);
             }
@@ -1640,7 +1793,25 @@ impl Renderer {
                     if let Some(controls) =
                         self.resident.as_ref().and_then(|rig| rig.controls.as_ref())
                     {
-                        controls.draw(&mut r, range.clone());
+                        let (drawn, calls) = if let Some(indices) = self.visibility.controls.as_ref().filter(|_| mirror) {
+                            controls.bind(&mut r, Some(indices));
+                            let count = (indices.size() / 4) as u32;
+                            r.draw_indexed(0..count, 0, range.clone());
+                            (count, 1)
+                        } else if let Some((selection, view)) = self.visibility.selection.as_ref()
+                            .zip(clip).filter(|_| world && range.len() == 1 && lighting.bend.is_straight())
+                        {
+                            controls.bind(&mut r, None);
+                            selection.draw(&mut r, range.clone(), self.placements[first as usize], view)
+                        } else {
+                            (controls.draw(&mut r, range.clone()), 1)
+                        };
+                        if !secondary && world {
+                            self.control_calls += calls;
+                        }
+                        if count_indices {
+                            self.submitted[mirror as usize] += u64::from(drawn) * range.len() as u64;
+                        }
                         r.set_vertex_buffer(0, self.vertices.slice(..));
                         r.set_index_buffer(self.indices.slice(..), IndexFormat::Uint32);
                     }
@@ -1652,7 +1823,7 @@ impl Renderer {
                     r.draw_indexed(stop..end, 0, 0..1);
                 }
                 if world && guide_indices > 0 && !range.is_empty() {
-                    r.set_pipeline(&self.guide.pipeline);
+                    r.set_pipeline(self.guide.lens(reverse));
                     r.set_bind_group(0, &self.guide.group, &[]);
                     r.draw_indexed(stop - guide_indices..stop, 0, range);
                 }
@@ -1666,7 +1837,8 @@ impl Renderer {
                 }
             }
             if world {
-                r.set_pipeline(&self.sky.pipeline);
+                if computed { self.surfels.as_ref().unwrap().draw(&mut r, reverse); }
+                r.set_pipeline(self.sky.lens(reverse));
                 r.set_bind_group(0, lighting_pass.group(&self.sky), &[]);
                 r.draw(0..3, 0..1);
             }
@@ -1679,7 +1851,7 @@ impl Renderer {
                     &self.panes
                 };
                 for pane in panes {
-                    r.set_pipeline(&pane.pipeline);
+                    r.set_pipeline(pane.lens(reverse));
                     r.set_bind_group(0, lighting_pass.group(pane), &[]);
                     self.parts.draw_pass(&mut r, true, false, pass_clip, mirror, &faces, pane);
                     if self.pane_count > 0 {
@@ -1695,7 +1867,7 @@ impl Renderer {
                 if world && omitted("Prism spray") {
                     continue;
                 }
-                self.fluid_passes.draw(&mut r, &lighting_pass, mirror);
+                self.fluid_passes.draw(&mut r, &lighting_pass, mirror, reverse);
             }
         }
     }
@@ -1753,7 +1925,7 @@ fn five_lenses_match_individual_submissions() -> Result<(), Box<dyn std::error::
         let lens = i % 5;
         let mut camera = crate::camera(lens);
         camera.eye.x += lens as f32 * 0.5;
-        assert!(renderer.compose(
+        assert!(renderer.compose_for(
             &device,
             &queue,
             &mut encoder,
@@ -1763,7 +1935,8 @@ fn five_lenses_match_individual_submissions() -> Result<(), Box<dyn std::error::
             Composition::Single {
                 camera,
                 original: false
-            }
+            },
+            if lens == 0 { ViewRole::Primary } else { ViewRole::Observer },
         ));
         encoder.copy_texture_to_buffer(
             target.as_image_copy(),
@@ -1804,14 +1977,14 @@ fn five_lenses_match_individual_submissions() -> Result<(), Box<dyn std::error::
 
 #[cfg(feature = "water")]
 impl FluidPasses {
-    fn draw(&self, r: &mut RenderPass<'_>, lights: &shadows::Lighting<'_>, mirror: bool) {
+    fn draw(&self, r: &mut RenderPass<'_>, lights: &shadows::Lighting<'_>, mirror: bool, reverse: bool) {
         for (passes, buffer, vertices, count) in [
             (&self.sheet_passes, &self.sheets, 3 * 6 * 6, self.sheet_count),
             (&self.mist, &self.spray, 6, self.spray_count),
         ] {
             if count == 0 { continue; }
             let pass = &passes[usize::from(mirror)];
-            r.set_pipeline(&pass.pipeline);
+            r.set_pipeline(pass.lens(reverse));
             r.set_bind_group(0, lights.group(pass), &[]);
             r.set_vertex_buffer(0, buffer.slice(..));
             r.draw(0..vertices, 0..count);

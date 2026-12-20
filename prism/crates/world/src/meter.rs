@@ -29,6 +29,7 @@ const READY: u8 = 1;
 const FAILED: u8 = 2;
 
 struct Slot {
+    origin: u64,
     queries: QuerySet,
     resolve: Buffer,
     read: Buffer,
@@ -43,6 +44,7 @@ pub struct GpuMeter {
     period: f32,
     started: Instant,
     last: Option<Instant>,
+    last_origin: u64,
 }
 
 impl GpuMeter {
@@ -64,6 +66,7 @@ impl GpuMeter {
         };
         Some(Self {
             slots: std::array::from_fn(|_| Slot {
+                origin: 0,
                 queries: device.create_query_set(&QuerySetDescriptor {
                     label: Some("Prism frame duration"),
                     ty: QueryType::Timestamp,
@@ -82,6 +85,7 @@ impl GpuMeter {
             period,
             started: Instant::now(),
             last: None,
+            last_origin: 0,
         })
     }
 
@@ -104,6 +108,19 @@ impl GpuMeter {
         self.started = Instant::now();
         self.count = 0;
         self.active = self.slots.iter().position(|s| s.sent.is_none());
+        if let Some(i) = self.active {
+            self.slots[i].origin = 0;
+        }
+    }
+
+    pub(crate) fn tag(&mut self, origin: u64) {
+        if let Some(i) = self.active {
+            self.slots[i].origin = origin;
+        }
+    }
+
+    pub(crate) fn last_origin(&self) -> u64 {
+        self.last_origin
     }
 
     /// Attach to each render pass. Drop the whole frame on overflow.
@@ -157,6 +174,7 @@ impl GpuMeter {
             {
                 result = ms;
                 self.last = Some(sent);
+                self.last_origin = s.origin;
             }
         }
         result
@@ -228,12 +246,19 @@ fn gpu_meter() -> Result<(), Box<dyn std::error::Error>> {
     for (submits, passes) in [(1, 1), (2, 5)] {
         let mut meter = GpuMeter::new(&device, &q).unwrap();
         let mut samples = vec![];
-        for _ in 0..60 {
-            samples.extend(meter.poll(&device));
+        let mut previous = 0;
+        for draw in 1..=60 {
+            if let Some(ms) = meter.poll(&device) {
+                let origin = meter.last_origin();
+                assert!(previous < origin && origin + 1 < draw);
+                previous = origin;
+                samples.push(ms);
+            }
             for part in 0..submits {
                 let mut enc = device.create_command_encoder(&Default::default());
                 if part == 0 {
                     meter.begin(&mut enc);
+                    meter.tag(draw);
                 }
                 for _ in 0..passes {
                     let mut pass = enc.begin_render_pass(&RenderPassDescriptor {

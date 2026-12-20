@@ -1,0 +1,185 @@
+//! Resolve one set of world-space curved discs for each camera. Visibility
+//! scratch is reused in encoder order. No GPU work on held, cached lenses.
+use super::*;
+use std::ops::Range;
+
+pub(super) struct Resolver {
+    kernels: [ComputePipeline; 3],
+    shade: RenderPipeline,
+    reverse: Option<RenderPipeline>,
+    lighting: BindGroup,
+    scratch: Option<Scratch>,
+    count: u32,
+    source: Buffer,
+    pub proxy: Range<u32>,
+}
+struct Scratch {
+    visibility: [Buffer; 2],
+    kernels: [BindGroup; 3],
+    image: BindGroup,
+}
+
+impl Resolver {
+    pub fn new(device: &Device, lights: &[BindGroupEntry], paired: bool) -> Self {
+        let code = device.create_shader_module(include_wgsl!("surfel.wgsl"));
+        let raw = std::env::var("ORBIT_PRISM_SPLATS").as_deref() == Ok("raw");
+        let flags = [("raw", if raw { 1. } else { 0. })];
+        let kernels = ["depth", "owner", "reconstruct"].map(|entry| {
+            device.create_compute_pipeline(&ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: None,
+                module: &code,
+                entry_point: Some(entry),
+                compilation_options: PipelineCompilationOptions {
+                    constants: &flags,
+                    ..Default::default()
+                },
+                cache: None,
+            })
+        });
+        #[cfg(feature = "equipment")]
+        let shader = device.create_shader_module(include_wgsl!("../surfel-world.wgsl"));
+        #[cfg(not(feature = "equipment"))]
+        let shader = device.create_shader_module(include_wgsl!("../surfel-plain.wgsl"));
+        let (shade, reverse) = depth::pipelines(device, &RenderPipelineDescriptor {
+            label: Some("Prism reconstructed surface"),
+            layout: None,
+            vertex: VertexState {
+                module: &shader,
+                entry_point: Some("screen"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(FragmentState {
+                module: &shader,
+                entry_point: Some("developDisc"),
+                targets: &[Some(HDR.into())],
+                compilation_options: Default::default(),
+            }),
+            primitive: Default::default(),
+            depth_stencil: Some(DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(CompareFunction::LessEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: MultisampleState {
+                count: AA,
+                ..Default::default()
+            },
+            multiview_mask: None,
+            cache: None,
+        }, lights, paired);
+        let lighting = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("Surfel lighting"),
+            layout: &shade.get_bind_group_layout(0),
+            entries: lights,
+        });
+        Self {
+            kernels,
+            shade,
+            reverse,
+            lighting,
+            scratch: None,
+            count: 0,
+            source: buffer(device, 48, BufferUsages::STORAGE),
+            proxy: 0..0,
+        }
+    }
+
+    pub fn prepare(&mut self, d: &Device, q: &Queue, set: &crate::DiscSet) {
+        self.count = set.samples.len() as u32;
+        self.proxy = set.proxy.clone();
+        if self.count == 0 || self.count > d.limits().max_compute_workgroups_per_dimension {
+            self.count = 0;
+            return;
+        }
+        let data = bytemuck::cast_slice(&set.samples);
+        if data.len() as u64 > self.source.size() {
+            self.source = buffer(
+                d,
+                data.len().next_power_of_two() as u64,
+                BufferUsages::STORAGE,
+            );
+            self.scratch = None;
+        }
+        q.write_buffer(&self.source, 0, data);
+    }
+
+    pub fn resolve(
+        &mut self,
+        d: &Device,
+        e: &mut CommandEncoder,
+        frame: &Buffer,
+        [w, h]: [u32; 2],
+    ) -> bool {
+        let size = w as u64 * h as u64;
+        let limit = d.limits().max_storage_buffer_binding_size as u64 / 32;
+        if self.count == 0 || size > limit {
+            return false;
+        }
+        if self
+            .scratch
+            .as_ref()
+            .is_none_or(|s| s.visibility[0].size() < size * 4)
+        {
+            let n = size.next_power_of_two().min(limit);
+            let visibility = [0, 1].map(|_| buffer(d, n * 4, BufferUsages::STORAGE));
+            let hits = buffer(d, n * 32, BufferUsages::STORAGE);
+            let resources = [frame, &self.source, &visibility[0], &visibility[1], &hits];
+            let entries: Vec<_> = resources
+                .iter()
+                .enumerate()
+                .map(|(i, b)| BindGroupEntry {
+                    binding: i as u32,
+                    resource: b.as_entire_binding(),
+                })
+                .collect();
+            let kernels = std::array::from_fn(|i| {
+                d.create_bind_group(&BindGroupDescriptor {
+                    label: Some("Surfel visibility"),
+                    layout: &self.kernels[i].get_bind_group_layout(0),
+                    entries: &entries[..if i == 2 { 5 } else { 4 }],
+                })
+            });
+            let image = d.create_bind_group(&BindGroupDescriptor {
+                label: Some("Disc hits"),
+                layout: &self.shade.get_bind_group_layout(1),
+                entries: &[BindGroupEntry {
+                    binding: 3,
+                    resource: hits.as_entire_binding(),
+                }],
+            });
+            self.scratch = Some(Scratch {
+                visibility,
+                kernels,
+                image,
+            });
+        }
+        let scratch = self.scratch.as_ref().unwrap();
+        for b in &scratch.visibility {
+            e.clear_buffer(b, 0, Some(size * 4));
+        }
+        let mut p = e.begin_compute_pass(&ComputePassDescriptor {
+            label: Some("Prism curved disc reconstruction"),
+            timestamp_writes: None,
+        });
+        for i in 0..3 {
+            p.set_pipeline(&self.kernels[i]);
+            p.set_bind_group(0, &scratch.kernels[i], &[]);
+            if i == 2 {
+                p.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
+            } else {
+                p.dispatch_workgroups(self.count, 1, 1);
+            }
+        }
+        true
+    }
+    pub fn draw(&self, r: &mut RenderPass<'_>, reverse: bool) {
+        r.set_pipeline(if reverse { self.reverse.as_ref().unwrap() } else { &self.shade });
+        r.set_bind_group(0, &self.lighting, &[]);
+        r.set_bind_group(1, &self.scratch.as_ref().unwrap().image, &[]);
+        r.draw(0..3, 0..1);
+    }
+}
