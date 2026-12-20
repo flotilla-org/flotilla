@@ -63,6 +63,8 @@ pub(crate) enum Came {
 
 enum Ask {
     Watch(HostRequest),
+    /// A verb's run, or a read of how it goes.
+    Invoke(HostRequest),
     /// After a wait.
     Read(String, Duration),
     Follow(Endpoint, String),
@@ -107,6 +109,9 @@ impl Watcher {
                         Ask::Watch(request) => spawn_local(async move {
                             transport.watch(&request, |event| send(slot, number, Came::Event(event))).await;
                         }),
+                        Ask::Invoke(request) => spawn_local(async move {
+                            transport.invoke(&request, |event| send(slot, number, Came::Event(event))).await;
+                        }),
                         Ask::Read(path, wait) => spawn_local(async move {
                             tokio::time::sleep(wait).await;
                             let body = read_until_served(&endpoint, &path).await;
@@ -139,6 +144,11 @@ impl Watcher {
     /// Serves `request` in `slot`.
     pub(crate) fn watch(&self, slot: u64, request: HostRequest) {
         self.ask(slot, Ask::Watch(request));
+    }
+
+    /// Sends a verb's `request` in `slot`: its answer comes as one event.
+    pub(crate) fn invoke(&self, slot: u64, request: HostRequest) {
+        self.ask(slot, Ask::Invoke(request));
     }
 
     /// Reads `path` in `slot` until the server serves it, waiting 1s and

@@ -709,6 +709,12 @@ pub enum Effect {
         #[serde(rename = "workspaceId")]
         workspace_id: String,
     },
+    /// Open the entity's primary in a split of the workspace shown.
+    OpenInSplit {
+        entity: Entity,
+        recipe: Option<String>,
+        cwd: Option<String>,
+    },
     /// Show the entity's inspector.
     Inspect {
         entity: Entity,
@@ -741,6 +747,9 @@ impl From<&HostEffect> for Effect {
             }
             HostEffect::CloseWorkspace { workspace, kept } => Self::CloseWorkspace { workspace_id: workspace.to_string(), kept: *kept },
             HostEffect::ShowWorkspace { workspace } => Self::ShowWorkspace { workspace_id: workspace.to_string() },
+            HostEffect::OpenInSplit { entity, recipe, cwd } => {
+                Self::OpenInSplit { entity: entity.into(), recipe: recipe.clone(), cwd: cwd.clone() }
+            }
             HostEffect::Inspect { entity } => Self::Inspect { entity: entity.into() },
             HostEffect::OpenUrl { url } => Self::OpenUrl { url: url.clone() },
             HostEffect::CopyUrl { url } => Self::CopyUrl { url: url.clone() },

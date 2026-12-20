@@ -168,6 +168,7 @@ use crate::census::Census;
 use crate::detail::{resolve_field, DetailCard};
 use crate::facts::Entries;
 use crate::host::PaneObservation;
+use crate::item_actions::{best_workspace, Best, Held};
 use crate::metadata::{select_primary_entry, CandidateEntry, EntityId, Fact, MetadataStore, ResolvedFacts};
 use crate::profile;
 #[cfg(test)]
@@ -4990,6 +4991,38 @@ impl ControllerState {
                 .map(str::to_owned)
                 .to_vec(),
         )
+    }
+
+    /// Where opening `item` goes: a workspace that can focus it, found by
+    /// walking up its facet address, else its kind's home (wheelhouse#974).
+    pub fn best_workspace(&self, item: &EntityRef) -> Best {
+        let subjects = self.workspace_subjects();
+        let now = self.now();
+        let held: Vec<Held> = (self.tabs.iter())
+            .map(|tab| Held {
+                workspace: tab.tab_id,
+                subject: subjects.get(&tab.tab_id).cloned(),
+                panes: (self.panes.values())
+                    .filter(|pane| pane.tab_id == tab.tab_id)
+                    .filter_map(|pane| entity_ref_from_entries(&*self.metadata.resolved(&EntityId::Pane(pane.pane_id), now)))
+                    .collect(),
+                selected: tab.active,
+            })
+            .collect();
+        best_workspace(item, &held)
+    }
+
+    /// What opening `subject` in a split runs, open already or not: its
+    /// primary recipe (none while its provider hasn't said) and directory.
+    /// `None` for a subject with nothing to open.
+    pub fn split_opening(&self, subject: &EntityRef) -> Option<(Option<String>, Option<String>)> {
+        let entities = self.catalog_entities();
+        let entity = entities.iter().find(|entity| &entity.entity == subject)?;
+        let recipe = materialize_recipe(&entity.facts).map(str::to_owned);
+        if recipe.is_none() && !self.opens_workspace(&subject.kind) {
+            return None;
+        }
+        Some((recipe, metadata_entry_text(&entity.facts, KEY_CHECKOUT_PATH).map(str::to_owned)))
     }
 
     pub fn activation_for_entity(&self, subject: &EntityRef) -> Option<EntityActivation> {
