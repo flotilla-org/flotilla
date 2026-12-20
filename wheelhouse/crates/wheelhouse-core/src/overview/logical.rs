@@ -1,12 +1,13 @@
 //! The overview's logical layout: its items (the sidebar's live workspaces
 //! and the workspace subjects) grouped by the overview's Structure.
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use binnacle_core::{Key, Value};
+use binnacle_core::{Condition, Key, Value};
 use binnacle_group::items::{answer, Body, GroupKey as BGroupKey, Query};
+use binnacle_group::Figure;
 
-use super::items::{default_structure, OverviewItems, Subject};
+use super::items::{default_structure, OverviewItems, Subject, ITEM_ID};
 
 use crate::presentation::{PlacementNode, PresentationState, Presented, SurfaceSnapshot, UNPLACED_WORKSPACES_SECTION};
 use crate::{EntityRef, PlacementKey, WorkspaceId};
@@ -87,15 +88,46 @@ pub struct Group {
 
 /// A group's workspaces under one of its children: a convoy's workspace and
 /// its vessels', say. The group head's own workspace is a cluster of one.
+///
+/// A cluster takes a slot for each of its open items, open or not, so
+/// opening one moves nothing; collapsed, it takes one. Until it is opened
+/// only its first member is read, and it is drawn as that, in its first
+/// slot, with its count and attention.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Cluster {
     pub key: PlacementKey,
     /// The cluster is the group head's own workspace, not a subtree under it.
     pub is_group_head: bool,
-    /// Shown in the scene, in sidebar order.
+    /// Its label: the node it groups by.
+    pub label: String,
+    /// Its items open in a workspace.
+    pub count: usize,
+    /// How many of those want attention.
+    pub attention: usize,
+    /// Collapsed by hand: it takes one slot, and isn't opened.
+    pub collapsed: bool,
+    /// It holds the current workspace: it is never collapsed, and always
+    /// opened.
+    pub current: bool,
+    /// Its members once opened, in sidebar order; its first until then.
     pub tiles: Vec<Tile>,
-    /// Left out while collapsed, in sidebar order.
-    pub hidden: Vec<Tile>,
+    open: bool,
+    members: Query,
+}
+
+impl Cluster {
+    /// The slots it takes in the scene.
+    pub fn slots(&self) -> usize {
+        if self.collapsed {
+            self.count.min(1)
+        } else {
+            self.count
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -109,73 +141,121 @@ pub struct Tile {
     pub current: bool,
 }
 
-/// Group `entries` and `subjects` into the overview's logical layout,
-/// through the overview's Structure ([`default_structure`]) over its items.
-/// A local group is a group, like a project: the local sections above it
-/// only arrange the sidebar. Each workspace appears once, at its deepest
-/// place (the first, among equals), so a workspace the sidebar also lists
-/// flat, under attention say, is grouped by its hierarchy. Groups, clusters
-/// and tiles keep sidebar order.
-///
-/// A cluster in `collapsed` shows only its first workspace, unless it holds
-/// `current`: the current workspace is always shown.
+/// The tiles of the members `query` reads, in its range.
+fn tiles(items: &OverviewItems, query: &Query, current: Option<WorkspaceId>) -> Vec<Tile> {
+    let Body::Members(members) = answer(&items.description, &items.read, query).body else { return vec![] };
+    (members.ids.iter().filter_map(|id| items.get(*id)))
+        .filter_map(|member| {
+            let open = member.open.as_ref()?;
+            Some(Tile {
+                workspace_id: open.workspace_id,
+                title: member.label.clone(),
+                kind: member.entity.kind.clone(),
+                presented: open.presented.clone(),
+                current: Some(open.workspace_id) == current,
+            })
+        })
+        .collect()
+}
+
+fn whole(items: &OverviewItems, query: &Query) -> Body {
+    answer(&items.description, &items.read, &query.clone().page(0..u64::MAX)).body
+}
+
+fn count(figure: Option<&Figure>) -> usize {
+    match figure {
+        Some(Figure::Count(n)) => *n as usize,
+        _ => 0,
+    }
+}
+
+/// The overview's logical layout over `items`, through its Structure
+/// ([`default_structure`]), with no cluster opened. A local group is a
+/// group, like a project: the local sections above it only arrange the
+/// sidebar. Groups and clusters keep sidebar order. A cluster in
+/// `collapsed` is collapsed unless it holds `current`.
+pub fn closed_layout(items: &OverviewItems, current: Option<WorkspaceId>, collapsed: &BTreeSet<PlacementKey>) -> LogicalLayout {
+    let structure = default_structure();
+    let item_of = |key: &BGroupKey| match key {
+        BGroupKey::Item(id) => items.get(*id),
+        BGroupKey::Value(Value::Text(id)) => id.parse().ok().and_then(|id| items.get(Key(id))),
+        _ => None,
+    };
+    // Where the current workspace is: its group and cluster keys.
+    let current_path = current.and_then(|current| items.open_in(current)).and_then(|id| {
+        let mut only = structure.clone();
+        only.slicers.push(Condition::one_of(ITEM_ID, vec![Value::Text(id.0.to_string())]));
+        let Body::Groups(groups) = whole(items, &Query::new(only)) else { return None };
+        let group = groups.groups.into_iter().next()?;
+        let Body::Groups(clusters) = whole(items, &group.members) else { return None };
+        Some((group.key, clusters.groups.into_iter().next()?.key))
+    });
+
+    let mut layout = LogicalLayout::default();
+    let Body::Groups(groups) = whole(items, &Query::new(structure)) else { return layout };
+    for group in groups.groups {
+        let head = item_of(&group.key);
+        let (key, heading) = match (&group.key, head) {
+            (BGroupKey::Item(_), Some(head)) => (GroupKey { head: Some(head.entity.clone()) }, head.label.clone()),
+            _ => (GroupKey { head: None }, OTHER_WORKSPACES.to_owned()),
+        };
+        let mut clusters = vec![];
+        let Body::Groups(inner) = whole(items, &group.members) else { continue };
+        for cluster in inner.groups {
+            let Some(item) = item_of(&cluster.key) else { continue };
+            let holds_current = current_path.as_ref().is_some_and(|(g, c)| *g == group.key && *c == cluster.key);
+            clusters.push(Cluster {
+                key: item.key.clone(),
+                is_group_head: key.head.is_some() && head.is_some_and(|head| head.id == item.id),
+                label: item.label.clone(),
+                count: cluster.count as usize,
+                attention: count(cluster.aggregates.get(1)),
+                collapsed: !holds_current && collapsed.contains(&item.key),
+                current: holds_current,
+                tiles: tiles(items, &cluster.members.clone().page(0..1), current),
+                open: false,
+                members: cluster.members,
+            });
+        }
+        layout.groups.push(Group { key, heading, clusters });
+    }
+    layout
+}
+
+impl LogicalLayout {
+    /// Read cluster `cluster` of group `group`'s members, so it is drawn as
+    /// its workspaces. A collapsed cluster stays closed.
+    pub fn open(&mut self, items: &OverviewItems, group: usize, cluster: usize, current: Option<WorkspaceId>) {
+        let Some(cluster) = self.groups.get_mut(group).and_then(|g| g.clusters.get_mut(cluster)) else { return };
+        if cluster.collapsed || cluster.is_open() {
+            return;
+        }
+        cluster.tiles = tiles(items, &cluster.members.clone().page(0..u64::MAX), current);
+        cluster.open = true;
+    }
+
+    /// Every cluster, by group and cluster index.
+    pub fn clusters(&self) -> impl Iterator<Item = (usize, usize, &Cluster)> {
+        (self.groups.iter().enumerate()).flat_map(|(g, group)| group.clusters.iter().enumerate().map(move |(c, cluster)| (g, c, cluster)))
+    }
+}
+
+/// Group `entries` and `subjects` into the overview's logical layout
+/// ([`closed_layout`]), with every cluster that isn't collapsed opened. Each
+/// workspace appears once, at its deepest place (the first, among equals),
+/// so a workspace the sidebar also lists flat, under attention say, is
+/// grouped by its hierarchy.
 pub fn logical_layout(
     entries: &[OverviewEntry],
     subjects: &[Subject],
     current: Option<WorkspaceId>,
     collapsed: &BTreeSet<PlacementKey>,
 ) -> LogicalLayout {
-    let mut chosen: BTreeMap<WorkspaceId, usize> = BTreeMap::new();
-    for (index, entry) in entries.iter().enumerate() {
-        let deeper = chosen.get(&entry.workspace_id).is_none_or(|&at| entry.path.len() > entries[at].path.len());
-        if deeper {
-            chosen.insert(entry.workspace_id, index);
-        }
-    }
-    let mut order: Vec<usize> = chosen.into_values().collect();
-    order.sort_unstable();
-    let items = OverviewItems::new(entries, &order, subjects);
-    let all = |query: &Query| answer(&items.description, &items.read, &query.clone().page(0..u64::MAX)).body;
-    let group_of = |key: &BGroupKey| match key {
-        BGroupKey::Item(id) => items.get(*id),
-        BGroupKey::Value(Value::Text(id)) => id.parse().ok().and_then(|id| items.get(Key(id))),
-        _ => None,
-    };
-
-    let mut layout = LogicalLayout::default();
-    let Body::Groups(groups) = all(&Query::new(default_structure())) else { return layout };
-    for group in groups.groups {
-        let head = group_of(&group.key);
-        let (key, heading) = match (&group.key, head) {
-            (BGroupKey::Item(_), Some(head)) => (GroupKey { head: Some(head.entity.clone()) }, head.label.clone()),
-            _ => (GroupKey { head: None }, OTHER_WORKSPACES.to_owned()),
-        };
-        let mut clusters = vec![];
-        let Body::Groups(inner) = all(&group.members) else { continue };
-        for cluster in inner.groups {
-            let Some(item) = group_of(&cluster.key) else { continue };
-            let Body::Members(members) = all(&cluster.members) else { continue };
-            let tiles = (members.ids.iter().filter_map(|id| items.get(*id)))
-                .filter_map(|member| {
-                    let open = member.open.as_ref()?;
-                    Some(Tile {
-                        workspace_id: open.workspace_id,
-                        title: member.label.clone(),
-                        kind: member.entity.kind.clone(),
-                        presented: open.presented.clone(),
-                        current: Some(open.workspace_id) == current,
-                    })
-                })
-                .collect();
-            let is_group_head = key.head.is_some() && head.is_some_and(|head| head.id == item.id);
-            clusters.push(Cluster { key: item.key.clone(), is_group_head, tiles, hidden: vec![] });
-        }
-        layout.groups.push(Group { key, heading, clusters });
-    }
-    for cluster in layout.groups.iter_mut().flat_map(|g| g.clusters.iter_mut()) {
-        if collapsed.contains(&cluster.key) && !cluster.tiles.iter().any(|t| t.current) && cluster.tiles.len() > 1 {
-            cluster.hidden = cluster.tiles.split_off(1);
-        }
+    let items = OverviewItems::from_entries(entries, subjects);
+    let mut layout = closed_layout(&items, current, collapsed);
+    let all: Vec<(usize, usize)> = layout.clusters().map(|(g, c, _)| (g, c)).collect();
+    for (g, c) in all {
+        layout.open(&items, g, c, current);
     }
     layout
 }

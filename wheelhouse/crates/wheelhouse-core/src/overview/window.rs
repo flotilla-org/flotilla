@@ -6,8 +6,8 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::camera::{ease_out, Camera, CameraRig, FlightTiming};
-use super::items::Subject;
-use super::logical::{logical_layout, GroupKey, LogicalLayout, OverviewEntry};
+use super::items::{OverviewItems, Subject};
+use super::logical::{closed_layout, Cluster, GroupKey, LogicalLayout, OverviewEntry};
 use super::morph::{morph, MORPH_MS};
 use super::scene::{scene, GridPacking, Scene, SceneOptions, SceneRect, ViewMode, Zoom};
 use super::scroller::{Extent, Range, Scroller};
@@ -24,6 +24,26 @@ pub enum OverviewMode {
     Group(GroupKey),
 }
 
+/// One window's budget for opened clusters (wheelhouse#960): how many
+/// clusters it reads the members of, and how many workspaces those hold.
+/// The biggest on screen open first; the cluster holding the current
+/// workspace always does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Budget {
+    pub clusters: usize,
+    pub items: usize,
+}
+
+impl Default for Budget {
+    fn default() -> Self {
+        Budget { clusters: 64, items: 240 }
+    }
+}
+
+/// An opened cluster is closed only below this share of the size it opens
+/// at, so one at the edge doesn't flicker.
+const KEEP_OPEN: f64 = 0.75;
+
 #[derive(Debug, Clone)]
 pub struct OverviewWindow {
     options: SceneOptions,
@@ -35,6 +55,13 @@ pub struct OverviewWindow {
     subjects: Vec<Subject>,
     /// The subjects changed since the layout was built.
     subjects_changed: bool,
+    /// The items of `entries` and `subjects`.
+    items: OverviewItems,
+    /// How much of the window's overview is opened, and the clusters it
+    /// opened last, by group and cluster key, with the camera it chose for.
+    budget: Budget,
+    opened: BTreeSet<(GroupKey, PlacementKey)>,
+    chosen_for: Option<Camera>,
     slides: BTreeMap<GroupKey, f64>,
     collapsed: BTreeSet<PlacementKey>,
     /// The centre the overview has been scrolled to, if it has, and how far
@@ -142,7 +169,7 @@ impl Aim {
     fn camera(&self, scene: &Scene) -> Option<Camera> {
         match &self.mode {
             OverviewMode::Workspace => self.current.and_then(|id| scene.rest_camera(id)),
-            OverviewMode::Overview => (!scene.tiles.is_empty()).then(|| scene.overview_camera(self.current, self.pan, self.zoom)),
+            OverviewMode::Overview => (!scene.clusters.is_empty()).then(|| scene.overview_camera(self.current, self.pan, self.zoom)),
             OverviewMode::Group(key) => scene.groups.iter().position(|g| &g.key == key).and_then(|i| scene.group_camera(i)),
         }
     }
@@ -167,6 +194,10 @@ impl OverviewWindow {
             entries: vec![],
             subjects: vec![],
             subjects_changed: false,
+            items: OverviewItems::default(),
+            budget: Budget::default(),
+            opened: BTreeSet::new(),
+            chosen_for: None,
             slides: BTreeMap::new(),
             collapsed: BTreeSet::new(),
             pan: None,
@@ -298,6 +329,7 @@ impl OverviewWindow {
         if changed {
             self.entries = entries;
             self.subjects_changed = false;
+            self.items = OverviewItems::from_entries(&self.entries, &self.subjects);
         }
         self.follow(changed, current, aspect, now_ms);
     }
@@ -342,6 +374,7 @@ impl OverviewWindow {
         } else {
             self.follow_scene(now_ms, reshaped);
         }
+        self.rechoose();
     }
 
     /// After the scene moved: a flight re-aims at where its destination
@@ -584,8 +617,34 @@ impl OverviewWindow {
         self.mode == OverviewMode::Workspace && !self.flying(now_ms) && self.current.is_some_and(|id| self.scene.tile(id).is_some())
     }
 
+    /// The window's budget for opened clusters.
+    pub fn set_budget(&mut self, budget: Budget) {
+        if budget != self.budget {
+            self.budget = budget;
+            self.rebuild();
+        }
+    }
+
     fn rebuild(&mut self) {
-        self.layout = logical_layout(&self.entries, &self.subjects, self.current, &self.collapsed);
+        let mut layout = closed_layout(&self.items, self.current, &self.collapsed);
+        // Opening moves nothing, so the scene with the current cluster open
+        // places every cell where it ends up.
+        let current = layout.clusters().find(|(_, _, cluster)| cluster.current).map(|(g, c, _)| (g, c));
+        if let Some((g, c)) = current {
+            layout.open(&self.items, g, c, self.current);
+        }
+        let placed = scene(&layout, &self.options, &self.slides);
+        let camera = self.aim().camera(&placed);
+        for (g, c) in self.choose(&layout, &placed, camera) {
+            layout.open(&self.items, g, c, self.current);
+        }
+        self.opened = layout
+            .clusters()
+            .filter(|(_, _, cluster)| cluster.is_open())
+            .map(|(g, _, cluster)| (layout.groups[g].key.clone(), cluster.key.clone()))
+            .collect();
+        self.chosen_for = camera;
+        self.layout = layout;
         self.scene = scene(&self.layout, &self.options, &self.slides);
         // Keep each row's slide as the scene clamped it.
         for group in &self.scene.groups {
@@ -752,6 +811,9 @@ impl OverviewWindow {
         for tile in scene.tiles.iter_mut().filter(|t| t.group == group) {
             shift(&mut tile.rect);
             shift(&mut tile.label);
+        }
+        for cell in scene.clusters.iter_mut().filter(|c| c.group == group).flat_map(|c| c.cells.iter_mut()) {
+            shift(cell);
         }
         if let Some(g) = scene.groups.get_mut(group) {
             shift(&mut g.bounds);
@@ -922,5 +984,60 @@ impl OverviewWindow {
             gesture.scroller.stop_glide();
         }
         self.settle_loose();
+    }
+}
+
+impl OverviewWindow {
+    /// The clusters of `layout` to open, placed as `placed`, for `camera`:
+    /// each whose tiles would be readable there (kept open a little smaller
+    /// than that), the biggest first, within the budget. With no readable
+    /// width or region yet, every one is big enough.
+    fn choose(&self, layout: &LogicalLayout, placed: &Scene, camera: Option<Camera>) -> Vec<(usize, usize)> {
+        let scale = match camera {
+            Some(camera) if camera.w > 0.0 && self.region_width > 0.0 && self.readable_width > 0.0 => Some(self.region_width / camera.w),
+            _ => None,
+        };
+        let mut wanted: Vec<(f64, usize, usize, usize)> = vec![];
+        for (order, cell) in placed.clusters.iter().enumerate() {
+            let Some(cluster) = layout.groups.get(cell.group).and_then(|g| g.clusters.get(cell.cluster)) else { continue };
+            if cluster.collapsed || cluster.is_open() || cluster.count == 0 {
+                continue;
+            }
+            let width = cell.cells.first().map_or(0.0, SceneRect::width);
+            let size = scale.map_or(f64::INFINITY, |scale| width * scale);
+            let was = self.opened.contains(&(layout.groups[cell.group].key.clone(), cluster.key.clone()));
+            let needs = if was { self.readable_width * KEEP_OPEN } else { self.readable_width };
+            if scale.is_none() || size >= needs {
+                wanted.push((size, order, cell.group, cell.cluster));
+            }
+        }
+        wanted.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        let open: Vec<&Cluster> = layout.clusters().map(|(_, _, c)| c).filter(|c| c.is_open()).collect();
+        let (mut clusters, mut items) = (open.len(), open.iter().map(|c| c.count).sum::<usize>());
+        let mut out = vec![];
+        for (_, _, g, c) in wanted {
+            let count = layout.groups[g].clusters[c].count;
+            if clusters < self.budget.clusters && items + count <= self.budget.items {
+                clusters += 1;
+                items += count;
+                out.push((g, c));
+            }
+        }
+        out
+    }
+
+    /// The camera moved far enough that other clusters may be readable:
+    /// choose again. Nothing allocates while it stays where it was.
+    fn rechoose(&mut self) {
+        let camera = self.target();
+        let moved = match (camera, self.chosen_for) {
+            (Some(a), Some(b)) => {
+                (a.w - b.w).abs() > 1e-6 * b.w.max(1e-12) || (a.cx - b.cx).abs() > 1e-6 * b.w || (a.cy - b.cy).abs() > 1e-6 * b.w
+            }
+            (a, b) => a.is_some() != b.is_some(),
+        };
+        if moved {
+            self.rebuild();
+        }
     }
 }
