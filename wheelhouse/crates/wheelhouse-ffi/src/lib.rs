@@ -3,6 +3,7 @@
 //! (scripts/generate-header.sh); every doc comment here is the header's.
 //! docs/core/sidebar-design/host-interface.md describes the interface as a whole.
 #![allow(clippy::missing_safety_doc)] // The header specifies pointer safety for every call.
+use binnacle_group::items::Version;
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::{c_char, CString},
@@ -151,6 +152,8 @@ pub struct WheelhouseCore {
     /// The window's overview, and the sidebar revision it last read.
     overview: wheelhouse_core::overview::OverviewWindow,
     overview_revision: Option<u64>,
+    /// The subjects' version the overview last read.
+    overview_subjects: Option<Version>,
     /// The level menu wheelhouse_level_menu last read, and the key and
     /// sidebar revision it was read at: an open menu asks every frame.
     level_menu: Vec<wheelhouse_core::sidebar::LevelMenuItem>,
@@ -285,6 +288,7 @@ pub unsafe extern "C" fn wheelhouse_create(config_kdl: *const u8, len: usize, er
             effects: vec![],
             overview: Default::default(),
             overview_revision: None,
+            overview_subjects: None,
             level_menu: vec![],
             level_menu_at: None,
         })),

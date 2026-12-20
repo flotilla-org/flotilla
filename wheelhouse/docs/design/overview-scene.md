@@ -33,9 +33,13 @@ Three steps make the picture, each a function of the one before:
 
 1. **Logical layout:** the item hierarchy plus context gives groups and
    workspaces, each with labels in named roles.
-   - The hierarchy is the sidebar's placements: projects, then convoys, then
-     vessels. Later it can follow the sidebar's visual layout too, for example
-     sections pulled out into their own panels.
+   - The items are the workspace subjects and the sidebar's live workspaces
+     (wheelhouse#976). A Structure over them groups them: by default each
+     item's local group, else the top of its tree (a project), then the node
+     below that (a convoy), else the item by itself. A placed item's tree is
+     the sidebar's placement; a subject the sidebar doesn't place keeps its
+     own parent. The default shows the open items; later Presentations
+     choose others.
    - The context is which workspaces exist, which is current, the view mode
      and, later, filters and search.
    - Label roles are things like group heading, workspace title and subtitle.
