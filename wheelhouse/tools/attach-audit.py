@@ -279,13 +279,6 @@ def row_shows(nodes, entity):
     return any(node.get('kind') == 'row' and (node.get('props') or {}).get('entity') == entity for node in walk(nodes))
 
 
-def generation_of(cursor):
-    try:
-        return int(cursor.rsplit(':', 1)[1])
-    except (AttributeError, IndexError, ValueError):
-        return 0
-
-
 def find_window(stream, deadline):
     while True:
         record = stream.next(deadline)
@@ -297,43 +290,43 @@ def find_window(stream, deadline):
                 return node['id']
 
 
-def audit_subject(client, terminal, window, stream, timeout=30):
+def audit_subject(client, terminal, window, timeout=30):
     """Open `terminal`'s subject as the protocol's "Opening a subject and
-    waiting for it" has it, on `stream` (opened with include=placement):
-    wait for the sidebar to show its row, send `activate` once, then read
-    snapshots at or past its cursor until the primary Slot attaches, its
-    start fails, or `timeout` seconds have passed, for the row and again for
-    attaching. A row
-    scrolled out of its region isn't placed, so the intent is sent
-    after the deadline too and the Core answers for it."""
+    waiting for it" has it: wait on one stream (include=placement) for the
+    sidebar to show its row, then on a fresh one send `activate` once and
+    read snapshots at or past its cursor until the primary Slot attaches,
+    its start fails, or `timeout` seconds have passed, for the row and again
+    for attaching. A row scrolled out of its region isn't placed, so the
+    intent is sent after that deadline too and the Core answers for it. A
+    stream that timed out can't be read again, which is why there are two."""
     entity = {'provider': PROVIDER, 'kind': SESSION_KIND, 'id': terminal.subject}
     deadline = time.monotonic() + timeout
-    while True:
-        record = stream.next(deadline)
-        if record is None:
-            break
-        if row_shows((tree_of(record, 'placement') or {}).get('nodes'), entity):
-            break
-    status, body = client.post('/v1/intents/apply', {'intent': 'activate', 'owner': window, 'entity': entity})
-    since = 0
-    if status == 200:
-        since = generation_of((json.loads(body) if body else {}).get('cursor'))
-    elif status != 503:
-        # A 503 for the deadline may still have applied it: read on, never resend.
-        return not_attached(terminal, f'opening its subject was refused ({status}): {body.strip()[:200]}')
-    deadline = time.monotonic() + timeout
-    observation, nodes = None, []
-    while True:
-        record = stream.next(deadline)
-        if record is None:
-            break
-        tree = tree_of(record, 'snapshot')
-        if tree is None or tree.get('generation', 0) < since:
-            continue
-        nodes = tree.get('nodes', [])
-        observation = observe(nodes, entity)
-        if observation and (observation.wait == 'failed' or (observation.wait == 'none' and observation.size)):
-            break
+    with client.events() as rows:
+        while True:
+            record = rows.next(deadline)
+            if record is None or row_shows((tree_of(record, 'placement') or {}).get('nodes'), entity):
+                break
+    with client.events() as stream:
+        status, body = client.post('/v1/intents/apply', {'intent': 'activate', 'owner': window, 'entity': entity})
+        since = 0
+        if status == 200:
+            since = int(json.loads(body)['cursor'].rsplit(':', 1)[1])
+        elif status != 503:
+            # A 503 for the deadline may still have applied it: read on, never resend.
+            return not_attached(terminal, f'opening its subject was refused ({status}): {body.strip()[:200]}')
+        deadline = time.monotonic() + timeout
+        observation, nodes = None, []
+        while True:
+            record = stream.next(deadline)
+            if record is None:
+                break
+            tree = tree_of(record, 'snapshot')
+            if tree is None or tree.get('generation', 0) < since:
+                continue
+            nodes = tree.get('nodes', [])
+            observation = observe(nodes, entity)
+            if observation and (observation.wait == 'failed' or (observation.wait == 'none' and observation.size)):
+                break
     workspace = workspace_of(nodes, entity)
     if workspace:
         client.post('/v1/intents/apply', {'intent': 'close-workspace', 'owner': window, 'workspace': workspace})
@@ -350,8 +343,7 @@ def audit_home(client, terminals, report, **options):
             result = not_attached(terminal, 'no agent session names it, so there is nothing to open')
         else:
             if terminal.subject not in cache:
-                with client.events() as stream:
-                    cache[terminal.subject] = audit_subject(client, terminal, window, stream, **options)
+                cache[terminal.subject] = audit_subject(client, terminal, window, **options)
             result = dataclasses.replace(cache[terminal.subject], terminal=terminal)
         report(result)
 
@@ -360,15 +352,16 @@ class Stream:
     """`/v1/observed/events` as records, each read bounded by a deadline."""
 
     def __init__(self, connection):
-        self.connection = connection
+        self.connection, self.dead = connection, False
         connection.request('GET', '/v1/observed/events?include=placement')
         self.response = connection.getresponse()
         if self.response.status != 200:
             raise RuntimeError(f'the event stream answered {self.response.status}')
 
     def next(self, deadline):
-        """The next record, or None at the deadline or the stream's end."""
-        while True:
+        """The next record, or None at the deadline or the stream's end. After
+        a timeout the socket can't be read again, so it stays None."""
+        while not self.dead:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return None
@@ -376,11 +369,14 @@ class Stream:
                 self.connection.sock.settimeout(remaining)
                 line = self.response.readline()
             except (OSError, http.client.HTTPException):
+                self.dead = True
                 return None
             if not line:
+                self.dead = True
                 return None
             if line.strip():
                 return json.loads(line)
+        return None
 
     def __enter__(self):
         return self

@@ -154,7 +154,7 @@ class Endpoint:
 
 class Opening(unittest.TestCase):
     def audit(self, endpoint):
-        return audit.audit_subject(endpoint, terminal(), 'window/1', endpoint)
+        return audit.audit_subject(endpoint, terminal(), 'window/1')
 
     def test_it_attaches_from_a_snapshot_at_or_past_the_cursor_and_closes_the_workspace(self):
         endpoint = Endpoint([placement(ROW), snapshot(4, tree({'state': 'unavailable'})), snapshot(5, tree({'state': 'none'}, (100, 30)))])
@@ -183,6 +183,23 @@ class Opening(unittest.TestCase):
         result = self.audit(endpoint)
         self.assertEqual(len(endpoint.activations()), 1)
         self.assertIn('422', result.detail)
+
+    def test_a_row_wait_that_timed_out_leaves_the_attach_to_a_fresh_stream(self):
+        class Dead:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                pass
+
+            def next(self, deadline):
+                return None
+
+        endpoint = Endpoint([snapshot(5, tree({'state': 'none'}, (90, 20)))])
+        streams = [Dead(), endpoint]
+        endpoint.events = lambda: streams.pop(0)
+        result = self.audit(endpoint)
+        self.assertEqual((result.outcome, result.detail), (audit.ATTACHED, '90x20'))
 
     def test_a_503_is_read_on_and_never_resent(self):
         endpoint = Endpoint([placement(ROW), snapshot(1, tree({'state': 'none'}, (80, 24)))], status=503)
@@ -217,6 +234,28 @@ class Stream(unittest.TestCase):
         deadline = time.monotonic() + 60
         self.assertEqual([stream.next(deadline), stream.next(deadline), stream.next(deadline)], [{'cursor': 'u:1'}, {'cursor': 'u:2'}, None])
         self.assertIsNone(stream.next(time.monotonic() - 1))
+
+    def test_a_stream_that_timed_out_is_not_read_again(self):
+        import time
+
+        class Response:
+            status = 200
+            reads = 0
+
+            def readline(self):
+                Response.reads += 1
+                raise TimeoutError('timed out')
+
+        class Connection:
+            sock = type('S', (), {'settimeout': lambda self, t: None})()
+            request = lambda self, *a: None
+            getresponse = lambda self: Response()
+
+        stream = audit.Stream(Connection())
+        deadline = time.monotonic() + 60
+        self.assertIsNone(stream.next(deadline))
+        self.assertIsNone(stream.next(deadline))
+        self.assertEqual(Response.reads, 1)
 
 
 if __name__ == '__main__':
