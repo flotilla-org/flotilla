@@ -130,6 +130,9 @@ w32_wm_window_release(W32_WM_Window *window)
   SLLStackPush(w32_wm_state->free_window, window);
 }
 
+// Queued mouse moves dropped since the pump last started draining.
+global U64 w32_wm_still_moves = 0;
+
 internal WM_Event *
 w32_wm_push_event(WM_EventKind kind, W32_WM_Window *window)
 {
@@ -422,6 +425,7 @@ w32_wm_popup_wnd_proc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
       if(uMsg == WM_MBUTTONDOWN || uMsg == WM_MBUTTONUP) { event->key = WM_Key_MiddleMouseButton; }
       if(uMsg == WM_RBUTTONDOWN || uMsg == WM_RBUTTONUP) { event->key = WM_Key_RightMouseButton; }
       popup->popup_last_pos = event->pos;
+      owner->mouse_move_seen = 0;
       U32 bit = down || up ? (1u << (event->key - WM_Key_LeftMouseButton)) : 0;
       if(down) { popup->popup_buttons |= bit; SetCapture(hwnd); }
       if(up)
@@ -570,9 +574,22 @@ w32_wm_wnd_proc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
       
       case WM_MOUSEMOVE:
       {
+        Vec2F32 pos = v2f32((F32)(S16)LOWORD(lParam), (F32)(S16)HIWORD(lParam));
+        // Windows also sends a move when something changes under a still
+        // pointer, such as another app's window closing. The app has seen
+        // this position, so there is nothing to tell it.
+        if(window != 0)
+        {
+          if(window->mouse_move_seen && window->mouse_move_pos.x == pos.x && window->mouse_move_pos.y == pos.y)
+          {
+            w32_wm_still_moves += 1;
+            break;
+          }
+          window->mouse_move_seen = 1;
+          window->mouse_move_pos = pos;
+        }
         WM_Event *event = w32_wm_push_event(WM_EventKind_MouseMove, window);
-        event->pos.x = (F32)(S16)LOWORD(lParam);
-        event->pos.y = (F32)(S16)HIWORD(lParam);
+        event->pos = pos;
       }break;
       
       case WM_MOUSEWHEEL:
@@ -1930,26 +1947,38 @@ wm_get_events(Arena *arena, B32 wait)
   MemoryZeroStruct(&w32_wm_event_list);
   MSG msg = {0};
   U64 timeout_us = wait ? wm_take_wait_timeout_us() : 0;
-  if(wait && timeout_us != max_U64)
+  B32 bounded = wait && timeout_us != max_U64;
+  U64 wait_until_us = bounded ? now_time_us() + timeout_us : 0;
+  // A wait that only dropped still moves goes back to waiting, with what is
+  // left of its bound: returning would build a frame.
+  for(B32 waiting = 1; waiting;)
   {
-    // A bounded wait: wake for any message or at the deadline, then drain
-    // what is queued without blocking again.
-    DWORD timeout_ms = (DWORD)Min((timeout_us + 999)/1000, (U64)0xFFFFFFFEu);
-    MsgWaitForMultipleObjectsEx(0, 0, timeout_ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
-    wait = 0;
-  }
-  if(!wait || GetMessage(&msg, 0, 0, 0))
-  {
-    B32 first_wait = wait;
-    for(;first_wait || PeekMessage(&msg, 0, 0, 0, PM_REMOVE); first_wait = 0)
+    U64 dispatched = 0;
+    w32_wm_still_moves = 0;
+    B32 first_wait = wait && !bounded;
+    if(bounded)
     {
-      DispatchMessage(&msg);
-      TranslateMessage(&msg);
-      if(msg.message == WM_QUIT)
+      // A bounded wait: wake for any message or at the deadline, then drain
+      // what is queued without blocking again.
+      U64 now_us = now_time_us();
+      U64 left_us = wait_until_us > now_us ? wait_until_us - now_us : 0;
+      DWORD timeout_ms = (DWORD)Min((left_us + 999)/1000, (U64)0xFFFFFFFEu);
+      MsgWaitForMultipleObjectsEx(0, 0, timeout_ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+    }
+    if(!first_wait || GetMessage(&msg, 0, 0, 0))
+    {
+      for(;first_wait || PeekMessage(&msg, 0, 0, 0, PM_REMOVE); first_wait = 0)
       {
-        w32_wm_push_event(WM_EventKind_WindowClose, 0);
+        dispatched += 1;
+        DispatchMessage(&msg);
+        TranslateMessage(&msg);
+        if(msg.message == WM_QUIT)
+        {
+          w32_wm_push_event(WM_EventKind_WindowClose, 0);
+        }
       }
     }
+    waiting = wait && dispatched != 0 && dispatched == w32_wm_still_moves && w32_wm_event_list.count == 0;
   }
   return w32_wm_event_list;
 }
@@ -2001,6 +2030,9 @@ wm_mouse_from_window(WM_Window handle)
     ScreenToClient(window->hwnd, &p);
     v.x = (F32)p.x;
     v.y = (F32)p.y;
+    // The app now knows a newer position than the last move's, so a move back
+    // to that one is news.
+    if(window->mouse_move_pos.x != v.x || window->mouse_move_pos.y != v.y) { window->mouse_move_seen = 0; }
   }
   ProfEnd();
   return v;

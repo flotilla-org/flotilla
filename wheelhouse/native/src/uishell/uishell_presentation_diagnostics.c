@@ -368,6 +368,33 @@ uishell_idle_frame_diagnostics(void)
             (unsigned long long)builds, (unsigned long long)uishell_idle_frame_most_requested, quiet ? "passed" : "FAILED");
     ok = ok && quiet;
   }
+#if OS_WINDOWS
+  // Windows sends a mouse move when something changes under a still pointer,
+  // such as another app's window closing. Nothing moved, so nothing is built;
+  // a move to a new position still is. The pointer's own position is used, as
+  // a frame that finds it elsewhere makes the next move count.
+  {
+    WM_Window os = rd_state->first_window_state->os;
+    HWND hwnd = w32_wm_window_from_handle(os)->hwnd;
+    Vec2F32 mouse = wm_mouse_from_window(os);
+    LPARAM still = MAKELPARAM((S32)mouse.x, (S32)mouse.y);
+    LPARAM moved = MAKELPARAM((S32)mouse.x+1, (S32)mouse.y);
+    PostMessageW(hwnd, WM_MOUSEMOVE, 0, still);
+    uishell_idle_frame_run(500000);
+    U64 still_builds = 0;
+    for(U64 i = 0; i < 3; i += 1)
+    {
+      PostMessageW(hwnd, WM_MOUSEMOVE, 0, still);
+      still_builds += uishell_idle_frame_run(200000);
+    }
+    PostMessageW(hwnd, WM_MOUSEMOVE, 0, moved);
+    U64 moved_builds = uishell_idle_frame_run(500000);
+    B32 quiet = still_builds == 0 && moved_builds > 0;
+    fprintf(stderr, "idle frames: 3 mouse moves under a still pointer built %llu frames, a real one %llu: %s\n",
+            (unsigned long long)still_builds, (unsigned long long)moved_builds, quiet ? "passed" : "FAILED");
+    ok = ok && quiet;
+  }
+#endif
   // What the sidebar's poll watches changes: a fact lapses a second in, and
   // the poll's tick finds it gone.
   {
