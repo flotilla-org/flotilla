@@ -103,6 +103,12 @@ impl Verbs {
         }
     }
 
+    /// What `read` makes of the catalogue, once both tables have synced: a
+    /// host's own view of the verbs, such as its items' actions.
+    pub fn catalogue<R>(&self, read: impl FnOnce(&Catalogue) -> R) -> Option<R> {
+        self.read(|catalogue, _| read(catalogue))
+    }
+
     /// What `read` makes of the catalogue and every subject kind a verb
     /// acts on, once both tables have synced.
     pub(crate) fn read<R>(

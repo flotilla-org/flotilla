@@ -8,14 +8,24 @@
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
-use binnacle_core::{Axis, Grid, Key};
-use binnacle_described::{DescribedSource, Received, Scope, Status};
-use binnacle_described_http::{Endpoint, Event, Options};
+use std::borrow::Cow;
+
+use binnacle_core::{Axis, Grid, Key, ParamValue};
+use binnacle_described::{DescribedSource, HostRequest, Received, Scope, Status, Verbs};
+use binnacle_described_http::{Endpoint, Event, Options, Unserved};
 use binnacle_format::{format, FixedOffset, FormatContext, FormatOptions, Timestamp, Value};
 use binnacle_layout::{JsonId, Layout};
 
+use wheelhouse_core::item_actions::{item_actions, ItemActions, Role, SourceVerb};
+
 use crate::watcher::{Came, Watcher};
 use crate::{Align, Cell};
+
+/// The watcher's slots: the rows' watch, each verbs table's, then one per
+/// verb request from [`FIRST_RUN`] on.
+const ROWS: u64 = 0;
+const VERB_TABLES: [(u64, &str); 2] = [(1, "verbs"), (2, "verbs_params")];
+const FIRST_RUN: u64 = 16;
 
 /// Called from the transport's thread whenever an event is waiting.
 pub type Wake = Box<dyn Fn() + Send + Sync>;
@@ -117,6 +127,11 @@ enum Connection {
 /// A described table: its source and the watch that feeds it.
 pub struct Described {
     pub(crate) source: DescribedSource,
+    /// Its server's verbs, built once from the `verbs` and `verbs_params`
+    /// tables and shared with the source, whose row menus offer them.
+    verbs: Verbs,
+    /// The slot the next verb request is sent in.
+    next_run: u64,
     watcher: Watcher,
     connection: Connection,
     zone: FixedOffset,
@@ -129,8 +144,18 @@ impl Described {
     /// of UTC; `wake` is called from another thread whenever data comes.
     pub fn open(link: &Link, utc_offset: i32, wake: Wake) -> std::io::Result<Described> {
         let watcher = Watcher::start(Options::new(link.endpoint.clone()), wake)?;
-        let source = DescribedSource::new(link.table.clone(), link.scope()).zone(FixedOffset(utc_offset));
-        Ok(Described { source, watcher, connection: Connection::Open, zone: FixedOffset(utc_offset), laid_out: false })
+        // The verbs tables are the server's, whatever rows the link scopes.
+        let verbs = Verbs::new(Scope::new(link.namespace.clone()));
+        let source = DescribedSource::new(link.table.clone(), link.scope()).zone(FixedOffset(utc_offset)).verbs(verbs.clone());
+        Ok(Described {
+            source,
+            verbs,
+            next_run: FIRST_RUN,
+            watcher,
+            connection: Connection::Open,
+            zone: FixedOffset(utc_offset),
+            laid_out: false,
+        })
     }
 
     /// Feeds the source what came, telling `grid` what changed, and serves
@@ -139,8 +164,34 @@ impl Described {
     /// columns changed.
     pub fn tick(&mut self, grid: &mut Grid) -> (Option<Duration>, bool) {
         let mut changed = false;
-        for (_, came) in self.watcher.take() {
+        let mut verbs_came = false;
+        for (slot, came) in self.watcher.take() {
             let Came::Event(event) = came else { continue };
+            if let Some(&(_, table)) = VERB_TABLES.iter().find(|(s, _)| *s == slot) {
+                match event {
+                    Event::Message(message) => {
+                        self.verbs.receive(table, message);
+                        verbs_came = true;
+                    }
+                    Event::Ended => self.verbs.ended(table),
+                    // A server without verbs: its rows' menus offer none.
+                    _ => {}
+                }
+                continue;
+            }
+            if slot != ROWS {
+                match event {
+                    Event::Answered { invocation, status, body } => self.source.verb_answered(grid, &invocation, status, &body),
+                    Event::Lost { invocation, .. } => self.source.verb_lost(grid, &invocation),
+                    Event::Unserved(Unserved::Request(request)) => {
+                        if let Some(invocation) = invocation_of(&request) {
+                            self.source.verb_lost(grid, invocation);
+                        }
+                    }
+                    _ => {}
+                }
+                continue;
+            }
             let received = match event {
                 Event::Message(message) => {
                     self.connection = Connection::Open;
@@ -184,6 +235,10 @@ impl Described {
                 }
             }
         }
+        // What the row menus offer changed with the catalogue.
+        if verbs_came && self.source.status().described {
+            self.source.declare(grid);
+        }
         self.serve();
         let options = FormatOptions::default();
         let relative = self.source.columns().iter().any(|c| options.relative_dates(c.role()));
@@ -195,8 +250,46 @@ impl Described {
     /// the `where` clauses its filter sends.
     pub fn serve(&mut self) {
         while let Some(request) = self.source.poll_request() {
-            self.watcher.watch(0, request);
+            match request {
+                HostRequest::OpenWatch(_) => self.watcher.watch(ROWS, request),
+                _ => {
+                    self.watcher.invoke(self.next_run, request);
+                    self.next_run += 1;
+                }
+            }
         }
+        while let Some(request) = self.verbs.poll_request() {
+            let HostRequest::OpenWatch(watch) = &request else { continue };
+            if let Some(&(slot, _)) = VERB_TABLES.iter().find(|(_, table)| *table == watch.table) {
+                self.watcher.watch(slot, request);
+            }
+        }
+    }
+
+    /// Runs `action` on `rows` with `values` where it is one of the
+    /// server's verbs, as an `ActionInvoked` asks; `false` for any other.
+    pub fn invoke(&mut self, grid: &mut Grid, action: &str, rows: &[Key], values: &[(String, ParamValue)]) -> bool {
+        let verb = self.source.invoke(grid, action, rows, values);
+        self.serve();
+        verb
+    }
+
+    /// Row `row`'s Item Actions: its kind's, then its server's verbs for its
+    /// subject kind, the one marked default inline. `None` for a row with
+    /// no subject. Built when asked, never each frame.
+    pub fn item_actions(&self, row: Key) -> Option<ItemActions<String>> {
+        let kind = self.source.row_subject_kind(row)?;
+        let verbs = (self.verbs.catalogue(|catalogue| {
+            (catalogue.verbs_for(kind))
+                .map(|verb| SourceVerb {
+                    verb: verb.name.clone(),
+                    label: Cow::Owned(verb.label.clone()),
+                    role: if verb.default { Role::Inline } else { Role::Secondary },
+                })
+                .collect::<Vec<_>>()
+        }))
+        .unwrap_or_default();
+        Some(item_actions(kind, verbs))
     }
 
     /// How the columns start: binnacle's generic Layout (Nested columns
@@ -272,6 +365,15 @@ fn status_line(connection: &Connection, status: &Status, rows: usize) -> Option<
         return Some(format!("Showing the first {rows} rows"));
     }
     None
+}
+
+/// The run a verb request is for.
+fn invocation_of(request: &HostRequest) -> Option<&str> {
+    match request {
+        HostRequest::InvokeVerb(verb) => Some(&verb.invocation),
+        HostRequest::FollowCommand(command) => Some(&command.invocation),
+        _ => None,
+    }
 }
 
 /// The start of a server's answer, as one line of text.

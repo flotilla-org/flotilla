@@ -207,8 +207,9 @@ fn a_stream_that_ends_is_read_again() {
     host.until("the resync", |h| h.ids().len() == 9 && h.table.status().is_none());
     assert_eq!(host.ids(), ["0", "1", "2", "4", "5", "6", "7", "8", "9"]);
     // The watch, again for the columns' Distinct Values once they are
-    // described, then once more after the end.
-    let targets: Vec<String> = fake.requests().into_iter().map(|r| r.target).collect();
+    // described, then once more after the end; the verbs tables' watches
+    // are their own.
+    let targets: Vec<String> = fake.requests().into_iter().map(|r| r.target).filter(|t| t.starts_with("/tables/crews/")).collect();
     assert_eq!(targets.len(), 3, "{targets:?}");
     assert!(!targets[0].contains("values=") && targets[1].contains("values=") && targets[2] == targets[1], "{targets:?}");
 }
