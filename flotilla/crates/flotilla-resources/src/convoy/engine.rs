@@ -174,6 +174,11 @@ pub trait EngineConvoys: Send + Sync {
     /// Unlinks `subject` on behalf of `principal`; a subject not linked now is left as it is.
     async fn unlink(&self, convoy: &ResourceObject<Convoy>, subject: &flotilla_protocol::Subject, principal: &str) -> Result<(), String>;
 
+    /// Renames the convoy in place, on behalf of `principal` (#4959): `title` is its new title,
+    /// and an empty one removes it. Its name and address never change. A rename to the title it
+    /// has changes nothing.
+    async fn rename(&self, convoy: &ResourceObject<Convoy>, title: &str, principal: &str) -> Result<(), String>;
+
     /// The engine's promises of `convoy` in the old status's shape:
     /// `Ok(Some)` when the engine at `home` (the convoy's home; `None` for
     /// this one) holds it, `Ok(None)` when it does not, and `Err` when the
@@ -509,6 +514,10 @@ mod tests {
         }
 
         async fn unlink(&self, _: &ResourceObject<Convoy>, _: &flotilla_protocol::Subject, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+
+        async fn rename(&self, _: &ResourceObject<Convoy>, _: &str, _: &str) -> Result<(), String> {
             Ok(())
         }
     }

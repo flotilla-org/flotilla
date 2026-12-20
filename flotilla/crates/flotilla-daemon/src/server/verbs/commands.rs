@@ -60,7 +60,9 @@ impl Homes for HomeCalls {
     ) -> Result<Invoked, NotRun> {
         let calls = self.daemon.owner_calls().map_err(NotRun::Unreached)?;
         let action = CommandAction::InvokeVerb { namespace: namespace.to_owned(), verb: verb.to_owned(), invocation: request };
-        let call = CommandCall { command: Command::builder().action(action).build(), on_behalf_of: Some(caller.clone()) };
+        // The home does not hold the crew's session: its starter is read here (#4959).
+        let on_behalf_of = self.daemon.on_behalf_of(caller).await;
+        let call = CommandCall { command: Command::builder().action(action).build(), on_behalf_of: Some(on_behalf_of) };
         match calls.call(home, call, &mut |_| {}).await {
             Called::Answered(value) => match *value {
                 CommandValue::VerbInvoked { invoked } => Ok(invoked),

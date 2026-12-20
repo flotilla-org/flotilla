@@ -112,6 +112,7 @@ pub(super) async fn authorize(daemon: &InProcessDaemon, request: &mut Request, c
             | CommandAction::QueryMessageContacts { .. }
             | CommandAction::ConvoyAbandon { .. }
             | CommandAction::ConvoyResume { .. }
+            | CommandAction::ConvoyRename { .. }
             | CommandAction::QueryExplainConvoy { .. }
             | CommandAction::ConvoyStart { .. }
             | CommandAction::QueryExplainProject { .. }
@@ -164,9 +165,10 @@ pub(super) async fn authorize(daemon: &InProcessDaemon, request: &mut Request, c
         }
         CommandAction::QueryCrewList { context }
         | CommandAction::QueryCrewCapabilities { context }
-        | CommandAction::QueryMessageContacts { context } => context_scope(daemon, crew, &project, context).await?,
+        | CommandAction::QueryMessageContacts { context, .. } => context_scope(daemon, crew, &project, context).await?,
         CommandAction::ConvoyAbandon { namespace, name, .. }
         | CommandAction::ConvoyResume { namespace, name, .. }
+        | CommandAction::ConvoyRename { namespace, name, .. }
         | CommandAction::QueryExplainConvoy { namespace, name } => {
             convoy_scope(daemon, crew, &project, namespace, name).await?;
             *namespace = Some(crew.namespace.clone());

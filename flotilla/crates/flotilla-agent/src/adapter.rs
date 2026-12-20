@@ -2280,6 +2280,8 @@ mod tests {
                 merge: None,
             },
             spec: ConvoySpec {
+                started_by: None,
+                title: None,
                 continuation: None,
                 workflow_ref: "workflow".to_string(),
                 role: "work".to_string(),

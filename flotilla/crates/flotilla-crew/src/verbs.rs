@@ -1,8 +1,8 @@
-//! The convoy verbs whose effects this crate performs: `convoy.abandon` and `convoy.resume`, each
-//! a thin wrapper over its crew operation, and `convoy.start` on a project, the start a convoy is
-//! admitted by, all presented by `verbs/convoy.yaml`. The verb
-//! route runs a verb at its subject's home, and each runs there as that subject's command. The
-//! operation decides: its refusal is the subject's `refused` outcome, with its reason.
+//! The convoy verbs whose effects this crate performs: `convoy.abandon`, `convoy.rename` and
+//! `convoy.resume`, each a thin wrapper over its crew operation, and `convoy.start` on a project,
+//! the start a convoy is admitted by, all presented by `verbs/convoy.yaml`. The verb route runs a
+//! verb at its subject's home, and each runs there as that subject's command. The operation
+//! decides: its refusal is the subject's `refused` outcome, with its reason.
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -24,6 +24,7 @@ pub trait ConvoyCommands: Send + Sync {
 /// Registers this crate's verbs, each over `commands`, with their presentation.
 pub fn register_verbs(registry: &mut VerbRegistry, commands: Arc<dyn ConvoyCommands>) -> Result<(), Duplicate> {
     registry.register(AbandonConvoy { commands: Arc::clone(&commands) })?;
+    registry.register(RenameConvoy { commands: Arc::clone(&commands) })?;
     registry.register(ResumeConvoy { commands: Arc::clone(&commands) })?;
     registry.register(StartConvoy { commands })?;
     registry.present(flotilla_verbs::presentations(VERBS))
@@ -37,6 +38,20 @@ struct Abandon {
     /// Why the convoy is abandoned.
     #[param(text)]
     reason: String,
+}
+
+/// Gives the convoy a title, or removes it with an empty one (#4959). Its name and address never
+/// change, so a message sent before still reaches it. Renaming to the title it has changes
+/// nothing.
+#[derive(Verb, serde::Deserialize)]
+#[verb(name = "convoy.rename", subject = "convoy", effect = "write", idempotent)]
+struct Rename {
+    /// The new title; empty removes it.
+    title: String,
+}
+
+struct RenameConvoy {
+    commands: Arc<dyn ConvoyCommands>,
 }
 
 /// Sends the convoy's crew a prompt. The message is named from the invocation, so a repeat of
@@ -201,6 +216,17 @@ impl NativeVerb for AbandonConvoy {
     async fn run(&self, call: Call<'_>, params: &Abandon) -> Result<Option<Value>, Failure> {
         let (namespace, name) = convoy(&call)?;
         let action = CommandAction::ConvoyAbandon { namespace, name, reason: params.reason.clone() };
+        answer(self.commands.run(call.caller, action).await).map(|_| None)
+    }
+}
+
+#[async_trait]
+impl NativeVerb for RenameConvoy {
+    type Params = Rename;
+
+    async fn run(&self, call: Call<'_>, params: &Rename) -> Result<Option<Value>, Failure> {
+        let (namespace, name) = convoy(&call)?;
+        let action = CommandAction::ConvoyRename { namespace, name, title: params.title.clone() };
         answer(self.commands.run(call.caller, action).await).map(|_| None)
     }
 }

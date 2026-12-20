@@ -92,7 +92,7 @@ pub(super) fn authorize(request: &mut Request, crew: &CallerCrew) -> Result<(), 
                 | CommandAction::CrewPromise { context, .. }
                 | CommandAction::QueryCrewCapabilities { context }
                 | CommandAction::QueryCrewList { context }
-                | CommandAction::QueryMessageContacts { context } => authorize_context(context, crew),
+                | CommandAction::QueryMessageContacts { context, .. } => authorize_context(context, crew),
                 CommandAction::CrewHandoff { context, target, .. } => {
                     // Short forms are qualified using the caller's convoy by handoff_with,
                     // which independently rejects a resolved foreign convoy.
@@ -105,6 +105,12 @@ pub(super) fn authorize(request: &mut Request, crew: &CallerCrew) -> Result<(), 
                     authorize_context(context, crew)
                 }
                 CommandAction::QueryExplainConvoy { namespace, name }
+                    if name == &crew.convoy && namespace.as_ref().is_none_or(|value| value == &crew.namespace) =>
+                {
+                    Ok(())
+                }
+                // A crew may retitle its own convoy (#4959).
+                CommandAction::ConvoyRename { namespace, name, .. }
                     if name == &crew.convoy && namespace.as_ref().is_none_or(|value| value == &crew.namespace) =>
                 {
                     Ok(())

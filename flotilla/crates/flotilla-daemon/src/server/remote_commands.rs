@@ -26,6 +26,7 @@ fn command_action_name(command: &Command) -> &'static str {
     match &command.action {
         CommandAction::ConvoyLink { .. } => "convoy_link",
         CommandAction::ConvoyUnlink { .. } => "convoy_unlink",
+        CommandAction::ConvoyRename { .. } => "convoy_rename",
         CommandAction::ConvoyAbandon { .. } => "convoy_abandon",
         CommandAction::ConvoyRebind { .. } => "convoy_rebind",
         CommandAction::ConvoyResume { .. } => "convoy_resume",
@@ -46,6 +47,7 @@ fn command_subject(action: &CommandAction) -> String {
     match action {
         CommandAction::ConvoyLink { namespace, name, .. }
         | CommandAction::ConvoyUnlink { namespace, name, .. }
+        | CommandAction::ConvoyRename { namespace, name, .. }
         | CommandAction::ConvoyAbandon { namespace, name, .. }
         | CommandAction::ConvoyRebind { namespace, name, .. }
         | CommandAction::ConvoyResume { namespace, name, .. } => {
@@ -188,6 +190,8 @@ impl RemoteCommandRouter {
         if route.home == *local {
             return Box::pin(self.daemon.execute_for_caller_typed(command, caller)).await;
         }
+        // The home sees this host as the caller, so the caller's starter is stamped here (#4959).
+        let command = self.daemon.with_starter(command, caller.as_ref()).await;
         Ok(Box::pin(self.follow_at_home(command, caller, route)).await)
     }
 
@@ -493,7 +497,7 @@ impl RemoteCommandRouter {
             | CommandAction::CrewFail { context, .. }
             | CommandAction::CrewStall { context, .. }
             | CommandAction::CrewHandoff { context, .. }
-            | CommandAction::QueryMessageContacts { context }
+            | CommandAction::QueryMessageContacts { context, .. }
             | CommandAction::QueryCrewList { context }
             | CommandAction::QueryCrewCapabilities { context } => context,
             _ => return Ok(()),
