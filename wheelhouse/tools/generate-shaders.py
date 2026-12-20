@@ -110,6 +110,11 @@ def generate(src_dir, name, dst, tmp, reflect, flip_vert_y=False):
         for location in range(16):
             args += ['--rename-interface-variable', direction, str(location), 'v%d' % location]
         run(args + ['--output', dst / (TARGETS['glsl'][stage] % name)])
+    # The committed files have LF endings; slangc and spirv-cross write CRLF on Windows.
+    for files in TARGETS.values():
+        for pattern in files.values():
+            path = dst / (pattern % name)
+            path.write_bytes(path.read_bytes().replace(b'\r\n', b'\n'))
 
 
 def lit(path):

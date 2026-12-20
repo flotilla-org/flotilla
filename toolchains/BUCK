@@ -1,7 +1,8 @@
-# The toolchains Buck builds the tree with (#4884): the host's C toolchain and
-# python3, rustup's rustc (1.99.0 from rust-toolchain.toml), and the pinned Zig
-# Buck fetches itself. Crew vessels have no /nix (kill-check 3, #4864); moving
-# these to the pinned nixpkgs is later work.
+# The toolchains Buck builds the tree with (#4884, #4944): each host OS's C
+# toolchain (gcc on Linux, Xcode's clang on macOS, MSVC on Windows) and
+# python, rustup's rustc (from rust-toolchain.toml), and the pinned Zig, Slang
+# and spirv-cross Buck fetches itself. Crew vessels have no /nix (kill-check
+# 3, #4864); moving these to the pinned nixpkgs is later work.
 #
 # The C tools are absolute paths: the prelude's shim for build scripts' `cc`
 # runs the compiler without a PATH search.
@@ -12,15 +13,45 @@ load("@prelude//toolchains:python.bzl", "remote_python_toolchain", "system_pytho
 load("@prelude//toolchains:remote_test_execution.bzl", "remote_test_execution_toolchain")
 load("@prelude//toolchains:rust.bzl", "system_rust_toolchain")
 load("@prelude//toolchains:zip_file.bzl", "zip_file_toolchain")
-load(":zig.bzl", "zig_toolchain")
+load(":shader_tools.bzl", "slang_distribution", "spirv_cross")
+load(":zig.bzl", "ZIG_0_16_0", "zig_toolchain")
 
+# Linux: the host's gcc. macOS: Xcode's clang through /usr/bin. Windows: MSVC,
+# which the prelude finds with vswhere when these are left unset.
 system_cxx_toolchain(
     name = "cxx",
-    compiler = "/usr/bin/gcc",
-    cxx_compiler = "/usr/bin/g++",
-    linker = "/usr/bin/g++",
-    compiler_type = "gcc",
-    archiver = "/usr/bin/ar",
+    compiler = select({
+        "DEFAULT": "/usr/bin/gcc",
+        "prelude//os:macos": "/usr/bin/clang",
+        "prelude//os:windows": None,
+    }),
+    cxx_compiler = select({
+        "DEFAULT": "/usr/bin/g++",
+        "prelude//os:macos": "/usr/bin/clang++",
+        "prelude//os:windows": None,
+    }),
+    linker = select({
+        "DEFAULT": "/usr/bin/g++",
+        "prelude//os:macos": "/usr/bin/clang++",
+        "prelude//os:windows": None,
+    }),
+    compiler_type = select({
+        "DEFAULT": "gcc",
+        "prelude//os:macos": "clang",
+        "prelude//os:windows": None,
+    }),
+    archiver = select({
+        "DEFAULT": "/usr/bin/ar",
+        "prelude//os:macos": "/usr/bin/ar",
+        "prelude//os:windows": None,
+    }),
+    # The prelude asks gcc for lld on Linux. rustc brings its own lld for the
+    # links it drives; C and C++ binaries link with the system's linker.
+    link_flags = select({
+        "DEFAULT": ["-fuse-ld=bfd"],
+        "prelude//os:macos": [],
+        "prelude//os:windows": [],
+    }),
     visibility = ["PUBLIC"],
 )
 
@@ -42,10 +73,17 @@ noop_test_toolchain(name = "test", visibility = ["PUBLIC"])
 
 zip_file_toolchain(name = "zip_file", visibility = ["PUBLIC"])
 
-# Zig 0.16.0, the version and checksum cleat/tools/ghostty-toolchain.toml pins.
+# Zig 0.16.0, the version and checksum cleat/tools/ghostty-toolchain.toml
+# pins, for each host OS.
 zig_toolchain(
     name = "zig",
     version = "0.16.0",
-    sha256 = "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00",
+    archives = ZIG_0_16_0,
     visibility = ["PUBLIC"],
 )
+
+# Wheelhouse's shader tools (tools/generate-shaders.py's pins): Slang's
+# release for the host OS, and spirv-cross built from its pinned source.
+slang_distribution(name = "slang", visibility = ["PUBLIC"])
+
+spirv_cross(name = "spirv-cross", visibility = ["PUBLIC"])
