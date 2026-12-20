@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use binnacle_group::items::ItemId;
 
 use super::camera::{ease_out, Camera, CameraRig, FlightTiming};
+use super::document::{Caption, Document, Tree};
 use super::items::{Grouping, OverviewItems, Subject};
 use super::logical::{grouped_layout, Cluster, GroupKey, LogicalLayout, OverviewEntry, Tile};
 use super::morph::{morph, MORPH_MS};
@@ -63,6 +64,8 @@ pub struct OverviewWindow {
     subjects_changed: bool,
     /// The items of `entries` and `subjects`.
     items: OverviewItems,
+    document: Option<Document>,
+    captions: Vec<Caption>,
     grouping: Grouping,
     detail: ItemView,
     local_detail: BTreeMap<u64, ItemView>,
@@ -210,6 +213,8 @@ impl OverviewWindow {
             subjects: vec![],
             subjects_changed: false,
             items: OverviewItems::default(),
+            document: None,
+            captions: vec![],
             grouping: Grouping::default(),
             detail: ItemView::LivePreview,
             local_detail: BTreeMap::new(),
@@ -669,15 +674,34 @@ impl OverviewWindow {
         self.relayout(now_ms);
     }
 
+    pub fn set_document(&mut self, document: Option<Document>, now_ms: f64) {
+        if self.document != document {
+            self.document = document;
+            self.content_version += 1;
+            self.relayout(now_ms);
+        }
+    }
+    pub fn captions(&self) -> &[Caption] {
+        &self.captions
+    }
     fn rebuild(&mut self) {
-        let mut layout = grouped_layout(&self.items, self.current, &self.collapsed, self.grouping);
+        self.captions.clear();
+        let (mut layout, mut tree) = if let Some(doc) = self.document.as_ref().filter(|_| self.options.mode == ViewMode::Grid) {
+            let (layout, tree) = Tree::resolve(doc, &self.items, self.current, &self.collapsed);
+            (layout, Some(tree))
+        } else {
+            (grouped_layout(&self.items, self.current, &self.collapsed, self.grouping), None)
+        };
         // Opening moves nothing, so the scene with the current cluster open
         // places every cell where it ends up.
         let current = layout.clusters().find(|(_, _, cluster)| cluster.current).map(|(g, c, _)| (g, c));
         if let Some((g, c)) = current {
             layout.open(&self.items, g, c, self.current);
         }
-        let placed = scene(&layout, &self.options, &self.slides);
+        let placed = match &mut tree {
+            Some(t) => t.place(&layout, self.options, &mut self.captions),
+            None => scene(&layout, &self.options, &self.slides),
+        };
         let camera = self.aim().camera(&placed);
         for (g, c) in self.choose(&layout, &placed, camera) {
             layout.open(&self.items, g, c, self.current);
@@ -693,7 +717,10 @@ impl OverviewWindow {
             .collect();
         self.chosen_for = (camera, self.region_width);
         self.layout = layout;
-        self.scene = scene(&self.layout, &self.options, &self.slides);
+        self.scene = match &mut tree {
+            Some(t) => t.place(&self.layout, self.options, &mut self.captions),
+            None => scene(&self.layout, &self.options, &self.slides),
+        };
         // Keep each row's slide as the scene clamped it.
         for group in &self.scene.groups {
             if self.slides.contains_key(&group.key) {

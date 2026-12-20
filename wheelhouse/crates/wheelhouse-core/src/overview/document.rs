@@ -1,0 +1,346 @@
+//! Native presentation documents and nested placement. See tools/prism-overview/README.md.
+use super::items::{default_structure, OverviewItems, ITEM_ATTENTION, KIND, STATUS};
+use super::logical::{count, whole, Cluster, Group, GroupKey, LogicalLayout};
+use super::scene::{Scene, SceneCluster, SceneGroup, SceneOptions, SceneRect, SceneTile, ViewMode};
+use crate::subject_source::subject_id;
+use crate::{EntityRef, PlacementKey, WorkspaceId};
+use binnacle_core::Value;
+use binnacle_group::items::{membership, Body, GroupBy, GroupKey as Key, Query};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Field {
+    Project,
+    Convoy,
+    Kind,
+    Status,
+    Attention,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Arrangement {
+    Grid,
+    Rows,
+    Strip,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Level {
+    pub by: Field,
+    pub profile: String,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Document {
+    pub name: String,
+    pub profiles: BTreeMap<String, Arrangement>,
+    pub levels: Vec<Level>,
+    pub members: String,
+    #[serde(default)]
+    pub instances: BTreeMap<u64, String>,
+}
+impl Document {
+    pub fn parse(input: &str) -> Result<Self, String> {
+        let doc: Self = serde_json::from_str(input).map_err(|e| e.to_string())?;
+        if doc.name.trim().is_empty() || doc.levels.is_empty() || doc.profiles.keys().any(|k| k.trim().is_empty()) {
+            return Err("Expected a named presentation, levels and named profiles".into());
+        }
+        for name in doc.levels.iter().map(|l| &l.profile).chain([&doc.members]).chain(doc.instances.values()) {
+            if !doc.profiles.contains_key(name) {
+                return Err(format!("Unknown profile {name}"));
+            }
+        }
+        Ok(doc)
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Caption {
+    pub group: usize,
+    pub text: String,
+    pub rect: SceneRect,
+}
+#[derive(Default)]
+struct Node {
+    children: Vec<usize>,
+    group: usize,
+    cluster: Option<usize>,
+    title: String,
+    profile: Option<Arrangement>,
+    offsets: Vec<(f64, f64)>,
+    size: (f64, f64),
+    pos: (f64, f64),
+}
+#[derive(Default)]
+pub(super) struct Tree {
+    nodes: Vec<Node>,
+}
+impl Tree {
+    pub(super) fn resolve(
+        doc: &Document,
+        items: &OverviewItems,
+        current: Option<WorkspaceId>,
+        collapsed: &BTreeSet<PlacementKey>,
+    ) -> (LogicalLayout, Self) {
+        let mut structure = default_structure();
+        let hierarchy = structure.levels.clone();
+        structure.levels = doc
+            .levels
+            .iter()
+            .map(|l| match l.by {
+                Field::Project => hierarchy[0].clone(),
+                Field::Convoy => hierarchy[1].clone(),
+                Field::Kind => GroupBy::field(KIND),
+                Field::Status => GroupBy::field(STATUS),
+                Field::Attention => GroupBy::field(ITEM_ATTENTION),
+            })
+            .collect();
+        let focus = current.and_then(|w| items.open_in(w)).map(|id| membership(&items.description, &items.read, &structure, id));
+        let mut layout = LogicalLayout::default();
+        let mut nodes = vec![Node { profile: Some(doc.profiles[&doc.levels[0].profile]), ..Node::default() }];
+        // Queries keep their Binnacle membership path. Keep only leaf queries for lazy opening.
+        let mut stack = vec![(0usize, 0usize, 0u64, Query::new(structure))];
+        while let Some((parent, depth, parent_id, q)) = stack.pop() {
+            let Body::Groups(groups) = whole(items, &q) else { continue };
+            let field = doc.levels[depth].by;
+            let start = stack.len();
+            for g in groups.groups {
+                let title = match &g.key {
+                    Key::Item(id) => items.get(*id).map(|i| i.label.clone()).unwrap_or_default(),
+                    Key::Value(Value::Text(s)) => match field {
+                        Field::Convoy => s
+                            .parse()
+                            .ok()
+                            .and_then(|n| items.get(binnacle_core::Key(n)))
+                            .map(|i| i.label.clone())
+                            .unwrap_or_else(|| s.clone()),
+                        Field::Attention => "Needs attention".into(),
+                        _ => s.clone(),
+                    },
+                    _ if field == Field::Attention => "No alert".into(),
+                    _ => "Unassigned".into(),
+                };
+                let entity = EntityRef::new("presentation", format!("{field:?}"), format!("{parent_id}/{:?}", g.key));
+                let id = subject_id(&entity);
+                let group = if depth == 0 {
+                    layout.groups.push(Group {
+                        id: id.0,
+                        key: GroupKey { head: Some(entity.clone()) },
+                        heading: title.clone(),
+                        clusters: vec![],
+                    });
+                    layout.groups.len() - 1
+                } else {
+                    nodes[parent].group
+                };
+                let index = nodes.len();
+                nodes[parent].children.push(index);
+                let profile =
+                    doc.instances.get(&id.0).unwrap_or_else(|| doc.levels.get(depth + 1).map(|l| &l.profile).unwrap_or(&doc.members));
+                let mut node = Node { group, title: title.clone(), profile: Some(doc.profiles[profile]), ..Node::default() };
+                if depth + 1 == doc.levels.len() {
+                    let current = focus.as_ref().is_some_and(|m| m.contains(&g.members.within));
+                    let key = PlacementKey::Subject(entity);
+                    let clusters = &mut layout.groups[group].clusters;
+                    node.cluster = Some(clusters.len());
+                    clusters.push(Cluster {
+                        id,
+                        collapsed: !current && collapsed.contains(&key),
+                        key,
+                        is_group_head: false,
+                        label: title,
+                        count: g.count as usize,
+                        attention: count(g.aggregates.get(1)),
+                        current,
+                        tiles: vec![],
+                        open: false,
+                        members: g.members,
+                    });
+                } else {
+                    stack.push((index, depth + 1, id.0, g.members));
+                }
+                nodes.push(node);
+            }
+            stack[start..].reverse();
+        }
+        (layout, Self { nodes })
+    }
+
+    pub(super) fn place(&mut self, layout: &LogicalLayout, options: SceneOptions, captions: &mut Vec<Caption>) -> Scene {
+        let w = options.aspect;
+        let mut out = Scene {
+            options: SceneOptions { mode: ViewMode::Grid, ..options },
+            tiles: vec![],
+            groups: vec![],
+            clusters: vec![],
+            bounds: SceneRect::default(),
+        };
+        captions.clear();
+        for i in (0..self.nodes.len()).rev() {
+            let n = &self.nodes[i];
+            let sizes: Vec<_> = match n.cluster {
+                Some(c) => vec![(w, 1.26); layout.groups[n.group].clusters[c].slots()],
+                None => n.children.iter().map(|&j| self.nodes[j].size).collect(),
+            };
+            let n = &mut self.nodes[i];
+            let len = sizes.len().max(1);
+            let cols = match n.profile.unwrap() {
+                Arrangement::Strip => len,
+                Arrangement::Rows => 1,
+                Arrangement::Grid => {
+                    let (width, height) = sizes.iter().fold((0f64, 0f64), |(a, b), &(x, y)| (a.max(x), b.max(y)));
+                    ((len as f64 * w * height / width.max(0.001)).sqrt().round() as usize).clamp(1, len)
+                }
+            };
+            let gap = if n.cluster.is_some() { 0.08 } else { 0.22 };
+            let mut width = 0f64;
+            let mut y = if i == 0 { 0.0 } else { 0.34 };
+            n.offsets.clear();
+            for row in sizes.chunks(cols) {
+                let mut x = 0.0;
+                let mut h = 0f64;
+                for &(a, b) in row {
+                    n.offsets.push((x, y));
+                    x += a + gap;
+                    h = h.max(b);
+                }
+                width = width.max(x - gap);
+                y += h + gap;
+            }
+            n.size = (width, y);
+        }
+        let (width, height) = self.nodes[0].size;
+        out.bounds = SceneRect { x0: -0.18, y0: -0.55, x1: width + 0.18, y1: height + 0.1 };
+        for i in 0..self.nodes.len() {
+            let (parents, children) = self.nodes.split_at_mut(i + 1);
+            let n = &parents[i];
+            let (x, y) = n.pos;
+            for (&j, &(dx, dy)) in n.children.iter().zip(&n.offsets) {
+                children[j - i - 1].pos = (x + dx, y + dy);
+            }
+            if i == 0 {
+                continue;
+            }
+            let (a, b) = n.size;
+            let group = &layout.groups[n.group];
+            let heading = SceneRect { x0: x, y0: y, x1: x + a, y1: y + 0.3 };
+            if i <= parents[0].children.len() {
+                out.groups.push(SceneGroup {
+                    key: group.key.clone(),
+                    heading,
+                    bounds: SceneRect { x0: x, y0: y, x1: x + a, y1: y + b },
+                    regions: vec![],
+                    slide: 0.,
+                    slide_min: 0.,
+                });
+            } else {
+                captions.push(Caption { group: n.group, text: n.title.clone(), rect: heading });
+            }
+            if let Some(c) = n.cluster {
+                let cluster = &group.clusters[c];
+                let mut cells = vec![];
+                let mut regions = vec![];
+                for (k, &(dx, dy)) in n.offsets.iter().enumerate() {
+                    let rect = SceneRect { x0: x + dx, y0: y + dy, x1: x + dx + w, y1: y + dy + 1. };
+                    let label = SceneRect { y0: rect.y1 + 0.02, y1: rect.y1 + 0.26, ..rect };
+                    if let Some(tile) = cluster.tiles.get(k) {
+                        out.tiles.push(SceneTile { workspace_id: tile.workspace_id, group: n.group, cluster: c, rect, label });
+                    }
+                    cells.push(rect);
+                    regions.push(SceneRect { y1: label.y1, ..rect });
+                }
+                out.groups[n.group].regions.push(regions);
+                out.clusters.push(SceneCluster { group: n.group, cluster: c, key: cluster.key.clone(), cells, open: cluster.is_open() });
+            }
+        }
+        out
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Book {
+    saved: Vec<Document>,
+    index: usize,
+    draft: Document,
+    encoded: String,
+}
+impl Book {
+    pub fn read(json: &str) -> Result<Self, String> {
+        let (index, saved): (usize, Vec<Document>) = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        for doc in &saved {
+            Document::parse(&serde_json::to_string(doc).map_err(|e| e.to_string())?)?;
+        }
+        let draft = saved.get(index).ok_or("Missing presentation")?.clone();
+        Ok(Self { saved, index, draft, encoded: json.into() })
+    }
+    pub fn draft(&self) -> &Document {
+        &self.draft
+    }
+    pub fn changed(&self) -> bool {
+        self.draft != self.saved[self.index]
+    }
+    pub fn encoded(&self) -> &str {
+        &self.encoded
+    }
+    pub fn select(&mut self, next: bool) {
+        let n = self.saved.len();
+        self.index = (self.index + if next { 1 } else { n - 1 }) % n;
+        self.revert();
+    }
+    pub fn revert(&mut self) {
+        self.draft = self.saved[self.index].clone();
+    }
+    pub fn save(&mut self, copy: bool) {
+        if copy {
+            self.index = self.saved.len();
+            self.draft.name = format!("Presentation {}", self.index + 1);
+            self.saved.push(self.draft.clone());
+        } else {
+            self.saved[self.index] = self.draft.clone();
+        }
+        self.encoded = serde_json::to_string(&(self.index, &self.saved)).expect("strings and indices");
+    }
+    pub fn add(&mut self) {
+        let options = [Field::Project, Field::Convoy, Field::Kind, Field::Status, Field::Attention];
+        let by = options.into_iter().find(|&f| self.draft.levels.iter().all(|l| l.by != f)).unwrap_or(Field::Kind);
+        self.draft.levels.push(Level { by, profile: self.draft.members.clone() });
+    }
+    pub fn remove(&mut self, i: usize) {
+        if self.draft.levels.len() > 1 && i < self.draft.levels.len() {
+            self.draft.levels.remove(i);
+        }
+    }
+    pub fn earlier(&mut self, i: usize) {
+        if i > 0 && i < self.draft.levels.len() {
+            self.draft.levels.swap(i, i - 1);
+        }
+    }
+    pub fn field(&mut self, i: usize) {
+        use Field::*;
+        if let Some(l) = self.draft.levels.get_mut(i) {
+            l.by = match l.by {
+                Project => Convoy,
+                Convoy => Kind,
+                Kind => Status,
+                Status => Attention,
+                Attention => Project,
+            };
+        }
+    }
+    pub fn profile(&mut self, i: usize, group: Option<u64>) {
+        let d = &mut self.draft;
+        let slot = if let Some(id) = group {
+            d.instances.entry(id).or_insert_with(|| d.levels.get(1).map(|l| l.profile.clone()).unwrap_or_else(|| d.members.clone()))
+        } else if let Some(l) = d.levels.get_mut(i) {
+            &mut l.profile
+        } else {
+            &mut d.members
+        };
+        *slot = d.profiles.keys().find(|s| *s > slot).or_else(|| d.profiles.keys().next()).unwrap().clone();
+    }
+    pub fn inherit(&mut self, id: u64) {
+        self.draft.instances.remove(&id);
+    }
+}

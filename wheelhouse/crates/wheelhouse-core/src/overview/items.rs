@@ -30,8 +30,8 @@ pub const ITEM_OPEN: Key = Key(4);
 /// `attention` when its live workspace wants it.
 pub const ITEM_ATTENTION: Key = Key(5);
 
-const KIND: Key = Key(6);
-const STATUS: Key = Key(7);
+pub(super) const KIND: Key = Key(6);
+pub(super) const STATUS: Key = Key(7);
 const FIELDS: [(&str, Attribute); 8] = [
     ("id", Attribute::Categorical),
     ("local group", Attribute::Categorical),

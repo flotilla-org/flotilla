@@ -10,6 +10,7 @@
 //! [`Scene::group_camera`]). All three are pure; a host draws the scene
 //! through the camera.
 mod camera;
+pub mod document;
 mod grid;
 mod items;
 mod logical;

@@ -1844,3 +1844,37 @@ fn regrouping_preserves_the_workspace_and_focus(tc: TestCase) {
         }
     }
 }
+
+#[hegel::test(test_cases = 45)]
+fn documents_preserve_placements_through_nested_layouts(tc: TestCase) {
+    use super::document::{Book, Tree};
+    let entries = draw_entries(&tc);
+    let current = entries.first().map(|e| e.workspace_id);
+    let items = OverviewItems::from_entries(&entries, &[]);
+    let expected: BTreeSet<_> = entries.iter().map(|e| e.workspace_id).collect();
+    let mut b = Book::read(include_str!("../../../../tools/prism-overview/presentations.json")).unwrap();
+    for i in 0..7 {
+        let (mut layout, mut tree) = Tree::resolve(b.draft(), &items, current, &BTreeSet::new());
+        for g in 0..layout.groups.len() {
+            for c in 0..layout.groups[g].clusters.len() {
+                layout.open(&items, g, c, current);
+            }
+        }
+        let mut captions = vec![];
+        let scene = tree.place(&layout, SceneOptions::default(), &mut captions);
+        assert_eq!(scene.tiles.len(), expected.len());
+        assert_eq!(scene.tiles.iter().map(|t| t.workspace_id).collect::<BTreeSet<_>>(), expected);
+        for (j, t) in scene.tiles.iter().enumerate() {
+            assert!(scene.groups[t.group].bounds.contains(&t.rect));
+            assert!(!scene.tiles[..j].iter().any(|p| p.rect.overlaps(&t.rect)));
+            assert_eq!(
+                layout.groups[t.group].clusters[t.cluster].current,
+                layout.groups[t.group].clusters[t.cluster].tiles.iter().any(|x| Some(x.workspace_id) == current)
+            );
+        }
+        b.add();
+        b.profile(i, None);
+    }
+    b.save(true);
+    assert_eq!(Book::read(b.encoded()).unwrap().draft(), b.draft());
+}

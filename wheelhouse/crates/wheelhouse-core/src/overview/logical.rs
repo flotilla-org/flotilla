@@ -122,8 +122,8 @@ pub struct Cluster {
     pub current: bool,
     /// Its members once opened, in sidebar order; none until then.
     pub tiles: Vec<Tile>,
-    open: bool,
-    members: Query,
+    pub(super) open: bool,
+    pub(super) members: Query,
 }
 
 impl Cluster {
@@ -179,11 +179,11 @@ fn tiles(items: &OverviewItems, query: &Query, current: Option<WorkspaceId>) -> 
         .collect()
 }
 
-fn whole(items: &OverviewItems, query: &Query) -> Body {
+pub(super) fn whole(items: &OverviewItems, query: &Query) -> Body {
     answer(&items.description, &items.read, &query.clone().page(0..u64::MAX)).body
 }
 
-fn count(figure: Option<&Figure>) -> usize {
+pub(super) fn count(figure: Option<&Figure>) -> usize {
     match figure {
         Some(Figure::Count(n)) => *n as usize,
         _ => 0,
