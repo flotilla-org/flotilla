@@ -45,10 +45,15 @@ void main()
         color = (color + (texture(SPIRV_Cross_Combinedt_stages_stage, v0 - offset).xyz * u.kernel.data[_247].x)) + (texture(SPIRV_Cross_Combinedt_stages_stage, v0 + offset).xyz * u.kernel.data[_247].x);
         continue;
     }
+    vec2 _365 = (abs(v1) - v3) + vec2(v2);
+    bvec2 _387 = isnan(_365);
+    bvec2 _388 = isnan(vec2(0.0));
+    vec2 _389 = max(_365, vec2(0.0));
+    vec2 _390 = vec2(_387.x ? vec2(0.0).x : _389.x, _387.y ? vec2(0.0).y : _389.y);
     bool _198;
     if (u.direction.y != 0.0)
     {
-        _198 = (1.0 - smoothstep(0.0, 2.0, length(max((abs(v1) - v3) + vec2(v2), vec2(0.0))) - v2)) < 0.89999997615814208984375;
+        _198 = (1.0 - smoothstep(0.0, 2.0, length(vec2(_388.x ? _365.x : _390.x, _388.y ? _365.y : _390.y)) - v2)) < 0.89999997615814208984375;
     }
     else
     {

@@ -124,7 +124,7 @@ float4 effect_0(float2 uv01_0, float2 frag_px_0)
 
 
     float4 color_0 = src_0(uv_2);
-    if(rgb_shift_px_0 > 0.00100000004749745f)
+    if(rgb_shift_px_0 > 0.0010000000474974513f)
     {
         color_0[int(0)] = src_at_0(uv_2, float2(rgb_shift_px_0, 0.0f)).x;
         color_0[int(2)] = src_at_0(uv_2, float2(- rgb_shift_px_0, 0.0f)).z;
@@ -133,7 +133,7 @@ float4 effect_0(float2 uv01_0, float2 frag_px_0)
     }
 
 #line 42
-    float s_0 = sin(uv_2.y * u_0.source_size_px_0.y * 3.14159274101257324f);
+    float s_0 = sin(uv_2.y * u_0.source_size_px_0.y * 3.1415927410125732f);
     float scan_0 = 1.0f - scanline_intensity_0 * (0.34999999403953552f + 0.64999997615814209f * s_0 * s_0);
 
 

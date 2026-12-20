@@ -19,7 +19,7 @@ struct vs_main_Result_0
 };
 
 
-#line 3332 "core.meta.slang"
+#line 3415 "core.meta.slang"
 struct vertexInput_0
 {
     float3 position_1 [[attribute(0)]];
