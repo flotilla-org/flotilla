@@ -12,8 +12,13 @@ use crate::address::{Address, AddressKind, ForgeDirectory};
 pub enum PromiseKind {
     Pr,
     DecisionLedger,
-    /// A seat's report: the address of a Markdown artifact it put (#4968).
+    /// A seat's report: the address of a Markdown artifact of kind `report` it put (#4968).
     Report,
+    /// Tolerant reader `unknown-promise-kind`: a kind a newer build declared, read by this one.
+    /// It is never declared, submitted or kept here; it stays in the record so the convoy still
+    /// decodes (#4968). Not a shim: it reads newer shapes, so nothing retires it.
+    #[serde(other)]
+    Unknown,
 }
 
 impl PromiseKind {
@@ -23,6 +28,7 @@ impl PromiseKind {
             Self::Pr => "pr",
             Self::DecisionLedger => "decision-ledger",
             Self::Report => "report",
+            Self::Unknown => "unknown",
         }
     }
 
@@ -38,7 +44,7 @@ impl PromiseKind {
                 literal: "true".into(),
                 optional_when_absent: true,
             }),
-            Self::DecisionLedger | Self::Report => None,
+            Self::DecisionLedger | Self::Report | Self::Unknown => None,
         }
     }
 }
@@ -374,7 +380,7 @@ pub fn template_declarations(status: &ConvoyStatus) -> Vec<(String, String, Prom
         .flat_map(|snapshot| &snapshot.vessels)
         .flat_map(|vessel| {
             vessel.crew.iter().filter(|crew| seeds_open_promises(status, &vessel.name, &crew.role)).flat_map(move |crew| {
-                [PromiseKind::Pr, PromiseKind::DecisionLedger]
+                [PromiseKind::Pr, PromiseKind::DecisionLedger, PromiseKind::Report]
                     .into_iter()
                     .filter(move |kind| {
                         crew.promises.iter().any(|promise| promise.kind == *kind) || (crew.deliverer && *kind == PromiseKind::Pr)
@@ -779,8 +785,8 @@ pub fn next_ended_observation(
     })
 }
 
-/// The artifacts [`next_observation`] reads for `convoy`'s decision ledger promises: each open
-/// promise's ledger slot, and each submitted one's submitted artifact.
+/// The artifacts [`next_observation`] reads for `convoy`'s decision ledger and report promises:
+/// each open ledger promise's slot, and each submitted ledger's or report's submitted artifact.
 pub fn ledger_artifact_names(status: &ConvoyStatus, convoy: &str) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     if status.phase.is_terminal() {
@@ -788,9 +794,9 @@ pub fn ledger_artifact_names(status: &ConvoyStatus, convoy: &str) -> BTreeSet<St
     }
     for crew in status.promises.values() {
         for (role, promises) in crew {
-            for promise in promises.iter().filter(|promise| promise.kind == PromiseKind::DecisionLedger) {
+            for promise in promises.iter().filter(|promise| matches!(promise.kind, PromiseKind::DecisionLedger | PromiseKind::Report)) {
                 match promise.state {
-                    PromiseState::Open => {
+                    PromiseState::Open if promise.kind == PromiseKind::DecisionLedger => {
                         names.extend(crate::address::artifact_slot_record_name(convoy, role, "decision-ledger", convoy).ok())
                     }
                     PromiseState::Submitted => {
@@ -804,13 +810,40 @@ pub fn ledger_artifact_names(status: &ConvoyStatus, convoy: &str) -> BTreeSet<St
     names
 }
 
+/// The artifact kind a report names, and the media type its body must have (#4968).
+pub const REPORT_ARTIFACT_KIND: &str = "report";
+pub const REPORT_MEDIA_TYPE: &str = "text/markdown";
+
+/// Why `artifact` cannot be `role`'s report in `convoy`, or none when it can: a Markdown artifact
+/// of kind `report` that the seat itself put in this convoy. Submission refuses on it, and
+/// observation keeps a report only while it holds.
+pub fn report_refusal(artifact: &crate::ResourceObject<crate::Artifact>, convoy: &str, role: &str) -> Option<String> {
+    let spec = &artifact.spec;
+    let name = &artifact.metadata.name;
+    if spec.kind != REPORT_ARTIFACT_KIND {
+        return Some(format!("artifact `{name}` is of kind `{}`; a report is an artifact of kind `{REPORT_ARTIFACT_KIND}`", spec.kind));
+    }
+    if spec.media_type != REPORT_MEDIA_TYPE {
+        return Some(format!("artifact `{name}` is `{}`; a report is Markdown (`{REPORT_MEDIA_TYPE}`)", spec.media_type));
+    }
+    if spec.convoy != convoy || spec.producer != role {
+        return Some(format!(
+            "artifact `{name}` was put by `{}` in convoy `{}`, not by `{role}` in `{convoy}`",
+            spec.producer, spec.convoy
+        ));
+    }
+    None
+}
+
+/// The record name of the artifact a report or ledger `reference` names: `artifact/<name>`, or
+/// the name alone.
+pub fn artifact_reference_name(reference: &str) -> &str {
+    reference.strip_prefix("artifact/").map(|reference| reference.rsplit('/').next().unwrap_or(reference)).unwrap_or(reference)
+}
+
 /// The record name of the artifact `submission` references.
 fn submitted_artifact(submission: &Submission) -> &str {
-    submission
-        .reference
-        .strip_prefix("artifact/")
-        .map(|reference| reference.rsplit('/').next().unwrap_or(reference))
-        .unwrap_or(&submission.reference)
+    artifact_reference_name(&submission.reference)
 }
 
 fn ledger_submission(
@@ -865,8 +898,20 @@ fn observed_verdict(
             }
             (true, "artifact", "decision ledger artifact exists")
         }
-        // Stored type only, pending the schema look-over (#4968): nothing keeps a report yet.
-        PromiseKind::Report => return None,
+        // A report is kept once the store holds the Markdown artifact the seat submitted, at the
+        // submitted digest; no outside readiness check stands between (#4968).
+        PromiseKind::Report => {
+            let artifact = artifacts.get(submitted_artifact(submission))?;
+            let producer = submission.metadata.get("producer").map(String::as_str).unwrap_or(role);
+            if report_refusal(artifact, &artifact.spec.convoy, producer).is_some()
+                || submission.metadata.get("digest").is_some_and(|digest| *digest != artifact.spec.digest)
+            {
+                return None;
+            }
+            (true, "artifact", "report artifact exists")
+        }
+        // A kind a newer build declared: that build keeps it.
+        PromiseKind::Unknown => return None,
         PromiseKind::Pr => {
             let name = submission.subject_address(forges).and_then(|address| match address.kind() {
                 AddressKind::ChangeRequest => crate::address::record_name(&address).ok_or_else(|| format!("{address} names no record")),
@@ -948,6 +993,17 @@ fn discovery_owner(status: &ConvoyStatus) -> Option<(&str, &str)> {
 mod tests {
     use super::*;
     use crate::StatusPatch;
+
+    // A kind a newer build declares decodes as `Unknown`, so the convoy holding it still reads,
+    // and no author can name it: it is never parsed from text.
+    #[test]
+    fn an_unknown_kind_decodes_and_cannot_be_authored() {
+        for (text, kind) in [("\"pr\"", PromiseKind::Pr), ("\"report\"", PromiseKind::Report), ("\"demo-video\"", PromiseKind::Unknown)] {
+            assert_eq!(serde_json::from_str::<PromiseKind>(text).expect("decodes"), kind, "{text}");
+        }
+        assert!("unknown".parse::<PromiseKind>().is_err());
+        assert_eq!("report".parse::<PromiseKind>(), Ok(PromiseKind::Report));
+    }
     // #3586: a nonempty, wholly settled promise set ends a nonterminal role,
     // without a crew claim. Cover every promise state, role phase, empty sets,
     // multiple promises and duplicate reconciliation.

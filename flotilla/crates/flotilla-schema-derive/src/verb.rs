@@ -58,8 +58,13 @@ fn verb_attrs(input: &DeriveInput) -> syn::Result<VerbAttrs> {
     })?;
     let missing = |what| syn::Error::new_spanned(attr, format!("#[verb] needs {what}"));
     let (name, subject) = (name.ok_or_else(|| missing("name"))?, subject.ok_or_else(|| missing("subject"))?);
-    if !name.value().strip_prefix(&subject.value()).is_some_and(|rest| rest.len() > 1 && rest.starts_with('.')) {
-        return Err(syn::Error::new_spanned(&name, "a verb's name is `<subject kind>.<verb>`"));
+    // A create verb on a parent is named for the kind it creates (`convoy.start` on a project).
+    let named_for = |kind: &str| name.value().strip_prefix(kind).is_some_and(|rest| rest.len() > 1 && rest.starts_with('.'));
+    if !named_for(&subject.value()) && !result.as_ref().is_some_and(|result| named_for(&result.value())) {
+        return Err(syn::Error::new_spanned(
+            &name,
+            "a verb's name is `<subject kind>.<verb>`, or `<result kind>.<verb>` for a create verb",
+        ));
     }
     Ok(VerbAttrs { name, subject, effect: effect.ok_or_else(|| missing("effect"))?, invocation, idempotent, set, result })
 }

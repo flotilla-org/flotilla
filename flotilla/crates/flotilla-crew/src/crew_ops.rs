@@ -147,6 +147,8 @@ pub struct CrewReads {
     pub repositories: Arc<dyn KindKeyed<Repository>>,
     pub forges: Arc<dyn KindQueried<Forge>>,
     pub change_requests: Arc<dyn KindQueried<ResourceChangeRequest>>,
+    /// The artifacts a report submission names (#4968).
+    pub artifacts: Arc<dyn KindQueried<flotilla_resources::Artifact>>,
     pub fulfilment_kinds: Arc<dyn KindKeyed<flotilla_resources::FulfilmentKind>>,
     pub attentions: Arc<dyn flotilla_resources::attentions::Attentions>,
 }
@@ -1030,6 +1032,26 @@ impl CrewService {
                     };
                     metadata.insert("subject".into(), submission_subject_text(&subject_address(subject, &forges)?)?);
                     produced = Some(subject.clone());
+                }
+                if kind == PromiseKind::Report {
+                    // A report names a Markdown artifact of kind `report` this seat put (#4968);
+                    // its digest and subject are stamped so the engine addresses the artifact.
+                    let artifact_name = flotilla_resources::promises::artifact_reference_name(&reference);
+                    let artifact = match self.reads.artifacts.get(namespace, artifact_name).await {
+                        Ok(artifact) => artifact,
+                        Err(flotilla_resources::ResourceError::NotFound { .. }) => {
+                            return Err(format!(
+                                "report reference `{reference}` names no artifact; put it with `flotilla artifact put --kind report`"
+                            ))
+                        }
+                        Err(error) => return Err(error.to_string()),
+                    };
+                    if let Some(refusal) = flotilla_resources::promises::report_refusal(&artifact, name, &context.caller_role) {
+                        return Err(refusal);
+                    }
+                    metadata.insert("producer".into(), artifact.spec.producer.clone());
+                    metadata.insert("digest".into(), artifact.spec.digest.clone());
+                    metadata.insert("about".into(), artifact.spec.subject.clone());
                 }
                 let submission = Submission { reference, metadata, submitted_at: Some(self.clock.now()), verdict: None };
                 let reference = &submission.reference;
