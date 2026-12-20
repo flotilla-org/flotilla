@@ -213,7 +213,8 @@ async fn a_launch_reads_its_seats_links_stalls_and_end() {
                 proposed_disposition: Some(flotilla_resources::StallProposedDisposition::Resume),
             }),
             kept_at: None,
-            parent: None
+            parent: None,
+            relaunches: 0,
         }
     );
     assert_eq!(record.subjects.len(), 1);

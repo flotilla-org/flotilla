@@ -13,21 +13,28 @@
 //! status for them; each edit publishes the convoy's name instead
 //! ([`EngineConvoys::changes`]), so its followers run again.
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use async_trait::async_trait;
 use flotilla_protocol::Subject;
 use flotilla_resources::{
     address::subject_address,
-    convoy::engine::{Actor, Delivery, EngineConvoys, OldPromises, SettlementEvidence, VerdictScope},
+    convoy::engine::{
+        Actor, CrewRelaunch, Delivery, EngineConvoys, OldPromises, RelaunchCause as OldCause, SettlementEvidence, VerdictScope,
+    },
     promises::{PromiseKind as OldKind, PromiseOperation, PromiseSource as OldSource},
+    relaunches::launch_name,
     Convoy as OldConvoy, Forge, ForgeSpec, ResourceObject, SubjectDiscoverySource,
 };
 use flotilla_schema::{reads::carry, Identity, Kind, Timestamp};
 use flotilla_state_machines::{
     machines::convoy::{
-        AbandonCause, AddSeat, Authority, Convoy, ConvoyEdge, ConvoyLabel, ConvoyRequest, ConvoyState, Declare, FailSeat, Keep, Link,
-        LinkSource, Progress, Promise, PromiseId, Reassign, Reject, Rename, Retract, SeatName, Submit, Unlink,
+        AbandonCause, AddSeat, Authority, Configuration, Convoy, ConvoyEdge, ConvoyLabel, ConvoyRequest, ConvoyState, Declare, FailSeat,
+        Keep, Link, LinkSource, Progress, Promise, PromiseId, Reassign, Reject, Relaunch, RelaunchCause, Rename, Retract, SeatName, Submit,
+        Unlink,
     },
     Ref, Resource, WriteError,
 };
@@ -158,6 +165,26 @@ impl ConvoyEngine {
 
     async fn forges(&self, namespace: &str) -> Result<Vec<ForgeSpec>, String> {
         Ok(self.forges.definitions(namespace).await.map_err(|error| error.to_string())?.into_iter().map(|forge| forge.spec).collect())
+    }
+}
+
+/// The configuration a roll's `request` applies to the convoy `spec` holds: its workflow, kinds
+/// and admission, the seats it adds (fresh, parents first, as the request orders them), the live
+/// seats it no longer names, and its branches (the machine holds those not held yet).
+fn relaunched_configuration(spec: &flotilla_state_machines::machines::convoy::ConvoySpec, request: &ConvoyRequest) -> Configuration {
+    let named: BTreeSet<SeatName> = request.seats.iter().map(|seat| seat.name()).collect();
+    Configuration {
+        workflow_ref: request.workflow_ref.clone(),
+        admission: request.admission.clone(),
+        kinds: request.kinds.clone(),
+        seats: request.seats.iter().filter(|seat| spec.seat(&seat.name()).is_none()).cloned().collect(),
+        retire: spec
+            .seats
+            .iter()
+            .filter(|row| !row.record.retired && !named.contains(&row.record.name()))
+            .map(|row| row.record.name())
+            .collect(),
+        branches: request.branches.clone(),
     }
 }
 
@@ -649,6 +676,63 @@ impl EngineConvoys for ConvoyEngine {
 
     fn promises(&self, convoy: &ResourceObject<OldConvoy>, home: Option<&str>) -> Result<Option<OldPromises>, String> {
         Ok(self.engine_record(convoy, home)?.map(|engine| map::old_promises(&engine, &crews(convoy), None)))
+    }
+
+    async fn relaunch(
+        &self,
+        convoy: &ResourceObject<OldConvoy>,
+        works: &[String],
+        cause: OldCause,
+        reason: &str,
+        configured: Option<&ResourceObject<OldConvoy>>,
+    ) -> Result<Vec<String>, String> {
+        let cause = match cause {
+            OldCause::Roll => RelaunchCause::Roll,
+            OldCause::Failure => RelaunchCause::Failure,
+            OldCause::Resume => RelaunchCause::Resume,
+        };
+        // The crew as the convoy will run it: a roll's configuration's, else its own.
+        let request = configured.map(map::request).transpose()?;
+        let after = crews(configured.unwrap_or(convoy));
+        let works: BTreeSet<String> = works.iter().cloned().collect();
+        let reason = reason.to_owned();
+        self.edit(convoy, move |current, _| {
+            let spec = current.spec();
+            let live = |name: &SeatName| spec.seat(name).is_some_and(|(_, seat)| !seat.retired);
+            let configuration = request.as_ref().map(|request| relaunched_configuration(spec, request));
+            let wanted: BTreeSet<SeatName> = request.as_ref().map_or_else(
+                || spec.seats.iter().map(|row| row.record.name()).collect(),
+                |request| request.seats.iter().map(|seat| seat.name()).collect(),
+            );
+            // Each live seat of the works named that the convoy keeps; a roll's new seats start fresh.
+            let seats: Vec<SeatName> = after
+                .seats()
+                .filter(|((vessel, _), seat)| works.contains(vessel) && live(seat) && wanted.contains(seat))
+                .map(|(_, seat)| seat.clone())
+                .collect();
+            let mut launched: BTreeMap<String, u32> = BTreeMap::new();
+            for ((vessel, _), seat) in after.seats().filter(|(_, seat)| seats.contains(seat)) {
+                let count = spec.seat(seat).map_or(0, |(_, seat)| seat.replacements) + 1;
+                let at = launched.entry(vessel.clone()).or_default();
+                *at = (*at).max(count);
+            }
+            let launches = launched.into_iter().map(|(work, count)| launch_name(&work, count + 1)).collect();
+            if seats.is_empty() && configuration.is_none() {
+                return Ok((Vec::new(), launches));
+            }
+            Ok((vec![Relaunch { seats, cause, reason: reason.clone(), configuration }.into()], launches))
+        })
+        .await
+    }
+
+    fn relaunches(&self, convoy: &ResourceObject<OldConvoy>, home: Option<&str>) -> Result<Vec<CrewRelaunch>, String> {
+        let Some(engine) = self.engine_record(convoy, home)? else { return Ok(Vec::new()) };
+        let at = home.unwrap_or(self.convoys.home()).to_owned();
+        let identity = Identity { kind: <Resource<Convoy> as Kind>::CODE, name: engine.name().to_owned(), home: at.clone() };
+        let crews = crews(convoy);
+        flotilla_engine_store::views::Views::of(&self.convoys.service().store())
+            .and_then(|views| views.history(&identity, |log| crate::convoy_records::relaunch_history(log, &crews)))
+            .map_err(|error| format!("convoy `{}` at {at}: its relaunches' log entries did not read: {error}", convoy.metadata.name))
     }
 
     fn recorded_promises(&self, convoy: &ResourceObject<OldConvoy>, home: Option<&str>) -> Result<Option<OldPromises>, String> {

@@ -20,7 +20,7 @@
 use chrono::{DateTime, Utc};
 use flotilla_protocol::LifecycleReading;
 
-use crate::vessel_records::VesselRecord;
+use crate::{lifecycle_reads::LifecycleReads, vessel_records::VesselRecord};
 
 /// The name a work's crew launch `number` is told by: `<work>#<number>`.
 pub fn launch_name(work: &str, number: u32) -> String {
@@ -69,6 +69,59 @@ impl WorkLaunches {
             _ => None,
         }
     }
+}
+
+/// How one work of a standing convoy runs its current crew launch, as its ensure reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CrewLaunch {
+    pub work: String,
+    /// The current crew launch's number: `<work>#<number>`.
+    pub number: u32,
+    pub state: CrewLaunchState,
+}
+
+/// Where a work's current crew launch stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CrewLaunchState {
+    /// Its vessel is requested, provisioning or running, or is being replaced for it.
+    Running,
+    /// Its vessel failed: a strike, waiting for the standing role to relaunch it.
+    Failed {
+        /// The vessel launch that failed, `<launch>@<home>`: what the role's fold counts once.
+        vessel: String,
+        /// When that vessel launch was requested, and when it failed.
+        requested_at: DateTime<Utc>,
+        ended_at: DateTime<Utc>,
+        reason: String,
+    },
+}
+
+/// Each work of convoy `convoy` at `home` (`None` for this one) as its current crew launch runs,
+/// from its record's relaunches and its works' vessel launches at every home. None when no home
+/// holds it.
+pub fn crew_launches(reads: &dyn LifecycleReads, convoy: &str, home: Option<&str>) -> Result<Option<Vec<CrewLaunch>>, String> {
+    let Some(record) = reads.convoys()?.get(convoy, home)? else { return Ok(None) };
+    let launches: Vec<VesselRecord> =
+        reads.vessels()?.of_convoy(convoy)?.into_iter().filter(|launch| launch.convoy_home == record.home).collect();
+    Ok(Some(
+        record
+            .seats
+            .keys()
+            .map(|work| {
+                let work_launches = WorkLaunches::of(work, &launches, record.relaunches(work));
+                let state = match (work_launches.failed(), work_launches.newest.as_ref()) {
+                    (Some((ended_at, reason)), Some(newest)) => CrewLaunchState::Failed {
+                        vessel: format!("{}@{}", newest.name, newest.home),
+                        requested_at: newest.requested_at,
+                        ended_at,
+                        reason,
+                    },
+                    _ => CrewLaunchState::Running,
+                };
+                CrewLaunch { work: work.clone(), number: work_launches.current(), state }
+            })
+            .collect(),
+    ))
 }
 
 /// Whether a vessel launch that ended closed its crew launch: any end but Lost.

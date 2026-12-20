@@ -11,7 +11,7 @@ use crate::convoy_ensure::ConvoyEnsureReconciler;
 use crate::convoy_ensure::StandingConvoyBackingInspector;
 use crate::homes::DefinitionHome;
 use crate::ports::ConvoyTeardown;
-use crate::standing::{self, Decision, Ending, GenerationEnd, HoldAttention, StandingHold, StandingReading, StandingRole};
+use crate::standing::{self, Decision, Ending, HoldAttention, LaunchEnd, StandingHold, StandingReading, StandingRole};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use flotilla_charter::ops_entry::{
@@ -20,7 +20,8 @@ use flotilla_charter::ops_entry::{
 };
 use flotilla_protocol::{NodeId, PrincipalRef};
 use flotilla_resources::attentions::{Attention, Attentions, Fact, OpenAttention, Sender, Subject};
-use flotilla_resources::convoy::engine::{launch_of, standing_name};
+use flotilla_resources::convoy::engine::{launch_of, standing_name, RelaunchCause};
+use flotilla_resources::relaunches::{CrewLaunch, CrewLaunchState};
 use flotilla_resources::standing_roles::{RunningValues, StandingRoles};
 use flotilla_resources::{
     generation_changes, Clock, ControllerRetry, ControllerRetryDisposition, Convoy as ResourceConvoy, ConvoyEnsure, ConvoyEnsureSpec,
@@ -37,8 +38,8 @@ use tracing::{debug, warn};
 
 /// The note a refused admission leaves: the only state a standing role's controller holds of its
 /// own. It is in memory and resets when the controller restarts, which retries at once: a refusal
-/// admitted no generation, so nothing durable records it, and every host derives the rest of the
-/// role's state from its generations and their attention (#3108).
+/// admitted no convoy, so nothing durable records it, and every host derives the rest of the
+/// role's state from its convoy, its running values and their attention (#3108).
 #[derive(Debug, Clone)]
 struct EnsureAdmissionRetry {
     config_hash: String,
@@ -59,9 +60,9 @@ impl EnsureAdmissionRetry {
 const ADMISSION_REFUSED_NEEDS: &str = "a changed declaration or dependency, an acknowledgement, or reconcile-now";
 
 /// The reason a standing role's restart-limit hold gives its person: `failures` consecutive
-/// generations of it failed.
+/// launches of its crew failed.
 pub fn restart_limit_reason(failures: u32) -> String {
-    format!("ensured convoy entered a terminal failure phase; {failures} consecutive generations failed")
+    format!("ensured convoy's crew failed; {failures} consecutive launches failed")
 }
 
 fn record_ensure_admission_retry(
@@ -93,16 +94,21 @@ fn standing_subject(ensure: &ResourceObject<ConvoyEnsure>) -> Subject {
     Subject::StandingRole { project: ensure.spec.project_ref.clone(), role: ensure.spec.role.clone() }
 }
 
-/// Whether a generation has ended: an ended one admits a successor only through the role's
-/// strike run.
+/// Whether a convoy has ended: a role whose convoy ended is admitted a new one.
 fn ended(convoy: &ResourceObject<ResourceConvoy>) -> bool {
     convoy.status.as_ref().is_some_and(|status| status.phase.is_terminal())
 }
 
-/// An ended generation's end as [`standing::fold`] reads it: admitted at its creation under the
+/// The configuration that admitted standing convoy `convoy`, or a roll applied to it last, by its
+/// hash; empty when its admission recorded none.
+fn admitted_config(convoy: &ResourceObject<ResourceConvoy>) -> Result<String, String> {
+    Ok(convoy.status.as_ref().and_then(|status| status.ensure_admission.as_ref()).map(ensure_config_hash).transpose()?.unwrap_or_default())
+}
+
+/// An ended convoy's end as [`standing::fold`] reads it: admitted at its creation under the
 /// configuration its admission recorded, and ended as its phase says, at its finish (its admission
 /// when none was recorded). `None` while it runs.
-pub fn generation_end(convoy: &ResourceObject<ResourceConvoy>) -> Result<Option<GenerationEnd>, String> {
+pub fn convoy_end(convoy: &ResourceObject<ResourceConvoy>) -> Result<Option<LaunchEnd>, String> {
     let Some(status) = convoy.status.as_ref() else { return Ok(None) };
     let ending = match status.phase {
         ConvoyPhase::Failed => Ending::Failed,
@@ -111,11 +117,10 @@ pub fn generation_end(convoy: &ResourceObject<ResourceConvoy>) -> Result<Option<
         _ => return Ok(None),
     };
     let admitted_at = convoy.metadata.creation_timestamp;
-    // A generation whose admission recorded no configuration continues no run.
-    let config = status.ensure_admission.as_ref().map(ensure_config_hash).transpose()?.unwrap_or_default();
-    Ok(Some(GenerationEnd {
-        launch: convoy.spec.generation,
-        config,
+    Ok(Some(LaunchEnd {
+        launch: convoy.metadata.name.clone(),
+        number: Some(convoy.spec.generation),
+        config: admitted_config(convoy)?,
         admitted_at,
         ending,
         finished_at: status.finished_at.unwrap_or(admitted_at),
@@ -123,9 +128,27 @@ pub fn generation_end(convoy: &ResourceObject<ResourceConvoy>) -> Result<Option<
     }))
 }
 
-/// The name of the role's launch `n`: what its hold attention is about.
-fn launch_name(ensure: &ResourceObject<ConvoyEnsure>, n: u64) -> Result<String, String> {
-    Ok(format!("{}#{n}", standing_name(&ensure.spec.project_ref, &ensure.spec.role)?))
+/// The ends of `launches`, standing convoy `convoy`'s crew launches, that failed, as
+/// [`standing::fold`] reads them, by when they ended.
+fn failed_launches(convoy: &ResourceObject<ResourceConvoy>, launches: &[CrewLaunch]) -> Result<Vec<LaunchEnd>, String> {
+    let config = admitted_config(convoy)?;
+    let mut ends: Vec<LaunchEnd> = launches
+        .iter()
+        .filter_map(|launch| match &launch.state {
+            CrewLaunchState::Failed { vessel, requested_at, ended_at, reason } => Some(LaunchEnd {
+                launch: vessel.clone(),
+                number: None,
+                config: config.clone(),
+                admitted_at: *requested_at,
+                ending: Ending::Failed,
+                finished_at: *ended_at,
+                reason: Some(format!("{}: {reason}", flotilla_resources::relaunches::launch_name(&launch.work, launch.number))),
+            }),
+            CrewLaunchState::Running => None,
+        })
+        .collect();
+    ends.sort_by(|a, b| (a.finished_at, &a.launch).cmp(&(b.finished_at, &b.launch)));
+    Ok(ends)
 }
 
 fn ensure_config_hash(spec: &ConvoyEnsureSpec) -> Result<String, String> {
@@ -148,7 +171,7 @@ pub struct EnsureReads {
     pub fulfilment_kinds: Arc<dyn KindKeyed<FulfilmentKind>>,
     /// A placement's host reference resolves by a Host's name, else its display name.
     pub hosts: Arc<dyn KindQueried<ResourceHost>>,
-    /// A role's generations, selected through the launch index.
+    /// A role's convoys, selected through the launch index.
     pub convoys: Arc<dyn KindQueried<ResourceConvoy>>,
     /// The cascade a role's workflow resolves through.
     pub cascade: CascadeSources,
@@ -199,9 +222,9 @@ pub struct EnsureReconciler {
     declared: Mutex<HashMap<String, Arc<WatchView<ConvoyEnsure>>>>,
     /// The daemon's ManifestRoots (#3824 layer 2c).
     manifest_roots: Arc<dyn flotilla_resources::manifest_roots::ManifestRoots>,
-    /// Each standing role's running values, which this home's passes fold its generations' ends into.
+    /// Each standing role's running values, which this home's passes fold its launches' ends into.
     standing_roles: Arc<dyn StandingRoles>,
-    /// The generations its passes admitted: each pass reads at least that far.
+    /// The convoys its passes admitted or relaunched: each pass reads at least that far.
     #[builder(skip)]
     written: flotilla_schema::reads::Written,
 }
@@ -326,39 +349,45 @@ impl EnsureReconciler {
     /// The standing role `ensure` declares, as every host reads it.
     async fn role_of(&self, namespace: &str, ensure: &ResourceObject<ConvoyEnsure>) -> Result<StandingRole, String> {
         let attentions = &self.attentions;
-        // Every host reads the role from every home's generations and its admitting home's values;
-        // an end not folded in yet reads as folded.
-        let newest = newest_generation(&*self.reads.convoys, namespace, ensure, true).await?;
+        // Every host reads the role from its convoy at any home and its admitting home's values;
+        // an ended convoy's end not folded in yet reads as folded.
+        let convoy = role_convoy(&*self.reads.convoys, namespace, ensure, true).await?;
         let mut values = self.standing_roles.get(&ensure.metadata.name).await?.unwrap_or_default();
-        if let Some(end) = newest.as_ref().map(generation_end).transpose()?.flatten() {
+        if let Some(end) = convoy.as_ref().map(convoy_end).transpose()?.flatten() {
             values = standing::fold(&values, &end);
         }
         let now = self.clock.now();
-        let (reading, attention, values) = standing_reading(&**attentions, namespace, ensure, newest.as_ref(), &values, now, false).await?;
-        let live = newest.as_ref().filter(|convoy| !ended(convoy));
-        let hold = match reading.decision {
+        let subject = convoy.as_ref().map(|convoy| convoy.metadata.name.as_str());
+        let (reading, attention, _) = standing_reading(&**attentions, namespace, ensure, subject, false, &values, now, false).await?;
+        let open = convoy.as_ref().filter(|convoy| !ended(convoy));
+        // An open convoy's crew runs, unless its relaunch backs off or is held: a hold always
+        // raises its attention, so a resumed one, whose hold was cleared, runs.
+        let decision = match (open, reading.decision) {
+            (Some(_), Decision::Admit) => Decision::Running,
+            (Some(_), Decision::Held { .. }) if !attention.open => Decision::Running,
+            (_, decision) => decision,
+        };
+        let hold = match decision {
             Decision::Held { .. } => Some(StandingHold::RestartLimit),
-            _ if live.is_none() && attention.open => Some(StandingHold::BackingUnverified),
+            _ if open.is_none() && attention.open => Some(StandingHold::BackingUnverified),
             _ => None,
         };
-        // A hold is on the generation whose end it follows: the last counted.
-        let held_on = values.counted.filter(|_| hold.is_some()).map(|n| launch_name(ensure, n)).transpose()?;
         // Only the host that admits the role holds a refusal note.
         let note = self.ensure_admission_retries.lock().await.get(&(namespace.to_owned(), ensure.metadata.name.clone())).cloned();
-        let next_attempt = match reading.decision {
+        let next_attempt = match decision {
             Decision::BackOff { until } => Some(until),
             _ => note.as_ref().and_then(|note| note.retry.next_attempt_at()),
         };
-        let backing = match (hold, held_on.as_ref()) {
+        let backing = match (hold, subject) {
             (Some(StandingHold::BackingUnverified), Some(convoy)) => attentions
-                .open(namespace, Some(Sender::Standing), Some(&Subject::convoy(convoy.clone())))
+                .open(namespace, Some(Sender::Standing), Some(&Subject::convoy(convoy.to_owned())))
                 .await?
                 .into_iter()
                 .next()
                 .map(|open| open.reason),
             _ => None,
         };
-        let drift = match live {
+        let drift = match open {
             Some(convoy) => ensure_drift(&self.reads, namespace, ensure, convoy).await?,
             None => Vec::new(),
         };
@@ -369,10 +398,10 @@ impl EnsureReconciler {
             .or(drift)
             .or_else(|| matches!(hold, Some(StandingHold::RestartLimit)).then(|| restart_limit_reason(reading.strikes)))
             .or(backing)
-            .or_else(|| matches!(reading.decision, Decision::BackOff { .. }).then(|| TERMINAL_FAILURE.to_owned()))
+            .or_else(|| matches!(decision, Decision::BackOff { .. }).then(|| TERMINAL_FAILURE.to_owned()))
             .or_else(|| note.map(|note| note.failure));
         Ok(StandingRole {
-            convoy: live.map(|convoy| convoy.metadata.name.clone()).or(held_on),
+            convoy: open.map(|convoy| convoy.metadata.name.clone()).or_else(|| hold.and(subject.map(str::to_owned))),
             hold,
             strikes: reading.strikes,
             next_attempt,
@@ -381,8 +410,8 @@ impl EnsureReconciler {
     }
 }
 
-/// What a standing role's failed generation says of it while it backs off.
-const TERMINAL_FAILURE: &str = "ensured convoy entered a terminal failure phase";
+/// What a standing role says of itself while its failed crew's relaunch backs off.
+const TERMINAL_FAILURE: &str = "ensured convoy's crew failed";
 
 impl EnsurePass<'_> {
     /// Records that `ensure` deferred its work until `at`; the pass's caller wakes it then.
@@ -460,7 +489,7 @@ impl EnsurePass<'_> {
         let mut changes = Vec::new();
         let mut errors = Vec::new();
         for ensure in ensures {
-            // Every home retires its own generations another home's earlier one supersedes, the
+            // Every home retires its own convoys another home's earlier one supersedes, the
             // project's home or not: two homes may each have admitted one (#4861).
             match self.retire_superseded_generations(namespace, &ensure).await {
                 Ok(Some(change)) => changes.push(change),
@@ -508,9 +537,9 @@ impl EnsurePass<'_> {
         }
     }
 
-    /// A standing role holds at most one live generation (#4861), but two homes may each admit
+    /// A standing role holds at most one open convoy (#4861, #4957), but two homes may each admit
     /// one before either reads the other's: a home that admits from a stale view of the project's
-    /// home, or rolls while another admits. Every home orders the role's live generations alike,
+    /// home, or rolls while another admits. Every home orders the role's open convoys alike,
     /// by creation and then record name, and the earliest holds the role; each home abandons its
     /// own later ones. One still Pending cannot be abandoned yet; its next phase wakes this pass.
     async fn retire_superseded_generations(
@@ -519,7 +548,7 @@ impl EnsurePass<'_> {
         ensure: &ResourceObject<ConvoyEnsure>,
     ) -> Result<Option<String>, String> {
         let live = self.active_ensured_convoys(namespace, &ensure.metadata.name, EnsureConvoyScope::IncludingReplicas).await?;
-        // Two homes number their launches apart, so two of them may share a name: a generation is
+        // Two homes number their launches apart, so two of them may share a name: a convoy is
         // its home's record of the name.
         let key = |source: &ReadResourceObject<ResourceConvoy>| {
             let home = match &source.provenance {
@@ -540,13 +569,13 @@ impl EnsurePass<'_> {
         }
         let (_, home, holder) = holder;
         let reason =
-            format!("standing role {}@{} is held by its earlier generation {holder} at {home}", ensure.spec.role, ensure.spec.project_ref);
+            format!("standing role {}@{} is held by its earlier convoy {holder} at {home}", ensure.spec.role, ensure.spec.project_ref);
         for convoy in &superseded {
-            warn!(ensure = %ensure.metadata.name, %convoy, %holder, %home, "abandoning a superseded standing convoy generation");
+            warn!(ensure = %ensure.metadata.name, %convoy, %holder, %home, "abandoning a superseded standing convoy");
             self.teardown.abandon(namespace, convoy, &reason, Some(&PrincipalRef::implicit_for_namespace(namespace))).await?;
         }
         let superseded = superseded.into_iter().collect::<Vec<_>>().join(", ");
-        Ok(Some(format!("ConvoyEnsure/{} retired superseded generation {superseded}", ensure.metadata.name)))
+        Ok(Some(format!("ConvoyEnsure/{} retired superseded convoy {superseded}", ensure.metadata.name)))
     }
 
     /// Drive one ensure's admission synchronously, past its backoff. Below the refusal limit
@@ -577,20 +606,20 @@ impl EnsurePass<'_> {
             Err(error) => return Err(error.to_string()),
         };
         let mut query = flotilla_store::live_convoys_query();
-        // Add the ensure selector without replacing any inherited live predicates; its generations
+        // Add the ensure selector without replacing any inherited live predicates; its convoys
         // are read through the launch index by their project and the role's launch name.
         query.fields.insert(format!("metadata.annotations.\"{ENSURED_FROM_ANNOTATION}\""), name.into());
-        query.labels = generation_labels(&ensure)?;
+        query.labels = role_labels(&ensure)?;
         query.include_replicas = matches!(scope, EnsureConvoyScope::IncludingReplicas);
         let rows = self.reads.convoys.query(namespace, &query).await.map_err(|error| error.to_string())?;
         // Two homes' launches may share a name (#4861): an ended one read with a live namesake's
-        // index entry is no live generation.
+        // index entry is no open convoy.
         Ok(rows.into_iter().filter(|row| !ended(&row.object)).collect())
     }
 
-    /// Explicitly retire a drifted running generation and admit its successor.
-    /// Admission is prepared before abandonment so invalid declarations cannot
-    /// interrupt the current crew. The ordinary lifecycle reclaims old backing.
+    /// Applies a drifted declaration to the role's convoy in place (#4957): admission is prepared
+    /// from the declaration now, written under the convoy's own name, and its crew relaunched under
+    /// it. A declaration admission refuses leaves the convoy and its crew as they were.
     pub async fn roll_convoy_ensure(&self, namespace: &str, name: &str) -> Result<String, String> {
         let _reconciliation = self.ensure_reconciliation.lock().await;
         self.reads.reached.at_least(&self.written.tokens()).await;
@@ -598,12 +627,9 @@ impl EnsurePass<'_> {
         if self.declaration_refused(namespace, &ensure).await?.is_some() {
             return Err(format!("ConvoyEnsure/{name} has a refused declaration; refresh successfully before rolling"));
         }
-        let convoy = self
-            .active_ensured_convoys(namespace, name, EnsureConvoyScope::Local)
+        let convoy = role_convoy(&*self.reads.convoys, namespace, &ensure, false)
             .await?
-            .into_iter()
-            .map(|source| source.object)
-            .max_by_key(|convoy| convoy.spec.generation)
+            .filter(|convoy| !ended(convoy))
             .ok_or_else(|| format!("ConvoyEnsure/{name} has no running convoy on this host"))?;
         self.observe_ensure_config_drift(namespace, &ensure, &convoy).await?;
         // A declaration still naming repositories its Project left would be admitted onto them
@@ -620,24 +646,21 @@ impl EnsurePass<'_> {
             return Ok(format!("ConvoyEnsure/{name} has no configuration drift"));
         }
         let (ensure, admission) = self.admission.prepare(namespace, &ensure).await?;
-        if generation_changes(&ensure.spec, &convoy).is_empty() {
+        let changes = generation_changes(&ensure.spec, &convoy);
+        if changes.is_empty() {
             return Ok(format!("ConvoyEnsure/{name} has no configuration drift"));
         }
-        self.teardown
-            .abandon(
-                namespace,
-                &convoy.metadata.name,
-                "operator rolls changed ConvoyEnsure configuration",
-                Some(&PrincipalRef::implicit_for_namespace(namespace)),
-            )
+        let changes = changes.join("; ");
+        let annotations = ensured_annotations(&ensure)?;
+        let launches = self
+            .written
+            .collecting(self.admission.roll(namespace, &ensure, &convoy.metadata.name, admission, annotations, &changes))
             .await?;
-        // Retirement and admission are separate durable operations, not an
-        // atomic transaction. A crash or write failure below leaves a gap: the
-        // ordinary ensure reconciliation loop retries admission (with backing
-        // verification/backoff).
         self.ensure_admission_retries.lock().await.remove(&(namespace.to_string(), name.to_string()));
-        let replacement = self.commit_ensured_convoy(namespace, &ensure, admission).await?;
-        Ok(format!("ConvoyEnsure/{name} rolled to {replacement}"))
+        self.reads.reached.at_least(&self.written.tokens()).await;
+        let rolled = self.reads.convoys.get(namespace, &convoy.metadata.name).await.map_err(|error| error.to_string())?;
+        self.observe_ensure_config_drift(namespace, &ensure, &rolled).await?;
+        Ok(format!("ConvoyEnsure/{name} relaunched convoy {} in place as launch {}: {changes}", convoy.metadata.name, launches.join(", ")))
     }
 
     /// Fingerprint the named resources consulted by standing-convoy admission.
@@ -733,30 +756,36 @@ impl EnsurePass<'_> {
     ) -> Result<Option<String>, String> {
         let now = self.clock.now();
         let config_hash = ensure_config_hash(&ensure.spec)?;
-        let newest = self.newest_generation(namespace, ensure).await?;
-        if let Some(convoy) = newest.as_ref().filter(|convoy| !ended(convoy)) {
+        let convoy = role_convoy(&*self.reads.convoys, namespace, ensure, false).await?;
+        // A role keeps its one convoy (#4957): its crew is relaunched in it.
+        if let Some(convoy) = convoy.as_ref().filter(|convoy| !ended(convoy)) {
             self.observe_ensure_config_drift(namespace, ensure, convoy).await?;
-            self.clear_ensure_attention(namespace, ensure).await?;
-            return Ok(None);
+            return self.keep_crew_running(namespace, ensure, convoy, now, force_now).await;
         }
-        // A live generation at another home holds the role: none is admitted beside it (#4861),
-        // as when the project's home moved here from the home that admitted it.
+        // An open convoy at another home holds the role: none is admitted beside it (#4861), as
+        // when the project's home moved here from the home that admitted it.
         if !self.active_ensured_convoys(namespace, &ensure.metadata.name, EnsureConvoyScope::IncludingReplicas).await?.is_empty() {
-            debug!(ensure = %ensure.metadata.name, "standing role held by a live generation at another home");
+            debug!(ensure = %ensure.metadata.name, "standing role held by an open convoy at another home");
             return Ok(None);
         }
 
         let retry_key = (namespace.to_string(), ensure.metadata.name.clone());
         let dependency_hash = self.ensure_admission_dependency_hash(namespace, ensure).await?;
-        let (reading, attention, values) = self.standing_reading(namespace, ensure, newest.as_ref(), now, force_now).await?;
-        // A role none of whose generations ended here has nothing to count or hold.
-        if values.counted.is_none() {
+        // A role with no convoy here, or whose convoy delivered or was abandoned, is admitted one;
+        // an ended convoy's end is folded in first, and its hold is on it.
+        let mut values = self.standing_roles.get(&ensure.metadata.name).await?.unwrap_or_default();
+        if let Some(end) = convoy.as_ref().map(convoy_end).transpose()?.flatten() {
+            values = standing::fold(&values, &end);
+        }
+        // A role with nothing counted has no strikes to wait on or hold; one whose convoy retired
+        // still has its end's, its hold on that convoy.
+        let Some(held_on) = convoy.as_ref().map(|convoy| convoy.metadata.name.clone()).or_else(|| values.counted_launch.clone()) else {
             if self.admission_waits(namespace, ensure, &retry_key, &config_hash, &dependency_hash, force_now, force_now).await? {
                 return Ok(None);
             }
             return self.restart_absent_ensured_convoy(namespace, ensure, now).await;
-        }
-        let held_on = held_on(ensure, &values)?;
+        };
+        let (reading, attention, _) = self.standing_reading(namespace, ensure, Some(&held_on), false, values, now, force_now).await?;
         match reading.decision {
             Decision::Running => return Ok(None),
             Decision::Held { raise } => {
@@ -770,28 +799,28 @@ impl EnsurePass<'_> {
             Decision::BackOff { .. } | Decision::Admit => {}
         }
 
-        // A retired generation holds nothing: its backing is released.
-        if let Some(latest) = &newest {
-            let operator_forced = latest.status.as_ref().is_some_and(|status| status.phase == ConvoyPhase::Abandoned);
-            // A forced pass is the recovery boundary for recordless teardown: the
-            // operator has acknowledged that raw deletion destroyed the evidence.
-            if !operator_forced && !force_now {
-                if let Err(reason) = backing_inspector.verify_backing_dead(latest).await {
-                    let failure = format!("standing convoy teardown held: {reason}");
-                    warn!(ensure = %ensure.metadata.name, convoy = %latest.metadata.name, %failure, "standing convoy backing evidence refused");
-                    // The hold on a generation begins as it ends.
-                    let ended_at = generation_end(latest)?.map_or(now, |end| end.finished_at);
-                    self.raise_ensure_attention(ensure, &latest.metadata.name, &failure, ended_at).await?;
-                    if attention.open {
-                        return Ok(None);
-                    }
-                    return Ok(Some(format!("ConvoyEnsure/{} held for operator attention", ensure.metadata.name)));
-                }
+        // An ended convoy holds nothing: its backing is released. A forced pass is the recovery
+        // boundary for recordless teardown: the operator has acknowledged that raw deletion
+        // destroyed the evidence.
+        let unverified = match convoy.as_ref() {
+            Some(latest) if !force_now && latest.status.as_ref().is_none_or(|status| status.phase != ConvoyPhase::Abandoned) => {
+                backing_inspector.verify_backing_dead(latest).await.err().map(|reason| (latest, reason))
             }
+            _ => None,
+        };
+        if let Some((latest, reason)) = unverified {
+            let failure = format!("standing convoy teardown held: {reason}");
+            warn!(ensure = %ensure.metadata.name, convoy = %latest.metadata.name, %failure, "standing convoy backing evidence refused");
+            // The hold on a convoy begins as it ends.
+            let ended_at = convoy_end(latest)?.map_or(now, |end| end.finished_at);
+            self.raise_ensure_attention(ensure, &latest.metadata.name, &failure, ended_at).await?;
+            if attention.open {
+                return Ok(None);
+            }
+            return Ok(Some(format!("ConvoyEnsure/{} held for operator attention", ensure.metadata.name)));
         }
         // The backing is verified dead: a hold on it is answered.
         self.clear_ensure_attention(namespace, ensure).await?;
-        self.clear_hold(namespace, &held_on).await?;
         if let Decision::BackOff { until } = reading.decision {
             self.due_at(namespace, ensure, until);
             return Ok(None);
@@ -799,12 +828,70 @@ impl EnsurePass<'_> {
         if self.admission_waits(namespace, ensure, &retry_key, &config_hash, &dependency_hash, force_now, force_now).await? {
             return Ok(None);
         }
-        // The ended generation's end is folded in, and it retires once nothing holds it. A
-        // successful restart admits the next generation under a fresh record name.
+        // The ended convoy's end is folded in, and it retires once nothing holds it; the role is
+        // admitted a new convoy under the next launch name.
         match self.start_ensured_convoy(namespace, ensure).await {
             Ok(_) => self.admitted(namespace, ensure, &retry_key).await,
             Err(error) => self.admission_refused(namespace, ensure, retry_key, config_hash, dependency_hash, now, error).await,
         }
+    }
+
+    /// Keeps open convoy `convoy`'s crew running (#4957): each failed crew launch is folded into
+    /// the role's strikes by when it ended, and once its backoff has passed the failed works are
+    /// relaunched in the convoy. At the strike limit the role is held, the convoy open with no crew
+    /// running, until a person acknowledges the hold or reconciles it now: then it resumes.
+    async fn keep_crew_running(
+        &self,
+        namespace: &str,
+        ensure: &ResourceObject<ConvoyEnsure>,
+        convoy: &ResourceObject<ResourceConvoy>,
+        now: DateTime<Utc>,
+        force_now: bool,
+    ) -> Result<Option<String>, String> {
+        let launches = self.admission.crew_launches(convoy).await?;
+        let failed = failed_launches(convoy, &launches)?;
+        let stored = self.standing_roles.get(&ensure.metadata.name).await?.unwrap_or_default();
+        let values = failed.iter().fold(stored, |values, end| standing::fold(&values, end));
+        let held_on = convoy.metadata.name.as_str();
+        let (reading, attention, values) =
+            self.standing_reading(namespace, ensure, Some(held_on), failed.is_empty(), values, now, force_now).await?;
+        match reading.decision {
+            Decision::Running => {
+                // A crew running again answers its role's holds.
+                self.clear_ensure_attention(namespace, ensure).await?;
+                return Ok(None);
+            }
+            Decision::Held { raise } => {
+                if !raise {
+                    return Ok(None);
+                }
+                let began = failed.last().map_or(now, |end| end.finished_at);
+                self.raise_ensure_attention(ensure, held_on, &restart_limit_reason(reading.strikes), began).await?;
+                return Ok(Some(format!("ConvoyEnsure/{} exhausted restart budget", ensure.metadata.name)));
+            }
+            Decision::BackOff { until } => {
+                self.due_at(namespace, ensure, until);
+                return Ok(None);
+            }
+            Decision::Admit => {}
+        }
+        // A person who acknowledged the hold, or reconciled now, resumes the role.
+        let cause = if attention.open || attention.acknowledged || force_now { RelaunchCause::Resume } else { RelaunchCause::Failure };
+        let works: Vec<String> = launches
+            .iter()
+            .filter(|launch| matches!(launch.state, CrewLaunchState::Failed { .. }))
+            .map(|launch| launch.work.clone())
+            .collect();
+        let reason = values.last_failure.clone().unwrap_or_else(|| TERMINAL_FAILURE.to_owned());
+        let launched = self.written.collecting(self.admission.relaunch(convoy, &works, cause, &reason)).await?;
+        self.clear_ensure_attention(namespace, ensure).await?;
+        Ok(Some(format!(
+            "ConvoyEnsure/{} relaunched convoy {} in place as launch {} ({}): {reason}",
+            ensure.metadata.name,
+            convoy.metadata.name,
+            launched.join(", "),
+            cause.as_str()
+        )))
     }
 
     async fn restart_absent_ensured_convoy(
@@ -831,7 +918,7 @@ impl EnsurePass<'_> {
         }
     }
 
-    /// A generation was admitted: the refusal note ends, and with it the refusal attention.
+    /// A convoy was admitted: the refusal note ends, and with it the refusal attention.
     async fn admitted(
         &self,
         namespace: &str,
@@ -846,7 +933,7 @@ impl EnsurePass<'_> {
     /// Records a refused admission: a warning with its cause and the in-memory refusal note, which
     /// backs the next attempt off. At [`LOCAL_RETRY_LIMIT`] refusals in a row the role stops
     /// retrying on time and tells a person, once while the refusals run. A refusal is no strike:
-    /// no generation was admitted.
+    /// no convoy was admitted.
     #[allow(clippy::too_many_arguments)]
     async fn admission_refused(
         &self,
@@ -922,32 +1009,23 @@ impl EnsurePass<'_> {
         Ok(acknowledged.is_none())
     }
 
-    /// The role's newest generation homed here that has not retired.
-    async fn newest_generation(
-        &self,
-        namespace: &str,
-        ensure: &ResourceObject<ConvoyEnsure>,
-    ) -> Result<Option<ResourceObject<ResourceConvoy>>, String> {
-        newest_generation(&*self.reads.convoys, namespace, ensure, false).await
-    }
-
-    /// The role's reading, its hold attention and its running values, with the end of `newest`
-    /// folded in and a person's acknowledgement of the hold taken: each written once, here, where
-    /// the role is admitted. Folding the end releases the generation to retire.
+    /// The role's reading, its hold attention and its running values, `values` with its ends
+    /// folded in and a person's acknowledgement of the hold on `held_on` taken: each written once,
+    /// here, where the role is admitted. Folding an ended convoy's end releases it to retire.
+    #[allow(clippy::too_many_arguments)]
     async fn standing_reading(
         &self,
         namespace: &str,
         ensure: &ResourceObject<ConvoyEnsure>,
-        newest: Option<&ResourceObject<ResourceConvoy>>,
+        held_on: Option<&str>,
+        live: bool,
+        values: RunningValues,
         now: DateTime<Utc>,
         forced: bool,
     ) -> Result<(StandingReading, HoldAttention, RunningValues), String> {
         let stored = self.standing_roles.get(&ensure.metadata.name).await?;
-        let mut values = stored.clone().unwrap_or_default();
-        if let Some(end) = newest.map(generation_end).transpose()?.flatten() {
-            values = standing::fold(&values, &end);
-        }
-        let (reading, attention, values) = standing_reading(&*self.attentions, namespace, ensure, newest, &values, now, forced).await?;
+        let (reading, attention, values) =
+            standing_reading(&*self.attentions, namespace, ensure, held_on, live, &values, now, forced).await?;
         if stored.as_ref() != Some(&values) && values != RunningValues::default() {
             self.standing_roles.put(&ensure.metadata.name, &values).await?;
         }
@@ -955,7 +1033,7 @@ impl EnsurePass<'_> {
     }
 
     /// Raises or clears the role's drift attention from how its declaration differs from the
-    /// configuration that admitted `convoy`, its current generation.
+    /// configuration that admitted `convoy`, or that its last roll applied.
     async fn observe_ensure_config_drift(
         &self,
         namespace: &str,
@@ -980,8 +1058,8 @@ impl EnsurePass<'_> {
             convoy: convoy.metadata.name.clone(),
         };
         let reason = format!("ConfigDrift: {}; run flotilla ensure roll {}", changes.join("; "), ensure.metadata.name);
-        // A generation's drift is one episode from its admission: a person who acknowledged it
-        // answered every change to this generation's declaration.
+        // A convoy's drift is one episode from its admission: a person who acknowledged it
+        // answered every change to its declaration since.
         self.attentions.raise(namespace, &Attention::new(fact, reason, convoy.metadata.creation_timestamp)).await
     }
 
@@ -996,12 +1074,7 @@ impl EnsurePass<'_> {
         self.attentions.raise(&ensure.metadata.namespace, &Attention::new(fact, reason, began_at)).await
     }
 
-    /// Withdraws the hold on `convoy` if it is open.
-    async fn clear_hold(&self, namespace: &str, convoy: &str) -> Result<(), String> {
-        self.attentions.clear(namespace, Sender::Standing, &Subject::convoy(convoy)).await
-    }
-
-    /// Clears the hold on any of the ensure's generations: each is a launch of the role's standing name.
+    /// Clears the hold on any of the ensure's convoys: each is a launch of the role's standing name.
     async fn clear_ensure_attention(&self, namespace: &str, ensure: &ResourceObject<ConvoyEnsure>) -> Result<(), String> {
         let standing = standing_name(&ensure.spec.project_ref, &ensure.spec.role)?;
         let holds = self.attentions.open(namespace, Some(Sender::Standing), None).await?.into_iter().filter(OpenAttention::is_hold);
@@ -1022,14 +1095,14 @@ impl EnsurePass<'_> {
         let (ensure, admission) = self.admission.prepare(namespace, ensure).await?;
         match self.commit_ensured_convoy(namespace, &ensure, admission).await {
             Ok(name) => Ok(name),
-            // A commit that fails after creating its convoy has still admitted a generation; the
+            // A commit that fails after creating its convoy has still admitted it; the
             // caller records it, or its end would never count against the restart budget (#4310).
-            // A live generation homed here is this commit's: a role is admitted only with none live,
+            // An open convoy homed here is this commit's: a role is admitted one only with none open,
             // and each reconciliation pass holds the ensure reconciliation lock, so no other pass
             // admits for this ensure meanwhile.
             Err(error) => match self.active_ensured_convoys(namespace, &ensure.metadata.name, EnsureConvoyScope::Local).await {
                 // The read failing too says nothing of the commit; its own error is the one to report.
-                Err(listing) => Err(format!("{error}; and the live generation could not be read after it: {listing}")),
+                Err(listing) => Err(format!("{error}; and the open convoy could not be read after it: {listing}")),
                 Ok(live) => match live.into_iter().map(|source| source.object).max_by_key(|convoy| convoy.spec.generation) {
                     Some(admitted) => {
                         let (ensure, convoy) = (&ensure.metadata.name, &admitted.metadata.name);
@@ -1048,25 +1121,7 @@ impl EnsurePass<'_> {
         ensure: &ResourceObject<ConvoyEnsure>,
         admission: PreparedConvoyAdmission,
     ) -> Result<String, String> {
-        let commit = ensure
-            .metadata
-            .annotations
-            .get(SOURCE_COMMIT_ANNOTATION)
-            .cloned()
-            .ok_or_else(|| "materialized ensure has no source commit provenance".to_string())?;
-        let provenance = format!("ensured from {} @ {commit}", ensure.metadata.name);
-        let mut annotations = BTreeMap::from([
-            (ENSURED_FROM_ANNOTATION.to_string(), ensure.metadata.name.clone()),
-            (ENSURE_PROVENANCE_ANNOTATION.to_string(), provenance),
-        ]);
-        for key in [MATERIALIZED_PROJECT_ANNOTATION, SOURCE_REPOSITORY_ANNOTATION, SOURCE_COMMIT_ANNOTATION, SOURCE_ENTRY_PATH_ANNOTATION] {
-            if let Some(value) = ensure.metadata.annotations.get(key) {
-                annotations.insert(key.to_string(), value.clone());
-            }
-        }
-        if let Some(presents_as) = &ensure.spec.presents_as {
-            annotations.insert(PRESENTS_AS_ANNOTATION.to_string(), presents_as.clone());
-        }
+        let annotations = ensured_annotations(ensure)?;
         let name = self.written.collecting(self.admission.commit(namespace, ensure, admission, annotations)).await?;
         self.reads.reached.at_least(&self.written.tokens()).await;
         let convoy = self.reads.convoys.get(namespace, &name).await.map_err(|error| error.to_string())?;
@@ -1086,10 +1141,35 @@ impl EnsurePass<'_> {
         self.teardown.reap(namespace, convoy_name).await
     }
 }
-/// The role `ensure`'s newest generation homed here, or at every home with `everywhere`, that has
-/// not retired: the live one, or the last ended and still held. A retired generation's end is
-/// folded into the role's values, and it is read no more.
-async fn newest_generation(
+/// The annotations a convoy `ensure` admits, or a roll of it, carries: the ensure it is ensured
+/// from, with its charter provenance.
+fn ensured_annotations(ensure: &ResourceObject<ConvoyEnsure>) -> Result<BTreeMap<String, String>, String> {
+    let commit = ensure
+        .metadata
+        .annotations
+        .get(SOURCE_COMMIT_ANNOTATION)
+        .cloned()
+        .ok_or_else(|| "materialized ensure has no source commit provenance".to_string())?;
+    let provenance = format!("ensured from {} @ {commit}", ensure.metadata.name);
+    let mut annotations = BTreeMap::from([
+        (ENSURED_FROM_ANNOTATION.to_string(), ensure.metadata.name.clone()),
+        (ENSURE_PROVENANCE_ANNOTATION.to_string(), provenance),
+    ]);
+    for key in [MATERIALIZED_PROJECT_ANNOTATION, SOURCE_REPOSITORY_ANNOTATION, SOURCE_COMMIT_ANNOTATION, SOURCE_ENTRY_PATH_ANNOTATION] {
+        if let Some(value) = ensure.metadata.annotations.get(key) {
+            annotations.insert(key.to_string(), value.clone());
+        }
+    }
+    if let Some(presents_as) = &ensure.spec.presents_as {
+        annotations.insert(PRESENTS_AS_ANNOTATION.to_string(), presents_as.clone());
+    }
+    Ok(annotations)
+}
+
+/// Role `ensure`'s convoy homed here, or at any home with `everywhere`: its open one, else the
+/// one that ended last and has not retired. A role keeps one convoy (#4957); a retired convoy's
+/// end is folded into the role's values, and it is read no more.
+async fn role_convoy(
     convoys: &dyn KindQueried<ResourceConvoy>,
     namespace: &str,
     ensure: &ResourceObject<ConvoyEnsure>,
@@ -1100,50 +1180,47 @@ async fn newest_generation(
             namespace,
             &StoreQuery {
                 fields: BTreeMap::from([(format!("metadata.annotations.\"{ENSURED_FROM_ANNOTATION}\""), ensure.metadata.name.clone())]),
-                labels: generation_labels(ensure)?,
+                labels: role_labels(ensure)?,
                 include_replicas: everywhere,
                 ..Default::default()
             },
         )
         .await
-        .map(|rows| rows.into_iter().map(|source| source.object).max_by_key(|convoy| convoy.spec.generation))
+        .map(|rows| rows.into_iter().map(|source| source.object).max_by_key(|convoy| (!ended(convoy), convoy.spec.generation)))
         .map_err(|error| error.to_string())
 }
 
-/// The labels `ensure`'s generations hold: its project, and its role's launch name, which the
-/// launch index reads them by.
-fn generation_labels(ensure: &ResourceObject<ConvoyEnsure>) -> Result<BTreeMap<String, String>, String> {
+/// The labels `ensure`'s convoys hold: its project, and its role's launch name, which the launch
+/// index reads them by.
+fn role_labels(ensure: &ResourceObject<ConvoyEnsure>) -> Result<BTreeMap<String, String>, String> {
     Ok(BTreeMap::from([
         (flotilla_resources::labels::PROJECT_LABEL.to_owned(), ensure.spec.project_ref.clone()),
         (flotilla_resources::labels::LAUNCH_OF_LABEL.to_owned(), standing_name(&ensure.spec.project_ref, &ensure.spec.role)?),
     ]))
 }
 
-/// The generation a held role's hold is on: its last counted, whose end the hold follows.
-fn held_on(ensure: &ResourceObject<ConvoyEnsure>, values: &RunningValues) -> Result<String, String> {
-    launch_name(ensure, values.counted.ok_or("a held role has counted a generation")?)
-}
-
 /// The role's strike run and decision ([`standing::derive`]) from its running `values`, whether
-/// `newest` is live, and the hold attention about its last counted generation: whether one is
+/// its crew is `live` (running), and the hold attention about its convoy `held_on`: whether one is
 /// open, and whether a person acknowledged it since the last strike ended, which ends the run.
 /// Returns `values` as the acknowledgement leaves them.
+#[allow(clippy::too_many_arguments)]
 async fn standing_reading(
     attentions: &dyn Attentions,
     namespace: &str,
     ensure: &ResourceObject<ConvoyEnsure>,
-    newest: Option<&ResourceObject<ResourceConvoy>>,
+    held_on: Option<&str>,
+    live: bool,
     values: &RunningValues,
     now: DateTime<Utc>,
     forced: bool,
 ) -> Result<(StandingReading, HoldAttention, RunningValues), String> {
     let mut attention = HoldAttention::default();
     let mut values = values.clone();
-    if let Some(counted) = values.counted {
+    if let Some(convoy) = held_on.filter(|_| values.counted_launch.is_some() || values.counted.is_some()) {
         // A standing role's attention about a convoy is its hold.
-        let subject = Subject::convoy(launch_name(ensure, counted)?);
+        let subject = Subject::convoy(convoy.to_owned());
         attention.open = !attentions.open(namespace, Some(Sender::Standing), Some(&subject)).await?.is_empty();
-        // A hold on a generation begins once it has ended.
+        // A hold begins once the strike that raised it ended.
         if let Some(since) = values.backoff_from.filter(|_| values.strikes > 0) {
             attention.acknowledged = attentions.acknowledged(namespace, Sender::Standing, &subject, since).await?.is_some();
         }
@@ -1151,7 +1228,6 @@ async fn standing_reading(
     if attention.acknowledged {
         values = standing::acknowledge(&values);
     }
-    let live = newest.is_some_and(|convoy| !ended(convoy));
     let reading = standing::derive(&values, live, &ensure_config_hash(&ensure.spec)?, attention, now, forced);
     Ok((reading, attention, values))
 }
@@ -1199,8 +1275,8 @@ async fn membership_drift(reads: &EnsureReads, namespace: &str, ensure: &Resourc
     Ok(flotilla_resources::membership_changes(&ensure.spec, &project.spec, workflow.as_ref().map(|(name, spec)| (name.as_str(), spec))))
 }
 
-/// Every way `ensure` has drifted: from the configuration that admitted `convoy`, its current
-/// generation, and from its Project's repositories.
+/// Every way `ensure` has drifted: from the configuration that admitted `convoy`, or that its last
+/// roll applied, and from its Project's repositories.
 async fn ensure_drift(
     reads: &EnsureReads,
     namespace: &str,
@@ -1260,6 +1336,12 @@ mod tests {
         /// The launches admitted, oldest first.
         #[builder(skip)]
         launches: Arc<std::sync::Mutex<Vec<String>>>,
+        /// The open convoy's crew launches, as its vessel launches would read.
+        #[builder(skip)]
+        crew: Arc<std::sync::Mutex<Vec<CrewLaunch>>>,
+        /// Each relaunch in place: the works relaunched, and why.
+        #[builder(skip)]
+        relaunched: Arc<std::sync::Mutex<Vec<(Vec<String>, RelaunchCause)>>>,
     }
 
     #[async_trait]
@@ -1314,9 +1396,60 @@ mod tests {
             }
             Ok(launch)
         }
+        async fn roll(
+            &self,
+            _: &str,
+            _: &ResourceObject<ConvoyEnsure>,
+            _: &str,
+            _: PreparedConvoyAdmission,
+            _: BTreeMap<String, String>,
+            _: &str,
+        ) -> Result<Vec<String>, String> {
+            unreachable!("not rolling in these contracts")
+        }
+        async fn relaunch(
+            &self,
+            _: &ResourceObject<ResourceConvoy>,
+            works: &[String],
+            cause: RelaunchCause,
+            _: &str,
+        ) -> Result<Vec<String>, String> {
+            self.relaunched.lock().expect("relaunched").push((works.to_vec(), cause));
+            let mut crew = self.crew.lock().expect("crew");
+            let mut launched = Vec::new();
+            for launch in crew.iter_mut().filter(|launch| works.contains(&launch.work)) {
+                launch.number += 1;
+                launch.state = CrewLaunchState::Running;
+                launched.push(flotilla_resources::relaunches::launch_name(&launch.work, launch.number));
+            }
+            Ok(launched)
+        }
+        async fn crew_launches(&self, _: &ResourceObject<ResourceConvoy>) -> Result<Vec<CrewLaunch>, String> {
+            Ok(self.crew.lock().expect("crew").clone())
+        }
     }
 
     impl Admission {
+        /// Fails the open convoy's crew launch now, as its vessel would: a launch of `work` on
+        /// the home, requested `ran` before.
+        fn fail_crew(&self, work: &str, now: DateTime<Utc>, ran: ChronoDuration) {
+            let mut crew = self.crew.lock().expect("crew");
+            let at = match crew.iter().position(|launch| launch.work == work) {
+                Some(at) => at,
+                None => {
+                    crew.push(CrewLaunch { work: work.to_owned(), number: 1, state: CrewLaunchState::Running });
+                    crew.len() - 1
+                }
+            };
+            let launch = &mut crew[at];
+            launch.state = CrewLaunchState::Failed {
+                vessel: format!("vessel-{work}#{}@home", launch.number),
+                requested_at: now - ran,
+                ended_at: now,
+                reason: "provisioning refused".into(),
+            };
+        }
+
         fn home(&self) -> &EngineHome {
             &self.home
         }
@@ -1424,8 +1557,8 @@ mod tests {
         assert_eq!(convoys_read(&reads), 0);
         let wanted = admission.ensures().get("test", "wanted").await.expect("the role's declaration");
         let convoys = home.reads().listed::<ResourceConvoy>();
-        let (newest, reads) = measure(newest_generation(&*convoys, "test", &wanted, false)).await;
-        assert!(newest.expect("local generations").is_some());
+        let (newest, reads) = measure(role_convoy(&*convoys, "test", &wanted, false)).await;
+        assert!(newest.expect("local convoys").is_some_and(|convoy| !ended(&convoy)), "the open convoy answers");
         assert_eq!(convoys_read(&reads), 3);
     }
 
@@ -1741,6 +1874,55 @@ mod tests {
             .is_empty());
         assert_eq!(admission.commits.load(Ordering::SeqCst), 3);
         assert!(hold_open(&admission).await, "the restart limit holds it for a person");
+    }
+
+    // Behaviour (#4957): a role keeps its one convoy. Each failed crew launch is a strike, by when
+    // it ended; once its backoff passes the failed work is relaunched in the convoy, and at the
+    // strike limit the role is held with its convoy open and no crew running, until a person's
+    // acknowledgement resumes it. No second convoy is admitted.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_crew_relaunches_in_its_convoy_up_to_the_hold() {
+        let (controller, admission, clock) = fixture().await;
+        let pass = || controller.reconcile_convoy_ensures(&admission, "test", EnsureSelection::Every, &Backing::Dead);
+        pass().await.expect("admit");
+        let convoy = current(&admission);
+        for strike in 1..=2u32 {
+            admission.fail_crew("standing", clock.now(), ChronoDuration::seconds(5));
+            pass().await.expect("count the failure");
+            let role = standing(&controller).await;
+            assert_eq!((role.strikes, role.convoy.as_deref()), (strike, Some(convoy.as_str())));
+            assert!(role.next_attempt.is_some_and(|at| at > clock.now()), "the relaunch backs off");
+            assert!(admission.relaunched.lock().expect("relaunched").len() < strike as usize, "not before its backoff");
+            clock.advance(ChronoDuration::minutes(3));
+            let changes = pass().await.expect("relaunch");
+            assert!(changes.iter().any(|change| change.contains(&format!("in place as launch standing#{}", strike + 1))), "{changes:?}");
+        }
+        admission.fail_crew("standing", clock.now(), ChronoDuration::seconds(5));
+        let changes = pass().await.expect("hold");
+        assert!(changes.iter().any(|change| change.contains("exhausted restart budget")), "{changes:?}");
+        assert!(hold_open(&admission).await, "the restart limit holds it for a person");
+        clock.advance(ChronoDuration::hours(1));
+        assert!(pass().await.expect("held").is_empty(), "held, its crew is not relaunched");
+        let role = standing(&controller).await;
+        assert_eq!((role.hold, role.convoy.as_deref()), (Some(StandingHold::RestartLimit), Some(convoy.as_str())));
+
+        // The person acknowledges the hold; the role resumes, its crew relaunched in its convoy.
+        // The person answers what waits for them: the hold among it.
+        let messages = &admission.home().messages;
+        for (_, waiting) in messages.primitives().person_messages("test").await.expect("person messages") {
+            let address: flotilla_address::Address = waiting.name().parse().expect("message address");
+            messages.primitives().acknowledge("test", address.name()).await.expect("acknowledged");
+        }
+        clock.advance(ChronoDuration::seconds(1));
+        pass().await.expect("resume");
+        let relaunched = admission.relaunched.lock().expect("relaunched").clone();
+        assert_eq!(
+            relaunched.iter().map(|(_, cause)| *cause).collect::<Vec<_>>(),
+            [RelaunchCause::Failure, RelaunchCause::Failure, RelaunchCause::Resume]
+        );
+        assert!(!hold_open(&admission).await, "the resumed role's hold is answered");
+        assert_eq!(admission.commits.load(Ordering::SeqCst), 1, "the role keeps one convoy");
+        assert_eq!(standing(&controller).await.strikes, 0, "the acknowledgement ended the run");
     }
 
     // #4310: a commit that fails after creating its convoy has admitted a generation all the same;

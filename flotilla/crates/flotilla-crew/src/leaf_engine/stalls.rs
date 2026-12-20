@@ -2098,7 +2098,7 @@ impl ReconcilerWake {
                         })
                         .collect::<BTreeMap<_, _>>(),
                     // Every standing role's holder: an address target may name another project's role.
-                    flotilla_store::newest_live_generations(available_convoys.items.iter().map(|source| &source.object))
+                    flotilla_store::open_standing_convoys(available_convoys.items.iter().map(|source| &source.object))
                         .into_iter()
                         .map(|(ensure, holder)| (ensure, &holder.metadata.name))
                         .collect::<BTreeMap<_, _>>(),

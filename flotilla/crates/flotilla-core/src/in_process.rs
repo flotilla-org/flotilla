@@ -937,6 +937,40 @@ impl ConvoyEnsureAdmission for InProcessDaemon {
     ) -> Result<String, String> {
         self.admission.admit_ensured_convoy(namespace, ensure, admission, annotations).await
     }
+    async fn roll(
+        &self,
+        namespace: &str,
+        ensure: &ResourceObject<ConvoyEnsure>,
+        convoy: &str,
+        admission: PreparedConvoyAdmission,
+        annotations: BTreeMap<String, String>,
+        changes: &str,
+    ) -> Result<Vec<String>, String> {
+        self.admission.roll_ensured_convoy(namespace, ensure, convoy, admission, annotations, changes).await
+    }
+    async fn relaunch(
+        &self,
+        convoy: &ResourceObject<ResourceConvoy>,
+        works: &[String],
+        cause: flotilla_resources::convoy::engine::RelaunchCause,
+        reason: &str,
+    ) -> Result<Vec<String>, String> {
+        let engine = flotilla_resources::convoy::engine::deciding(&self.convoy_engine_path, convoy)
+            .ok_or_else(|| format!("convoy `{}` is not held at this home", convoy.metadata.name))?;
+        engine.relaunch(convoy, works, cause, reason, None).await
+    }
+    async fn crew_launches(
+        &self,
+        convoy: &ResourceObject<ResourceConvoy>,
+    ) -> Result<Vec<flotilla_resources::relaunches::CrewLaunch>, String> {
+        let (reads, name) = (self.lifecycle_reads(), convoy.metadata.name.clone());
+        tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
+            flotilla_resources::relaunches::crew_launches(&*reads, &name, None)
+        }))
+        .await
+        .map_err(|error| error.to_string())?
+        .map(Option::unwrap_or_default)
+    }
 }
 
 /// Runtime-owned reconciliation entry points which need collaborators that do
@@ -5537,7 +5571,7 @@ impl InProcessDaemon {
             ..flotilla_store::live_convoys_query()
         };
         let convoys = self.listed::<ResourceConvoy>().query(namespace, &query).await.map_err(|error| error.to_string())?;
-        let generations = flotilla_store::newest_live_generations(convoys.iter().map(|source| &source.object));
+        let generations = flotilla_store::open_standing_convoys(convoys.iter().map(|source| &source.object));
         let mut holders = generations.values();
         let Some(holder) = holders.next() else { return Ok(None) };
         if holders.next().is_some() {

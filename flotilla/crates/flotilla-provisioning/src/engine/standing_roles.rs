@@ -33,6 +33,8 @@ fn values(record: StandingRoleRecord) -> RunningValues {
         backoff_from: record.backoff_from.and_then(Timestamp::to_datetime),
         last_failure: record.last_failure.map(String::from),
         counted: record.counted,
+        counted_launch: record.counted_launch.map(String::from),
+        counted_through: record.counted_through.and_then(Timestamp::to_datetime),
     }
 }
 
@@ -44,9 +46,8 @@ pub fn record(values: &RunningValues) -> StandingRoleRecord {
         backoff_from: values.backoff_from.as_ref().map(Timestamp::from_datetime),
         last_failure: values.last_failure.as_deref().map(Text::from),
         counted: values.counted,
-        // Per-launch counting (#4957) waits on the schema look-over: nothing writes these yet.
-        counted_launch: None,
-        counted_through: None,
+        counted_launch: values.counted_launch.as_deref().map(Text::from),
+        counted_through: values.counted_through.as_ref().map(Timestamp::from_datetime),
     }
 }
 
