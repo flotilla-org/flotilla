@@ -74,6 +74,13 @@ jobs:
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
           buck2/regenerate.sh --check
+      # Configures the Windows graph from Linux, on every pull request: no
+      # build script runs through an sh_binary, which cmd.exe would read as a
+      # batch file, and jackstay has no Linux feature there (#4993).
+      - name: Check the Windows build graph
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          python3 buck2/check_windows_graph.py
 
   build-test:
     name: 'Buck2: build and selected tests'
@@ -230,6 +237,12 @@ jobs:
         run: rustc --version
       - run: buck2/fetch-tools.sh
         shell: bash
+      # The same check as on Linux, against the host's own configuration.
+      - name: Check the Windows build graph
+        shell: bash
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          python buck2/check_windows_graph.py
       # The app with the bundled ConPTY and ghostty-vt.dll beside it, in
       # wheelhouse\build\ where native\build.bat puts its build: the UI
       # diagnostics (glyph_raster's fonts) and the ConPTY check look there.
