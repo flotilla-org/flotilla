@@ -18,7 +18,7 @@ use binnacle_core::{AggregateValue, Condition, ConditionKind, Key, Scalar, SortD
 use binnacle_group::items::{
     Attribute, Body, Delta, Description, Figure, GroupBy, GroupKey, GroupOrder, Item, ItemField,
     ItemSource, ItemStore, Missing, OrderBy, Query, Relation, RelationField, Response, Several,
-    Structure, Version, apply,
+    Structure, Version, apply, membership,
 };
 use hegel::TestCase;
 use hegel::generators as gs;
@@ -490,6 +490,21 @@ fn the_engine_groups_as_the_naive_model_does(tc: TestCase) {
         items: &items,
         structure: &structure,
     };
+    let read: Vec<_> = items.iter().map(Drawn::item).collect();
+    let candidates = model.candidates();
+    for d in &items {
+        let found = membership(&description(), &read, &structure, Key(d.id));
+        assert!(found.not_applied.is_empty());
+        assert_eq!(found.contains(&[]), model.sliced(d));
+        if let Some(levels) = found.levels {
+            assert_eq!(levels.len(), structure.levels.len());
+            for (at, keys) in levels.iter().enumerate() {
+                for key in &candidates {
+                    assert_eq!(keys.contains(key), model.member(d, at, key));
+                }
+            }
+        }
+    }
     check(&store, &model, &Query::new(structure.clone()), page);
 }
 
@@ -688,5 +703,43 @@ fn a_grouped_table_answers_as_the_engine_does_over_its_rows(tc: TestCase) {
         if let Body::Groups(groups) = answered.body {
             queries.extend(groups.groups.into_iter().map(|g| g.members));
         }
+    }
+}
+
+#[test]
+fn locate_follows_narrowed_sources_through_copies_and_hidden_children() {
+    let rows = [Item::new(Key(1), 4, 1).with_values(TAG, [text("a"), text("a"), text("b")])];
+    let structure = Structure {
+        levels: vec![
+            GroupBy::field(Key(999)),
+            GroupBy::field(Key(100)),
+            GroupBy::Field {
+                field: Key(101),
+                several: Several::Each,
+                missing: Missing::Hide,
+            },
+        ],
+        ..Structure::default()
+    };
+    let desc = description();
+    assert!(!membership(&desc, &rows, &structure, Key(2)).contains(&[]));
+    let focus = membership(&desc, &rows, &structure, Key(1));
+    let root = binnacle_group::items::answer(&desc, &rows, &Query::new(structure));
+    assert_eq!(focus.not_applied, root.not_applied);
+    assert_eq!(
+        root.not_applied,
+        [binnacle_group::items::NotApplied::Level(0)]
+    );
+    let Body::Groups(groups) = root.body else {
+        panic!("expected tag groups")
+    };
+    assert_eq!(groups.total, 2);
+    for group in groups.groups {
+        assert!(focus.contains(&group.members.within));
+        assert!(!focus.contains(&group.members.narrowed(GroupKey::Overflow).within));
+        assert_eq!(
+            groups_of(binnacle_group::items::answer(&desc, &rows, &group.members)).hidden,
+            1
+        );
     }
 }
