@@ -12,7 +12,7 @@ use std::{
 
 use flotilla_agent::{
     account_access::{AccountProvisioners, EnvironmentKind},
-    adapter::{harness_binary, AgentRequirement},
+    adapter::{harness_binary, is_harness_binary, AgentRequirement},
 };
 use flotilla_protocol::{PlacementDecision, PlacementTargetHost};
 use flotilla_resources::{
@@ -314,18 +314,25 @@ pub struct BinarySite<'a> {
     /// (placement `k`)" or "on host `h` (host-direct placement `k`)".
     pub side: String,
     pub facts: Option<&'a FulfilmentFacts>,
+    /// The kind is a Docker kind with no image of its own.
+    composed_image: bool,
 }
 
 impl BinarySite<'_> {
     /// Whether `binary` is present where the agent runs: `None` when that is not observed.
-    /// Only a harness's binary is probed, so any other binary is unknown.
+    /// Only a harness's binary is probed, so any other binary is unknown. So is everything about
+    /// a composed Docker kind (its image is resolved from layers at admission, not probed), an
+    /// image not seen present, and facts where the probe saw nothing at all (discovery publishes
+    /// those too when no provider answered or the probe failed).
     fn verdict(&self, binary: &str) -> Option<bool> {
         let facts = self.facts?;
+        if self.composed_image || !is_harness_binary(binary) {
+            return None;
+        }
         if facts.image.is_some() && facts.image_present != Some(true) {
             return None;
         }
-        let is_harness_binary = ["claude-code", "codex"].into_iter().any(|adapter| harness_binary(adapter) == Some(binary));
-        if !is_harness_binary {
+        if facts.harnesses.is_empty() && facts.toolchains.is_empty() {
             return None;
         }
         Some(facts.harnesses.keys().any(|adapter| harness_binary(adapter) == Some(binary)))
@@ -336,7 +343,7 @@ impl BinarySite<'_> {
             FulfilmentRealisation::HostDirect => format!("on host `{host_label}` (host-direct placement `{placement_name}`)"),
             _ => format!("in the vessel image (placement `{placement_name}`), not on host `{host_label}`"),
         };
-        BinarySite { side, facts }
+        BinarySite { side, facts, composed_image: matches!(spec.realisation, FulfilmentRealisation::DockerPerVessel { image: None }) }
     }
 }
 
@@ -824,6 +831,7 @@ mod tests {
     fn facts(harnesses: &[&str], image: Option<bool>) -> FulfilmentFacts {
         FulfilmentFacts {
             harnesses: harnesses.iter().map(|adapter| ((*adapter).to_string(), Default::default())).collect(),
+            toolchains: BTreeMap::from([("cargo".to_string(), "1".to_string())]),
             image: image.map(|_| "crew:1".to_string().into()),
             image_present: image,
             ..Default::default()
@@ -843,6 +851,14 @@ mod tests {
     }
 
     fn docker_spec() -> FulfilmentKindSpec {
+        FulfilmentKindSpec::builder()
+            .host_ref("b5".into())
+            .pool("cleat".into())
+            .realisation(FulfilmentRealisation::DockerPerVessel { image: Some("crew:1".into()) })
+            .build()
+    }
+
+    fn composed_docker_spec() -> FulfilmentKindSpec {
         FulfilmentKindSpec::builder()
             .host_ref("b5".into())
             .pool("cleat".into())
@@ -890,6 +906,11 @@ mod tests {
         check(EnvironmentKind::Docker, &docker_spec(), Some(&unchecked)).0.expect("image presence unknown");
         let mut set = [needing_claude()];
         set[0].candidates.values_mut().for_each(|candidate| candidate.binaries = BTreeSet::from(["jq".to_string()]));
+        // Capacity-only facts, as discovery publishes for a composed Docker kind, and for a
+        // host-direct kind whose probe failed.
+        let capacity_only = FulfilmentFacts { free_vessel_slots: Some(3), ..Default::default() };
+        check(EnvironmentKind::Docker, &composed_docker_spec(), Some(&capacity_only)).0.expect("composed kind");
+        check(EnvironmentKind::HostDirect, &direct_spec(), Some(&capacity_only)).0.expect("failed probe");
         let observed = facts(&["codex"], Some(true));
         let site = BinarySite::new(&docker_spec(), "b5", "docker-crew", Some(&observed));
         check_placement(&mut set, EnvironmentKind::Docker, "b5", None, &site).expect("unprobed binary");

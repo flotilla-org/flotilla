@@ -1394,11 +1394,19 @@ pub struct Harness {
     pub binary: &'static str,
 }
 
+/// The adapters whose harness binary discovery looks for by default.
+const PROBED_ADAPTERS: [&str; 2] = ["claude-code", "codex"];
+
+/// Whether `binary` is a built-in harness's executable, so a probe of the harnesses looks for it.
+pub fn is_harness_binary(binary: &str) -> bool {
+    PROBED_ADAPTERS.into_iter().any(|adapter| harness_binary(adapter) == Some(binary))
+}
+
 /// The built-in harnesses, each running its [`harness_binary`], and the canary's where
 /// `env` enables it, as discovery does.
 pub fn built_in_harnesses(env: &dyn flotilla_provider_runtime::EnvVars) -> impl Iterator<Item = Harness> {
     let canary = (env.get(FLEET_CANARY_ENV).as_deref() == Some("1")).then_some(fleet_canary::HARNESS);
-    ["claude-code", "codex"].into_iter().filter_map(|adapter| Some(Harness { adapter, binary: harness_binary(adapter)? })).chain(canary)
+    PROBED_ADAPTERS.into_iter().filter_map(|adapter| Some(Harness { adapter, binary: harness_binary(adapter)? })).chain(canary)
 }
 
 /// Enables the credential-free canary adapter.
