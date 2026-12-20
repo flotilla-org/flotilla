@@ -335,6 +335,28 @@ pub enum GroupBy {
     /// outside it by the parent's parent, and so on; an item whose chain
     /// stops short has none there.
     Relation { relation: Key, missing: Missing },
+    /// The item's ancestor `depth` steps below the root of its chain along
+    /// the relation held in `relation`: 0 for the root. The chain is the
+    /// item, its parent, the parent's parent and so on, ending at an item
+    /// with none, at an id no item has (which is then the root), or before
+    /// the first repeat. The item is its own ancestor at its own depth; an
+    /// item whose chain is shorter than `depth + 1` has none here. Unlike
+    /// [`GroupBy::Relation`], it counts from the top, so items at mixed
+    /// depths group by the same level of their trees.
+    Ancestor {
+        relation: Key,
+        depth: usize,
+        missing: Missing,
+    },
+    /// The groups of the first of `alternatives` that puts the item in a
+    /// group, each read as if its `missing` were [`Missing::Hide`] (and as
+    /// a single level: a relation alternative is the parent); `missing`
+    /// applies when none does. A local grouping, if the item has one, else
+    /// its tree, say.
+    FirstOf {
+        alternatives: Vec<GroupBy>,
+        missing: Missing,
+    },
 }
 
 impl GroupBy {
@@ -352,6 +374,16 @@ impl GroupBy {
     pub fn relation(relation: Key) -> Self {
         GroupBy::Relation {
             relation,
+            missing: Missing::default(),
+        }
+    }
+
+    /// A level on the ancestor `depth` below the root along `relation`,
+    /// with none going to overflow.
+    pub fn ancestor(relation: Key, depth: usize) -> Self {
+        GroupBy::Ancestor {
+            relation,
+            depth,
             missing: Missing::default(),
         }
     }

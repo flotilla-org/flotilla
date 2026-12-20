@@ -3,8 +3,10 @@
 //! and a parent (which may be missing, outside the items, or a cycle).
 //! The model asks of each candidate group, one at a time, whether an item
 //! belongs to it under the level's policies (`each`, `mixed`, `first`;
-//! `overflow`, `hide`), and of a run of parent levels which ancestor it
-//! groups by; the engine groups in one pass. They must agree on every
+//! `overflow`, `hide`), of a run of parent levels which ancestor it
+//! groups by, of an ancestor level which item of its chain counted from the
+//! root, and of a first-of level which alternative places it first; the
+//! engine groups in one pass. They must agree on every
 //! level's groups, counts (copies included), sums, the parent's distinct
 //! count, hidden and copied items, and on each group's members, paged
 //! through its narrowed query. A snapshot plus the deltas since equals a
@@ -103,15 +105,21 @@ fn missing(tc: &TestCase) -> Missing {
     tc.draw(gs::sampled_from(vec![Missing::Overflow, Missing::Hide]))
 }
 
+/// A level that isn't [`GroupBy::FirstOf`].
 #[hegel::composite]
-fn level(tc: &TestCase) -> GroupBy {
+fn single(tc: &TestCase) -> GroupBy {
     let several = tc.draw(gs::sampled_from(vec![
         Several::Each,
         Several::Mixed,
         Several::First,
     ]));
     let missing = tc.draw(missing());
-    match tc.draw(gs::integers::<u8>().max_value(2)) {
+    match tc.draw(gs::integers::<u8>().max_value(3)) {
+        3 => GroupBy::Ancestor {
+            relation: PARENT,
+            depth: tc.draw(gs::integers::<usize>().max_value(3)),
+            missing,
+        },
         0 => GroupBy::Field {
             field: Key(100),
             several,
@@ -126,6 +134,17 @@ fn level(tc: &TestCase) -> GroupBy {
             relation: PARENT,
             missing,
         },
+    }
+}
+
+#[hegel::composite]
+fn level(tc: &TestCase) -> GroupBy {
+    match tc.draw(gs::integers::<u8>().max_value(3)) {
+        0 => GroupBy::FirstOf {
+            alternatives: tc.draw(gs::vecs(single()).min_size(1).max_size(3)),
+            missing: tc.draw(missing()),
+        },
+        _ => tc.draw(single()),
     }
 }
 
@@ -216,9 +235,54 @@ impl Model<'_> {
         }
     }
 
+    /// `d`'s chain up the parent relation, from it to its root: it, its
+    /// parent and so on, ending at an item with no parent, at an id no item
+    /// has, or before the first repeat.
+    fn chain(&self, d: &Drawn) -> Vec<u64> {
+        let mut chain = vec![d.id];
+        let mut at = Some(d);
+        while let Some(parent) = at.and_then(|d| d.parent) {
+            if chain.contains(&parent) {
+                break;
+            }
+            chain.push(parent);
+            at = self.by_id(parent);
+        }
+        chain
+    }
+
     /// Whether `d` is in the group `key` of level `at`.
     fn member(&self, d: &Drawn, at: usize, key: &GroupKey) -> bool {
-        match &self.structure.levels[at] {
+        let level = &self.structure.levels[at];
+        self.member_of(d, level, Some(at), key)
+    }
+
+    /// Whether `d` is in any group of `level`, read as an alternative.
+    fn placed(&self, d: &Drawn, level: &GroupBy) -> bool {
+        self.candidates()
+            .iter()
+            .any(|key| self.member_of(d, &hidden(level), None, key))
+    }
+
+    /// Whether `d` is in the group `key` of `level`: the Structure's level
+    /// `at`, or an alternative (`None`), which reads a relation as the
+    /// parent alone.
+    fn member_of(&self, d: &Drawn, level: &GroupBy, at: Option<usize>, key: &GroupKey) -> bool {
+        match level {
+            GroupBy::Ancestor { depth, missing, .. } => {
+                let chain = self.chain(d);
+                match chain.len().checked_sub(depth + 1) {
+                    Some(i) => *key == GroupKey::Item(Key(chain[i])),
+                    None => *key == GroupKey::Overflow && *missing == Missing::Overflow,
+                }
+            }
+            GroupBy::FirstOf {
+                alternatives,
+                missing,
+            } => match alternatives.iter().find(|a| self.placed(d, a)) {
+                Some(first) => self.member_of(d, &hidden(first), None, key),
+                None => *key == GroupKey::Overflow && *missing == Missing::Overflow,
+            },
             GroupBy::Field {
                 field,
                 several,
@@ -236,11 +300,13 @@ impl Model<'_> {
                     GroupKey::Item(_) => false,
                 }
             }
-            GroupBy::Relation { missing, .. } => match (key, self.ancestor(d, at)) {
-                (GroupKey::Item(p), Some(a)) => *p == Key(a),
-                (GroupKey::Overflow, None) => *missing == Missing::Overflow,
-                _ => false,
-            },
+            GroupBy::Relation { missing, .. } => {
+                match (key, at.map_or(d.parent, |at| self.ancestor(d, at))) {
+                    (GroupKey::Item(p), Some(a)) => *p == Key(a),
+                    (GroupKey::Overflow, None) => *missing == Missing::Overflow,
+                    _ => false,
+                }
+            }
         }
     }
 
@@ -269,6 +335,18 @@ impl Model<'_> {
             })
             .collect()
     }
+}
+
+/// `level` with no value hiding the item, as an alternative reads it.
+fn hidden(level: &GroupBy) -> GroupBy {
+    let mut level = level.clone();
+    match &mut level {
+        GroupBy::Field { missing, .. }
+        | GroupBy::Relation { missing, .. }
+        | GroupBy::Ancestor { missing, .. }
+        | GroupBy::FirstOf { missing, .. } => *missing = Missing::Hide,
+    }
+    level
 }
 
 fn sum(items: &[&Drawn]) -> Figure {
