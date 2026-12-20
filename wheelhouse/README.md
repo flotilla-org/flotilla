@@ -187,6 +187,15 @@ event stream, read-only (#569). Invoking commands is
 Tree is [#564](https://github.com/flotilla-org/wheelhouse/issues/564). See the
 [protocol](docs/protocol/automation-endpoint.md).
 
+`tools/attach-audit.py` checks that every Realised terminal the fleet publishes
+attaches (#917). It reads the `terminal_session` rows of each flotillad this
+machine follows, starts a throwaway Wheelhouse with a profile of its own (never
+the daily driver), opens each terminal's subject through this endpoint and prints
+one line per terminal: `ATTACHED` with its size, `STATED` when it didn't attach
+for a reason the fleet itself gives, or `FAILED` with the placeholder's wait
+state and words. It exits 1 on any `FAILED` or any home it can't read. `--list`
+prints only what the fleet publishes and needs no display or build.
+
 ## Workspace previews
 
 Overview bounds background terminal starts, snapshot fetches and surface redraws,
