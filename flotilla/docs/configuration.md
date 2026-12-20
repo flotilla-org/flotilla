@@ -1073,6 +1073,25 @@ declaration to recognize their address markers. Project-map credential
 manifests that author GitHub App credentials must add this field in the same
 roll; old stored specs still decode without it.
 
+A crew's issue can live in a GitHub repository its code token does not reach: a
+convoy dispatched with `--issue-scope flotilla-org/wheelhouse` for a project whose
+code is in `flotilla-org/flotilla`. Beside the code token, such a crew then holds
+an issues-only token: minted by the same App installation for those trackers
+alone, with `issues: write` and nothing else (GitHub adds `metadata: read`). It
+is written as `issues-token` next to the code token, with the trackers it reaches
+listed in `issues-repositories`, and refreshed and withdrawn with it. The crew's
+`gh` wrapper uses it for a call that names one of those repositories (`-R`,
+`--repo`, a github.com URL, a `repos/OWNER/NAME` API path, or `GH_REPO`) and the
+code token for every other call; Git only ever has the code token. The tracker
+comes from the convoy's issue, so a convoy with no issue, or whose issue's
+repository the code token already reaches, gets nothing extra. None is minted
+when the credential's permissions leave out `issues: write`, when the tracker
+belongs to another account than the code repositories (one installation token
+names only its own account's repositories), or for a vessel whose credentials an
+egress proxy holds. Forgejo credentials are user tokens that flotilla does not
+narrow to repositories, so a crew reaches a Forgejo tracker whenever the
+credential's user can.
+
 To observe whether review is requested from the operator, set the operator's forge login in the same section:
 
 ```toml

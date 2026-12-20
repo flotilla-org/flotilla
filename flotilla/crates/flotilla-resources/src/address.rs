@@ -363,6 +363,19 @@ pub fn remote_change_request_subject(remote: &str, id: &str, forges: &[ForgeSpec
     Ok(Subject { kind: SubjectKind::ChangeRequest, source: subject_source_for_remote(remote, forges)?, id: number.to_string() })
 }
 
+/// The `owner/name` of the github.com repository whose tracker holds issues from `source`, in
+/// either spelling a convoy keeps it: as dispatched (`https://github.com`) or as its subject's
+/// normalised source. None for any other tracker, a GitHub Enterprise host's among them.
+pub fn github_issue_repository(source: &IssueSource) -> Option<String> {
+    let address = stored_repository_address(source.service.trim_end_matches('/'), &source.scope, &[]).ok()?;
+    if address.get(AddressKind::Forge)? != GITHUB_FORGE_ID {
+        return None;
+    }
+    let (_, scope) = stored_service_scope(&address)?;
+    let (owner, name) = scope.split_once('/')?;
+    (!owner.is_empty() && !name.is_empty() && !name.contains('/')).then_some(scope)
+}
+
 /// The `IssueSource` a declared issue subject records when it is derived
 /// from a convoy's carried issue, where no Forge list is at hand (the spec's
 /// serializer derives it): public GitHub in its stored spelling, and any
@@ -476,6 +489,24 @@ mod tests {
         assert!(remote_names_repository("git@github-alias:Org/Repo.git", &[github], &repository));
         assert!(!remote_names_repository("git@github-alias:Org/Repo.git", &[], &repository), "an undeclared alias names nothing");
         assert!(!remote_names_repository("https://github.com/org/other", &[], &repository));
+    }
+
+    // A convoy keeps its issue's source as dispatched and as its subject's normalised spelling:
+    // both name the same github.com repository, and no other tracker names one.
+    #[test]
+    fn github_issue_repository_reads_either_spelling_of_a_github_tracker() {
+        let dispatched = IssueSource { service: "https://github.com/".into(), scope: "flotilla-org/wheelhouse".into() };
+        let normalised = issue_subject_source(&dispatched);
+        for source in [&dispatched, &normalised] {
+            assert_eq!(github_issue_repository(source).as_deref(), Some("flotilla-org/wheelhouse"), "{source:?}");
+        }
+        for service in ["https://forgejo.example", "https://github.example.com", "linear"] {
+            let source = IssueSource { service: service.into(), scope: "flotilla-org/wheelhouse".into() };
+            assert_eq!(github_issue_repository(&source), None, "{service}");
+            assert_eq!(github_issue_repository(&issue_subject_source(&source)), None, "{service} normalised");
+        }
+        let unscoped = IssueSource { service: "https://github.com".into(), scope: "flotilla-org".into() };
+        assert_eq!(github_issue_repository(&unscoped), None);
     }
 
     // `decode_service` inverts the spelling `issue_subject_source` writes
