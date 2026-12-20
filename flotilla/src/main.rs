@@ -14,7 +14,7 @@ use cli::{
     dispatch, query_installer_health, run_artifact_command, run_attach, run_complete, run_completions, run_control_command, run_daemon,
     run_daemon_bridge, run_daemon_dev_mode, run_daemon_stop, run_ensure_command, run_fleet_health, run_fleet_list, run_hook,
     run_hooks_command, run_image_command, run_logs, run_manifest_command, run_resource_command, run_status, run_table_command, run_tui,
-    run_wait, run_watch, run_web_command,
+    run_verb_command, run_wait, run_watch, run_web_command,
 };
 
 // Parsing and dispatch run in sequence rather than nested: clap's derived
@@ -132,6 +132,7 @@ async fn run_command(cli: Cli, command: Option<SubCommand>, format: OutputFormat
         }
         Some(SubCommand::Hooks { command }) => run_hooks_command(&command).await,
         Some(SubCommand::Ensure { command }) => run_ensure_command(&cli, command, format).await,
+        Some(SubCommand::Verb { command }) => run_verb_command(&cli, command, format).await,
         Some(SubCommand::Web { command }) => run_web_command(&cli, command).await,
         Some(SubCommand::Table(args)) => run_table_command(&cli, args).await,
         Some(SubCommand::Tui(_)) => run_tui(),

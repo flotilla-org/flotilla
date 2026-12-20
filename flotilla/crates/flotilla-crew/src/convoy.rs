@@ -495,10 +495,11 @@ impl ConvoyReconciler {
         // known only after reads that may fail; until a pass gets that far the convoy is woken
         // by any change request.
         let memory = engine.memory();
-        let needs_ledger = flotilla_resources::convoy::promises::needs_observation(
-            status,
-            flotilla_resources::convoy::promises::PromiseKind::DecisionLedger,
-        );
+        // A report's artifact is read the way a ledger's is (#4968).
+        let needs_ledger =
+            [flotilla_resources::convoy::promises::PromiseKind::DecisionLedger, flotilla_resources::convoy::promises::PromiseKind::Report]
+                .into_iter()
+                .any(|kind| flotilla_resources::convoy::promises::needs_observation(status, kind));
         let artifact_names = match &self.artifacts {
             Some(_) if needs_ledger => flotilla_resources::convoy::promises::ledger_artifact_names(status, &obj.metadata.name),
             _ => BTreeSet::new(),

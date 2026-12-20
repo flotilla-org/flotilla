@@ -519,6 +519,10 @@ impl TemplatePromise {
     pub fn decision_ledger(role: &str) -> Self {
         Self { kind: crate::promises::PromiseKind::DecisionLedger, owner: role.to_string() }
     }
+
+    pub fn report(role: &str) -> Self {
+        Self { kind: crate::promises::PromiseKind::Report, owner: role.to_string() }
+    }
 }
 
 // Shim `crew-completion-conditions-decoder`: reads `completion_conditions` (and its old name
@@ -775,6 +779,29 @@ pub fn single_agent_shepherd_workflow_spec() -> WorkflowTemplateSpec {
                     selector: Selector::for_capability("code"),
                     prompt: None,
                     brief_template: Some("shepherd".to_string()),
+                })
+                .build()])
+            .build()])
+        .build()
+}
+
+/// The builtin workflow `convoy.start` admits by default (#4968): one agent crew owing one
+/// `report`, no PR and no review. It lands by claim once the report is kept; a caller wanting a
+/// PR adds a `pr` promise to the start.
+pub const TASK_WORKFLOW: &str = "task";
+
+pub fn task_workflow_spec() -> WorkflowTemplateSpec {
+    WorkflowTemplateSpec::builder()
+        .exit(ExitDeclaration::Claim(ClaimExit))
+        .vessels(vec![VesselRequirement::builder()
+            .name("work".to_string())
+            .crew(vec![CrewSpec::builder()
+                .role("worker".to_string())
+                .promises(vec![TemplatePromise::report("worker")])
+                .source(CrewSource::Agent {
+                    selector: Selector::for_capability("code"),
+                    prompt: None,
+                    brief_template: Some("task".to_string()),
                 })
                 .build()])
             .build()])
@@ -1449,6 +1476,7 @@ pub fn builtin_workflow_templates() -> Vec<(&'static str, WorkflowTemplateSpec)>
         ("interactive-single", interactive_single_workflow_spec()),
         ("single-agent", single_agent_workflow_spec()),
         ("single-agent-shepherd", single_agent_shepherd_workflow_spec()),
+        (TASK_WORKFLOW, task_workflow_spec()),
     ]
 }
 
@@ -1742,18 +1770,17 @@ mod promise_template_tests {
     };
 
     // Glue: the issue's stock-workflow contract requires a ledger declaration
-    // for every crew role, including the scratch shell; only agent deliverers
-    // carry the PR readiness/default-owner marker.
+    // for every crew role, including the scratch shell, except `task`'s, which
+    // owes one report instead (#4968); only agent deliverers carry the PR
+    // readiness/default-owner marker.
     #[test]
     fn stock_workflows_declare_a_ledger_for_every_role() {
         for (name, workflow) in builtin_workflow_templates() {
             validate(&workflow).expect("valid stock workflow");
             for crew in workflow.roles.iter().chain(workflow.vessels.iter().flat_map(|vessel| &vessel.crew)) {
-                assert!(
-                    crew.promises.contains(&TemplatePromise::decision_ledger(&crew.role)),
-                    "{name}/{} lacks its ledger promise",
-                    crew.role
-                );
+                let owed =
+                    if name == TASK_WORKFLOW { TemplatePromise::report(&crew.role) } else { TemplatePromise::decision_ledger(&crew.role) };
+                assert!(crew.promises.contains(&owed), "{name}/{} lacks its {} promise", crew.role, owed.kind.as_str());
                 if crew.deliverer {
                     assert!(matches!(crew.source, CrewSource::Agent { .. }));
                 }
