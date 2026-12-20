@@ -208,8 +208,10 @@ jobs:
     timeout-minutes: 120
     env:
       # Git Bash rewrites a leading // as a Windows path, so `//wheelhouse:...`
-      # reached Buck2 as `/wheelhouse:...`.
-      MSYS_NO_PATHCONV: "1"
+      # reached Buck2 as `/wheelhouse:...`. Exclude only arguments that start
+      # with //: MSYS_NO_PATHCONV also stopped /tmp paths being converted for
+      # native programs such as curl in buck2/fetch-tools.sh.
+      MSYS2_ARG_CONV_EXCL: "//"
     steps:
       # LF in the working tree, as Buck's generators write it, so the committed
       # generated sources compare byte for byte.
