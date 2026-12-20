@@ -90,6 +90,7 @@ impl EngineHome {
             repositories: reads.keyed(),
             forges: reads.queried(),
             change_requests: reads.queried(),
+            artifacts: reads.queried(),
             fulfilment_kinds: reads.keyed(),
             attentions: self.attentions(),
         }

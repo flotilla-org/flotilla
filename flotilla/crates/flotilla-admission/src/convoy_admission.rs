@@ -36,7 +36,7 @@ use flotilla_resources::address::{record_name, remote_change_request_address};
 use flotilla_resources::checkout_path::checkout_path;
 use flotilla_resources::convoy::engine::{split_launch, standing_name, EngineConvoyPath};
 use flotilla_resources::convoy::reconcile::{admitted_snapshot, SnapshotRefusal};
-use flotilla_resources::convoy_address::{convoy_address, convoy_record_name};
+use flotilla_resources::convoy_address::{convoy_address, convoy_invocation_record_name, convoy_record_name};
 use flotilla_resources::discovered_checkouts::DiscoveredCheckouts;
 use flotilla_resources::ReadResourceList;
 use flotilla_resources::{
@@ -144,6 +144,11 @@ pub struct ConvoyAdmission {
     fulfilment_decider: Arc<dyn FulfilmentDecider>,
     /// The engine's convoys, which admission reserves and creates launches on.
     convoys: EngineConvoyPath,
+    /// One lock per invocation id a start is keyed by, held across its admission, so repeats of
+    /// one invocation on this home are admitted one after another and the later finds the
+    /// earlier's launch (#4968).
+    #[builder(default)]
+    invocations: std::sync::Mutex<HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
 }
 
 /// Decisions use one explicit inventory per participating kind. Runtime
@@ -641,6 +646,21 @@ impl ConvoyAdmission {
         intent: &flotilla_protocol::ConvoyStartIntent,
         dispatching_principal_ref: &PrincipalRef,
     ) -> Result<(String, String, Option<ConvoyNaming>, Vec<String>), String> {
+        // A start keyed by an invocation reserves under a name the invocation fixes, and a repeat
+        // answers with the launch the first admitted, admitting nothing (#4968).
+        let keyed = match intent.invocation.as_deref().filter(|invocation| !invocation.is_empty()) {
+            Some(invocation) => {
+                let launch_of = convoy_invocation_record_name(namespace, &intent.project_ref, invocation);
+                Some((self.invocation_lock(&launch_of).lock_owned().await, launch_of))
+            }
+            None => None,
+        };
+        if let Some((_, launch_of)) = &keyed {
+            if let Some(existing) = self.invoked_launch(namespace, launch_of).await? {
+                let address = convoy_address(&existing.spec.role, &existing.spec.project_ref);
+                return Ok((existing.metadata.name, address, None, Vec::new()));
+            }
+        }
         let mut admission = self.prepare_convoy_admission(namespace, intent, dispatching_principal_ref).await?;
         let inventory = convoy_admission_inventory(
             &*self.kinds.convoys,
@@ -650,7 +670,8 @@ impl ConvoyAdmission {
             self.prepared_brief_query(namespace, &admission).await?,
         )
         .await?;
-        admission.name = self.reserve_launch(&convoy_record_name()).await?;
+        let launch_of = keyed.as_ref().map_or_else(convoy_record_name, |(_, launch_of)| launch_of.clone());
+        admission.name = self.reserve_launch(&launch_of).await?;
         let bindings = self
             .choose_account_bindings(
                 namespace,
@@ -779,6 +800,29 @@ impl ConvoyAdmission {
 
     /// Reserves the next launch of `launch_of` on the engine. The launch's name keys everything
     /// admission writes for it; a reservation never admitted is a gap in the launch numbers.
+    /// The lock serializing starts keyed by `launch_of`'s invocation on this home.
+    fn invocation_lock(&self, launch_of: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.invocations.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        if let Some(lock) = locks.get(launch_of).and_then(std::sync::Weak::upgrade) {
+            return lock;
+        }
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        locks.insert(launch_of.to_owned(), Arc::downgrade(&lock));
+        lock
+    }
+
+    /// The launch of `launch_of` this home admitted, if any: a repeat of an invocation's start.
+    /// A launch reserved by an attempt that was then refused was never created, so it is no
+    /// answer, and the repeat admits afresh.
+    async fn invoked_launch(&self, namespace: &str, launch_of: &str) -> Result<Option<ResourceObject<ResourceConvoy>>, String> {
+        let launches = self.kinds.convoys.local(namespace).await.map_err(|error| error.to_string())?;
+        Ok(launches
+            .into_iter()
+            .filter(|convoy| split_launch(&convoy.metadata.name).is_some_and(|(of, _)| of == launch_of))
+            .min_by_key(|convoy| convoy.spec.generation))
+    }
+
     pub async fn reserve_launch(&self, launch_of: &str) -> Result<String, String> {
         self.convoys.reserve(launch_of).await
     }

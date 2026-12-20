@@ -813,6 +813,10 @@ pub struct ConvoyStartIntent {
     /// keeps; none takes the dispatch weights' default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surface: Option<String>,
+    /// The caller's invocation id (`convoy.start`, #4968): a start repeated with the same id in
+    /// the same project admits no second convoy and answers with the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invocation: Option<String>,
 }
 
 /// One dispatch-time agent choice: which harness, and optionally which of the segments its

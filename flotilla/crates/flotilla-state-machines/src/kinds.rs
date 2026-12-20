@@ -253,9 +253,9 @@ fn templates(texts: &[&str]) -> Vec<Template> {
 }
 
 /// The stock kinds: `pr` is kept when its change request merges, and ready
-/// when it is open, passing and mergeable; `decision-ledger` and `results`
-/// are kept when the artifact store holds the artifact at the submitted
-/// digest.
+/// when it is open, passing and mergeable; `decision-ledger`, `results` and
+/// `report` are kept when the artifact store holds the artifact at the
+/// submitted digest.
 pub fn stock() -> Vec<KindDefinition> {
     let artifact = |name: &str| KindDefinition {
         name: name.into(),
@@ -274,6 +274,7 @@ pub fn stock() -> Vec<KindDefinition> {
         },
         artifact("decision-ledger"),
         artifact("results"),
+        artifact("report"),
     ]
 }
 

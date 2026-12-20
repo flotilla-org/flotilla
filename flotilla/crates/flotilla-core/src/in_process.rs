@@ -1594,6 +1594,7 @@ impl InProcessDaemon {
                     repositories: resource_reads.keyed(),
                     forges: resource_reads.queried(),
                     change_requests: resource_reads.queried(),
+                    artifacts: resource_reads.queried(),
                     fulfilment_kinds: resource_reads.keyed(),
                     attentions: Arc::clone(&attentions) as Arc<dyn flotilla_resources::attentions::Attentions>,
                 })

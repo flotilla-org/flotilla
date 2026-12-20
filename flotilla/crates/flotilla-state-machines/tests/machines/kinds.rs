@@ -53,7 +53,11 @@ fn the_stock_kinds_resolve_against_the_vocabulary() {
     let observations: std::collections::BTreeSet<_> = VOCABULARY.iter().map(|term| term.observation).collect();
     assert_eq!(observations.len(), VOCABULARY.len());
     let catalog = catalog(&[]).expect("stock resolves");
-    assert_eq!(catalog.names().collect::<Vec<_>>(), ["decision-ledger", "pr", "results"]);
+    assert_eq!(catalog.names().collect::<Vec<_>>(), ["decision-ledger", "pr", "report", "results"]);
+    let report = catalog.get("report").expect("report");
+    assert_eq!(report.durable, [template("$artifact .exists == true")]);
+    assert_eq!(report.kept, [template("$artifact .digest == revision")]);
+    assert!(report.ready.is_empty(), "a report has no outside readiness check");
     let pr = catalog.get("pr").expect("pr");
     assert_eq!(pr.kept, [template("$cr .state == merged")]);
 }

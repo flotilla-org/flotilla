@@ -104,6 +104,11 @@ pub enum SubCommand {
         #[command(subcommand)]
         command: EnsureSubCommand,
     },
+    /// Invoke a native verb on this host's daemon (`flotilla verb run convoy.start --subject project:P --brief ...`)
+    Verb {
+        #[command(subcommand)]
+        command: VerbSubCommand,
+    },
     /// Browser access to the daemon's loopback HTTP listener
     Web {
         #[command(subcommand)]
@@ -545,6 +550,24 @@ pub enum EnsureSubCommand {
         namespace: String,
         #[arg(long)]
         host: Option<String>,
+    },
+}
+
+#[derive(clap::Subcommand)]
+pub enum VerbSubCommand {
+    /// Run a verb on its subjects through the daemon's verb route; prints each subject's outcome
+    Run {
+        /// The verb, `<kind>.<verb>` (the `verbs` table lists them)
+        verb: String,
+        /// A subject's address (repeatable), e.g. `project:flotilla`
+        #[arg(long = "subject", required = true)]
+        subjects: Vec<String>,
+        /// The invocation id; a fresh one without it. A repeat with the same id is the same invocation
+        #[arg(long)]
+        invocation: Option<String>,
+        /// The verb's parameters, each `--name value` or `--name=value`; each value is sent as text
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, value_name = "--PARAM VALUE")]
+        params: Vec<String>,
     },
 }
 

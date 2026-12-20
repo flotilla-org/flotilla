@@ -638,6 +638,67 @@ async fn an_operator_resumes_and_abandons_convoys_through_their_verbs() {
     fleet.wait("Abandoned", in_phase(&abandoned, ConvoyPhase::Abandoned)).await;
 }
 
+/// The convoys of the `task` workflow the fleet holds.
+async fn task_convoys(fleet: &TestDaemon) -> Vec<ResourceObject<Convoy>> {
+    fleet.list::<Convoy>().await.into_iter().filter(|convoy| convoy.spec.workflow_ref == flotilla_resources::TASK_WORKFLOW).collect()
+}
+
+// Behaviour (#4968): a start through `convoy.start` with only a brief (and the fleet's one harness) admits a `task` convoy, whose
+// one worker owes one report and no PR; the convoy lands once the worker submits the Markdown report
+// it put. The same invocation sent again answers with the same convoy and admits no second one.
+#[tokio::test(start_paused = true)]
+async fn a_start_with_only_a_brief_lands_its_task_on_the_report() {
+    let fleet = TestDaemon::builder().start().await;
+    let directory = tempfile::Builder::new().prefix("fv-").tempdir_in("/tmp").expect("socket directory");
+    let socket = directory.path().join("flotilla.sock");
+    let _serving = fleet.serve_socket(&socket);
+    let project = format!("project:{}", catalog::FLEET_PROJECT);
+    // The brief and the agent alone: the dummy fleet runs only its dummy harness, which a real
+    // start draws from the dispatch weights.
+    let params = serde_json::json!({
+        "brief": format!("Find where X is decided; report file:line.\n{SCRIPT_LINE_PREFIX} reporter"),
+        "agent": flotilla_dummy_fleet::DUMMY_AGENT_ADAPTER,
+        "placement": DUMMY_FULFILMENT_KIND,
+    });
+    let start = || flotilla_daemon_testkit::front_door::invoke_verb_as(&socket, "convoy.start", &project, params.clone(), "start-1");
+    let (status, answer) = start().await;
+    assert_eq!((status, &answer["outcomes"][0]["status"]), (200, &serde_json::json!("done")), "convoy.start: {answer}");
+    let address = answer["outcomes"][0]["result"]["convoy"].as_str().expect("the convoy's address").to_owned();
+    assert!(address.starts_with(&format!("{project}/convoy:")), "{address}");
+    let [convoy] = task_convoys(&fleet).await.try_into().expect("one task convoy");
+    let landed = fleet.wait("Landed", in_phase(&convoy.metadata.name, ConvoyPhase::Landed)).await;
+    let promises = promises(&fleet, &landed.metadata.name, "work", "worker").await;
+    let kinds: Vec<_> = promises.iter().map(|promise| (promise.kind, promise.state)).collect();
+    assert_eq!(kinds, [(flotilla_resources::promises::PromiseKind::Report, flotilla_resources::promises::PromiseState::Kept)]);
+    assert_eq!(fleet.counts().change_requests_opened, 0, "a task opens no PR");
+
+    let (status, again) = start().await;
+    assert_eq!((status, &again["outcomes"][0]["status"]), (200, &serde_json::json!("done")), "convoy.start again: {again}");
+    assert_eq!(again["outcomes"][0]["result"]["convoy"].as_str(), Some(address.as_str()), "the same convoy answers");
+    assert_eq!(task_convoys(&fleet).await.len(), 1, "a repeated invocation admits no second convoy");
+}
+
+// Behaviour (#4968): a start needing what no candidate offers is refused, the refusal naming the
+// need, and no convoy is left queued for it.
+#[tokio::test(start_paused = true)]
+async fn a_start_needing_what_no_candidate_offers_is_refused_with_its_reason() {
+    let fleet = TestDaemon::builder().start().await;
+    let directory = tempfile::Builder::new().prefix("fv-").tempdir_in("/tmp").expect("socket directory");
+    let socket = directory.path().join("flotilla.sock");
+    let _serving = fleet.serve_socket(&socket);
+    let project = format!("project:{}", catalog::FLEET_PROJECT);
+    let params = serde_json::json!({
+        "brief": "Train the model.",
+        "agent": flotilla_dummy_fleet::DUMMY_AGENT_ADAPTER,
+        "needs": "hardware:gpu",
+    });
+    let (status, answer) = flotilla_daemon_testkit::front_door::invoke_verb(&socket, "convoy.start", &project, params).await;
+    assert_eq!((status, &answer["outcomes"][0]["status"]), (200, &serde_json::json!("refused")), "convoy.start: {answer}");
+    let reason = answer["outcomes"][0]["reason"].as_str().unwrap_or_default();
+    assert!(reason.contains("gpu"), "the refusal names the need: {answer}");
+    assert!(task_convoys(&fleet).await.is_empty(), "nothing is queued for the refused start");
+}
+
 // Behaviour: a resume names its message from the caller's invocation, so the same
 // invocation sent again, before or after a restart, finds the message it sent: the crew receives
 // one turn from it, and each send answers without error.

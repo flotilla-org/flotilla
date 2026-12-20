@@ -85,12 +85,17 @@ impl CrewLink<'_> {
     /// Publish a decision ledger as `flotilla artifact put` does: the file is written where the
     /// crew runs and the daemon reads it from there.
     pub(crate) async fn put_ledger(&self, body: &str) -> Result<String, String> {
+        self.put_markdown("decision-ledger", "", body).await
+    }
+
+    /// Put a Markdown artifact of `kind` about `about` as `flotilla artifact put` does, answering
+    /// with the address it prints.
+    pub(crate) async fn put_markdown(&self, kind: &str, about: &str, body: &str) -> Result<String, String> {
         let runner = self.fleet.vendor.runner(self.environment).ok_or_else(|| format!("environment {} is gone", self.environment))?;
-        let path = PathBuf::from(format!("/tmp/flotilla-dummy-{}-decision-ledger.md", self.identity.role));
+        let path = PathBuf::from(format!("/tmp/flotilla-dummy-{}-{kind}.md", self.identity.role));
         runner.write_file(&path, body).await?;
         let client = self.connect().await?;
-        let (address, _, _) =
-            client.artifact_put("decision-ledger".into(), String::new(), BTreeMap::new(), "text/markdown".into(), path).await?;
+        let (address, _, _) = client.artifact_put(kind.into(), about.into(), BTreeMap::new(), "text/markdown".into(), path).await?;
         Ok(address)
     }
 
