@@ -3,13 +3,15 @@
 //! is a camera on it: a workspace is open when the camera fits its tile.
 //!
 //! Three steps make the picture, each a function of the one before:
-//! [`logical_layout`] groups the sidebar's live workspaces, [`scene`] places
+//! [`logical_layout`] groups the overview's items by its Structure
+//! ([`default_structure`]), [`scene`] places
 //! them for a view mode, and a [`CameraRig`] flies between the cameras the
 //! scene gives ([`Scene::rest_camera`], [`Scene::overview_camera`],
 //! [`Scene::group_camera`]). All three are pure; a host draws the scene
 //! through the camera.
 mod camera;
 mod grid;
+mod items;
 mod logical;
 mod morph;
 mod scene;
@@ -17,6 +19,7 @@ pub mod scroller;
 mod window;
 
 pub use camera::{ease_out, Camera, CameraRig, Flight, FlightTiming, ZoomPath};
+pub use items::{default_structure, OverviewItem, OverviewItems, Subject};
 pub use logical::{
     entries, logical_layout, Cluster, Group, GroupKey, LogicalLayout, OverviewEntry, OverviewStep, Tile, LOCAL_SECTION_KIND,
     OTHER_WORKSPACES,

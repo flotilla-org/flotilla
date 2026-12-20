@@ -320,7 +320,7 @@ fn shown(layout: &LogicalLayout) -> Vec<WorkspaceId> {
 #[hegel::test(test_cases = 300)]
 fn each_workspace_is_placed_once_by_its_hierarchy(tc: TestCase) {
     let entries = draw_entries(&tc);
-    let layout = logical_layout(&entries, None, &BTreeSet::new());
+    let layout = logical_layout(&entries, &[], None, &BTreeSet::new());
     let mut seen = BTreeMap::new();
     for group in &layout.groups {
         for cluster in &group.clusters {
@@ -368,7 +368,7 @@ fn each_workspace_is_placed_once_by_its_hierarchy(tc: TestCase) {
 #[hegel::test(test_cases = 200)]
 fn tiles_keep_sidebar_order_within_their_cluster(tc: TestCase) {
     let entries = draw_entries(&tc);
-    let layout = logical_layout(&entries, None, &BTreeSet::new());
+    let layout = logical_layout(&entries, &[], None, &BTreeSet::new());
     let place = |id: WorkspaceId| {
         let deepest = entries.iter().filter(|e| e.workspace_id == id).map(|e| e.path.len()).max().unwrap();
         entries.iter().position(|e| e.workspace_id == id && e.path.len() == deepest).unwrap()
@@ -385,12 +385,12 @@ fn tiles_keep_sidebar_order_within_their_cluster(tc: TestCase) {
 #[hegel::test(test_cases = 300)]
 fn collapsing_hides_all_but_the_first_and_never_the_current(tc: TestCase) {
     let entries = draw_entries(&tc);
-    let open = logical_layout(&entries, None, &BTreeSet::new());
+    let open = logical_layout(&entries, &[], None, &BTreeSet::new());
     let keys: Vec<PlacementKey> = open.groups.iter().flat_map(|g| g.clusters.iter()).map(|c| c.key.clone()).collect();
     let collapsed: BTreeSet<PlacementKey> = keys.iter().filter(|_| tc.draw(gs::booleans())).cloned().collect();
     let all = shown(&open);
     let current = (!all.is_empty() && tc.draw(gs::booleans())).then(|| all[tc.draw(gs::integers::<usize>().max_value(all.len() - 1))]);
-    let layout = logical_layout(&entries, current, &collapsed);
+    let layout = logical_layout(&entries, &[], current, &collapsed);
     if let Some(current) = current {
         assert!(shown(&layout).contains(&current));
         let tiles: Vec<_> = layout.groups.iter().flat_map(|g| g.clusters.iter()).flat_map(|c| c.tiles.iter()).collect();
@@ -405,6 +405,21 @@ fn collapsing_hides_all_but_the_first_and_never_the_current(tc: TestCase) {
         let hides = collapsed.contains(&after.key) && !holds_current && before.tiles.len() > 1;
         assert_eq!(after.tiles.len(), if hides { 1 } else { before.tiles.len() });
     }
+}
+
+/// Subjects open in no workspace add no tiles and move none: the default
+/// Structure shows the open items, and the sidebar places what it shows.
+#[hegel::test(test_cases = 200)]
+fn subjects_with_no_workspace_change_nothing(tc: TestCase) {
+    let entries = draw_entries(&tc);
+    let mut pool: Vec<EntityRef> = entries.iter().flat_map(|e| e.path.iter().map(|s| s.entity.clone())).collect();
+    pool.extend((0..4).map(|i| entity("vessel", format!("loose {i}"))));
+    let pick = |tc: &TestCase| pool[tc.draw(gs::integers::<usize>().max_value(pool.len() - 1))].clone();
+    let subjects: Vec<Subject> = (0..tc.draw(gs::integers::<usize>().max_value(8)))
+        .map(|i| Subject { entity: pick(&tc), parent: tc.draw(gs::booleans()).then(|| pick(&tc)), label: format!("subject {i}") })
+        .collect();
+    let none = BTreeSet::new();
+    assert_eq!(logical_layout(&entries, &subjects, None, &none), logical_layout(&entries, &[], None, &none));
 }
 
 /// From a real sidebar, where a convoy of one vessel shows as its vessel: a
@@ -433,7 +448,7 @@ fn a_sidebars_workspaces_group_by_project() {
         sidebar.apply(0, PROVIDER, [bind]).unwrap();
     }
     let entries = entries(&sidebar.snapshot_shared().surface);
-    let layout = logical_layout(&entries, Some(tab_workspace_id(1)), &BTreeSet::new());
+    let layout = logical_layout(&entries, &[], Some(tab_workspace_id(1)), &BTreeSet::new());
     let find = |id: u64| {
         layout
             .groups
@@ -482,7 +497,7 @@ fn draw_slides(tc: &TestCase, layout: &LogicalLayout) -> BTreeMap<GroupKey, f64>
 #[hegel::test(test_cases = 300)]
 fn scenes_place_every_shown_workspace_once_without_overlaps(tc: TestCase) {
     let entries = draw_entries(&tc);
-    let layout = logical_layout(&entries, None, &BTreeSet::new());
+    let layout = logical_layout(&entries, &[], None, &BTreeSet::new());
     let options = draw_options(&tc);
     let scene = scene(&layout, &options, &draw_slides(&tc, &layout));
     let ids: Vec<_> = scene.tiles.iter().map(|t| t.workspace_id).collect();
@@ -526,7 +541,7 @@ fn scenes_place_every_shown_workspace_once_without_overlaps(tc: TestCase) {
 #[hegel::test(test_cases = 100)]
 fn unusable_sizes_take_their_defaults(tc: TestCase) {
     let entries = draw_entries(&tc);
-    let layout = logical_layout(&entries, None, &BTreeSet::new());
+    let layout = logical_layout(&entries, &[], None, &BTreeSet::new());
     let bad = || tc.draw(gs::sampled_from(vec![0.0, -1.0, f64::NAN, f64::INFINITY]));
     let options = SceneOptions { aspect: bad(), row_window_tiles: bad(), size_limit: bad(), readable_share: bad(), ..draw_options(&tc) };
     let scene = scene(&layout, &options, &BTreeMap::new());
@@ -549,7 +564,7 @@ fn unusable_sizes_take_their_defaults(tc: TestCase) {
 #[hegel::test(test_cases = 300)]
 fn rows_slide_within_their_range(tc: TestCase) {
     let entries = draw_entries(&tc);
-    let layout = logical_layout(&entries, None, &BTreeSet::new());
+    let layout = logical_layout(&entries, &[], None, &BTreeSet::new());
     let options = SceneOptions { mode: ViewMode::Rows, ..draw_options(&tc) };
     let scene = scene(&layout, &options, &draw_slides(&tc, &layout));
     for (gi, group) in scene.groups.iter().enumerate() {
@@ -574,7 +589,7 @@ fn rows_slide_within_their_range(tc: TestCase) {
 #[hegel::test(test_cases = 300)]
 fn cameras_show_what_they_are_for(tc: TestCase) {
     let entries = draw_entries(&tc);
-    let layout = logical_layout(&entries, None, &BTreeSet::new());
+    let layout = logical_layout(&entries, &[], None, &BTreeSet::new());
     let options = draw_options(&tc);
     let mut slides = draw_slides(&tc, &layout);
     let first = scene(&layout, &options, &slides);
@@ -637,7 +652,7 @@ fn block_rect(block: &grid::Block, aspect: f64) -> SceneRect {
 /// than a row is on one row.
 #[hegel::test(test_cases = 300)]
 fn grid_packings_fit_the_region_in_order(tc: TestCase) {
-    let groups = logical_layout(&draw_entries(&tc), None, &BTreeSet::new()).groups;
+    let groups = logical_layout(&draw_entries(&tc), &[], None, &BTreeSet::new()).groups;
     let aspect = tc.draw(gs::floats::<f64>().min_value(0.5).max_value(3.5).allow_nan(false).allow_infinity(false));
     let keep_whole = tc.draw(gs::booleans());
     let shelves = tc.draw(gs::booleans());
@@ -678,7 +693,7 @@ fn grid_packings_fit_the_region_in_order(tc: TestCase) {
 /// sizes keep within the limit, or of any breaks at all when none do.
 #[hegel::test(test_cases = 200)]
 fn the_treemap_picks_the_best_breaks(tc: TestCase) {
-    let groups = logical_layout(&draw_entries(&tc), None, &BTreeSet::new()).groups;
+    let groups = logical_layout(&draw_entries(&tc), &[], None, &BTreeSet::new()).groups;
     let g = groups.len();
     if g == 0 {
         return;
@@ -713,7 +728,7 @@ fn a_tiny_group_beside_a_huge_one_fits() {
     for v in 0..100 {
         entries.push(entry("tree", vec![segment("project", entity("project", 1)), segment("vessel", entity("vessel", v))], v + 2));
     }
-    let groups = logical_layout(&entries, None, &BTreeSet::new()).groups;
+    let groups = logical_layout(&entries, &[], None, &BTreeSet::new()).groups;
     assert_eq!(groups.iter().map(tile_count).collect::<Vec<_>>(), [1, 100]);
     for aspect in [0.5, 1.6, 3.5] {
         let region = SceneRect { x0: 0.0, y0: 0.0, x1: aspect, y1: 1.0 };
@@ -1053,8 +1068,8 @@ fn relative(r: &SceneRect, within: &SceneRect) -> [f64; 4] {
 fn a_change_of_layout_moves_each_tile_from_where_it_was(tc: TestCase) {
     let from_options = draw_options(&tc);
     let to_options = SceneOptions { aspect: from_options.aspect, ..draw_options(&tc) };
-    let from = scene(&logical_layout(&draw_entries(&tc), None, &BTreeSet::new()), &from_options, &BTreeMap::new());
-    let to = scene(&logical_layout(&draw_entries(&tc), None, &BTreeSet::new()), &to_options, &BTreeMap::new());
+    let from = scene(&logical_layout(&draw_entries(&tc), &[], None, &BTreeSet::new()), &from_options, &BTreeMap::new());
+    let to = scene(&logical_layout(&draw_entries(&tc), &[], None, &BTreeSet::new()), &to_options, &BTreeMap::new());
 
     let start = morph(&from, &to, 0.0);
     for tile in &start.tiles {
@@ -1643,4 +1658,35 @@ fn a_zoom_stays_within_the_scene_as_it_changes() {
     let w = window.target().unwrap().w;
     assert!(closest > window.scene().tiles.iter().map(|t| t.rect.width()).fold(0.0, f64::max) - 1e-9);
     assert!(w >= closest * (1.0 - 1e-9) && w <= fit * (1.0 + 1e-9), "{w} outside {closest}..{fit}");
+}
+
+/// A node the sidebar places under two parents doesn't carry a workspace
+/// to the other's group: each workspace is grouped by its own path.
+#[test]
+fn a_node_under_two_parents_groups_each_workspace_by_its_own_path() {
+    let (p, c, q, x) = (entity("project", "p"), entity("convoy", "c"), entity("project", "q"), entity("convoy", "x"));
+    let entries = vec![
+        entry("tree", vec![segment("project", p.clone()), segment("convoy", c.clone()), segment("vessel", entity("vessel", 1))], 1),
+        entry(
+            "tree",
+            vec![
+                segment("project", q.clone()),
+                segment("convoy", x.clone()),
+                segment("ref", c.clone()),
+                segment("vessel", entity("vessel", 2)),
+            ],
+            2,
+        ),
+    ];
+    let layout = logical_layout(&entries, &[], None, &BTreeSet::new());
+    let placed = |workspace: u64| {
+        layout.groups.iter().find_map(|g| {
+            g.clusters
+                .iter()
+                .find(|cl| cl.tiles.iter().any(|t| t.workspace_id == tab_workspace_id(workspace)))
+                .map(|cl| (g.key.head.clone(), cl.key.clone()))
+        })
+    };
+    assert_eq!(placed(1), Some((Some(p), PlacementKey::Subject(c))));
+    assert_eq!(placed(2), Some((Some(q), PlacementKey::Subject(x))));
 }

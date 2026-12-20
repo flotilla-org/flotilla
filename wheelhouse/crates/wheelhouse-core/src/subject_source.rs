@@ -157,7 +157,21 @@ impl<'a> SubjectRead<'a> {
         self.facts.get(key).map(|entry| &entry.value)
     }
 
-    fn parent(&self) -> Option<&'a EntityRef> {
+    /// Its entity.
+    pub fn entity(&self) -> &'a EntityRef {
+        self.entity
+    }
+
+    /// Its label: its display label, else its id.
+    pub fn label(&self) -> &'a str {
+        match self.value(KEY_DISPLAY_LABEL) {
+            Some(MetadataValue::Text(label)) if !label.is_empty() => label,
+            _ => &self.entity.id,
+        }
+    }
+
+    /// Its parent's entity, if it names one.
+    pub fn parent(&self) -> Option<&'a EntityRef> {
         match self.value(KEY_SUBJECT_PARENT)? {
             MetadataValue::EntityRefs(refs) => refs.first(),
             _ => None,
@@ -176,10 +190,7 @@ impl ItemRead for SubjectRead<'_> {
             FIELD_KIND => one(subject_kind(self.entity)),
             FIELD_PROVIDER => one(&self.entity.provider),
             FIELD_ADDRESS => one(&self.entity.id),
-            FIELD_LABEL => match self.value(KEY_DISPLAY_LABEL) {
-                Some(MetadataValue::Text(label)) if !label.is_empty() => one(label),
-                _ => one(&self.entity.id),
-            },
+            FIELD_LABEL => one(self.label()),
             FIELD_STATE => Cow::Owned(texts(self.value(KEY_SUBJECT_STATE))),
             FIELD_BADGES => Cow::Owned(texts(self.value(KEY_BADGES))),
             FIELD_NUMBER => Cow::Owned(self.scalar(field).map(|_| texts(self.value(KEY_SUBJECT_NUMBER))).unwrap_or_default()),

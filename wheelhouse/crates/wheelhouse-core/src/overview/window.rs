@@ -6,6 +6,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::camera::{ease_out, Camera, CameraRig, FlightTiming};
+use super::items::Subject;
 use super::logical::{logical_layout, GroupKey, LogicalLayout, OverviewEntry};
 use super::morph::{morph, MORPH_MS};
 use super::scene::{scene, GridPacking, Scene, SceneOptions, SceneRect, ViewMode, Zoom};
@@ -31,6 +32,9 @@ pub struct OverviewWindow {
     mode: OverviewMode,
     current: Option<WorkspaceId>,
     entries: Vec<OverviewEntry>,
+    subjects: Vec<Subject>,
+    /// The subjects changed since the layout was built.
+    subjects_changed: bool,
     slides: BTreeMap<GroupKey, f64>,
     collapsed: BTreeSet<PlacementKey>,
     /// The centre the overview has been scrolled to, if it has, and how far
@@ -161,6 +165,8 @@ impl OverviewWindow {
             mode: OverviewMode::Workspace,
             current: None,
             entries: vec![],
+            subjects: vec![],
+            subjects_changed: false,
             slides: BTreeMap::new(),
             collapsed: BTreeSet::new(),
             pan: None,
@@ -288,11 +294,21 @@ impl OverviewWindow {
     /// without a flight. A flight under way re-aims at where its destination
     /// went.
     pub fn update(&mut self, entries: Vec<OverviewEntry>, current: Option<WorkspaceId>, aspect: f64, now_ms: f64) {
-        let changed = entries != self.entries;
+        let changed = entries != self.entries || self.subjects_changed;
         if changed {
             self.entries = entries;
+            self.subjects_changed = false;
         }
         self.follow(changed, current, aspect, now_ms);
+    }
+
+    /// The workspace subjects, for the next `update`: the items the
+    /// sidebar doesn't place.
+    pub fn set_subjects(&mut self, subjects: Vec<Subject>) {
+        if subjects != self.subjects {
+            self.subjects = subjects;
+            self.subjects_changed = true;
+        }
     }
 
     /// `update` with the workspaces it was last given, for a host that
@@ -569,7 +585,7 @@ impl OverviewWindow {
     }
 
     fn rebuild(&mut self) {
-        self.layout = logical_layout(&self.entries, self.current, &self.collapsed);
+        self.layout = logical_layout(&self.entries, &self.subjects, self.current, &self.collapsed);
         self.scene = scene(&self.layout, &self.options, &self.slides);
         // Keep each row's slide as the scene clamped it.
         for group in &self.scene.groups {
