@@ -338,6 +338,10 @@ pub enum MessageVerb {
         vessel: Option<String>,
         #[arg(long)]
         role: Option<String>,
+        /// Resolve a convoy title to addresses, nearest first: convoys you started, your own
+        /// convoy, your project, then the fleet. Several matches at one level are all listed
+        #[arg(long)]
+        title: Option<String>,
     },
     /// List the messages waiting for you in your role inboxes; listing takes none of them
     Inbox {
@@ -366,7 +370,7 @@ impl MessageNoun {
     pub fn resolve(self) -> std::result::Result<flotilla_commands::Resolved, String> {
         use flotilla_protocol::CommandAction;
         let action = match self.verb {
-            MessageVerb::Contacts { crew_id, namespace, convoy, vessel, role } => {
+            MessageVerb::Contacts { crew_id, namespace, convoy, vessel, role, title } => {
                 let context = flotilla_protocol::CrewCommandContext {
                     crew_id: crew_id.or_else(|| std::env::var("FLOTILLA_CREW_ID").ok()),
                     namespace,
@@ -374,7 +378,7 @@ impl MessageNoun {
                     vessel_ref: vessel,
                     role,
                 };
-                CommandAction::QueryMessageContacts { context }
+                CommandAction::QueryMessageContacts { context, title }
             }
             MessageVerb::Inbox { namespace } => CommandAction::PersonInbox { namespace },
             MessageVerb::Acknowledge { message, namespace } => CommandAction::PersonAcknowledge { namespace, message },

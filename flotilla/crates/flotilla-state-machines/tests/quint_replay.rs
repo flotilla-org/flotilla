@@ -722,6 +722,8 @@ fn convoy_request(id: i64, parts: &Value) -> ConvoyRequest {
         .collect();
     seats.sort_by_key(|seat| seat.parent.is_some());
     ConvoyRequest {
+        started_by: None,
+        title: None,
         branches: Vec::new(),
         role: String::new(),
         launch_of: id.to_string(),

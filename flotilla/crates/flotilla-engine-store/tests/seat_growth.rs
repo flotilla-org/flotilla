@@ -38,6 +38,8 @@ async fn retired_seats_keep_their_names_and_replicas_follow_seat_edges() {
         .create(
             name,
             ConvoyRequest {
+                started_by: None,
+                title: None,
                 branches: Vec::new(),
                 role: String::new(),
                 launch_of: name.into(),

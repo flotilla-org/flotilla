@@ -186,7 +186,7 @@ impl TerminalControllerRuntime {
             (self.state.daemon.lifecycle_reads(), record.to_owned(), spec.role.clone(), spec.vessel_ref.map(str::to_owned));
         let now = flotilla_schema::Timestamp::from_datetime(&now);
         let observe = move || {
-            sessions.ensure_crew(&name, reads.vessels()?, vessel.as_deref(), &role, now)?;
+            sessions.ensure_crew(&name, reads.as_ref(), vessel.as_deref(), &role, now)?;
             sessions.observe_screen(&name, activity, now)
         };
         match tokio::task::spawn_blocking(flotilla_schema::reads::carry(observe)).await {

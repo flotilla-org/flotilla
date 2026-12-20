@@ -782,13 +782,22 @@ impl CrewService {
         &self,
         requested: &CrewCommandContext,
         catalog: &CrewCatalog,
+        title: Option<&str>,
     ) -> Result<flotilla_messaging::CrewAddressBook, String> {
         let context = self.resolve_crew_context(requested).await?;
         let convoy = self.reads.convoys.get(&context.namespace, &context.convoy).await.map_err(|error| error.to_string())?;
         let address = crew_role_address(&convoy.spec.project_ref, &context.convoy, &context.vessel, &context.caller_role);
-        flotilla_messaging::crew_address_book(&catalog.receivers, &catalog.cascade, &context.namespace, &address)
+        let mut book = flotilla_messaging::crew_address_book(&catalog.receivers, &catalog.cascade, &context.namespace, &address)
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        if let Some(title) = title {
+            let caller =
+                flotilla_messaging::TitleCaller { convoy: &context.convoy, role: &context.caller_role, project: &convoy.spec.project_ref };
+            let convoys =
+                flotilla_messaging::listed_convoys(&catalog.receivers, &context.namespace).await.map_err(|error| error.to_string())?;
+            book.titled = Some(flotilla_messaging::resolve_title(convoys.iter(), &caller, title));
+        }
+        Ok(book)
     }
 
     pub async fn crew_list_internal(&self, requested: &CrewCommandContext) -> Result<CrewListResponse, String> {

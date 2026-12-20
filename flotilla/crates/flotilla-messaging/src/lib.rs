@@ -16,3 +16,5 @@ mod message_inbox;
 pub use message_inbox::*;
 mod role_routing;
 pub use role_routing::*;
+mod convoy_titles;
+pub use convoy_titles::{listed_convoys, resolve_title, TitleCaller, TitleLevel, TitledContacts, TitledConvoy};

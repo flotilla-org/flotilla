@@ -38,6 +38,7 @@ use flotilla_resources::{
 use flotilla_schema::{Frozen, Timestamp};
 use flotilla_state_machines::{
     kinds::{stock, Catalog},
+    machines::agent_session::StartedBy,
     machines::convoy::{
         AdmissionBytes, AdmittedPromise, Convoy, ConvoyRequest, Duty, DutyId, DutyScope, FeatureSource as EngineFeatureSource, HeldBranch,
         Priority, Progress, Promise, PromiseId, PromiseSource, Seat, SeatName, Terms,
@@ -353,6 +354,8 @@ pub fn request(convoy: &ResourceObject<OldConvoy>) -> Result<ConvoyRequest, Stri
     let kinds = Catalog::resolve(&stock(), &[]).and_then(|catalog| catalog.freeze(used)).map_err(|error| error.to_string())?;
     let (workflow_ref, admission) = admission(convoy)?;
     Ok(ConvoyRequest {
+        title: convoy.spec.title.clone(),
+        started_by: convoy.spec.started_by.as_ref().map(stored_started_by).transpose()?,
         branches: held_branches(&convoy.spec),
         launch_of: engine_name(convoy)?,
         role: convoy.spec.role.clone(),
@@ -366,6 +369,28 @@ pub fn request(convoy: &ResourceObject<OldConvoy>) -> Result<ConvoyRequest, Stri
         kinds,
         features: convoy.spec.features.iter().map(|feature| (feature.name.clone(), feature_source(feature.source))).collect(),
     })
+}
+
+/// A starter as the old spec carries it, as the engine stores it (#4959): refused when its session
+/// is not an address.
+pub fn stored_started_by(started_by: &flotilla_protocol::StartedBy) -> Result<StartedBy, String> {
+    let session = started_by.session.parse().map_err(|error| format!("starter session `{}`: {error}", started_by.session))?;
+    Ok(StartedBy {
+        harness: started_by.harness.as_str().into(),
+        thread: started_by.thread.as_str().into(),
+        call: started_by.call.as_deref().map(Into::into),
+        session,
+    })
+}
+
+/// A stored starter as the old spec carries it (#4959).
+pub fn old_started_by(started_by: &StartedBy) -> flotilla_protocol::StartedBy {
+    flotilla_protocol::StartedBy {
+        harness: started_by.harness.to_string(),
+        thread: started_by.thread.to_string(),
+        call: started_by.call.as_ref().map(ToString::to_string),
+        session: started_by.session.to_string(),
+    }
 }
 
 /// The branch `spec` works on, in each of its repositories.
