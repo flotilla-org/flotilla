@@ -1,0 +1,153 @@
+//! A standing convoy's crew relaunched in place (#4957): which vessel launch of a work serves the
+//! convoy's current crew launch.
+//!
+//! A standing role keeps one convoy. A roll, or a failure once its backoff has passed, relaunches
+//! the crew inside it: the convoy's `Relaunch` edge counts each relaunched seat's relaunches, and
+//! the work's next vessel launch is requested in place of its current one. The convoy records only
+//! that count; which vessel launch serves which crew launch is read from the work's vessel launches
+//! at every home, in the order they were requested:
+//! - a launch that ended Lost is replaced within the same crew launch (the vessel requester's own
+//!   retry, with its backoff), so it moves the count on by nothing;
+//! - every other launch that ended (failed, gave up, released) closed a crew launch, so the next
+//!   vessel launch serves the next crew launch.
+//!
+//! So a work's newest vessel launch serves crew launch `1 + closed`, where `closed` counts the
+//! launches before it that ended other than Lost. With `relaunches` counted on the convoy, the
+//! current crew launch is `relaunches + 1`: a newest launch serving an earlier one is stale, and is
+//! released (when live) and replaced; one serving the current crew launch is kept, or, once it
+//! failed, waits for the standing role to relaunch it.
+
+use chrono::{DateTime, Utc};
+use flotilla_protocol::LifecycleReading;
+
+use crate::vessel_records::VesselRecord;
+
+/// The name a work's crew launch `number` is told by: `<work>#<number>`.
+pub fn launch_name(work: &str, number: u32) -> String {
+    format!("{work}#{number}")
+}
+
+/// One work's vessel launches as its convoy's crew launches read them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkLaunches {
+    /// The relaunches the convoy counted for the work: the most any of its seats counts.
+    pub relaunches: u32,
+    /// Its newest vessel launch at any home, by request time.
+    pub newest: Option<VesselRecord>,
+    /// The crew launch the newest serves; 1 when there is none.
+    pub serving: u32,
+}
+
+impl WorkLaunches {
+    /// The work's launches among `launches` (any home's, any work's), with the convoy's
+    /// `relaunches` for it.
+    pub fn of(work: &str, launches: &[VesselRecord], relaunches: u32) -> WorkLaunches {
+        let mut own: Vec<&VesselRecord> = launches.iter().filter(|launch| launch.work() == work).collect();
+        own.sort_by_key(|launch| (launch.requested_at, launch.launch_number(), launch.home.clone()));
+        let closed = own.iter().rev().skip(1).filter(|launch| closes(launch)).count();
+        let serving = u32::try_from(closed).unwrap_or(u32::MAX).saturating_add(1);
+        WorkLaunches { relaunches, newest: own.last().map(|launch| (*launch).clone()), serving }
+    }
+
+    /// The crew launch the convoy wants running: `relaunches + 1`.
+    pub fn current(&self) -> u32 {
+        self.relaunches.saturating_add(1)
+    }
+
+    /// Whether the newest vessel launch serves an earlier crew launch than the current one: a
+    /// relaunch was ordered after it was requested, so it is released and replaced.
+    pub fn stale(&self) -> bool {
+        self.newest.is_some() && self.serving < self.current()
+    }
+
+    /// When and why the current crew launch's vessel failed, once it did: the standing role's
+    /// strike, which waits for its relaunch.
+    pub fn failed(&self) -> Option<(DateTime<Utc>, String)> {
+        let newest = self.newest.as_ref().filter(|_| !self.stale())?;
+        match &newest.reading {
+            LifecycleReading::Failed { reason } | LifecycleReading::GaveUp { cause: reason } => Some((newest.since, reason.clone())),
+            _ => None,
+        }
+    }
+}
+
+/// Whether a vessel launch that ended closed its crew launch: any end but Lost.
+fn closes(launch: &VesselRecord) -> bool {
+    launch.ended() && !matches!(launch.reading, LifecycleReading::Lost { .. })
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::TimeZone;
+
+    use super::*;
+
+    fn at(seconds: i64) -> DateTime<Utc> {
+        Utc.timestamp_opt(seconds, 0).single().expect("time")
+    }
+
+    fn launch(home: &str, n: u64, requested: i64, reading: LifecycleReading) -> VesselRecord {
+        VesselRecord {
+            name: format!("c-w#{n}"),
+            home: home.into(),
+            convoy: "c".into(),
+            convoy_home: "kiwi".into(),
+            launch_of: "c-w".into(),
+            host: "h".into(),
+            requested_at: at(requested),
+            since: at(requested + 1),
+            reading,
+            realisation: None,
+        }
+    }
+
+    fn failed() -> LifecycleReading {
+        LifecycleReading::Failed { reason: "boom".into() }
+    }
+
+    fn lost() -> LifecycleReading {
+        LifecycleReading::Lost { reason: None }
+    }
+
+    // Behaviour: a work's newest vessel launch serves the crew launch after those its earlier
+    // launches closed; a lost launch closes none, since its replacement serves the same crew
+    // launch. Its order is by request time, whichever home holds it.
+    #[test]
+    fn lost_launches_serve_the_same_crew_launch_and_other_ends_close_it() {
+        let held = vec![
+            launch("kiwi", 1, 0, LifecycleReading::Released),
+            launch("feta", 7, 10, lost()),
+            launch("kiwi", 3, 20, failed()),
+            launch("kiwi", 4, 30, LifecycleReading::InProgress),
+        ];
+        let work = WorkLaunches::of("w", &held, 2);
+        assert_eq!((work.serving, work.current()), (3, 3));
+        assert_eq!(work.newest.as_ref().map(|newest| newest.name.as_str()), Some("c-w#4"));
+        assert!(!work.stale());
+        assert_eq!(WorkLaunches::of("other", &held, 0).newest, None, "another work's launches are not its own");
+    }
+
+    // Behaviour: a relaunch ordered after the newest launch was requested makes it stale; once
+    // replaced, the next launch serves the current crew launch.
+    #[test]
+    fn a_relaunch_makes_the_newest_launch_stale_until_it_is_replaced() {
+        let live = vec![launch("kiwi", 1, 0, LifecycleReading::InProgress)];
+        assert!(!WorkLaunches::of("w", &live, 0).stale());
+        assert!(WorkLaunches::of("w", &live, 1).stale(), "rolled: the live launch serves the earlier crew launch");
+        let replaced = vec![launch("kiwi", 1, 0, LifecycleReading::Released), launch("kiwi", 2, 5, LifecycleReading::InProgress)];
+        assert!(!WorkLaunches::of("w", &replaced, 1).stale());
+        assert!(!WorkLaunches::of("w", &[], 4).stale(), "a work with no launch has nothing to replace");
+    }
+
+    // Behaviour: the current crew launch's failed vessel is its failure, with when and why, until
+    // the standing role relaunches it; a stale failed launch is no current failure.
+    #[test]
+    fn the_current_launchs_failure_waits_for_its_relaunch() {
+        let held = vec![launch("kiwi", 1, 0, failed())];
+        assert_eq!(WorkLaunches::of("w", &held, 0).failed(), Some((at(1), "boom".into())));
+        assert_eq!(WorkLaunches::of("w", &held, 1).failed(), None, "relaunched: the next launch is due");
+        let gave_up = vec![launch("kiwi", 1, 0, LifecycleReading::GaveUp { cause: "no room".into() })];
+        assert_eq!(WorkLaunches::of("w", &gave_up, 0).failed(), Some((at(1), "no room".into())));
+        assert_eq!(WorkLaunches::of("w", &[launch("kiwi", 1, 0, lost())], 0).failed(), None);
+    }
+}

@@ -72,6 +72,9 @@ pub struct ConvoyFacts<'a> {
     /// Seat readings by work, then role, including seats a handoff added. A role with no
     /// reading is Pending and owns nothing.
     pub crew: &'a BTreeMap<String, BTreeMap<String, CrewReading>>,
+    /// A standing role's convoy (#4957): a failed work waits for its relaunch in place, so it
+    /// interrupts the convoy rather than failing it.
+    pub standing: bool,
 }
 
 impl CrewReading {
@@ -103,7 +106,7 @@ pub fn derive(facts: &ConvoyFacts<'_>) -> ConvoyReading {
         let phase = work_phase(facts, &requirement.name, &requirement.depends_on, crew.get(&requirement.name), &work);
         work.insert(requirement.name.clone(), phase);
     }
-    let phase = convoy_phase(facts.ended, &work, owed(facts.crew.values().flat_map(BTreeMap::values)));
+    let phase = convoy_phase(facts.ended, facts.standing, &work, owed(facts.crew.values().flat_map(BTreeMap::values)));
     let work = match facts.ended {
         // An ended convoy's unfinished works read as the end made them.
         Some(ended) => work
@@ -179,8 +182,8 @@ fn work_phase(
     derived: &BTreeMap<String, WorkPhase>,
 ) -> WorkPhase {
     let crew = crew.filter(|crew| !crew.is_empty());
-    // A failed seat fails its work, standing or not: a standing role's generation ends failed,
-    // a strike, and its next launch replaces it.
+    // A failed seat fails its work, standing or not: a standing convoy's work waits for the
+    // standing role to relaunch it in place, at the cost of a strike.
     if crew.is_some_and(|crew| crew.values().any(|phase| *phase == CrewWorkPhase::Failed)) {
         return WorkPhase::Failed;
     }
@@ -204,8 +207,8 @@ fn work_phase(
         Some(VesselReading::At(VesselPhase::Interrupted | VesselPhase::Lost | VesselPhase::Released) | VesselReading::Gone) => {
             WorkPhase::Interrupted
         }
-        // A failed Vessel fails the convoy, standing or not: a standing role's next launch
-        // replaces it, at the cost of a strike.
+        // A failed Vessel fails its work; a standing convoy's waits for its relaunch in place, at
+        // the cost of a strike.
         Some(VesselReading::At(VesselPhase::Failed)) => WorkPhase::Failed,
     }
 }
@@ -219,7 +222,7 @@ fn satisfied(facts: &ConvoyFacts<'_>, dependency: &str, derived: &BTreeMap<Strin
     }
 }
 
-fn convoy_phase(ended: Option<Ended>, work: &BTreeMap<String, WorkPhase>, (promises, open): (u32, u32)) -> ConvoyPhase {
+fn convoy_phase(ended: Option<Ended>, standing: bool, work: &BTreeMap<String, WorkPhase>, (promises, open): (u32, u32)) -> ConvoyPhase {
     match ended {
         Some(Ended::Delivered) => return ConvoyPhase::Landed,
         Some(Ended::Failed) => return ConvoyPhase::Failed,
@@ -227,9 +230,10 @@ fn convoy_phase(ended: Option<Ended>, work: &BTreeMap<String, WorkPhase>, (promi
         Some(Ended::NotHeld) => return ConvoyPhase::Ended,
         None => {}
     }
-    if work.values().any(|phase| *phase == WorkPhase::Failed) {
+    let failed = work.values().any(|phase| *phase == WorkPhase::Failed);
+    if failed && !standing {
         ConvoyPhase::Failed
-    } else if work.values().any(|phase| *phase == WorkPhase::Interrupted) {
+    } else if failed || work.values().any(|phase| *phase == WorkPhase::Interrupted) {
         ConvoyPhase::Interrupted
     } else if promises > 0 && open == 0 {
         ConvoyPhase::Landing

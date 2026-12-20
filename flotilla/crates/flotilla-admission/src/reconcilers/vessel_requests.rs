@@ -11,6 +11,12 @@
 //! held for the convoy are gone; what is held for it ends with it. A convoy not read here has not
 //! ended: its launches are kept. An ended convoy's launch is released, never failed.
 //!
+//! A standing convoy's crew is relaunched in place (#4957): its works' launches are read at every
+//! home ([`WorkLaunches`]). A launch serving an earlier crew launch than the convoy's relaunches
+//! call for is released here, live or not wanted, and the work's next launch requested once it
+//! has ended; a failed launch serving the current crew launch waits for the standing role to
+//! relaunch it.
+//!
 //! A pass reads only the convoys it is given, each by its key. The daemon runs passes on the
 //! engine's controller runner: for the convoys a change of a convoy, of a launch here, or of a
 //! checkout an ended convoy's launches wait on names, and at the deadline of a replacement it is
@@ -26,6 +32,7 @@ use chrono::{DateTime, Utc};
 use flotilla_protocol::{CanonicalHostId, LifecycleReading};
 use flotilla_resources::{
     lifecycle_reads::LifecycleReads,
+    relaunches::WorkLaunches,
     vessel_records::{HostCap, LeaseRealisation, VesselLaunchRequest, VesselRecord, VesselRecords, VesselStep},
     ResourceError, PROVISIONING_RETRY_BACKOFF,
 };
@@ -58,6 +65,9 @@ pub struct WorkNeedingVessel {
     pub kind: Option<String>,
 }
 
+/// A standing convoy's relaunches, by work (#4957): none for a finite convoy.
+pub type Relaunches = Option<BTreeMap<String, u32>>;
+
 /// What a lease on a host here is held to: how its vessel is realised there, and the host's cap.
 #[async_trait::async_trait]
 pub trait LeaseTerms: Send + Sync {
@@ -84,8 +94,11 @@ pub struct ConvoyWorksRead {
     pub standing: ConvoyStanding,
     /// The name of each work its admission froze, needing a vessel now or not.
     pub works: Vec<String>,
-    /// The works that run on a vessel now: none once it has ended.
+    /// The works that run on a vessel now: none once it has ended. A standing convoy's failed work
+    /// is among them: it waits on its relaunch.
     pub needing: Vec<WorkNeedingVessel>,
+    /// A standing convoy's relaunches by work; `None` for a finite convoy.
+    pub relaunches: Relaunches,
 }
 
 /// The convoys' side of vessel requests, read at this home from every home's convoys.
@@ -178,16 +191,31 @@ impl VesselRequests {
         let mut works = Vec::new();
         // Each convoy with what its launches are launches of; none for a convoy no home holds.
         let mut launch_ofs = Vec::new();
+        // Each standing convoy's relaunches, by work.
+        let mut relaunching = Vec::new();
         for (convoy, convoy_home) in convoys {
             let read = self.works.convoy(convoy, convoy_home).await.map_err(ResourceError::other)?;
             let launch_of = flotilla_resources::convoy::launch_of(convoy);
             let of = read.map(|read| {
                 works.extend(read.needing);
+                if let Some(relaunches) = read.relaunches {
+                    relaunching.push(((convoy.clone(), convoy_home.clone()), relaunches));
+                }
                 read.works.iter().map(|work| flotilla_resources::vessel_resource_name(launch_of, work)).collect::<Vec<_>>()
             });
             launch_ofs.push(((convoy.clone(), convoy_home.clone()), of));
         }
         let held = move |vessels: &dyn VesselRecords, here: &str| {
+            let mut standing = Standing::new();
+            for ((convoy, convoy_home), relaunches) in relaunching {
+                let every: Vec<VesselRecord> =
+                    vessels.of_convoy(&convoy)?.into_iter().filter(|record| record.convoy_home == convoy_home).collect();
+                for (work, relaunches) in relaunches {
+                    let launch_of = flotilla_resources::vessel_resource_name(flotilla_resources::convoy::launch_of(&convoy), &work);
+                    let launches = WorkLaunches::of(&work, &every, relaunches);
+                    standing.insert((convoy.clone(), convoy_home.clone(), launch_of), launches);
+                }
+            }
             let mut held = Vec::new();
             for ((convoy, convoy_home), of) in launch_ofs {
                 match of {
@@ -204,7 +232,7 @@ impl VesselRequests {
                     }
                 }
             }
-            Ok(held)
+            Ok((held, standing))
         };
         self.pass(works, held, now).await
     }
@@ -214,7 +242,7 @@ impl VesselRequests {
     async fn pass(
         &self,
         works: Vec<WorkNeedingVessel>,
-        held: impl FnOnce(&dyn VesselRecords, &str) -> Result<Vec<VesselRecord>, String> + Send + 'static,
+        held: impl FnOnce(&dyn VesselRecords, &str) -> Result<(Vec<VesselRecord>, Standing), String> + Send + 'static,
         now: DateTime<Utc>,
     ) -> Result<VesselRequestPass, ResourceError> {
         let here = self.reads.vessels().map_err(ResourceError::other)?.home().to_owned();
@@ -226,8 +254,20 @@ impl VesselRequests {
         }
         let (mut pass, unwanted) = self
             .blocking(move |vessels| {
-                let plan = plan(&wanted, held(vessels, &here)?, now);
+                let (held, standing) = held(vessels, &here)?;
+                let plan = plan(&wanted, held, &standing, &here, now);
                 let mut pass = VesselRequestPass { next: plan.next, due: plan.due, ..Default::default() };
+                // A standing convoy's launch serving an earlier crew launch is released, its convoy
+                // live; the work's next launch is requested once it has ended.
+                for (launch, key) in &plan.stale {
+                    match vessels.step(launch, &VesselStep::Replaced) {
+                        Ok(record) => {
+                            info!(vessel = %launch, convoy = %key.0, ended = record.ended(), "vessel replaced for its crew's relaunch");
+                            pass.released.push(launch.clone());
+                        }
+                        Err(error) => warn!(%launch, %error, "a vessel its crew's relaunch replaces could not be released"),
+                    }
+                }
                 for (launch, realisation) in &plan.realise {
                     vessels.realise(launch, *realisation)?;
                 }
@@ -264,7 +304,7 @@ impl VesselRequests {
                 release.push((launch, key));
             }
         }
-        (pass.released, pass.waiting) = self
+        let (released, waiting) = self
             .blocking(move |vessels| {
                 let (mut released, mut waiting) = (Vec::new(), BTreeSet::new());
                 for (launch, key) in release {
@@ -283,6 +323,8 @@ impl VesselRequests {
                 Ok((released, waiting))
             })
             .await?;
+        pass.released.extend(released);
+        pass.waiting = waiting;
         if !pass.requested.is_empty() || !pass.released.is_empty() {
             debug!(requested = ?pass.requested, released = ?pass.released, "vessel launches requested and released");
         }
@@ -343,6 +385,8 @@ struct Plan {
     request: Vec<VesselLaunchRequest>,
     /// Live launches no work wants, each with its convoy: released once that has ended.
     unwanted: Vec<(String, ConvoyKey)>,
+    /// Live launches here serving an earlier crew launch of their standing convoy: released now.
+    stale: Vec<(String, ConvoyKey)>,
     /// Live launches storing no realisation, each with its work's.
     realise: Vec<(String, flotilla_resources::vessel_records::LeaseRealisation)>,
     next: Option<DateTime<Utc>>,
@@ -350,17 +394,43 @@ struct Plan {
     due: BTreeMap<ConvoyKey, DateTime<Utc>>,
 }
 
-/// The launches to request, and the live ones no work wants, given the works `wanted` here and
-/// the launches `held` here, at `now`.
-fn plan(wanted: &BTreeMap<(String, String, String), Wanted>, held: Vec<VesselRecord>, now: DateTime<Utc>) -> Plan {
+/// A standing convoy's works' launches at every home, by convoy, its home and the work's launch
+/// name.
+type Standing = BTreeMap<(String, String, String), WorkLaunches>;
+
+/// The launches to request, the live ones no work wants and the stale ones to release, given the
+/// works `wanted` here, the launches `held` here, the `standing` convoys' works' launches at every
+/// home, and this home `here`, at `now`.
+fn plan(
+    wanted: &BTreeMap<(String, String, String), Wanted>,
+    held: Vec<VesselRecord>,
+    standing: &Standing,
+    here: &str,
+    now: DateTime<Utc>,
+) -> Plan {
     let mut launches = BTreeMap::<(String, String, String), Vec<VesselRecord>>::new();
     for record in held {
         launches.entry((record.convoy.clone(), record.convoy_home.clone(), record.launch_of.clone())).or_default().push(record);
     }
     let mut plan = Plan::default();
+    // A standing convoy's live launch here serving an earlier crew launch is released, wanted here
+    // or not (its work may be placed elsewhere now).
+    for (key, work) in standing {
+        let Some(newest) = work.newest.as_ref().filter(|newest| work.stale() && newest.home == here && !newest.ended()) else {
+            continue;
+        };
+        plan.stale.push((newest.name.clone(), (key.0.clone(), key.1.clone())));
+        if let Some(held) = launches.get_mut(key) {
+            held.retain(|record| record.name != newest.name);
+        }
+    }
     for (key, wanted) in wanted {
         let mut work = launches.remove(key).unwrap_or_default();
         work.sort_by_key(VesselRecord::launch_number);
+        if let Some(launches) = standing.get(key) {
+            relaunched(&mut plan, key, wanted, &work, launches, now);
+            continue;
+        }
         match work.last() {
             None => plan.request.push(wanted.request.clone()),
             Some(newest) if !newest.ended() => {
@@ -398,6 +468,62 @@ fn plan(wanted: &BTreeMap<(String, String, String), Wanted>, held: Vec<VesselRec
         plan.unwanted.push((record.name, key));
     }
     plan
+}
+
+/// Plans standing work `key`, wanted here, from its launches at every home (`launches`) and those
+/// here (`held`, in launch order). A stale newest launch is released where it is live and replaced
+/// once it has ended; a current one is kept while live, replaced after a loss as any work's is,
+/// and, once failed, waits for the standing role's relaunch. A current launch at another home
+/// serves the work there.
+fn relaunched(
+    plan: &mut Plan,
+    key: &(String, String, String),
+    wanted: &Wanted,
+    held: &[VesselRecord],
+    launches: &WorkLaunches,
+    now: DateTime<Utc>,
+) {
+    let Some(newest) = launches.newest.as_ref() else {
+        plan.request.push(wanted.request.clone());
+        return;
+    };
+    if launches.stale() {
+        // Released where it is live (here, by the stale pass); once ended, its next launch serves.
+        if newest.ended() {
+            plan.request.push(wanted.request.clone());
+        }
+        return;
+    }
+    if !newest.ended() {
+        // Shim `vessel-unstored-realisation`, as for any work's live launch here.
+        if let (None, Some(realisation)) = (newest.realisation, wanted.request.realisation) {
+            if held.iter().any(|record| record.name == newest.name) {
+                plan.realise.push((newest.name.clone(), realisation));
+            }
+        }
+        return;
+    }
+    match &newest.reading {
+        LifecycleReading::Failed { .. } | LifecycleReading::GaveUp { .. } => {}
+        LifecycleReading::Released => plan.request.push(wanted.request.clone()),
+        _ => {
+            // Lost: replaced after the delay for the launches lost in a row, at every home.
+            let lost = held.iter().rev().take_while(|record| matches!(record.reading, LifecycleReading::Lost { .. })).count().max(1);
+            if lost >= LOST_LAUNCH_LIMIT {
+                warn!(launch_of = %key.2, lost, "no further launch is requested: every one of the last launches was lost");
+                return;
+            }
+            let delay = chrono::Duration::from_std(PROVISIONING_RETRY_BACKOFF.delay(lost as u32)).unwrap_or(chrono::Duration::MAX);
+            let due = newest.since.checked_add_signed(delay).unwrap_or(DateTime::<Utc>::MAX_UTC);
+            if due <= now {
+                plan.request.push(wanted.request.clone());
+            } else {
+                plan.next = Some(plan.next.map_or(due, |next| next.min(due)));
+                let convoy = plan.due.entry((key.0.clone(), key.1.clone())).or_insert(due);
+                *convoy = (*convoy).min(due);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -459,10 +585,47 @@ mod tests {
             launch("released", 1, 0, LifecycleReading::Released),
             launch("failed", 1, 0, LifecycleReading::Failed { reason: "boom".into() }),
         ];
-        let plan = plan(&wanted(&["new", "live", "released", "failed"]), held, at(100));
+        let plan = plan(&wanted(&["new", "live", "released", "failed"]), held, &Standing::new(), "feta", at(100));
         assert_eq!(plan.request, vec![request("new"), request("released")]);
         assert!(plan.unwanted.is_empty());
         assert_eq!(plan.next, None);
+    }
+
+    /// Standing work `w`'s launches `held` here, with its convoy's `relaunches`.
+    fn standing(held: &[VesselRecord], relaunches: u32) -> Standing {
+        Standing::from([(("c".into(), "kiwi".into(), "c-w".into()), WorkLaunches::of("w", held, relaunches))])
+    }
+
+    // Behaviour (#4957): a standing work's launch serving an earlier crew launch than its convoy's
+    // relaunches call for is released here while live, wanted here or not, and the next launch is
+    // requested once it has ended. A failed launch serving the current crew launch waits for the
+    // standing role's relaunch; a lost one is replaced after its delay as any work's is.
+    #[test]
+    fn a_standing_work_is_relaunched_in_place() {
+        let live = vec![launch("w", 1, 0, LifecycleReading::InProgress)];
+        let rolled = plan(&wanted(&["w"]), live.clone(), &standing(&live, 1), "feta", at(100));
+        assert_eq!((rolled.stale, rolled.request), (vec![("c-w#1".to_owned(), ("c".to_owned(), "kiwi".to_owned()))], Vec::new()));
+        assert!(rolled.unwanted.is_empty());
+        let moved = plan(&BTreeMap::new(), live.clone(), &standing(&live, 1), "feta", at(100));
+        assert_eq!(moved.stale.len(), 1, "a stale launch no work here wants is released too");
+        let kept = plan(&wanted(&["w"]), live.clone(), &standing(&live, 0), "feta", at(100));
+        assert!(kept.stale.is_empty() && kept.request.is_empty(), "a current live launch is kept");
+
+        let released = vec![launch("w", 1, 0, LifecycleReading::Released)];
+        assert_eq!(plan(&wanted(&["w"]), released.clone(), &standing(&released, 1), "feta", at(100)).request, vec![request("w")]);
+
+        let failed = vec![launch("w", 1, 0, LifecycleReading::Failed { reason: "boom".into() })];
+        assert!(plan(&wanted(&["w"]), failed.clone(), &standing(&failed, 0), "feta", at(100)).request.is_empty(), "it waits");
+        assert_eq!(plan(&wanted(&["w"]), failed.clone(), &standing(&failed, 1), "feta", at(100)).request, vec![request("w")]);
+
+        let lost = vec![launch("w", 1, 0, lost())];
+        let early = plan(&wanted(&["w"]), lost.clone(), &standing(&lost, 0), "feta", at(29));
+        assert_eq!((early.request.len(), early.next), (0, Some(at(30))));
+        assert_eq!(plan(&wanted(&["w"]), lost.clone(), &standing(&lost, 0), "feta", at(30)).request, vec![request("w")]);
+
+        let elsewhere = vec![VesselRecord { home: "brie".into(), ..launch("w", 1, 0, LifecycleReading::InProgress) }];
+        let waits = plan(&wanted(&["w"]), Vec::new(), &standing(&elsewhere, 1), "feta", at(100));
+        assert!(waits.stale.is_empty() && waits.request.is_empty(), "another home releases its own stale launch first");
     }
 
     // A lost launch is replaced once the delay for the launches lost in a row has passed: 30 s
@@ -470,18 +633,18 @@ mod tests {
     #[test]
     fn a_lost_launch_is_replaced_after_its_delay() {
         let one = vec![launch("w", 1, 0, lost())];
-        let early = plan(&wanted(&["w"]), one.clone(), at(29));
+        let early = plan(&wanted(&["w"]), one.clone(), &Standing::new(), "feta", at(29));
         assert!(early.request.is_empty());
         assert_eq!(early.next, Some(at(30)));
-        assert_eq!(plan(&wanted(&["w"]), one, at(30)).request, vec![request("w")]);
+        assert_eq!(plan(&wanted(&["w"]), one, &Standing::new(), "feta", at(30)).request, vec![request("w")]);
 
         let two = vec![launch("w", 1, 0, lost()), launch("w", 2, 40, lost())];
-        assert_eq!(plan(&wanted(&["w"]), two.clone(), at(99)).next, Some(at(100)));
-        assert_eq!(plan(&wanted(&["w"]), two, at(100)).request, vec![request("w")]);
+        assert_eq!(plan(&wanted(&["w"]), two.clone(), &Standing::new(), "feta", at(99)).next, Some(at(100)));
+        assert_eq!(plan(&wanted(&["w"]), two, &Standing::new(), "feta", at(100)).request, vec![request("w")]);
 
         // A launch that ran between two losses resets nothing: only the trailing run counts.
         let reset = vec![launch("w", 1, 0, lost()), launch("w", 2, 10, LifecycleReading::Released), launch("w", 3, 40, lost())];
-        assert_eq!(plan(&wanted(&["w"]), reset, at(70)).request, vec![request("w")]);
+        assert_eq!(plan(&wanted(&["w"]), reset, &Standing::new(), "feta", at(70)).request, vec![request("w")]);
     }
 
     // Launches are not chased for ever: once the limit of launches lost in a row is reached, no
@@ -489,7 +652,7 @@ mod tests {
     #[test]
     fn lost_launches_stop_at_their_limit() {
         let held: Vec<_> = (1..=LOST_LAUNCH_LIMIT as u64).map(|n| launch("w", n, 0, lost())).collect();
-        let plan = plan(&wanted(&["w"]), held, at(1_000_000));
+        let plan = plan(&wanted(&["w"]), held, &Standing::new(), "feta", at(1_000_000));
         assert!(plan.request.is_empty());
         assert_eq!(plan.next, None);
     }
@@ -499,7 +662,7 @@ mod tests {
     #[test]
     fn an_unwanted_live_launch_is_judged_by_its_convoy() {
         let held = vec![launch("w", 1, 0, LifecycleReading::Ready { identity: "env".into() }), launch("lost", 1, 0, lost())];
-        let plan = plan(&BTreeMap::new(), held, at(0));
+        let plan = plan(&BTreeMap::new(), held, &Standing::new(), "feta", at(0));
         assert_eq!(plan.unwanted, vec![("c-w#1".to_owned(), ("c".to_owned(), "kiwi".to_owned()))]);
         assert!(plan.request.is_empty());
     }

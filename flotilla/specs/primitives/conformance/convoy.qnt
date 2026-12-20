@@ -18,8 +18,16 @@
 // RetireSeat and ReplaceSeat (one per seat), where the promise settles by
 // verdict or retraction. Their refusals are
 // probed in every convoy, once each; once "b" is retired, Declare to it and
-// AddSeat under it. Subject "cr" is linked from each source, unlinked and
-// linked again in "y", which bounds its link rows at two, and its refusals
+// AddSeat under it. Relaunch moves in "r", with no Declare: "r" fails, and
+// "r", "b" and "r" beside "a" relaunch, each seat up to twice, which bounds
+// its replacements; a roll relaunches "a", retires "b" and creates "c" and,
+// under it, "d", which fills the cap of four live seats. Its refusals are
+// probed in "r" against the configuration (seats past the cap, a parent
+// retiring, a child before its parent, a name twice) and in every convoy
+// against the seats (unknown, named twice, retiring) and the configuration
+// (retiring an unknown seat, a new seat under an unknown one or already
+// used). Subject "cr" is linked from each source, unlinked and linked again
+// in "y", which bounds its link rows at two, and its refusals
 // are probed in every convoy. A link from another source than Claim, or a
 // second row, is probed only for unlinking. An Abandon's cause is not
 // checked, and each cause is its own ended state, so the work-failed cause is
@@ -58,10 +66,17 @@ module convoy_conformance {
     { ...request(Map(), lifetime, true), seats: seats.put("y", root("op")) },
     { ...request(Map(), lifetime, true), seats: seats.put("f", root("op")) },
     { ...request(admitted(C::Template), Map(), true), seats: Set("c", "d", "e").fold(seats, (m, s) => m.put(s, under("a", "a"))) },
-    { ...request(admitted(C::Template), lifetime, true), seats: seats.put("g", root("op")) })
+    { ...request(admitted(C::Template), lifetime, true), seats: seats.put("g", root("op")) },
+    { ...request(Map(), lifetime, true), seats: seats.put("r", root("op")) })
   def seatProbe: bool = C::known(id, "y")
   def growthProbe: bool = C::known(id, "g")
   def failProbe: bool = C::known(id, "f")
+  def relaunchProbe: bool = C::known(id, "r")
+  pure def relaunch(seats: List[C::Seat], c: C::Reconfiguration): C::Event = C::Relaunch({ seats: seats, configuration: c })
+  pure def configure(seats: List[C::NewSeat], retire: List[C::Seat]): C::Reconfiguration = C::Configured({ seats: seats, retire: retire })
+  pure def newSeat(seat: C::Seat, parent: C::Parent): C::NewSeat = { seat: seat, parent: parent, supervisedBy: "a" }
+  // Each relaunched seat is below two replacements.
+  def relaunchable(seats: List[C::Seat]): bool = seats.foldl(true, (ok, s) => ok and C::seatRecord(id, s).replacements < 2)
   pure val authorities = Set(C::Operator, C::ConvoySupervisor, C::Dispatcher, C::Owner, C::OwnerSupervisor)
   pure def deciders(a: C::Authority): Set[C::Seat] = if (a == C::Owner) Set("a", "b") else Set("s")
   pure def reasons(a: C::Authority): Set[str] = if (a == C::Operator) Set("", "decision") else Set("decision")
@@ -79,7 +94,8 @@ module convoy_conformance {
   // row from Claim.
   def linkOnly: bool = C::subjects.get(id).length() > 1 or C::subjects.get(id).select(l => l.source != C::Claim).length() > 0
   def events: Set[C::Event] =
-    (if (seatProbe or growthProbe or failProbe) Set() else Set("a", "z").map(o => C::Declare({ promise: 0, definition: definition, owner: o })))
+    (if (seatProbe or growthProbe or failProbe or relaunchProbe) Set()
+      else Set("a", "z").map(o => C::Declare({ promise: 0, definition: definition, owner: o })))
     .union(ids.filter(p => submittable(p) and not(growthProbe)).map(p => Set("a", "b").map(by => Set(true, false).map(d =>
       C::Submit({ promise: p, by: by, reference: "ref", durable: d }))).flatten()).flatten())
     .union(ids.map(p => C::Reject({ promise: p })))
@@ -108,6 +124,16 @@ module convoy_conformance {
       C::ReplaceSeat("a"), C::ReplaceSeat("b")) else Set())
     .union(if (C::seatRetired(id, "b")) Set(C::Declare({ promise: 1, definition: definition, owner: "b" }),
       C::AddSeat({ seat: "c", parent: "b", supervisedBy: "a", authorised: true })) else Set())
+    .union(Set(relaunch(["z"], C::Unconfigured), relaunch(["a", "a"], C::Unconfigured), relaunch(["b"], configure([], ["b"])),
+      relaunch([], configure([], ["z"])), relaunch([], configure([newSeat("c", C::Under("z"))], [])),
+      relaunch([], configure([newSeat("a", C::Root)], []))))
+    .union(if (relaunchProbe) Set(["r"], ["b"], ["r", "a"]).filter(ss => relaunchable(ss)).map(ss => relaunch(ss, C::Unconfigured))
+      .union(Set(C::FailSeat({ seat: "r", reason: "failed", authorised: true }),
+        relaunch(["a"], configure([newSeat("c", C::Under("a")), newSeat("d", C::Under("c"))], ["b"])),
+        relaunch([], configure([newSeat("c", C::Root), newSeat("d", C::Root), newSeat("e", C::Root)], [])),
+        relaunch([], configure([newSeat("c", C::Under("b"))], ["b"])),
+        relaunch([], configure([newSeat("d", C::Under("c")), newSeat("c", C::Under("a"))], ["b"])),
+        relaunch([], configure([newSeat("c", C::Root), newSeat("c", C::Root)], ["b"])))) else Set())
     .union(Set(C::Link({ subject: "cr", source: C::Claim, authorised: false }), C::Unlink({ subject: "other", authorised: true })))
     .union(if (seatProbe) linkSources.map(src => C::Link({ subject: "cr", source: src, authorised: true }))
       .union(Set(C::Unlink({ subject: "cr", authorised: true }), C::Unlink({ subject: "cr", authorised: false }))) else Set())

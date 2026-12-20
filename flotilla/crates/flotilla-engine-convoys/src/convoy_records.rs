@@ -620,6 +620,7 @@ fn entry(
             stalled: stalls.stall(&subject)?,
             kept_at,
             parent: seat.parent.as_ref().map(crew_of),
+            relaunches: seat.replacements,
         };
         seats.entry(work).or_default().insert(role, record);
     }

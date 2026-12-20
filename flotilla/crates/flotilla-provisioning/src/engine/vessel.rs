@@ -19,6 +19,7 @@
 //! | its environment disappeared, once realised | [`VesselStep::Lost`] | Vanish: Gone(Lost) |
 //! | it broke, once realised | [`VesselStep::Broke`] | Vanish: Gone(Failed) |
 //! | its convoy no longer needs it (the requester) | [`VesselStep::Released`] | BeginRelease, on its convoy's end; then Release |
+//! | its standing convoy relaunched its crew in place (the requester) | [`VesselStep::Replaced`] | BeginRelease, its convoy's checkouts kept; then Release |
 //!
 //! An ended launch is never provisioned again; a replacement is the work's next launch.
 
@@ -463,9 +464,13 @@ impl VesselRecords for EngineVessels {
             VesselStep::Lost { reason } => Step::Vanished { cause: VanishCause::Lost { reason: Some(reason.clone()) } },
             VesselStep::Broke { reason } => Step::Vanished { cause: VanishCause::Failed { reason: reason.clone() } },
             VesselStep::Released => {
-                if !self.begin_release(name)? {
+                if !self.begin_release(name, true)? {
                     return self.get(name, None)?.ok_or_else(|| format!("vessel {name} is not held here"));
                 }
+                Step::Released
+            }
+            VesselStep::Replaced => {
+                self.begin_release(name, false)?;
                 Step::Released
             }
         };
@@ -476,9 +481,11 @@ impl VesselRecords for EngineVessels {
 
 impl EngineVessels {
     /// Decides `name`'s release, on its convoy's end as its requester judged it: the convoy, read
-    /// where this store holds it, is the evidence, and the checkouts held for the convoy must be
-    /// gone first. A vessel already releasing is left so. False while it waits for those checkouts.
-    fn begin_release(&self, name: &str) -> Result<bool, String> {
+    /// where this store holds it, is the evidence, and, when `checkouts` (its convoy ended), the
+    /// checkouts held for the convoy must be gone first; a launch its standing convoy replaced in
+    /// place leaves them to its next launch (#4957). A vessel already releasing is left so. False
+    /// while it waits for those checkouts.
+    fn begin_release(&self, name: &str, wait_for_checkouts: bool) -> Result<bool, String> {
         let held =
             self.lifecycles.get(name).map_err(|error| error.to_string())?.ok_or_else(|| format!("vessel {name} is not held here"))?;
         if held.state().releasing() || !held.state().live() {
@@ -493,7 +500,8 @@ impl EngineVessels {
                 let convoy = Identity { kind: Resource::<Convoy>::CODE, name: convoy.name.to_string(), home: convoy.home.to_string() };
                 let convoy = viewed_read(read, &convoy, &home);
                 let mut blockers = Vec::new();
-                for checkout in indexed::<CheckoutKind, _>(read, &checkouts)?.into_iter().filter(|checkout| checkout.state.live()) {
+                let held = if wait_for_checkouts { indexed::<CheckoutKind, _>(read, &checkouts)? } else { Vec::new() };
+                for checkout in held.into_iter().filter(|checkout| checkout.state.live()) {
                     let checkout = Identity { kind: Resource::<Lifecycle<CheckoutKind>>::CODE, name: checkout.name, home: checkout.home };
                     blockers.push(viewed_read(read, &checkout, &home));
                 }
