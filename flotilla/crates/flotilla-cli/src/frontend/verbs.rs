@@ -35,6 +35,26 @@ pub fn operator_on_this_host(remote: bool, crew_role: Option<&str>, environment_
     !remote && crew_role.is_none_or(|role| role.trim().is_empty()) && !environment_socket
 }
 
+/// The parameters `flotilla verb run` was given, each `--name value` or `--name=value`, as text;
+/// a dash in a name is an underscore, as a verb's parameter names are spelled.
+pub fn flag_params(flags: &[String]) -> Result<Map<String, Value>, String> {
+    let mut params = Map::new();
+    let mut flags = flags.iter();
+    while let Some(flag) = flags.next() {
+        let Some(named) = flag.strip_prefix("--").filter(|named| !named.is_empty()) else {
+            return Err(format!("`{flag}` is not a `--name value` parameter"));
+        };
+        let (name, value) = match named.split_once('=') {
+            Some((name, value)) => (name, value.to_owned()),
+            None => (named, flags.next().ok_or_else(|| format!("`--{named}` has no value"))?.clone()),
+        };
+        if params.insert(name.replace('-', "_"), Value::String(value)).is_some() {
+            return Err(format!("`--{name}` is given twice"));
+        }
+    }
+    Ok(params)
+}
+
 /// The invocation of `verb` on `subject`, with a fresh id.
 pub fn invocation(subject: String, params: Map<String, Value>) -> Invocation {
     Invocation { invocation: uuid::Uuid::new_v4().to_string(), subjects: vec![subject], params }
@@ -63,6 +83,24 @@ pub fn value(action: &CommandAction, invoked: Invoked) -> CommandValue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Behaviour: `verb run`'s trailing flags are the verb's text parameters, in either spelling,
+    // a dash in a name read as an underscore; a bare word, a missing value or a repeat is refused.
+    #[test]
+    fn verb_run_flags_are_text_parameters() {
+        let flags = |text: &[&str]| flag_params(&text.iter().map(|flag| (*flag).to_owned()).collect::<Vec<_>>());
+        assert_eq!(
+            flags(&["--brief", "find X; report file:line", "--needs=container-runtime", "--max-items", "-1"]),
+            Ok(Map::from_iter([
+                ("brief".into(), json!("find X; report file:line")),
+                ("needs".into(), json!("container-runtime")),
+                ("max_items".into(), json!("-1")),
+            ]))
+        );
+        assert!(flags(&["brief"]).is_err());
+        assert!(flags(&["--brief"]).is_err());
+        assert!(flags(&["--brief", "a", "--brief=b"]).is_err());
+    }
 
     // Behaviour: `convoy abandon` and `convoy resume --prompt` are the convoy verbs on the
     // convoy the CLI names; `--reopen`, `--withdraw` and any other command keep the command route.

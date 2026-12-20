@@ -104,7 +104,7 @@ pub struct ParamDeclaration {
 /// A native verb's signature.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerbDeclaration {
-    /// `<subject kind>.<verb>`, stable across wire changes.
+    /// `<subject kind>.<verb>` (a create verb: `<result kind>.<verb>`), stable across wire changes.
     pub name: &'static str,
     /// The ADR 0066 address kind the verb acts on.
     pub subject: Kind,

@@ -472,6 +472,15 @@ pub fn submission(
             let address = artifact_address(convoy, producer, OldKind::DecisionLedger.as_str(), convoy)?;
             Ok((address, submission.metadata.get("digest").cloned().unwrap_or_default()))
         }
+        // A report addresses the artifact by the slot it was put under: crew submission stamps
+        // its producer and subject (#4968).
+        OldKind::Report => {
+            let producer = submission.metadata.get("producer").map(String::as_str).unwrap_or(role);
+            let about = submission.metadata.get("about").ok_or("a report submission names no artifact subject")?;
+            let address = artifact_address(convoy, producer, OldKind::Report.as_str(), about)?;
+            Ok((address, submission.metadata.get("digest").cloned().unwrap_or_default()))
+        }
+        OldKind::Unknown => Err("a promise kind this build does not know cannot be submitted here".to_owned()),
     }
 }
 

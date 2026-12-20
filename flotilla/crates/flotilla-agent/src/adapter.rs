@@ -32,6 +32,7 @@ const BUILTIN_CREW_BRIEF_TEMPLATE: &str = include_str!("adapter/templates/crew.m
 const BUILTIN_INTERACTIVE_SESSION_BRIEF_TEMPLATE: &str = include_str!("adapter/templates/interactive-session.md");
 const BUILTIN_DIFF_REVIEW_BRIEF_TEMPLATE: &str = include_str!("adapter/templates/diff-review.md");
 const BUILTIN_SHEPHERD_BRIEF_TEMPLATE: &str = include_str!("adapter/templates/shepherd.md");
+const BUILTIN_TASK_BRIEF_TEMPLATE: &str = include_str!("adapter/templates/task.md");
 const BUILTIN_FORK_STANCE_BRIEF_LAYER: &str = include_str!("adapter/templates/fork-stance.md");
 const BRIEF_TEMPLATE_DIR: &str = "brief-templates";
 
@@ -131,6 +132,7 @@ impl CrewBriefTemplateResolver {
             "interactive-session" => "interactive-session.md",
             "diff-review" => "diff-review.md",
             "shepherd" => "shepherd.md",
+            "task" => "task.md",
             other => other,
         };
         let mut overrides = Vec::new();
@@ -325,12 +327,15 @@ fn render_crew_brief_template(options: &CrewBriefRenderOptions, context: &CrewBr
         .map_err(|err| format!("load built-in diff-review brief template: {err}"))?;
     env.add_template(BUILTIN_SHEPHERD_BRIEF_TEMPLATE_NAME, BUILTIN_SHEPHERD_BRIEF_TEMPLATE)
         .map_err(|err| format!("load built-in shepherd brief template: {err}"))?;
+    env.add_template(BUILTIN_TASK_BRIEF_TEMPLATE_NAME, BUILTIN_TASK_BRIEF_TEMPLATE)
+        .map_err(|err| format!("load built-in task brief template: {err}"))?;
     let mut skip_overrides = 0;
     let mut current_template = match options.template.as_str() {
         DEFAULT_CREW_BRIEF_TEMPLATE => BUILTIN_CREW_BRIEF_TEMPLATE_NAME.to_string(),
         "interactive-session" | "interactive-session.md" => BUILTIN_INTERACTIVE_SESSION_BRIEF_TEMPLATE_NAME.to_string(),
         "diff-review" | "diff-review.md" => BUILTIN_DIFF_REVIEW_BRIEF_TEMPLATE_NAME.to_string(),
         "shepherd" | "shepherd.md" => BUILTIN_SHEPHERD_BRIEF_TEMPLATE_NAME.to_string(),
+        "task" | "task.md" => BUILTIN_TASK_BRIEF_TEMPLATE_NAME.to_string(),
         custom if !options.overrides.is_empty() => {
             let first = &options.overrides[0];
             if is_block_only_override(&first.source) {
@@ -373,6 +378,7 @@ const BUILTIN_CREW_BRIEF_TEMPLATE_NAME: &str = "builtin/crew.md";
 const BUILTIN_INTERACTIVE_SESSION_BRIEF_TEMPLATE_NAME: &str = "builtin/interactive-session.md";
 const BUILTIN_DIFF_REVIEW_BRIEF_TEMPLATE_NAME: &str = "builtin/diff-review.md";
 const BUILTIN_SHEPHERD_BRIEF_TEMPLATE_NAME: &str = "builtin/shepherd.md";
+const BUILTIN_TASK_BRIEF_TEMPLATE_NAME: &str = "builtin/task.md";
 
 fn layered_override_source(parent: &str, source: &str) -> String {
     if !is_block_only_override(source) {
@@ -2083,6 +2089,27 @@ mod tests {
         assert!(brief.contains("Never use unauthenticated or anonymous GitHub API requests"));
         assert!(!brief.contains("wait-for-checks"));
         assert!(!brief.contains("No assignment was provided"));
+    }
+
+    // Behaviour (#4968): a task's brief tells its crew to put a Markdown report and submit it to
+    // its `report` promise, and asks for no pull request.
+    #[test]
+    fn a_task_brief_delivers_a_report_not_a_pull_request() {
+        let options = CrewBriefRenderOptions { template: "task".into(), ..CrewBriefRenderOptions::default() };
+        let brief = build_crew_brief_with_options(
+            &TerminalCrewContext { namespace: "flotilla".into(), convoy: "find-x".into(), vessel_ref: "find-x-work".into() },
+            "work",
+            "worker",
+            CrewAssignment::Prompt("Find where X is decided."),
+            &[CrewBriefMember { role: "worker".into(), state: "active".into(), is_agent: true, vessel: None }],
+            &options,
+        )
+        .expect("render the task brief")
+        .content;
+        assert!(brief.contains("flotilla artifact put --kind report"), "{brief}");
+        assert!(brief.contains("flotilla crew submit --kind report"), "{brief}");
+        assert!(!brief.contains("flotilla crew submit --kind pr"), "{brief}");
+        assert!(brief.contains("Find where X is decided."), "{brief}");
     }
 
     #[test]

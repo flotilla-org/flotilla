@@ -18,3 +18,8 @@
   params:
     vessel:
       pick_where: convoy == row.subject
+- verb: convoy.start
+  label: Start convoy
+  help: Start a convoy in the project from a brief
+  key: s
+  picks: one
