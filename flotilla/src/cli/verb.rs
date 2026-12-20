@@ -2,10 +2,9 @@
 //! this host's daemon, as an operator, and prints each subject's outcome.
 use color_eyre::{eyre::eyre, Result};
 use flotilla_cli::cli::args::{Cli, VerbSubCommand};
-use flotilla_protocol::{
-    output::OutputFormat,
-    verbs::{Invocation, Invoked, Status},
-};
+#[cfg(unix)]
+use flotilla_protocol::verbs::{Invoked, Status};
+use flotilla_protocol::{output::OutputFormat, verbs::Invocation};
 
 pub(crate) async fn run_verb_command(cli: &Cli, command: VerbSubCommand, format: OutputFormat) -> Result<()> {
     let VerbSubCommand::Run { verb, subjects, invocation, params } = command;
