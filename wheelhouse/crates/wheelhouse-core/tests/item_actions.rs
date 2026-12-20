@@ -9,7 +9,7 @@ use common::{entity, patch, text, update, Feed, PROVIDER};
 use wheelhouse_core::host::PaneObservation;
 use wheelhouse_core::item_actions::{best_workspace, item_actions, Best, Held, ItemAction, Opening, Role, SourceVerb};
 use wheelhouse_core::sidebar::{HostEffect, Intent, IntentReceipt, Workspace};
-use wheelhouse_core::subject_source::{subject_id, SubjectVerb};
+use wheelhouse_core::subject_source::SubjectVerb;
 use wheelhouse_core::{tab_workspace_id, EntityRef, MetadataPatch, MetadataTarget, PaneTarget, Sidebar, WorkspaceId};
 
 const DAILY_DRIVER: &str = include_str!("../../../data/sidebar/daily-driver.kdl");
@@ -226,19 +226,33 @@ fn activating_a_session_whose_pane_only_a_convoy_holds_opens_its_home() {
 }
 
 #[test]
-fn opening_in_a_split_runs_the_items_primary() {
+fn opening_in_a_split_runs_the_items_primary_open_or_not() {
     let mut sidebar = sidebar(&[TERMINAL]);
-    let opened = effects(&mut sidebar, Intent::OpenInSplit { entity: subject(TERMINAL) });
-    assert!(
-        matches!(&opened[..], [HostEffect::OpenInSplit { entity, recipe: Some(recipe), .. }] if *entity == subject(TERMINAL) && recipe == "true"),
-        "{opened:?}"
-    );
+    let split = |sidebar: &mut Sidebar| {
+        let opened = effects(sidebar, Intent::OpenInSplit { entity: subject(TERMINAL) });
+        assert!(
+            matches!(&opened[..], [HostEffect::OpenInSplit { entity, recipe: Some(recipe), .. }] if *entity == subject(TERMINAL) && recipe == "true"),
+            "{opened:?}"
+        );
+    };
+    split(&mut sidebar);
+    // Once it has a workspace of its own, it still opens in a split.
+    let opened = effects(&mut sidebar, Intent::Activate { entity: subject(TERMINAL) });
+    let [HostEffect::Materialize { request_id, .. }] = opened[..] else { panic!("{opened:?}") };
+    let workspace = tab_workspace_id(1);
+    sidebar.complete(request_id, Ok(Some(workspace)));
+    sidebar.observe(vec![Workspace { id: workspace, position: 0, name: "t".into(), selected: true }], vec![]);
+    let again = effects(&mut sidebar, Intent::Activate { entity: subject(TERMINAL) });
+    let [HostEffect::Focus { request_id, workspace_id }] = again[..] else { panic!("it is open: {again:?}") };
+    assert_eq!(workspace_id, workspace);
+    sidebar.complete(request_id, Ok(Some(workspace)));
+    split(&mut sidebar);
 }
 
 #[test]
 fn a_subjects_item_actions_come_from_its_kind_and_the_verbs_it_offers() {
     let sidebar = sidebar(&[TERMINAL]);
-    let actions = sidebar.subject_actions(subject_id(&subject(TERMINAL))).expect("a subject");
+    let actions = sidebar.entity_actions(&subject(TERMINAL));
     assert_eq!(actions.primary().action, ItemAction::Open(Opening::Best));
     // Activate is the subject's Open; a terminal with no URL, no failure and
     // no end offers no other verb.

@@ -450,14 +450,8 @@ impl Sidebar {
         (SubjectVerb::ALL.into_iter()).filter(|verb| self.offers(entity, *verb)).collect()
     }
 
-    /// Subject `id`'s Item Actions: its kind's, then the verbs it offers
-    /// now. Built when asked, as a menu opens or a row is activated.
-    pub fn subject_actions(&self, id: ItemId) -> Option<ItemActions<SubjectVerb>> {
-        let entity = self.subjects().entity(id)?;
-        Some(self.entity_actions(entity))
-    }
-
-    /// `entity`'s Item Actions, as [`Sidebar::subject_actions`] gives them.
+    /// `entity`'s Item Actions: its kind's, then the verbs it offers now.
+    /// Built when asked, as a card or menu opens.
     pub fn entity_actions(&self, entity: &EntityRef) -> ItemActions<SubjectVerb> {
         let verbs = (SubjectVerb::ALL.into_iter()).filter(|verb| self.offers(entity, *verb)).filter_map(SubjectVerb::source_verb);
         item_actions(subject_kind(entity), verbs)

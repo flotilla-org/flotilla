@@ -110,9 +110,9 @@ fn kind_openings(_kind: &str) -> &'static [(Opening, Role)] {
 
 /// The primary action of an item of `kind`, without building the others:
 /// for a host that draws many items and builds the rest when one is asked.
-pub fn primary_action<V>(kind: &str) -> ItemAction<V> {
-    let opening = kind_openings(kind).iter().find(|(_, role)| *role == Role::Primary).map_or(Opening::Best, |(opening, _)| *opening);
-    ItemAction::Open(opening)
+/// Open, for every kind: no kind's openings override it yet (#966).
+pub fn primary_action<V>(_kind: &str) -> ItemAction<V> {
+    ItemAction::Open(Opening::Best)
 }
 
 /// The Item Actions of an item of `kind` whose Item Source offers `verbs`:

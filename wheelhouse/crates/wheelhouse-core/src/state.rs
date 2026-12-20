@@ -5012,10 +5012,17 @@ impl ControllerState {
         best_workspace(item, &held)
     }
 
-    /// What opening `subject` in a split runs: its latent workspace's primary
-    /// recipe and directory.
-    pub fn split_opening(&self, subject: &EntityRef) -> Option<MaterializeLatentRequest> {
-        self.latent_tabs().into_iter().find(|latent| latent.entity == *subject).and_then(|latent| latent.materialize_request())
+    /// What opening `subject` in a split runs, open already or not: its
+    /// primary recipe (none while its provider hasn't said) and directory.
+    /// `None` for a subject with nothing to open.
+    pub fn split_opening(&self, subject: &EntityRef) -> Option<(Option<String>, Option<String>)> {
+        let entities = self.catalog_entities();
+        let entity = entities.iter().find(|entity| &entity.entity == subject)?;
+        let recipe = materialize_recipe(&entity.facts).map(str::to_owned);
+        if recipe.is_none() && !self.opens_workspace(&subject.kind) {
+            return None;
+        }
+        Some((recipe, metadata_entry_text(&entity.facts, KEY_CHECKOUT_PATH).map(str::to_owned)))
     }
 
     pub fn activation_for_entity(&self, subject: &EntityRef) -> Option<EntityActivation> {

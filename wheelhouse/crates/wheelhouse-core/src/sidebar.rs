@@ -2046,26 +2046,23 @@ impl Sidebar {
             return Ok(vec![]);
         }
         if opening == Opening::InSplit {
-            let request = self.state.split_opening(&entity).ok_or("nothing to open in a split")?;
-            let recipe = request.recipe.filter(|_| !self.state.primary_is_direct(&entity));
-            return Ok(vec![HostEffect::OpenInSplit { entity, recipe, cwd: request.checkout_path }]);
+            let (recipe, cwd) = self.state.split_opening(&entity).ok_or("nothing to open in a split")?;
+            let recipe = recipe.filter(|_| !self.state.primary_is_direct(&entity));
+            return Ok(vec![HostEffect::OpenInSplit { entity, recipe, cwd }]);
         }
-        if opening == Opening::Best {
-            if let Best::Focus(workspace_id) = self.state.best_workspace(&entity) {
-                if self.errors.remove(&entity).is_some() {
-                    self.invalidate();
-                }
-                let request_id = self.request_id();
-                self.pending.insert(request_id, Pending::Focus(entity));
-                self.invalidate();
-                return Ok(vec![HostEffect::Focus { request_id, workspace_id }]);
-            }
-        }
-        let activation = self.state.activation_for_entity(&entity);
+        let best = match opening {
+            Opening::Best => self.state.best_workspace(&entity),
+            _ => Best::Home,
+        };
+        let activation = match best {
+            Best::Focus(_) => None,
+            Best::Home => self.state.activation_for_entity(&entity),
+        };
         // Refusal comes before any change, so a refused intent leaves
         // the error badge and the revision as they were.
-        let focus = match &activation {
-            Some(EntityActivation::FocusTab { position }) => {
+        let focus = match (best, &activation) {
+            (Best::Focus(workspace_id), _) => Some(workspace_id),
+            (_, Some(EntityActivation::FocusTab { position })) => {
                 Some(self.state.workspaces().iter().find(|w| w.position == *position).ok_or("workspace disappeared")?.tab_id)
             }
             _ => None,
@@ -2073,14 +2070,13 @@ impl Sidebar {
         if self.errors.remove(&entity).is_some() {
             self.invalidate();
         }
-        let effect = match activation {
-            Some(EntityActivation::FocusTab { .. }) => {
-                let workspace_id = focus.expect("resolved above");
+        let effect = match (focus, activation) {
+            (Some(workspace_id), _) => {
                 let request_id = self.request_id();
                 self.pending.insert(request_id, Pending::Focus(entity));
                 HostEffect::Focus { request_id, workspace_id }
             }
-            Some(EntityActivation::Materialize(request)) => {
+            (None, Some(EntityActivation::Materialize(request))) => {
                 if !self.state.begin_latent_materialization(&request) {
                     return Ok(vec![]);
                 }
@@ -2105,7 +2101,7 @@ impl Sidebar {
                 self.pending.insert(request_id, Pending::Materialize(entity, request));
                 effect
             }
-            None => {
+            (None, _) => {
                 // An opening presentation may be awaiting its first observation.
                 if self.state.entity_is_opening(&entity) {
                     return Ok(vec![]);
