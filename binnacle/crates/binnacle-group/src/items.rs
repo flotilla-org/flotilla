@@ -328,6 +328,17 @@ pub enum GroupBy {
         several: Several,
         missing: Missing,
     },
+    /// A categorical field with an explicit ascending key order. Listed
+    /// values precede unlisted values, which keep their ordinary key order.
+    /// The earliest listed value wins for Several::First regardless of
+    /// display direction. With none listed the source's first value wins.
+    /// Duplicate ranks use the first occurrence. Group keys stay unchanged.
+    OrderedField {
+        field: Key,
+        several: Several,
+        missing: Missing,
+        order: std::sync::Arc<[Value]>,
+    },
     /// The item the relation held in field `relation` refers it to: its
     /// parent, under a Parent relation. Each item has one, so there is no
     /// policy for several. Consecutive levels on the same relation follow
