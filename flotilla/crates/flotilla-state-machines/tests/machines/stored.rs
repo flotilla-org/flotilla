@@ -450,6 +450,13 @@ fn convoy_and_awaiting_reply_round_trip() {
             ("frontier".into(), flotilla_state_machines::machines::convoy::FeatureSource::Dispatcher),
         ]
         .into(),
+        title: Some("CI watcher".into()),
+        started_by: Some(flotilla_state_machines::machines::agent_session::StartedBy {
+            harness: "claude-code".into(),
+            thread: "t1".into(),
+            call: Some("toolu_1".into()),
+            session: project(),
+        }),
     };
     let state = State::new(
         ConvoyState::Abandoned { retired_duties: BTreeSet::from([DutyId(0)]), cause: AbandonCause::Operator, reason: "decision".into() },

@@ -5,8 +5,8 @@ Kind tables only; the shared tables are in `fixtures.sql`.
 | Table | Role | Columns | From enum expansion | Child tables | Indexes |
 |---|---|--:|---|---|---|
 | `awaiting_reply` | root | 15 | – | – | `open_by_sender` (sender), `open_by_subject` (subject), `by_message` (message), `deadline` (deadline) |
-| `agent_session` | root | 16 | – | – | `by_convoy` (convoy), `by_vessel` (vessel) |
-| `convoy` | root | 15 | – | `convoy_subjects` (records), `convoy_branches` (records), `convoy_duties` (child), `convoy_seats` (records), `convoy_promises` (records), `convoy_features` (child), `convoy_retired_duties` (state data) | `unretired` (state_since), `open_by_project` (project), `open_by_role` (project, role), `by_launch` (project, launch_of, launch) |
+| `agent_session` | root | 20 | – | – | `by_convoy` (convoy), `by_vessel` (vessel) |
+| `convoy` | root | 20 | – | `convoy_subjects` (records), `convoy_branches` (records), `convoy_duties` (child), `convoy_seats` (records), `convoy_promises` (records), `convoy_features` (child), `convoy_retired_duties` (state data) | `unretired` (state_since), `open_by_project` (project), `open_by_role` (project, role), `by_launch` (project, launch_of, launch) |
 | `convoy_subjects` | records | 6 | – | – | `by_subject` (subject) |
 | `convoy_branches` | records | 5 | – | – | `by_branch` (repository, branch) |
 | `convoy_duties` | child | 6 | 1: `scope` 1 | `convoy_duties_scope_promises` (child) | – |
@@ -58,10 +58,12 @@ Interned column domains:
 | `awaiting_reply` | `subject` | `ad` |
 | `awaiting_reply` | `kind` | `ak` |
 | `agent_session` | `role` | `rl` |
+| `agent_session` | `started_by_session` | `ad` |
 | `convoy` | `launch_of` | `ln` |
 | `convoy` | `role` | `rl` |
 | `convoy` | `workflow_ref` | `wf` |
 | `convoy` | `project` | `ad` |
+| `convoy` | `started_by_session` | `ad` |
 | `convoy_subjects` | `subject` | `ad` |
 | `convoy_branches` | `repository` | `rp` |
 | `convoy_branches` | `branch` | `br` |

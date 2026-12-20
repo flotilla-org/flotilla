@@ -136,6 +136,8 @@ pub fn spec(tc: &TestCase, pick: Pick) -> ConvoySpec {
         features: map(tc, pick.nth(7), 2, |pick, n| {
             (Text::from(format!("{}{n}", name(tc))), code_enum(tc, pick, &[FeatureSource::Label, FeatureSource::Dispatcher]))
         }),
+        title: pick.nth(8).some(tc, SHAPES / 2).then(|| text(tc)).map(Text::from),
+        started_by: super::agent_session::started_by(tc, pick.nth(9)),
     }
 }
 
@@ -216,6 +218,8 @@ pub fn linking(subjects: impl IntoIterator<Item = flotilla_schema::Address>) -> 
         seats,
         promises,
         features: BTreeMap::new(),
+        title: None,
+        started_by: None,
     };
     let open = ConvoyState::Open { retired_duties: BTreeSet::new() };
     resource(spec, State::new(open, Timestamp(0)))

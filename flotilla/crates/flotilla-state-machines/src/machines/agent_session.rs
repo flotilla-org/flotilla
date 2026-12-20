@@ -15,7 +15,7 @@
 
 use std::collections::BTreeSet;
 
-use flotilla_schema::{Described, Part, Reach, Stored, Text, Timestamp};
+use flotilla_schema::{Address, Described, Part, Reach, Stored, Text, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -407,6 +407,25 @@ pub struct Identify {
     pub thread_id: String,
 }
 
+/// The thread and tool call that started a convoy or a session (#4959): the harness thread that
+/// asked, as session logs key it (a `StreamKey`: `harness` and `thread`), the tool call within it
+/// when a tool call asked, and the starter's own session, for routing and listing. Fearnought's
+/// `parent` on a subagent's run names a child thread the same way, so a child thread, a seat's
+/// session and a convoy are linked by one shape. Absent when a person or an ensure started it.
+/// Set at creation and never changed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Stored)]
+pub struct StartedBy {
+    /// The starting thread's harness, as its `StreamKey` names it.
+    pub harness: Text,
+    /// The starting thread's id within its harness.
+    pub thread: Text,
+    /// The tool call that started it; absent when a typed command did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<Text>,
+    /// The starter's AgentSession, by address.
+    pub session: Address,
+}
+
 /// The session's name is its identity (kind code `as`). It acts for a role of its convoy, maybe
 /// on a vessel. Identity removal checks every reference column, so each has an index.
 #[derive(Clone, Debug, PartialEq, Eq, Default, Stored)]
@@ -424,6 +443,10 @@ pub struct AgentSessionSpec {
     /// None only on a session an older build created.
     #[store(intern = "rl")]
     pub role: Option<Text>,
+    /// The session and thread that asked for this session's seat (#4959): absent when a person or
+    /// an ensure did, and on a session an older build created.
+    #[store(flatten)]
+    pub started_by: Option<StartedBy>,
 }
 
 /// What a session is created with: every new session has its convoy and role.
@@ -609,7 +632,10 @@ impl Machine for AgentSession {
         _: &mut Admission<'_, AgentSession>,
         AgentSessionRequest { convoy, role, vessel }: AgentSessionRequest,
     ) -> Result<(AgentSessionSpec, AgentSessionState), AgentSessionRefusal> {
-        Ok((AgentSessionSpec { convoy: Some(convoy), vessel, role: Some(role.into()) }, AgentSessionState::live(Channel::Detached)))
+        Ok((
+            AgentSessionSpec { convoy: Some(convoy), vessel, role: Some(role.into()), started_by: None },
+            AgentSessionState::live(Channel::Detached),
+        ))
     }
 }
 

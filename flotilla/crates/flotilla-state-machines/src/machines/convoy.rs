@@ -48,6 +48,7 @@ use flotilla_schema::{
 };
 use serde::{Deserialize, Serialize};
 
+use super::agent_session::StartedBy;
 use crate::{
     edges, states, Admission, EdgeDef, Ended, Handle, Kind, Machine, MachineDef, RecordWrite, Ref, Resource, Source, StoredWrite, Table,
     Version, WrongState,
@@ -456,6 +457,16 @@ pub struct ConvoySpec {
     #[store(child)]
     #[serde(default)]
     pub features: BTreeMap<Text, FeatureSource>,
+    /// What people call the convoy (#4959): set at start and changed in place by a rename; the
+    /// name and address never change. Readers show the name when it is absent. Additive: absent
+    /// on a launch an older build admitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<Text>,
+    /// The session and thread that started the convoy (#4959), fixed at admission: absent when a
+    /// person or an ensure started it, and on a launch an older build admitted.
+    #[store(flatten)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by: Option<StartedBy>,
 }
 
 states! {
@@ -1345,6 +1356,9 @@ impl Machine for Convoy {
             seats: Records::new(),
             promises: Records::new(),
             features: request.features.into_iter().map(|(name, source)| (name.into(), source)).collect(),
+            // #4959: admission writes neither until the schema look-over approves its readers and writers.
+            title: None,
+            started_by: None,
         };
         for branch in request.branches {
             spec.branches.append(0, branch).expect("a request holds fewer than 2^32 branches");
