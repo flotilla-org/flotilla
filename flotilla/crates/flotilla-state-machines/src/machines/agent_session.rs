@@ -415,7 +415,8 @@ pub struct Identify {
 /// Set at creation and never changed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Stored)]
 pub struct StartedBy {
-    /// The starting thread's harness, as its `StreamKey` names it.
+    /// The starting thread's harness, as its `StreamKey` names it, interned (domain `hn`).
+    #[store(intern = "hn")]
     pub harness: Text,
     /// The starting thread's id within its harness.
     pub thread: Text,

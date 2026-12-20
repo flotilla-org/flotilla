@@ -35,6 +35,7 @@ Interned column domains:
 | `convoy` | `role` | `rl` |
 | `convoy` | `workflow_ref` | `wf` |
 | `convoy` | `project` | `ad` |
+| `convoy` | `started_by_harness` | `hn` |
 | `convoy` | `started_by_session` | `ad` |
 | `convoy_subjects` | `subject` | `ad` |
 | `convoy_branches` | `repository` | `rp` |
