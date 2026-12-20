@@ -447,6 +447,19 @@ impl RemoteCommandRouter {
         ))
     }
 
+    /// Runs `command` for `caller` at its home, here or through that home's front door, and awaits
+    /// its outcome. `Err` is why it came to no outcome.
+    pub(super) async fn run_at_home(&self, mut command: Command, caller: CommandCaller) -> Result<CommandValue, String> {
+        let route = match self.route(&mut command).await {
+            Ok(route) => route,
+            Err(message) => return Ok(CommandValue::Error { message }),
+        };
+        if route.home == *self.daemon.node_id() {
+            return self.run_here(command, caller).await;
+        }
+        self.call(&route, command, Some(caller), &mut |_| {}).await.map_err(String::from)
+    }
+
     /// Runs `command` here for `caller` and awaits its outcome. A command whose home is elsewhere
     /// is refused, naming that home: it is not passed on. `Err` is why it came to no outcome.
     pub(super) async fn run_here(&self, mut command: Command, caller: CommandCaller) -> Result<CommandValue, String> {

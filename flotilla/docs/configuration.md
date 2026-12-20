@@ -581,6 +581,44 @@ WebSocket first and uses long polling if the upgrade is unavailable. A healthy
 connection slows change-request polling to a 15-minute backstop; disconnects
 and retention gaps trigger a full refresh of locally owned demanded subjects.
 
+## Pushes to a person
+
+When a Message addressed to a person is admitted (a crew's question, an escalated
+stall, an approval), the host publishes one ntfy notification for it on that
+person's topic. Configure it in the person's home host's
+`~/.config/flotilla/daemon.toml`:
+
+```toml
+[[notify.ntfy]]
+person = "person:robert"
+url = "https://ntfy.lab.flotilla.work"
+topic = "robert-attention"
+token_file = "~/.config/flotilla/ntfy-robert-token"
+```
+
+`person` names the person as `person:<name>`. Their Messages are those waiting
+in a person role's inbox whose charter declares `principal:<name>` holds it, and
+those in the fleet's `role:operator` inbox, which one person holds. The token file
+holds one ntfy publishing token for the topic and is read on each publish; keep
+it readable only by the daemon's account. It is never staged to crews.
+`~/.config/flotilla/` paths are under the daemon's config directory, other `~/`
+paths under the home directory, and relative paths under the config directory.
+
+Each notification is titled with the conversation's name (the Message's sender),
+carries the Message's first lines, and links to
+`https://flotilla.work/<message address>`. A Message pushes once: the host keeps
+the addresses it pushed under its state directory (`notify/`) while they wait,
+so a restart pushes nothing again. An answered or acknowledged Message sends
+nothing more; a question that replaces it is a new Message and pushes once. A
+publish ntfy refuses is retried with backoff. The host pushes for every home it
+follows, so configure a person's topic on one host only.
+
+The daemon's HTTP router serves the answer page at
+`/answer/<message address>`: the waiting Message and a reply box. Posting the
+reply answers the Message as `flotilla message answer` does, at the Message's
+home. Only the user reaches it (the main socket, a bearer token or a browser
+session from `/login`).
+
 ## Credential health
 
 Each daemon's heartbeat probes expiry metadata for held credential material
