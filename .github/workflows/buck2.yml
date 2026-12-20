@@ -206,6 +206,10 @@ jobs:
     if: needs.select.outputs.windows == 'true'
     runs-on: windows-2022
     timeout-minutes: 120
+    env:
+      # Git Bash rewrites a leading // as a Windows path, so `//wheelhouse:...`
+      # reached Buck2 as `/wheelhouse:...`.
+      MSYS_NO_PATHCONV: "1"
     steps:
       # LF in the working tree, as Buck's generators write it, so the committed
       # generated sources compare byte for byte.
