@@ -10,6 +10,8 @@ use std::{
     ptr,
     sync::atomic::{AtomicU64, Ordering},
 };
+use wheelhouse_core::item_actions::{primary_action, ItemAction};
+use wheelhouse_core::subject_source::{subject_kind, SubjectVerb};
 use wheelhouse_core::{
     detail::{DetailCard, DetailField},
     host::PaneObservation,
@@ -714,6 +716,9 @@ pub const WHEELHOUSE_EFFECT_OPEN_WORKSPACE: u32 = 5;
 pub const WHEELHOUSE_EFFECT_CLOSE_WORKSPACE: u32 = 6;
 /// Show workspace_id, after a close; needs no completion.
 pub const WHEELHOUSE_EFFECT_SHOW_WORKSPACE: u32 = 7;
+/// Open entity's primary in a split of the workspace shown: run recipe
+/// (empty for none yet) in cwd when has_cwd; needs no completion.
+pub const WHEELHOUSE_EFFECT_OPEN_IN_SPLIT: u32 = 8;
 
 /// A placement key as hosts see it ([`PlacementKey::encode`]).
 pub(crate) fn encode_key(key: &PlacementKey) -> String {
@@ -874,9 +879,13 @@ impl WheelhouseSnapshot {
     fn node(&mut self, n: &PlacementNode, parent: usize) {
         let (fields, field_count, controls, control_count) = self.content(&n.content);
         let (details, detail_count, _, _) = self.content(&n.detail);
-        let activate = self.action(Action::ActivatePlacement { key: n.key.clone() });
+        // A row's click is its subject's primary Item Action and its Copy URL
+        // a secondary one; the rest are built when a menu asks.
+        let primary = primary_action(subject_kind(&n.entity));
+        let activate = self.action(Sidebar::placement_intent(&n.key, &primary, &n.entity));
         let has_url = n.has_url;
-        let copy_url = if has_url { self.action(Action::CopySubjectUrl { entity: n.entity.clone() }) } else { NONE };
+        let copy_url =
+            if has_url { self.action(Sidebar::placement_intent(&n.key, &ItemAction::Verb(SubjectVerb::CopyUrl), &n.entity)) } else { NONE };
         let toggle = self.action(Action::TogglePlacement { key: n.key.clone() });
         let key = encode_key(&n.key);
         let (state, workspace, selected, openable) = state_view(&n.state);
@@ -1311,6 +1320,13 @@ pub unsafe extern "C" fn wheelhouse_effects_get(e: *const WheelhouseEffects, ind
         HostEffect::ShowWorkspace { workspace } => {
             v.kind = WHEELHOUSE_EFFECT_SHOW_WORKSPACE;
             v.workspace_id = (*workspace).into();
+        }
+        HostEffect::OpenInSplit { entity, recipe, cwd } => {
+            v.kind = WHEELHOUSE_EFFECT_OPEN_IN_SPLIT;
+            v.entity = EntityView::of(entity);
+            v.recipe = Text::borrowed(recipe.as_deref().unwrap_or(""));
+            v.has_cwd = cwd.is_some() as u32;
+            v.cwd = Text::borrowed(cwd.as_deref().unwrap_or_default());
         }
         HostEffect::OpenUrl { url } | HostEffect::CopyUrl { url } => {
             v.kind = if matches!(e, HostEffect::OpenUrl { .. }) { WHEELHOUSE_EFFECT_OPEN_URL } else { WHEELHOUSE_EFFECT_COPY_URL };

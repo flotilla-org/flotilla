@@ -4,16 +4,24 @@
 //! again when it isn't. Its actions are intents on its entity, applied with
 //! wheelhouse_apply_intent.
 use super::*;
+use wheelhouse_core::item_actions::{ItemAction, ItemActions};
+use wheelhouse_core::subject_source::SubjectVerb;
 
 pub struct WheelhouseCard {
     client: u64,
     revision: u64,
     now_ms: u64,
     card: DetailCard,
-    has_url: bool,
-    dismissible: bool,
+    /// Its subject's Item Actions, which its actions are.
+    actions: ItemActions<SubjectVerb>,
     /// Its entity's provider was stale when the card was taken.
     stale: bool,
+}
+
+impl WheelhouseCard {
+    fn has_verb(&self, verb: SubjectVerb) -> bool {
+        self.actions.find(&ItemAction::Verb(verb)).is_some()
+    }
 }
 
 /// A card's summary. now_ms is the core's clock when the card was taken, in
@@ -74,8 +82,7 @@ pub unsafe extern "C" fn wheelhouse_card_acquire(
                 client: h.client,
                 revision: h.sidebar.revision(),
                 now_ms: h.sidebar.now_ms(),
-                has_url: h.sidebar.subject_url(&card.entity).is_some(),
-                dismissible: h.sidebar.convoy_dismissal(&card.entity).is_some(),
+                actions: h.sidebar.entity_actions(&card.entity),
                 stale: h.sidebar.provider_is_stale(&card.entity.provider),
                 card,
             })),
@@ -107,7 +114,7 @@ pub unsafe extern "C" fn wheelhouse_card(c: *const WheelhouseCard, out: *mut Car
         entity: EntityView::of(&c.card.entity),
         label: Text::borrowed(&c.card.label),
         field_count: c.card.fields.len(),
-        has_url: c.has_url as u32,
+        has_url: c.has_verb(SubjectVerb::CopyUrl) as u32,
         now_ms: c.now_ms,
         error: Text::borrowed(c.card.error.as_deref().unwrap_or("")),
         has_workspace: c.card.workspace_id.is_some() as u32,
@@ -120,19 +127,28 @@ pub unsafe extern "C" fn wheelhouse_card(c: *const WheelhouseCard, out: *mut Car
     1
 }
 
-/// A card's action: index 0 is its primary action (intent open-url,
-/// focus-workspace, materialize-workspace or inspect; kind ACTIVATE),
-/// index 1 copies its URL (kind COPY_SUBJECT_URL; 0 when it has none),
-/// index 2 dismisses a failed convoy (kind DISMISS_CONVOY; 0 for any other).
+/// A card's action, one of its subject's Item Actions: index 0 is its
+/// primary action, Open (intent open-url, focus-workspace,
+/// materialize-workspace or inspect; kind ACTIVATE), index 1 copies its URL
+/// (kind COPY_SUBJECT_URL; 0 when it has none), index 2 dismisses a failed
+/// convoy (kind DISMISS_CONVOY; 0 for any other).
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_card_action(c: *const WheelhouseCard, index: usize, out: *mut CardActionView) -> u32 {
     let (Some(c), Some(out)) = (c.as_ref(), out.as_mut()) else {
         return 0;
     };
+    let verb = |verb: SubjectVerb| c.actions.find(&ItemAction::Verb(verb)).map(|action| action.label.as_ref());
     let (intent, label, kind) = match index {
+        // Open says what it does for this subject, as the core resolved it.
         0 => (c.card.primary_intent.as_str(), c.card.primary_label.as_str(), WHEELHOUSE_INTENT_ACTIVATE),
-        1 if c.has_url => ("copy-url", "Copy URL", WHEELHOUSE_INTENT_COPY_SUBJECT_URL),
-        2 if c.dismissible => ("dismiss-convoy", "Dismiss", WHEELHOUSE_INTENT_DISMISS_CONVOY),
+        1 => match verb(SubjectVerb::CopyUrl) {
+            Some(label) => ("copy-url", label, WHEELHOUSE_INTENT_COPY_SUBJECT_URL),
+            None => return 0,
+        },
+        2 => match verb(SubjectVerb::DismissConvoy) {
+            Some(label) => ("dismiss-convoy", label, WHEELHOUSE_INTENT_DISMISS_CONVOY),
+            None => return 0,
+        },
         _ => return 0,
     };
     *out = CardActionView { intent: Text::borrowed(intent), label: Text::borrowed(label), kind, entity: EntityView::of(&c.card.entity) };

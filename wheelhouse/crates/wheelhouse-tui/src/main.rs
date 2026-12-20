@@ -77,6 +77,7 @@ mod native {
                 HostEffect::OpenWorkspace { .. }
                 | HostEffect::CloseWorkspace { .. }
                 | HostEffect::ShowWorkspace { .. }
+                | HostEffect::OpenInSplit { .. }
                 | HostEffect::RunCommand { .. } => Err(io::Error::other("workspace lifecycle effects are not implemented")),
             }
         }
@@ -114,7 +115,8 @@ mod native {
             | HostEffect::RunCommand { .. }
             | HostEffect::OpenWorkspace { .. }
             | HostEffect::CloseWorkspace { .. }
-            | HostEffect::ShowWorkspace { .. } => None,
+            | HostEffect::ShowWorkspace { .. }
+            | HostEffect::OpenInSplit { .. } => None,
         }
     }
 
