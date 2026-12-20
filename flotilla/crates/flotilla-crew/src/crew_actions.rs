@@ -31,8 +31,8 @@ use flotilla_daemon_api::action_events::ActionEvents;
 pub trait CrewActionPort: Send + Sync {
     async fn link_convoy_subject(&self, namespace: &str, convoy_name: &str, reference: &str) -> Result<(), String>;
     async fn unlink_convoy_subject(&self, namespace: &str, convoy_name: &str, reference: &str) -> Result<(), String>;
-    /// Renames the convoy in place on behalf of `principal` (#4959): whether its title changed.
-    async fn rename_convoy(&self, namespace: &str, convoy_name: &str, title: &str, principal: &str) -> Result<bool, String>;
+    /// Renames the convoy in place on behalf of `principal` (#4959).
+    async fn rename_convoy(&self, namespace: &str, convoy_name: &str, title: &str, principal: &str) -> Result<(), String>;
 }
 
 pub struct CrewActions<'a> {
@@ -297,7 +297,7 @@ impl CrewActions<'_> {
             };
             let principal = caller.as_ref().map_or_else(|| "operator".to_owned(), ToString::to_string);
             let result = match resolve_convoy_record(self.convoys, &namespace, name).await {
-                Ok(record_name) => self.port.rename_convoy(&namespace, &record_name, title, &principal).await.map(drop),
+                Ok(record_name) => self.port.rename_convoy(&namespace, &record_name, title, &principal).await,
                 Err(error) => Err(error),
             };
             self.events.finish(id, empty_identity, result.map_or_else(|message| CommandValue::Error { message }, |()| CommandValue::Ok));

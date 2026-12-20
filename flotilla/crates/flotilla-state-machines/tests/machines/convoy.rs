@@ -584,8 +584,8 @@ fn subjects_link_unlink_and_relink() {
 }
 
 // A title is what people call a convoy (#4959): admission takes a non-empty one, a rename
-// changes it in place on an open or ended convoy, an empty title removes it, and renaming to
-// the title it has changes nothing. Its name never changes. Retired takes no rename.
+// changes it in place on an open or ended convoy, and an empty title removes it. Its name never
+// changes. (Its writer submits no rename to the title it has: the verb's idempotence.)
 #[test]
 fn a_convoy_is_renamed_in_place() {
     let title = |home: &Home<Convoy>| home.newest_launch("c", None).expect("the log reads").expect("exists").spec().title.clone();
@@ -593,12 +593,10 @@ fn a_convoy_is_renamed_in_place() {
     let mut home = convoy(ConvoyRequest { title: Some("First".into()), ..request(&[(0, PromiseSource::Template)]) });
     assert_eq!(title(&home), Some(Text::from("First")));
     assert_eq!(apply(&mut home, rename("Second", NO)), refused(ConvoyRefusal::Unauthorised));
-    assert_eq!(apply(&mut home, rename("First", YES)), refused(ConvoyRefusal::TitleUnchanged));
     apply(&mut home, rename("Second", YES)).expect("renamed");
     assert_eq!(title(&home), Some(Text::from("Second")));
     apply(&mut home, rename("", YES)).expect("untitled");
     assert_eq!(title(&home), None);
-    assert_eq!(apply(&mut home, rename("", YES)), refused(ConvoyRefusal::TitleUnchanged));
     let abandon = Abandon { by: seat("lead"), cause: AbandonCause::Failed, reason: "done".into(), authority: Ref::new(YES) };
     apply(&mut home, abandon).expect("abandoned");
     apply(&mut home, rename("Ended", YES)).expect("an ended convoy is renamed");

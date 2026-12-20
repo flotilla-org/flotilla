@@ -272,8 +272,6 @@ fn refusal_of(refusal: ConvoyRefusal) -> Value {
         ConvoyRefusal::NotEnded => "NotEnded",
         ConvoyRefusal::Held(holds) => return variant("Held", set_of(holds.iter().map(|hold| json!(hold)))),
         ConvoyRefusal::HoldsUnread => "HoldsUnread",
-        // Rename is not in the spec (#4959): no spec trace reaches it.
-        ConvoyRefusal::TitleUnchanged => "TitleUnchanged",
     };
     bare(name)
 }

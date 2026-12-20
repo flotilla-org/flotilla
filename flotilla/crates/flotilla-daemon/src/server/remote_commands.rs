@@ -190,6 +190,8 @@ impl RemoteCommandRouter {
         if route.home == *local {
             return Box::pin(self.daemon.execute_for_caller_typed(command, caller)).await;
         }
+        // The home sees this host as the caller, so the caller's starter is stamped here (#4959).
+        let command = self.daemon.with_starter(command, caller.as_ref()).await;
         Ok(Box::pin(self.follow_at_home(command, caller, route)).await)
     }
 

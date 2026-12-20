@@ -531,16 +531,6 @@ pub fn register_subjects(registry: &mut VerbRegistry) -> Result<(), Duplicate> {
     })
 }
 
-/// A starter as the resource API and commands carry it (#4959).
-pub fn wire_started_by(started_by: &StartedBy) -> flotilla_protocol::StartedBy {
-    flotilla_protocol::StartedBy {
-        harness: started_by.harness.to_string(),
-        thread: started_by.thread.to_string(),
-        call: started_by.call.as_ref().map(ToString::to_string),
-        session: started_by.session.to_string(),
-    }
-}
-
 /// Session `name`'s address, as role `role`'s in convoy `convoy` at `home`.
 pub fn session_address(home: &str, convoy: &str, role: &str, name: &str) -> Option<Address> {
     Address::root(AddressKind::Host, home)

@@ -625,15 +625,16 @@ impl EngineConvoys for ConvoyEngine {
         .await
     }
 
-    async fn rename(&self, convoy: &ResourceObject<OldConvoy>, title: &str, principal: &str) -> Result<bool, String> {
+    async fn rename(&self, convoy: &ResourceObject<OldConvoy>, title: &str, principal: &str) -> Result<(), String> {
         let (name, by, title) = (map::engine_name(convoy)?, operator(principal), title.trim().to_owned());
         self.edit(convoy, move |current, world| {
             let rename = Rename { title: title.clone(), by: by.clone(), authority: Ref::new(input(&name, "rename")) };
+            // Renaming to the title it has writes nothing, so a repeat is done again.
             if current.spec().title == rename.titled() {
-                return Ok((Vec::new(), false));
+                return Ok((Vec::new(), ()));
             }
             world.authority.put(&rename.authority, true);
-            Ok((vec![rename.into()], true))
+            Ok((vec![rename.into()], ()))
         })
         .await
     }

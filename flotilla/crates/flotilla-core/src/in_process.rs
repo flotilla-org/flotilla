@@ -3581,9 +3581,10 @@ impl InProcessDaemon {
     }
 
     /// `command` with the convoy start's starter as its caller makes it (#4959): a crew's own
-    /// session and thread; kept as given when a host forwards the command (the host it came from
-    /// filled it from its crew); cleared for anyone else, whose start records none.
-    async fn with_starter(&self, mut command: Command, caller: Option<&flotilla_protocol::CommandCaller>) -> Command {
+    /// session and thread; kept as given when a host forwards the command, since the router at
+    /// the host the caller called stamps it before forwarding; cleared for anyone else, whose
+    /// start records none. A client's own `started_by` never survives: the host it calls clears it.
+    pub async fn with_starter(&self, mut command: Command, caller: Option<&flotilla_protocol::CommandCaller>) -> Command {
         let CommandAction::ConvoyStart { intent } = &mut command.action else { return command };
         intent.started_by = match caller {
             Some(caller) if caller.host.is_some() => intent.started_by.take(),
@@ -3600,7 +3601,7 @@ impl InProcessDaemon {
         // A store read: off the async workers.
         let read = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || sessions.as_starter(&name))).await;
         match read {
-            Ok(Ok(starter)) => starter.as_ref().map(flotilla_engine_messages::wire_started_by),
+            Ok(Ok(starter)) => starter.as_ref().map(flotilla_engine_convoys::convoy_map::old_started_by),
             Ok(Err(error)) => {
                 warn!(crew = %crew_id, %error, "the starting crew's session did not read; the convoy records no starter");
                 None
@@ -3613,8 +3614,8 @@ impl InProcessDaemon {
     }
 
     /// Renames convoy `convoy_name` in place, on behalf of `principal` (#4959): an empty `title`
-    /// removes its title. Renaming to the title it has changes nothing (`Ok(false)`).
-    pub async fn rename_convoy(&self, namespace: &str, convoy_name: &str, title: &str, principal: &str) -> Result<bool, String> {
+    /// removes its title. Renaming to the title it has changes nothing.
+    pub async fn rename_convoy(&self, namespace: &str, convoy_name: &str, title: &str, principal: &str) -> Result<(), String> {
         let convoy = self.keyed::<ResourceConvoy>().get(namespace, convoy_name).await.map_err(|error| error.to_string())?;
         flotilla_resources::convoy::engine::deciding(&self.convoy_engine_path, &convoy)
             .ok_or_else(|| format!("convoy `{convoy_name}` is not held at this home"))?
@@ -6240,7 +6241,7 @@ impl crew_actions::CrewActionPort for InProcessDaemon {
         InProcessDaemon::unlink_convoy_subject(self, namespace, convoy_name, reference).await
     }
 
-    async fn rename_convoy(&self, namespace: &str, convoy_name: &str, title: &str, principal: &str) -> Result<bool, String> {
+    async fn rename_convoy(&self, namespace: &str, convoy_name: &str, title: &str, principal: &str) -> Result<(), String> {
         InProcessDaemon::rename_convoy(self, namespace, convoy_name, title, principal).await
     }
 }

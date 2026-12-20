@@ -135,8 +135,8 @@ impl EngineConvoys for Recording {
         Ok(())
     }
 
-    async fn rename(&self, _: &ResourceObject<Convoy>, _: &str, _: &str) -> Result<bool, String> {
-        Ok(false)
+    async fn rename(&self, _: &ResourceObject<Convoy>, _: &str, _: &str) -> Result<(), String> {
+        Ok(())
     }
 }
 

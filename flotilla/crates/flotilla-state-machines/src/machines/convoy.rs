@@ -757,9 +757,8 @@ pub struct Unlink {
 }
 
 /// An authorised change of the convoy's title, in place (#4959): its name and address never
-/// change. An empty title removes it, and readers show the name again. Renaming to the title it
-/// has is refused ([`ConvoyRefusal::TitleUnchanged`]), so the rename verb is idempotent without
-/// a write.
+/// change. An empty title removes it, and readers show the name again. Its writer submits none
+/// to the title the convoy has, so the rename verb is idempotent without a write.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rename {
     pub title: String,
@@ -1034,8 +1033,6 @@ pub enum ConvoyRefusal {
     Held(BTreeSet<String>),
     /// Retire without the holds read: absent is not "nothing holds it".
     HoldsUnread,
-    /// A rename to the title the convoy has (#4959).
-    TitleUnchanged,
 }
 
 impl From<Ended<ConvoyLabel>> for ConvoyRefusal {
@@ -1383,7 +1380,7 @@ impl Machine for Convoy {
                     .from([Open, Delivered, Abandoned])
                     .stays()
                     .writes(["title"])
-                    .gate("an authorised change to another title", gate_rename)
+                    .gate("an authorised change of title", gate_rename)
                     .effect(|h, state, rename| {
                         h.write(ConvoyWrite::Title(rename.titled()));
                         state
@@ -1699,9 +1696,6 @@ fn gate_unlink(h: &mut Handle<'_, Convoy>, unlink: &Unlink) -> Result<(), Convoy
 fn gate_rename(h: &mut Handle<'_, Convoy>, rename: &Rename) -> Result<(), ConvoyRefusal> {
     if !authorised(h, &rename.authority) {
         return Err(ConvoyRefusal::Unauthorised);
-    }
-    if h.spec().title == rename.titled() {
-        return Err(ConvoyRefusal::TitleUnchanged);
     }
     Ok(())
 }
