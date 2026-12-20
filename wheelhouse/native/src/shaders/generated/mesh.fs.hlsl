@@ -56,7 +56,7 @@ float4 fs_main(V2P_0 in_0) : SV_TARGET
         {
 
 #line 73
-            _S1 = (albedo_0.w) > 0.00009999999747379f;
+            _S1 = (albedo_0.w) > 9.9999997473787516e-05f;
 
 #line 73
         }

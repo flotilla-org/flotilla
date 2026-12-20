@@ -90,7 +90,8 @@ void main()
                 _283 = _430;
             }
         }
-        float _373 = max(1.0 - ((u.params0.z * _302) * 1.5), 0.0);
+        float _372 = 1.0 - ((u.params0.z * _302) * 1.5);
+        float _373 = isnan(0.0) ? _372 : (isnan(_372) ? 0.0 : max(_372, 0.0));
         _280 = vec4((((_282.xyz * _283) * u.params1.y) * _352) * _373, (_282.w * _352) * _373);
         break;
     } while(false);

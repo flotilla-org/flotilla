@@ -95,12 +95,19 @@ void main()
             albedo = vec4(_580, _592, _604, raw.w);
         }
     }
-    float _447 = max(2.0 * v6, 0.001000000047497451305389404296875);
+    float _446 = 2.0 * v6;
+    float _447 = isnan(0.001000000047497451305389404296875) ? _446 : (isnan(_446) ? 0.001000000047497451305389404296875 : max(_446, 0.001000000047497451305389404296875));
     float border_t;
     if (v5 > 0.0)
     {
-        float _468 = max(v3 - v5, 0.0);
-        border_t = smoothstep(0.0, _447, length(max((abs(v1) - ((v4 - vec2(2.0 * v6)) - vec2(v5))) + vec2(_468), vec2(0.0))) - _468);
+        float _467 = v3 - v5;
+        float _468 = isnan(0.0) ? _467 : (isnan(_467) ? 0.0 : max(_467, 0.0));
+        vec2 _621 = (abs(v1) - ((v4 - vec2(2.0 * v6)) - vec2(v5))) + vec2(_468);
+        bvec2 _680 = isnan(_621);
+        bvec2 _681 = isnan(vec2(0.0));
+        vec2 _682 = max(_621, vec2(0.0));
+        vec2 _683 = vec2(_680.x ? vec2(0.0).x : _682.x, _680.y ? vec2(0.0).y : _682.y);
+        border_t = smoothstep(0.0, _447, length(vec2(_681.x ? _621.x : _683.x, _681.y ? _621.y : _683.y)) - _468);
     }
     else
     {
@@ -122,7 +129,12 @@ void main()
     float corner_t;
     if (_312)
     {
-        corner_t = 1.0 - smoothstep(0.0, _447, length(max((abs(v1) - (v4 - vec2(2.0 * v6))) + vec2(v3), vec2(0.0))) - v3);
+        vec2 _630 = (abs(v1) - (v4 - vec2(2.0 * v6))) + vec2(v3);
+        bvec2 _685 = isnan(_630);
+        bvec2 _686 = isnan(vec2(0.0));
+        vec2 _687 = max(_630, vec2(0.0));
+        vec2 _688 = vec2(_685.x ? vec2(0.0).x : _687.x, _685.y ? vec2(0.0).y : _687.y);
+        corner_t = 1.0 - smoothstep(0.0, _447, length(vec2(_686.x ? _630.x : _688.x, _686.y ? _630.y : _688.y)) - v3);
     }
     else
     {

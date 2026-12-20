@@ -19,10 +19,14 @@ Layouts: slangc's reflection of every shader for HLSL, Metal and SPIR-V is
   SLANGC=...       slangc
   SPIRV_CROSS=...  spirv-cross
 
-Both come from the pinned Vulkan SDK (sdk.lunarg.com, Linux tarball
+slangc is Slang's 2026.21 release (github.com/shader-slang/slang, tag v2026.21;
+slang-2026.21-linux-x86_64.tar.gz, SHA-256
+691f9341e5bec099eec97ee30a83bcbef541cee7fe3b4de68a821d42f9506c2f; the macOS
+and Windows archives of the same release carry the same compiler). spirv-cross
+comes from the Vulkan SDK 1.4.363.1 (sdk.lunarg.com, Linux tarball
 vulkansdk-linux-x86_64-1.4.363.1, SHA-256
-b7867d8ca658563813af666f34b93db87f1b1c7d9d69d97e924c210c7ba33eb8; the macOS
-and Windows SDKs of the same version carry the same tools). A different
+b7867d8ca658563813af666f34b93db87f1b1c7d9d69d97e924c210c7ba33eb8), or from a
+package that reports the same revision. A different
 version is refused, because its output would differ from the committed files;
 set ALLOW_SHADER_TOOL_MISMATCH=1 to generate anyway, e.g. when moving the pin.
 
@@ -44,7 +48,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-PINNED_SLANG = '2026.17-25-gc7954ebd1'
+PINNED_SLANG = '2026.21'
 PINNED_SPIRV_CROSS = 'vulkan-sdk-1.4.363.0'
 
 ROOT = Path(__file__).resolve().parents[1]
