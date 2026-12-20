@@ -857,12 +857,18 @@ impl SessionService {
         if !self.layout.sessions_dir().is_dir() {
             return Ok(vec![]);
         }
-        if self.layout.daemon_name().contains('@') && !is_session_daemon_alive(self.layout.root(), self.layout.daemon_name()) {
+        let dead = || self.layout.daemon_name().contains('@') && !is_session_daemon_alive(self.layout.root(), self.layout.daemon_name());
+        // A generation can die between this liveness read and the one inside
+        // `ensure_daemon_started`; a daemon that is mid-death is dead, not an error.
+        let started = if dead() { Err(String::new()) } else { crate::session::ensure_daemon_started(&self.layout) };
+        if let Err(err) = started {
+            if !dead() {
+                return Err(err);
+            }
             let mut sessions = sweep_dead_daemon_sessions(&self.layout, "daemon generation is dead; session is recreatable".into())?;
             sessions.retain(|session| session_matches_selectors(session, selectors));
             return Ok(sessions);
         }
-        crate::session::ensure_daemon_started(&self.layout)?;
 
         match self.http_json_daemon::<_, http_uds::SessionListResponse>(Method::GET, "/sessions", &()) {
             Ok(result) => {
