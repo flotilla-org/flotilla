@@ -1659,3 +1659,34 @@ fn a_zoom_stays_within_the_scene_as_it_changes() {
     assert!(closest > window.scene().tiles.iter().map(|t| t.rect.width()).fold(0.0, f64::max) - 1e-9);
     assert!(w >= closest * (1.0 - 1e-9) && w <= fit * (1.0 + 1e-9), "{w} outside {closest}..{fit}");
 }
+
+/// A node the sidebar places under two parents doesn't carry a workspace
+/// to the other's group: each workspace is grouped by its own path.
+#[test]
+fn a_node_under_two_parents_groups_each_workspace_by_its_own_path() {
+    let (p, c, q, x) = (entity("project", "p"), entity("convoy", "c"), entity("project", "q"), entity("convoy", "x"));
+    let entries = vec![
+        entry("tree", vec![segment("project", p.clone()), segment("convoy", c.clone()), segment("vessel", entity("vessel", 1))], 1),
+        entry(
+            "tree",
+            vec![
+                segment("project", q.clone()),
+                segment("convoy", x.clone()),
+                segment("ref", c.clone()),
+                segment("vessel", entity("vessel", 2)),
+            ],
+            2,
+        ),
+    ];
+    let layout = logical_layout(&entries, &[], None, &BTreeSet::new());
+    let placed = |workspace: u64| {
+        layout.groups.iter().find_map(|g| {
+            g.clusters
+                .iter()
+                .find(|cl| cl.tiles.iter().any(|t| t.workspace_id == tab_workspace_id(workspace)))
+                .map(|cl| (g.key.head.clone(), cl.key.clone()))
+        })
+    };
+    assert_eq!(placed(1), Some((Some(p), PlacementKey::Subject(c))));
+    assert_eq!(placed(2), Some((Some(q), PlacementKey::Subject(x))));
+}

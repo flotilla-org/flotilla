@@ -23,19 +23,17 @@ pub const ITEM_ID: Key = Key(0);
 pub const ITEM_LOCAL_GROUP: Key = Key(1);
 /// The parent's id, and the Parent Relation to it.
 pub const ITEM_PARENT: Key = Key(2);
-/// Where the sidebar first shows it, deepest place first: its order.
+/// Where the sidebar shows its live workspace: its order.
 pub const ITEM_ORDER: Key = Key(3);
 /// `open` when it has a live workspace.
 pub const ITEM_OPEN: Key = Key(4);
-pub const ITEM_KIND: Key = Key(5);
 
-const FIELDS: [(&str, Attribute); 6] = [
+const FIELDS: [(&str, Attribute); 5] = [
     ("id", Attribute::Categorical),
     ("local group", Attribute::Categorical),
     ("parent", Attribute::Categorical),
     ("order", Attribute::Continuous),
     ("open", Attribute::Categorical),
-    ("kind", Attribute::Categorical),
 ];
 
 /// [`ITEM_LOCAL_GROUP`]'s value for the workspaces nothing places.
@@ -82,10 +80,11 @@ pub struct OverviewItems {
     by_id: BTreeMap<ItemId, usize>,
 }
 
-/// An id for a second live workspace of the same subject.
-fn another(id: ItemId, workspace: WorkspaceId) -> ItemId {
+/// An id for another item of the same subject: a second live workspace of
+/// it, or the same node reached by another route.
+fn another(id: ItemId, salt: &[u8]) -> ItemId {
     let mut hash = id.0 ^ 0x9e37_79b9_7f4a_7c15;
-    for byte in workspace.to_bytes() {
+    for &byte in salt {
         hash ^= u64::from(byte);
         hash = hash.wrapping_mul(0x0100_0000_01b3);
     }
@@ -104,7 +103,7 @@ impl OverviewItems {
                     .map(|(i, (name, attribute))| ItemField::new(Key(i as u64), *name, *attribute))
                     .collect(),
                 kinds: Vec::new(),
-                kind: Some(ITEM_KIND),
+                kind: None,
                 relations: vec![RelationField { field: ITEM_PARENT, relation: Some(Relation::Parent), resource: None }],
             },
             ..OverviewItems::default()
@@ -118,8 +117,13 @@ impl OverviewItems {
             for (at, step) in steps.iter().enumerate() {
                 let own = at + 1 == steps.len();
                 let mut id = subject_id(&step.entity);
+                // Each workspace is grouped by its own path, so a node the
+                // sidebar places under two parents is an item per route.
+                if out.get(id).is_some_and(|item| item.parent != parent) {
+                    id = another(id, &parent.map_or(0, |parent| parent.0).to_le_bytes());
+                }
                 if own && out.get(id).is_some_and(|item| item.open.is_some()) {
-                    id = another(id, entry.workspace_id);
+                    id = another(id, &entry.workspace_id.to_bytes());
                 }
                 let slot = match out.by_id.get(&id) {
                     Some(&slot) => slot,
@@ -139,8 +143,8 @@ impl OverviewItems {
                     }
                 };
                 let item = &mut out.items[slot];
-                item.order = Some(item.order.map_or(index, |order| order.min(index)));
                 if own {
+                    item.order = Some(index);
                     item.open = Some(Open { workspace_id: entry.workspace_id, presented: entry.presented.clone() });
                 }
                 parent = Some(id);
@@ -163,10 +167,6 @@ impl OverviewItems {
                 open: None,
             });
         }
-        let mut kinds: Vec<String> = out.items.iter().map(|item| item.entity.kind.clone()).collect();
-        kinds.sort_unstable();
-        kinds.dedup();
-        out.description.kinds = kinds;
         out.read = out.items.iter().map(|item| item.read(FIELDS.len())).collect();
         out
     }
@@ -187,7 +187,6 @@ impl OverviewItem {
             .with_values(ITEM_ORDER.0 as usize, order.map(|order| text(&order.to_string())))
             .with_scalar(ITEM_ORDER.0 as usize, order.map(Scalar::Number))
             .with_values(ITEM_OPEN.0 as usize, self.open.as_ref().map(|_| text(OPEN)))
-            .with_values(ITEM_KIND.0 as usize, [text(&self.entity.kind)])
             .with_related(0, self.parent)
     }
 }
