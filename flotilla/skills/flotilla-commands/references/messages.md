@@ -17,8 +17,8 @@ When several match, it lists each with its address: pick one and send to that
 address, never the title.
 
 ```sh
-flotilla message contacts --title "Review the parser"
-flotilla convoy rename CONVOY "Review the parser"
+flotilla message contacts --title TITLE
+flotilla convoy rename CONVOY TITLE
 ```
 
 Store substantial context as a brief artifact, then put its reference in the

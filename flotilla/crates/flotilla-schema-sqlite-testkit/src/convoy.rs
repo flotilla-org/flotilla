@@ -8,8 +8,8 @@ use flotilla_state_machines::{
     machines::convoy::{
         Abandon, AbandonCause, AddSeat, AdmissionBytes, Authority, Convoy, ConvoySpec, ConvoyState, ConvoyWorld, Declare, Deliver, Duty,
         DutyId, DutyScope, FailSeat, FeatureSource, HeldBranch, Keep, Link, LinkSource, MemoryConvoyWorld, Priority, Progress, Promise,
-        PromiseId, PromiseKind, PromiseKinds, PromiseSource, Reassign, Reject, ReplaceSeat, Resupervise, Retire, RetireDuty, RetireSeat,
-        Retract, Seat, SeatName, SubjectLink, Submission, Submit, Terms, Unlink,
+        PromiseId, PromiseKind, PromiseKinds, PromiseSource, Reassign, Reject, Rename, ReplaceSeat, Resupervise, Retire, RetireDuty,
+        RetireSeat, Retract, Seat, SeatName, SubjectLink, Submission, Submit, Terms, Unlink,
     },
     Ref, Resource,
 };
@@ -313,6 +313,9 @@ pub fn candidates(tc: &TestCase, pick: Pick, convoy: &Resource<Convoy>) -> Vec<C
     if let Some(duty) = spec.holding(convoy.state().retired()).into_iter().next() {
         candidates.push((RetireDuty { duty, by: by.clone(), authority: Ref::new(authority.as_str()) }.into(), yes(&authority), now));
     }
+    // A rename always changes the title: to `word`, or away when it already holds it.
+    let title = if spec.title.as_deref() == Some(word.as_str()) { String::new() } else { word.to_string() };
+    candidates.push((Rename { title, by: by.clone(), authority: Ref::new(authority.as_str()) }.into(), yes(&authority), now));
     candidates.push((Deliver { disposition: word.clone() }.into(), yes(&authority), now));
     let abandon = Abandon { by: by.clone(), cause: AbandonCause::Operator, reason: prose, authority: Ref::new(authority.as_str()) };
     candidates.push((abandon.into(), yes(&authority), now));
