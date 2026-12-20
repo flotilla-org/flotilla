@@ -6689,9 +6689,9 @@ interactions:
             "other/wheelhouse",
         ];
         let repository = || repositories[tc.draw(gs::integers::<usize>().min_value(0).max_value(repositories.len() - 1))];
-        let explicit = tc.draw(gs::booleans()).then(|| repository());
-        let implied = tc.draw(gs::booleans()).then(|| repository());
-        let gh_repo = tc.draw(gs::booleans()).then(|| repository());
+        let explicit = tc.draw(gs::booleans()).then(repository);
+        let implied = tc.draw(gs::booleans()).then(repository);
+        let gh_repo = tc.draw(gs::booleans()).then(repository);
         let body = repository();
         let trackers_present = tc.draw(gs::booleans());
         let explicit_form = tc.draw(gs::integers::<usize>().min_value(0).max_value(3));
