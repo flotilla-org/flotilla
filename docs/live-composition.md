@@ -2,6 +2,8 @@
 
 **Cross-project proposal · December 2026 · suggested focus from mid-January to the end of February 2027**
 
+[Track progress and attach evidence in Flotilla #5001](https://github.com/flotilla-org/flotilla/issues/5001).
+
 How long does it take an agent inside a running application to make something useful appear there, let the user interact with it, and change it again without restarting the application?
 
 Measure that whole journey. Include the cost of the experiment failing while someone is using the application. The most revealing moment may come when the user changes their mind halfway through.
