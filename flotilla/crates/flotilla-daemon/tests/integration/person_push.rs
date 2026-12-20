@@ -6,20 +6,28 @@ use std::{
     time::Duration,
 };
 
+use tokio::sync::watch;
+
 use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
 use flotilla_protocol::{commands::CommandValue, CommandAction, PersonInboxItem};
 use flotilla_provider_runtime::{ChannelLabel, HttpClient};
-use flotilla_resources::{Convoy, ResourceObject};
+use flotilla_resources::{Convoy, Message, ResourceObject};
 use serde_json::Value;
 
 const NTFY: &str = "https://ntfy.test/";
 const TOKEN: &str = "tk_robert";
 
 /// ntfy's JSON publishing API, as the host reaches it: each publish to its root, with its bearer
-/// token, recorded as the JSON body it carried.
-#[derive(Default)]
+/// token, recorded as the JSON body it carried, each counted on a watch the test waits on.
 struct Ntfy {
     published: Mutex<Vec<Value>>,
+    count: watch::Sender<usize>,
+}
+
+impl Default for Ntfy {
+    fn default() -> Self {
+        Self { published: Mutex::default(), count: watch::channel(0).0 }
+    }
 }
 
 #[async_trait::async_trait]
@@ -35,7 +43,10 @@ impl HttpClient for Ntfy {
         }
         let Some(body) = request.body().and_then(reqwest::Body::as_bytes) else { return refuse(400) };
         let Ok(published) = serde_json::from_slice::<Value>(body) else { return refuse(400) };
-        self.published.lock().expect("published").push(published);
+        let mut all = self.published.lock().expect("published");
+        all.push(published);
+        self.count.send_replace(all.len());
+        drop(all);
         Ok(http::Response::builder().status(200).body(bytes::Bytes::from_static(b"{}")).expect("response"))
     }
 }
@@ -45,17 +56,13 @@ impl Ntfy {
         self.published.lock().expect("published").clone()
     }
 
-    /// The publications once there are `count`, failing at a virtual-time bound.
+    /// The publications once there are `count`, woken by each publish and failing at a
+    /// virtual-time bound.
     async fn wait_for(&self, count: usize) -> Vec<Value> {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-        loop {
-            let published = self.published();
-            if published.len() >= count {
-                return published;
-            }
-            assert!(tokio::time::Instant::now() < deadline, "{count} pushes never came: {published:?}");
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+        let mut published = self.count.subscribe();
+        let reached = tokio::time::timeout(Duration::from_secs(60), published.wait_for(|published| *published >= count)).await;
+        assert!(matches!(reached, Ok(Ok(_))), "{count} pushes never came: {:?}", self.published());
+        self.published()
     }
 }
 
@@ -66,16 +73,12 @@ async fn person_inbox(fleet: &TestDaemon) -> Vec<PersonInboxItem> {
     listing.items
 }
 
-/// The coder's stall, once it waits in the operator's inbox.
-async fn coder_question(fleet: &TestDaemon) -> PersonInboxItem {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-    loop {
-        if let Some(item) = person_inbox(fleet).await.into_iter().find(|item| item.sender.ends_with("/role:coder")) {
-            return item;
-        }
-        assert!(tokio::time::Instant::now() < deadline, "the coder's stall never reached the person");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+/// The waiting person-inbox item whose body starts with `body`, once a Message with that body is
+/// admitted.
+async fn waiting_with(fleet: &TestDaemon, what: &str, body: &str) -> PersonInboxItem {
+    fleet.wait(what, |message: &ResourceObject<Message>| message.spec.body.starts_with(body)).await;
+    let waiting = person_inbox(fleet).await;
+    waiting.iter().find(|item| item.body.starts_with(body)).cloned().unwrap_or_else(|| panic!("{what} does not wait: {waiting:?}"))
 }
 
 fn address(item: &PersonInboxItem) -> String {
@@ -133,7 +136,8 @@ async fn each_question_to_a_person_pushes_once_and_the_answer_page_answers_it() 
             convoy.metadata.name == name && convoy.status.as_ref().is_some_and(|status| status.stalled.is_some())
         })
         .await;
-    let question = coder_question(&fleet).await;
+    let question = waiting_with(&fleet, "the coder's stall", "Escalated from coder@").await;
+    assert!(question.sender.ends_with("/role:coder"), "{question:?}");
     let [push] = ntfy.wait_for(1).await.try_into().expect("one push");
     assert_eq!(push["topic"], "robert-attention");
     assert_eq!(push["title"], question.sender.as_str(), "titled with the conversation's name: {push}");
@@ -157,18 +161,9 @@ async fn each_question_to_a_person_pushes_once_and_the_answer_page_answers_it() 
     });
     let applied = fleet.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document: replacing }).await;
     assert!(!matches!(applied, CommandValue::Error { .. }), "the replacing question is admitted: {applied:?}");
-    let replacement = {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-        loop {
-            let waiting = person_inbox(&fleet).await;
-            if let Some(item) = waiting.iter().find(|item| item.body.starts_with("Which branch")) {
-                assert!(waiting.iter().all(|left| left.message != question.message), "the first waits no more: {waiting:?}");
-                break item.clone();
-            }
-            assert!(tokio::time::Instant::now() < deadline, "the replacing question never waited: {waiting:?}");
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    };
+    let replacement = waiting_with(&fleet, "the replacing question", "Which branch").await;
+    let waiting = person_inbox(&fleet).await;
+    assert!(waiting.iter().all(|left| left.message != question.message), "the first waits no more: {waiting:?}");
     let pushes = ntfy.wait_for(2).await;
     assert_eq!(pushes[1]["message"], "Which branch should this land on?\nmain or next.");
     assert_eq!(pushes[1]["click"], format!("https://flotilla.work/{}", address(&replacement)));
@@ -186,11 +181,8 @@ async fn each_question_to_a_person_pushes_once_and_the_answer_page_answers_it() 
     assert_eq!(status, hyper::StatusCode::OK, "{answered}");
     assert!(answered.contains("Answered"), "{answered}");
     assert!(person_inbox(&fleet).await.iter().all(|left| left.message != replacement.message), "the answered question waits no more");
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-    while fleet.counts().turns_received <= turns {
-        assert!(tokio::time::Instant::now() < deadline, "the answer never reached the crew");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    // The answer is a Message to the crew; its delivery settles it, which wakes this wait.
+    fleet.wait("the answer delivered to the crew", |_: &ResourceObject<Message>| fleet.counts().turns_received > turns).await;
     // Answered, the page has nothing left to answer, and no more pushes come.
     let (status, _) = get_page(&socket, &page).await;
     assert_eq!(status, hyper::StatusCode::NOT_FOUND);
