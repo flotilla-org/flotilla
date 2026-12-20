@@ -325,6 +325,8 @@ pub struct EnvironmentVessel {
     pub project: Option<String>,
     /// Whether an agent crew of it is starting or running in that environment.
     pub live: bool,
+    /// The trackers its convoy's issues come from: the issues it was admitted to work on.
+    pub issue_sources: Vec<flotilla_protocol::IssueSource>,
 }
 
 /// What [`environment_vessels`] reads: the vessels, and those left out because their convoy's
@@ -442,12 +444,31 @@ pub fn environment_vessels(
             live: live.contains(&(record.name.clone(), environment.clone())),
             requirement: requirement.clone(),
             project: (!convoy.project.is_empty()).then(|| convoy.project.clone()),
+            issue_sources: worked_issue_sources(&convoy.admission.subjects),
             convoy: record.convoy.clone(),
             name: record.name,
             environment,
         });
     }
     Ok(found)
+}
+
+/// The trackers of the issues `subjects` declare worked on, as dispatched: an issue's admission
+/// snapshot keeps the source it was dispatched with, a bare subject its normalised one.
+fn worked_issue_sources(subjects: &[crate::DeclaredSubject]) -> Vec<flotilla_protocol::IssueSource> {
+    let mut sources = Vec::new();
+    for declared in subjects {
+        if declared.subject.kind != flotilla_protocol::SubjectKind::Issue
+            || declared.relationship != flotilla_protocol::Relationship::WorksOn
+        {
+            continue;
+        }
+        let source = declared.issue.as_ref().map_or(&declared.subject.source, |issue| &issue.reference.source);
+        if !sources.contains(source) {
+            sources.push(source.clone());
+        }
+    }
+    sources
 }
 
 /// Whether crew member `index` of `requirement` is wanted running in `convoy`: it is Working or
