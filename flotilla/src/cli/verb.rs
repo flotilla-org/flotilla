@@ -2,10 +2,9 @@
 //! this host's daemon, as an operator, and prints each subject's outcome.
 use color_eyre::{eyre::eyre, Result};
 use flotilla_cli::cli::args::{Cli, VerbSubCommand};
-use flotilla_protocol::{
-    output::OutputFormat,
-    verbs::{Invocation, Invoked, Status},
-};
+#[cfg(unix)]
+use flotilla_protocol::verbs::{Invoked, Status};
+use flotilla_protocol::{output::OutputFormat, verbs::Invocation};
 
 pub(crate) async fn run_verb_command(cli: &Cli, command: VerbSubCommand, format: OutputFormat) -> Result<()> {
     let VerbSubCommand::Run { verb, subjects, invocation, params } = command;
@@ -14,13 +13,7 @@ pub(crate) async fn run_verb_command(cli: &Cli, command: VerbSubCommand, format:
     let invocation = Invocation { invocation: invocation.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()), subjects, params };
     #[cfg(unix)]
     {
-        flotilla_cli::frontend::connection::connect_daemon(cli).await?;
-        let socket = cli.socket_path();
-        let body = serde_json::to_value(&invocation)?;
-        let answer = flotilla_cli::frontend::daemon_http::post_json(&socket, &format!("/verbs/{verb}"), &body, &verb)
-            .await
-            .map_err(|message| eyre!(message))?;
-        let invoked: Invoked = serde_json::from_value(answer).map_err(|error| eyre!("{verb} answer: {error}"))?;
+        let invoked = flotilla_cli::frontend::verbs::invoke(cli, &verb, &invocation).await.map_err(|message| eyre!(message))?;
         report(&invoked, format)
     }
     #[cfg(not(unix))]
