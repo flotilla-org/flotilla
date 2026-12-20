@@ -379,11 +379,11 @@ fn tiles_keep_sidebar_order_within_their_cluster(tc: TestCase) {
     }
 }
 
-/// A collapsed cluster takes one slot and shows only its first workspace,
+/// A collapsed cluster takes one slot and shows none of its workspaces,
 /// unless it holds the current one; the current workspace is always shown,
 /// and collapsing moves nothing between clusters.
 #[hegel::test(test_cases = 300)]
-fn collapsing_hides_all_but_the_first_and_never_the_current(tc: TestCase) {
+fn collapsing_hides_all_but_never_the_current(tc: TestCase) {
     let entries = draw_entries(&tc);
     let open = logical_layout(&entries, &[], None, &BTreeSet::new());
     let keys: Vec<PlacementKey> = open.groups.iter().flat_map(|g| g.clusters.iter()).map(|c| c.key.clone()).collect();
@@ -405,7 +405,7 @@ fn collapsing_hides_all_but_the_first_and_never_the_current(tc: TestCase) {
         let collapses = collapsed.contains(&after.key) && !holds_current;
         assert_eq!(after.collapsed, collapses);
         if collapses {
-            assert_eq!(ids(&after.tiles), ids(&before.tiles[..1]));
+            assert!(after.tiles.is_empty());
             assert_eq!(after.slots(), 1);
         } else {
             assert_eq!(ids(&after.tiles), ids(&before.tiles));
@@ -1702,8 +1702,8 @@ fn a_node_under_two_parents_groups_each_workspace_by_its_own_path() {
 
 /// A cluster takes its slots whether it is open or not: the scene of a
 /// layout with nothing opened places every cell, heading and group where
-/// the opened one does, with each cluster's first tile alone, and a
-/// cluster's tiles sit in its cells in order.
+/// the opened one does, with no tiles, and an opened cluster's tiles sit in
+/// its cells in order.
 #[hegel::test(test_cases = 200)]
 fn opening_a_cluster_moves_nothing(tc: TestCase) {
     let entries = draw_entries(&tc);
@@ -1711,11 +1711,7 @@ fn opening_a_cluster_moves_nothing(tc: TestCase) {
     let items = OverviewItems::from_entries(&entries, &[]);
     let closed = scene(&closed_layout(&items, None, &BTreeSet::new()), &options, &BTreeMap::new());
     let open = scene(&logical_layout(&entries, &[], None, &BTreeSet::new()), &options, &BTreeMap::new());
-    let first_of = |s: &Scene| {
-        let mut seen = BTreeSet::new();
-        s.tiles.iter().filter(|t| seen.insert((t.group, t.cluster))).cloned().collect::<Vec<_>>()
-    };
-    assert_eq!(closed.tiles, first_of(&open), "closed, each cluster shows its first tile");
+    assert!(closed.tiles.is_empty(), "a closed cluster carries only its aggregates");
     assert!(closed.clusters.iter().all(|c| !c.open) && open.clusters.iter().all(|c| c.open));
     let cells = |s: &Scene| s.clusters.iter().map(|c| (c.group, c.cluster, c.cells.clone())).collect::<Vec<_>>();
     assert_eq!(cells(&closed), cells(&open));
@@ -1766,4 +1762,47 @@ fn a_cluster_opens_when_big_enough_and_closes_a_little_smaller() {
     assert_eq!(at(&mut window, 0.7), vec![0], "closed below, but for the current one");
     assert_eq!(at(&mut window, 0.9), vec![0], "not opened again until readable");
     assert_eq!(at(&mut window, 1.01), all);
+}
+
+// ---------- item views ----------
+
+/// The view an item draws as is the richest whose smallest size it
+/// reaches, a live preview only with a live workspace; one it already
+/// draws as is kept down to three quarters of that size; and a bigger
+/// item never draws a plainer view.
+#[hegel::test(test_cases = 300)]
+fn an_item_draws_the_richest_view_that_fits(tc: TestCase) {
+    let width = tc.draw(gs::floats::<f64>().min_value(0.0).max_value(400.0));
+    let height = tc.draw(gs::floats::<f64>().min_value(0.0).max_value(250.0));
+    let live = tc.draw(gs::booleans());
+    let was = tc.draw(gs::sampled_from(vec![None, Some(ItemView::Chip), Some(ItemView::Card), Some(ItemView::LivePreview)]));
+    let view = ItemView::fitting(width, height, live, was);
+    let fits = |v: ItemView, keep: f64| width >= v.min().0 * keep && height >= v.min().1 * keep;
+    assert!(live || view != ItemView::LivePreview);
+    let keep = |v: ItemView| if was == Some(v) { 0.75 } else { 1.0 };
+    assert!(fits(view, keep(view)), "{view:?} at {width}×{height}");
+    for richer in ItemView::ALL.into_iter().filter(|v| *v > view && (live || *v != ItemView::LivePreview)) {
+        assert!(!fits(richer, keep(richer)), "{richer:?} fits {width}×{height} but {view:?} was drawn");
+    }
+    let bigger = ItemView::fitting(width * 1.5, height * 1.5, live, None);
+    assert!(bigger >= ItemView::fitting(width, height, live, None));
+}
+
+/// The overview chooses each drawn item's view for the camera it rests at:
+/// a region too narrow for live previews draws cards, and the views change
+/// the content version where moving the camera doesn't.
+#[test]
+fn views_follow_the_resting_size_and_count_as_content() {
+    let mut window = long_row();
+    let views = |w: &OverviewWindow| w.layout().clusters().flat_map(|(_, _, c)| c.tiles.iter().map(|t| t.view)).collect::<BTreeSet<_>>();
+    assert_eq!(views(&window), BTreeSet::from([ItemView::LivePreview]), "1000 points across fits previews");
+    let version = window.content_version();
+    window.slide(0, -1.0, 6000.0);
+    window.update_unchanged(window.current(), 1.6, 6000.0);
+    assert_eq!(window.content_version(), version, "a slide moves, it changes nothing drawn");
+    // About 100 points a tile: a card, not a preview.
+    window.set_grid(GridPacking::Shelves, 0.0, 560.0, 7000.0);
+    window.update_unchanged(window.current(), 1.6, 7000.0);
+    assert!(window.content_version() > version);
+    assert_eq!(views(&window), BTreeSet::from([ItemView::Card]));
 }

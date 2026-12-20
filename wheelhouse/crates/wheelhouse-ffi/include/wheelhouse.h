@@ -507,6 +507,15 @@ typedef struct BinnacleGrid BinnacleGrid;
 // A view mode: groups as blocks of a grid.
 #define WHEELHOUSE_OVERVIEW_GRID 1
 
+// An Item View: an icon and attention, at any size.
+#define WHEELHOUSE_ITEM_VIEW_CHIP 0
+
+// An Item View: a title, status and icon.
+#define WHEELHOUSE_ITEM_VIEW_CARD 1
+
+// An Item View: the item's live workspace, drawn small.
+#define WHEELHOUSE_ITEM_VIEW_LIVE_PREVIEW 2
+
 // A grid packing: one tile size everywhere, blocks on shelves.
 #define WHEELHOUSE_OVERVIEW_SHELVES 0
 
@@ -1875,8 +1884,13 @@ typedef struct {
   double y1;
 } WheelhouseOverviewRect;
 
-// A workspace's tile.
+// An item of an open cluster, drawn as its Item View.
 typedef struct {
+  // Stable while its subject is: activate it with
+  // wheelhouse_overview_activate.
+  uint64_t item_id;
+  // WHEELHOUSE_ITEM_VIEW_*.
+  uint32_t view;
   WheelhouseWorkspaceId workspace_id;
   // Indexes into the frame's groups, and the group's clusters.
   size_t group;
@@ -1897,6 +1911,8 @@ typedef struct {
 } WheelhouseOverviewTile;
 
 typedef struct {
+  // Its head's item id, or max_U64 for the workspaces nothing places.
+  uint64_t group_id;
   WheelhouseText heading;
   // Where the heading goes; clicking it fits the group.
   WheelhouseOverviewRect heading_rect;
@@ -1905,6 +1921,9 @@ typedef struct {
   // 0 when the row fits).
   double slide;
   double slide_min;
+  // Its workspaces, and how many want attention.
+  size_t count;
+  size_t attention;
 } WheelhouseOverviewGroup;
 
 // What a cluster (a convoy and its vessels, say) covers: one rectangle
@@ -1915,8 +1934,32 @@ typedef struct {
   WheelhouseOverviewRect rect;
 } WheelhouseOverviewRegion;
 
+// A cluster: a closed one is drawn from these alone, over `bounds`, and
+// has no tiles; an open one's tiles are drawn in it.
+typedef struct {
+  // The item it groups by: stable while its subject is.
+  uint64_t cluster_id;
+  size_t group;
+  size_t cluster;
+  // Its slots: every workspace's place, or one when collapsed.
+  WheelhouseOverviewRect bounds;
+  WheelhouseText label;
+  // Its workspaces, and how many want attention.
+  size_t count;
+  size_t attention;
+  uint32_t open;
+  // Collapsed by hand.
+  uint32_t collapsed;
+  // It holds the window's current workspace.
+  uint32_t current;
+} WheelhouseOverviewCluster;
+
 // What the region shows at one moment.
 typedef struct {
+  // Changes when what is drawn does (items, their text and views, the
+  // layout), not when only the camera moves or a change of layout
+  // animates.
+  uint64_t content_version;
   // WHEELHOUSE_OVERVIEW_WORKSPACE, _OVERVIEW or _GROUP.
   uint32_t mode;
   // The fitted group's index, for WHEELHOUSE_OVERVIEW_GROUP; else
@@ -1944,6 +1987,8 @@ typedef struct {
   size_t group_count;
   const WheelhouseOverviewRegion *regions;
   size_t region_count;
+  const WheelhouseOverviewCluster *clusters;
+  size_t cluster_count;
   // A drag or glide past an end, already drawn into `view` (the whole
   // overview) or into one row's tiles, labels, regions and bounds
   // (`stretch_group`; WHEELHOUSE_NONE for the whole overview). In scene
@@ -3600,6 +3645,17 @@ uint32_t wheelhouse_overview_zoom_group(WheelhouseCore *h,
                                         size_t group,
                                         double now_ms,
                                         char **error_out);
+
+// Open item `item_id` (a tile's) as its sidebar row does: its node's
+// workspace when it has one, else its subject's primary Item Action,
+// which may find or make one (wheelhouse#974). A tile with a workspace
+// flies the camera into it. The effects are queued for
+// wheelhouse_effects_take, as a dispatch's are. 0 when no drawn item has
+// that id, and on an error.
+uint32_t wheelhouse_overview_activate(WheelhouseCore *h,
+                                      uint64_t item_id,
+                                      double now_ms,
+                                      char **error_out);
 
 // Open a tile's workspace: the camera flies into it. The host also makes it
 // the window's current workspace, which the next update confirms.
