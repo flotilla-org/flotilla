@@ -15,13 +15,31 @@ _zig_toolchain = rule(
     is_toolchain_rule = True,
 )
 
-def zig_toolchain(name, version, sha256, visibility = None):
-    native.http_archive(
+# Host: (archive name, archive type, SHA-256) from ziglang.org/download/index.json.
+ZIG_0_16_0 = {
+    "linux": ("zig-x86_64-linux-0.16.0", "tar.xz", "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00"),
+    "macos": ("zig-aarch64-macos-0.16.0", "tar.xz", "b23d70deaa879b5c2d486ed3316f7eaa53e84acf6fc9cc747de152450d401489"),
+    "windows": ("zig-x86_64-windows-0.16.0", "zip", "68659eb5f1e4eb1437a722f1dd889c5a322c9954607f5edcf337bc3684a75a7e"),
+}
+
+def zig_toolchain(name, version, archives, visibility = None):
+    """`name`: the toolchain; `name`-dist: the unpacked distribution for the
+    host OS (`zig`, or `zig.exe` on Windows, at its top)."""
+    for os, (archive, kind, sha256) in archives.items():
+        native.http_archive(
+            name = "{}-dist-{}".format(name, os),
+            urls = ["https://ziglang.org/download/{}/{}.{}".format(version, archive, kind)],
+            sha256 = sha256,
+            strip_prefix = archive,
+            type = kind,
+        )
+    native.alias(
         name = name + "-dist",
-        urls = ["https://ziglang.org/download/{v}/zig-x86_64-linux-{v}.tar.xz".format(v = version)],
-        sha256 = sha256,
-        strip_prefix = "zig-x86_64-linux-" + version,
-        type = "tar.xz",
+        actual = select({
+            "prelude//os:linux": ":{}-dist-linux".format(name),
+            "prelude//os:macos": ":{}-dist-macos".format(name),
+            "prelude//os:windows": ":{}-dist-windows".format(name),
+        }),
         visibility = visibility,
     )
     _zig_toolchain(name = name, distribution = ":" + name + "-dist", visibility = visibility)

@@ -413,7 +413,7 @@ def main(argv=None):
             print('shader reflection: ' + e, file=sys.stderr)
         print('shader reflection: %d mismatch(es); generated files left unchanged' % len(errors), file=sys.stderr)
         return 1
-    Path(args.header).write_text(header(layouts, vertex_strides(shaders), args.stamp))
+    Path(args.header).write_text(header(layouts, vertex_strides(shaders), args.stamp), newline='\n')
     print('shader reflection: %d shaders x %d targets agree with the backends' % (len({s for s, _ in shaders}), len(TARGETS)))
     return 0
 

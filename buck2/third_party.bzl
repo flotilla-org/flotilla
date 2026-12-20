@@ -7,9 +7,9 @@ any other platform, so `buck2 build //...` on Linux skips Windows- and
 macOS-only crates instead of failing on them.
 """
 
-load("@prelude//rust:cargo_buildscript.bzl", _buildscript_run = "buildscript_run")
 load("@prelude//rust:cargo_package.bzl", "cargo", "get_reindeer_platforms")
 load("@prelude//utils:selects.bzl", "selects")
+load("//buck2:defs.bzl", _buildscript_run = "buildscript_run")
 load("//third-party:opt_levels.bzl", "OPT_LEVELS")
 
 def _compatible(platform):
@@ -38,7 +38,13 @@ def _buildscript(platform = {}, **kwargs):
     _buildscript_run(platform = platform, target_compatible_with = _compatible(platform), **kwargs)
 
 def _cxx_library(platform = {}, **kwargs):
-    native.cxx_library(target_compatible_with = _compatible(platform), **kwargs)
+    native.cxx_library(
+        target_compatible_with = _compatible(platform),
+        # The prelude strips only ELF and Mach-O objects (`.o`); MSVC's `.obj`
+        # fails its check.
+        supports_stripping = select({"DEFAULT": True, "prelude//os:windows": False}),
+        **kwargs
+    )
 
 def _prebuilt_cxx_library(platform = {}, **kwargs):
     native.prebuilt_cxx_library(target_compatible_with = _compatible(platform), **kwargs)

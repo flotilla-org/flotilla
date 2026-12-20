@@ -38,54 +38,63 @@ ZIG_PACKAGES = [
     for (name, url, sha256) in ZIG_PACKAGES
 ]
 
+python_bootstrap_binary(
+    name = "build",
+    main = "build.py",
+)
+
+# Linux and macOS link the static library; Windows the DLL, which goes beside
+# the executable (//wheelhouse:wheelhouse-windows).
 genrule(
     name = "ghostty-vt-install",
     srcs = {
         "src": ":ghostty-src",
         "zig": "toolchains//:zig-dist",
     } | {"pkg/" + name + (".tgz" if url.endswith(".tgz") else ".tar.gz"): ":zigpkg-" + name for (name, url, _) in ZIG_PACKAGES},
-    out = "install",
+    outs = select({
+        "DEFAULT": {
+            "include": ["include"],
+            "static": ["lib/libghostty-vt.a"],
+        },
+        "prelude//os:windows": {
+            "dll": ["bin/ghostty-vt.dll"],
+            "implib": ["lib/ghostty-vt.lib"],
+            "include": ["include"],
+        },
+    }),
+    default_outs = ["."],
+    cmd = select({
+        "DEFAULT": "$(exe :build)",
+        "prelude//os:windows": "$(exe :build) --windows",
+    }),
     visibility = ["PUBLIC"],
-    bash = """
-set -euo pipefail
-srcdir="\\$(cd "$SRCDIR" && pwd)"
-mkdir -p "$OUT" && out="\\$(cd "$OUT" && pwd)"
-mkdir -p "$TMP" && tmp="\\$(cd "$TMP" && pwd)"
-zig="$srcdir/zig/zig"
-src="$tmp/ghostty"
-cp -RL "$srcdir/src/." "$src"
-chmod -R u+w "$src"
-export ZIG_GLOBAL_CACHE_DIR="$tmp/zig-global" ZIG_LOCAL_CACHE_DIR="$tmp/zig-local"
-for archive in "$srcdir"/pkg/*; do
-  (cd "$src" && "$zig" fetch "$archive" >/dev/null)
-done
-# Offline: a package missing from the list fails here instead of downloading.
-cd "$src"
-https_proxy=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 http_proxy=http://127.0.0.1:9 \
-  "$zig" build -Demit-lib-vt=true -Dsimd=true -Doptimize=ReleaseSafe -Dcpu=baseline \
-  -Dversion-string=1.3.2-dev+1d7fb7a --prefix "$out"
-rm -f "$out"/lib/libghostty-vt.so*
-""",
-)
-
-genrule(
-    name = "ghostty-vt-static",
-    out = "libghostty-vt.a",
-    cmd = "cp $(location :ghostty-vt-install)/lib/libghostty-vt.a $OUT",
-)
-
-genrule(
-    name = "ghostty-vt-headers",
-    out = "include",
-    cmd = "cp -R $(location :ghostty-vt-install)/include $OUT",
 )
 
 prebuilt_cxx_library(
     name = "ghostty-vt",
-    static_lib = ":ghostty-vt-static",
-    header_dirs = [":ghostty-vt-headers"],
-    preferred_linkage = "static",
-    # libghostty-vt's C++ parts (simdutf, highway) need the C++ runtime.
-    exported_linker_flags = ["-lstdc++"],
+    static_lib = select({
+        "DEFAULT": ":ghostty-vt-install[static]",
+        "prelude//os:windows": None,
+    }),
+    shared_lib = select({
+        "DEFAULT": None,
+        "prelude//os:windows": ":ghostty-vt-install[dll]",
+    }),
+    import_lib = select({
+        "DEFAULT": None,
+        "prelude//os:windows": ":ghostty-vt-install[implib]",
+    }),
+    header_dirs = [":ghostty-vt-install[include]"],
+    preferred_linkage = select({
+        "DEFAULT": "static",
+        "prelude//os:windows": "shared",
+    }),
+    # libghostty-vt's C++ parts (simdutf, highway) need the C++ runtime; the
+    # Windows DLL carries Zig's own.
+    exported_linker_flags = select({
+        "DEFAULT": ["-lstdc++"],
+        "prelude//os:macos": ["-lc++"],
+        "prelude//os:windows": [],
+    }),
     visibility = ["PUBLIC"],
 )

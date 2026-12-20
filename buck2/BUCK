@@ -22,3 +22,11 @@ constraint_value(
     constraint_setting = ":compile-fail",
     visibility = ["PUBLIC"],
 )
+
+# Runs a generator that expects the source tree around it, in a genrule
+# (wheelhouse/targets.bzl).
+python_bootstrap_binary(
+    name = "stage",
+    main = "stage.py",
+    visibility = ["PUBLIC"],
+)

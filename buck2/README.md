@@ -16,16 +16,27 @@ buck2 run //flotilla:flotilla-bin-flotillad -- --help
 
 Building needs what the Cargo build needs: rustup (the toolchain comes from
 `rust-toolchain.toml`), `gcc`/`g++` in `/usr/bin`, `python3`, and for `jackstay`'s Linux
-backend the PipeWire headers (`libpipewire-0.3-dev`). Buck fetches crates and Zig itself.
+backend the PipeWire headers (`libpipewire-0.3-dev`). Buck fetches crates, Zig, Slang and
+spirv-cross's source itself. Wheelhouse's native app also needs what `wheelhouse/native/build.sh`
+links: the X11, GL, EGL, FreeType and Wayland development packages (`libx11-dev libxext-dev
+libxrandr-dev libxrender-dev libgl1-mesa-dev libegl1-mesa-dev libwayland-dev wayland-protocols
+libfreetype6-dev` on Ubuntu). A host with those unpacked under a directory rather than installed
+names it with `-c wheelhouse.linux_sysroot=<dir>` (or in `.buckconfig.local`).
+
+On macOS the C toolchain is Xcode's clang through `/usr/bin`; on Windows it is MSVC, which the
+prelude finds with vswhere, and `buck2/fetch-tools.sh` runs from Git Bash. CI builds Wheelhouse
+on both (`buck2.yml`); `//...` there is Linux's.
 
 ## Layout
 
 | Path | What |
 |---|---|
 | `.buckconfig`, `.buckroot`, `.buckversion` | Cells; the prelude pinned to the commit the Buck2 release ships |
-| `toolchains/` | Host C toolchain, rustup's rustc, python, and Zig 0.16.0 as a pinned download |
+| `toolchains/` | Host C toolchain per OS, rustup's rustc, python; Zig 0.16.0 and Slang 2026.21 as pinned downloads per host OS; spirv-cross built from its pinned source |
 | `reindeer.toml`, `third-party/` | Reindeer's output: one rule per third-party crate, fixups under `third-party/fixups/` |
 | `<project>/BUCK` | Generated first-party targets, one package per project |
+| `<project>/targets.bzl` | A project's hand-written targets, which its generated BUCK calls (Wheelhouse's native app, the C headers it links) |
+| `buck2/platforms/` | macOS and Windows platforms, for configuring those graphs from another host |
 | `cleat/ghostty/BUCK` | libghostty-vt built by pinned Zig against pinned package archives, offline |
 | `buck2/` | The generators, the build-script wrapper and the scripts below |
 
@@ -40,6 +51,32 @@ For a package `p` in project `proj`:
 
 Third-party crates are `//third-party:<crate>`; a crate the tree uses at two versions has the
 older ones renamed (`base64-0_22`).
+
+Each first-party target's dependencies are Linux's, macOS's and Windows's, from Cargo's
+`cfg(...)` for each, as a `select()` where they differ.
+
+## Wheelhouse
+
+`wheelhouse/targets.bzl` builds the native app `wheelhouse/native/build.sh` and `build.bat`
+build, beside them (#4944):
+
+| Target | What |
+|---|---|
+| `//wheelhouse:wheelhouse` | the app, debug as the scripts build it, with the Rust crates linked in as libraries |
+| `//wheelhouse:Wheelhouse.app` | macOS: the unsigned bundle (`build.sh bundle`) |
+| `//wheelhouse:wheelhouse-windows` | Windows: `wheelhouse.exe` with Cleat's pinned ConPTY (`//cleat:conpty`, `cleat/tools/conpty.toml`) and `ghostty-vt.dll` beside it |
+| `//wheelhouse:metagen-out`, `:shaders`, `:generated` | metagen's and `tools/generate-shaders.py`'s outputs, and every generated source laid out as `native/src` |
+
+The app compiles the generated sources Buck makes, not the committed copies; CI compares the
+two on Windows (`tools/check-generated.py`). The shaders come from `toolchains//:slang` and
+`toolchains//:spirv-cross`, the versions `tools/generate-shaders.py` pins and checks. CI copies
+the app to `wheelhouse/build/` and runs the UI diagnostics there, as it does for the scripts'
+app:
+
+```sh
+buck2 build //wheelhouse:wheelhouse --out wheelhouse/build/wheelhouse
+(cd wheelhouse && python3 ci/run-ui-diagnostics.py --os linux)
+```
 
 ## After changing a Cargo.toml or Cargo.lock
 
