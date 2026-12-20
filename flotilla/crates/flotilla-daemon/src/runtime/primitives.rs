@@ -40,7 +40,6 @@ use flotilla_address::Address;
 use flotilla_engine_messages::{
     held_roles::{touched, HeldRoles, RoutingChange, RoutingChanges},
     ports::HeldLaunch,
-    session_request,
     sweep::{held_turns_superseded, OpenMessages, TurnHolds},
     view::turn_header,
     MessagePrimitives,
@@ -636,8 +635,9 @@ impl MessageDelivery {
                     HeldLaunch::Feeder(launch) => (Some(launch.vessel.clone()), launch.role().unwrap_or_default().to_owned()),
                 };
                 // A store read: off the async workers.
+                let sessions = Arc::clone(self.primitives.sessions());
                 let request = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
-                    session_request(reads.vessels()?, vessel.as_deref(), &role)
+                    sessions.crew_request(reads.as_ref(), vessel.as_deref(), &role)
                 }))
                 .await
                 .map_err(|error| error.to_string())

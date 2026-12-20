@@ -2993,6 +2993,7 @@ impl InProcessDaemon {
         let (namespace, name) = match action {
             flotilla_protocol::CommandAction::ConvoyLink { namespace, name, .. }
             | flotilla_protocol::CommandAction::ConvoyUnlink { namespace, name, .. }
+            | flotilla_protocol::CommandAction::ConvoyRename { namespace, name, .. }
             | flotilla_protocol::CommandAction::ConvoyAbandon { namespace, name, .. }
             | flotilla_protocol::CommandAction::ConvoyRebind { namespace, name, .. }
             | flotilla_protocol::CommandAction::ConvoyResume { namespace, name, .. }
@@ -3576,6 +3577,48 @@ impl InProcessDaemon {
         flotilla_resources::convoy::engine::deciding(&self.convoy_engine_path, &convoy)
             .ok_or_else(|| format!("convoy `{convoy_name}` is not held at this home"))?
             .unlink(&convoy, &subject, "operator")
+            .await
+    }
+
+    /// `command` with the convoy start's starter as its caller makes it (#4959): a crew's own
+    /// session and thread; kept as given when a host forwards the command (the host it came from
+    /// filled it from its crew); cleared for anyone else, whose start records none.
+    async fn with_starter(&self, mut command: Command, caller: Option<&flotilla_protocol::CommandCaller>) -> Command {
+        let CommandAction::ConvoyStart { intent } = &mut command.action else { return command };
+        intent.started_by = match caller {
+            Some(caller) if caller.host.is_some() => intent.started_by.take(),
+            Some(flotilla_protocol::CommandCaller { crew: Some(crew), .. }) => self.starter(&crew.crew_id).await,
+            _ => None,
+        };
+        command
+    }
+
+    /// What crew session `crew_id` records as a starter: none when it is not identified yet, or
+    /// its record does not read.
+    async fn starter(&self, crew_id: &str) -> Option<flotilla_protocol::StartedBy> {
+        let (sessions, name) = (Arc::clone(self.message_primitives().sessions()), crew_id.to_owned());
+        // A store read: off the async workers.
+        let read = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || sessions.as_starter(&name))).await;
+        match read {
+            Ok(Ok(starter)) => starter.as_ref().map(flotilla_engine_messages::wire_started_by),
+            Ok(Err(error)) => {
+                warn!(crew = %crew_id, %error, "the starting crew's session did not read; the convoy records no starter");
+                None
+            }
+            Err(error) => {
+                warn!(crew = %crew_id, %error, "reading the starting crew's session did not finish");
+                None
+            }
+        }
+    }
+
+    /// Renames convoy `convoy_name` in place, on behalf of `principal` (#4959): an empty `title`
+    /// removes its title. Renaming to the title it has changes nothing (`Ok(false)`).
+    pub async fn rename_convoy(&self, namespace: &str, convoy_name: &str, title: &str, principal: &str) -> Result<bool, String> {
+        let convoy = self.keyed::<ResourceConvoy>().get(namespace, convoy_name).await.map_err(|error| error.to_string())?;
+        flotilla_resources::convoy::engine::deciding(&self.convoy_engine_path, &convoy)
+            .ok_or_else(|| format!("convoy `{convoy_name}` is not held at this home"))?
+            .rename(&convoy, title, principal)
             .await
     }
 
@@ -5762,6 +5805,7 @@ impl InProcessDaemon {
             }
             CommandAction::ConvoyLink { .. } => Box::pin(crew.execute_action_convoy_link(id, command)).await,
             CommandAction::ConvoyUnlink { .. } => Box::pin(crew.execute_action_convoy_unlink(id, command)).await,
+            CommandAction::ConvoyRename { .. } => Box::pin(crew.execute_action_convoy_rename(id, command, caller)).await,
             CommandAction::ConvoyAbandon { .. } => {
                 Box::pin(crew.execute_action_convoy_abandon(id, command, caller, dispatching_principal_ref)).await
             }
@@ -5887,11 +5931,13 @@ impl InProcessDaemon {
             | CommandAction::CrewSupervise { .. }
             | CommandAction::ConvoyLink { .. }
             | CommandAction::ConvoyUnlink { .. }
+            | CommandAction::ConvoyRename { .. }
             | CommandAction::ConvoyAbandon { .. }
             | CommandAction::ConvoyWorkForceComplete { .. }
             | CommandAction::ConvoyPromiseVerdict { .. } => return self.accept_crew_action(id, command, caller, dispatching_principal_ref),
             CommandAction::ConvoyStart { .. } => {
-                return boxed_action!(admission.execute_action_convoy_start(id, &command, &dispatching_principal_ref))
+                let command = self.with_starter(command, caller.as_ref()).await;
+                return boxed_action!(admission.execute_action_convoy_start(id, &command, &dispatching_principal_ref));
             }
             CommandAction::ConvoyRebind { .. } => return boxed_action!(admission.execute_action_convoy_rebind(id, &command)),
             CommandAction::ConvoyCreate { .. } => {
@@ -6192,6 +6238,10 @@ impl crew_actions::CrewActionPort for InProcessDaemon {
 
     async fn unlink_convoy_subject(&self, namespace: &str, convoy_name: &str, reference: &str) -> Result<(), String> {
         InProcessDaemon::unlink_convoy_subject(self, namespace, convoy_name, reference).await
+    }
+
+    async fn rename_convoy(&self, namespace: &str, convoy_name: &str, title: &str, principal: &str) -> Result<bool, String> {
+        InProcessDaemon::rename_convoy(self, namespace, convoy_name, title, principal).await
     }
 }
 

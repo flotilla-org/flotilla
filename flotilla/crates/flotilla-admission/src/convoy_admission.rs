@@ -1350,6 +1350,8 @@ impl ConvoyAdmission {
             Err(message) => return CommandValue::Error { message },
         };
         let spec = ConvoySpec {
+            started_by: None,
+            title: None,
             continuation: None,
             workflow_ref: workflow_ref.to_string(),
             role: role.to_string(),
@@ -3316,6 +3318,8 @@ impl AdmissionReadContext<'_> {
             None => None,
         };
         let spec = ConvoySpec {
+            title: intent.title.clone().filter(|title| !title.trim().is_empty()),
+            started_by: intent.started_by.clone(),
             continuation,
             workflow_ref,
             role,

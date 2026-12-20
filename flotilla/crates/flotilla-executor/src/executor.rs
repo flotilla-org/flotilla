@@ -172,6 +172,7 @@ pub async fn build_plan(cmd: Command, providers_data: Arc<ProviderData>, local_h
         | CommandAction::ConvoyPromiseVerdict { .. }
         | CommandAction::ConvoyLink { .. }
         | CommandAction::ConvoyUnlink { .. }
+        | CommandAction::ConvoyRename { .. }
         | CommandAction::ConvoyAbandon { .. }
         | CommandAction::ConvoyRebind { .. }
         | CommandAction::ConvoyResume { .. }

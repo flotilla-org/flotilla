@@ -119,6 +119,20 @@ pub struct CommandCaller {
     pub host: Option<CallerHost>,
 }
 
+/// The thread and tool call that started a convoy or a session (#4959), as the resource API and
+/// commands carry it: the harness thread that asked (its `StreamKey`'s harness and thread id), the
+/// tool call within it when one asked, and the starter's AgentSession address. The engine stores
+/// the same shape on Convoy and AgentSession.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct StartedBy {
+    pub harness: String,
+    pub thread: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<String>,
+    /// The starter's AgentSession address.
+    pub session: String,
+}
+
 /// The calling host, as this host's Tender names the instance a connection came from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallerHost {

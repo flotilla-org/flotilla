@@ -44,7 +44,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use flotilla_address::Template;
 use flotilla_schema::{
-    Address, Described, Edge as StoredEdge, EdgeError, Frozen, Part, Position, Records, RecordsFull, RecordsOf, State, Stored, Text,
+    adapt::{Adapter, AsColumns},
+    Address, ColumnOf, Described, Edge as StoredEdge, EdgeError, Frozen, Part, Position, Records, RecordsFull, RecordsOf, State, Stored,
+    Text,
 };
 use serde::{Deserialize, Serialize};
 
@@ -609,6 +611,13 @@ pub struct ConvoyRequest {
     /// stored in a Message.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub features: BTreeMap<String, FeatureSource>,
+    /// What people call the convoy (#4959). Additive: absent in a request an older build stored in
+    /// a Message, and from one started without a title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The session and thread that started it (#4959): absent when a person or an ensure did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by: Option<StartedBy>,
 }
 
 /// The authority class a caller works out from seat relations, as the spec's
@@ -747,6 +756,24 @@ pub struct Unlink {
     pub authority: Ref<Authorisation>,
 }
 
+/// An authorised change of the convoy's title, in place (#4959): its name and address never
+/// change. An empty title removes it, and readers show the name again. Renaming to the title it
+/// has is refused ([`ConvoyRefusal::TitleUnchanged`]), so the rename verb is idempotent without
+/// a write.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rename {
+    pub title: String,
+    pub by: SeatName,
+    pub authority: Ref<Authorisation>,
+}
+
+impl Rename {
+    /// The title the convoy holds after the rename.
+    pub fn titled(&self) -> Option<Text> {
+        (!self.title.is_empty()).then(|| Text::from(self.title.as_str()))
+    }
+}
+
 /// Records permission for one replacement before the caller requests its vessel.
 /// Like the spec, this edge has no actor authority: only trusted engine callers may
 /// submit it. There is currently no external command or production caller for it;
@@ -821,6 +848,7 @@ edges! {
         Deliver(Deliver) = "de",
         Abandon(Abandon) = "ab",
         Retire(Retire) = "re",
+        Rename(Rename) = "rn",
     }
 }
 
@@ -829,16 +857,40 @@ edges! {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConvoyWrite {
     Promise(Promise),
-    Submission { promise: Position, submission: Submission },
-    Progress { promise: Position, progress: State<Progress> },
-    Owner { promise: Position, owner: SeatName },
+    Submission {
+        promise: Position,
+        submission: Submission,
+    },
+    Progress {
+        promise: Position,
+        progress: State<Progress>,
+    },
+    Owner {
+        promise: Position,
+        owner: SeatName,
+    },
     Seat(Seat),
-    Supervisor { seat: Position, supervised_by: Address },
-    Retired { seat: Position },
-    Replaced { seat: Position, count: u32 },
-    Failed { seat: Position, reason: String },
+    Supervisor {
+        seat: Position,
+        supervised_by: Address,
+    },
+    Retired {
+        seat: Position,
+    },
+    Replaced {
+        seat: Position,
+        count: u32,
+    },
+    Failed {
+        seat: Position,
+        reason: String,
+    },
     Subject(SubjectLink),
-    Unlinked { subject: Position },
+    Unlinked {
+        subject: Position,
+    },
+    /// The convoy's title, set in place (#4959).
+    Title(Option<Text>),
 }
 
 impl RecordWrite<ConvoySpec> for ConvoyWrite {
@@ -850,6 +902,7 @@ impl RecordWrite<ConvoySpec> for ConvoyWrite {
             | ConvoyWrite::Replaced { .. }
             | ConvoyWrite::Failed { .. } => "seats",
             ConvoyWrite::Subject(_) | ConvoyWrite::Unlinked { .. } => "subjects",
+            ConvoyWrite::Title(_) => "title",
             _ => "promises",
         }
     }
@@ -905,6 +958,10 @@ impl RecordWrite<ConvoySpec> for ConvoyWrite {
                 }
                 Ok(())
             }
+            ConvoyWrite::Title(title) => {
+                spec.title = title.clone();
+                Ok(())
+            }
         }
     }
 }
@@ -913,6 +970,9 @@ impl RecordWrite<ConvoySpec> for ConvoyWrite {
 const PROMISES: RecordsOf<Resource<Convoy>, Promise> = RecordsOf::new("promises");
 const SEATS: RecordsOf<Resource<Convoy>, Seat> = RecordsOf::new("seats");
 const SUBJECTS: RecordsOf<Resource<Convoy>, SubjectLink> = RecordsOf::new("subjects");
+/// The title, the one root column an edge sets (#4959).
+const TITLE: ColumnOf<Resource<Convoy>, Option<Text>> =
+    ColumnOf::new("title", <AsColumns as Adapter<Option<Text>>>::TABLES, <AsColumns as Adapter<Option<Text>>>::encode);
 
 impl StoredWrite<Resource<Convoy>> for ConvoyWrite {
     fn store(&self, edge: StoredEdge<Resource<Convoy>>) -> Result<StoredEdge<Resource<Convoy>>, EdgeError> {
@@ -928,6 +988,7 @@ impl StoredWrite<Resource<Convoy>> for ConvoyWrite {
             ConvoyWrite::Progress { promise, progress } => edge.set_in(PROMISES, *promise, Promise::PROGRESS, progress),
             ConvoyWrite::Owner { promise, owner } => edge.set_in(PROMISES, *promise, Promise::OWNER, owner),
             ConvoyWrite::Supervisor { seat, supervised_by } => edge.set_in(SEATS, *seat, Seat::SUPERVISED_BY, supervised_by),
+            ConvoyWrite::Title(title) => edge.set(TITLE, title),
         }
     }
 }
@@ -973,6 +1034,8 @@ pub enum ConvoyRefusal {
     Held(BTreeSet<String>),
     /// Retire without the holds read: absent is not "nothing holds it".
     HoldsUnread,
+    /// A rename to the title the convoy has (#4959).
+    TitleUnchanged,
 }
 
 impl From<Ended<ConvoyLabel>> for ConvoyRefusal {
@@ -1304,6 +1367,18 @@ impl Machine for Convoy {
                     .gate("an authorised decision with a reason", gate_abandon)
                     .effect(abandon),
             )
+            // A title is what people call the convoy, so an ended one is renamed too.
+            .edge(
+                EdgeDef::<Self, Rename>::new()
+                    .from([Open, Delivered, Abandoned])
+                    .stays()
+                    .writes(["title"])
+                    .gate("an authorised change to another title", gate_rename)
+                    .effect(|h, state, rename| {
+                        h.write(ConvoyWrite::Title(rename.titled()));
+                        state
+                    }),
+            )
             .edge(
                 EdgeDef::<Self, Retire>::new()
                     .from([Delivered, Abandoned])
@@ -1356,9 +1431,8 @@ impl Machine for Convoy {
             seats: Records::new(),
             promises: Records::new(),
             features: request.features.into_iter().map(|(name, source)| (name.into(), source)).collect(),
-            // #4959: admission writes neither until the schema look-over approves its readers and writers.
-            title: None,
-            started_by: None,
+            title: request.title.filter(|title| !title.is_empty()).map(Text::from),
+            started_by: request.started_by,
         };
         for branch in request.branches {
             spec.branches.append(0, branch).expect("a request holds fewer than 2^32 branches");
@@ -1608,6 +1682,16 @@ fn gate_unlink(h: &mut Handle<'_, Convoy>, unlink: &Unlink) -> Result<(), Convoy
     }
     if !h.spec().linked().contains(&unlink.subject) {
         return Err(ConvoyRefusal::UnknownSubject);
+    }
+    Ok(())
+}
+
+fn gate_rename(h: &mut Handle<'_, Convoy>, rename: &Rename) -> Result<(), ConvoyRefusal> {
+    if !authorised(h, &rename.authority) {
+        return Err(ConvoyRefusal::Unauthorised);
+    }
+    if h.spec().title == rename.titled() {
+        return Err(ConvoyRefusal::TitleUnchanged);
     }
     Ok(())
 }

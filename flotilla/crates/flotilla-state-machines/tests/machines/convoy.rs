@@ -51,6 +51,8 @@ fn lifetime(owner: &str) -> Duty {
 /// A convoy whose seat `coder` owns the given promises, under `lead`.
 fn request(promises: &[(u32, PromiseSource)]) -> ConvoyRequest {
     ConvoyRequest {
+        started_by: None,
+        title: None,
         branches: Vec::new(),
         role: String::new(),
         launch_of: "c".into(),

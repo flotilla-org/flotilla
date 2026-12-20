@@ -129,6 +129,8 @@ async fn an_earlier_stores_code_checks_are_dropped_at_open() {
         .create(
             name,
             ConvoyRequest {
+                started_by: None,
+                title: None,
                 branches: Vec::new(),
                 role: String::new(),
                 launch_of: name.into(),

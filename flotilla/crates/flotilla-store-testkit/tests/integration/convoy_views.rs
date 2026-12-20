@@ -71,6 +71,8 @@ fn launch(name: &str, home: &str) -> ConvoyRecord {
         submissions: Vec::new(),
     };
     ConvoyRecord {
+        started_by: None,
+        title: None,
         name: name.into(),
         home: home.into(),
         version: 3,

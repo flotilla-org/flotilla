@@ -189,6 +189,10 @@ pub struct ConvoyStartArgs {
     /// dispatch weights' default applies without it
     #[arg(long = "surface", value_parser = ["cli", "agent-view", "any"])]
     pub surface: Option<String>,
+    /// What people call the convoy; `convoy rename` changes it later. The name and address
+    /// never change
+    #[arg(long)]
+    pub title: Option<String>,
     /// Create the convoy without attaching the caller to its first crew session
     #[arg(long, conflicts_with = "attach")]
     pub no_attach: bool,
@@ -480,6 +484,7 @@ impl ConvoyNoun {
                     skills,
                     features,
                     surface,
+                    title,
                     no_attach,
                     attach,
                 } = *args;
@@ -545,6 +550,8 @@ impl ConvoyNoun {
                                 features,
                                 surface,
                                 invocation: None,
+                                title,
+                                started_by: None,
                             }),
                         },
                     },
@@ -570,6 +577,8 @@ impl ConvoyNoun {
                             context_repo: None,
                             action: CommandAction::ConvoyStart {
                                 intent: Box::new(ConvoyStartIntent {
+                                    started_by: None,
+                                    title: None,
                                     continuation: None,
                                     standing_role: None,
                                     namespace: None,
@@ -715,10 +724,14 @@ impl std::fmt::Display for ConvoyNoun {
                     skills,
                     features,
                     surface,
+                    title,
                     no_attach,
                     attach,
                 } = args.as_ref();
                 write!(f, " start --project {}", quote_value(project))?;
+                if let Some(title) = title {
+                    write!(f, " --title {}", quote_value(title))?;
+                }
                 if let Some(branch) = continue_branch {
                     write!(f, " --continue-branch {}", quote_value(branch))?;
                 }
@@ -1260,6 +1273,8 @@ mod tests {
             resolved,
             CommandAction::ConvoyStart {
                 intent: Box::new(ConvoyStartIntent {
+                    started_by: None,
+                    title: None,
                     continuation: None,
                     standing_role: None,
                     namespace: None,
@@ -1303,6 +1318,8 @@ mod tests {
             resolved,
             CommandAction::ConvoyStart {
                 intent: Box::new(ConvoyStartIntent {
+                    started_by: None,
+                    title: None,
                     continuation: None,
                     standing_role: None,
                     namespace: None,
@@ -1341,6 +1358,8 @@ mod tests {
             resolved,
             CommandAction::ConvoyStart {
                 intent: Box::new(ConvoyStartIntent {
+                    started_by: None,
+                    title: None,
                     continuation: None,
                     standing_role: None,
                     namespace: None,
@@ -1388,6 +1407,8 @@ mod tests {
             resolved,
             CommandAction::ConvoyStart {
                 intent: Box::new(ConvoyStartIntent {
+                    started_by: None,
+                    title: None,
                     continuation: None,
                     standing_role: None,
                     namespace: None,
@@ -1480,6 +1501,8 @@ mod tests {
             command.action,
             CommandAction::ConvoyStart {
                 intent: Box::new(ConvoyStartIntent {
+                    started_by: None,
+                    title: None,
                     continuation: None,
                     standing_role: None,
                     namespace: None,

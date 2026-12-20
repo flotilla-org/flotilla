@@ -45,7 +45,8 @@ use flotilla_inbox::{
 use flotilla_messaging::MessageResolution;
 use flotilla_resources::convoy::engine::convoy_reference_address;
 use flotilla_resources::{
-    vessel_records::VesselRecords, Message as OldMessage, ReadResourceObject, ResourceError, ResourceObject, ResourceProvenance,
+    convoy_records::ConvoyRecords, lifecycle_reads::LifecycleReads, vessel_records::VesselRecords, Message as OldMessage,
+    ReadResourceObject, ResourceError, ResourceObject, ResourceProvenance,
 };
 use flotilla_schema::Text;
 use flotilla_schema::{
@@ -55,7 +56,7 @@ use flotilla_schema::{
 use flotilla_schema_sqlite::{stream::Service, StoreError};
 use flotilla_state_machines::{
     machines::{
-        agent_session::{AgentSession, AgentSessionLabel, AgentSessionRequest, MemoryAgentSessionWorld, Receive},
+        agent_session::{AgentSession, AgentSessionLabel, AgentSessionRequest, MemoryAgentSessionWorld, Receive, StartedBy},
         consumer::{ConsumerKind, Receiver},
         message::{
             Deliver, DropReason, Expectation, MemoryMessageWorld, Message, MessageLabel, MessageRef, MessageSpec, MessageState, Relation,
@@ -219,15 +220,60 @@ impl Sessions {
     pub fn ensure_crew(
         &self,
         name: &str,
-        vessels: &dyn VesselRecords,
+        reads: &dyn LifecycleReads,
         vessel: Option<&str>,
         role: &str,
         now: Timestamp,
     ) -> Result<(), String> {
         if self.get(name)?.is_none() {
-            self.ensure(name, session_request(vessels, vessel, role)?, now)?;
+            self.ensure(name, self.crew_request(reads, vessel, role)?, now)?;
         }
         Ok(())
+    }
+
+    /// What the session of crew `role` aboard vessel launch `vessel` is created with: it works
+    /// for the vessel's convoy, and the first session of a seat a handoff added records the
+    /// session that asked for it ([`Sessions::seat_starter`]).
+    pub fn crew_request(&self, reads: &dyn LifecycleReads, vessel: Option<&str>, role: &str) -> Result<AgentSessionRequest, String> {
+        let mut request = session_request(reads.vessels()?, vessel, role)?;
+        request.started_by = match reads.convoys() {
+            Ok(convoys) => self.seat_starter(convoys, reads.vessels()?, &request).unwrap_or_else(|error| {
+                tracing::warn!(%error, role, "the session that asked for this seat did not read; the session records no starter");
+                None
+            }),
+            Err(_) => None,
+        };
+        Ok(request)
+    }
+
+    /// The session that asked for the seat `request` creates a session for (#4959): the live
+    /// session of the seat it was added under, its parent, when this is the seat's first session
+    /// here. None for a seat admission created (a person or an ensure asked for it), for a later
+    /// session of the seat (a restart or a replacement, which nobody asked for), and while the
+    /// parent's session is not identified.
+    pub fn seat_starter(
+        &self,
+        convoys: &dyn ConvoyRecords,
+        vessels: &dyn VesselRecords,
+        request: &AgentSessionRequest,
+    ) -> Result<Option<StartedBy>, String> {
+        let Some(vessel) = &request.vessel else { return Ok(None) };
+        let Some(vessel) = vessels.find(&vessel.name)? else { return Ok(None) };
+        let Some(convoy) = convoys.get(&request.convoy.name, Some(&request.convoy.home))? else { return Ok(None) };
+        let parent = convoy.seats.get(vessel.work()).and_then(|roles| roles.get(&request.role)).and_then(|seat| seat.parent.clone());
+        let Some((_, parent_role)) = parent else { return Ok(None) };
+        let sessions = self.home.resources().map_err(|error| format!("AgentSession home: {error}"))?;
+        let of_convoy = |session: &&Arc<Resource<AgentSession>>, role: &str| {
+            session.spec().convoy.as_ref() == Some(&request.convoy) && session.spec().role.as_deref() == Some(role)
+        };
+        if sessions.iter().any(|session| of_convoy(&session, &request.role)) {
+            return Ok(None);
+        }
+        let parent = sessions.iter().filter(|session| of_convoy(session, &parent_role)).find(|session| session.state().channel().is_some());
+        match parent {
+            Some(parent) => self.as_starter(parent.name()),
+            None => Ok(None),
+        }
     }
 
     /// Ends a session whose terminal is gone, as observed.
@@ -383,6 +429,17 @@ impl Sessions {
         Ok(held.map(|session| Resource::clone(&session)))
     }
 
+    /// What session `name` records when it starts something (#4959): its harness thread and its
+    /// address. None until the session is identified (no thread to name), and for a session an
+    /// older build created (no convoy or role to address it by).
+    pub fn as_starter(&self, name: &str) -> Result<Option<StartedBy>, String> {
+        let Some(session) = self.get(name)? else { return Ok(None) };
+        let (Some(convoy), Some(role)) = (&session.spec().convoy, &session.spec().role) else { return Ok(None) };
+        let Some((harness, thread)) = session.state().identity() else { return Ok(None) };
+        let Some(address) = session_address(&convoy.home, &convoy.name, role, name) else { return Ok(None) };
+        Ok(Some(StartedBy { harness: harness.into(), thread: thread.into(), call: None, session: address }))
+    }
+
     /// The Ended records at this home: the ones retirement waits on.
     pub fn ended(&self) -> Result<Vec<Resource<AgentSession>>, String> {
         let sessions = self.home.resources().map_err(|error| format!("AgentSession home: {error}"))?;
@@ -437,6 +494,7 @@ pub fn session_request(vessels: &dyn VesselRecords, vessel: Option<&str>, role: 
     let vessel = vessel.ok_or("an agent's terminal is aboard no vessel")?;
     let vessel = vessels.find(vessel)?.ok_or_else(|| format!("vessel {vessel} is not read here"))?;
     Ok(AgentSessionRequest {
+        started_by: None,
         convoy: Ref::new(vessel.convoy, vessel.convoy_home),
         role: role.to_owned(),
         vessel: Some(Ref::new(vessel.name, vessel.home)),
@@ -457,6 +515,16 @@ pub fn register_subjects(registry: &mut VerbRegistry) -> Result<(), Duplicate> {
         described: &[],
         parent: None,
     })
+}
+
+/// A starter as the resource API and commands carry it (#4959).
+pub fn wire_started_by(started_by: &StartedBy) -> flotilla_protocol::StartedBy {
+    flotilla_protocol::StartedBy {
+        harness: started_by.harness.to_string(),
+        thread: started_by.thread.to_string(),
+        call: started_by.call.as_ref().map(ToString::to_string),
+        session: started_by.session.to_string(),
+    }
 }
 
 /// Session `name`'s address, as role `role`'s in convoy `convoy` at `home`.

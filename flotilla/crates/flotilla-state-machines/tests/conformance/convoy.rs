@@ -224,6 +224,8 @@ fn request_of(request: &Value) -> ConvoyRequest {
     let mut seats: Vec<Seat> = named(&request["seats"]).into_iter().map(|(name, v)| seat_of(name, v)).collect();
     seats.sort_by_key(|seat| seat.parent.is_some());
     ConvoyRequest {
+        started_by: None,
+        title: None,
         branches: Vec::new(),
         role: String::new(),
         launch_of: LAUNCH_OF.into(),
@@ -270,6 +272,8 @@ fn refusal_of(refusal: ConvoyRefusal) -> Value {
         ConvoyRefusal::NotEnded => "NotEnded",
         ConvoyRefusal::Held(holds) => return variant("Held", set_of(holds.iter().map(|hold| json!(hold)))),
         ConvoyRefusal::HoldsUnread => "HoldsUnread",
+        // Rename is not in the spec (#4959): no spec trace reaches it.
+        ConvoyRefusal::TitleUnchanged => "TitleUnchanged",
     };
     bare(name)
 }

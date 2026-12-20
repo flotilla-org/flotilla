@@ -456,6 +456,9 @@ pub struct AgentSessionRequest {
     pub convoy: ConvoyId,
     pub role: String,
     pub vessel: Option<VesselRef>,
+    /// The session that asked for this session's seat (#4959): absent when a person or an ensure
+    /// did.
+    pub started_by: Option<StartedBy>,
 }
 
 impl Machine for AgentSession {
@@ -631,10 +634,10 @@ impl Machine for AgentSession {
 
     fn admit(
         _: &mut Admission<'_, AgentSession>,
-        AgentSessionRequest { convoy, role, vessel }: AgentSessionRequest,
+        AgentSessionRequest { convoy, role, vessel, started_by }: AgentSessionRequest,
     ) -> Result<(AgentSessionSpec, AgentSessionState), AgentSessionRefusal> {
         Ok((
-            AgentSessionSpec { convoy: Some(convoy), vessel, role: Some(role.into()), started_by: None },
+            AgentSessionSpec { convoy: Some(convoy), vessel, role: Some(role.into()), started_by },
             AgentSessionState::live(Channel::Detached),
         ))
     }

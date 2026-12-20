@@ -134,6 +134,10 @@ impl EngineConvoys for Recording {
     async fn unlink(&self, _: &ResourceObject<Convoy>, _: &flotilla_protocol::Subject, _: &str) -> Result<(), String> {
         Ok(())
     }
+
+    async fn rename(&self, _: &ResourceObject<Convoy>, _: &str, _: &str) -> Result<bool, String> {
+        Ok(false)
+    }
 }
 
 /// The engine's records at one home, where the artifacts and change requests a pass reads are.

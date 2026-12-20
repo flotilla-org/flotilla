@@ -85,6 +85,8 @@ fn document() -> AdmissionDocument {
 fn request() -> ConvoyRequest {
     let bytes = document().encode().expect("encode");
     ConvoyRequest {
+        started_by: None,
+        title: None,
         branches: Vec::new(),
         role: String::new(),
         launch_of: "fix-it".into(),
@@ -210,7 +212,8 @@ async fn a_launch_reads_its_seats_links_stalls_and_end() {
                 reason: Some(flotilla_resources::StallReason::Infra),
                 proposed_disposition: Some(flotilla_resources::StallProposedDisposition::Resume),
             }),
-            kept_at: None
+            kept_at: None,
+            parent: None
         }
     );
     assert_eq!(record.subjects.len(), 1);

@@ -31,6 +31,8 @@ use flotilla_daemon_api::action_events::ActionEvents;
 pub trait CrewActionPort: Send + Sync {
     async fn link_convoy_subject(&self, namespace: &str, convoy_name: &str, reference: &str) -> Result<(), String>;
     async fn unlink_convoy_subject(&self, namespace: &str, convoy_name: &str, reference: &str) -> Result<(), String>;
+    /// Renames the convoy in place on behalf of `principal` (#4959): whether its title changed.
+    async fn rename_convoy(&self, namespace: &str, convoy_name: &str, title: &str, principal: &str) -> Result<bool, String>;
 }
 
 pub struct CrewActions<'a> {
@@ -282,6 +284,26 @@ impl CrewActions<'_> {
             return Ok(id);
         }
         Err("ConvoyUnlink action selected the wrong handler".to_string())
+    }
+
+    /// Renames a convoy in place (#4959). The verb is idempotent: renaming to the title it has
+    /// answers as a rename that changed it does.
+    pub async fn execute_action_convoy_rename(&self, id: u64, command: &Command, caller: &Option<CommandCaller>) -> Result<u64, String> {
+        if let CommandAction::ConvoyRename { namespace, name, title } = &command.action {
+            let empty_identity = self.events.start(id, command.description().to_string());
+            let namespace = match namespace {
+                Some(namespace) => namespace.clone(),
+                None => self.crew.provisioning_namespace().await,
+            };
+            let principal = caller.as_ref().map_or_else(|| "operator".to_owned(), ToString::to_string);
+            let result = match resolve_convoy_record(self.convoys, &namespace, name).await {
+                Ok(record_name) => self.port.rename_convoy(&namespace, &record_name, title, &principal).await.map(drop),
+                Err(error) => Err(error),
+            };
+            self.events.finish(id, empty_identity, result.map_or_else(|message| CommandValue::Error { message }, |()| CommandValue::Ok));
+            return Ok(id);
+        }
+        Err("ConvoyRename action selected the wrong handler".to_string())
     }
 
     pub async fn execute_action_convoy_abandon(

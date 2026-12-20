@@ -15,6 +15,9 @@ impl CrewActionPort for UnusedSubjects {
     async fn unlink_convoy_subject(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
         panic!("lifecycle handlers must not resolve subject references")
     }
+    async fn rename_convoy(&self, _: &str, _: &str, _: &str, _: &str) -> Result<bool, String> {
+        panic!("lifecycle handlers must not rename convoys")
+    }
 }
 
 /// The coder's context in the fixture convoy's vessel.

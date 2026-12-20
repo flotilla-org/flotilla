@@ -26,6 +26,7 @@ fn command_action_name(command: &Command) -> &'static str {
     match &command.action {
         CommandAction::ConvoyLink { .. } => "convoy_link",
         CommandAction::ConvoyUnlink { .. } => "convoy_unlink",
+        CommandAction::ConvoyRename { .. } => "convoy_rename",
         CommandAction::ConvoyAbandon { .. } => "convoy_abandon",
         CommandAction::ConvoyRebind { .. } => "convoy_rebind",
         CommandAction::ConvoyResume { .. } => "convoy_resume",
@@ -46,6 +47,7 @@ fn command_subject(action: &CommandAction) -> String {
     match action {
         CommandAction::ConvoyLink { namespace, name, .. }
         | CommandAction::ConvoyUnlink { namespace, name, .. }
+        | CommandAction::ConvoyRename { namespace, name, .. }
         | CommandAction::ConvoyAbandon { namespace, name, .. }
         | CommandAction::ConvoyRebind { namespace, name, .. }
         | CommandAction::ConvoyResume { namespace, name, .. } => {

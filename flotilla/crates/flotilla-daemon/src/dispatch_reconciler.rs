@@ -1170,6 +1170,8 @@ mod tests {
             .admit(
                 "human-dispatch",
                 ConvoySpec {
+                    started_by: None,
+                    title: None,
                     continuation: None,
                     subjects: Vec::new(),
                     role: String::new(),
@@ -1238,6 +1240,8 @@ mod tests {
             .admit(
                 "missing-workflow-dispatch",
                 ConvoySpec {
+                    started_by: None,
+                    title: None,
                     continuation: None,
                     subjects: Vec::new(),
                     role: String::new(),

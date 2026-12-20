@@ -817,6 +817,14 @@ pub struct ConvoyStartIntent {
     /// the same project admits no second convoy and answers with the first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invocation: Option<String>,
+    /// What people call the convoy (`--title`, #4959); renamed in place later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The session and thread that started it (#4959). Never the client's to set: the daemon a
+    /// crew calls fills it from its caller, a host forwarding a command keeps it, and any other
+    /// caller's is cleared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by: Option<crate::StartedBy>,
 }
 
 /// One dispatch-time agent choice: which harness, and optionally which of the segments its
@@ -1049,6 +1057,14 @@ pub enum CommandAction {
         namespace: Option<String>,
         name: String,
         reference: String,
+    },
+    /// Renames a convoy in place (#4959): an empty title removes it. The name and address never
+    /// change, and renaming to the title it has changes nothing.
+    ConvoyRename {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        namespace: Option<String>,
+        name: String,
+        title: String,
     },
     ConvoyAbandon {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1449,6 +1465,7 @@ impl Command {
             CommandAction::ConvoyPromiseVerdict { keep: false, .. } => "Retracting promise by verdict...",
             CommandAction::ConvoyLink { .. } => "Linking convoy subject...",
             CommandAction::ConvoyUnlink { .. } => "Unlinking convoy subject...",
+            CommandAction::ConvoyRename { .. } => "Renaming convoy...",
             CommandAction::ConvoyAbandon { .. } => "Abandoning convoy...",
             CommandAction::ConvoyRebind { .. } => "Rebinding crew account...",
             CommandAction::ConvoyResume { .. } => "Resuming convoy crew...",

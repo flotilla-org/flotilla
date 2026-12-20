@@ -208,9 +208,20 @@ pub struct ConvoySpec {
     /// `--feature`s, which shaped each role's model and harness draw.
     #[builder(default)]
     pub features: Vec<crate::ConvoyFeature>,
+    /// What people call the convoy (#4959): set at start, changed in place by `convoy rename`.
+    /// The name and address never change; readers show the name when it is absent.
+    pub title: Option<String>,
+    /// The session and thread that started the convoy (#4959): absent when a person or an
+    /// ensure started it. Fixed at admission.
+    pub started_by: Option<flotilla_protocol::StartedBy>,
 }
 
 impl ConvoySpec {
+    /// What readers call the convoy: its title, or else `name`.
+    pub fn title_or<'a>(&'a self, name: &'a str) -> &'a str {
+        self.title.as_deref().unwrap_or(name)
+    }
+
     /// The repository snapshot when this convoy has exactly one repository.
     ///
     /// A single repository is the only unambiguous source for one `vcs.repo`
@@ -373,6 +384,11 @@ struct ConvoySpecRecord {
     // Additive (#4783): previous-generation specs decode with no features.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     features: Vec<crate::ConvoyFeature>,
+    // Additive (#4959): previous-generation specs decode with no title and no starter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    started_by: Option<flotilla_protocol::StartedBy>,
 }
 
 impl ConvoySpec {
@@ -435,6 +451,8 @@ impl Serialize for ConvoySpec {
             instruction: self.instruction.clone(),
             promises: self.promises.clone(),
             features: self.features.clone(),
+            title: self.title.clone(),
+            started_by: self.started_by.clone(),
         }
         .serialize(serializer)
     }
@@ -461,6 +479,8 @@ impl<'de> Deserialize<'de> for ConvoySpec {
             instruction: record.instruction,
             promises: record.promises,
             features: record.features,
+            title: record.title,
+            started_by: record.started_by,
         };
         for issue in spec.subjects.iter().filter_map(|entry| entry.issue.as_ref()) {
             if !spec.issues.iter().any(|existing| existing.reference == issue.reference) {

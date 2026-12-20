@@ -27,7 +27,7 @@ use flotilla_schema::{reads::carry, Identity, Kind, Timestamp};
 use flotilla_state_machines::{
     machines::convoy::{
         AbandonCause, AddSeat, Authority, Convoy, ConvoyEdge, ConvoyLabel, ConvoyRequest, ConvoyState, Declare, FailSeat, Keep, Link,
-        LinkSource, Progress, Promise, PromiseId, Reassign, Reject, Retract, SeatName, Submit, Unlink,
+        LinkSource, Progress, Promise, PromiseId, Reassign, Reject, Rename, Retract, SeatName, Submit, Unlink,
     },
     Ref, Resource, WriteError,
 };
@@ -621,6 +621,19 @@ impl EngineConvoys for ConvoyEngine {
             let authority = input(&name, "unlink");
             world.authority.put(&Ref::new(authority.as_str()), true);
             Ok((vec![Unlink { subject: address.clone(), by: by.clone(), authority: Ref::new(authority) }.into()], ()))
+        })
+        .await
+    }
+
+    async fn rename(&self, convoy: &ResourceObject<OldConvoy>, title: &str, principal: &str) -> Result<bool, String> {
+        let (name, by, title) = (map::engine_name(convoy)?, operator(principal), title.trim().to_owned());
+        self.edit(convoy, move |current, world| {
+            let rename = Rename { title: title.clone(), by: by.clone(), authority: Ref::new(input(&name, "rename")) };
+            if current.spec().title == rename.titled() {
+                return Ok((Vec::new(), false));
+            }
+            world.authority.put(&rename.authority, true);
+            Ok((vec![rename.into()], true))
         })
         .await
     }
