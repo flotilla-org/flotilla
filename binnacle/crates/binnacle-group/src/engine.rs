@@ -36,6 +36,86 @@ enum Level {
         hops: usize,
         missing: Missing,
     },
+    /// The ancestor `depth` below the root along relation `relation`.
+    Ancestor {
+        relation: usize,
+        depth: usize,
+        missing: Missing,
+    },
+    /// The first alternative's groups, each read with `Missing::Hide`.
+    FirstOf {
+        alternatives: Vec<Level>,
+        missing: Missing,
+    },
+}
+
+impl Level {
+    /// Whether reading it walks relations past an item's own parent.
+    fn walks(&self) -> bool {
+        match self {
+            Level::Field { .. } => false,
+            Level::Relation { hops, .. } => *hops > 1,
+            Level::Ancestor { .. } => true,
+            Level::FirstOf { alternatives, .. } => alternatives.iter().any(Level::walks),
+        }
+    }
+}
+
+/// `level` as the engine reads it, if `description` has what it names;
+/// `missing` replaces its own when given (an alternative's).
+fn read_level(
+    description: &Description,
+    level: &GroupBy,
+    missing: Option<Missing>,
+) -> Option<Level> {
+    match level {
+        GroupBy::Field {
+            field,
+            several,
+            missing: own,
+        } => description
+            .field_at(*field)
+            .filter(|&f| description.fields[f].attribute == Attribute::Categorical)
+            .map(|field| Level::Field {
+                field,
+                several: *several,
+                missing: missing.unwrap_or(*own),
+            }),
+        GroupBy::Relation {
+            relation,
+            missing: own,
+        } => description
+            .relation_at(*relation)
+            .map(|relation| Level::Relation {
+                relation,
+                hops: 1,
+                missing: missing.unwrap_or(*own),
+            }),
+        GroupBy::Ancestor {
+            relation,
+            depth,
+            missing: own,
+        } => description
+            .relation_at(*relation)
+            .map(|relation| Level::Ancestor {
+                relation,
+                depth: *depth,
+                missing: missing.unwrap_or(*own),
+            }),
+        GroupBy::FirstOf {
+            alternatives,
+            missing: own,
+        } => {
+            let read: Option<Vec<Level>> = (alternatives.iter())
+                .map(|a| read_level(description, a, Some(Missing::Hide)))
+                .collect();
+            read.filter(|a| !a.is_empty())
+                .map(|alternatives| Level::FirstOf {
+                    alternatives,
+                    missing: missing.unwrap_or(*own),
+                })
+        }
+    }
 }
 
 /// A slicer as the engine reads it.
@@ -61,29 +141,7 @@ fn applied<'a>(description: &Description, structure: &'a Structure) -> Applied<'
     let mut levels = Vec::new();
     let mut kept = Vec::new();
     for (i, level) in structure.levels.iter().enumerate() {
-        let read = match level {
-            GroupBy::Field {
-                field,
-                several,
-                missing,
-            } => description
-                .field_at(*field)
-                .filter(|&f| description.fields[f].attribute == Attribute::Categorical)
-                .map(|field| Level::Field {
-                    field,
-                    several: *several,
-                    missing: *missing,
-                }),
-            GroupBy::Relation { relation, missing } => {
-                description
-                    .relation_at(*relation)
-                    .map(|relation| Level::Relation {
-                        relation,
-                        hops: 1,
-                        missing: *missing,
-                    })
-            }
-        };
+        let read = read_level(description, level, None);
         match read {
             Some(read) => {
                 levels.push(read);
@@ -244,6 +302,25 @@ impl<I: ItemRead> Items<'_, I> {
     fn keys(&self, i: usize, level: &Level) -> Vec<GroupKey> {
         let item = &self.items[i];
         match *level {
+            Level::Ancestor {
+                relation,
+                depth,
+                missing,
+            } => {
+                let chain = self.chain(i, relation);
+                match chain.len().checked_sub(depth + 1) {
+                    Some(at) => vec![GroupKey::Item(chain[at])],
+                    None => none(missing),
+                }
+            }
+            Level::FirstOf {
+                ref alternatives,
+                missing,
+            } => alternatives
+                .iter()
+                .map(|alternative| self.keys(i, alternative))
+                .find(|keys| !keys.is_empty())
+                .unwrap_or_else(|| none(missing)),
             Level::Field {
                 field,
                 several,
@@ -286,6 +363,24 @@ impl<I: ItemRead> Items<'_, I> {
     }
 }
 
+impl<I: ItemRead> Items<'_, I> {
+    /// Item `i`'s chain along `relation`, from it to its root: it, its
+    /// parent, and so on, ending at an item with none, at an id no item has,
+    /// or before the first repeat.
+    fn chain(&self, i: usize, relation: usize) -> Vec<ItemId> {
+        let mut chain = vec![self.items[i].id()];
+        let mut at = Some(i);
+        while let Some(parent) = at.and_then(|at| self.items[at].related(relation)) {
+            if chain.contains(&parent) {
+                break;
+            }
+            chain.push(parent);
+            at = self.by_id.get(&parent).copied();
+        }
+        chain
+    }
+}
+
 fn none(missing: Missing) -> Vec<GroupKey> {
     match missing {
         Missing::Overflow => vec![GroupKey::Overflow],
@@ -320,8 +415,7 @@ fn by_figure(a: Figure, b: Figure) -> Ordering {
 pub fn answer<I: ItemRead>(description: &Description, items: &[I], query: &Query) -> Response {
     let applied = applied(description, &query.structure);
     let mut not_applied = applied.not_applied.clone();
-    let needs_ids =
-        (applied.levels.iter()).any(|l| matches!(l, Level::Relation { hops, .. } if *hops > 1));
+    let needs_ids = applied.levels.iter().any(Level::walks);
     let lookup = Items {
         items,
         by_id: match needs_ids {
