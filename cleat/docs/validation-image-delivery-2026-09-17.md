@@ -2,7 +2,7 @@
 
 This change implements [ADR 0005](adr/0005-retained-image-delivery.md) on cleat base `c5eaa36`, using pinned Ghostty `c3dbb925e6cbcfceafba5749f81a486dd2275099`. Validation ran on arm64 macOS. The public C ABI remains version 8; the daemon packet protocol changes from 7 to 8, requiring matching daemon/client cleat builds.
 
-This is a historical validation record. The current Ghostty pin is `1d7fb7a15838b82244a067bdaf7c8e4ed8130127`; see [live clipboard writes](clipboard-effects.md).
+This is a historical validation record. The current Ghostty pin is `0c3337d4b0fa7a9f3f79e1d97bfcb7ab0a3fcdd0`; see [live clipboard writes](clipboard-effects.md).
 ## Automated checks
 
 - `./tools/prepare-ghostty-vt.sh`: passed.

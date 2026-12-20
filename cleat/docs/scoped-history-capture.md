@@ -1,6 +1,6 @@
 # Scoped history capture
 
-Cleat pins Ghostty `1d7fb7a15838b82244a067bdaf7c8e4ed8130127`, published on
+Cleat pins Ghostty `0c3337d4b0fa7a9f3f79e1d97bfcb7ab0a3fcdd0`, published on
 `rjwittams/ghostty` branch `cleat-integration`. It retains the capture
 foundation for independent attachment views and clipboard completion metadata. The first attachment host,
 transport, roles and CLI command mode are described in
