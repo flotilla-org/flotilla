@@ -108,3 +108,34 @@ The separate comparison opens the original Presentations page and reads the reso
 At d2eee56 the native default matches all 103 convoy, vessel and agent items out of 111. HTML has 25 clusters, native has 27. The six terminal items have a project field but a host parent. They land under Home in the native parent policy. Home and Settings are individual heads where HTML has one missing-project, missing-convoy bucket. The test prints the differences and rejects any mismatch outside terminal and workspace kinds.
 
 The overview currently uses Binnacle's open-item filter and fixed two-level parent policy. The HTML can group by independent fields with missing and multi-value policies. A terminal can belong to a project while staying a child of its host. Keep both facts. Resolve the chosen Structure in the item source and core. Give the renderer the resulting placement identities, aggregates and bounds. Do not infer missing projects from terminal titles or add a second grouping policy to Prism.
+
+### Native Wall and Globe trial
+
+Use the macOS prerequisites above, then from wheelhouse run
+
+```sh
+WHEELHOUSE_FLEET_BUILD=1 WHEELHOUSE_PRISM_BUILD=1 bash native/build.sh wheelhouse release
+python3 tools/prism-overview/fleet.py "$(mktemp -d)" globe --interactive
+```
+
+Use Flat, Wall or Globe at top right. Drag the empty region or a panel, scroll or pinch to zoom, click the current mode to reset and click a preview to open its terminal. The benchmark uses an empty dashboard with 32 synthetic terminals. It reads the four projects and twelve convoys from the original overview prototypes. Only presentation paths change. The fixture resolves the original sidebar placement by workspace ID for activation. Normal launches omit the selector unless both WHEELHOUSE_PRISM=1 and WHEELHOUSE_PRISM_SURFACE=flat, wall or globe are supplied.
+
+The design reference is the Wall and Globe presets in docs/design/presentations-prototype.html. The native trial uses the smaller overview-grid-prototype.html population and Grid with Shelves. This checks navigation and identity across presentations. There is no pixel parity claim for the 111-item HTML scene.
+
+The Rust surface module accepts rectangle proportions, index, count and camera. The native host chooses a project per panel, or clusters when a single group has several. It builds one texture atlas per window (2048 pixels on the long side) from the Prism layer and Wheelhouse's workspace previews. The existing Metal mesh pass samples those regions on a curved wall or tangent panels around a sphere. Picking inverts the same matrix and compares depth before testing the original tile rectangles. Grouping stays in Wheelhouse. No additional rendering device per panel.
+
+Reproduce the interaction captures in a fresh directory. Coordinates refer to the 1540 by 980 fixture. Inspect phase-1.ppm, phase-4.ppm, output.log and frames.csv.
+
+```sh
+out=$(mktemp -d)
+for mode in flat wall globe; do
+  WH_SPATIAL_INPUT='385 p 910 450 0;386 m 825 475 0;387 m 715 500 0;388 r 715 500 0;399 s 815 450 -60;420 z 815 450 0.12' python3 tools/prism-overview/fleet.py "$out/move" "$mode"
+done
+WH_SPATIAL_INPUT='120 p 724 500 0;122 r 724 500 0' python3 tools/prism-overview/fleet.py "$out/pick" wall
+WH_SPATIAL_INPUT='106 p 1418 52 0;108 r 1418 52 0;120 p 840 380 0;122 r 840 380 0' python3 tools/prism-overview/fleet.py "$out/switch" wall
+WH_SPATIAL_INPUT='110 p 910 450 0;111 m 825 475 0;112 m 715 500 0;113 r 715 500 0;122 s 815 450 -60;130 z 815 450 0.12;151 p 770 545 0;153 r 770 545 0' python3 tools/prism-overview/fleet.py "$out/rotate" globe
+```
+
+On the local signed release, all three movement runs passed five frame imports each. Phase 1 of the pick, switch and rotate runs showed Workspaces 20, 2 and 13 respectively. The last pick was strip-wide-mode-484 at zoom 1.4333. One run per mode, frames 109–179, median frame_us minus event_wait_us was 2.67 ms Flat, 2.69 ms Wall and 2.14 ms Globe. Different visibility changes preview demand. These host intervals do not measure presentation latency.
+
+The panels preserve flat grouping internally. An edge-on panel can be hard to read and a sparse globe can hide neighbours. Deep zoom is atlas-limited. Nested 3D surfaces, inspector parity, physical gestures, live personal dashboards and other platforms remain unverified.

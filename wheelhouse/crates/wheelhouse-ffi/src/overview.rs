@@ -306,6 +306,17 @@ pub unsafe extern "C" fn wheelhouse_overview_activate(
         let Some(tile) = h.overview.item(Key(item_id)) else { return Ok(false) };
         let intent = Sidebar::placement_intent(&tile.key, &primary_action(subject_kind(&tile.entity)), &tile.entity);
         let workspace = tile.workspace_id;
+        // The benchmark substitutes presentation paths. Dispatch the real sidebar placement.
+        #[cfg(feature = "overview-fleet")]
+        let intent = if tile.entity.provider == "fleet" && std::env::var_os("WH_PROTOTYPE_FLEET").is_some() {
+            let mut source = entries(&h.sidebar.snapshot_shared().surface);
+            let Some(leaf) = source.iter_mut().find(|row| row.workspace_id == workspace).and_then(|row| row.path.pop()) else {
+                return Ok(false);
+            };
+            Sidebar::placement_intent(&leaf.key, &primary_action(subject_kind(&leaf.entity)), &leaf.entity)
+        } else {
+            intent
+        };
         h.effects.extend(h.sidebar.dispatch(intent)?);
         h.overview.pick(workspace, now_ms);
         Ok(true)

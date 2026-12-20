@@ -104,7 +104,7 @@ uishell_overview_benchmark_window(RD_WindowState *ws)
     ws->root_controlled_split_initialized = 1;
     ws->root_controlled_split_selected_workspace_id = b->owners[0];
     b->initialized = 1;
-    if(b->live) { ws->workspace_zoom_open = 1; }
+    if(b->live || (b->interactive && getenv("WH_PROTOTYPE_FLEET"))) { ws->workspace_zoom_open = 1; }
   }
   if(b->live && b->live_transitions)
   {
@@ -125,6 +125,32 @@ uishell_overview_benchmark_window(RD_WindowState *ws)
     }
   }
   if(b->interactive) { return; }
+#if WH_PRISM
+  // Optional input replay in the isolated benchmark only. Frame, kind, x, y, scroll.
+  char *events=getenv("WH_SPATIAL_INPUT");
+  if(events)
+  {
+    rd_state->frame_replay.inject_input=1;
+    rd_state->frame_replay.events=(UI_EventList){0};
+    while(events && *events)
+    {
+      unsigned frame; char kind; float x,y,dy;
+      if(sscanf(events,"%u %c %f %f %f",&frame,&kind,&x,&y,&dy)!=5) {abort_self(2);}
+      if(b->frame==frame)
+      {
+        rd_state->frame_replay.mouse=v2f32(x,y);
+        UI_Event event={.pos=v2f32(x,y),.timestamp_us=1000000+frame*16667};
+        if(kind=='s'){event.kind=UI_EventKind_Scroll;event.delta_2f32.y=dy;}
+        else if(kind=='z'){event.kind=UI_EventKind_Magnify;event.delta_2f32.x=dy;}
+        else if(kind=='m'){event.kind=UI_EventKind_MouseMove;}
+        else { event.kind=kind=='p'?UI_EventKind_Press:UI_EventKind_Release;event.key=WM_Key_LeftMouseButton; }
+        ui_event_list_push(rd_frame_arena(),&rd_state->frame_replay.events,&event);
+      }
+      events=strchr(events,';');
+      if(events) {events++;}
+    }
+  }
+#endif
   if(b->interrupt)
   {
     if(b->frame == 32 || b->frame == 36)

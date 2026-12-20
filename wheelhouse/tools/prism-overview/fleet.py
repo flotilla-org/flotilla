@@ -19,7 +19,7 @@ assert len(groups) == 4 and sum(len(g['convoys']) for g in groups) == 12
 ids = {}
 
 
-def replay(name, mode, packing, collapsed):
+def replay(name, mode, packing, collapsed, *, surface=None, events=None, interactive=False):
     rows, expected = [], {}
     for g, (project, convoys) in enumerate(example):
         rows.append(([project], 'home', False))
@@ -43,9 +43,20 @@ def replay(name, mode, packing, collapsed):
     cmd = ['build/wheelhouse', f'--user:{run}/user', f'--project:{run}/project', f'--dashboard:{run}/dashboard',
            f'--overview_benchmark:{run}', '--overview_benchmark_count:32', '--overview_benchmark_phase_frames:90']
     log = run / 'output.log'
+    env = dict(os.environ, WHEELHOUSE_PRISM='1', WHEELHOUSE_PRISM_TRACE='1', WH_PROTOTYPE_FLEET=json.dumps(rows))
+    env.pop('WH_SPATIAL_INPUT', None)
+    env.pop('WHEELHOUSE_PRISM_SURFACE', None)
+    if surface:
+        env['WHEELHOUSE_PRISM_SURFACE'] = surface
+    if events:
+        env['WH_SPATIAL_INPUT'] = events
+    if interactive:
+        cmd += ['--overview_benchmark_interactive', '--overview_benchmark_no_screenshots']
+        env.pop('WHEELHOUSE_PRISM_TRACE')
+        print('Drag, scroll or pinch. Click the active mode to reset.')
+        return subprocess.run(cmd, env=env, check=True)
     with log.open('w') as out:
-        subprocess.run(cmd, env=dict(os.environ, WHEELHOUSE_PRISM='1', WHEELHOUSE_PRISM_TRACE='1',
-                                     WH_PROTOTYPE_FLEET=json.dumps(rows)), stdout=out, stderr=subprocess.STDOUT,
+        subprocess.run(cmd, env=env, stdout=out, stderr=subprocess.STDOUT,
                        check=True, timeout=75)
     frames = log.read_text().split('Fleet begin\n')[1:]
     assert frames and len(list(run.glob('phase-*.ppm'))) == 8
@@ -78,6 +89,15 @@ def replay(name, mode, packing, collapsed):
 
 
 manual = {c['id'] for g in groups for c in g['convoys'] if c.get('collapsed')}
-replay('rows', 'rows', 'shelves', manual)
-replay('shelves', 'grid', 'shelves', {c for c in manual if c.startswith('vessel-delivery')})
-replay('treemap', 'grid', 'treemap', set())
+if __name__ == '__main__':
+    packed = {c for c in manual if c.startswith('vessel-delivery')}
+    if len(sys.argv) == 2:
+        replay('rows', 'rows', 'shelves', manual)
+        replay('shelves', 'grid', 'shelves', packed)
+        replay('treemap', 'grid', 'treemap', set())
+    elif sys.argv[2] in ('flat', 'wall', 'globe'):
+        mode = sys.argv[2]
+        replay(mode, 'grid', 'shelves', packed, surface=mode, interactive='--interactive' in sys.argv,
+               events=os.environ.get('WH_SPATIAL_INPUT'))
+    else:
+        raise SystemExit('expected OUTPUT [flat|wall|globe [--interactive]]')

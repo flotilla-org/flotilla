@@ -382,7 +382,11 @@ struct UIShell_SidebarState
   // What's let go of while moving glides on, slowing.
 #if WH_PRISM
   void *prism;
-  R_Handle prism_image;
+  R_Handle prism_image, lens_atlas;
+  U32 lens_mode;
+  B32 lens_enabled, lens_init;
+  F32 lens_yaw, lens_pitch, lens_zoom;
+  Vec2F32 lens_drag;
   B32 prism_disabled, prism_trace;
   U64 prism_pending_since;
 #endif
@@ -716,6 +720,7 @@ uishell_sidebar_release(UIShell_SidebarState *state)
   if(state != 0)
   {
 #if WH_PRISM
+    if(!r_handle_match(state->lens_atlas,r_handle_zero())) { r_tex2d_release(state->lens_atlas); }
     if(state->prism)
     {
       extern void wh_prism_free(void *);

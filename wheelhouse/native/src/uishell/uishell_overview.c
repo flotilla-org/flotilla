@@ -208,6 +208,10 @@ uishell_overview_rect(UIShell_Overview *o, WheelhouseOverviewRect r)
   return r2f32p((F32)((r.x0 - v.x0)*sx), (F32)((r.y0 - v.y0)*sy), (F32)((r.x1 - v.x0)*sx), (F32)((r.y1 - v.y0)*sy));
 }
 
+#if WH_PRISM
+internal B32 wh_spatial_visible(UIShell_Overview *o, const WheelhouseOverviewTile *tile);
+#endif
+
 // Whether a tile, with its label, is in the region: the scene draws only
 // those. The label is under the tile, so it matters only at the top edge:
 // a tile scrolled off the top still shows while its label does.
@@ -236,7 +240,14 @@ uishell_overview_shows(UIShell_Overview *o, CFG_Node *current, CFG_ID cfg_id)
   {
     if(uishell_workspace_cfg_id_from_id(uishell_workspace_id_from_core(f->tiles[i].workspace_id)) == cfg_id)
     {
-      return f->tiles[i].view == WHEELHOUSE_ITEM_VIEW_LIVE_PREVIEW && uishell_overview_tile_in_view(o, &f->tiles[i]);
+      if(f->tiles[i].view != WHEELHOUSE_ITEM_VIEW_LIVE_PREVIEW) { return 0; }
+#if WH_PRISM
+      if(o->state->lens_mode && f->mode == WHEELHOUSE_OVERVIEW_OVERVIEW)
+      {
+        return wh_spatial_visible(o, &f->tiles[i]);
+      }
+#endif
+      return uishell_overview_tile_in_view(o, &f->tiles[i]);
     }
   }
   return 0;
@@ -362,6 +373,7 @@ uishell_overview_text(Arena *arena, WheelhouseText text)
 // overview: a switch's flight is only drawn.
 #if WH_PRISM
 #include "uishell/uishell_prism.c"
+#include "uishell/uishell_spatial.c"
 #endif
 
 internal void
@@ -370,6 +382,7 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
   WheelhouseOverviewFrame *f = o->frame;
   if(f == 0 || !o->through_scene) { return; }
   Temp scratch = scratch_begin(0, 0);
+  B32 spatial = 0;
   B32 interactive = (f->mode != WHEELHOUSE_OVERVIEW_WORKSPACE);
   // Fitting a group leaves the overview's own mode, so no grid zooms then.
   B32 zoomable = (interactive && f->zoomable);
@@ -439,6 +452,18 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
     }
     B32 side = (side_rect.x1 > side_rect.x0);
 
+#if WH_PRISM
+    spatial = interactive && wh_lens_switch(o, (side ? side_rect.x0 : switch_rects[0].x0)-switch_gap);
+    uishell_prism_layer(o, scratch.arena, scene_box);
+    if(spatial)
+    {
+      wh_spatial_ui(ws,o,scene_box,&move);
+      if(ui_clicked(switch_sigs[0]) || ui_clicked(switch_sigs[1])) { wh_lens_reset(o->state,0); rd_request_frame(); }
+      if(move.fits_all) { wh_lens_reset(o->state,o->state->lens_mode);move.fits_all=0;rd_request_frame(); }
+    }
+#endif
+    if(!spatial)
+    {
     //- rows too long for the region: dragging one, between its tiles or
     // on them, slides it. A row lies under its tiles and takes input after
     // them, so a press on a tile is the tile's.
@@ -452,9 +477,6 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
       rows[i] = ui_build_box_from_stringf(UI_BoxFlag_Clickable, "###overview_row_%I64u", i);
     }
 
-#if WH_PRISM
-    uishell_prism_layer(o, scratch.arena, scene_box);
-#endif
     //- clusters: a faint wash behind each, one hover step over the region
     Vec4F32 wash = ui_color_from_name(str8_lit("hover"));
     wash.w *= rd_hover_alpha(wash, ui_color_from_name(str8_lit("background")), RD_HoverBrightnessStep)*label_alpha;
@@ -634,6 +656,7 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
       if(rows[i] != 0) { uishell_overview_drag(o, ui_signal_from_box(rows[i]), i, &move); }
     }
 
+    }
     //- the controls, drawn over the scene: a plate behind each set of flat
     // buttons, the current mode's marked with a faint wash
     if(interactive)
@@ -673,7 +696,7 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
   //- scrolling: down and up pan the overview when it is taller than the
   // region, else slide the row under the mouse; sideways pans it when it is
   // wider, else slides the row too
-  if(interactive)
+  if(interactive && !spatial)
   {
     UI_Signal sig = ui_signal_from_box(scene_box);
     uishell_overview_drag(o, sig, f->group_count, &move);
@@ -715,7 +738,7 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
 
   //- zooming a grid by hand: a pinch, or Cmd+scroll (Ctrl+scroll off
   // macOS), about the pointer
-  if(zoomable)
+  if(zoomable && !spatial)
   {
     Vec2F32 dim_safe = v2f32(Max(1.f, dim.x), Max(1.f, dim.y));
     for(UI_Event *evt = 0; ui_next_event(&evt);)

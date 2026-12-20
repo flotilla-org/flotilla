@@ -249,3 +249,4 @@ pub fn run(mut compose: impl FnMut(&mut Mesh, &[Project<'_>], f32, &mut Camera) 
 
 #[cfg(target_os = "macos")]
 mod native;
+pub mod surface;
