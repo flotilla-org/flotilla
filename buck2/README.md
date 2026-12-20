@@ -27,6 +27,19 @@ On macOS the C toolchain is Xcode's clang through `/usr/bin`; on Windows it is M
 prelude finds with vswhere, and `buck2/fetch-tools.sh` runs from Git Bash. CI builds Wheelhouse
 on both (`buck2.yml`); `//...` there is Linux's.
 
+### Windows: symlinks
+
+Buck2 on Windows creates symbolic links (in `buck-out`, for its directory outputs), and has no
+setting that copies instead: its symlink call (`app/buck2_fs/src/symlink.rs`) has no fallback
+and, when Windows refuses for want of the privilege, fails the build within seconds with
+"Perhaps you need to turn on 'Developer Mode' in Windows to enable symlinks". A normal user can
+create symlinks only with **Developer Mode on** (Settings > System > For developers, Windows 10
+1703 or later), which is what we use; an administrator can create them without it, which is why
+GitHub's Windows runners, which run as administrator, never show the failure. Granting the
+user the "Create symbolic links" right (`SeCreateSymbolicLinkPrivilege`, in Local Security
+Policy) also works, but takes administrator rights to grant and a sign-out to take effect.
+Restart the Buck2 daemon (`buck2 kill`) after turning either on.
+
 ## Layout
 
 | Path | What |
@@ -68,15 +81,39 @@ build, beside them (#4944):
 | `//wheelhouse:metagen-out`, `:shaders`, `:generated` | metagen's and `tools/generate-shaders.py`'s outputs, and every generated source laid out as `native/src` |
 
 The app compiles the generated sources Buck makes, not the committed copies; CI compares the
-two on Windows (`tools/check-generated.py`). The shaders come from `toolchains//:slang` and
-`toolchains//:spirv-cross`, the versions `tools/generate-shaders.py` pins and checks. CI copies
-the app to `wheelhouse/build/` and runs the UI diagnostics there, as it does for the scripts'
-app:
+two on Windows, by copying `:generated` over `native/src` and running
+`tools/check-generated.py`. The shaders come from `toolchains//:slang` and
+`toolchains//:spirv-cross`, the versions `tools/generate-shaders.py` pins and checks.
+
+Put the app in `wheelhouse/build/`, where the scripts put theirs: the UI diagnostics run
+`build/wheelhouse` from `wheelhouse/`, and some find their fixtures from there (glyph_raster's
+fonts on Windows). The diagnostics that drive a Cleat daemon (`tools/test-remote-terminal.sh`,
+`tools/test-shared-terminals.sh`) take Cleat from `$WHEELHOUSE_CLEAT_TARGET_DIR/debug/cleat`.
+`buck2.yml` runs these on each OS:
 
 ```sh
+# Linux
 buck2 build //wheelhouse:wheelhouse --out wheelhouse/build/wheelhouse
-(cd wheelhouse && python3 ci/run-ui-diagnostics.py --os linux)
+buck2 build //cleat:cleat-bin-cleat --out /tmp/cleat-target/debug/cleat
+(cd wheelhouse && WHEELHOUSE_CLEAT_TARGET_DIR=/tmp/cleat-target python3 ci/run-ui-diagnostics.py --os linux)
+
+# macOS: as Linux, plus the bundle, signed as native/build.sh signs it
+buck2 build //wheelhouse:Wheelhouse.app --out wheelhouse/build/Wheelhouse.app
+(cd wheelhouse && python3 ci/run-ui-diagnostics.py --os macos)
 ```
+
+On Windows, `:wheelhouse-windows` is a directory: `wheelhouse.exe` with `conpty.dll`,
+`OpenConsole.exe` and `ghostty-vt.dll` beside it. `--out` copies its contents into
+`wheelhouse\build\`, over a `native\build.bat` build if there is one:
+
+```bat
+buck2 build //wheelhouse:wheelhouse-windows --out wheelhouse\build
+cd wheelhouse
+python ci/run-windows-checks.py --only jackstay-geometry,ui-diagnostics,ui-diagnostics-preview,conpty-bundled,conpty-inbox
+```
+
+or `native\run_tests.bat` for the UI diagnostics alone. Run them from the console session: they
+open windows.
 
 ## After changing a Cargo.toml or Cargo.lock
 
