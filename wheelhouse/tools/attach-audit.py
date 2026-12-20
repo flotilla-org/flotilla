@@ -97,14 +97,14 @@ def host_of(address, fallback):
 
 
 def stated_reason(row):
-    """What the fleet says about a terminal it can't reach: its facet's
-    `unreachable`, else an `openable` other than Realised."""
-    if row.get('unreachable'):
-        return str(row['unreachable'])
+    """What the fleet says about a terminal it can't reach: the facet's
+    `reason` column, `unreachable`, which flotillad fills for every row and
+    which counts only while `openable` isn't Realised."""
     openable = row.get('openable')
-    if openable and openable != 'Realised':
-        return f'openable: {openable}'
-    return None
+    if openable == 'Realised':
+        return None
+    reason = row.get('unreachable')
+    return f'{openable}: {reason}' if openable and reason else str(reason or openable or '') or None
 
 
 def realised_terminals(label, terminal_rows, session_rows):
@@ -270,37 +270,71 @@ def exit_code(results, unreadable=()):
 
 # ------------------------------------------------------------- the throwaway
 
-def audit_subject(client, terminal, window, now=time.monotonic, sleep=time.sleep, timeout=30, settle=5, row_wait=30):
-    """Open `terminal`'s subject and wait for its primary Slot to attach or
-    settle into a wait; the workspace is closed again."""
+def tree_of(record, kind):
+    event = record.get('event') or {}
+    return event.get('tree') if event.get('kind') == kind else None
+
+
+def row_shows(nodes, entity):
+    return any(node.get('kind') == 'row' and (node.get('props') or {}).get('entity') == entity for node in walk(nodes))
+
+
+def generation_of(cursor):
+    try:
+        return int(cursor.rsplit(':', 1)[1])
+    except (AttributeError, IndexError, ValueError):
+        return 0
+
+
+def find_window(stream, deadline):
+    while True:
+        record = stream.next(deadline)
+        if record is None:
+            raise RuntimeError('Wheelhouse showed no window in time')
+        tree = tree_of(record, 'placement')
+        for node in walk(tree and tree.get('nodes')):
+            if node.get('kind') == 'window':
+                return node['id']
+
+
+def audit_subject(client, terminal, window, stream, timeout=30):
+    """Open `terminal`'s subject as the protocol's "Opening a subject and
+    waiting for it" has it, on `stream` (opened with include=placement):
+    wait for the sidebar to show its row, send `activate` once, then read
+    snapshots at or past its cursor until the primary Slot attaches, its
+    start fails, or `timeout` seconds have passed, for the row and again for
+    attaching. A row
+    scrolled out of its region isn't placed, so the intent is sent
+    after the deadline too and the Core answers for it."""
     entity = {'provider': PROVIDER, 'kind': SESSION_KIND, 'id': terminal.subject}
-    started = now()
+    deadline = time.monotonic() + timeout
     while True:
-        status, body = client.post('/v1/intents/apply', {'intent': 'activate', 'owner': window, 'entity': entity})
-        if status == 200:
+        record = stream.next(deadline)
+        if record is None:
             break
-        # Rows arrive as the subscription syncs, so a refusal early on may pass.
-        if status in (422, 503) and now() - started < row_wait:
-            sleep(.5)
-            continue
+        if row_shows((tree_of(record, 'placement') or {}).get('nodes'), entity):
+            break
+    status, body = client.post('/v1/intents/apply', {'intent': 'activate', 'owner': window, 'entity': entity})
+    since = 0
+    if status == 200:
+        since = generation_of((json.loads(body) if body else {}).get('cursor'))
+    elif status != 503:
+        # A 503 for the deadline may still have applied it: read on, never resend.
         return not_attached(terminal, f'opening its subject was refused ({status}): {body.strip()[:200]}')
-    deadline = now() + timeout
-    observation, changed, shown = None, now(), None
+    deadline = time.monotonic() + timeout
+    observation, nodes = None, []
     while True:
-        status, nodes = client.get_nodes('/v1/observed/semantic')
-        if status == 200:
-            observation = observe(nodes, entity)
-            if observation and observation.wait == 'none' and observation.size:
-                break
-            key = observation and (observation.wait, observation.title, observation.detail)
-            if key != shown:
-                shown, changed = key, now()
-            if observation and observation.wait not in (None, 'none') and now() - changed >= settle:
-                break
-        if now() >= deadline:
+        record = stream.next(deadline)
+        if record is None:
             break
-        sleep(.25)
-    workspace = workspace_of(nodes, entity) if status == 200 else None
+        tree = tree_of(record, 'snapshot')
+        if tree is None or tree.get('generation', 0) < since:
+            continue
+        nodes = tree.get('nodes', [])
+        observation = observe(nodes, entity)
+        if observation and (observation.wait == 'failed' or (observation.wait == 'none' and observation.size)):
+            break
+    workspace = workspace_of(nodes, entity)
     if workspace:
         client.post('/v1/intents/apply', {'intent': 'close-workspace', 'owner': window, 'workspace': workspace})
     return classify(terminal, observation)
@@ -308,52 +342,70 @@ def audit_subject(client, terminal, window, now=time.monotonic, sleep=time.sleep
 
 def audit_home(client, terminals, report, **options):
     """Each subject once, whatever number of its terminals are Realised."""
-    window = client.window()
+    with client.events() as stream:
+        window = find_window(stream, time.monotonic() + options.get('timeout', 30))
     cache = {}
     for terminal in terminals:
         if terminal.subject is None:
             result = not_attached(terminal, 'no agent session names it, so there is nothing to open')
         else:
             if terminal.subject not in cache:
-                cache[terminal.subject] = audit_subject(client, terminal, window, **options)
+                with client.events() as stream:
+                    cache[terminal.subject] = audit_subject(client, terminal, window, stream, **options)
             result = dataclasses.replace(cache[terminal.subject], terminal=terminal)
         report(result)
 
 
-class Client:
-    def __init__(self, connect, timeout=15):
-        self.connect, self.timeout = connect, timeout
+class Stream:
+    """`/v1/observed/events` as records, each read bounded by a deadline."""
 
-    def request(self, method, path, body=None):
+    def __init__(self, connection):
+        self.connection = connection
+        connection.request('GET', '/v1/observed/events?include=placement')
+        self.response = connection.getresponse()
+        if self.response.status != 200:
+            raise RuntimeError(f'the event stream answered {self.response.status}')
+
+    def next(self, deadline):
+        """The next record, or None at the deadline or the stream's end."""
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            try:
+                self.connection.sock.settimeout(remaining)
+                line = self.response.readline()
+            except (OSError, http.client.HTTPException):
+                return None
+            if not line:
+                return None
+            if line.strip():
+                return json.loads(line)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.connection.close()
+
+
+class Client:
+    def __init__(self, connect):
+        self.connect = connect
+
+    def events(self):
+        return Stream(self.connect())
+
+    def post(self, path, body):
         connection = self.connect()
         try:
-            data = None if body is None else json.dumps(body)
-            connection.request(method, path, body=data, headers={'Content-Type': 'application/json'} if data else {})
+            connection.request('POST', path, body=json.dumps(body), headers={'Content-Type': 'application/json'})
             response = connection.getresponse()
             return response.status, response.read().decode('utf-8', 'replace')
         except (OSError, http.client.HTTPException) as error:
             return 0, str(error)
         finally:
             connection.close()
-
-    def post(self, path, body):
-        return self.request('POST', path, body)
-
-    def get_nodes(self, path):
-        status, text = self.request('GET', path)
-        if status != 200:
-            return status, []
-        return status, json.loads(text).get('nodes', [])
-
-    def window(self, timeout=30):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            status, nodes = self.get_nodes('/v1/observed/placement')
-            for node in walk(nodes):
-                if node.get('kind') == 'window':
-                    return node['id']
-            time.sleep(.25)
-        raise RuntimeError('Wheelhouse showed no window within 30 seconds')
 
 
 @contextlib.contextmanager
@@ -364,8 +416,6 @@ def test_instance(binary, template, subscription):
     with contextlib.ExitStack() as stack:
         profile = Path(tempfile.mkdtemp(prefix='wh-audit-'))
         stack.callback(shutil.rmtree, profile, ignore_errors=True)
-        if profile.resolve() == driver.default_state().resolve() or driver.default_state().resolve() in profile.resolve().parents:
-            raise RuntimeError(f'refusing to use the daily driver\'s profile {profile}')
         env = {**os.environ}
         env.pop('WHEELHOUSE_PANE_ID', None)
         if WINDOWS:
@@ -427,11 +477,7 @@ def subscription_arg(home):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--list', action='store_true', help='only list the Realised terminals the fleet publishes; start no Wheelhouse')
-    parser.add_argument('--timeout', type=float, default=30, help='seconds to give each subject to attach (default 30)')
-    parser.add_argument('--settle', type=float, default=5,
-                        help='seconds a wait must stay unchanged to count as settled (default 5)')
-    parser.add_argument('--row-wait', type=float, default=30,
-                        help='seconds to let the sidebar learn a subject before its refusal counts (default 30)')
+    parser.add_argument('--timeout', type=float, default=30, help='seconds to give each subject to show its row, and again to attach (default 30)')
     args = parser.parse_args(argv)
 
     homes = discover_homes()
@@ -474,7 +520,7 @@ def main(argv=None):
     if merged and not os.access(binary, os.X_OK):
         print(f'Wheelhouse binary not found: {binary}; build it or set WHEELHOUSE_BIN', file=sys.stderr)
         return 2
-    options = dict(timeout=args.timeout, settle=args.settle, row_wait=args.row_wait)
+    options = dict(timeout=args.timeout)
     for home, terminals in per_home:
         mine = [t for t in terminals if t.key in wanted]
         wanted.difference_update(t.key for t in mine)

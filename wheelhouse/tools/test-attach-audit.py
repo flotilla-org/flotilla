@@ -39,13 +39,13 @@ class Rows(unittest.TestCase):
     def test_only_realised_terminals_are_listed_with_their_host_by_name(self):
         sessions = [{'resource.home': 'abc', 'resource.name': 's1', 'address': SUBJECT}]
         terminals = [
-            {'resource.home': 'abc', 'resource.name': 't1', 'state': 'Realised', 'openable': 'Realised', 'name': 'cleat/default',
+            {'resource.home': 'abc', 'resource.name': 't1', 'state': 'Realised', 'openable': 'Realised', 'unreachable': 'no observed Cleat daemon endpoint for this session', 'name': 'cleat/default',
              'agent_session.home': 'abc', 'agent_session': 's1'},
             {'resource.home': 'abc', 'resource.name': 't2', 'state': 'Gone', 'unreachable': 'Released', 'agent_session.home': 'abc', 'agent_session': 's1'},
             {'resource.home': 'abc', 'resource.name': 't3', 'state': 'Realised', 'openable': 'Unreachable', 'unreachable': 'host down'},
         ]
         found = audit.realised_terminals('local', terminals, sessions)
-        self.assertEqual([(t.host, t.subject, t.stated) for t in found], [('feta', SUBJECT, None), ('abc', None, 'host down')])
+        self.assertEqual([(t.host, t.subject, t.stated) for t in found], [('feta', SUBJECT, None), ('abc', None, 'Unreachable: host down')])
 
     def test_a_replicated_terminal_is_audited_once(self):
         a, b = terminal(), terminal(name='other')
@@ -73,6 +73,12 @@ class Classify(unittest.TestCase):
         result = audit.classify(terminal('session is gone'), audit.observe(tree({'state': 'held'}), ENTITY))
         self.assertEqual(result.outcome, audit.STATED)
         self.assertIn('session is gone', result.detail)
+
+    def test_a_row_the_fleet_calls_reachable_is_never_stated_whatever_unreachable_says(self):
+        row = {'state': 'Realised', 'openable': 'Realised', 'unreachable': 'no observed Cleat daemon endpoint for this session'}
+        self.assertIsNone(audit.stated_reason(row))
+        result = audit.classify(audit.realised_terminals('l', [row], [])[0], audit.observe(tree({'state': 'unavailable'}), ENTITY))
+        self.assertEqual(result.outcome, audit.FAILED)
 
     def test_attached_wins_over_what_the_fleet_says(self):
         result = audit.classify(terminal('session is gone'), audit.observe(tree({'state': 'none'}, (80, 24)), ENTITY))
@@ -108,68 +114,109 @@ class Report(unittest.TestCase):
         self.assertEqual(audit.exit_code([]), 0)
 
 
-class Script:
-    """An endpoint whose semantic tree is each of `trees` in turn."""
+ROW = [{'kind': 'row', 'props': {'entity': ENTITY}}]
 
-    def __init__(self, trees, refusals=0):
-        self.trees, self.refusals, self.posts, self.reads, self.clock = trees, refusals, [], 0, 0.0
+
+def snapshot(generation, nodes):
+    return {'cursor': f'u:{generation}', 'event': {'kind': 'snapshot', 'tree': {'generation': generation, 'nodes': nodes}}}
+
+
+def placement(nodes):
+    return {'cursor': 'u:1', 'event': {'kind': 'placement', 'tree': {'nodes': nodes}}}
+
+
+class Endpoint:
+    """An endpoint whose event stream is `records`, in order; the stream
+    ends where they do, as a deadline would."""
+
+    def __init__(self, records, status=200, cursor='u:5'):
+        self.records, self.posts, self.status, self.cursor = list(records), [], status, cursor
+
+    def next(self, deadline):
+        return self.records.pop(0) if self.records else None
+
+    def events(self):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        pass
 
     def post(self, path, body):
         self.posts.append(body)
-        if body['intent'] == 'activate' and self.refusals:
-            self.refusals -= 1
-            return 422, 'no row shows the subject'
-        return 200, '{}'
+        return self.status, json.dumps({'cursor': self.cursor})
 
-    def get_nodes(self, path):
-        nodes = self.trees[min(self.reads, len(self.trees) - 1)]
-        self.reads += 1
-        return 200, nodes
-
-    def now(self):
-        return self.clock
-
-    def sleep(self, seconds):
-        self.clock += seconds
-
-    def audit(self, **options):
-        return audit.audit_subject(self, terminal(), 'window/1', now=self.now, sleep=self.sleep, **options)
+    def activations(self):
+        return [p for p in self.posts if p['intent'] == 'activate']
 
 
 class Opening(unittest.TestCase):
-    def test_it_waits_through_a_transient_wait_until_attached_then_closes_the_workspace(self):
-        script = Script([tree(), tree({'state': 'unavailable', 'title': 't'}), tree({'state': 'none'}, (100, 30))])
-        result = script.audit()
-        self.assertEqual((result.outcome, result.detail), (audit.ATTACHED, '100x30'))
-        self.assertEqual([p['intent'] for p in script.posts], ['activate', 'close-workspace'])
-        self.assertEqual(script.posts[1]['workspace'], 'workspace/w1')
+    def audit(self, endpoint):
+        return audit.audit_subject(endpoint, terminal(), 'window/1', endpoint)
 
-    def test_a_wait_that_does_not_change_settles_into_its_reason(self):
-        script = Script([tree({'state': 'failed', 'title': 'Could not start'})])
-        result = script.audit(settle=3, timeout=60)
+    def test_it_attaches_from_a_snapshot_at_or_past_the_cursor_and_closes_the_workspace(self):
+        endpoint = Endpoint([placement(ROW), snapshot(4, tree({'state': 'unavailable'})), snapshot(5, tree({'state': 'none'}, (100, 30)))])
+        result = self.audit(endpoint)
+        self.assertEqual((result.outcome, result.detail), (audit.ATTACHED, '100x30'))
+        self.assertEqual([p['intent'] for p in endpoint.posts], ['activate', 'close-workspace'])
+        self.assertEqual(endpoint.posts[1]['workspace'], 'workspace/w1')
+
+    def test_a_snapshot_before_the_cursor_is_not_read(self):
+        endpoint = Endpoint([placement(ROW), snapshot(4, tree({'state': 'none'}, (100, 30)))])
+        self.assertEqual(self.audit(endpoint).outcome, audit.FAILED)
+
+    def test_a_failed_start_ends_the_wait_with_its_reason(self):
+        endpoint = Endpoint([placement(ROW), snapshot(5, tree({'state': 'failed', 'title': 'Could not start'})), snapshot(6, tree({'state': 'none'}, (1, 1)))])
+        result = self.audit(endpoint)
         self.assertEqual(result.outcome, audit.FAILED)
         self.assertIn('failed - Could not start', result.detail)
-        self.assertLess(script.clock, 10)
 
-    def test_an_early_refusal_is_retried_until_the_rows_arrive(self):
-        script = Script([tree({'state': 'none'}, (80, 24))], refusals=2)
-        self.assertEqual(script.audit().outcome, audit.ATTACHED)
-        self.assertEqual(sum(p['intent'] == 'activate' for p in script.posts), 3)
-
-    def test_a_refusal_that_lasts_is_a_failure_with_its_text(self):
-        script = Script([[]], refusals=10**6)
-        result = script.audit(row_wait=5)
+    def test_a_wait_still_open_at_the_deadline_is_its_last_state(self):
+        result = self.audit(Endpoint([placement(ROW), snapshot(5, tree({'state': 'unavailable', 'title': "can't attach"}))]))
         self.assertEqual(result.outcome, audit.FAILED)
+        self.assertIn("unavailable - can't attach", result.detail)
+
+    def test_a_row_that_never_shows_is_still_activated_once_and_the_core_answers(self):
+        endpoint = Endpoint([], status=422)
+        result = self.audit(endpoint)
+        self.assertEqual(len(endpoint.activations()), 1)
         self.assertIn('422', result.detail)
 
+    def test_a_503_is_read_on_and_never_resent(self):
+        endpoint = Endpoint([placement(ROW), snapshot(1, tree({'state': 'none'}, (80, 24)))], status=503)
+        self.assertEqual(self.audit(endpoint).outcome, audit.ATTACHED)
+        self.assertEqual(len(endpoint.activations()), 1)
+
     def test_each_subject_opens_once_for_all_its_terminals(self):
-        script = Script([tree({'state': 'none'}, (80, 24))])
+        window = {'id': 'window/1', 'kind': 'window'}
+        endpoint = Endpoint([placement([window]), placement(ROW), snapshot(5, tree({'state': 'none'}, (80, 24)))])
         seen = []
-        audit.audit_home(type('C', (), {'window': lambda s: 'window/1', 'post': script.post, 'get_nodes': script.get_nodes})(),
-                         [terminal(), terminal(key=('h', 't2')), terminal(subject=None, key=('h', 't3'))], seen.append,
-                         now=script.now, sleep=script.sleep)
+        audit.audit_home(endpoint, [terminal(), terminal(key=('h', 't2')), terminal(subject=None, key=('h', 't3'))], seen.append)
         self.assertEqual([r.outcome for r in seen], [audit.ATTACHED, audit.ATTACHED, audit.FAILED])
-        self.assertEqual(sum(p['intent'] == 'activate' for p in script.posts), 1)
+        self.assertEqual(len(endpoint.activations()), 1)
+
+
+class Stream(unittest.TestCase):
+    def test_records_are_read_line_by_line_until_the_stream_or_deadline_ends(self):
+        import time
+        lines = [b'{"cursor": "u:1"}\n', b'\n', b'{"cursor": "u:2"}\n', b'']
+
+        class Response:
+            status = 200
+            readline = lambda self: lines.pop(0)
+
+        class Connection:
+            sock = type('S', (), {'settimeout': lambda self, t: None})()
+            request = lambda self, *a: None
+            getresponse = lambda self: Response()
+            close = lambda self: None
+
+        stream = audit.Stream(Connection())
+        deadline = time.monotonic() + 60
+        self.assertEqual([stream.next(deadline), stream.next(deadline), stream.next(deadline)], [{'cursor': 'u:1'}, {'cursor': 'u:2'}, None])
+        self.assertIsNone(stream.next(time.monotonic() - 1))
 
 
 if __name__ == '__main__':
