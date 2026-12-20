@@ -119,7 +119,8 @@ pub(super) struct Listener {
     /// Held for the listener's life: the exclusive lock on the endpoint's
     /// sidecar file is what makes the endpoint "in use". The kernel drops it
     /// when the process dies, so a crashed server never leaves one behind.
-    lock: fs::File,
+    _lock: fs::File,
+    lock_path: PathBuf,
 }
 
 /// Takes the endpoint's lock, or reports [`Error::InUse`] while another
@@ -158,7 +159,7 @@ impl Listener {
         let path = render(endpoint)?;
         // A live server keeps its endpoint; holding the lock makes any socket
         // file still there a stale one from a crashed server, and it is replaced.
-        let (lock, _) = lock_endpoint(&path)?;
+        let (lock, lock_path) = lock_endpoint(&path)?;
         if fs::symlink_metadata(&path).is_ok() {
             fs::remove_file(&path)?;
         }
@@ -173,7 +174,8 @@ impl Listener {
             listener,
             cancelled: AtomicBool::new(false),
             path,
-            lock,
+            _lock: lock,
+            lock_path,
         })
     }
 
@@ -200,7 +202,7 @@ impl Listener {
                 return Err(error.into());
             }
             // Skip a client that already left without sending anything, such
-            // as another bind's liveness probe (macOS cannot even report its
+            // as a connect-and-close check (macOS cannot even report its
             // PID). It never held a session worth handing to the host.
             if !is_alive(&stream) {
                 continue;
@@ -224,10 +226,7 @@ impl Drop for Listener {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
         // Unlink the lock file while still holding the lock (see lock_endpoint).
-        let mut name = self.path.as_os_str().to_owned();
-        name.push(".lock");
-        let _ = fs::remove_file(PathBuf::from(name));
-        let _ = &self.lock;
+        let _ = fs::remove_file(&self.lock_path);
     }
 }
 
