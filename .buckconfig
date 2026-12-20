@@ -24,7 +24,7 @@ git_origin = https://github.com/facebook/buck2-prelude.git
 commit_hash = 7547a6bb9c369e3bfb4cafc2b33be7e9b70a4506
 
 [parser]
-target_platform_detector_spec = target:root//...->prelude//platforms:default
+target_platform_detector_spec = target:root//...->prelude//platforms:default target:toolchains//...->prelude//platforms:default
 
 [build]
 execution_platforms = prelude//platforms:default
