@@ -262,18 +262,32 @@ impl Sessions {
         let Some(convoy) = convoys.get(&request.convoy.name, Some(&request.convoy.home))? else { return Ok(None) };
         let parent = convoy.seats.get(vessel.work()).and_then(|roles| roles.get(&request.role)).and_then(|seat| seat.parent.clone());
         let Some((_, parent_role)) = parent else { return Ok(None) };
+        self.first_session_starter(&request.convoy, &request.role, &parent_role)
+    }
+
+    /// What the first session of seat `role` in `convoy`, added under the seat `parent_role`,
+    /// records as its starter: the parent seat's live, identified session. None once the seat has
+    /// had a session here (a later one is a restart or a replacement, which nobody asked for), or
+    /// while the parent has no live identified session.
+    pub fn first_session_starter(
+        &self,
+        convoy: &flotilla_state_machines::machines::convoy::ConvoyId,
+        role: &str,
+        parent_role: &str,
+    ) -> Result<Option<StartedBy>, String> {
         let sessions = self.home.resources().map_err(|error| format!("AgentSession home: {error}"))?;
-        let of_convoy = |session: &&Arc<Resource<AgentSession>>, role: &str| {
-            session.spec().convoy.as_ref() == Some(&request.convoy) && session.spec().role.as_deref() == Some(role)
+        let of_seat = |session: &Arc<Resource<AgentSession>>, role: &str| {
+            session.spec().convoy.as_ref() == Some(convoy) && session.spec().role.as_deref() == Some(role)
         };
-        if sessions.iter().any(|session| of_convoy(&session, &request.role)) {
+        if sessions.iter().any(|session| of_seat(session, role)) {
             return Ok(None);
         }
-        let parent = sessions.iter().filter(|session| of_convoy(session, &parent_role)).find(|session| session.state().channel().is_some());
-        match parent {
-            Some(parent) => self.as_starter(parent.name()),
-            None => Ok(None),
+        for parent in sessions.iter().filter(|session| of_seat(session, parent_role) && session.state().channel().is_some()) {
+            if let Some(starter) = self.as_starter(parent.name())? {
+                return Ok(Some(starter));
+            }
         }
+        Ok(None)
     }
 
     /// Ends a session whose terminal is gone, as observed.

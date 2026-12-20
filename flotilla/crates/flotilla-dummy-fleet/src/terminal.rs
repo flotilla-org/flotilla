@@ -748,7 +748,9 @@ mod tests {
             CrewScript::Governor { aide, turns } => {
                 commands.extend((1..=*turns).map(|task| format!("handoff:{aide}{}", if task == *turns { "!" } else { "" })))
             }
-            CrewScript::Supervisor => unreachable!("a supervisor never ends; the property draws scripts that do"),
+            CrewScript::Supervisor | CrewScript::Starter { .. } => {
+                unreachable!("a supervisor never ends; the property draws scripts that do")
+            }
             CrewScript::Reporter => {
                 unreachable!("a reporter puts a report the fake daemon does not keep; the property draws scripts it does")
             }

@@ -477,5 +477,8 @@ async fn a_handoff_reads_as_handed_back() {
     let record = records.get(&launch, None).expect("read").expect("held");
     assert!(record.seats["work"]["coder"].handed_back);
     assert!(!record.seats["work"]["reviewer"].handed_back);
+    // The added seat names the seat it was added under, which asked for it (#4959).
+    assert_eq!(record.seats["work"]["reviewer"].parent.as_ref().map(|(_, role)| role.as_str()), Some("coder"));
+    assert_eq!(record.seats["work"]["coder"].parent, None);
     assert_eq!(record.promises["work"].keys().collect::<Vec<_>>(), ["reviewer"]);
 }

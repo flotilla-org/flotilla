@@ -10,6 +10,17 @@ flotilla crew RECIPIENT handoff --message BRIEF
 flotilla crew @list handoff --message BRIEF
 ```
 
+A convoy is often called by its title rather than its name. Resolve a title to
+addresses with `--title`; it looks first at convoys you started, then your own
+convoy, your project, and the fleet, and stops at the nearest that has a match.
+When several match, it lists each with its address: pick one and send to that
+address, never the title.
+
+```sh
+flotilla message contacts --title "Review the parser"
+flotilla convoy rename CONVOY "Review the parser"
+```
+
 Store substantial context as a brief artifact, then put its reference in the
 handoff message. Pass an absolute file path:
 
