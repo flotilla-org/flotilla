@@ -522,6 +522,16 @@ typedef struct BinnacleGrid BinnacleGrid;
 // A grid packing: a treemap, a rectangle per group by its tile count.
 #define WHEELHOUSE_OVERVIEW_TREEMAP 1
 
+#define WHEELHOUSE_FACET_TREE 0
+
+#define WHEELHOUSE_FACET_KIND 1
+
+#define WHEELHOUSE_FACET_STATUS 2
+
+#define WHEELHOUSE_FACET_ATTENTION 3
+
+#define WHEELHOUSE_DETAIL_INHERIT 3
+
 // A node's content, new or changed: read it with wheelhouse_rich_delta_node.
 #define WHEELHOUSE_RICH_OP_UPSERT 0
 
@@ -3757,6 +3767,24 @@ WheelhouseOverviewFrame *wheelhouse_overview_frame(WheelhouseCore *h,
                                                    char **error_out);
 
 void wheelhouse_overview_frame_free(WheelhouseOverviewFrame *frame);
+
+// Select two WHEELHOUSE_FACET_* levels and a WHEELHOUSE_ITEM_VIEW_* ceiling.
+uint32_t wheelhouse_overview_present(WheelhouseCore *h,
+                                     uint32_t outer,
+                                     uint32_t inner,
+                                     uint32_t detail,
+                                     double now_ms,
+                                     char **error_out);
+
+// A group's WHEELHOUSE_ITEM_VIEW_* ceiling or WHEELHOUSE_DETAIL_INHERIT.
+uint32_t wheelhouse_overview_detail(WheelhouseCore *h, uint64_t group_id);
+
+// Set a group ceiling or remove it with WHEELHOUSE_DETAIL_INHERIT.
+uint32_t wheelhouse_overview_set_detail(WheelhouseCore *h,
+                                        uint64_t group_id,
+                                        uint32_t detail,
+                                        double now_ms,
+                                        char **error_out);
 
 // Open UTF-8 markdown under 4 GiB; free it with wheelhouse_rich_text_free.
 // NULL with an error on invalid input (a NULL pointer with a length, or 4

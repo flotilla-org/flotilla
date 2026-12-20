@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use binnacle_group::items::ItemId;
 
 use super::camera::{ease_out, Camera, CameraRig, FlightTiming};
-use super::items::{OverviewItems, Subject};
-use super::logical::{closed_layout, Cluster, GroupKey, LogicalLayout, OverviewEntry, Tile};
+use super::items::{Grouping, OverviewItems, Subject};
+use super::logical::{grouped_layout, Cluster, GroupKey, LogicalLayout, OverviewEntry, Tile};
 use super::morph::{morph, MORPH_MS};
 use super::scene::{scene, GridPacking, Scene, SceneOptions, SceneRect, ViewMode, Zoom};
 use super::scroller::{Extent, Range, Scroller};
@@ -63,6 +63,9 @@ pub struct OverviewWindow {
     subjects_changed: bool,
     /// The items of `entries` and `subjects`.
     items: OverviewItems,
+    grouping: Grouping,
+    detail: ItemView,
+    local_detail: BTreeMap<u64, ItemView>,
     /// How much of the window's overview is opened, and the clusters it
     /// opened last, by group and cluster key, with the camera and region
     /// width it chose for.
@@ -207,6 +210,9 @@ impl OverviewWindow {
             subjects: vec![],
             subjects_changed: false,
             items: OverviewItems::default(),
+            grouping: Grouping::default(),
+            detail: ItemView::LivePreview,
+            local_detail: BTreeMap::new(),
             budget: Budget::default(),
             opened: BTreeSet::new(),
             views: BTreeMap::new(),
@@ -639,8 +645,32 @@ impl OverviewWindow {
         }
     }
 
+    pub fn present(&mut self, grouping: Grouping, detail: ItemView, now_ms: f64) {
+        if self.grouping != grouping || self.detail != detail {
+            self.grouping = grouping;
+            self.detail = detail;
+            self.relayout(now_ms);
+        }
+    }
+
+    pub fn detail_override(&self, group: u64) -> Option<ItemView> {
+        self.local_detail.get(&group).copied()
+    }
+
+    pub fn override_detail(&mut self, group: u64, detail: Option<ItemView>, now_ms: f64) {
+        if self.detail_override(group) == detail || !self.layout.groups.iter().any(|g| g.id == group) {
+            return;
+        }
+        if let Some(value) = detail {
+            self.local_detail.insert(group, value);
+        } else {
+            self.local_detail.remove(&group);
+        }
+        self.relayout(now_ms);
+    }
+
     fn rebuild(&mut self) {
-        let mut layout = closed_layout(&self.items, self.current, &self.collapsed);
+        let mut layout = grouped_layout(&self.items, self.current, &self.collapsed, self.grouping);
         // Opening moves nothing, so the scene with the current cluster open
         // places every cell where it ends up.
         let current = layout.clusters().find(|(_, _, cluster)| cluster.current).map(|(g, c, _)| (g, c));
@@ -1057,6 +1087,7 @@ impl OverviewWindow {
         };
         let mut views = BTreeMap::new();
         for cell in &placed.clusters {
+            let cap = self.detail_override(layout.groups[cell.group].id).unwrap_or(self.detail);
             let Some(cluster) = layout.groups.get_mut(cell.group).and_then(|g| g.clusters.get_mut(cell.cluster)) else { continue };
             for (tile, rect) in cluster.tiles.iter_mut().zip(&cell.cells) {
                 tile.view = match scale {
@@ -1066,6 +1097,9 @@ impl OverviewWindow {
                     }
                     None => ItemView::LivePreview,
                 };
+                if !tile.current {
+                    tile.view = std::cmp::min(tile.view, cap);
+                }
                 views.insert(tile.item, tile.view);
             }
         }

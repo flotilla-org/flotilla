@@ -1811,3 +1811,36 @@ fn views_follow_the_resting_size_and_count_as_content() {
         window.layout().clusters().flat_map(|(_, _, c)| c.tiles.iter().map(|t| (Some(t.workspace_id) == current, t.view))).collect();
     assert!(drawn.iter().all(|&(current, view)| view == if current { ItemView::LivePreview } else { ItemView::Card }), "{drawn:?}");
 }
+
+#[hegel::test(test_cases = 60)]
+fn regrouping_preserves_the_workspace_and_focus(tc: TestCase) {
+    let mut entries = draw_entries(&tc);
+    for (i, row) in entries.iter_mut().enumerate() {
+        row.presented.status = [None, Some("0"), Some("done"), Some("No status")][i % 4].map(String::from);
+        row.presented.attention = i % 3 == 0;
+    }
+    let items = OverviewItems::from_entries(&entries, &[]);
+    let expected: BTreeSet<_> = entries.iter().map(|e| e.workspace_id).collect();
+    let current = entries.first().map(|e| e.workspace_id);
+    let facets = [Facet::Hierarchy, Facet::Kind, Facet::Status, Facet::Attention];
+    for outer in facets {
+        for inner in facets {
+            let mut layout = logical::grouped_layout(&items, current, &BTreeSet::new(), Grouping { outer, inner });
+            for g in 0..layout.groups.len() {
+                for c in 0..layout.groups[g].clusters.len() {
+                    layout.open(&items, g, c, current);
+                }
+            }
+            let actual = shown(&layout);
+            assert_eq!(actual.len(), expected.len(), "{outer:?} {inner:?}");
+            assert_eq!(actual.into_iter().collect::<BTreeSet<_>>(), expected);
+            let mut groups = BTreeSet::new();
+            for g in &layout.groups {
+                assert!(groups.insert(g.id));
+                for c in &g.clusters {
+                    assert_eq!(c.current, c.tiles.iter().any(|t| Some(t.workspace_id) == current));
+                }
+            }
+        }
+    }
+}

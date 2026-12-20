@@ -16,7 +16,7 @@ mod fleet;
 use super::*;
 use binnacle_core::Key;
 use binnacle_group::items::ItemSource;
-use wheelhouse_core::overview::{entries, Camera, GridPacking, ItemView, OverviewMode, SceneRect, Subject, ViewMode};
+use wheelhouse_core::overview::{entries, Camera, Facet, GridPacking, Grouping, ItemView, OverviewMode, SceneRect, Subject, ViewMode};
 use wheelhouse_core::subject_source::subject_kind;
 
 /// The overview's mode: the current workspace is open.
@@ -667,4 +667,78 @@ pub unsafe extern "C" fn wheelhouse_overview_frame(
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_overview_frame_free(frame: *mut WheelhouseOverviewFrame) {
     take::<_, FrameKeep>(frame)
+}
+
+pub const WHEELHOUSE_FACET_TREE: u32 = 0;
+pub const WHEELHOUSE_FACET_KIND: u32 = 1;
+pub const WHEELHOUSE_FACET_STATUS: u32 = 2;
+pub const WHEELHOUSE_FACET_ATTENTION: u32 = 3;
+pub const WHEELHOUSE_DETAIL_INHERIT: u32 = 3;
+
+fn overview_facet(code: u32) -> Result<Facet, String> {
+    match code {
+        WHEELHOUSE_FACET_TREE => Ok(Facet::Hierarchy),
+        WHEELHOUSE_FACET_KIND => Ok(Facet::Kind),
+        WHEELHOUSE_FACET_STATUS => Ok(Facet::Status),
+        WHEELHOUSE_FACET_ATTENTION => Ok(Facet::Attention),
+        _ => Err(format!("unknown overview facet {code}")),
+    }
+}
+
+fn overview_detail(code: u32) -> Result<ItemView, String> {
+    match code {
+        WHEELHOUSE_ITEM_VIEW_CHIP => Ok(ItemView::Chip),
+        WHEELHOUSE_ITEM_VIEW_CARD => Ok(ItemView::Card),
+        WHEELHOUSE_ITEM_VIEW_LIVE_PREVIEW => Ok(ItemView::LivePreview),
+        _ => Err(format!("unknown item detail {code}")),
+    }
+}
+
+/// Select two WHEELHOUSE_FACET_* levels and a WHEELHOUSE_ITEM_VIEW_* ceiling.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_overview_present(
+    h: *mut WheelhouseCore,
+    outer: u32,
+    inner: u32,
+    detail: u32,
+    now_ms: f64,
+    error_out: *mut *mut c_char,
+) -> u32 {
+    run(h, error_out, |h| {
+        let grouping = Grouping { outer: overview_facet(outer)?, inner: overview_facet(inner)? };
+        h.overview.present(grouping, overview_detail(detail)?, now_ms);
+        Ok(())
+    })
+    .is_some() as u32
+}
+
+/// A group's WHEELHOUSE_ITEM_VIEW_* ceiling or WHEELHOUSE_DETAIL_INHERIT.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_overview_detail(h: *mut WheelhouseCore, group_id: u64) -> u32 {
+    run(h, std::ptr::null_mut(), |h| {
+        Ok(match h.overview.detail_override(group_id) {
+            None => WHEELHOUSE_DETAIL_INHERIT,
+            Some(ItemView::Chip) => WHEELHOUSE_ITEM_VIEW_CHIP,
+            Some(ItemView::Card) => WHEELHOUSE_ITEM_VIEW_CARD,
+            Some(ItemView::LivePreview) => WHEELHOUSE_ITEM_VIEW_LIVE_PREVIEW,
+        })
+    })
+    .unwrap_or(WHEELHOUSE_DETAIL_INHERIT)
+}
+
+/// Set a group ceiling or remove it with WHEELHOUSE_DETAIL_INHERIT.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_overview_set_detail(
+    h: *mut WheelhouseCore,
+    group_id: u64,
+    detail: u32,
+    now_ms: f64,
+    error_out: *mut *mut c_char,
+) -> u32 {
+    run(h, error_out, |h| {
+        let cap = if detail == WHEELHOUSE_DETAIL_INHERIT { None } else { Some(overview_detail(detail)?) };
+        h.overview.override_detail(group_id, cap, now_ms);
+        Ok(())
+    })
+    .is_some() as u32
 }

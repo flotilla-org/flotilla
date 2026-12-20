@@ -12,7 +12,7 @@ use binnacle_group::items::{
 
 use super::logical::{OverviewEntry, LOCAL_SECTION_KIND};
 use crate::presentation::{Presented, UNPLACED_WORKSPACES_SECTION};
-use crate::subject_source::subject_id;
+use crate::subject_source::{subject_id, subject_kind};
 use crate::{EntityRef, PlacementKey, WorkspaceId};
 
 /// The item's own id, as text: a level on it puts each item in a group of
@@ -30,13 +30,17 @@ pub const ITEM_OPEN: Key = Key(4);
 /// `attention` when its live workspace wants it.
 pub const ITEM_ATTENTION: Key = Key(5);
 
-const FIELDS: [(&str, Attribute); 6] = [
+const KIND: Key = Key(6);
+const STATUS: Key = Key(7);
+const FIELDS: [(&str, Attribute); 8] = [
     ("id", Attribute::Categorical),
     ("local group", Attribute::Categorical),
     ("parent", Attribute::Categorical),
     ("order", Attribute::Continuous),
     ("open", Attribute::Categorical),
     ("attention", Attribute::Categorical),
+    ("kind", Attribute::Categorical),
+    ("status", Attribute::Categorical),
 ];
 
 /// [`ITEM_LOCAL_GROUP`]'s value for the workspaces nothing places.
@@ -217,6 +221,11 @@ impl OverviewItem {
             .with_scalar(ITEM_ORDER.0 as usize, order.map(Scalar::Number))
             .with_values(ITEM_OPEN.0 as usize, self.open.as_ref().map(|_| text(OPEN)))
             .with_values(ITEM_ATTENTION.0 as usize, self.open.as_ref().filter(|open| open.presented.attention).map(|_| text(ATTENTION)))
+            .with_values(KIND.0 as usize, Some(subject_kind(&self.entity)).filter(|s| !s.is_empty()).map(text))
+            .with_values(
+                STATUS.0 as usize,
+                self.open.as_ref().and_then(|o| o.presented.status.as_deref()).filter(|s| !s.is_empty()).map(text),
+            )
             .with_related(0, self.parent)
     }
 }
@@ -237,5 +246,57 @@ pub fn default_structure() -> Structure {
         values: vec![AggregateValue::new(Some(ITEM_ORDER), "minimum"), AggregateValue::new(Some(ITEM_ATTENTION), "count")],
         order: GroupOrder { by: OrderBy::Value(0), direction: SortDirection::Ascending },
         sort: vec![SortColumn { key: ITEM_ORDER, direction: SortDirection::Ascending }],
+    }
+}
+
+/// Native overview choices over the facts available on every sidebar snapshot.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Facet {
+    #[default]
+    Hierarchy,
+    Kind,
+    Status,
+    Attention,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Grouping {
+    pub outer: Facet,
+    pub inner: Facet,
+}
+
+impl Facet {
+    fn field(self) -> Option<Key> {
+        match self {
+            Self::Hierarchy => None,
+            Self::Kind => Some(KIND),
+            Self::Status => Some(STATUS),
+            Self::Attention => Some(ITEM_ATTENTION),
+        }
+    }
+
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Hierarchy => "hierarchy",
+            Self::Kind => "kind",
+            Self::Status => "status",
+            Self::Attention => "attention",
+        }
+    }
+}
+
+impl Grouping {
+    pub fn structure(self) -> Structure {
+        let mut s = default_structure();
+        if let Some(field) = self.outer.field() {
+            s.levels[0] = GroupBy::field(field);
+            s.levels[1] = GroupBy::field(ITEM_ID);
+        }
+        if self.inner != self.outer {
+            if let Some(field) = self.inner.field() {
+                s.levels[1] = GroupBy::field(field);
+            }
+        }
+        s
     }
 }

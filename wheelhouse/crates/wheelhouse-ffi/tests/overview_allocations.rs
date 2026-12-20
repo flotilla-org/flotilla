@@ -118,3 +118,23 @@ fn an_idle_overview_update_allocates_nothing() {
         wheelhouse_destroy(h);
     }
 }
+
+#[test]
+fn presentation_updates_do_not_rebuild_identical_choices() {
+    unsafe {
+        let (h, current) = sidebar();
+        let mut error = ptr::null_mut();
+        update(h, current, 1.0);
+        let busy = allocations(|| assert_eq!(wheelhouse_overview_present(h, 1, 2, 1, 2.0, &mut error), 1));
+        let quiet = allocations(|| {
+            for i in 0..1000 {
+                assert_eq!(wheelhouse_overview_present(h, 1, 2, 1, 3.0 + i as f64, &mut error), 1);
+                assert_eq!(wheelhouse_overview_detail(h, 0), WHEELHOUSE_DETAIL_INHERIT);
+            }
+        });
+        assert_eq!(quiet, 0);
+        assert!(busy > 0);
+        eprintln!("1000 reapplications {quiet}, regroup {busy}");
+        wheelhouse_destroy(h);
+    }
+}
