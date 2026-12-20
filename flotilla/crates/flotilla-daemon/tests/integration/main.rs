@@ -18,6 +18,7 @@ mod message_framing;
 mod operator_commands;
 mod overlay_replication;
 mod owner_routing;
+mod person_push;
 mod project_cli;
 mod project_clones;
 mod project_directories;
