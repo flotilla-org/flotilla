@@ -74,6 +74,9 @@ pub struct SeatRecord {
     pub stalled: Option<SeatStall>,
     /// When the last of the promises it owns was kept; none while none is.
     pub kept_at: Option<DateTime<Utc>>,
+    /// The seat it was added under, by work and role (a handoff's sender): the one that asked
+    /// for it (#4959). None for a seat admission created.
+    pub parent: Option<(String, String)>,
 }
 
 /// A seat's stall as its open stall record carries it to every home: the evidence its crew
@@ -117,6 +120,10 @@ pub struct ConvoyRecord {
     pub unlinked: Vec<flotilla_protocol::Subject>,
     /// The features admission fixed (#4783).
     pub features: Vec<crate::ConvoyFeature>,
+    /// What people call it, as renamed in place (#4959).
+    pub title: Option<String>,
+    /// The session and thread that started it (#4959).
+    pub started_by: Option<flotilla_protocol::StartedBy>,
 }
 
 /// A launch whose record could not be read (its admission document does not decode, say): what
@@ -603,6 +610,8 @@ impl ConvoyRecord {
             annotations.insert(crate::ADOPTED_CHECKOUT_ANNOTATION.to_owned(), adopted);
         }
         let spec = ConvoySpec {
+            title: self.title.clone(),
+            started_by: self.started_by.clone(),
             continuation: document.continuation.clone(),
             workflow_ref: self.workflow_ref.clone(),
             role: self.role().to_owned(),

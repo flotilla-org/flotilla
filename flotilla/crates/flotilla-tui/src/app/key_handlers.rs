@@ -191,6 +191,8 @@ impl App {
             TableIntent::StartConvoy { namespace, project, issue } => {
                 self.proto_commands.push(self.command(CommandAction::ConvoyStart {
                     intent: Box::new(ConvoyStartIntent {
+                        started_by: None,
+                        title: None,
                         continuation: None,
                         standing_role: None,
                         namespace: Some(namespace),
@@ -223,6 +225,8 @@ impl App {
                 for issue in issues {
                     let command = self.command(CommandAction::ConvoyStart {
                         intent: Box::new(ConvoyStartIntent {
+                            started_by: None,
+                            title: None,
                             continuation: None,
                             standing_role: None,
                             namespace: Some(namespace.clone()),
@@ -265,6 +269,8 @@ impl App {
                 let issue_count = issues.len();
                 self.proto_commands.push(self.command(CommandAction::ConvoyStart {
                     intent: Box::new(ConvoyStartIntent {
+                        started_by: None,
+                        title: None,
                         continuation: None,
                         standing_role: None,
                         namespace: Some(namespace),

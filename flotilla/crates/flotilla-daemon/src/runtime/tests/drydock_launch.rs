@@ -902,7 +902,7 @@ async fn a_terminal_crews_threads_are_each_followed_and_shipped() {
     let sessions = Arc::clone(stand_in.state.daemon.message_primitives().sessions());
     let now = || flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now());
     let reads = stand_in.state.daemon.lifecycle_reads();
-    sessions.ensure_crew(&session, reads.vessels().expect("vessel records"), Some(&stand_in.vessel), "coder", now()).expect("its session");
+    sessions.ensure_crew(&session, reads.as_ref(), Some(&stand_in.vessel), "coder", now()).expect("its session");
     // The stand-in vessel is this host: Claude Code writes each session's transcript here.
     let home = flotilla_resources::account_access::requester_home(
         Path::new(flotilla_environment::environment::runner::CONTAINED_WRITABLE_CONFIG_BASE),
@@ -1009,8 +1009,7 @@ async fn seated_feeder(stand_in: &StandIn) -> SeatedFeeder {
     let sessions = Arc::clone(stand_in.state.daemon.message_primitives().sessions());
     let now = flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now());
     let reads = stand_in.state.daemon.lifecycle_reads();
-    let vessels = reads.vessels().expect("vessel records");
-    sessions.ensure_crew(&session, vessels, Some(&stand_in.vessel), "coder", now).expect("the crew's session");
+    sessions.ensure_crew(&session, reads.as_ref(), Some(&stand_in.vessel), "coder", now).expect("the crew's session");
     sessions.identify(&session, "codex", THREAD, now).expect("its thread");
     // The stand-in vessel is this host: the harness writes its rollout here, under its home.
     let home = flotilla_resources::account_access::requester_home(

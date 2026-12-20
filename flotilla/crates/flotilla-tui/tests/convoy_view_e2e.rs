@@ -42,6 +42,8 @@ fn convoy(name: &str, spec: ConvoySpec, status: ConvoyStatus) -> ResourceObject<
 
 fn convoy_spec(workflow_ref: &str, role: &str) -> ConvoySpec {
     ConvoySpec {
+        started_by: None,
+        title: None,
         continuation: None,
         subjects: Vec::new(),
         role: role.to_string(),

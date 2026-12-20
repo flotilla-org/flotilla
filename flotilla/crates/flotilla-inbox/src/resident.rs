@@ -114,6 +114,8 @@ pub(crate) fn resource(value: &Resource<Message>, receipts: Option<&BTreeMap<Rec
                     kinds,
                     branches,
                     features,
+                    title,
+                    started_by,
                 } = request.as_ref();
                 let nodes = |len: usize, slot: usize| if len == 0 { 0 } else { len.saturating_mul(2).max(11) * slot + (len / 5 + 1) * 96 };
                 let seat = |seat: &SeatName| seat.role.len() + seat.seat.len();
@@ -130,6 +132,10 @@ pub(crate) fn resource(value: &Resource<Message>, receipts: Option<&BTreeMap<Rec
                     + promises.values().map(|p| p.kind.capacity() + heap_address(&p.target) + seat(&p.owner)).sum::<usize>()
                     + nodes(features.len(), size_of::<(String, FeatureSource)>())
                     + features.keys().map(String::capacity).sum::<usize>()
+                    + title.as_ref().map_or(0, String::capacity)
+                    + started_by.as_ref().map_or(0, |s| {
+                        s.harness.len() + s.thread.len() + s.call.as_ref().map_or(0, |call| call.len()) + heap_address(&s.session)
+                    })
                     + nodes(duties.len(), size_of::<(DutyId, Duty)>())
                     + duties.values().map(|d| seat(&d.owner) + scope(d) + d.terms.note.as_ref().map_or(0, String::capacity)).sum::<usize>()
                     + seats.capacity() * size_of::<Seat>()

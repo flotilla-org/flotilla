@@ -7,8 +7,8 @@ use flotilla_state_machines::{
     machines::convoy::{
         Abandon, AbandonCause, AddSeat, AdmittedPromise, Authority, Convoy, ConvoyEdgeKind, ConvoyLabel, ConvoyRefusal, ConvoyRequest,
         ConvoyState, Declare, Deliver, Duty, DutyId, DutyScope, FailSeat, Keep, Link, LinkSource, MemoryConvoyWorld, Priority, Progress,
-        PromiseId, PromiseKinds, PromiseSource, Reassign, Reject, Resupervise, Retire, RetireDuty, Retract, Seat, SeatName, Submit, Terms,
-        Unlink,
+        PromiseId, PromiseKinds, PromiseSource, Reassign, Reject, Rename, Resupervise, Retire, RetireDuty, Retract, Seat, SeatName, Submit,
+        Terms, Unlink,
     },
     Coded, Diagram, Home, InputRead, Machine, Ref, StateValue, Version, WriteError,
 };
@@ -51,6 +51,8 @@ fn lifetime(owner: &str) -> Duty {
 /// A convoy whose seat `coder` owns the given promises, under `lead`.
 fn request(promises: &[(u32, PromiseSource)]) -> ConvoyRequest {
     ConvoyRequest {
+        started_by: None,
+        title: None,
         branches: Vec::new(),
         role: String::new(),
         launch_of: "c".into(),
@@ -159,6 +161,7 @@ fn codes_are_pinned() {
         ("deliver", "de"),
         ("abandon", "ab"),
         ("retire", "re"),
+        ("rename", "rn"),
     ];
     assert_eq!(edges, expected.map(|(name, code)| (name, code.to_owned())));
 }
@@ -177,6 +180,9 @@ fn the_diagram_is_pinned() {
         "  Open --> Open: fail_seat writes seats\n",
         "  Open --> Open: link writes subjects\n",
         "  Open --> Open: unlink writes subjects\n",
+        "  Open --> Open: rename writes title\n",
+        "  Delivered --> Delivered: rename writes title\n",
+        "  Abandoned --> Abandoned: rename writes title\n",
         "  Open --> Delivered: deliver [disposition]\n",
         "  Open --> Abandoned: abandon [cause, reason]\n",
         "  Delivered --> Retired: retire\n",
@@ -575,6 +581,29 @@ fn subjects_link_unlink_and_relink() {
     assert_eq!(spec.linked(), BTreeSet::from([&change]));
     let rows: Vec<_> = spec.subjects.iter().map(|row| (row.record.source, row.record.unlinked)).collect();
     assert_eq!(rows, [(LinkSource::Claim, true), (LinkSource::Operator, false)]);
+}
+
+// A title is what people call a convoy (#4959): admission takes a non-empty one, a rename
+// changes it in place on an open or ended convoy, and an empty title removes it. Its name never
+// changes. (Its writer submits no rename to the title it has: the verb's idempotence.)
+#[test]
+fn a_convoy_is_renamed_in_place() {
+    let title = |home: &Home<Convoy>| home.newest_launch("c", None).expect("the log reads").expect("exists").spec().title.clone();
+    let rename = |to: &str, authority: &str| Rename { title: to.into(), by: seat("lead"), authority: Ref::new(authority) };
+    let mut home = convoy(ConvoyRequest { title: Some("First".into()), ..request(&[(0, PromiseSource::Template)]) });
+    assert_eq!(title(&home), Some(Text::from("First")));
+    assert_eq!(apply(&mut home, rename("Second", NO)), refused(ConvoyRefusal::Unauthorised));
+    apply(&mut home, rename("Second", YES)).expect("renamed");
+    assert_eq!(title(&home), Some(Text::from("Second")));
+    apply(&mut home, rename("", YES)).expect("untitled");
+    assert_eq!(title(&home), None);
+    let abandon = Abandon { by: seat("lead"), cause: AbandonCause::Failed, reason: "done".into(), authority: Ref::new(YES) };
+    apply(&mut home, abandon).expect("abandoned");
+    apply(&mut home, rename("Ended", YES)).expect("an ended convoy is renamed");
+    let launch = home.newest_launch("c", None).expect("the log reads").expect("exists");
+    assert_eq!((launch.spec().title.clone(), launch.spec().launch_of.to_string()), (Some(Text::from("Ended")), "c".to_owned()));
+    let untitled = convoy(ConvoyRequest { title: Some(String::new()), ..request(&[(0, PromiseSource::Template)]) });
+    assert_eq!(title(&untitled), None, "an empty title at admission is none");
 }
 
 #[test]

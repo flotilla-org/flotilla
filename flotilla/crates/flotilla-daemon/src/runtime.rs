@@ -1861,7 +1861,7 @@ fn feeder_sessions(daemon: &Arc<InProcessDaemon>) -> flotilla_provisioning::engi
     let reads = daemon.lifecycle_reads();
     Arc::new(move |launch, request| {
         let now = flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now());
-        sessions.ensure_crew(launch, reads.vessels()?, Some(&request.vessel), &request.role, now)
+        sessions.ensure_crew(launch, reads.as_ref(), Some(&request.vessel), &request.role, now)
     })
 }
 

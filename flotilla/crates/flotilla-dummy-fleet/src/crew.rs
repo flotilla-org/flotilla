@@ -78,6 +78,13 @@ pub enum CrewScript {
     Supervisor,
     /// A task's worker (#4968): it puts a Markdown report and submits it to its `report` promise.
     Reporter,
+    /// A governor that first starts convoy `name` of `workflow` in its project, titled `title`,
+    /// as `flotilla convoy start --title` does (#4959), then supervises as [`Self::Supervisor`].
+    Starter {
+        name: String,
+        workflow: String,
+        title: String,
+    },
 }
 
 impl CrewScript {
@@ -134,6 +141,11 @@ impl CrewScript {
             },
             "supervisor" => Self::Supervisor,
             "reporter" => Self::Reporter,
+            "starter" => Self::Starter {
+                name: take(&mut parameters, "name").ok_or("starter script needs name=<convoy>")?,
+                workflow: take(&mut parameters, "workflow").ok_or("starter script needs workflow=<workflow>")?,
+                title: take(&mut parameters, "title").ok_or("starter script needs title=<title>")?,
+            },
             other => return Err(format!("unknown dummy script `{other}`")),
         };
         match parameters.keys().next() {
@@ -162,6 +174,7 @@ impl CrewScript {
             Self::Governor { aide, turns } => format!("governor aide={aide} turns={turns}"),
             Self::Supervisor => "supervisor".into(),
             Self::Reporter => "reporter".into(),
+            Self::Starter { name, workflow, title } => format!("starter name={name} workflow={workflow} title={title}"),
         }
     }
 }
@@ -428,6 +441,7 @@ impl Crew {
                 CrewScript::Governor { aide, turns } => self.govern(&aide, turns).await,
                 CrewScript::Supervisor => self.supervise().await,
                 CrewScript::Reporter => self.report_findings().await,
+                CrewScript::Starter { name, workflow, title } => self.start_then_supervise(&name, &workflow, &title).await,
             },
         };
         if matches!(ending, Some(Ending::Failed)) {
@@ -597,6 +611,15 @@ impl Crew {
                 .await;
             }
         }
+    }
+
+    async fn start_then_supervise(&mut self, name: &str, workflow: &str, title: &str) -> Option<Ending> {
+        let mut start = crate::catalog::dispatch(name, workflow, crate::catalog::DUMMY_FULFILMENT_KIND);
+        if let CommandAction::ConvoyStart { intent } = &mut start {
+            intent.title = Some(title.to_owned());
+        }
+        self.persist(start).await?;
+        self.supervise().await
     }
 
     async fn govern(&mut self, aide: &str, turns: u32) -> Option<Ending> {
@@ -1007,6 +1030,7 @@ mod tests {
             CrewScript::Responder { reply_to: "coder".into() },
             CrewScript::Governor { aide: "aide".into(), turns: 7 },
             CrewScript::Supervisor,
+            CrewScript::Starter { name: "child".into(), workflow: "dummy-coder".into(), title: "Child-review".into() },
         ] {
             let brief = format!("# Brief\n\nSome prose.\n{SCRIPT_LINE_PREFIX} {}\n", script.render());
             assert_eq!(CrewScript::from_brief(&brief, 3), Ok(script));

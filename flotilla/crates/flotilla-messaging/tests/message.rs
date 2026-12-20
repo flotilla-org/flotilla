@@ -365,3 +365,83 @@ async fn unknown_project_contact_query_reports_configuration_error() {
     assert!(book.render().contains("unknown Project `missing`"));
     assert!(!book.render().contains("No current subscriber"));
 }
+
+/// A convoy named `name` in `project`, titled `title`, started by the session of `starter`'s
+/// convoy and role when it has one.
+fn titled(name: &str, project: &str, title: Option<&str>, starter: Option<(&str, &str)>) -> ReadResourceObject<Convoy> {
+    use flotilla_address::{Address, Kind};
+    let mut spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref(project.into()).build();
+    spec.title = title.map(str::to_owned);
+    spec.started_by = starter.map(|(convoy, role)| {
+        let session = Address::root(Kind::Host, "home")
+            .and_then(|host| host.child(Kind::Convoy, convoy))
+            .and_then(|convoy| convoy.child(Kind::Role, role))
+            .and_then(|role| role.child(Kind::Session, "s1"))
+            .expect("a session address");
+        flotilla_protocol::StartedBy { harness: "claude".into(), thread: "t1".into(), call: None, session: session.to_string() }
+    });
+    local(object(name, &[], &[], spec))
+}
+
+fn resolved_names(contacts: &TitledContacts) -> Vec<&str> {
+    contacts.candidates.iter().map(|candidate| candidate.name.as_str()).collect()
+}
+
+// Behaviour (#4959): a title resolves at the level nearest the caller that holds a convoy with
+// it (ignoring case and surrounding space; an untitled convoy is called by its name): what the
+// caller's seat started, its own convoy, its project, then the fleet. Every convoy at that level
+// is a candidate, by its address; none at any level is no level and no candidates. Generated
+// over convoys at every level, titled, retitled alike, otherwise, or not at all.
+#[hegel::test]
+fn a_title_resolves_at_the_nearest_level_holding_it(tc: hegel::TestCase) {
+    let caller = TitleCaller { convoy: "c0", role: "coder", project: "p" };
+    let count = tc.draw(gs::integers::<usize>().min_value(1).max_value(8));
+    let mut convoys = Vec::new();
+    let mut expected: Vec<(TitleLevel, String)> = Vec::new();
+    for index in 0..count {
+        let name = format!("c{index}");
+        let project = if index == 0 { "p" } else { tc.draw(gs::sampled_from(vec!["p", "q"])) };
+        let title = tc.draw(gs::sampled_from(vec![Some("Fix"), Some(" fix "), Some("Other"), None]));
+        // The caller's seat, another role of its convoy, a seat elsewhere, or no one.
+        let starter = tc.draw(gs::sampled_from(vec![Some(("c0", "coder")), Some(("c0", "reviewer")), Some(("c9", "coder")), None]));
+        let level = if starter == Some(("c0", "coder")) {
+            TitleLevel::StartedByYou
+        } else if index == 0 {
+            TitleLevel::OwnConvoy
+        } else if project == "p" {
+            TitleLevel::Project
+        } else {
+            TitleLevel::Fleet
+        };
+        if title.unwrap_or(&name).trim().eq_ignore_ascii_case("fix") {
+            expected.push((level, name.clone()));
+        }
+        convoys.push(titled(&name, project, title, starter));
+    }
+    let resolved = resolve_title(&convoys, &caller, "FIX");
+    let nearest = expected.iter().map(|(level, _)| *level).min();
+    let mut names: Vec<_> = expected.iter().filter(|(level, _)| Some(*level) == nearest).map(|(_, name)| name.as_str()).collect();
+    names.sort_by_key(|name| {
+        let convoy = convoys.iter().find(|convoy| convoy.object.metadata.name == *name).expect("generated");
+        flotilla_resources::convoy::engine::convoy_reference_address(name, &convoy.object.spec.project_ref).expect("address").to_string()
+    });
+    assert_eq!((resolved.level, resolved_names(&resolved)), (nearest, names));
+    for candidate in &resolved.candidates {
+        let address = flotilla_resources::convoy::engine::convoy_reference_address(&candidate.name, &candidate.project).expect("address");
+        assert_eq!(candidate.address, address.to_string(), "a candidate is named by its address");
+    }
+}
+
+// Behaviour (#4959): the caller's own children are preferred over a same-titled convoy elsewhere
+// in its project, and two at one level are both returned.
+#[test]
+fn a_callers_children_come_before_its_project() {
+    let caller = TitleCaller { convoy: "lead#1", role: "governor", project: "p" };
+    let mine = titled("child#1", "p", Some("Review"), Some(("lead#1", "governor")));
+    let elsewhere = titled("other#1", "p", Some("Review"), None);
+    assert_eq!(resolved_names(&resolve_title([&mine, &elsewhere], &caller, "review")), ["child#1"]);
+    let second = titled("child#2", "p", Some("review"), Some(("lead#1", "governor")));
+    let both = resolve_title([&mine, &elsewhere, &second], &caller, "Review");
+    assert_eq!((both.level, resolved_names(&both)), (Some(TitleLevel::StartedByYou), vec!["child#1", "child#2"]));
+    assert!(both.render().contains("2 convoys started by you have this title"), "{}", both.render());
+}

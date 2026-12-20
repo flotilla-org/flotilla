@@ -614,8 +614,13 @@ fn entry(
             .filter(|promise| promise.owner == name && promise.progress.value == Progress::Kept)
             .map(|promise| time(promise.progress.since))
             .max();
-        let record =
-            SeatRecord { failed: seat.failed.as_deref().map(String::from), handed_back, stalled: stalls.stall(&subject)?, kept_at };
+        let record = SeatRecord {
+            failed: seat.failed.as_deref().map(String::from),
+            handed_back,
+            stalled: stalls.stall(&subject)?,
+            kept_at,
+            parent: seat.parent.as_ref().map(crew_of),
+        };
         seats.entry(work).or_default().insert(role, record);
     }
 
@@ -671,6 +676,8 @@ fn entry(
             .iter()
             .map(|(name, source)| flotilla_resources::ConvoyFeature { name: name.to_string(), source: map::old_feature_source(*source) })
             .collect(),
+        title: spec.title.as_ref().map(ToString::to_string),
+        started_by: spec.started_by.as_ref().map(map::old_started_by),
         admission,
         name: convoy.name().to_owned(),
     })))

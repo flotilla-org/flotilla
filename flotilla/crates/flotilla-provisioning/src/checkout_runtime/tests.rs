@@ -356,6 +356,8 @@ impl Launches {
         };
         let (launch_of, launch) = flotilla_resources::convoy::engine::split_launch(name).expect("a launch name");
         flotilla_resources::convoy_records::ConvoyRecord {
+            started_by: None,
+            title: None,
             name: name.into(),
             home: "elsewhere".into(),
             version: 1,

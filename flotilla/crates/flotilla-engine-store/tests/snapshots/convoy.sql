@@ -139,11 +139,23 @@ CREATE TABLE "convoy" (
   "project" INTEGER NOT NULL REFERENCES "strings" ("id"),
   "priority" INTEGER NOT NULL,
   "kinds" BLOB NOT NULL REFERENCES "objects" ("hash"),
+  "title" TEXT,
+  "started_by_harness" INTEGER REFERENCES "strings" ("id"),
+  "started_by_thread" TEXT,
+  "started_by_call" TEXT,
+  "started_by_session" INTEGER REFERENCES "strings" ("id"),
   "state" TEXT NOT NULL,
   "state_since" INTEGER NOT NULL,
   "disposition" TEXT,
   "cause" TEXT,
   "reason" TEXT,
+  CHECK (CASE WHEN "started_by_harness" IS NOT NULL
+      THEN "started_by_thread" IS NOT NULL
+      AND "started_by_session" IS NOT NULL
+      ELSE "started_by_thread" IS NULL
+      AND "started_by_call" IS NULL
+      AND "started_by_session" IS NULL
+      END),
   CHECK (CASE WHEN "state" = 'op'
       THEN "disposition" IS NULL
       AND "cause" IS NULL
@@ -301,6 +313,7 @@ INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('cv', 'log:edge', 'rd', 'RetireDuty'),
   ('cv', 'log:edge', 're', 'Retire'),
   ('cv', 'log:edge', 'rj', 'Reject'),
+  ('cv', 'log:edge', 'rn', 'Rename'),
   ('cv', 'log:edge', 'rp', 'ReplaceSeat'),
   ('cv', 'log:edge', 'rs', 'Reassign'),
   ('cv', 'log:edge', 'rt', 'Retract'),
@@ -323,6 +336,11 @@ CREATE VIEW "convoy_view" AS SELECT
   (SELECT "s" FROM "strings" WHERE "id" = "convoy"."project") AS "project",
   "convoy"."priority",
   "convoy"."kinds",
+  "convoy"."title",
+  (SELECT "s" FROM "strings" WHERE "id" = "convoy"."started_by_harness") AS "started_by_harness",
+  "convoy"."started_by_thread",
+  "convoy"."started_by_call",
+  (SELECT "s" FROM "strings" WHERE "id" = "convoy"."started_by_session") AS "started_by_session",
   (SELECT "name" FROM "codes" WHERE "kind" = 'cv' AND "field" = 'state' AND "code" = "convoy"."state") AS "state",
   "convoy"."state_since",
   "convoy"."disposition",

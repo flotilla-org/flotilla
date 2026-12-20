@@ -163,6 +163,8 @@ async fn a_table_missing_a_defaulted_column_and_a_code_is_widened() {
         replacements: 0,
     };
     let request = ConvoyRequest {
+        started_by: None,
+        title: None,
         branches: Vec::new(),
         role: String::new(),
         launch_of: "c".into(),
@@ -223,6 +225,8 @@ async fn a_store_holding_convoy_quotas_opens_and_drops_them() {
         replacements: 0,
     };
     let request = ConvoyRequest {
+        started_by: None,
+        title: None,
         branches: Vec::new(),
         role: String::new(),
         launch_of: "c".into(),
@@ -340,6 +344,17 @@ fn rendered(kinds: &KindRegistry, table: &str) -> String {
     ddl[start..end].to_owned()
 }
 
+/// `table`'s rendered text as a build before #4959 stored it: without the `started_by` columns
+/// (and `title`, which only Convoy has) and the guard that holds them together.
+fn predating_started_by(kinds: &KindRegistry, table: &str) -> String {
+    let rendered = rendered(kinds, table);
+    let guard = rendered.find("  CHECK (CASE WHEN \"started_by_harness\"").expect("the started_by guard");
+    let guard = guard..guard + rendered[guard..].find("END),\n").expect("its end") + "END),\n".len();
+    let mut earlier = rendered.clone();
+    earlier.replace_range(guard, "");
+    earlier.lines().filter(|line| !line.starts_with("  \"started_by_") && !line.starts_with("  \"title\"")).collect::<Vec<_>>().join("\n")
+}
+
 // Behaviour (ADR 0047 N→N+1): an earlier build's opening added a missing column with `ALTER TABLE
 // … ADD COLUMN`, which left text it does not render and dropped the table's CHECKs. Opening
 // rebuilds that table once to the text it renders, keeping every row and its children, and a
@@ -395,8 +410,8 @@ fn a_store_missing_a_required_column_is_refused() {
 }
 
 // Behaviour (ADR 0047 N→N+1): a store whose `agent_session` table predates a session's convoy,
-// vessel and role, its observed harness and thread id, and the harness's stop notice (#4906),
-// opens under this build, which adds them: the session the earlier build wrote reads back with
+// vessel and role, its observed harness and thread id, the harness's stop notice (#4906) and what
+// started it (#4959), opens under this build, which adds them: the session the earlier build wrote reads back with
 // none of them, and a new session is written with its convoy, vessel and role.
 #[tokio::test]
 async fn a_session_table_predating_its_convoy_and_harness_gains_them_at_open() {
@@ -420,7 +435,7 @@ async fn a_session_table_predating_its_convoy_and_harness_gains_them_at_open() {
     Log::<AgentSession>::create_resource(&StoreLog::new(Arc::clone(&store)), HOME, Timestamp(1), earlier.resource, &[]).expect("stored");
     let conn = Arc::try_unwrap(store).unwrap_or_else(|_| panic!("store still held")).into_inner().into_connection();
     // SQLite drops no referencing column, so the earlier table is rebuilt without them.
-    let before: String = rendered(&registry().expect("registry"), "agent_session")
+    let before: String = predating_started_by(&registry().expect("registry"), "agent_session")
         .replace("\"agent_session\" (", "\"agent_session_before\" (")
         .lines()
         .filter(|line| {

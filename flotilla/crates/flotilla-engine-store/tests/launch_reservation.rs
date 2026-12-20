@@ -32,6 +32,8 @@ fn project() -> Address {
 
 fn request(of: &str) -> ConvoyRequest {
     ConvoyRequest {
+        started_by: None,
+        title: None,
         branches: Vec::new(),
         role: String::new(),
         launch_of: of.into(),

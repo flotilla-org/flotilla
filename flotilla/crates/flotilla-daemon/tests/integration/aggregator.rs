@@ -57,6 +57,8 @@ fn convoy_meta(name: &str) -> InputMeta {
 
 fn convoy_spec(workflow_ref: &str) -> ConvoySpec {
     ConvoySpec {
+        started_by: None,
+        title: None,
         continuation: None,
         subjects: Vec::new(),
         role: String::new(),
