@@ -358,6 +358,10 @@ uishell_overview_text(Arena *arena, WheelhouseText text)
 // a tile, fitting a group and backing out of one are flights; scrolling
 // pans the overview or slides a row, as dragging a row does. Input waits
 // for the overview: a switch's flight is only drawn.
+#if WH_PRISM
+#include "uishell/uishell_prism.c"
+#endif
+
 internal void
 uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledSplit *split, CFG_Node *current)
 {
@@ -445,6 +449,9 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
       rows[i] = ui_build_box_from_stringf(UI_BoxFlag_Clickable, "###overview_row_%I64u", i);
     }
 
+#if WH_PRISM
+    uishell_prism_layer(o, scratch.arena, scene_box);
+#endif
     //- clusters: a faint wash behind each, one hover step over the region
     Vec4F32 wash = ui_color_from_name(str8_lit("hover"));
     wash.w *= rd_hover_alpha(wash, ui_color_from_name(str8_lit("background")), RD_HoverBrightnessStep)*label_alpha;

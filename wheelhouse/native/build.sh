@@ -227,6 +227,12 @@ then
         --target "$core_target" --target-dir "$core_target_dir" $cargo_profile_flags
     fi
   fi
+  if [[ "$host_os" = Darwin && "${WHEELHOUSE_PRISM_BUILD:-0}" = 1 ]]; then
+    prism_dir="${WH_PRISM_TARGET_DIR:-$core_target_dir}"
+    cargo build --locked -p prism-overview --lib --target-dir "$prism_dir" $cargo_profile_flags
+    compile="$compile -DWH_PRISM=1"
+    core_link="$core_link -L$prism_dir/$cargo_profile -lprism_overview -Wl,-rpath,$prism_dir/$cargo_profile"
+  fi
   $compile -c ../native/src/uishell/uishell_main.c $out uishell_main.o
   $compile -x none uishell_main.o shell_embed.o $compile_link $link_os_gfx $link_render $link_font_provider $cleat_link $core_link $jackstay_link $out wheelhouse
   if [ "$host_os" = "Darwin" ]; then
