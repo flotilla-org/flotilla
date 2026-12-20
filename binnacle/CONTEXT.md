@@ -462,6 +462,9 @@ _Avoid_: Group Item (a grouped Grid's Summary Item), bucket, cluster
 A Group's members, as the query the response links it to: the same Structure narrowed through the group's key. Followed, it answers the next level's Groups, or past the last level a page of the group's members in the Structure's sort; members open lazily and page on their own. Clients follow these links and never build a query. `Group::members`, a `Query`.
 _Avoid_: Drill-down (a Grid cell's), child query, subquery
 
+**Membership**:
+Where one Item belongs under a Structure, as the keys of each applied level. The same item can belong to several groups at a level. A hidden child still counts in its parent. Test a Narrowed Source's path without paging in members or materialising every combination of keys. Recompute on a change of Structure or source facts. A Profile change leaves membership alone. See `binnacle_group::items::membership`.
+
 **Grouping Engine**:
 The one in-memory implementation of grouped queries (`binnacle_group::items::answer`), over any items read through `ItemRead`: `ItemStore`, a small table (`GroupedMemory::query`, which a Described Table answers through) and a host's own store. Its figures are the In-Memory Table Source's own aggregate arithmetic.
 _Avoid_: Group engine (for the Grouping Layer), aggregator
