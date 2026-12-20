@@ -2,6 +2,8 @@
 
 Coordination lives on [Wheelhouse #976](https://github.com/flotilla-org/wheelhouse/issues/976#issuecomment-7876160050). Read the [intake brief](../../../prism/README.md) for the offline probe and intended boundary.
 
+See [overview boundaries](BOUNDARIES.md) for Binnacle membership, rendering and touch experiments.
+
 ## Native build on macOS
 
 From the monorepo root with the pinned Zig installed, run the first line once if the Ghostty prefix is absent. Use an isolated test dashboard before opening any personal session.
