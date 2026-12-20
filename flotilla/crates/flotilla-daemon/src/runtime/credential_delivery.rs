@@ -579,7 +579,12 @@ impl Deliveries {
         self.store
             .reconcile_work_delivery_with_permissions(environment, &granted, &running, &scopes, &permissions, runner)
             .await
-            .map_err(|error| (format!("reconcile work credentials for environment {environment}: {error}"), true))
+            .map_err(|error| (format!("reconcile work credentials for environment {environment}: {error}"), true))?;
+        // Beside the code tokens just delivered, the issues-only tokens of their crews' trackers.
+        self.store
+            .set_github_app_issue_trackers(environment, &live_scopes)
+            .await
+            .map_err(|error| (format!("issue tracker tokens for environment {environment}: {error}"), true))
     }
 
     /// What each environment in `environments` (or every one) wants: the grants of the vessels on
@@ -620,7 +625,7 @@ impl Deliveries {
             (grants, repository_trust)
         };
         let mut wanted = BTreeMap::<String, Wanted>::new();
-        for EnvironmentVessel { environment, requirement, project, live, .. } in &vessels {
+        for EnvironmentVessel { environment, requirement, project, live, issue_sources, .. } in &vessels {
             let entry = wanted.entry(environment.clone()).or_default();
             entry.granted.extend(requirement.credential_refs.iter().cloned());
             if !*live {
@@ -656,6 +661,8 @@ impl Deliveries {
                 live_scope.fixed_repositories.extend(scope.fixed_repositories);
                 live_scope.projects.extend(scope.projects);
                 live_scope.permissions = scope.permissions;
+                // The GitHub trackers its convoy's issues come from (#4931).
+                live_scope.issue_repositories.extend(issue_sources.iter().filter_map(flotilla_resources::address::github_issue_repository));
             }
         }
         // What this daemon delivered before, so a settled crew's credentials are withdrawn.

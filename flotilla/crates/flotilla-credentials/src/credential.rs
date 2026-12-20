@@ -329,6 +329,108 @@ fn github_app_refresh_at(issued_at: DateTime<Utc>, expires_at: DateTime<Utc>) ->
     half_life.min(expires_at - GITHUB_APP_MIN_REFRESH_LEAD)
 }
 
+/// What names a GitHub App delivery's issues-only token beside it, keyed by its credential's name
+/// with this suffix (#4931). No credential is named with a `#`.
+const ISSUE_TRACKER_SUFFIX: &str = "#issues";
+/// The issues-only token's file and the trackers it reaches, `owner/name` a line, beside the code
+/// token: the `gh` wrapper reads both.
+const ISSUE_TRACKER_TOKEN_FILE: &str = "issues-token";
+const ISSUE_TRACKER_REPOSITORIES_FILE: &str = "issues-repositories";
+
+/// The only permission an issues-only token is minted with; GitHub adds `metadata: read`.
+fn issue_tracker_permissions() -> BTreeMap<String, String> {
+    BTreeMap::from([("issues".to_string(), "write".to_string())])
+}
+
+/// The key of `key`'s issues-only token.
+fn issue_tracker_key(key: &GithubAppKey) -> GithubAppKey {
+    (key.0.clone(), format!("{}{ISSUE_TRACKER_SUFFIX}", key.1))
+}
+
+/// The granted credential a delivery's name stands for: an issues-only token's is its code token's.
+fn granted_credential(name: &str) -> &str {
+    name.strip_suffix(ISSUE_TRACKER_SUFFIX).unwrap_or(name)
+}
+
+/// `name` of `owner/name`, as an installation token request names a repository.
+fn bare_repository_name(full: &str) -> &str {
+    full.rsplit_once('/').map_or(full, |(_, name)| name)
+}
+
+/// Where an issues-only token beside `token_file` lists the trackers it reaches.
+fn issue_trackers_file(token_file: &Path) -> PathBuf {
+    token_file.with_file_name(ISSUE_TRACKER_REPOSITORIES_FILE)
+}
+
+async fn write_issue_trackers(runner: &dyn CommandRunner, token_file: &Path, trackers: &[String]) -> Result<(), String> {
+    let contents = trackers.iter().map(|tracker| format!("{tracker}\n")).collect::<String>();
+    runner
+        .write_file_with_mode(&issue_trackers_file(token_file), &contents, 0o600)
+        .await
+        .map_err(|error| format!("write issue tracker list: {error}"))
+}
+
+/// Removes an issues-only token and its tracker list; the `gh` wrapper then uses the code token.
+async fn remove_issue_tracker_files(runner: &dyn CommandRunner, token_file: &Path) -> Result<(), String> {
+    let trackers = issue_trackers_file(token_file);
+    runner
+        .run("rm", &["-f", "--", &trackers.to_string_lossy(), &token_file.to_string_lossy()], Path::new("/"), &ChannelLabel::Default)
+        .await
+        .map(|_| ())
+        .map_err(|error| format!("remove issue tracker token: {error}"))
+}
+
+/// The `gh` wrapper a GitHub App delivery puts first on the crew's PATH. It reads the token from
+/// `$GITHUB_TOKEN_FILE` at each call, so refreshes reach running crews. When an issues-only token
+/// stands beside it (#4931), a call naming one of its trackers uses that token instead; every
+/// other call uses the code token. The repository a call names is its `-R`/`--repo`, else its
+/// first argument that is a github.com URL or a `repos/OWNER/NAME` API path, else `GH_REPO`. Either token is refused what it does not grant, so a misrouted call widens
+/// nothing.
+fn gh_wrapper_script(gh_path: &str) -> String {
+    format!(
+        r#"#!/bin/sh
+token_file=$GITHUB_TOKEN_FILE
+directory=${{GITHUB_TOKEN_FILE%/*}}
+if [ -s "$directory/{ISSUE_TRACKER_REPOSITORIES_FILE}" ] && [ -s "$directory/{ISSUE_TRACKER_TOKEN_FILE}" ]; then
+  explicit=
+  implied=
+  expect=
+  for argument in "$@"; do
+    if [ -n "$expect" ]; then
+      explicit=$argument
+      expect=
+      continue
+    fi
+    case $argument in
+      -R|--repo) expect=1 ;;
+      --repo=*) explicit=${{argument#--repo=}} ;;
+      -R?*) explicit=${{argument#-R}} ;;
+      https://github.com/*|https://www.github.com/*) implied=${{implied:-$argument}} ;;
+      repos/*|/repos/*) implied=${{implied:-${{argument#/}}}}; implied=${{implied#repos/}} ;;
+    esac
+  done
+  target=${{explicit:-${{implied:-${{GH_REPO:-}}}}}}
+  target=${{target#*://}}
+  target=${{target#www.}}
+  target=${{target#github.com/}}
+  owner=${{target%%/*}}
+  rest=${{target#*/}}
+  name=${{rest%%/*}}
+  name=${{name%%\?*}}
+  name=${{name%%#*}}
+  name=${{name%.git}}
+  if [ -n "$owner" ] && [ -n "$name" ] && [ "$rest" != "$target" ] && grep -qixF -- "$owner/$name" "$directory/{ISSUE_TRACKER_REPOSITORIES_FILE}"; then
+    token_file=$directory/{ISSUE_TRACKER_TOKEN_FILE}
+  fi
+fi
+GH_TOKEN=$(cat "$token_file") || exit $?
+export GH_TOKEN
+exec {gh} "$@"
+"#,
+        gh = shell_single_quote(gh_path)
+    )
+}
+
 #[derive(Clone)]
 struct GithubAppDelivery {
     generation: uuid::Uuid,
@@ -347,12 +449,17 @@ struct GithubAppDelivery {
     scope: Option<GithubAppScope>,
     /// The scope was set to something other than the one last minted for: resolve it again.
     scope_dirty: bool,
+    /// This is the issues-only token beside a code token, for the issue trackers its crews'
+    /// convoys come from that the code token cannot reach (#4931).
+    issue_tracker: bool,
 }
 
 impl GithubAppDelivery {
     /// Backs off the next attempt, never past expiry while the token lives. An expired token keeps
     /// retrying at the capped backoff: the mint is the provider edge that recovers it.
     fn record_refresh_failure(&mut self, now: DateTime<Utc>, error: String) -> bool {
+        // The retry at the backoff resolves the scope again; left dirty, the pass would retry at once.
+        self.scope_dirty = false;
         self.refresh_failures += 1;
         self.first_refresh_failure_at.get_or_insert(now);
         self.last_refresh_error = Some(error);
@@ -375,6 +482,10 @@ impl GithubAppDelivery {
     /// When the next timed attempt falls due: the backoff after a failure, otherwise the
     /// refresh point.
     fn due_at(&self) -> Option<DateTime<Utc>> {
+        if self.issue_tracker && self.request.repositories.is_empty() && self.refresh_failures == 0 {
+            // No tracker to reach, or none yet minted for: it waits for its scope to change.
+            return None;
+        }
         if self.refresh_failures > 0 {
             self.next_refresh_attempt_at
         } else {
@@ -538,6 +649,9 @@ pub struct GithubAppScope {
     pub fixed_repositories: BTreeSet<RepositoryKey>,
     pub projects: BTreeSet<String>,
     pub permissions: Option<BTreeMap<String, String>>,
+    /// The github.com repositories (`owner/name`) whose issue trackers the crews' convoys come
+    /// from. Those the code scope does not reach get an issues-only token of their own (#4931).
+    pub issue_repositories: BTreeSet<String>,
 }
 
 #[derive(Debug)]
@@ -1121,6 +1235,7 @@ impl CredentialStore {
                         },
                         scope: None,
                         scope_dirty: false,
+                        issue_tracker: false,
                     },
                 ));
             }
@@ -1601,7 +1716,13 @@ impl CredentialStore {
                 self.delivered_capabilities.lock().await.insert(key.clone(), None);
                 self.prepared.lock().await.remove(&key);
                 self.materials.lock().await.remove(&key);
-                self.github_app_deliveries.lock().await.remove(&key);
+                // Its issues-only token went with the directory.
+                let tracker = issue_tracker_key(&key);
+                let mut deliveries = self.github_app_deliveries.lock().await;
+                deliveries.remove(&key);
+                deliveries.remove(&tracker);
+                drop(deliveries);
+                self.delivered_capabilities.lock().await.remove(&tracker);
                 self.git_config_fragments.lock().await.entry(environment_ref.to_string()).and_modify(|fragments| {
                     fragments.remove(name);
                 });
@@ -1667,16 +1788,36 @@ impl CredentialStore {
                     continue;
                 }
                 let mut request = delivery.request.clone();
+                // An issues-only token's trackers, `owner/name`, written beside it for the `gh` wrapper.
+                let mut trackers = Vec::new();
                 if let Some(scope) = &delivery.scope {
-                    let repositories = match self.resolve_github_app_scope(scope).await {
+                    let resolved = if delivery.issue_tracker {
+                        self.resolve_issue_trackers(scope).await
+                    } else {
+                        self.resolve_github_app_scope(scope).await
+                    };
+                    let repositories = match resolved {
                         Ok(repositories) => repositories,
                         Err(error) => {
                             errors.extend(self.record_refresh_failure(&key, &delivery, &error).await);
                             continue;
                         }
                     };
-                    request.repositories = repositories;
-                    request.permissions = scope.permissions.clone().or_else(|| delivery.request.permissions.clone());
+                    if delivery.issue_tracker {
+                        if repositories.is_empty() {
+                            // The code token reaches every tracker: no issues-only token stands.
+                            if let Err(error) = self.quiesce_issue_tracker(&key, &delivery).await {
+                                errors.extend(self.record_refresh_failure(&key, &delivery, &error).await);
+                            }
+                            reminted.insert(key.0.clone());
+                            continue;
+                        }
+                        request.repositories = repositories.iter().map(|full| bare_repository_name(full).to_string()).collect();
+                        trackers = repositories;
+                    } else {
+                        request.repositories = repositories;
+                        request.permissions = scope.permissions.clone().or_else(|| delivery.request.permissions.clone());
+                    }
                 }
                 let unchanged =
                     request.repositories == delivery.request.repositories && request.permissions == delivery.request.permissions;
@@ -1712,16 +1853,22 @@ impl CredentialStore {
                         };
                         egress.put(&key.0, credential).await
                     }
-                    None => replace_github_app_token_file(&*current.runner, &current.token_file, token.value.trim_end()).await,
+                    None => match replace_github_app_token_file(&*current.runner, &current.token_file, token.value.trim_end()).await {
+                        // The trackers follow their token: until then the wrapper routes the old ones to it.
+                        Ok(()) if current.issue_tracker => write_issue_trackers(&*current.runner, &current.token_file, &trackers).await,
+                        written => written,
+                    },
                 };
                 if let Err(error) = replaced {
                     errors.extend(self.record_refresh_failure(&key, &current, &error).await);
                     continue;
                 }
-                if self.clock.now() + GITHUB_APP_REFRESH_MARGIN >= current.expires_at {
+                // An issues-only token first minted had no expiry to be late for.
+                let first_mint = current.issue_tracker && current.request.repositories.is_empty();
+                if !first_mint && self.clock.now() + GITHUB_APP_REFRESH_MARGIN >= current.expires_at {
                     errors.push(CredentialRefreshError {
                         environment_ref: key.0.clone(),
-                        credential_name: Some(key.1.clone()),
+                        credential_name: Some(granted_credential(&key.1).to_string()),
                         message: self.refresh_failure_message(&key.1, current.expires_at, "refresh started inside the expiry margin"),
                         should_surface: true,
                         first_failure_at: current.first_refresh_failure_at,
@@ -1775,7 +1922,7 @@ impl CredentialStore {
                 .failing()
                 .map(|((environment_ref, name), delivery)| CredentialRefreshError {
                     environment_ref: environment_ref.clone(),
-                    credential_name: Some(name.clone()),
+                    credential_name: Some(granted_credential(name).to_string()),
                     message: self.refresh_failure_message(
                         name,
                         delivery.expires_at,
@@ -1789,6 +1936,11 @@ impl CredentialStore {
     }
 
     fn refresh_failure_message(&self, name: &str, expires_at: DateTime<Utc>, error: &str) -> String {
+        // An issues-only token's failure is its credential's, told as its issue tracker token's.
+        let (name, tracker) = match name.strip_suffix(ISSUE_TRACKER_SUFFIX) {
+            Some(granted) => (granted, "issue tracker token: "),
+            None => (name, ""),
+        };
         let remaining = expires_at - self.clock.now();
         let expired = remaining <= Duration::zero();
         let seconds = if expired { -remaining.num_seconds() } else { remaining.num_seconds() };
@@ -1797,7 +1949,7 @@ impl CredentialStore {
         let expiry = if expired { format!("expired {minutes} {unit} ago") } else { format!("expires in {minutes} {unit}") };
         let prefix = format!("credential `{name}` adapter `github-app`: ");
         let detail = error.strip_prefix(&prefix).unwrap_or(error);
-        format!("{}; {expiry}", bounded_adapter_error(name, "github-app", detail))
+        format!("{}; {expiry}", bounded_adapter_error(name, "github-app", &format!("{tracker}{detail}")))
     }
 
     pub fn set_github_app_scopes<'a>(
@@ -1820,7 +1972,144 @@ impl CredentialStore {
         })
     }
 
+    /// Keeps each GitHub App delivery's issues-only token in step with `scopes`, after the code
+    /// tokens are delivered (#4931). A scope naming issue trackers stands one up beside its code
+    /// token, which the next refresh pass mints for the trackers the code token does not reach; a
+    /// scope naming none withdraws it. None stands where the code token's permissions leave out
+    /// `issues: write`, or where a proxy holds the vessel's credentials: it puts one token to
+    /// github.com, and cannot tell which repository a request names.
+    pub fn set_github_app_issue_trackers<'a>(
+        &'a self,
+        environment_ref: &'a str,
+        scopes: &'a BTreeMap<String, GithubAppScope>,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let now = self.clock.now();
+            let captured = self.captured(environment_ref).is_some();
+            let mut withdrawn = Vec::new();
+            {
+                let mut deliveries = self.github_app_deliveries.lock().await;
+                for (name, scope) in scopes {
+                    let key = (environment_ref.to_string(), name.clone());
+                    let tracker_key = issue_tracker_key(&key);
+                    let code = deliveries.get(&key).filter(|code| !code.issue_tracker).cloned();
+                    let permitted = code.as_ref().is_some_and(|code| {
+                        code.request
+                            .permissions
+                            .as_ref()
+                            .is_none_or(|permissions| permissions.get("issues").is_some_and(|level| level == "write"))
+                    });
+                    let Some(code) = code.filter(|_| permitted && !captured && !scope.issue_repositories.is_empty()) else {
+                        withdrawn.extend(deliveries.remove(&tracker_key).map(|tracker| (tracker_key, tracker)));
+                        continue;
+                    };
+                    if deliveries.contains_key(&tracker_key) {
+                        deliveries.update(
+                            &tracker_key,
+                            |tracker| tracker.scope.as_ref() != Some(scope),
+                            |tracker| {
+                                tracker.scope = Some(scope.clone());
+                                tracker.scope_dirty = true;
+                            },
+                        );
+                        continue;
+                    }
+                    deliveries.insert(
+                        tracker_key,
+                        GithubAppDelivery {
+                            generation: uuid::Uuid::new_v4(),
+                            // No tracker yet: its first mint names them.
+                            request: GithubAppMintRequest {
+                                repositories: Vec::new(),
+                                permissions: Some(issue_tracker_permissions()),
+                                ..code.request.clone()
+                            },
+                            effective_permissions: None,
+                            runner: Arc::clone(&code.runner),
+                            token_file: code.token_file.with_file_name(ISSUE_TRACKER_TOKEN_FILE),
+                            issued_at: now,
+                            // An installation token's lifetime: a first mint failing is told as a refresh's would be.
+                            expires_at: now + Duration::hours(1),
+                            refresh_failures: 0,
+                            next_refresh_attempt_at: None,
+                            first_refresh_failure_at: None,
+                            last_refresh_error: None,
+                            installation_repository: code.installation_repository.clone(),
+                            scope: Some(scope.clone()),
+                            scope_dirty: true,
+                            issue_tracker: true,
+                        },
+                    );
+                }
+            }
+            let mut errors = Vec::new();
+            for (key, tracker) in withdrawn {
+                self.delivered_capabilities.lock().await.remove(&key);
+                if let Err(error) = remove_issue_tracker_files(&*tracker.runner, &tracker.token_file).await {
+                    errors.push(format!("credential `{}`: {error}", granted_credential(&key.1)));
+                }
+            }
+            if errors.is_empty() {
+                Ok(())
+            } else {
+                Err(errors.join("; "))
+            }
+        })
+    }
+
+    /// An issues-only token whose trackers the code token now reaches: its files go, and it waits
+    /// for its scope to change. The files are removed even when this daemon minted none, as a
+    /// token minted before a restart may still lie beside the code token.
+    async fn quiesce_issue_tracker(&self, key: &GithubAppKey, delivery: &GithubAppDelivery) -> Result<(), String> {
+        let _delivery_guard = self.github_app_delivery_lock(key).await.lock_owned().await;
+        let quiesced = self.github_app_deliveries.lock().await.update(
+            key,
+            |current| current.generation == delivery.generation,
+            |current| {
+                current.request.repositories.clear();
+                current.effective_permissions = None;
+                current.scope_dirty = false;
+                current.refresh_failures = 0;
+                current.next_refresh_attempt_at = None;
+                current.first_refresh_failure_at = None;
+                current.last_refresh_error = None;
+            },
+        );
+        self.delivered_capabilities.lock().await.remove(key);
+        if quiesced.is_some() {
+            remove_issue_tracker_files(&*delivery.runner, &delivery.token_file).await?;
+        }
+        Ok(())
+    }
+
     async fn resolve_github_app_scope(&self, scope: &GithubAppScope) -> Result<Vec<String>, String> {
+        self.github_repository_names(&self.github_app_scope_repositories(scope).await?).await
+    }
+
+    /// The issue trackers of `scope` its code scope does not reach, `owner/name`: those of the
+    /// code repositories' owner, as one installation's token can name only its own account's.
+    async fn resolve_issue_trackers(&self, scope: &GithubAppScope) -> Result<Vec<String>, String> {
+        let code = self.github_repository_full_names(&self.github_app_scope_repositories(scope).await?).await?;
+        let reachable = code.iter().map(|name| name.to_ascii_lowercase()).collect::<BTreeSet<_>>();
+        let owners =
+            code.iter().filter_map(|name| name.split_once('/')).map(|(owner, _)| owner.to_ascii_lowercase()).collect::<BTreeSet<_>>();
+        let mut trackers = Vec::new();
+        for tracker in &scope.issue_repositories {
+            let folded = tracker.to_ascii_lowercase();
+            if reachable.contains(&folded) {
+                continue;
+            }
+            match folded.split_once('/') {
+                Some((owner, _)) if owners.contains(owner) => trackers.push(tracker.clone()),
+                _ => {
+                    tracing::warn!(%tracker, "issue tracker outside the GitHub App installation's account: no issues-only token reaches it")
+                }
+            }
+        }
+        Ok(trackers)
+    }
+
+    async fn github_app_scope_repositories(&self, scope: &GithubAppScope) -> Result<BTreeSet<RepositoryKey>, String> {
         let mut repositories = scope.fixed_repositories.clone();
         for name in &scope.projects {
             let project = self
@@ -1834,7 +2123,7 @@ impl CredentialStore {
         if repositories.is_empty() {
             return Err("grant resolved to an empty repository scope".to_string());
         }
-        self.github_repository_names(&repositories).await
+        Ok(repositories)
     }
 
     /// Records a failed refresh of `delivery`, unless it was replaced meanwhile: the error to
@@ -1855,7 +2144,7 @@ impl CredentialStore {
                 let should_surface = current.record_refresh_failure(now, error.to_owned());
                 CredentialRefreshError {
                     environment_ref: key.0.clone(),
-                    credential_name: Some(key.1.clone()),
+                    credential_name: Some(granted_credential(&key.1).to_string()),
                     message,
                     should_surface,
                     first_failure_at: current.first_refresh_failure_at,
@@ -2030,6 +2319,19 @@ impl CredentialStore {
     }
 
     async fn github_repository_names(&self, repository_scope: &BTreeSet<RepositoryKey>) -> Result<Vec<String>, String> {
+        let mut names = self
+            .github_repository_full_names(repository_scope)
+            .await?
+            .iter()
+            .map(|name| bare_repository_name(name).to_string())
+            .collect::<Vec<_>>();
+        names.sort();
+        names.dedup();
+        Ok(names)
+    }
+
+    /// The GitHub repositories of `repository_scope`, `owner/name`.
+    async fn github_repository_full_names(&self, repository_scope: &BTreeSet<RepositoryKey>) -> Result<Vec<String>, String> {
         let forges = self.reads.forges.definitions(&self.namespace).await.map_err(|error| format!("list Forge definitions: {error}"))?;
         let repositories =
             self.reads.repositories.listed(&self.namespace).await.map_err(|error| format!("list repository identities: {error}"))?;
@@ -2065,11 +2367,10 @@ impl CredentialStore {
             if !is_github {
                 continue;
             }
-            let (_, name) = forge
-                .repository
-                .rsplit_once('/')
-                .ok_or_else(|| format!("repository `{key}` has invalid GitHub identity `{}`", forge.repository))?;
-            names.push(name.to_string());
+            if forge.repository.rsplit_once('/').is_none() {
+                return Err(format!("repository `{key}` has invalid GitHub identity `{}`", forge.repository));
+            }
+            names.push(forge.repository.clone());
         }
         if names.is_empty() {
             return Err("grant resolved to an empty GitHub repository scope".to_string());
@@ -2144,10 +2445,7 @@ impl CredentialStore {
                     .await
                     .map_err(|error| format!("read executable search path: {error}"))?;
                 let gh_wrapper = credential_dir.join("gh");
-                let gh_wrapper_contents = format!(
-                    "#!/bin/sh\nGH_TOKEN=$(cat \"$GITHUB_TOKEN_FILE\") || exit $?\nexport GH_TOKEN\nexec {} \"$@\"\n",
-                    shell_single_quote(gh_path)
-                );
+                let gh_wrapper_contents = gh_wrapper_script(gh_path);
                 // Its preflight below runs it through sh, never by path: a concurrent fork may still
                 // hold the write descriptor, and exec of the file would fail with ETXTBSY. The crew
                 // execs it by name from PATH only after delivery, once no such fork remains.
@@ -3275,6 +3573,7 @@ mod tests {
                 installation_repository: None,
                 scope: None,
                 scope_dirty: false,
+                issue_tracker: false,
             },
         );
         clock.advance(Duration::minutes(29));
@@ -3348,6 +3647,7 @@ mod tests {
                 installation_repository: None,
                 scope: None,
                 scope_dirty: false,
+                issue_tracker: false,
             },
         );
 
@@ -3439,6 +3739,7 @@ mod tests {
                 installation_repository: None,
                 scope: None,
                 scope_dirty: false,
+                issue_tracker: false,
             },
         );
         // A failure just before expiry backs off no further than expiry; the one at expiry retries
@@ -3513,6 +3814,7 @@ mod tests {
                 installation_repository: None,
                 scope: None,
                 scope_dirty: false,
+                issue_tracker: false,
             },
         );
         store.record_delivered_capabilities(std::slice::from_ref(&key)).await;
@@ -3675,6 +3977,7 @@ mod tests {
                         fixed_repositories: BTreeSet::new(),
                         projects: BTreeSet::from(["island".to_string()]),
                         permissions: None,
+                        issue_repositories: BTreeSet::new(),
                     },
                 )]),
             )
@@ -3684,7 +3987,12 @@ mod tests {
                 "fixed-env",
                 &BTreeMap::from([(
                     "github-app".to_string(),
-                    GithubAppScope { fixed_repositories: BTreeSet::from([first.key()]), projects: BTreeSet::new(), permissions: None },
+                    GithubAppScope {
+                        fixed_repositories: BTreeSet::from([first.key()]),
+                        projects: BTreeSet::new(),
+                        permissions: None,
+                        issue_repositories: BTreeSet::new(),
+                    },
                 )]),
             )
             .await;
@@ -3731,7 +4039,12 @@ mod tests {
                 "project-env",
                 &BTreeMap::from([(
                     "github-app".into(),
-                    GithubAppScope { fixed_repositories: BTreeSet::from([second.key()]), projects: BTreeSet::new(), permissions: None },
+                    GithubAppScope {
+                        fixed_repositories: BTreeSet::from([second.key()]),
+                        projects: BTreeSet::new(),
+                        permissions: None,
+                        issue_repositories: BTreeSet::new(),
+                    },
                 )]),
             )
             .await;
@@ -4711,7 +5024,8 @@ interactions:
         {
             let writes = runner.writes.lock().expect("writes lock");
             let gh_wrapper = writes.iter().find(|(path, _)| path.file_name().is_some_and(|name| name == "gh")).expect("gh wrapper");
-            assert!(gh_wrapper.1.contains("cat \"$GITHUB_TOKEN_FILE\""));
+            // Which token it hands `gh` is `the_gh_wrapper_uses_the_issues_token_only_for_its_trackers`'s.
+            assert!(gh_wrapper.1.contains("$GITHUB_TOKEN_FILE"));
             let git_helper =
                 writes.iter().find(|(path, _)| path.ends_with("git-credential-github-app")).expect("GitHub App Git credential helper");
             assert!(git_helper.1.contains("cat \"$GITHUB_TOKEN_FILE\""));
@@ -6353,6 +6667,84 @@ interactions:
         store.sweep_orphaned_registry_configs(&BTreeSet::new(), &BTreeSet::new()).await.expect("sweep with no live owners");
         assert!(!legacy.exists(), "legacy orphan must be removed once no environment can own it");
     }
+
+    // #4931: the crew's `gh` uses the issues-only token for a call that names one of its trackers,
+    // and the code token for every other call. The repository a call names is its `-R`/`--repo`,
+    // else its first argument that is a github.com URL or a `repos/OWNER/NAME` API path, else
+    // `GH_REPO`; GitHub's names are case-insensitive. Without an issues-only token beside it, every
+    // call uses the code token. The generator draws each way of naming a repository (flag forms,
+    // host and URL prefixes, URLs, API paths, `GH_REPO`), repositories that equal the tracker,
+    // differ from it only in case, or share its owner, name or prefix, and a body whose text
+    // carries another repository's URL, which must not decide.
+    #[hegel::test(test_cases = 60)]
+    fn the_gh_wrapper_uses_the_issues_token_only_for_its_trackers(tc: hegel::TestCase) {
+        use hegel::generators as gs;
+        const TRACKER: &str = "flotilla-org/wheelhouse";
+        let repositories = [
+            "flotilla-org/wheelhouse",
+            "FLOTILLA-ORG/Wheelhouse",
+            "flotilla-org/flotilla",
+            "flotilla-org/wheelhouse-extra",
+            "other/wheelhouse",
+        ];
+        let repository = || repositories[tc.draw(gs::integers::<usize>().min_value(0).max_value(repositories.len() - 1))];
+        let explicit = tc.draw(gs::booleans()).then(repository);
+        let implied = tc.draw(gs::booleans()).then(repository);
+        let gh_repo = tc.draw(gs::booleans()).then(repository);
+        let body = repository();
+        let trackers_present = tc.draw(gs::booleans());
+        let explicit_form = tc.draw(gs::integers::<usize>().min_value(0).max_value(3));
+        let explicit_prefix = ["", "github.com/", "https://github.com/"][tc.draw(gs::integers::<usize>().min_value(0).max_value(2))];
+        let implied_form = tc.draw(gs::integers::<usize>().min_value(0).max_value(2));
+        let implied_first = tc.draw(gs::booleans());
+
+        let mut arguments = vec!["issue".to_string(), "comment".to_string(), "918".to_string()];
+        let implied_arguments = implied.map(|repository| match implied_form {
+            0 => vec![format!("https://github.com/{repository}/issues/918")],
+            1 => vec![format!("repos/{repository}/issues/918/comments")],
+            _ => vec![format!("/repos/{repository}/labels")],
+        });
+        if implied_first {
+            arguments.extend(implied_arguments.clone().unwrap_or_default());
+        }
+        if let Some(repository) = explicit {
+            let named = format!("{explicit_prefix}{repository}");
+            arguments.extend(match explicit_form {
+                0 => vec!["-R".to_string(), named],
+                1 => vec!["--repo".to_string(), named],
+                2 => vec![format!("--repo={named}")],
+                _ => vec![format!("-R{named}")],
+            });
+        }
+        if !implied_first {
+            arguments.extend(implied_arguments.unwrap_or_default());
+        }
+        arguments.extend(["--body".to_string(), format!("see https://github.com/{body}/pull/1")]);
+
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = |name: &str| directory.path().join(name);
+        // The real `gh` is a subprocess boundary: this one prints the token it was given.
+        std::fs::write(path("real-gh"), "#!/bin/sh\nprintf '%s' \"$GH_TOKEN\"\n").expect("write gh");
+        std::fs::set_permissions(path("real-gh"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("gh mode");
+        std::fs::write(path("gh"), gh_wrapper_script(&path("real-gh").to_string_lossy())).expect("write wrapper");
+        std::fs::write(path("token"), "code-token").expect("write code token");
+        if trackers_present {
+            std::fs::write(path(ISSUE_TRACKER_TOKEN_FILE), "issues-token").expect("write issues token");
+            std::fs::write(path(ISSUE_TRACKER_REPOSITORIES_FILE), format!("{TRACKER}\n")).expect("write trackers");
+        }
+        let mut command = std::process::Command::new("sh");
+        command.arg(path("gh")).args(&arguments).env("GITHUB_TOKEN_FILE", path("token")).env_remove("GH_REPO");
+        if let Some(repository) = gh_repo {
+            command.env("GH_REPO", repository);
+        }
+        let output = command.output().expect("run the wrapper");
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+
+        let named = explicit.or(implied).or(gh_repo);
+        let tracker = trackers_present && named.is_some_and(|named| named.eq_ignore_ascii_case(TRACKER));
+        let expected = if tracker { "issues-token" } else { "code-token" };
+        assert_eq!(String::from_utf8_lossy(&output.stdout), expected, "gh {arguments:?} with GH_REPO {gh_repo:?}");
+    }
 }
 
 #[cfg(test)]
@@ -6377,6 +6769,13 @@ impl flotilla_capability_contract::SessionCapabilitySource for CredentialStore {
             match observations.get(&(environment.to_string(), name.clone())) {
                 Some(Some(delivered)) if delivered.expires_at.is_none_or(|expiry| now < expiry) => {
                     capabilities.push(delivered.capability.clone());
+                    // Its issues-only token, while one is minted and current (#4931).
+                    let tracker = issue_tracker_key(&(environment.to_string(), name.clone()));
+                    if let Some(Some(delivered)) = observations.get(&tracker) {
+                        if delivered.expires_at.is_none_or(|expiry| now < expiry) {
+                            capabilities.push(delivered.capability.clone());
+                        }
+                    }
                 }
                 Some(_) => {} // Explicit withdrawal or expiry without a delivered successor.
                 // Missing memory cannot prove non-delivery: token files can survive restart.

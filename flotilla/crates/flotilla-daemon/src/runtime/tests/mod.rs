@@ -132,6 +132,7 @@ mod forge_identity;
 mod front_door_publication;
 mod health;
 mod heartbeat;
+mod issue_tracker_credentials;
 mod memory_tests;
 mod message;
 mod periodic;
