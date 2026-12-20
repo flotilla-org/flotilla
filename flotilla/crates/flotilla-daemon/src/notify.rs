@@ -7,7 +7,7 @@
 //! One push per Message: the addresses already pushed to a topic are kept in a state file while
 //! they wait, so a restart pushes nothing again. A Message that is answered or acknowledged waits
 //! no more and is forgotten; one that replaces it is a new Message and pushes once. A publish that
-//! fails is retried, with backoff, until it succeeds.
+//! fails is left unrecorded, and goes out with the next change to a person's inbox.
 //!
 //! The host follows every home it replicates, so it pushes for a person's Messages wherever they
 //! were admitted. Configure a person's topic on one host only, their home: two hosts with the same
@@ -16,7 +16,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
 };
 
 use flotilla_address::{Address, Kind};
@@ -37,8 +36,6 @@ pub(crate) const LINK_HOST: &str = "https://flotilla.work";
 /// How much of the Message's body the notification carries.
 const BODY_LINES: usize = 4;
 const BODY_CHARS: usize = 400;
-const RETRY_FIRST: Duration = Duration::from_secs(5);
-const RETRY_MOST: Duration = Duration::from_secs(300);
 
 /// One notification as ntfy's JSON publishing API takes it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -174,7 +171,7 @@ struct Topic {
 impl Topic {
     fn new(config: NtfyConfig, config_dir: &Path, state_dir: &Path) -> Result<Self, String> {
         let person = config.person_name()?.to_owned();
-        url::Url::parse(&config.url).map_err(|error| format!("[[notify.ntfy]] url `{}`: {error}", config.url))?;
+        // The state file is named by the topic, so a topic must be one path segment.
         if config.topic.is_empty() || config.topic.contains('/') {
             return Err(format!("[[notify.ntfy]] topic `{}` must be one nonempty path segment", config.topic));
         }
@@ -197,9 +194,6 @@ impl Topic {
         let token =
             std::fs::read_to_string(&self.token_file).map_err(|error| format!("read ntfy token {}: {error}", self.token_file.display()))?;
         let token = token.trim();
-        if token.is_empty() {
-            return Err(format!("ntfy token {} is empty", self.token_file.display()));
-        }
         // Built without a client: the host's HTTP client sends it.
         let url = reqwest::Url::parse(&self.config.url).map_err(|error| format!("ntfy url `{}`: {error}", self.config.url))?;
         let mut request = reqwest::Request::new(reqwest::Method::POST, url);
@@ -217,14 +211,13 @@ impl Topic {
     }
 
     /// Pushes each of this person's waiting Messages not pushed before, and forgets those that
-    /// wait no more. Whether every push succeeded.
-    async fn push(&mut self, http: &dyn HttpClient, waiting: &[Waiting]) -> bool {
+    /// wait no more. A push that fails is left unrecorded, so the next change pushes it.
+    async fn push(&mut self, http: &dyn HttpClient, waiting: &[Waiting]) {
         let mine: Vec<&Waiting> = waiting.iter().filter(|waiting| holds(&self.person, waiting.holder.as_deref())).collect();
         let still: BTreeSet<&str> = mine.iter().map(|waiting| waiting.address.as_str()).collect();
         let before = self.sent.len();
         self.sent.retain(|address| still.contains(address.as_str()));
         let mut changed = self.sent.len() != before;
-        let mut all = true;
         let unsent: Vec<&Waiting> = mine.into_iter().filter(|waiting| !self.sent.contains(&waiting.address)).collect();
         for waiting in unsent {
             match self.publish(http, &self.notification(waiting)).await {
@@ -233,8 +226,7 @@ impl Topic {
                     changed = true;
                 }
                 Err(error) => {
-                    warn!(%error, message = %waiting.address, topic = %self.config.topic, "ntfy push failed; retrying");
-                    all = false;
+                    warn!(%error, message = %waiting.address, topic = %self.config.topic, "ntfy push failed; the next change pushes it");
                 }
             }
         }
@@ -243,7 +235,6 @@ impl Topic {
                 warn!(%error, "saving the ntfy push record failed; a restart may push again");
             }
         }
-        all
     }
 }
 
@@ -294,26 +285,10 @@ impl Notifier {
                 return;
             }
         };
-        let mut retry = RETRY_FIRST;
         loop {
-            let pushed = self.scan().await;
-            let wait = if pushed {
-                retry = RETRY_FIRST;
-                None
-            } else {
-                let wait = retry;
-                retry = (retry * 2).min(RETRY_MOST);
-                Some(wait)
-            };
+            self.scan().await;
             loop {
-                let change = match wait {
-                    Some(wait) => match tokio::time::timeout(wait, changes.next()).await {
-                        Ok(change) => change,
-                        Err(_) => break,
-                    },
-                    None => changes.next().await,
-                };
-                match change {
+                match changes.next().await {
                     Some(change) if may_touch_a_person(&change) => break,
                     Some(_) => continue,
                     None => {
@@ -325,20 +300,17 @@ impl Notifier {
         }
     }
 
-    /// Whether every push this scan made succeeded.
-    async fn scan(&mut self) -> bool {
+    async fn scan(&mut self) {
         let waiting = match waiting(&self.primitives, &self.namespace).await {
             Ok(waiting) => waiting,
             Err(error) => {
-                warn!(%error, "reading the person inboxes for ntfy pushes failed; retrying");
-                return false;
+                warn!(%error, "reading the person inboxes for ntfy pushes failed; the next change reads them again");
+                return;
             }
         };
-        let mut all = true;
         for topic in &mut self.topics {
-            all &= topic.push(&*self.http, &waiting).await;
+            topic.push(&*self.http, &waiting).await;
         }
-        all
     }
 }
 
@@ -456,9 +428,9 @@ mod tests {
         let ntfy = Ntfy::default();
         let first = waiting("fleet:lab/role:operator/message:a", "operator");
         let others = waiting("project:p/role:owner/message:b", "alice");
-        assert!(topic(dir.path()).push(&ntfy, &[first.clone(), others.clone()]).await);
+        topic(dir.path()).push(&ntfy, &[first.clone(), others.clone()]).await;
         let mut restarted = topic(dir.path());
-        assert!(restarted.push(&ntfy, &[first.clone(), others.clone()]).await);
+        restarted.push(&ntfy, &[first.clone(), others.clone()]).await;
         let published = ntfy.published.lock().expect("published").clone();
         assert_eq!(
             published,
@@ -474,12 +446,12 @@ mod tests {
         );
         // Answered, it waits no more; a replacing Message pushes once more.
         let replacing = waiting("fleet:lab/role:operator/message:c", "operator");
-        assert!(restarted.push(&ntfy, std::slice::from_ref(&replacing)).await);
+        restarted.push(&ntfy, std::slice::from_ref(&replacing)).await;
         assert_eq!(restarted.sent, BTreeSet::from([replacing.address.clone()]));
         assert_eq!(ntfy.published.lock().expect("published").len(), 2);
     }
 
-    // A push ntfy refuses is not recorded, so the next scan pushes it.
+    // A push ntfy refuses is not recorded, so the next change's scan pushes it.
     #[tokio::test]
     async fn a_refused_push_is_retried() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -487,9 +459,10 @@ mod tests {
         let mut topic = topic(dir.path());
         let first = waiting("fleet:lab/role:operator/message:a", "robert");
         ntfy.down.store(true, std::sync::atomic::Ordering::SeqCst);
-        assert!(!topic.push(&ntfy, std::slice::from_ref(&first)).await);
+        topic.push(&ntfy, std::slice::from_ref(&first)).await;
+        assert!(topic.sent.is_empty(), "a refused push is not recorded");
         ntfy.down.store(false, std::sync::atomic::Ordering::SeqCst);
-        assert!(topic.push(&ntfy, std::slice::from_ref(&first)).await);
+        topic.push(&ntfy, std::slice::from_ref(&first)).await;
         assert_eq!(ntfy.published.lock().expect("published").len(), 1);
     }
 }
