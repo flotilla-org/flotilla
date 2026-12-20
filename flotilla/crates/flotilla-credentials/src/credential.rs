@@ -329,9 +329,7 @@ fn github_app_refresh_at(issued_at: DateTime<Utc>, expires_at: DateTime<Utc>) ->
     half_life.min(expires_at - GITHUB_APP_MIN_REFRESH_LEAD)
 }
 
-/// What names a GitHub App delivery's issues-only token beside it, keyed by its credential's name
-/// with this suffix (#4931). No credential is named with a `#`.
-const ISSUE_TRACKER_SUFFIX: &str = "#issues";
+use flotilla_resources::ISSUE_TRACKER_CREDENTIAL_SUFFIX as ISSUE_TRACKER_SUFFIX;
 /// The issues-only token's file and the trackers it reaches, `owner/name` a line, beside the code
 /// token: the `gh` wrapper reads both.
 const ISSUE_TRACKER_TOKEN_FILE: &str = "issues-token";
