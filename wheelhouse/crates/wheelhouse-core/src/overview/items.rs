@@ -32,7 +32,14 @@ pub const ITEM_ATTENTION: Key = Key(5);
 
 pub(super) const KIND: Key = Key(6);
 pub(super) const STATUS: Key = Key(7);
-const FIELDS: [(&str, Attribute); 8] = [
+pub(super) const PROJECT: Key = Key(8);
+pub(super) const CONVOY: Key = Key(9);
+pub(super) const HOST: Key = Key(10);
+pub(super) const SPEND: Key = Key(11);
+pub(super) const COST: Key = Key(12);
+pub(super) const REVENUE: Key = Key(13);
+pub(super) const PRS: Key = Key(14);
+const FIELDS: [(&str, Attribute); 15] = [
     ("id", Attribute::Categorical),
     ("local group", Attribute::Categorical),
     ("parent", Attribute::Categorical),
@@ -41,6 +48,13 @@ const FIELDS: [(&str, Attribute); 8] = [
     ("attention", Attribute::Categorical),
     ("kind", Attribute::Categorical),
     ("status", Attribute::Categorical),
+    ("project", Attribute::Categorical),
+    ("convoy", Attribute::Categorical),
+    ("host", Attribute::Categorical),
+    ("spend", Attribute::Categorical),
+    ("daily spend", Attribute::Continuous),
+    ("revenue", Attribute::Continuous),
+    ("prs", Attribute::Continuous),
 ];
 
 /// [`ITEM_LOCAL_GROUP`]'s value for the workspaces nothing places.
@@ -298,5 +312,45 @@ impl Grouping {
             }
         }
         s
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+pub struct Facts {
+    pub id: String,
+    pub title: String,
+    pub kind: String,
+    pub status: String,
+    pub project: Option<String>,
+    pub convoy: Option<String>,
+    pub hosts: Vec<String>,
+    pub spend: u32,
+    pub prs: u32,
+    pub revenue: Option<u32>,
+    pub age: f64,
+}
+impl OverviewItems {
+    pub(super) fn enrich(&mut self, facts: &BTreeMap<String, Facts>) {
+        for (item, row) in self.items.iter().zip(&mut self.read) {
+            if let Some(f) = facts.get(&item.entity.id) {
+                row.scalars[COST.0 as usize] = Some(Scalar::Number(f.spend as f64));
+                row.scalars[REVENUE.0 as usize] = f.revenue.map(|v| Scalar::Number(v as f64));
+                row.scalars[PRS.0 as usize] = Some(Scalar::Number(f.prs as f64));
+                row.values[KIND.0 as usize] = vec![Value::Text(f.kind.clone())];
+                row.values[PROJECT.0 as usize] = f.project.iter().cloned().map(Value::Text).collect();
+                row.values[CONVOY.0 as usize] = f.convoy.iter().cloned().map(Value::Text).collect();
+                row.values[HOST.0 as usize] = f.hosts.iter().cloned().map(Value::Text).collect();
+                if f.spend > 0 {
+                    row.values[SPEND.0 as usize] = vec![Value::Text(
+                        match f.spend {
+                            1..=9 => "<$10",
+                            10..=40 => "$10–40",
+                            _ => ">$40",
+                        }
+                        .into(),
+                    )];
+                }
+            }
+        }
     }
 }

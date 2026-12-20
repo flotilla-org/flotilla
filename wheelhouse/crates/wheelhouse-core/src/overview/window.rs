@@ -8,10 +8,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use binnacle_group::items::ItemId;
 
 use super::camera::{ease_out, Camera, CameraRig, FlightTiming};
-use super::document::{Caption, Document, Tree};
-use super::items::{Grouping, OverviewItems, Subject};
+use super::document::{Caption, Document, Metrics, Tree};
+use super::items::{Facts, Grouping, OverviewItems, Subject};
 use super::logical::{grouped_layout, Cluster, GroupKey, LogicalLayout, OverviewEntry, Tile};
 use super::morph::{morph, MORPH_MS};
+use super::profiles::Setting;
 use super::scene::{scene, GridPacking, Scene, SceneOptions, SceneRect, ViewMode, Zoom};
 use super::scroller::{Extent, Range, Scroller};
 use super::views::ItemView;
@@ -64,8 +65,10 @@ pub struct OverviewWindow {
     subjects_changed: bool,
     /// The items of `entries` and `subjects`.
     items: OverviewItems,
+    facts: BTreeMap<String, Facts>,
     document: Option<Document>,
     captions: Vec<Caption>,
+    metrics: Vec<Metrics>,
     grouping: Grouping,
     detail: ItemView,
     local_detail: BTreeMap<u64, ItemView>,
@@ -213,8 +216,10 @@ impl OverviewWindow {
             subjects: vec![],
             subjects_changed: false,
             items: OverviewItems::default(),
+            facts: Default::default(),
             document: None,
             captions: vec![],
+            metrics: vec![],
             grouping: Grouping::default(),
             detail: ItemView::LivePreview,
             local_detail: BTreeMap::new(),
@@ -355,12 +360,22 @@ impl OverviewWindow {
             self.entries = entries;
             self.subjects_changed = false;
             self.items = OverviewItems::from_entries(&self.entries, &self.subjects);
+            if !self.facts.is_empty() {
+                self.items.enrich(&self.facts);
+            }
         }
         self.follow(changed, current, aspect, now_ms);
     }
 
     /// The workspace subjects, for the next `update`: the items the
     /// sidebar doesn't place.
+    pub fn set_facts(&mut self, facts: Vec<Facts>) {
+        let map = facts.into_iter().map(|f| (f.id.clone(), f)).collect();
+        if self.facts != map {
+            self.facts = map;
+            self.subjects_changed = true;
+        }
+    }
     pub fn set_subjects(&mut self, subjects: Vec<Subject>) {
         if subjects != self.subjects {
             self.subjects = subjects;
@@ -681,6 +696,9 @@ impl OverviewWindow {
             self.relayout(now_ms);
         }
     }
+    pub fn metrics(&self) -> &[Metrics] {
+        &self.metrics
+    }
     pub fn captions(&self) -> &[Caption] {
         &self.captions
     }
@@ -692,6 +710,7 @@ impl OverviewWindow {
         } else {
             (grouped_layout(&self.items, self.current, &self.collapsed, self.grouping), None)
         };
+        self.metrics = tree.as_mut().map(|t| std::mem::take(&mut t.metrics)).unwrap_or_default();
         // Opening moves nothing, so the scene with the current cluster open
         // places every cell where it ends up.
         let current = layout.clusters().find(|(_, _, cluster)| cluster.current).map(|(g, c, _)| (g, c));
@@ -1114,7 +1133,13 @@ impl OverviewWindow {
         };
         let mut views = BTreeMap::new();
         for cell in &placed.clusters {
-            let cap = self.detail_override(layout.groups[cell.group].id).unwrap_or(self.detail);
+            let group = layout.groups[cell.group].id;
+            let cap = self.detail_override(group).unwrap_or(self.detail);
+            let document = self.document.as_ref().filter(|d| d.catalog.is_some() && self.options.mode == ViewMode::Grid);
+            let area = Setting {
+                profile: document.and_then(|d| d.resolution(1, Some(group)).text("itemProfile").map(str::to_owned)),
+                ..Default::default()
+            };
             let Some(cluster) = layout.groups.get_mut(cell.group).and_then(|g| g.clusters.get_mut(cell.cluster)) else { continue };
             for (tile, rect) in cluster.tiles.iter_mut().zip(&cell.cells) {
                 tile.view = match scale {
@@ -1126,6 +1151,30 @@ impl OverviewWindow {
                 };
                 if !tile.current {
                     tile.view = std::cmp::min(tile.view, cap);
+                    if let Some(d) = document {
+                        let item = d.catalog.as_ref().unwrap().resolve(
+                            "item",
+                            &tile.kind,
+                            &area,
+                            d.item_overrides.get(&tile.entity.id).unwrap_or(&Setting::default()),
+                        );
+                        tile.show_label = item.values.get("labels").and_then(|v| v.as_bool()).unwrap_or(true);
+                        let rank = item.text("rank").unwrap_or("chip");
+                        tile.view = rank
+                            .split('>')
+                            .find_map(|v| match v {
+                                "live-preview"
+                                    if tile.view == ItemView::LivePreview
+                                        && item.values.get("preview").and_then(|v| v.as_bool()) == Some(true) =>
+                                {
+                                    Some(ItemView::LivePreview)
+                                }
+                                "tile" | "card" if tile.view >= ItemView::Card => Some(ItemView::Card),
+                                "chip" => Some(ItemView::Chip),
+                                _ => None,
+                            })
+                            .unwrap_or(ItemView::Chip);
+                    }
                 }
                 views.insert(tile.item, tile.view);
             }

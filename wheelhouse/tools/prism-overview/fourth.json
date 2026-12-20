@@ -1,0 +1,330 @@
+{
+  "selected": 0,
+  "presentations": [
+    {
+      "name": "Overview",
+      "levels": [
+        {
+          "by": "project",
+          "profile": "Rows"
+        },
+        {
+          "by": "convoy",
+          "profile": "Strip"
+        }
+      ],
+      "members": "Strip",
+      "kinds": []
+    },
+    {
+      "name": "Convoys by host",
+      "levels": [
+        {
+          "by": "host",
+          "profile": "Grid"
+        }
+      ],
+      "members": "Grid",
+      "kinds": [
+        "convoy"
+      ]
+    },
+    {
+      "name": "Agents by host",
+      "levels": [
+        {
+          "by": "host",
+          "profile": "Rows"
+        },
+        {
+          "by": "convoy",
+          "profile": "Strip"
+        }
+      ],
+      "members": "Strip",
+      "kinds": [
+        "agent"
+      ]
+    },
+    {
+      "name": "Cost vs revenue",
+      "levels": [
+        {
+          "by": "project",
+          "profile": "Cost vs revenue"
+        },
+        {
+          "by": "convoy",
+          "profile": "Globe"
+        }
+      ],
+      "members": "Globe",
+      "kinds": []
+    },
+    {
+      "name": "Index",
+      "levels": [
+        {
+          "by": "project",
+          "profile": "Index"
+        },
+        {
+          "by": "convoy",
+          "profile": "Strip"
+        }
+      ],
+      "members": "Strip",
+      "kinds": []
+    },
+    {
+      "name": "Agents by spend",
+      "levels": [
+        {
+          "by": "spend",
+          "profile": "Grid"
+        },
+        {
+          "by": "project",
+          "profile": "Grid"
+        }
+      ],
+      "members": "Grid",
+      "kinds": [
+        "agent"
+      ]
+    }
+  ],
+  "catalog": {
+    "defs": {
+      "groups": {
+        "built-in": {
+          "Rows": {
+            "layout": "rows"
+          },
+          "Grid": {
+            "layout": "grid"
+          },
+          "Globe": {
+            "layout": "globe"
+          },
+          "Bubbles": {
+            "layout": "bubbles"
+          },
+          "Wall": {
+            "layout": "wall"
+          },
+          "Index": {
+            "layout": "table"
+          },
+          "Scatter": {
+            "layout": "scatter"
+          }
+        },
+        "shared": {
+          "Cost vs revenue": {
+            "layout": "scatter",
+            "bindings.x": "sum(spend)",
+            "bindings.y": "revenue",
+            "bindings.size": "count"
+          },
+          "Projects": {
+            "layout": "rows",
+            "bindings.size": "needsYou"
+          }
+        },
+        "user": {}
+      },
+      "members": {
+        "built-in": {
+          "Strip": {
+            "layout": "strip"
+          },
+          "Grid": {
+            "layout": "grid"
+          },
+          "Bubbles": {
+            "layout": "bubbles"
+          },
+          "Globe": {
+            "layout": "globe"
+          },
+          "Scatter": {
+            "layout": "scatter"
+          }
+        },
+        "shared": {
+          "Review": {
+            "layout": "grid",
+            "clusters": "tint",
+            "itemProfile": "Detailed"
+          },
+          "Spend map": {
+            "layout": "scatter",
+            "bindings.x": "age",
+            "bindings.y": "spend",
+            "bindings.size": "prs"
+          }
+        },
+        "user": {}
+      },
+      "item": {
+        "vessel": {
+          "built-in": {
+            "Default": {
+              "rank": "tile>card>chip",
+              "labels": true
+            },
+            "Detailed": {
+              "rank": "live-preview>tile>card>chip",
+              "labels": true,
+              "preview": true
+            },
+            "Compact": {
+              "rank": "card>chip",
+              "labels": false
+            }
+          },
+          "shared": {
+            "Review": {
+              "rank": "live-preview>card>chip",
+              "labels": true,
+              "preview": true
+            }
+          },
+          "user": {}
+        },
+        "convoy": {
+          "built-in": {
+            "Default": {
+              "rank": "tile>card>chip",
+              "labels": true
+            },
+            "Compact": {
+              "rank": "card>chip",
+              "labels": false
+            }
+          },
+          "shared": {},
+          "user": {}
+        },
+        "generic": {
+          "built-in": {
+            "Default": {
+              "rank": "card>chip"
+            },
+            "Compact": {
+              "rank": "chip"
+            }
+          },
+          "shared": {},
+          "user": {}
+        }
+      }
+    },
+    "defaults": {
+      "groups": {
+        "built-in": {
+          "profile": "Globe"
+        },
+        "source": {
+          "edits": {
+            "bindings.x": "sum(prs)",
+            "bindings.y": "sum(spend)"
+          }
+        },
+        "shared": {
+          "edits": {
+            "bindings.size": "count"
+          }
+        }
+      },
+      "members": {
+        "built-in": {
+          "profile": "Strip"
+        },
+        "source": {
+          "edits": {
+            "clusters": "outline",
+            "bindings.x": "age",
+            "bindings.y": "spend"
+          }
+        },
+        "shared": {
+          "edits": {}
+        }
+      },
+      "item": {
+        "built-in": {
+          "profile": "Default"
+        },
+        "source": {
+          "edits": {
+            "labels": true
+          }
+        },
+        "shared": {
+          "edits": {}
+        }
+      }
+    },
+    "order": {
+      "project": [
+        "wheelhouse",
+        "flotilla",
+        "cleat",
+        "binnacle",
+        "rigging",
+        "fearnought"
+      ],
+      "host": [
+        "local",
+        "feta",
+        "gov",
+        "lab-2",
+        "lab-3"
+      ],
+      "status": [
+        "waiting",
+        "failed",
+        "working",
+        "idle"
+      ],
+      "kind": [
+        "agent",
+        "vessel",
+        "convoy",
+        "terminal",
+        "workspace"
+      ],
+      "convoy": [
+        "project:wheelhouse/convoy:overview-camera-450",
+        "project:wheelhouse/convoy:presentations-953",
+        "project:wheelhouse/convoy:glass-caps-923",
+        "project:wheelhouse/convoy:sidebar-summary-835",
+        "project:wheelhouse/convoy:accesskit-948",
+        "project:flotilla/convoy:vessel-delivery-3964",
+        "project:flotilla/convoy:replicator-backoff-4130",
+        "project:flotilla/convoy:convoy-resume-4775",
+        "project:flotilla/convoy:inbox-4710",
+        "project:cleat/convoy:many-views-399",
+        "project:cleat/convoy:clipboard-poll-401",
+        "project:binnacle/convoy:table-explorer-506",
+        "project:binnacle/convoy:described-tree-512",
+        "project:binnacle/convoy:pivots-498",
+        "project:rigging/convoy:verbs-envelope-77",
+        "project:rigging/convoy:invoke-rules-81",
+        "project:fearnought/convoy:withdraw-pin-24",
+        "project:fearnought/convoy:queue-drain-31",
+        "project:fearnought/convoy:prompt-stubs-29"
+      ],
+      "spend": [
+        "<$10",
+        "$10–40",
+        ">$40"
+      ],
+      "none": [
+        "all"
+      ]
+    }
+  }
+}

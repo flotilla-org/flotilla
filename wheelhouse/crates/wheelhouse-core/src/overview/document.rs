@@ -1,11 +1,14 @@
 //! Native presentation documents and nested placement. See tools/prism-overview/README.md.
 use super::items::{default_structure, OverviewItems, ITEM_ATTENTION, KIND, STATUS};
+use super::items::{CONVOY, COST, HOST, PROJECT, PRS, REVENUE, SPEND};
 use super::logical::{count, whole, Cluster, Group, GroupKey, LogicalLayout};
+use super::profiles::{Catalog, Setting};
 use super::scene::{Scene, SceneCluster, SceneGroup, SceneOptions, SceneRect, SceneTile, ViewMode};
 use crate::subject_source::subject_id;
 use crate::{EntityRef, PlacementKey, WorkspaceId};
-use binnacle_core::Value;
+use binnacle_core::{AggregateValue, Condition, Value};
 use binnacle_group::items::{membership, Body, GroupBy, GroupKey as Key, Query};
+use binnacle_group::items::{Missing, Several};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -17,6 +20,8 @@ pub enum Field {
     Kind,
     Status,
     Attention,
+    Host,
+    Spend,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -24,6 +29,11 @@ pub enum Arrangement {
     Grid,
     Rows,
     Strip,
+    Globe,
+    Wall,
+    Bubbles,
+    Scatter,
+    Table,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -39,6 +49,14 @@ pub struct Document {
     pub levels: Vec<Level>,
     pub members: String,
     #[serde(default)]
+    pub catalog: Option<Catalog>,
+    #[serde(default)]
+    pub kinds: Vec<String>,
+    #[serde(default)]
+    pub edits: BTreeMap<usize, BTreeMap<String, serde_json::Value>>,
+    #[serde(default)]
+    pub item_overrides: BTreeMap<String, Setting>,
+    #[serde(default)]
     pub instances: BTreeMap<u64, String>,
 }
 impl Document {
@@ -46,6 +64,19 @@ impl Document {
         let doc: Self = serde_json::from_str(input).map_err(|e| e.to_string())?;
         if doc.name.trim().is_empty() || doc.levels.is_empty() || doc.profiles.keys().any(|k| k.trim().is_empty()) {
             return Err("Expected a named presentation, levels and named profiles".into());
+        }
+        if let Some(catalog) = &doc.catalog {
+            for (i, name) in doc.levels.iter().map(|l| &l.profile).chain([&doc.members]).enumerate() {
+                if !catalog.names(if i == 0 { "groups" } else { "members" }, "").contains(name) || doc.arrangement(i, None).is_none() {
+                    return Err(format!("Unknown profile {name}"));
+                }
+            }
+            for (&id, name) in &doc.instances {
+                if doc.arrangement(1, Some(id)).is_none() || !catalog.names("members", "").contains(name) {
+                    return Err("Unknown override".into());
+                }
+            }
+            return Ok(doc);
         }
         for name in doc.levels.iter().map(|l| &l.profile).chain([&doc.members]).chain(doc.instances.values()) {
             if !doc.profiles.contains_key(name) {
@@ -76,6 +107,16 @@ struct Node {
 #[derive(Default)]
 pub(super) struct Tree {
     nodes: Vec<Node>,
+    pub(super) metrics: Vec<Metrics>,
+}
+#[derive(Clone, Debug, Default)]
+pub struct Metrics {
+    pub spend: Option<f64>,
+    pub revenue: Option<f64>,
+    pub prs: Option<f64>,
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    pub size: f64,
 }
 impl Tree {
     pub(super) fn resolve(
@@ -90,6 +131,8 @@ impl Tree {
             .levels
             .iter()
             .map(|l| match l.by {
+                Field::Host => GroupBy::field(HOST),
+                Field::Spend => GroupBy::field(SPEND),
                 Field::Project => hierarchy[0].clone(),
                 Field::Convoy => hierarchy[1].clone(),
                 Field::Kind => GroupBy::field(KIND),
@@ -97,9 +140,40 @@ impl Tree {
                 Field::Attention => GroupBy::field(ITEM_ATTENTION),
             })
             .collect();
+        if let Some(cat) = &doc.catalog {
+            structure.order = Default::default();
+            structure.values.extend([
+                AggregateValue::new(Some(COST), "sum"),
+                AggregateValue::new(Some(REVENUE), "maximum"),
+                AggregateValue::new(Some(PRS), "sum"),
+            ]);
+            if !doc.kinds.is_empty() {
+                structure.slicers.push(Condition::one_of(KIND, doc.kinds.iter().cloned().map(Value::Text).collect()));
+            }
+            for (level, rule) in doc.levels.iter().zip(&mut structure.levels) {
+                let (key, field) = match level.by {
+                    Field::Project => ("project", PROJECT),
+                    Field::Convoy => ("convoy", CONVOY),
+                    Field::Host => ("host", HOST),
+                    Field::Spend => ("spend", SPEND),
+                    Field::Status => ("status", STATUS),
+                    Field::Kind => ("kind", KIND),
+                    Field::Attention => continue,
+                };
+                let order = cat.order.get(key).into_iter().flatten().cloned().map(Value::Text).collect::<Vec<_>>();
+                *rule = GroupBy::OrderedField {
+                    field,
+                    order: order.into(),
+                    several: Several::Each,
+                    missing: if field == SPEND { Missing::Hide } else { Missing::Overflow },
+                };
+            }
+        }
         let focus = current.and_then(|w| items.open_in(w)).map(|id| membership(&items.description, &items.read, &structure, id));
         let mut layout = LogicalLayout::default();
-        let mut nodes = vec![Node { profile: Some(doc.profiles[&doc.levels[0].profile]), ..Node::default() }];
+        let mut metrics = vec![];
+        let axes = doc.resolution(0, None);
+        let mut nodes = vec![Node { profile: doc.arrangement(0, None), ..Node::default() }];
         // Queries keep their Binnacle membership path. Keep only leaf queries for lazy opening.
         let mut stack = vec![(0usize, 0usize, 0u64, Query::new(structure))];
         while let Some((parent, depth, parent_id, q)) = stack.pop() {
@@ -110,6 +184,7 @@ impl Tree {
                 let title = match &g.key {
                     Key::Item(id) => items.get(*id).map(|i| i.label.clone()).unwrap_or_default(),
                     Key::Value(Value::Text(s)) => match field {
+                        Field::Convoy if doc.catalog.is_some() => s.rsplit_once("convoy:").map_or(s.as_str(), |x| x.1).to_string(),
                         Field::Convoy => s
                             .parse()
                             .ok()
@@ -120,11 +195,32 @@ impl Tree {
                         _ => s.clone(),
                     },
                     _ if field == Field::Attention => "No alert".into(),
+                    _ if doc.catalog.is_some() => "N/A".into(),
                     _ => "Unassigned".into(),
                 };
                 let entity = EntityRef::new("presentation", format!("{field:?}"), format!("{parent_id}/{:?}", g.key));
                 let id = subject_id(&entity);
                 let group = if depth == 0 {
+                    let val = |i: usize| g.aggregates.get(i).and_then(|v| v.clone().number());
+                    let spend = val(2);
+                    let revenue = if field == Field::Project { val(3) } else { None };
+                    let prs = val(4);
+                    let axis = |k: &str| match axes.text(k)? {
+                        "count" => Some(g.count as f64),
+                        "needsYou" => val(1),
+                        "sum(spend)" => spend,
+                        "revenue" => revenue,
+                        "sum(prs)" => prs,
+                        _ => None,
+                    };
+                    metrics.push(Metrics {
+                        spend,
+                        revenue,
+                        prs,
+                        x: axis("bindings.x"),
+                        y: axis("bindings.y"),
+                        size: axis("bindings.size").unwrap_or(1.),
+                    });
                     layout.groups.push(Group {
                         id: id.0,
                         key: GroupKey { head: Some(entity.clone()) },
@@ -137,9 +233,8 @@ impl Tree {
                 };
                 let index = nodes.len();
                 nodes[parent].children.push(index);
-                let profile =
-                    doc.instances.get(&id.0).unwrap_or_else(|| doc.levels.get(depth + 1).map(|l| &l.profile).unwrap_or(&doc.members));
-                let mut node = Node { group, title: title.clone(), profile: Some(doc.profiles[profile]), ..Node::default() };
+                let profile = doc.arrangement(depth + 1, Some(id.0));
+                let mut node = Node { group, title: title.clone(), profile, ..Node::default() };
                 if depth + 1 == doc.levels.len() {
                     let current = focus.as_ref().is_some_and(|m| m.contains(&g.members.within));
                     let key = PlacementKey::Subject(entity);
@@ -165,7 +260,7 @@ impl Tree {
             }
             stack[start..].reverse();
         }
-        (layout, Self { nodes })
+        (layout, Self { nodes, metrics })
     }
 
     pub(super) fn place(&mut self, layout: &LogicalLayout, options: SceneOptions, captions: &mut Vec<Caption>) -> Scene {
@@ -186,10 +281,10 @@ impl Tree {
             };
             let n = &mut self.nodes[i];
             let len = sizes.len().max(1);
-            let cols = match n.profile.unwrap() {
+            let cols = match n.profile.unwrap_or(Arrangement::Grid) {
                 Arrangement::Strip => len,
-                Arrangement::Rows => 1,
-                Arrangement::Grid => {
+                Arrangement::Rows | Arrangement::Table => 1,
+                Arrangement::Grid | Arrangement::Globe | Arrangement::Wall | Arrangement::Scatter | Arrangement::Bubbles => {
                     let (width, height) = sizes.iter().fold((0f64, 0f64), |(a, b), &(x, y)| (a.max(x), b.max(y)));
                     ((len as f64 * w * height / width.max(0.001)).sqrt().round() as usize).clamp(1, len)
                 }
@@ -284,6 +379,24 @@ impl Book {
     pub fn encoded(&self) -> &str {
         &self.encoded
     }
+    pub fn len(&self) -> usize {
+        self.saved.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.saved.is_empty()
+    }
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.saved.iter().map(|d| d.name.as_str())
+    }
+    pub fn index(&self) -> usize {
+        self.index
+    }
+    pub fn jump(&mut self, index: usize) {
+        if index < self.saved.len() {
+            self.index = index;
+            self.revert();
+        }
+    }
     pub fn select(&mut self, next: bool) {
         let n = self.saved.len();
         self.index = (self.index + if next { 1 } else { n - 1 }) % n;
@@ -309,12 +422,22 @@ impl Book {
     }
     pub fn remove(&mut self, i: usize) {
         if self.draft.levels.len() > 1 && i < self.draft.levels.len() {
+            if i == 0 && self.draft.catalog.is_some() {
+                self.draft.levels[1].profile = self.draft.levels[0].profile.clone();
+            }
             self.draft.levels.remove(i);
         }
     }
     pub fn earlier(&mut self, i: usize) {
         if i > 0 && i < self.draft.levels.len() {
-            self.draft.levels.swap(i, i - 1);
+            // Group and member profiles have different registries. Keep profile slots at their scope.
+            if self.draft.catalog.is_some() {
+                let previous = self.draft.levels[i - 1].by;
+                self.draft.levels[i - 1].by = self.draft.levels[i].by;
+                self.draft.levels[i].by = previous;
+            } else {
+                self.draft.levels.swap(i, i - 1);
+            }
         }
     }
     pub fn field(&mut self, i: usize) {
@@ -325,7 +448,9 @@ impl Book {
                 Convoy => Kind,
                 Kind => Status,
                 Status => Attention,
-                Attention => Project,
+                Attention if self.draft.catalog.is_some() => Host,
+                Host => Spend,
+                Spend | Attention => Project,
             };
         }
     }
@@ -338,6 +463,13 @@ impl Book {
         } else {
             &mut d.members
         };
+        if let Some(cat) = &d.catalog {
+            let names = cat.names(if i == 0 && group.is_none() { "groups" } else { "members" }, "");
+            if let Some(index) = names.iter().position(|n| n == slot) {
+                *slot = names[(index + 1) % names.len()].clone();
+            }
+            return;
+        }
         *slot = d.profiles.keys().find(|s| *s > slot).or_else(|| d.profiles.keys().next()).unwrap().clone();
     }
     pub fn inherit(&mut self, id: u64) {

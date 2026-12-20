@@ -150,6 +150,7 @@ pub struct Tile {
     pub workspace_id: WorkspaceId,
     /// What tells the workspace apart in its group: its own node's label.
     pub title: String,
+    pub show_label: bool,
     /// The kind of the entity its node presents.
     pub kind: String,
     pub presented: Presented,
@@ -170,6 +171,7 @@ fn tiles(items: &OverviewItems, query: &Query, current: Option<WorkspaceId>) -> 
                 key: member.key.clone(),
                 workspace_id: open.workspace_id,
                 title: member.label.clone(),
+                show_label: true,
                 kind: member.entity.kind.clone(),
                 presented: open.presented.clone(),
                 current: Some(open.workspace_id) == current,

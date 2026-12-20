@@ -1878,3 +1878,67 @@ fn documents_preserve_placements_through_nested_layouts(tc: TestCase) {
     b.save(true);
     assert_eq!(Book::read(b.encoded()).unwrap().draft(), b.draft());
 }
+
+#[test]
+#[ignore = "Runs the fourth-pass HTML generator through Node"]
+fn fourth_pass_placements() {
+    use super::document::{Book, Tree};
+    use std::process::Command;
+    let output = Command::new("node").arg("../../tools/prism-overview/fourth.mjs").output().unwrap();
+    assert!(output.status.success());
+    let js: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let mut book = Book::read(&js["book"].to_string()).unwrap();
+    let facts: Vec<Facts> = serde_json::from_value(js["facts"].clone()).unwrap();
+    let entries: Vec<_> = facts
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            let mut e = entry("fleet", vec![segment("subjects", entity(&f.kind, &f.id))], i as u64 + 1);
+            e.presented.status = Some(f.status.clone());
+            e
+        })
+        .collect();
+    let mut items = OverviewItems::from_entries(&entries, &[]);
+    items.enrich(&facts.into_iter().map(|f| (f.id.clone(), f)).collect());
+    for (i, reference) in js["references"].as_array().unwrap().iter().enumerate() {
+        book.jump(i);
+        let (mut layout, tree) = Tree::resolve(book.draft(), &items, None, &BTreeSet::new());
+        let expected = &js["expected"][i];
+        for (level, target) in ["groups", "members"].iter().enumerate() {
+            assert_eq!(serde_json::to_value(book.draft().resolution(level, None).values).unwrap(), expected[*target]);
+        }
+        for (g, metric) in tree.metrics.iter().enumerate() {
+            let agg = &expected["metrics"][g];
+            assert_eq!(metric.spend, agg["sum(spend)"].as_f64());
+            assert_eq!(metric.revenue, agg["revenue"].as_f64());
+            assert_eq!(metric.prs, agg["sum(prs)"].as_f64());
+        }
+        for g in 0..layout.groups.len() {
+            for c in 0..layout.groups[g].clusters.len() {
+                layout.open(&items, g, c, None);
+            }
+        }
+        let actual: Vec<_> = layout
+            .groups
+            .iter()
+            .map(|g| (&g.heading, g.clusters.iter().map(|c| c.tiles.iter().map(|t| &t.entity.id).collect::<Vec<_>>()).collect::<Vec<_>>()))
+            .collect();
+        let expected: Vec<_> = reference
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| (&g[0], g[1].as_array().unwrap().iter().map(|c| &c[1]).collect::<Vec<_>>()))
+            .collect();
+        eprintln!("{} groups {}, placements {}", book.draft().name, actual.len(), shown(&layout).len());
+        assert_eq!(serde_json::to_value(actual).unwrap(), serde_json::to_value(expected).unwrap());
+    }
+
+    use super::profiles::Setting;
+    let cat = book.draft().catalog.as_ref().unwrap();
+    let area = Setting { profile: Some("Detailed".into()), ..Default::default() };
+    let local = Setting { profile: Some("Compact".into()), edits: BTreeMap::from([("labels".into(), true.into())]) };
+    let item = cat.resolve("item", "agent", &area, &local);
+    assert_eq!(serde_json::to_value(item.values).unwrap(), js["inherited"]);
+    assert_eq!(item.from["labels"], "instance edit");
+    assert!(item.from["preview"].starts_with("area"));
+}
