@@ -91,22 +91,18 @@ impl Outer {
                 String::from_utf8_lossy(&self.bytes[self.bytes.len().saturating_sub(1000)..]),
                 self.child.try_wait()
             );
-            std::thread::sleep(Duration::from_millis(10));
+            self.wait_readable(deadline.saturating_duration_since(Instant::now()));
         }
     }
-    /// Answer the attachment's status probe the moment it appears. The attachment only
-    /// enables status for a reply within `PROBE_TIMEOUT` (200 ms) of its start, so this
-    /// spins on the PTY instead of polling on a 10 ms sleep, which a loaded host can stretch.
-    fn answer_probe(&mut self) {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            self.drain();
-            if self.bytes.windows(QUERY.len()).any(|b| b == QUERY) {
-                self.input(QUERY);
-                return;
-            }
-            assert!(Instant::now() < deadline, "attachment never sent its status probe; child {:?}", self.child.try_wait());
-            std::thread::yield_now();
+    /// Block until the PTY has bytes (or hangs up), at most `limit`: waits follow the
+    /// child's output rather than a fixed sleep.
+    fn wait_readable(&self, limit: Duration) {
+        let mut fd = libc::pollfd { fd: self.master.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        // SAFETY: `fd` is one live pollfd for the owned master descriptor.
+        unsafe { libc::poll(&mut fd, 1, limit.as_millis().clamp(1, 100) as _) };
+        if fd.revents & libc::POLLHUP != 0 {
+            // A hung-up master reports readable forever; avoid spinning.
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
     fn wait_screen(&mut self, expected: &str) {
@@ -119,7 +115,7 @@ impl Outer {
                 return;
             }
             assert!(Instant::now() < deadline, "missing {expected:?} in {text:?}");
-            std::thread::sleep(Duration::from_millis(10));
+            self.wait_readable(deadline.saturating_duration_since(Instant::now()));
         }
     }
     fn input(&mut self, bytes: &[u8]) {
@@ -131,7 +127,7 @@ impl Outer {
         while self.child.try_wait().unwrap().is_none() {
             self.drain();
             assert!(Instant::now() < deadline, "attach did not detach");
-            std::thread::sleep(Duration::from_millis(10));
+            self.wait_readable(deadline.saturating_duration_since(Instant::now()));
         }
         self.drain();
     }
@@ -183,10 +179,12 @@ fn answered_probe_replay_change_watchers_and_detach() {
     let session = Session::new(VtEngineKind::Ghostty, script, false);
     session.wait_status(cleat::program_status::ProgramState::Working);
     let mut driver = Outer::attach(session.root(), "attach", "auto");
-    driver.answer_probe();
+    driver.wait_for(QUERY);
+    driver.input(QUERY);
     driver.wait_for(WORKING);
     let mut watcher = Outer::attach(session.root(), "watch", "auto");
-    watcher.answer_probe();
+    watcher.wait_for(QUERY);
+    watcher.input(QUERY);
     watcher.wait_for(WORKING);
     let mut history = Outer::attach(session.root(), "watch", "on");
     history.wait_for(WORKING);
@@ -302,7 +300,8 @@ fn cleat_inside_cleat_has_exactly_one_query_reply() {
     service.create(Some("status".into()), Some(VtEngineKind::Ghostty), None, Some(command), false).unwrap();
     let session = Session { _temp: temp, service };
     let mut outer = Outer::attach(session.root(), "attach", "auto");
-    outer.answer_probe();
+    outer.wait_for(QUERY);
+    outer.input(QUERY);
     outer.wait_screen("READY");
     outer.input(b"\r");
     outer.wait_screen("REPLY=1b5d373530313b3f1b5c_END");
