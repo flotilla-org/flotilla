@@ -4,3 +4,4 @@
 /buck-out/
 /.tools/
 /rust-project.json
+.buckconfig.local
