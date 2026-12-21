@@ -156,6 +156,7 @@ def hub_spoke_topology():
                     [
                         "mkdir -p ~/.config/flotilla",
                         "cat > ~/.config/flotilla/daemon.toml << 'TOML'",
+                        "fleet = \"integration\"",
                         "follower = true",
                         "TOML",
                     ]

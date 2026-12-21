@@ -231,7 +231,13 @@ pub async fn designate_fleet(reads: &ResourceReads, namespace: &str) {
         .apply(
             namespace,
             ApplyMeta::named(FLEET_DESIGNATION_NAME),
-            FleetDesignationSpec { fleet: Some("lab".into()), project: "fleet".into(), image_cache: None },
+            FleetDesignationSpec {
+                fleet: Some("lab".into()),
+                project: "fleet".into(),
+                image_cache: None,
+                homes: Vec::new(),
+                people: Vec::new(),
+            },
         )
         .await
         .expect("fleet designation");

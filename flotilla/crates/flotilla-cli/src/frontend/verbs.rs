@@ -1,15 +1,19 @@
-//! Convoy commands an operator types that are native verbs: `convoy abandon` and `convoy resume
-//! --prompt` invoke `convoy.abandon` and `convoy.resume` through `POST /verbs/{name}` on this
-//! host's daemon, with a fresh invocation id. A crew, and a daemon on another host, keep the
-//! command route, where a crew's supervision scope applies and which a remote daemon serves.
+//! Commands that are native verbs. An operator's `convoy abandon` and `convoy resume --prompt`
+//! invoke `convoy.abandon` and `convoy.resume` through `POST /verbs/{name}` on this host's
+//! daemon, with a fresh invocation id; a daemon on another host keeps the command route, which it
+//! serves. A crew in its vessel calls every command it may run as a verb, as itself (#4967): its
+//! crew, convoy, project and artifact commands are each the verb [`crew_verbs`] names, posted
+//! with its claims, and the verb's answer is printed as the command's value.
+#[cfg(unix)]
+use flotilla_client::crew_verbs;
+use flotilla_client::crew_verbs::Seat;
 use flotilla_protocol::{
     verbs::{Invocation, Invoked, Outcome, Status},
     CommandAction, CommandValue,
 };
 use serde_json::{json, Map, Value};
 
-#[cfg(unix)]
-use crate::cli::args::Cli;
+use crate::cli::args::{Cli, VerbSubCommand};
 
 /// Invokes `verb` with `invocation` through `POST /verbs/{verb}` on this host's daemon, starting
 /// the daemon first when it is not running, as the command route would.
@@ -20,6 +24,72 @@ pub async fn invoke(cli: &Cli, verb: &str, invocation: &Invocation) -> Result<In
     let body = serde_json::to_value(invocation).map_err(|error| format!("{verb} invocation: {error}"))?;
     let answer = super::daemon_http::post_json(&socket, &format!("/verbs/{verb}"), &body, verb).await?;
     serde_json::from_value(answer).map_err(|error| format!("{verb} answer: {error}"))
+}
+
+/// The crew this CLI runs as in its vessel, which calls verbs as itself: a crew role and convoy,
+/// and the daemon reached through its environment's socket. None for an operator, and for a crew
+/// on this host whose launch names no daemon socket.
+pub fn crew_seat() -> Option<Seat> {
+    let var = |key: &str| std::env::var(key).ok().filter(|value| !value.trim().is_empty());
+    var("FLOTILLA_CREW_ROLE")?;
+    let convoy = var("FLOTILLA_CONVOY")?;
+    let in_environment = var("FLOTILLA_CONTAINED_HOST_DAEMON").is_some() || var("FLOTILLA_DAEMON_SOCKET").is_some();
+    in_environment.then_some(Seat { convoy, project: None })
+}
+
+/// This process's crew claims, stated with each call: the daemon cannot read a forwarded
+/// caller's environment.
+#[cfg(unix)]
+fn claims() -> std::collections::BTreeMap<String, String> {
+    flotilla_protocol::crew_claims_from(|key| std::env::var(key).ok())
+}
+
+#[cfg(unix)]
+async fn crew_stream(cli: &Cli) -> Result<tokio::net::UnixStream, String> {
+    let socket = cli.client_paths()?.socket_path;
+    tokio::net::UnixStream::connect(&socket).await.map_err(|error| format!("could not reach the daemon at {}: {error}", socket.display()))
+}
+
+/// Invokes `verb` as `invocation`, as the crew, on its environment's daemon.
+#[cfg(unix)]
+pub async fn crew_invoke(cli: &Cli, verb: &str, invocation: &Invocation) -> Result<Invoked, String> {
+    crew_verbs::post(crew_stream(cli).await?, verb, invocation, &claims()).await
+}
+
+/// The verbs the daemon serves, as this CLI's caller: the crew's, in a vessel.
+#[cfg(unix)]
+pub async fn listing(cli: &Cli) -> Result<Value, String> {
+    if crew_seat().is_some() {
+        return crew_verbs::verbs(crew_stream(cli).await?, &claims()).await;
+    }
+    super::connection::connect_daemon(cli).await.map_err(|error| error.to_string())?;
+    let socket = cli.client_paths()?.socket_path;
+    super::daemon_http::request_json(&socket, super::daemon_http::Method::GET, "/verbs", "verb list").await
+}
+
+/// `seat` with its convoy's project, as its own crew list reads it.
+#[cfg(unix)]
+async fn with_project(cli: &Cli, mut seat: Seat) -> Result<Seat, String> {
+    let action = CommandAction::QueryCrewList { context: Default::default() };
+    let call = crew_verbs::crew_call(&action, &seat)?.expect("the crew list is a verb");
+    match crew_verbs::value_of(&action, crew_invoke(cli, call.verb, &call.invocation()).await?) {
+        CommandValue::CrewList(list) => {
+            seat.project = list.project.map(|project| project.name);
+            Ok(seat)
+        }
+        CommandValue::Error { message } => Err(message),
+        _ => Err("the crew list did not answer".into()),
+    }
+}
+
+/// `action` as the verb the crew calls, its answer read back as the command's value; None when
+/// `action` is no crew verb.
+#[cfg(unix)]
+pub async fn crew_command(cli: &Cli, action: &CommandAction, seat: Seat) -> Result<Option<CommandValue>, String> {
+    let seat = if crew_verbs::needs_project(action) { with_project(cli, seat).await? } else { seat };
+    let Some(call) = crew_verbs::crew_call(action, &seat)? else { return Ok(None) };
+    let invoked = crew_invoke(cli, call.verb, &call.invocation()).await?;
+    Ok(Some(crew_verbs::value_of(action, invoked)))
 }
 
 /// The verb `action` is, its subject's address and its parameters; none for any other action.
@@ -94,6 +164,115 @@ pub fn value(action: &CommandAction, invoked: Invoked) -> CommandValue {
     }
 }
 
+/// `flotilla verb run` and `flotilla verb list`: a verb invoked on its subjects through
+/// `POST /verbs/{name}`, each subject's outcome printed, or the verbs the daemon serves; as an
+/// operator on this host's daemon, or as the crew in its vessel.
+pub async fn run_verb_command(
+    cli: &Cli,
+    command: VerbSubCommand,
+    format: flotilla_protocol::output::OutputFormat,
+) -> color_eyre::Result<()> {
+    use color_eyre::eyre::eyre;
+    let crew = crew_seat().is_some();
+    if !crew {
+        cli.require_local_daemon("verb")?;
+    }
+    match command {
+        VerbSubCommand::Run { verb, subjects, invocation, params } => {
+            let params = flag_params(&params).map_err(|message| eyre!(message))?;
+            let invocation = Invocation { invocation: invocation.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()), subjects, params };
+            #[cfg(unix)]
+            {
+                let invoked = if crew { crew_invoke(cli, &verb, &invocation).await } else { invoke(cli, &verb, &invocation).await };
+                report(&invoked.map_err(|message| eyre!(message))?, format)
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = (verb, invocation, format);
+                Err(eyre!("verb run reaches the daemon over a local Unix socket, which this platform does not host"))
+            }
+        }
+        VerbSubCommand::List => {
+            #[cfg(unix)]
+            {
+                let listing = listing(cli).await.map_err(|message| eyre!(message))?;
+                print_listing(&listing, format)
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = format;
+                Err(eyre!("verb list reaches the daemon over a local Unix socket, which this platform does not host"))
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+/// Prints the verbs: as JSON whole, or one line a verb (its name, effect, what a crew reaches with
+/// it, and its parameters, an optional one in brackets).
+fn print_listing(listing: &Value, format: flotilla_protocol::output::OutputFormat) -> color_eyre::Result<()> {
+    if format == flotilla_protocol::output::OutputFormat::Json {
+        println!("{}", serde_json::to_string_pretty(listing)?);
+        return Ok(());
+    }
+    for verb in listing["verbs"].as_array().into_iter().flatten() {
+        let params = verb["params"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|param| {
+                let name = param["name"].as_str().unwrap_or("?");
+                if param["required"].as_bool().unwrap_or(false) {
+                    format!("--{name}")
+                } else {
+                    format!("[--{name}]")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        let crew = verb["crew"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(",");
+        let crew = if crew.is_empty() { "-".to_owned() } else { crew };
+        println!("{}\t{}\tcrew:{crew}\t{params}", verb["name"].as_str().unwrap_or("?"), verb["effect"].as_str().unwrap_or("?"));
+    }
+    Ok(())
+}
+
+/// Prints each outcome: a done subject's result (a text result as itself), or why it did not run.
+/// Any subject not done makes the command fail.
+#[cfg(unix)]
+fn report(invoked: &Invoked, format: flotilla_protocol::output::OutputFormat) -> color_eyre::Result<()> {
+    use flotilla_protocol::output::OutputFormat;
+    if format == OutputFormat::Json {
+        println!("{}", serde_json::to_string_pretty(invoked)?);
+    }
+    let mut unfinished = Vec::new();
+    for outcome in &invoked.outcomes {
+        match outcome.status {
+            Status::Done => {
+                if format == OutputFormat::Human {
+                    match &outcome.result {
+                        Some(Value::String(text)) => println!("{text}"),
+                        Some(Value::Object(result)) if result.get("convoy").is_some_and(Value::is_string) => {
+                            println!("{}", result["convoy"].as_str().unwrap_or_default());
+                        }
+                        Some(result) => println!("{}", serde_json::to_string_pretty(result)?),
+                        None => println!("{}: done", outcome.subject),
+                    }
+                }
+            }
+            Status::NotApplicable => {
+                unfinished.push(format!("{}: not applicable: {}", outcome.subject, outcome.condition.as_deref().unwrap_or_default()))
+            }
+            Status::Refused => unfinished.push(format!("{}: refused: {}", outcome.subject, outcome.reason.as_deref().unwrap_or("refused"))),
+            Status::Failed => unfinished.push(format!("{}: failed: {}", outcome.subject, outcome.error.as_deref().unwrap_or("failed"))),
+        }
+    }
+    match unfinished.as_slice() {
+        [] => Ok(()),
+        _ => Err(color_eyre::eyre::eyre!(unfinished.join("\n"))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,7 +342,7 @@ mod tests {
         };
         for (value, printed) in [
             (CommandValue::ConvoyBriefDelivered { displaced: None }, "brief delivered now"),
-            (CommandValue::ConvoyBriefQueued { displaced: None }, "brief queued for turn end"),
+            (CommandValue::ConvoyBriefQueued { displaced: None, waiting: None }, "brief queued for turn end"),
         ] {
             let outcome = Outcome::done("convoy:fix".into(), Some(serde_json::to_value(&value).unwrap()));
             let answered = super::value(&resume, Invoked { invocation: "i".into(), outcomes: vec![outcome] });

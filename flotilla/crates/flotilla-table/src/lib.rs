@@ -172,7 +172,8 @@ fn show_live(socket: &Path, table: &str, namespace: &str, flags: &Flags, interac
             Some(wait) => transport.recv_timeout(wait),
             None => transport.try_recv(),
         };
-        drain(&mut source, next, |request| transport.open(request), &mut reconnecting).map_err(|error| eyre!("table {table}: {error}"))?;
+        drain(&mut source, next, |request| transport.open(request), &mut reconnecting, BUDGET)
+            .map_err(|error| eyre!("table {table}: {error}"))?;
         if reconnecting.is_some() && reconnecting != said {
             eprintln!("flotilla-table: {}", reconnecting.as_deref().unwrap_or_default());
         }
@@ -186,7 +187,7 @@ fn show_live(socket: &Path, table: &str, namespace: &str, flags: &Flags, interac
     // table stays open; the refusal is reported once the terminal is restored.
     // The Grid and the drained Effects are for hosts that run row actions; this one offers none yet.
     let live: Live<'_, DescribedSource> = Box::new(|source: &mut DescribedSource, _grid, _effects| {
-        drain(source, || transport.try_recv(), |request| transport.open(request), &mut reconnecting.borrow_mut())
+        drain(source, || transport.try_recv(), |request| transport.open(request), &mut reconnecting.borrow_mut(), BUDGET)
             .map_err(|error| *failed.borrow_mut() = Some(error))
             .ok()
     });
@@ -197,7 +198,7 @@ fn show_live(socket: &Path, table: &str, namespace: &str, flags: &Flags, interac
     Ok(exit)
 }
 
-/// Feeds `source` the watch's events from `next`, for up to [`BUDGET`]; `open` serves the
+/// Feeds `source` the watch's events from `next`, for up to `budget` (the loops pass [`BUDGET`]); `open` serves the
 /// requests the source makes (the watch again after it ended). Keeps `reconnecting` saying why
 /// the transport is retrying, while it is. Returns the Change Notices, or the daemon's refusal.
 fn drain(
@@ -205,9 +206,10 @@ fn drain(
     mut next: impl FnMut() -> Option<Event>,
     mut open: impl FnMut(HostRequest),
     reconnecting: &mut Option<String>,
+    budget: Duration,
 ) -> std::result::Result<Vec<(Axis, ChangeNotice)>, String> {
     let mut notices = Vec::new();
-    let until = Instant::now() + BUDGET;
+    let until = Instant::now() + budget;
     while Instant::now() < until {
         let Some(event) = next() else {
             break;

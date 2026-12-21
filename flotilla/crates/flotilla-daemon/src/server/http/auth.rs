@@ -18,7 +18,7 @@ use rigging_http_wire::Encoding;
 use super::{login::SessionId, RouterState};
 use crate::server::{
     caller::{self, CallerResolution, PeerCredential},
-    environment_connection,
+    environment_connection, CallerPerson,
 };
 
 /// Test double only for the kernel/procfs evidence boundary; resolution remains real. A test
@@ -65,6 +65,10 @@ pub(in crate::server) enum CallerAuth {
     /// Another host's flotillad, arriving through this host's front door as Tender names it. It
     /// reaches only the calls one host makes of another.
     Host(CallerHost),
+    /// A person of the fleet, arriving through this host's front door from one of their Tender
+    /// instances (#4981): the caller acts as that person, with the fleet-level control every person
+    /// of the fleet has.
+    Person(CallerPerson),
 }
 
 impl CallerAuth {
@@ -72,7 +76,7 @@ impl CallerAuth {
     /// anonymous caller.
     pub(super) fn user_refusal(&self) -> Option<(StatusCode, String)> {
         match self {
-            Self::Socket(_) | Self::Bearer | Self::Session(_) => None,
+            Self::Socket(_) | Self::Bearer | Self::Session(_) | Self::Person(_) => None,
             Self::Environment { .. } => Some((StatusCode::FORBIDDEN, "this route is not available to an environment".into())),
             Self::Hook { .. } => Some((StatusCode::FORBIDDEN, "a hook token reaches only the hook routes".into())),
             Self::Anonymous => Some((StatusCode::UNAUTHORIZED, "authentication required".into())),
@@ -102,50 +106,51 @@ impl CallerAuth {
     }
 }
 
-/// A caller acting as the user, taken by signature. Any other caller is refused in the
-/// negotiated error encoding, before a later extractor such as `Wire` reads the body.
-pub(super) struct UserCaller(pub(super) CallerAuth);
-
-impl<S: Send + Sync> FromRequestParts<S> for UserCaller {
-    type Rejection = Response;
-
-    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
-        let caller = parts.extensions.get::<CallerAuth>().cloned().unwrap_or(CallerAuth::Anonymous);
-        match caller.user_refusal() {
-            None => Ok(Self(caller)),
-            Some((status, message)) => Err(refusal_encoding(&parts.headers).error_code(status, "unauthorized", message)),
-        }
-    }
-}
-
 /// The negotiated encoding for a refusal, or the error encoding when negotiation fails.
 fn refusal_encoding(headers: &HeaderMap) -> Encoding {
     Encoding::negotiate(headers).unwrap_or_else(|_| Encoding::for_errors(headers))
 }
 
-/// A caller acting as the user, resolved as [`command_caller`] resolves it, with the provisioning
-/// namespace it was resolved in. Any other caller is refused in the negotiated error encoding,
-/// before a later extractor such as `Wire` reads the body.
-pub(super) struct UserCommandCaller {
+/// A caller of the verb route (#4967): the user (the main socket, a bearer token or a browser
+/// session) or a crew, resolved as [`command_caller`] resolves it, with the provisioning namespace
+/// it was resolved in. A crew on an environment socket may state its claims in the
+/// [`flotilla_protocol::CREW_CLAIMS_HEADER`], which narrow, never widen, the crews placed there.
+/// Another host calls a verb through its front door's command call, a hook token reaches only the
+/// hook routes, and an anonymous caller only the login exchange: each is refused in the
+/// negotiated error encoding, before a later extractor such as `Wire` reads the body.
+pub(super) struct VerbCaller {
     pub caller: CommandCaller,
     pub namespace: String,
 }
 
-impl FromRequestParts<RouterState> for UserCommandCaller {
+impl FromRequestParts<RouterState> for VerbCaller {
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, state: &RouterState) -> Result<Self, Self::Rejection> {
-        let UserCaller(caller) = UserCaller::from_request_parts(parts, state).await?;
         let encoding = refusal_encoding(&parts.headers);
+        let authenticated = parts.extensions.get::<CallerAuth>().cloned().unwrap_or(CallerAuth::Anonymous);
+        if let CallerAuth::Hook { .. } | CallerAuth::Anonymous | CallerAuth::Host(_) = authenticated {
+            let (status, message) = authenticated.user_refusal().expect("refused callers are not the user");
+            return Err(encoding.error_code(status, "unauthorized", message));
+        }
+        let in_band = match parts.headers.get(flotilla_protocol::CREW_CLAIMS_HEADER) {
+            None => Default::default(),
+            Some(value) => match value.to_str().ok().and_then(|text| serde_json::from_str(text).ok()) {
+                Some(claims) => claims,
+                None => {
+                    let message = format!("{} is a JSON object of claims", flotilla_protocol::CREW_CLAIMS_HEADER);
+                    return Err(encoding.error_code(StatusCode::BAD_REQUEST, "invalid_request", message));
+                }
+            },
+        };
         let RouterState(router) = state;
         let Some(daemon) = router.daemon.as_ref() else {
             return Err(encoding.error(StatusCode::SERVICE_UNAVAILABLE, "the daemon is unavailable"));
         };
         let namespace = daemon.provisioning_namespace().await;
         let socket_path = router.commands.as_ref().map(|commands| commands.socket_path());
-        match command_caller(daemon, &namespace, socket_path, &caller).await {
+        match command_caller_claiming(daemon, &namespace, socket_path, &authenticated, &in_band).await {
             Ok(resolved) => Ok(Self { caller: resolved.caller, namespace }),
-            // Only an authentication refusal is `unauthorized`; a failed blocking task is the daemon's.
             Err((status @ (StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN), message)) => {
                 Err(encoding.error_code(status, "unauthorized", message))
             }
@@ -164,6 +169,17 @@ pub(super) async fn command_caller(
     socket_path: Option<&Path>,
     authenticated: &CallerAuth,
 ) -> Result<CallerResolution, (StatusCode, String)> {
+    command_caller_claiming(daemon, namespace, socket_path, authenticated, &Default::default()).await
+}
+
+/// [`command_caller`], with the claims an environment's caller states in-band beside its peer's.
+async fn command_caller_claiming(
+    daemon: &InProcessDaemon,
+    namespace: &str,
+    socket_path: Option<&Path>,
+    authenticated: &CallerAuth,
+    in_band: &std::collections::BTreeMap<String, String>,
+) -> Result<CallerResolution, (StatusCode, String)> {
     match authenticated {
         CallerAuth::Socket(Some(peer)) => main_socket_caller(daemon, namespace, *peer, socket_path.map(Path::to_path_buf)).await,
         CallerAuth::Socket(None) => Err((StatusCode::FORBIDDEN, "CallerIdentityUnavailable: socket peer credentials unavailable".into())),
@@ -174,22 +190,29 @@ pub(super) async fn command_caller(
             let claims = tokio::task::spawn_blocking(move || caller::claims_from_peer(peer))
                 .await
                 .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+            let claims = caller::combine_claims(claims, in_band).map_err(|error| (StatusCode::FORBIDDEN, error))?;
             let crew = caller::check_claims(crews, &claims).map_err(|error| (StatusCode::FORBIDDEN, error))?;
             let principal_ref = PrincipalRef::implicit_for_namespace(&crew.namespace);
             Ok(CallerResolution {
-                caller: CommandCaller { principal_ref, process: None, crew: Some(crew), host: None },
+                caller: CommandCaller { principal_ref, process: None, crew: Some(crew), host: None, via: None },
                 transport_bound: true,
             })
         }
         CallerAuth::Bearer | CallerAuth::Session(_) => {
             let principal_ref = PrincipalRef::implicit_for_namespace(namespace);
-            Ok(CallerResolution { caller: CommandCaller { principal_ref, process: None, crew: None, host: None }, transport_bound: false })
+            Ok(CallerResolution {
+                caller: CommandCaller { principal_ref, process: None, crew: None, host: None, via: None },
+                transport_bound: false,
+            })
         }
         CallerAuth::Hook { .. } => Err((StatusCode::FORBIDDEN, "a hook token reaches only the hook routes".into())),
         CallerAuth::Anonymous => Err((StatusCode::UNAUTHORIZED, "authentication required".into())),
+        CallerAuth::Person(person) => {
+            Ok(CallerResolution { caller: crate::server::person_caller(namespace.to_owned(), person.clone()), transport_bound: false })
+        }
         CallerAuth::Host(host) => {
             let principal_ref = PrincipalRef::implicit_for_namespace(namespace);
-            let caller = CommandCaller { principal_ref, process: None, crew: None, host: Some(host.clone()) };
+            let caller = CommandCaller { principal_ref, process: None, crew: None, host: Some(host.clone()), via: None };
             Ok(CallerResolution { caller, transport_bound: false })
         }
     }

@@ -132,6 +132,8 @@ impl InProcessDaemon {
             | A::QueryCrewList { .. }
             | A::PersonInbox { .. }
             | A::QueryDaemonLogs { .. }
+            | A::QuerySessionLogs { .. }
+            | A::QuerySessionLog { .. }
             | A::QueryExplainConvoy { .. }
             | A::QueryResourceList { .. }
             | A::QueryManifestRoots { .. }

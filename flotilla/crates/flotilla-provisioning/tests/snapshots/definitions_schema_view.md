@@ -10,7 +10,10 @@ Kind tables only; the shared tables are in `definitions.sql`.
 | `crew_defaults` | root | 6 | – | `crew_defaults_roles` (child) | – |
 | `crew_defaults_roles` | child | 10 | – | – | – |
 | `dispatch_weights` | root | 3 | – | – | – |
-| `fleet_designation` | root | 7 | – | – | – |
+| `fleet_designation` | root | 7 | – | `fleet_designation_homes` (child), `fleet_designation_people` (child) | – |
+| `fleet_designation_homes` | child | 2 | – | – | – |
+| `fleet_designation_people` | child | 2 | – | `fleet_designation_people_instances` (child) | – |
+| `fleet_designation_people_instances` | child | 3 | – | – | – |
 | `forge` | root | 6 | – | `forge_hosts` (child) | – |
 | `forge_hosts` | child | 2 | – | – | – |
 | `credential_grant` | root | 6 | – | `credential_grant_host_action_hosts` (child), `credential_grant_projects` (child), `credential_grant_repositories` (child), `credential_grant_roles` (child), `credential_grant_credentials` (child), `credential_grant_landing_credentials` (child) | – |

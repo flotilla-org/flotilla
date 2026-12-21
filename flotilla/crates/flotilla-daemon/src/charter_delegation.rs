@@ -1199,7 +1199,13 @@ mod tests {
                 let _ = backend.keyed::<Project>().create("flotilla", &meta, spec).await;
             }
             if stored_fleet && !stored.is_empty() {
-                let spec = flotilla_resources::FleetDesignationSpec { fleet: None, project: stored[0].0.clone(), image_cache: None };
+                let spec = flotilla_resources::FleetDesignationSpec {
+                    fleet: None,
+                    project: stored[0].0.clone(),
+                    image_cache: None,
+                    homes: Vec::new(),
+                    people: Vec::new(),
+                };
                 let meta = flotilla_resources::InputMeta::builder().name(FLEET_DESIGNATION_NAME.into()).build();
                 let _ = backend.keyed::<FleetDesignation>().create("flotilla", &meta, spec).await;
             }

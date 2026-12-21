@@ -116,13 +116,13 @@ cd wheelhouse
 python ci/run-windows-checks.py --only jackstay-geometry,ui-diagnostics,ui-diagnostics-preview,conpty-bundled,conpty-inbox
 ```
 
-or `native\run_tests.bat` for the UI diagnostics alone.
+or `native\run_tests.bat` for the UI diagnostics alone. Run them from the console session: they
+open windows.
 
 `buck2/check_windows_graph.py` checks the Windows graph without building it (on Windows the
 host's; elsewhere through `//buck2/platforms`): it fails if a build script would run through an
 `sh_binary`, which the prelude writes as a batch file on Windows, or if jackstay has
-`backend-linux` there (#4993). Run them from the console session: they
-open windows.
+`backend-linux` there (#4993).
 
 ## After changing a Cargo.toml or Cargo.lock
 
@@ -162,9 +162,9 @@ Changing the stamp reruns only the scripts that read it.
 
 Under Buck no first-party build script runs Cargo or Git. `in_crate.py` puts a refusing `cargo` and
 `git` first on the script's `PATH` (and in `CARGO`), and fails the script's run if it called either,
-even when the script would have carried on without the answer. On Windows the refusals are batch
-files, which Rust's `Command` does not find on `PATH`, so there `GIT_DIR` also names no repository
-and any Git command fails. It is Python, not a shell script, because on Windows the prelude runs an
+even when the script would have carried on without the answer. On Windows Rust's `Command` finds
+only `.exe` files on `PATH`, so a batch refusal there would never run: Cargo is refused through
+`CARGO` alone, and `GIT_DIR` names no repository, so any Git command fails. It is Python, not a shell script, because on Windows the prelude runs an
 `sh_binary` as a batch file, and cmd.exe cannot read a shell script. A script that needs another value
 from Cargo or Git takes it as a declared input, as those above do.
 

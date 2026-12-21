@@ -324,7 +324,7 @@ fn each_workspace_is_placed_once_by_its_hierarchy(tc: TestCase) {
     let mut seen = BTreeMap::new();
     for group in &layout.groups {
         for cluster in &group.clusters {
-            assert!(cluster.hidden.is_empty(), "nothing is collapsed");
+            assert!(!cluster.collapsed && cluster.tiles.len() == cluster.count, "nothing is collapsed, and all is open");
             for tile in &cluster.tiles {
                 assert!(
                     seen.insert(tile.workspace_id, (group.key.clone(), cluster.key.clone())).is_none(),
@@ -379,11 +379,11 @@ fn tiles_keep_sidebar_order_within_their_cluster(tc: TestCase) {
     }
 }
 
-/// A collapsed cluster shows only its first workspace, unless it holds the
-/// current one; the current workspace is always shown, and collapsing
-/// moves nothing between clusters.
+/// A collapsed cluster takes one slot and shows none of its workspaces,
+/// unless it holds the current one; the current workspace is always shown,
+/// and collapsing moves nothing between clusters.
 #[hegel::test(test_cases = 300)]
-fn collapsing_hides_all_but_the_first_and_never_the_current(tc: TestCase) {
+fn collapsing_hides_all_but_never_the_current(tc: TestCase) {
     let entries = draw_entries(&tc);
     let open = logical_layout(&entries, &[], None, &BTreeSet::new());
     let keys: Vec<PlacementKey> = open.groups.iter().flat_map(|g| g.clusters.iter()).map(|c| c.key.clone()).collect();
@@ -398,12 +398,19 @@ fn collapsing_hides_all_but_the_first_and_never_the_current(tc: TestCase) {
         assert!(tiles.iter().any(|t| t.current && t.workspace_id == current));
     }
     for (before, after) in open.groups.iter().flat_map(|g| g.clusters.iter()).zip(layout.groups.iter().flat_map(|g| g.clusters.iter())) {
-        assert_eq!(before.key, after.key);
+        assert_eq!((&before.key, before.count), (&after.key, after.count));
         let ids = |tiles: &[Tile]| tiles.iter().map(|t| t.workspace_id).collect::<Vec<_>>();
-        assert_eq!([ids(&after.tiles), ids(&after.hidden)].concat(), ids(&before.tiles));
         let holds_current = before.tiles.iter().any(|t| Some(t.workspace_id) == current);
-        let hides = collapsed.contains(&after.key) && !holds_current && before.tiles.len() > 1;
-        assert_eq!(after.tiles.len(), if hides { 1 } else { before.tiles.len() });
+        assert_eq!(after.current, holds_current);
+        let collapses = collapsed.contains(&after.key) && !holds_current;
+        assert_eq!(after.collapsed, collapses);
+        if collapses {
+            assert!(after.tiles.is_empty());
+            assert_eq!(after.slots(), 1);
+        } else {
+            assert_eq!(ids(&after.tiles), ids(&before.tiles));
+            assert_eq!(after.slots(), before.count);
+        }
     }
 }
 
@@ -1689,4 +1696,149 @@ fn a_node_under_two_parents_groups_each_workspace_by_its_own_path() {
     };
     assert_eq!(placed(1), Some((Some(p), PlacementKey::Subject(c))));
     assert_eq!(placed(2), Some((Some(q), PlacementKey::Subject(x))));
+}
+
+// ---------- opening clusters ----------
+
+/// A cluster takes its slots whether it is open or not: the scene of a
+/// layout with nothing opened places every cell, heading and group where
+/// the opened one does, with no tiles, and an opened cluster's tiles sit in
+/// its cells in order.
+#[hegel::test(test_cases = 200)]
+fn opening_a_cluster_moves_nothing(tc: TestCase) {
+    let entries = draw_entries(&tc);
+    let options = draw_options(&tc);
+    let items = OverviewItems::from_entries(&entries, &[]);
+    let closed = closed_layout(&items, None, &BTreeSet::new());
+    let open = logical_layout(&entries, &[], None, &BTreeSet::new());
+    assert!(closed.clusters().all(|(_, _, c)| !c.is_open()));
+    assert!(open.clusters().all(|(_, _, c)| c.is_open()));
+    let closed = scene(&closed, &options, &BTreeMap::new());
+    let open = scene(&open, &options, &BTreeMap::new());
+    assert!(closed.tiles.is_empty(), "a closed cluster carries only its aggregates");
+    let cells = |s: &Scene| s.clusters.iter().map(|c| (c.group, c.cluster, c.cells.clone())).collect::<Vec<_>>();
+    assert_eq!(cells(&closed), cells(&open));
+    assert_eq!(closed.groups, open.groups);
+    for s in [&closed, &open] {
+        for (i, tile) in s.tiles.iter().enumerate() {
+            let cluster = s.clusters.iter().find(|c| c.group == tile.group && c.cluster == tile.cluster).unwrap();
+            let slot = s.tiles[..i].iter().filter(|t| t.group == tile.group && t.cluster == tile.cluster).count();
+            assert_eq!(cluster.cells[slot], tile.rect);
+        }
+    }
+}
+
+fn opened(window: &OverviewWindow) -> Vec<usize> {
+    window.layout().clusters().enumerate().filter(|(_, (_, _, c))| c.is_open()).map(|(i, _)| i).collect()
+}
+
+/// Within its budget, a window opens the clusters in sidebar order when
+/// they are the same size, the current workspace's always among them.
+#[test]
+fn a_window_opens_no_more_than_its_budget() {
+    let mut window = long_row();
+    assert_eq!(opened(&window).len(), 12, "the default budget opens every one");
+    window.set_budget(Budget { clusters: 4, ..Budget::default() });
+    assert_eq!(opened(&window), vec![0, 1, 2, 3]);
+    window.set_budget(Budget { items: 2, ..Budget::default() });
+    assert_eq!(opened(&window), vec![0, 1]);
+    window.set_budget(Budget { clusters: 0, items: 0, width: 0.0 });
+    assert_eq!(opened(&window), vec![0], "the current workspace's cluster opens whatever the budget");
+}
+
+/// A cluster opens once its tiles would draw at the budget's width, and
+/// closes only below three quarters of it: one at the edge doesn't flicker.
+#[test]
+fn a_cluster_opens_when_big_enough_and_closes_a_little_smaller() {
+    let mut window = long_row();
+    let share = window.scene().clusters[1].cells[0].width() / window.target().unwrap().w;
+    let width = 100.0;
+    window.set_budget(Budget { width, ..Budget::default() });
+    let at = |window: &mut OverviewWindow, size: f64| {
+        window.set_grid(GridPacking::Shelves, 0.0, width * size / share, 6000.0);
+        window.update_unchanged(window.current(), 1.6, 6000.0);
+        opened(window)
+    };
+    let all: Vec<usize> = (0..12).collect();
+    assert_eq!(at(&mut window, 1.01), all);
+    assert_eq!(at(&mut window, 0.8), all, "kept open above three quarters");
+    assert_eq!(at(&mut window, 0.7), vec![0], "closed below, but for the current one");
+    assert_eq!(at(&mut window, 0.9), vec![0], "not opened again until readable");
+    assert_eq!(at(&mut window, 1.01), all);
+}
+
+// ---------- item views ----------
+
+/// The view an item draws as is the richest whose smallest size it
+/// reaches. One it already
+/// draws as, or a plainer one, is kept down to three quarters of that size,
+/// so a shrinking item steps down one view at a time; and a bigger item
+/// never draws a plainer view.
+#[hegel::test(test_cases = 300)]
+fn an_item_draws_the_richest_view_that_fits(tc: TestCase) {
+    let width = tc.draw(gs::floats::<f64>().min_value(0.0).max_value(400.0));
+    let height = tc.draw(gs::floats::<f64>().min_value(0.0).max_value(250.0));
+    let was = tc.draw(gs::sampled_from(vec![None, Some(ItemView::Chip), Some(ItemView::Card), Some(ItemView::LivePreview)]));
+    let view = ItemView::fitting(width, height, was);
+    let fits = |v: ItemView, keep: f64| width >= v.min().0 * keep && height >= v.min().1 * keep;
+    let keep = |v: ItemView| if was.is_some_and(|was| was >= v) { 0.75 } else { 1.0 };
+    assert!(fits(view, keep(view)), "{view:?} at {width}×{height}");
+    for richer in ItemView::ALL.into_iter().filter(|v| *v > view) {
+        assert!(!fits(richer, keep(richer)), "{richer:?} fits {width}×{height} but {view:?} was drawn");
+    }
+    let bigger = ItemView::fitting(width * 1.5, height * 1.5, None);
+    assert!(bigger >= ItemView::fitting(width, height, None));
+}
+
+/// The overview chooses each drawn item's view for the camera it rests at:
+/// a region too narrow for live previews draws cards, but for the current
+/// workspace, which the camera flies out of; and the views change the
+/// content version where moving the camera doesn't.
+#[test]
+fn views_follow_the_resting_size_and_count_as_content() {
+    let mut window = long_row();
+    let views = |w: &OverviewWindow| w.layout().clusters().flat_map(|(_, _, c)| c.tiles.iter().map(|t| t.view)).collect::<BTreeSet<_>>();
+    assert_eq!(views(&window), BTreeSet::from([ItemView::LivePreview]), "1000 points across fits previews");
+    let version = window.content_version();
+    window.slide(0, -1.0, 6000.0);
+    window.update_unchanged(window.current(), 1.6, 6000.0);
+    assert_eq!(window.content_version(), version, "a slide moves, it changes nothing drawn");
+    // About 75 points a tile: a card, not a preview.
+    window.set_grid(GridPacking::Shelves, 0.0, 420.0, 7000.0);
+    window.update_unchanged(window.current(), 1.6, 7000.0);
+    assert!(window.content_version() > version);
+    let current = window.current();
+    let drawn: Vec<(bool, ItemView)> =
+        window.layout().clusters().flat_map(|(_, _, c)| c.tiles.iter().map(|t| (Some(t.workspace_id) == current, t.view))).collect();
+    assert!(drawn.iter().all(|&(current, view)| view == if current { ItemView::LivePreview } else { ItemView::Card }), "{drawn:?}");
+}
+
+fn cluster_fleet(clusters: u64, members: u64) -> OverviewWindow {
+    let entries = (0..clusters * members)
+        .map(|i| {
+            entry(
+                "tree",
+                vec![
+                    segment("project", entity("project", 0)),
+                    segment("convoy", entity("convoy", i / members)),
+                    segment("vessel", entity("vessel", i)),
+                ],
+                i + 1,
+            )
+        })
+        .collect();
+    let mut window = OverviewWindow::default();
+    window.update(entries, Some(tab_workspace_id(1)), 1.6, 0.0);
+    window
+}
+
+#[test]
+fn summaries_account_for_workspaces_beyond_the_default_budget() {
+    for (clusters, members) in [(65, 2), (2, 121)] {
+        let window = cluster_fleet(clusters, members);
+        let closed: usize = window.layout().clusters().filter(|(_, _, c)| !c.is_open()).map(|(_, _, c)| c.count).sum();
+        assert_eq!(closed, members as usize);
+        assert_eq!(window.scene().clusters.len(), clusters as usize);
+        assert_eq!(window.scene().tiles.len() + closed, (clusters * members) as usize);
+    }
 }

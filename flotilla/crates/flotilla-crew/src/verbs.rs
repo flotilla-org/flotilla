@@ -3,6 +3,16 @@
 //! the start a convoy is admitted by, all presented by `verbs/convoy.yaml`. The verb route runs a
 //! verb at its subject's home, and each runs there as that subject's command. The operation
 //! decides: its refusal is the subject's `refused` outcome, with its reason.
+//!
+//! Crews call verbs as themselves (#4967): what a crew did through its command allowlists is a
+//! verb here, each declaring how a crew reaches its subject (`crew(...)`), which the route checks
+//! before the verb runs. A crew's own seat acts through its convoy (`convoy.stall`,
+//! `convoy.promise`, `convoy.submit`, `convoy.retract`, `convoy.handoff`, `artifact.put`,
+//! `convoy.artifacts`); the convoy's crew, a crew's card and address book are read through it
+//! (`convoy.crew`, `convoy.capabilities`, `convoy.contacts`); and a project's supervisor rules on a
+//! stalled seat (`convoy.supervise`) and reads its project (`project.explain`,
+//! `project.dispatch_board`, `project.dispatch_queue`, `project.fleet`, `project.stalls`). Each
+//! answers with the command's value, as JSON, so a client prints it as it printed the command's.
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -13,12 +23,48 @@ use serde_json::Value;
 
 flotilla_verbs::baked!();
 
+mod crew;
+
 /// Runs a convoy's command as a caller at the convoy's home, where the verb runs.
 #[async_trait]
 pub trait ConvoyCommands: Send + Sync {
     /// The value `action` came to, run as `caller` here. `Err` is why it did not run to a value,
     /// such as the daemon stopping.
     async fn run(&self, caller: &CommandCaller, action: CommandAction) -> Result<CommandValue, String>;
+
+    /// What an artifact's put or listing came to, served as `caller` here, as a client's request
+    /// for it is. `Err` is its refusal.
+    async fn artifact(&self, caller: &CommandCaller, call: ArtifactCall) -> Result<flotilla_protocol::Response, String> {
+        let _ = (caller, call);
+        Err("no artifacts are served here".into())
+    }
+}
+
+/// An artifact's put or listing a seat verb asks for (#4967): the only client requests a verb
+/// makes, so the port serves no other.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ArtifactCall {
+    /// Puts the file at `source_path`, read where the calling crew runs.
+    Put {
+        kind: String,
+        subject: String,
+        summary: std::collections::BTreeMap<String, Value>,
+        media_type: String,
+        source_path: std::path::PathBuf,
+    },
+    /// Lists `convoy`'s artifacts, of `kind` and about `subject` when given.
+    List { convoy: String, kind: Option<String>, subject: Option<String> },
+}
+
+impl From<ArtifactCall> for flotilla_protocol::Request {
+    fn from(call: ArtifactCall) -> Self {
+        match call {
+            ArtifactCall::Put { kind, subject, summary, media_type, source_path } => {
+                Self::ArtifactPut { kind, subject, summary, media_type, source_path }
+            }
+            ArtifactCall::List { convoy, kind, subject } => Self::ArtifactList { convoy: Some(convoy), kind, subject },
+        }
+    }
 }
 
 /// Registers this crate's verbs, each over `commands`, with their presentation.
@@ -26,14 +72,15 @@ pub fn register_verbs(registry: &mut VerbRegistry, commands: Arc<dyn ConvoyComma
     registry.register(AbandonConvoy { commands: Arc::clone(&commands) })?;
     registry.register(RenameConvoy { commands: Arc::clone(&commands) })?;
     registry.register(ResumeConvoy { commands: Arc::clone(&commands) })?;
-    registry.register(StartConvoy { commands })?;
+    registry.register(StartConvoy { commands: Arc::clone(&commands) })?;
+    crew::register(registry, commands)?;
     registry.present(flotilla_verbs::presentations(VERBS))
 }
 
 /// Archives the convoy's work best-effort and tears the convoy down. Abandoning an abandoned
 /// convoy changes nothing.
 #[derive(Verb, serde::Deserialize)]
-#[verb(name = "convoy.abandon", subject = "convoy", effect = "destructive", idempotent)]
+#[verb(name = "convoy.abandon", subject = "convoy", effect = "destructive", idempotent, crew(started, supervised))]
 struct Abandon {
     /// Why the convoy is abandoned.
     #[param(text)]
@@ -44,7 +91,7 @@ struct Abandon {
 /// change, so a message sent before still reaches it. Renaming to the title it has changes
 /// nothing.
 #[derive(Verb, serde::Deserialize)]
-#[verb(name = "convoy.rename", subject = "convoy", effect = "write", idempotent)]
+#[verb(name = "convoy.rename", subject = "convoy", effect = "write", idempotent, crew(own, supervised))]
 struct Rename {
     /// The new title; empty removes it.
     title: String,
@@ -57,7 +104,7 @@ struct RenameConvoy {
 /// Sends the convoy's crew a prompt. The message is named from the invocation, so a repeat of
 /// the invocation is the message already sent: the crew receives it once.
 #[derive(Verb, serde::Deserialize)]
-#[verb(name = "convoy.resume", subject = "convoy", effect = "write", invocation)]
+#[verb(name = "convoy.resume", subject = "convoy", effect = "write", invocation, crew(started, supervised))]
 struct Resume {
     #[param(text)]
     prompt: String,
@@ -75,15 +122,14 @@ struct Resume {
 /// it admits no second convoy and answers with the first. It answers once the convoy is admitted,
 /// before its vessels are placed.
 #[derive(Verb, serde::Deserialize)]
-#[verb(name = "convoy.start", subject = "project", effect = "write", invocation, result = "convoy")]
+#[verb(name = "convoy.start", subject = "project", effect = "write", invocation, result = "convoy", crew(project, supervised))]
 struct Start {
     /// What the crew is to do.
     #[param(text)]
     brief: String,
     /// The convoy's name in the project; generated from the brief without one.
     name: Option<String>,
-    /// The workflow template.
-    #[param(default = "task")]
+    /// The workflow template; `task` unless given here or in `intent`.
     workflow: Option<String>,
     /// The agent: `[capability=]harness[:model|shape]...`, e.g. `claude-code:opus`.
     agent: Option<String>,
@@ -102,6 +148,10 @@ struct Start {
     /// Which session shapes the draw keeps; without one, the dispatch weights' default.
     #[param(options("cli", "agent-view", "any"))]
     surface: Option<String>,
+    /// The whole start, as the command's intent (#4967): its issues, change request, branch,
+    /// inputs and the rest the parameters above do not say. The parameters given above replace
+    /// its fields; its project is the subject and its key the invocation.
+    intent: Option<Value>,
 }
 
 /// The entries of a comma-separated list parameter, trimmed, without empty ones.
@@ -109,39 +159,68 @@ fn entries(list: &Option<String>) -> impl Iterator<Item = &str> {
     list.as_deref().unwrap_or_default().split(',').map(str::trim).filter(|entry| !entry.is_empty())
 }
 
+/// A text parameter's value, unless it is unset or blank.
+fn given(text: &Option<String>) -> Option<String> {
+    text.clone().filter(|text| !text.trim().is_empty())
+}
+
 impl Start {
     /// The start this asks for in `project`, keyed by `invocation`; a malformed pin is refused.
     fn intent(&self, project: &str, invocation: &str) -> Result<flotilla_protocol::ConvoyStartIntent, Failure> {
         let refused = |what: &str, error: String| Failure::Refused(format!("{what}: {error}"));
-        let account_pins = entries(&self.account)
-            .map(|pin| match pin.split_once('=') {
-                Some((role, credential)) if !role.is_empty() && !credential.is_empty() => Ok((role.to_owned(), credential.to_owned())),
-                _ => Err(refused("account", format!("`{pin}` is not role=credential"))),
-            })
-            .collect::<Result<_, _>>()?;
-        Ok(flotilla_protocol::ConvoyStartIntent::builder()
-            .project_ref(project.to_owned())
-            .maybe_name(self.name.clone().filter(|name| !name.trim().is_empty()))
-            .workflow_ref(
-                self.workflow
-                    .clone()
-                    .filter(|workflow| !workflow.trim().is_empty())
-                    .unwrap_or_else(|| flotilla_resources::TASK_WORKFLOW.to_owned()),
-            )
-            .instruction(self.brief.clone())
-            .agent_overrides(
-                self.agent.as_deref().map(str::parse).transpose().map_err(|error| refused("agent", error))?.into_iter().collect(),
-            )
-            .needs(entries(&self.needs).map(str::to_owned).collect())
-            .maybe_placement_policy(self.placement.clone().filter(|placement| !placement.trim().is_empty()))
-            .promises(entries(&self.promises).map(str::parse).collect::<Result<_, _>>().map_err(|error| refused("promises", error))?)
-            .account_pins(account_pins)
-            .features(entries(&self.features).map(str::to_owned).collect())
-            .maybe_title(self.title.clone().filter(|title| !title.trim().is_empty()))
-            .maybe_surface(self.surface.clone().filter(|surface| !surface.trim().is_empty()))
-            .auto_attach(flotilla_protocol::ConvoyAutoAttach::Never)
-            .invocation(invocation.to_owned())
-            .build())
+        let mut intent = match &self.intent {
+            Some(Value::Object(fields)) => {
+                let mut fields = fields.clone();
+                fields.insert("project_ref".into(), Value::String(project.to_owned()));
+                serde_json::from_value(Value::Object(fields)).map_err(|error| refused("intent", error.to_string()))?
+            }
+            Some(_) => return Err(Failure::Refused("intent: a start's intent is a JSON object".into())),
+            None => flotilla_protocol::ConvoyStartIntent::builder().project_ref(project.to_owned()).build(),
+        };
+        // The subject and the call decide where, by whom and under which key it starts.
+        intent.project_ref = project.to_owned();
+        intent.namespace = None;
+        intent.started_by = None;
+        intent.invocation = Some(invocation.to_owned());
+        intent.auto_attach = flotilla_protocol::ConvoyAutoAttach::Never;
+        if !self.brief.trim().is_empty() {
+            intent.instruction = Some(self.brief.clone());
+        }
+        if let Some(name) = given(&self.name) {
+            intent.name = Some(name);
+        }
+        intent.workflow_ref = given(&self.workflow).or(intent.workflow_ref).or_else(|| Some(flotilla_resources::TASK_WORKFLOW.to_owned()));
+        if let Some(agent) = given(&self.agent) {
+            intent.agent_overrides = vec![agent.parse().map_err(|error| refused("agent", error))?];
+        }
+        if self.needs.is_some() {
+            intent.needs = entries(&self.needs).map(str::to_owned).collect();
+        }
+        if let Some(placement) = given(&self.placement) {
+            intent.placement_policy = Some(placement);
+        }
+        if self.promises.is_some() {
+            intent.promises =
+                entries(&self.promises).map(str::parse).collect::<Result<_, _>>().map_err(|error| refused("promises", error))?;
+        }
+        if self.account.is_some() {
+            intent.account_pins = entries(&self.account)
+                .map(|pin| match pin.split_once('=') {
+                    Some((role, credential)) if !role.is_empty() && !credential.is_empty() => Ok((role.to_owned(), credential.to_owned())),
+                    _ => Err(refused("account", format!("`{pin}` is not role=credential"))),
+                })
+                .collect::<Result<_, _>>()?;
+        }
+        if self.features.is_some() {
+            intent.features = entries(&self.features).map(str::to_owned).collect();
+        }
+        if let Some(title) = given(&self.title) {
+            intent.title = Some(title);
+        }
+        if let Some(surface) = given(&self.surface) {
+            intent.surface = Some(surface);
+        }
+        Ok(intent)
     }
 }
 
@@ -179,7 +258,7 @@ struct ResumeConvoy {
 }
 
 /// The convoy's namespace and record name, from its row.
-fn convoy(call: &Call<'_>) -> Result<(Option<String>, String), Failure> {
+pub(crate) fn convoy(call: &Call<'_>) -> Result<(Option<String>, String), Failure> {
     let [subject] = call.subjects else { return Err(Failure::Failed("a convoy verb runs on one convoy at a time".into())) };
     let name = subject.row.get("metadata.name").and_then(Value::as_str).ok_or("the convoy row has no name")?;
     let namespace = subject.row.get("metadata.namespace").and_then(Value::as_str).map(str::to_owned);
@@ -190,7 +269,7 @@ fn convoy(call: &Call<'_>) -> Result<(Option<String>, String), Failure> {
 /// other value is `done`. Abandon answers with nothing more, so a repeat of the invocation reads
 /// as the first did; resume answers with the value, which says whether the prompt was delivered
 /// or queued.
-fn answer(value: Result<CommandValue, String>) -> Result<CommandValue, Failure> {
+pub(crate) fn answer(value: Result<CommandValue, String>) -> Result<CommandValue, Failure> {
     match value.map_err(Failure::Failed)? {
         CommandValue::Error { message } => Err(Failure::Refused(message)),
         unreached @ CommandValue::Unreached { .. } => {
@@ -287,6 +366,7 @@ mod tests {
             features: None,
             title: title.map(Into::into),
             surface: surface.map(Into::into),
+            intent: None,
         }
     }
 
