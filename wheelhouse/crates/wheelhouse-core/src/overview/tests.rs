@@ -1842,3 +1842,309 @@ fn summaries_account_for_workspaces_beyond_the_default_budget() {
         assert_eq!(window.scene().tiles.len() + closed, (clusters * members) as usize);
     }
 }
+#[hegel::test(test_cases = 60)]
+fn regrouping_preserves_the_workspace_and_focus(tc: TestCase) {
+    let mut entries = draw_entries(&tc);
+    for (i, row) in entries.iter_mut().enumerate() {
+        row.presented.status = [None, Some("0"), Some("done"), Some("No status")][i % 4].map(String::from);
+        row.presented.attention = i % 3 == 0;
+    }
+    let items = OverviewItems::from_entries(&entries, &[]);
+    let expected: BTreeSet<_> = entries.iter().map(|e| e.workspace_id).collect();
+    let current = entries.first().map(|e| e.workspace_id);
+    let facets = [Facet::Hierarchy, Facet::Kind, Facet::Status, Facet::Attention];
+    for outer in facets {
+        for inner in facets {
+            let mut layout = logical::grouped_layout(&items, current, &BTreeSet::new(), Grouping { outer, inner });
+            for g in 0..layout.groups.len() {
+                for c in 0..layout.groups[g].clusters.len() {
+                    layout.open(&items, g, c, current);
+                }
+            }
+            let actual = shown(&layout);
+            assert_eq!(actual.len(), expected.len(), "{outer:?} {inner:?}");
+            assert_eq!(actual.into_iter().collect::<BTreeSet<_>>(), expected);
+            let mut groups = BTreeSet::new();
+            for g in &layout.groups {
+                assert!(groups.insert(g.id));
+                for c in &g.clusters {
+                    assert_eq!(c.current, c.tiles.iter().any(|t| Some(t.workspace_id) == current));
+                }
+            }
+        }
+    }
+}
+
+#[hegel::test(test_cases = 45)]
+fn documents_preserve_placements_through_nested_layouts(tc: TestCase) {
+    use super::document::{Book, Tree};
+    let entries = draw_entries(&tc);
+    let current = entries.first().map(|e| e.workspace_id);
+    let items = OverviewItems::from_entries(&entries, &[]);
+    let expected: BTreeSet<_> = entries.iter().map(|e| e.workspace_id).collect();
+    let mut b = Book::read(include_str!("../../../../tools/prism-overview/presentations.json")).unwrap();
+    for i in 0..7 {
+        let (mut layout, mut tree) = Tree::resolve(b.draft(), &items, current, &BTreeSet::new());
+        for g in 0..layout.groups.len() {
+            for c in 0..layout.groups[g].clusters.len() {
+                layout.open(&items, g, c, current);
+            }
+        }
+        let mut captions = vec![];
+        let scene = tree.place(&layout, SceneOptions::default(), &mut captions);
+        assert_eq!(scene.tiles.len(), expected.len());
+        assert_eq!(scene.tiles.iter().map(|t| t.workspace_id).collect::<BTreeSet<_>>(), expected);
+        for (j, t) in scene.tiles.iter().enumerate() {
+            assert!(scene.groups[t.group].bounds.contains(&t.rect));
+            assert!(!scene.tiles[..j].iter().any(|p| p.rect.overlaps(&t.rect)));
+            assert_eq!(
+                layout.groups[t.group].clusters[t.cluster].current,
+                layout.groups[t.group].clusters[t.cluster].tiles.iter().any(|x| Some(x.workspace_id) == current)
+            );
+        }
+        b.add();
+        b.profile(i, None);
+    }
+    b.save(true);
+    assert_eq!(Book::read(b.encoded()).unwrap().draft(), b.draft());
+}
+
+#[test]
+#[ignore = "Runs the fourth-pass HTML generator through Node"]
+fn fourth_pass_placements() {
+    use super::document::{Book, Tree};
+    use std::process::Command;
+    let output = Command::new("node").arg("../../tools/prism-overview/fourth.mjs").output().unwrap();
+    assert!(output.status.success());
+    let js: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let mut book = Book::read(&js["book"].to_string()).unwrap();
+    let facts: Vec<Facts> = serde_json::from_value(js["facts"].clone()).unwrap();
+    let entries: Vec<_> = facts
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            let mut e = entry("fleet", vec![segment("subjects", entity(&f.kind, &f.id))], i as u64 + 1);
+            e.presented.status = Some(f.status.clone());
+            e
+        })
+        .collect();
+    let mut items = OverviewItems::from_entries(&entries, &[]);
+    items.enrich(&facts.into_iter().map(|f| (f.id.clone(), f)).collect());
+    for (i, reference) in js["references"].as_array().unwrap().iter().enumerate() {
+        book.jump(i);
+        let (mut layout, mut tree) = Tree::resolve(book.draft(), &items, None, &BTreeSet::new());
+        let expected = &js["expected"][i];
+        for (level, target) in ["groups", "members"].iter().enumerate() {
+            assert_eq!(serde_json::to_value(book.draft().resolution(level, None).values).unwrap(), expected[*target]);
+        }
+        for (g, metric) in tree.metrics.iter().enumerate() {
+            let agg = &expected["metrics"][g];
+            assert_eq!(metric.spend, agg["sum(spend)"].as_f64());
+            assert_eq!(metric.revenue, agg["revenue"].as_f64());
+            assert_eq!(metric.prs, agg["sum(prs)"].as_f64());
+        }
+        for g in 0..layout.groups.len() {
+            for c in 0..layout.groups[g].clusters.len() {
+                layout.open(&items, g, c, None);
+            }
+        }
+        let scene = tree.place(&layout, SceneOptions::default(), &mut vec![]);
+        let mid = morph(&scene, &scene, 0.5);
+        for (a, b) in scene.tiles.iter().zip(&mid.tiles) {
+            assert_eq!(a.rect, b.rect, "{} {:?}", book.draft().name, a.workspace_id);
+        }
+        let actual: Vec<_> = layout
+            .groups
+            .iter()
+            .map(|g| (&g.heading, g.clusters.iter().map(|c| c.tiles.iter().map(|t| &t.entity.id).collect::<Vec<_>>()).collect::<Vec<_>>()))
+            .collect();
+        let expected: Vec<_> = reference
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| (&g[0], g[1].as_array().unwrap().iter().map(|c| &c[1]).collect::<Vec<_>>()))
+            .collect();
+        eprintln!("{} groups {}, placements {}", book.draft().name, actual.len(), shown(&layout).len());
+        assert_eq!(serde_json::to_value(actual).unwrap(), serde_json::to_value(expected).unwrap());
+    }
+
+    // A local choice follows the picked path and affects its children only.
+    book.jump(0);
+    book.add();
+    let (layout, mut tree) = Tree::resolve(book.draft(), &items, None, &BTreeSet::new());
+    let mut captions = vec![];
+    tree.place(&layout, SceneOptions::default(), &mut captions);
+    let picked = captions.iter().find(|c| c.depth == 2).unwrap();
+    let other = captions.iter().find(|c| c.depth == 2 && c.id != picked.id).unwrap();
+    assert!(picked.path.contains(" › "));
+    assert_eq!(picked.parent, layout.groups[picked.group].id);
+    assert!(captions.iter().any(|c| c.depth == 3 && c.parent == picked.id && c.path.starts_with(&picked.path)));
+    let default = book.draft().arrangement(2, None);
+    book.choose_local(picked.id, "Grid").unwrap();
+    assert_ne!(book.draft().arrangement(2, Some(picked.id)), default);
+    assert_eq!(book.draft().arrangement(2, Some(other.id)), default);
+    let (layout, mut tree) = Tree::resolve(book.draft(), &items, None, &BTreeSet::new());
+    let mut moved = vec![];
+    tree.place(&layout, SceneOptions::default(), &mut moved);
+    assert!(moved.iter().any(|c| c.id == picked.id && c.path == picked.path));
+    assert_eq!(moved.iter().find(|c| c.id == picked.id).unwrap().children_layout, book.draft().arrangement(2, Some(picked.id)));
+    assert_eq!(moved.iter().find(|c| c.id == other.id).unwrap().children_layout, default);
+    book.inherit(picked.id);
+    assert_eq!(book.draft().arrangement(2, Some(picked.id)), default);
+
+    book.jump(4);
+    let saved = book.draft().clone();
+    assert!(book.choose_profile(0, "Strip").is_err());
+    assert!(book.choose_profile(usize::MAX, "Grid").is_err());
+    assert_eq!(book.draft(), &saved);
+    book.choose_profile(0, "Globe").unwrap();
+    assert_eq!(book.draft().resolution(0, None).text("layout"), Some("globe"));
+    assert_eq!(book.draft().levels[1], saved.levels[1]);
+    book.revert();
+    assert_eq!(book.draft(), &saved);
+    book.choose_profile(0, "Wall").unwrap();
+    book.save(true);
+    let loaded = Book::read(book.encoded()).unwrap();
+    assert_eq!(loaded.draft().resolution(0, None).text("layout"), Some("wall"));
+    book.jump(4);
+    assert_eq!(book.draft(), &saved);
+
+    use super::profiles::Setting;
+    let cat = book.draft().catalog.as_ref().unwrap();
+    let area = Setting { profile: Some("Detailed".into()), ..Default::default() };
+    let local = Setting { profile: Some("Compact".into()), edits: BTreeMap::from([("labels".into(), true.into())]) };
+    let item = cat.resolve("item", "agent", &area, &local);
+    assert_eq!(serde_json::to_value(item.values).unwrap(), js["inherited"]);
+    assert_eq!(item.from["labels"], "instance edit");
+    assert!(item.from["preview"].starts_with("area"));
+}
+
+#[test]
+fn shared_book_resolves_sidebar_routes_and_refreshes_independent_facts() {
+    use super::document::Book;
+    let mut book = Book::read(include_str!("../../examples/fourth.json")).unwrap();
+    let entries = [("alpha", "one"), ("beta", "two")]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (project, convoy))| {
+            entry(
+                "fleet",
+                vec![
+                    segment("projects", entity("project", project)),
+                    segment("convoys", entity("convoy", convoy)),
+                    segment("agents", entity("agent", "same")),
+                ],
+                i as u64 + 1,
+            )
+        })
+        .collect();
+    let mut win = OverviewWindow::default();
+    win.set_motion(false);
+    win.set_view_mode(ViewMode::Grid, 0.);
+    win.set_document(Some(book.draft().clone()), 0.);
+    win.update(entries, None, 1.6, 1.);
+    let headings = |win: &OverviewWindow| win.layout().groups.iter().map(|g| g.heading.clone()).collect::<Vec<_>>();
+    assert_eq!(headings(&win), ["alpha", "beta"]);
+    let ids = win.layout().groups.iter().map(|g| g.id).collect::<Vec<_>>();
+    assert_ne!(ids[0], ids[1]);
+    book.choose_local(ids[0], "Grid").unwrap();
+    book.save(false);
+    let restored = Book::read(book.encoded()).unwrap();
+    assert_eq!(restored.draft(), book.draft());
+    book.jump(2);
+    win.set_document(Some(book.draft().clone()), 2.);
+    assert_eq!(headings(&win), ["N/A"]);
+    win.set_facts(vec![Facts {
+        id: "same".into(),
+        title: "Same".into(),
+        kind: "agent".into(),
+        status: "working".into(),
+        project: None,
+        convoy: None,
+        hosts: vec!["feta".into(), "local".into()],
+        spend: 0,
+        prs: 0,
+        revenue: None,
+        age: 0.,
+    }]);
+    win.update_unchanged(None, 1.6, 3.);
+    assert_eq!(headings(&win), ["local", "feta"]);
+    win.set_facts(Vec::new());
+    win.update_unchanged(None, 1.6, 4.);
+    assert_eq!(headings(&win), ["N/A"]);
+    win.set_document(Some(restored.draft().clone()), 5.);
+    assert_eq!(headings(&win), ["alpha", "beta"]);
+    assert_eq!(win.layout().groups[0].id, ids[0]);
+}
+
+#[test]
+fn concurrent_edits_preserve_other_documents_and_conflicting_drafts() {
+    use super::document::Book;
+    let original = Book::read(include_str!("../../examples/fourth.json")).unwrap();
+    let mut first = original.clone();
+    let mut second = original.clone();
+    first.add();
+    first.save(false);
+    second.jump(1);
+    second.add();
+    second.save_against(false, first.encoded()).unwrap();
+    let mut merged = Book::read(second.encoded()).unwrap();
+    assert_eq!(merged.draft(), second.draft());
+    merged.jump(0);
+    assert_eq!(merged.draft(), first.draft());
+
+    let mut stale = original.clone();
+    stale.save_against(false, second.encoded()).unwrap();
+    assert_eq!(stale.draft(), first.draft());
+    assert_eq!(stale.len(), original.len());
+
+    let mut conflicting = original.clone();
+    conflicting.add();
+    conflicting.add();
+    let local = conflicting.draft().clone();
+    assert!(conflicting.save_against(false, "invalid").is_err());
+    assert_eq!(conflicting.draft(), &local);
+    assert_eq!(conflicting.encoded(), original.encoded());
+    conflicting.save_against(false, stale.encoded()).unwrap();
+    assert_eq!(conflicting.index(), original.len());
+    assert_eq!(conflicting.draft().levels, local.levels);
+    conflicting.jump(0);
+    assert_eq!(conflicting.draft(), first.draft());
+    conflicting.jump(1);
+    assert_eq!(conflicting.draft(), second.draft());
+    first.save_against(true, conflicting.encoded()).unwrap();
+    assert_eq!(first.len(), original.len() + 2);
+}
+
+#[test]
+fn unavailable_layouts_cannot_poison_a_saved_book() {
+    use super::document::Book;
+    use serde_json::{json, Value};
+
+    let mut fixture: Value = serde_json::from_str(include_str!("../../examples/fourth.json")).unwrap();
+    for target in ["groups", "members"] {
+        let table = &mut fixture["catalog"]["defs"][target];
+        table["shared"]["Future"] = json!({"layout":"grid"});
+        table["user"]["Future"] = json!({"layout":"future-layout"});
+        table["user"]["Fallback"] = json!({"layout":"grid"});
+    }
+    let mut book = Book::read(&fixture.to_string()).unwrap();
+    let original = book.draft().clone();
+    assert!(book.choose_profile(0, "Future").is_err());
+    assert!(book.choose_profile(1, "Future").is_err());
+    assert!(book.choose_local(42, "Future").is_err());
+    assert_eq!(book.draft(), &original);
+    for level in [0, 1] {
+        for _ in 0..24 {
+            book.profile(level, None);
+            book.save(false);
+            assert_eq!(Book::read(book.encoded()).unwrap().draft(), book.draft());
+        }
+    }
+    book.choose_profile(0, "Fallback").unwrap();
+    book.choose_local(42, "Fallback").unwrap();
+    book.save(true);
+    let restored = Book::read(book.encoded()).unwrap();
+    assert_eq!(restored.draft(), book.draft());
+    assert_eq!(restored.draft().catalog.as_ref().unwrap().defs["groups"]["user"]["Future"]["layout"], "future-layout");
+}
