@@ -1,9 +1,12 @@
-# Runs Tender's Local Endpoint, daemon, Binding and pairing tests on a
-# disposable Windows CI runner. It first provisions OpenSSH for Windows' sshd,
-# so that `ssh tender-peer` reaches this account on this machine with Git Bash
-# as its shell, which the pairing test needs. It replaces the administrators'
-# authorized keys, sshd's default shell and this account's ssh_config: never
-# run it on a machine you keep.
+# Provisions a disposable Windows CI runner for Tender's Local Endpoint,
+# daemon, Binding and pairing tests, which Buck2 then runs (buck2.yml's
+# rust-windows job, buck2/platform_tests.py; #5004). It provisions OpenSSH for
+# Windows' sshd, so that `ssh tender-peer` reaches this account on this machine
+# with Git Bash as its shell, which the pairing test needs, and names it to the
+# later steps: TENDER_TEST_SSH in GITHUB_ENV, OpenSSH first in GITHUB_PATH. It
+# replaces the administrators' authorized keys, sshd's default shell and this
+# account's ssh_config: never run it on a machine you keep. sshd's log, to read
+# on failure, is in %ProgramData%\ssh\logs\sshd.log.
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
@@ -50,14 +53,5 @@ Host tender-peer
 & (Join-Path $openssh 'ssh.exe') -o BatchMode=yes tender-peer 'echo "tender-peer runs $0 as $(id -un)"'
 
 # Tender runs `ssh` from PATH; it is OpenSSH for Windows', not Git's.
-$env:PATH = "$openssh;$env:PATH"
-$env:TENDER_TEST_SSH = 'tender-peer'
-# Run every suite before failing, so one run reports every failure.
-$PSNativeCommandUseErrorActionPreference = $false
-cargo test --locked --no-fail-fast -p rigging-stream -p rigging-http-serve -p rigging-paths -p tender-types
-$crates = $LASTEXITCODE
-cargo test --locked --no-fail-fast -p tender --lib --test daemon --test bindings
-if ($crates -ne 0 -or $LASTEXITCODE -ne 0) {
-    if (Test-Path $sshdLog) { Get-Content $sshdLog -Tail 300 }
-    exit 1
-}
+Add-Content -Encoding utf8 $env:GITHUB_PATH $openssh
+Add-Content -Encoding utf8 $env:GITHUB_ENV 'TENDER_TEST_SSH=tender-peer'
