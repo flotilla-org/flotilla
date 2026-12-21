@@ -161,6 +161,9 @@ wh_presentations_overlay(UIShell_Overview *o,UIShell_OverviewMove *move)
   if((fitted || (!summary && (f->zoomable || (!workspace && wh_document_lens(o,0))))) && !o->inspector)
   {
     F32 w=fitted ? Min(440.f,dim.x-16) : 82;
+    // Keep the breadcrumb stationary as the pointer crosses world items.
+    if(fitted && !workspace && wh_world_mode(o)){w=Min(w,floor_f32(dim.x*.56f));}
+    o->footer_reserved=w+16;
     rect=r2f32p(r.x1-w-8,r.y1-50,r.x1-8,r.y1-8);
     UI_Box *nav=wh_plate(rect,"camera");
     UI_Parent(nav)

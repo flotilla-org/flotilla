@@ -196,24 +196,25 @@ wh_world_ui(RD_WindowState *ws,UIShell_Overview *o,UI_Box *scene,UIShell_Overvie
       }
     }
   }
-  if(hit && !fitted)
+  F32 end=dim.x-Max(12.f,o->footer_reserved);
+  if(hit && !fitted && end>16)
   {
     U64 i=wh_world_group(f,hover.group);
     if(i!=max_U64)
     {
       WheelhousePlotPoint point={0};
       wheelhouse_presentation_point(s->core,i,&point);
-      ui_set_next_rect(r2f32p(16,dim.y-48,dim.x-12,dim.y-12));
+      ui_set_next_rect(r2f32p(16,dim.y-48,end,dim.y-12));
       ui_labelf("%S   ·   %S  %S   ·   %S  %S   ·   %I64u items",
         uishell_overview_text(a,f->groups[i].heading),uishell_overview_text(a,o->style.axis_x),wh_measure(a,point.x),
         uishell_overview_text(a,o->style.axis_y),wh_measure(a,point.y),(U64)f->groups[i].count);
     }
   }
-  else if(hit && hover.item)
+  else if(hit && hover.item && end>16)
   {
-    for(U64 i=0;i<f->tile_count;i++)if(f->tiles[i].item_id==hover.item)
+    for(U64 i=0;i<f->tile_count;i++)if(f->tiles[i].item_id==hover.item && f->tiles[i].group==wh_world_group(f,hover.group))
     {
-      ui_set_next_rect(r2f32p(16,dim.y-48,dim.x-12,dim.y-12));
+      ui_set_next_rect(r2f32p(16,dim.y-48,end,dim.y-12));
       ui_labelf("%S   ·   %S",uishell_overview_text(a,f->tiles[i].title),uishell_overview_text(a,f->tiles[i].status));
       break;
     }

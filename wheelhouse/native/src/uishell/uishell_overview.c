@@ -21,6 +21,7 @@ struct UIShell_Overview
   Rng2F32 region;
   B32 inspector, catalog;
 #if WH_PRISM
+  F32 footer_reserved;
   WheelhousePresentationStyle style;
   WheelhousePanel *panels;
   WheelhouseProjection projection;
