@@ -129,10 +129,12 @@ start a remote process or grant terminal access.
   clipping and occlusion against the same displayed placements. Include a
   hidden selection. Decide whether to reveal or move focus explicitly.
 * **Index, Bubbles, Cost vs revenue, Scatter and Islands.** Check repeated
-  occurrences, descent, Up, collapsed branches, removal and selected labels
-  across resize. The earlier test took a new directional step at each size.
-  It did not prove continuous focus. Exercise the adapter's 512-entry and
-  2048-pixel limits on both sides of each threshold.
+  occurrences, descent, Up, collapsed branches and removal. The
+  [signed resize replay](overview-stack.md#holding-one-label-through-resize)
+  now follows a single selection. Check a fully occluded target, a
+  disappearing branch and repeated copies in the live host. The [placement boundary](overview-stack.md#spatial-placement-capacity)
+  passed in the signed app. Check keyboard access to collapsed copies in
+  fallback and the 2048-pixel boundary in the actual host.
 * **Every route.** Check physical touch, keyboard and VoiceOver, reduced
   motion, live facts and preview denial. Separate synthetic AccessKit
   actions from system delivery. Compare the inspector, overlays and

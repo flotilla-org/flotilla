@@ -13,9 +13,8 @@ The combined trial is on `codex/overview-976-stack`. Reviews are local.
 
 Use the local `codex/r976-768-*` cuts for main `7680b27`. The base is
 `8776d43`. The reassembly at `286210e` has exactly the tree of `ffba2c3`,
-the previous Orbit intake. The [placement follow-up](#regrouping-and-terrain-lifetime) updates both consumers. Its last commit collects later
-trials for verification. Split it by ownership before submitting those
-changes for review.
+the previous Orbit intake. Use the [separate follow-ups](#reviewing-the-follow-ups)
+from `13d74ec` in place of the single trial commit `286210e`.
 
 | Review line | Local tips in order |
 |---|---|
@@ -38,6 +37,44 @@ All twelve revisions including the base passed diff and Buck regeneration
 checks. Host, interaction, retained, combined and reassembled also passed
 the five filtered FFI tests and generated header checks. These are local
 checks. Hosted CI and review remain outstanding.
+
+### Reviewing the follow-ups
+
+These local branches use the prefix `codex/r976-768-`. Each builds on
+the preceding row, starting from `combined` at `13d74ec`.
+
+| Suffix | Tip | Review surface |
+|---|---|---|
+| receivers | `3a45c1e` | Shared Prism changes, including the fully moving assembly fix |
+| lifecycle | `a4f4028` | Window and worker ownership, generation checks through the C bridge, linked motion, retained terrain |
+| focus | `74e78ec` | Selected world label and stale input during resize |
+| demand | `4f41950` | Live terminal size and idle probes |
+| return | `30f87a9` | Local session and two separate Jackstay grants |
+| camera | `185e295` | Continuous return stream, handoff and recovery experiments |
+| evidence | `11954a9` | Plan and comparison notes through the camera trial |
+| footer | `06d6550` | Independent width for the world readout and camera control |
+| limit | `d702826` | Worker hold and capacity checks, same tree as `7036727` |
+
+The evidence tree equals the integrated `0182ef7` tree. Check with
+`git diff --exit-code 11954a9 0182ef7`. The receiver cut passed
+`bash wheelhouse/ci/check-prism.sh`. Lifecycle, focus and limit each passed
+Buck regeneration, C header generation, 63 filtered overview core
+tests (one ignored), five filtered bridge tests and respectively 38, 39 and
+39 adapter tests including the Metal workers. The demand, return, camera and evidence cuts keep
+the same Rust sources and dependency graph. Checked diff whitespace,
+ancestry and changed Python and shell syntax at each step. Signed
+runtime evidence below comes from combined builds. The isolated cuts
+still need their own native host runs before independent release.
+
+One independent signed check used `standalone-focus` at `32b54fb`,
+which applies the footer change directly after focus, without the
+demand, Jackstay or camera changes. The two resize cases opened the
+same workspaces. Against combined `b7a80ac`, 15 of 16 captures matched.
+The cold Scatter launch spent 1.639 seconds building pipelines and
+missed the first keyboard walk. Its second opening passed. A repeat
+spent 34 ms building pipelines and all eight Scatter frames matched.
+Readiness during a cold launch remains open. Keep that first failure
+when comparing the two builds.
 
 ### Regrouping and terrain lifetime
 
@@ -1091,10 +1128,10 @@ the active group and branch first among optional clusters. Current workspace,
 explicit collapse and both capacity limits keep their existing precedence.
 This does not materialise a branch larger than the remaining budget.
 
-The two commands above now also check the item opened by the native host.
+The first resize trial checked the item opened by the native host.
 All ten signed runs passed with the fourth presentation fixture. Both 3D
 views had three member targets at 900 × 600 and four at 1200 × 800.
-The selected label can leave the visible set on resize. The replay takes a
+The selected label can leave the visible set on resize. That replay took a
 fresh directional step at each size and checks the selected workspace against
 the last focused occurrence. The accessibility trial uses the native action
 for the group and keys for its branch and workspace. Core and FFI passed
@@ -1103,6 +1140,73 @@ for the group and keys for its branch and workspace. Core and FFI passed
 Replaying the generated rich-text failure on upstream a2707ae with only the
 Hegel reproduction attribute added yielded the same Footer byte 0 vs Block
 byte 4 mismatch. Treat that as an independent failure when reviewing the stack.
+
+#### Holding one label through resize
+
+On the signed optional Mac build at `8029cd3`, selecting a member at
+frame 448 and pressing Return at 600 failed in both spatial views. The
+old texture covered the resize at 450. Layout revision 8 changed to 9
+at 451. At 452 the new texture arrived with the selected object still
+visible, but other labels had taken its horizontal slots.
+
+At `0182ef7` the worker checks the exact group, branch and member
+against the submitted scene while the projection is unavailable.
+Changing provider generation, camera target, branch or mode cancels the
+hold. No pending selection gets a hit rectangle, accessible focus or
+queued Return. On a matching frame a visible selected label can try two
+vertical positions after its usual slots. Hidden objects and labels
+without space still lose focus.
+
+Run the two `verify-marks.py` commands above. The default replay now
+requires one unchanged occurrence on every frame with marks from
+448 through 599, including both settled sizes. The action replay keeps
+the separate directional steps. In an additional run insert
+`450 k 0 0 0;` before the final Return in the default world sequence.
+Check that the pending frame has no marks and activation happens only
+after the second resize.
+
+All ten default and action launches passed with synthetic input.
+Both additional pending-Return trials opened the original workspace
+exactly once, coder in Scatter and reviewer in Islands. At 900 × 600
+the focus outline and caption were visible in both captures. The
+Islands breadcrumb obscured part of the status line.
+
+At `b7a80ac` the breadcrumb reserves a fixed share of a narrow fitted
+view and the readout uses the remaining width. The ten navigation cases
+passed again, reusing the five idle references. In the two eight-phase
+comparisons, 14 captures matched exactly. At 900 × 600 both changed
+only on rows 542–597. The reviewer status and breadcrumb were both
+readable. Longer titles can still truncate.
+
+#### Holding the worker during resize
+
+Run `python3 tools/prism-overview/verify-marks.py "$scratch/blocked" --hold`
+with the optional signed build. The first experiment held the wrong
+job when the overview reopened. The benchmark now waits for the first
+width reduction inside a branch and sleeps on the worker for 300 ms.
+The host keeps its previous image and receives Return on frame 452.
+The audit requires that input to fall inside the measured wait with
+zero accessible marks. At frame 600 it requires a fresh Return to
+open the original workspace.
+
+The signed executable `a118ba2ff644` with bridge `829df07fb9a8` took 31
+window steps during each hold and 32 on a repeat. Both routes passed twice. These are UI
+iterations in a synthetic replay. They do not measure scanout or prove
+recovery from a permanent hang, device loss or suspension. The physical
+keyboard and system screen reader were outside this replay.
+
+#### Spatial placement capacity
+
+Run `python3 tools/prism-overview/verify-capacity.py "$scratch/capacity"`.
+The signed benchmark at `7036727` distributes 111 synthetic subjects
+over distinct host names and groups by each host membership through
+Binnacle. At 511 and 512 occurrences the 3D Scatter worker accepted the
+full count and the keyboard entered the selected host. At 513 the
+ordinary grid opened the focused workspace and exposed no stale world
+marks. At that size only one workspace was expanded among the many
+summaries. This check proves a working fallback action. It leaves
+navigation to every collapsed occurrence and clearer fallback feedback
+open. The 2047–2049 pixel checks are still adapter tests.
 
 ## Review boundaries after the resize check
 
