@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use flotilla_discovery_api::{EnvironmentAssertion, EnvironmentBag};
 use flotilla_protocol::qualified_path::HostId;
 use flotilla_replay_testkit::testing::MockRunner;
-use flotilla_terminal::generation::{DrainAttempt, Turnover};
+use flotilla_terminal::generation::{DrainAttempt, SettledTarget, Turnover};
 
 use super::*;
 
@@ -37,6 +37,8 @@ struct Relay {
     incoming: Mutex<Option<IncomingBuild>>,
     assessed: Mutex<Vec<Assessed>>,
     fail: Option<String>,
+    /// Each environment has nothing to hand over: settled, with no attempt.
+    settle: bool,
     binary: &'static str,
     condition: &'static str,
 }
@@ -71,6 +73,14 @@ impl GenerationTurnover for Relay {
                 endpoints: environment.endpoints.iter().map(|endpoint| endpoint.session.clone()).collect(),
                 vessels: environment.vessels.clone(),
             });
+            if self.settle {
+                turnover.settled.push(SettledTarget {
+                    environment: environment.id.clone(),
+                    runtime_root: PathBuf::from("/run/relay"),
+                    name: "relay.sock".into(),
+                });
+                continue;
+            }
             turnover.attempts.push(
                 DrainAttempt::builder()
                     .environment(environment.id.clone())
@@ -330,10 +340,30 @@ fn retry_evidence_changes_only_for_attempted_or_removed_targets(tc: hegel::TestC
     }
     let mut current = RollReport::builder().host("host".into()).generation("new".into()).attempts(attempts).errors(vec![]).build();
     let environments = if registered { BTreeSet::from(["crew".to_string()]) } else { BTreeSet::new() };
-    retain_unattempted_failures(&previous, &mut current, &environments);
+    retain_unattempted_failures(&previous, &mut current, &environments, &[]);
     assert_eq!(current.attempts.len(), usize::from(attempted || registered));
     if let Some(evidence) = current.attempts.first() {
         assert_eq!(evidence.stdout, if attempted { "new verified evidence" } else { "previous raw evidence" });
         assert_eq!(evidence.error.is_none(), attempted && successful);
     }
+}
+
+// A failed handover is retained until a later roll addresses its target. A roll that finds
+// nothing there to hand over settles it: the failure is not carried into that roll's report.
+#[tokio::test]
+async fn a_target_with_nothing_to_hand_over_settles_its_earlier_failure() {
+    let manager = manager();
+    let sessions = RecordedSessions { running: vec![session("relay", "recorded", "work", Some("coder"))], ..Default::default() };
+    let tools = tempfile::tempdir().expect("tools root");
+    let failing = Arc::new(Relay { fail: Some("a session stayed on the old generation".into()), ..Relay::new() });
+    let pools = [PoolTurnover { pool: "relay".into(), facility: Some(failing) }];
+    let failed = GenerationTurnovers::new(&manager, &pools).advance(request(&sessions, tools.path())).await;
+    assert!(failed.failed(), "{failed:?}");
+
+    let settling = Arc::new(Relay { settle: true, ..Relay::new() });
+    let pools = [PoolTurnover { pool: "relay".into(), facility: Some(settling) }];
+    let roll = AdvanceRequest { previous: Some(&failed), ..request(&sessions, tools.path()) };
+    let report = GenerationTurnovers::new(&manager, &pools).advance(roll).await;
+    assert!(report.attempts.is_empty(), "a settled target's earlier failure was carried forward: {:?}", report.attempts);
+    assert!(!report.failed(), "{report:?}");
 }
