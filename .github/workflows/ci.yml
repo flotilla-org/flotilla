@@ -142,6 +142,7 @@ jobs:
         run: |
           ci/fleet-candidates/test-workflow.sh
           scripts/test-fleet-install.sh
+          python3 -m unittest scripts.tests.test_staging_scenario
       - name: Test crew image workflow contract
         if: steps.filter.outputs.run == 'true'
         run: ci/crew-image/test-workflow.sh
