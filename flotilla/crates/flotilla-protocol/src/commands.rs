@@ -1674,6 +1674,9 @@ pub enum CommandValue {
     ConvoyBriefQueued {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         displaced: Option<String>,
+        /// Why the crew's terminal cannot take the brief now, when the resume could see why (#4795).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        waiting: Option<String>,
     },
     ConvoyBriefWithdrawn {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2163,7 +2166,7 @@ mod tests {
             CommandValue::Ok,
             CommandValue::CrewFollowUpDelivered,
             CommandValue::ConvoyBriefDelivered { displaced: Some("older instruction".into()) },
-            CommandValue::ConvoyBriefQueued { displaced: Some("older instruction".into()) },
+            CommandValue::ConvoyBriefQueued { displaced: Some("older instruction".into()), waiting: None },
             CommandValue::ConvoyBriefWithdrawn { withdrawn: Some("latest instruction".into()) },
             CommandValue::RepoTracked {
                 path: PathBuf::from("/new/repo"),
