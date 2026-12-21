@@ -61,6 +61,7 @@ typedef struct {
   uint64_t producer_adapter;
   uint64_t frame_version, input_epoch, pointer_epoch;
   uint32_t width, height;
+  bool frame_pending; /* A frame remains in the mailbox after this snapshot. */
   /* What the producer reports through its affordances track, when it offers
      one (combined endpoints only). Text is copied, cut at a UTF-8 boundary to
      fit. affordance_version changes whenever any of it does. */

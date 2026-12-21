@@ -604,6 +604,10 @@ internal void uishell_jackstay_session_ui(UIShell_JackstayView *v,Rng2F32 rect)
   B32 due=!preview || !v->version || !drawn || drawn->last_render_frame_index>=v->image_frame;
   B32 take_frame = admitted && due && v->upload_frame != rd_state->frame_index;
   wh_js_snapshot(v->session,&state,take_frame?&frame:0,v->version);
+  // A worker wake can build the window without a corresponding UI event.
+  // Request one render for the waiting image even if the stream goes quiet.
+  if(!admitted && !host->render_pending && state.frame_pending && !rd_state->frame_replay.no_presentation)
+    rd_request_frame();
   if(take_frame) { v->upload_frame=rd_state->frame_index; }
   if(frame.native || frame.pixels)v->image_frame=rd_state->frame_index;
   // The surface may draw this frame, after this build. Its newest image

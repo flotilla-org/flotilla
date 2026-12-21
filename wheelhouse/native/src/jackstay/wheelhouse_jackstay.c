@@ -1133,6 +1133,7 @@ void wh_js_snapshot(WH_Jackstay *s, WH_JS_State *state, WH_JS_Frame *frame,
       frame->cursor = s->cursor;
     }
   }
+  state->frame_pending = s->pixels || s->mailbox.native;
   mutex_drop(s->mutex);
 }
 void wh_js_frame_release(WH_Jackstay *s, WH_JS_Frame *frame,

@@ -193,7 +193,7 @@ uishell_jackstay_preview_diagnostics(RD_WindowState *ws)
   RD_WorkspacePreviewDemand *saved_demands=ws->first_workspace_preview_demand;
   RD_SurfaceCacheNode *saved_nodes=ws->first_surface_cache_node;
   U64 saved_frame=rd_state->frame_index,saved_requests=rd_state->num_frames_requested;
-  B32 saved_ready=ws->render_ready,saved_budget=rd_state->preview_render_budget;
+  B32 saved_pending=ws->render_pending,saved_ready=ws->render_ready,saved_budget=rd_state->preview_render_budget;
   U64 saved_admit_frame=ws->workspace_surface_admit_frame,saved_admit_count=ws->workspace_surface_admit_count;
   rd_state->preview_render_budget=1;
   CFG_Node *window=cfg_node_from_id(ws->cfg_id);
@@ -222,12 +222,12 @@ uishell_jackstay_preview_diagnostics(RD_WindowState *ws)
   for(U32 frame=0;frame<60;frame++)
   {
     // 10-18, 40, 53-57: queued behind other previews, except that last
-    // frame's schedule chose 15 to go first. 30: not presented.
+    // frame's schedule chose 15 to go first. 30: idle wake. 31: no new publication.
     // 32-39: in the foreground. 50-52 publish nothing; 54 is the last image.
     // A draw happens after the build, so uptake resumes the frame after it.
     B32 queued=(frame>=10 && frame<19) || frame==40 || (frame>=53 && frame<58);
     B32 foreground=frame>=32 && frame<40, presented=frame!=30;
-    B32 publish=frame<50 || frame==53 || frame==54;
+    B32 publish=(frame<50 && frame!=31) || frame==53 || frame==54;
     rd_state->frame_index=saved_frame+frame+1;
     B32 chosen=frame==15;
     ws->workspace_surface_admit_keys[0]=preview_key;
@@ -242,6 +242,7 @@ uishell_jackstay_preview_diagnostics(RD_WindowState *ws)
     U64 previous=v.version;
     rd_state->num_frames_requested=0;
     ws->render_ready=presented;
+    ws->render_pending=presented;
     UI_IconInfo icons=ws->ui->icon_info;
     UI_AnimationInfo animation={0};
     UI_EventNode event={.v={.kind=UI_EventKind_Text,.string=str8_lit("x")}};
@@ -262,6 +263,13 @@ uishell_jackstay_preview_diagnostics(RD_WindowState *ws)
     ui_end_build();
     // Render admission, after the build: a presented, unqueued preview draws.
     if(presented && (!queued || chosen) && !foreground)drawn->last_render_frame_index=rd_state->frame_index;
+    if(frame==30 || frame==31)
+    {
+      WH_JS_State status;
+      wh_js_snapshot(&session,&status,0,v.version);
+      JSPreviewCheck(status.frame_pending==(frame==30));
+      if(frame==30)JSPreviewCheck(rd_state->num_frames_requested!=0);
+    }
     taken[frame]=v.version;
     U64 newest=session.state.frame_version;
     if(frame<11 || chosen || frame==16 || (frame>=20 && frame<30) || frame==31 || foreground || (frame>=42 && frame<50) || frame==53 || frame==59)
@@ -290,7 +298,7 @@ uishell_jackstay_preview_diagnostics(RD_WindowState *ws)
   free(session.pixels);mutex_release(session.mutex);
   r_tex2d_release(drawn->texture);
   ws->first_surface_cache_node=saved_nodes;
-  ws->active_workspace_surface_entry=saved_surface;ws->render_ready=saved_ready;
+  ws->active_workspace_surface_entry=saved_surface;ws->render_ready=saved_ready;ws->render_pending=saved_pending;
   ws->workspace_surface_admit_frame=saved_admit_frame;ws->workspace_surface_admit_count=saved_admit_count;
   rd_state->preview_render_budget=saved_budget;
   ws->first_workspace_preview_demand=saved_demands;
