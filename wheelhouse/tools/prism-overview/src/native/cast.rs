@@ -153,10 +153,34 @@ struct Deck {
 
 #[derive(Default)]
 pub(super) struct Scratch {
+    pub models: Option<Models>,
     pub motion: Option<super::motion::Motion>,
     decks: Vec<Deck>,
     pub(super) beacons: Vec<Beacon>,
     pub(super) platform: Option<Platform>,
+}
+
+// One authored platform for each finish and rail state. Different placements
+// keep their own identity even when Prism reuses the same GPU buffers.
+#[derive(Default)]
+pub(super) struct Models {
+    variants: Vec<(Vec3, bool, std::sync::Arc<Mesh>)>,
+}
+impl Models {
+    pub fn source(&mut self, group: u64, current: bool) -> std::sync::Arc<Mesh> {
+        let hue = tint(group);
+        if let Some((_, _, model)) = self.variants.iter().find(|(color, active, _)| *color == hue && *active == current) {
+            return model.clone();
+        }
+        let mut model = Mesh::default();
+        platform(&mut model, Vec3::ZERO, group, current);
+        let model = std::sync::Arc::new(model);
+        self.variants.push((hue, current, model.clone()));
+        model
+    }
+    pub fn count(&self) -> usize {
+        self.variants.len()
+    }
 }
 
 pub(super) struct Platform {
@@ -167,17 +191,27 @@ pub(super) struct Platform {
 }
 
 impl Platform {
-    pub fn refresh(&mut self, sorted: &[Tile], mesh: &mut Mesh, patch: &mut Mesh) -> bool {
+    pub fn refresh(
+        &mut self,
+        sorted: &[Tile],
+        vertices: &mut [prism_world::Vertex],
+        patch: &mut Mesh,
+        model: Option<(&mut Models, &mut prism_world::Assembly)>,
+    ) -> bool {
         let tiles = &sorted[self.tiles.clone()];
         let current = tiles.iter().any(|t| t.current != 0);
         if self.current == current {
             return false;
         }
         self.current = current;
+        if let Some((models, placement)) = model {
+            placement.source = models.source(tiles[0].group, current);
+            return true;
+        }
         patch.vertices.clear();
         patch.indices.clear();
         platform(patch, self.origin, tiles[0].group, current);
-        mesh.vertices[self.vertices.clone()].copy_from_slice(&patch.vertices);
+        vertices[self.vertices.clone()].copy_from_slice(&patch.vertices);
         true
     }
 }
@@ -253,7 +287,17 @@ pub(super) fn build(mesh: &mut Mesh, origin: Vec3, tiles: &[Tile], boxes: &mut V
     let Some(root) = branches.iter().position(|b| b.group == group && b.id == group && b.parent == 0) else { return };
     let start = mesh.vertices.len();
     let current = tiles.iter().any(|t| t.current != 0);
-    platform(mesh, origin, group, current);
+    if let Some(models) = &mut scratch.models {
+        let source = models.source(group, current);
+        mesh.assemblies
+            .mount(
+                &format!("platform/{group}"),
+                prism_world::Assembly { source, translation: origin, palette: Vec::new(), contacts: Default::default() },
+            )
+            .expect("unique sorted platform");
+    } else {
+        platform(mesh, origin, group, current);
+    }
     if let Some(m) = &mut scratch.motion {
         m.attach(boxes.len(), None, mesh, start);
     }

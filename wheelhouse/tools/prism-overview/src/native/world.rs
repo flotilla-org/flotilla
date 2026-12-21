@@ -60,11 +60,18 @@ pub(super) struct Stage {
     groups: Vec<u64>,
 }
 impl Stage {
+    pub fn enable_models(&mut self) {
+        self.scratch.models = Some(Default::default());
+        self.reset();
+    }
     pub fn enable_motion(&mut self) {
         self.scratch.motion = Some(Default::default());
         self.reset();
     }
     pub fn log_work(&self) {
+        if let Some(models) = &self.scratch.models {
+            eprintln!("World models={} platforms={}", models.count(), self.platforms.len());
+        }
         if let Some(m) = &self.scratch.motion {
             eprintln!("World motion={}", m.updates);
         }
@@ -97,13 +104,20 @@ impl Stage {
             for (sorted, &i) in self.sorted.iter_mut().zip(&self.order) {
                 *sorted = tiles[i];
             }
+            let mut moved = false;
+            let mut placements = mesh.assemblies.entries_mut();
             for platform in &mut self.platforms {
-                if platform.refresh(&self.sorted, mesh, &mut self.patch) {
-                    self.patches.push(platform.vertices.clone());
+                let model = self.scratch.models.as_mut().map(|models| (models, placements.next().unwrap().1));
+                if platform.refresh(&self.sorted, &mut mesh.vertices, &mut self.patch, model) {
+                    if self.scratch.models.is_some() {
+                        moved = true;
+                    } else {
+                        self.patches.push(platform.vertices.clone());
+                    }
                     self.rails += 1;
                 }
             }
-            let mut moved = false;
+            drop(placements);
             for beacon in &self.beacons {
                 let i = self.order[beacon.tile];
                 if self.tiles[i] != tiles[i] {
@@ -147,6 +161,7 @@ impl Stage {
             let mut base = 0;
             self.anchors.clear();
             self.groups.clear();
+            mesh.assemblies.clear();
             mesh.vertices.clear();
             mesh.indices.clear();
             let mut boxes = Vec::with_capacity(tiles.len() * 3);
@@ -334,6 +349,43 @@ pub extern "C" fn wh_world_visible(layer: &Layer, i: usize) -> bool {
 mod tests {
     use super::*;
     use crate::native::tests::ALLOCS;
+    #[test]
+    fn platform_instances_share_models_but_retire_old_handles() {
+        let mut scene = Scene::new();
+        scene.pose.mode = 1;
+        scene.update(
+            &[Tile { group: 1, cluster: 1, item: 8, ..Default::default() }, Tile { group: 6, cluster: 6, item: 8, ..Default::default() }],
+            1200,
+            900,
+            &mut [],
+        );
+        scene.branches = Arc::from([Branch { group: 1, id: 1, parent: 0, layout: 0 }, Branch { group: 6, id: 6, parent: 0, layout: 0 }]);
+        let mut mesh = Mesh::default();
+        let mut stage = Stage::default();
+        stage.enable_models();
+        let first = stage.draw(&mut mesh, &scene).0;
+        let a = mesh.assemblies.resolve("platform/1").unwrap();
+        let b = mesh.assemblies.resolve("platform/6").unwrap();
+        let original = mesh.assemblies.get(a).unwrap().source.clone();
+        assert!(Arc::ptr_eq(&original, &mesh.assemblies.get(b).unwrap().source));
+        assert_ne!(mesh.assemblies.get(a).unwrap().translation, mesh.assemblies.get(b).unwrap().translation);
+        Arc::make_mut(&mut scene.tiles)[0].current = 1;
+        let updated = stage.draw(&mut mesh, &scene).0;
+        assert!(Arc::ptr_eq(&first.boxes, &updated.boxes));
+        assert!(stage.patches().is_empty());
+        assert!(!Arc::ptr_eq(&original, &mesh.assemblies.get(a).unwrap().source));
+        assert!(Arc::ptr_eq(&original, &mesh.assemblies.get(b).unwrap().source));
+        Arc::make_mut(&mut scene.tiles)[0].current = 0;
+        stage.draw(&mut mesh, &scene);
+        assert!(Arc::ptr_eq(&original, &mesh.assemblies.get(a).unwrap().source));
+        scene.pose.mode = 2;
+        stage.draw(&mut mesh, &scene);
+        assert!(mesh.assemblies.get(a).is_none());
+        let new = mesh.assemblies.resolve("platform/1").unwrap();
+        assert!(Arc::ptr_eq(&original, &mesh.assemblies.get(new).unwrap().source));
+        super::super::flat(&mut mesh, &scene);
+        assert!(mesh.assemblies.is_empty());
+    }
     #[test]
     fn nested_motion_carries_displayed_picks_and_restores_edited_geometry() {
         let mut scene = Scene::new();

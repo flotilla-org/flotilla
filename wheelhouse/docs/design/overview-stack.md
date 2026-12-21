@@ -207,3 +207,20 @@ The native worker uses the existing navigation blend for the departure and desti
 All 48 default images matched. Lift changed phase 1 in return, curve and curve-islands. The other 45 images, all six action logs and frame sizes matched. The moving marker and settled label both resolved to item 6175916007546398613. Post-startup frame p95 was 10327 µs before, 10254 µs default and 10274 µs lifted. These include event waits and mostly stationary frames. They do not measure GPU cost in isolation. The CPU test also checks a repeated item in a sibling, a status change under motion, an earlier held frame and 100 warmed pose changes without allocations.
 
 This is a translation experiment in the optional client. The lift distance is 24% of the shorter footprint dimension to scale with nested decks. Geometry movement still invokes full GPU preparation. The immutable position copy excludes terrain and chart geometry. Repeated occurrences still have separate vertex ranges. Shared GPU models, arbitrary rigid motion and reusable engine ownership remain open in P2.
+
+## Shared platform models
+
+`WH_WORLD_MODELS=1` mounts the root platform of each spatial group in Prism's existing assembly store. The model key consists of finish and selection state. The five finishes and two rail states bound the worker cache to ten models. The persistent placement name is `platform/<group>`. A handle is local to the current structure. Selecting one occurrence swaps its model in place. Switching placement modes invalidates old handles, and returning to the flat renderer clears all mounts.
+
+From wheelhouse, compare the lift capture above to the same route with shared models.
+
+```sh
+WH_PRISM_POOL=1 WH_WORLD_STATS=1 WH_WORLD_LIFT=1 WH_WORLD_MODELS=1 python3 tools/prism-overview/verify-tree.py "$shared/tree"
+python3 tools/prism-overview/compare-replays.py --tree "$lift" "$shared"
+```
+
+The signed replay passed all six interaction sequences. Across 192 spatial preparation records for seven platforms, the cache held three models for 186 and four models for six. In the return trial the dynamic mesh dropped from 24,084 to 22,292 vertices. The 1,792 removed vertices now draw from separately mounted models. Triangle count is unchanged. Extra draws and instance data have a cost. Frame p95 after phase zero was 10274 µs with lift and 10287 µs with both experiments.
+
+The strict comparison exited nonzero. 46 of 48 images matched byte for byte. In phase 1, two pixels in curve and one in return differed by one channel level at most. Assembly translation takes place after local vertex construction, which changes floating point order. We have not isolated a specific cause for each pixel. Keep both switches opt-in. Only the root platforms share models in this experiment. Child shells and markers still use the dynamic mesh. The worker tests cover selection isolation, source reuse on deselection, stale handles and flat reset.
+
+With both switches unset on the final build, all six routes and 48 full-window images matched e19d0b4. Both runs recorded post-startup p95 of 10327 µs. All 22 portable tests and the separately enabled Metal lifetime test passed.

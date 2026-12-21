@@ -110,6 +110,9 @@ fn worker(jobs: Receiver<Scene>, out: SyncSender<Delivery>, pooled: bool) -> Res
     let mut mesh = Mesh::default();
     let sun = Sun { direction: v(-0.5, 0.9, 0.35).normalize(), time: 0., speed: 0., shaft: [0.; 4], bend: Default::default() };
     let mut stage = world::Stage::default();
+    if std::env::var("WH_WORLD_MODELS").as_deref() == Ok("1") {
+        stage.enable_models();
+    }
     if std::env::var("WH_WORLD_LIFT").as_deref() == Ok("1") {
         stage.enable_motion();
     }
@@ -196,6 +199,7 @@ fn flat(mesh: &mut Mesh, s: &Scene) -> Camera {
     let aspect = s.width as f32 / s.height as f32;
     let h = 9. / aspect.max(1.);
     let w = h * aspect;
+    mesh.assemblies.clear();
     mesh.vertices.clear();
     mesh.indices.clear();
     slab(mesh, v(0., -0.16, 0.), w * 1.3, h * 1.3, 0.1, v(0.008, 0.016, 0.032), 0.);

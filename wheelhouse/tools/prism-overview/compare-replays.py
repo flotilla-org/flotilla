@@ -100,6 +100,11 @@ def main():
                     matches += 1
                 else:
                     changed.append(str(image))
+                    if args.tree:
+                        pixels = [data[len(header):] for data in (a,b)]
+                        count = sum(pixels[0][k:k+3] != pixels[1][k:k+3] for k in range(0,len(pixels[0]),3))
+                        peak = max(abs(x-y) for x,y in zip(*pixels))
+                        print(image, count, 'changed pixels, largest channel difference', peak)
         if args.atlas:
             if not atlas_frames:
                 raise ValueError(f'Missing atlas traces for {suite}')
