@@ -54,7 +54,7 @@ Restart the Buck2 daemon (`buck2 kill`) after turning either on.
 | `reindeer.toml`, `third-party/` | Reindeer's output: one rule per third-party crate, fixups under `third-party/fixups/` |
 | `<project>/BUCK` | Generated first-party targets, one package per project |
 | `<project>/targets.bzl` | A project's hand-written targets, which its generated BUCK calls (Wheelhouse's native app, the C headers it links) |
-| `buck2/platforms/` | macOS and Windows platforms, for configuring those graphs from another host |
+| `buck2/platforms/` | The host's execution platform, with its action cache (`cache.bzl`); macOS and Windows platforms, for configuring those graphs from another host |
 | `cleat/ghostty/BUCK` | libghostty-vt built by pinned Zig against pinned package archives, offline |
 | `buck2/` | The generators, the build-script wrapper and the scripts below |
 
@@ -230,6 +230,7 @@ Which tests run on a pull request:
 ```sh
 buck2/affected_tests.py "$(git merge-base origin/main HEAD)" HEAD
 buck2/affected_tests.py --all     # every test target Buck runs
+buck2/affected_tests.py --build "$(git merge-base origin/main HEAD)" HEAD   # every target, as buck2.yml builds
 ```
 
 prints the test targets that depend, directly or transitively, on a changed file (Buck's
@@ -323,7 +324,46 @@ What a trial on `//flotilla/...` (827 crates; about a second to generate) showed
 - `ghostty_shared = true`: Cleat links libghostty-vt's shared library (`cleat/ghostty/BUCK`).
 - `incremental = true`: rustc's incremental cache for first-party crates, as Cargo's dev
   profile uses. Such actions run only locally and are not cached remotely; a
-  remote-execution build sets `-c flotilla.incremental=false`.
+  remote-execution build sets `-c flotilla.incremental=false`. The action cache below turns
+  it off as well.
+- `action_cache` and `cache_salt`: set by `buck2/cache.sh`, below.
 
-Remote execution and a shared cache are not configured yet; `.buckconfig` takes a
-`[buck2_re_client]` section and execution platforms with `remote_enabled` when they are.
+Remote execution is not configured; actions run on the host.
+
+## Timing and the action cache
+
+`buck2/timing.py` shows where a build's time went: for each build and test command since a
+given time (or the last one), its command line, how many actions ran and how many came from
+the cache, its critical path (`buck2 log critical-path`) and the slowest actions
+(`buck2 log what-ran`). `buck2.yml` runs it after each build and test, on Linux, macOS and
+Windows, and uploads the event logs as the run's `buck2-event-logs-*` artifacts; the staging
+lane prints it into each build's log and keeps the event logs beside it. Any event log reads
+back with `buck2 log critical-path <file>` or `buck2 log what-ran <file>`.
+
+A Buck2 daemon remembers what it built only while it runs: a fresh daemon (a CI runner, the
+lane's next container) rebuilds every action. `buck2/cache.sh start --dir DIR` runs a
+bazel-remote server on loopback over DIR and writes `~/.buckconfig.d/flotilla-action-cache`,
+which turns on the action cache of the tree's execution platform (`//buck2/platforms:host`,
+`buck2/platforms/cache.bzl`): every action still runs locally, but is first looked up in the
+cache, and what it builds is written there. `buck2/cache.sh stop --dir DIR` stops it. Start it
+before the first `buck2` command, since a daemon reads the cache's address when it starts.
+
+An action's key is its command line, environment and inputs; the host's rustc, C compiler and
+system libraries are not inputs. So the cache's owner passes them as a salt (`--salt`,
+`--salt-file`: the toolchain pin, the image, its packages), which goes into every action's key:
+another toolchain misses instead of reusing a different compiler's output. Under the cache,
+rustc's incremental mode is off, as its actions are never cached.
+
+- CI (`buck2.yml`'s Linux job) restores main's cache (GitHub's Actions cache, keyed by the
+  salt), and a push to main saves the next one and drops the one it replaces. Pull requests
+  read main's and save none, as the repository's caches share 10 GB. A pull request builds the
+  targets its change can affect (`buck2/affected_tests.py --build`, by the rules that select
+  its tests); a push to main builds `//...`.
+- The staging lane (`flotilla/scripts/staging-lane/build-generation`) keeps the cache in its
+  work directory, and its server runs in the build's container.
+
+```bash
+buck2/cache.sh start --dir ~/.cache/flotilla-buck2 --salt-file rust-toolchain.toml
+buck2 build //flotilla:flotilla-bin-flotilla
+buck2/cache.sh stop --dir ~/.cache/flotilla-buck2
+```

@@ -1,0 +1,72 @@
+# The tree's execution platform (#5028): the prelude's host platform, which
+# runs every action locally, with an action cache that buck2/cache.sh turns on.
+# With `flotilla.action_cache = true` each action's result is looked up in, and
+# written to, the Remote Execution API cache that `[buck2_re_client]` names,
+# so a new daemon (a fresh CI runner, the staging lane's next build) reuses
+# what an earlier one built instead of rebuilding it. Actions still run here:
+# nothing executes remotely. Off, it is the prelude's `default` platform.
+#
+# An action's cache key is its command line, environment and input digests.
+# The host's rustc, C compiler and system libraries are not inputs, so the
+# cache's owner names them in `flotilla.cache_salt` (buck2/cache.sh digests the
+# toolchain pin, the image and the packages), which goes into every action's
+# platform properties and so into its key: another toolchain misses rather than
+# reusing a different compiler's output.
+#
+# Both values are read when the platform is configured, so buck2/cache.sh sets
+# them in a user-level config (~/.buckconfig.d/), which Buck reads with the
+# cache's address when its daemon starts.
+load("@prelude//cfg/exec_platform:marker.bzl", "get_exec_platform_marker")
+load("@prelude//platforms:defs.bzl", "host_configuration")
+
+def _host_execution_platform_impl(ctx: AnalysisContext) -> list[Provider]:
+    constraints = dict()
+    constraints.update(ctx.attrs.cpu_configuration[ConfigurationInfo].constraints)
+    constraints.update(ctx.attrs.os_configuration[ConfigurationInfo].constraints)
+    cfg = ConfigurationInfo(constraints = constraints, values = {})
+
+    if ctx.attrs.action_cache:
+        executor_config = CommandExecutorConfig(
+            local_enabled = True,
+            remote_enabled = False,
+            remote_cache_enabled = True,
+            allow_cache_uploads = True,
+            remote_execution_properties = {"flotilla-cache-salt": ctx.attrs.cache_salt},
+            use_windows_path_separators = ctx.attrs.use_windows_path_separators,
+        )
+    else:
+        executor_config = CommandExecutorConfig(
+            local_enabled = True,
+            remote_enabled = False,
+            use_windows_path_separators = ctx.attrs.use_windows_path_separators,
+        )
+
+    name = ctx.label.raw_target()
+    platform = ExecutionPlatformInfo(
+        label = name,
+        configuration = cfg,
+        executor_config = executor_config,
+    )
+    return [
+        DefaultInfo(),
+        platform,
+        PlatformInfo(label = str(name), configuration = cfg),
+        ExecutionPlatformRegistrationInfo(
+            platforms = [platform],
+            exec_marker_constraint = get_exec_platform_marker(),
+        ),
+    ]
+
+def _read_bool(section: str, key: str) -> bool:
+    return read_root_config(section, key, "false").lower() in ("true", "1", "yes", "on")
+
+host_execution_platform = rule(
+    impl = _host_execution_platform_impl,
+    attrs = {
+        "action_cache": attrs.bool(default = _read_bool("flotilla", "action_cache")),
+        "cache_salt": attrs.string(default = read_root_config("flotilla", "cache_salt", "")),
+        "cpu_configuration": attrs.dep(providers = [ConfigurationInfo], default = host_configuration.cpu),
+        "os_configuration": attrs.dep(providers = [ConfigurationInfo], default = host_configuration.os),
+        "use_windows_path_separators": attrs.bool(default = host_info().os.is_windows),
+    },
+)
