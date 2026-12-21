@@ -901,10 +901,23 @@ fn caption_view(c: &Caption) -> WheelhouseCaption {
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_presentation_find_caption(h: *mut WheelhouseCore, id: u64, out: *mut WheelhouseCaption) -> u32 {
     run(h, std::ptr::null_mut(), |h| {
-        let Some(c) = h.overview.captions().iter().find(|c| c.id == id) else {
+        let caption = if let Some(c) = h.overview.captions().iter().find(|c| c.id == id) {
+            caption_view(c)
+        } else if let Some((group, parent, _, label)) = h.overview.plain_branches().find(|&(_, _, child, _)| child == id) {
+            WheelhouseCaption {
+                group,
+                parent,
+                id,
+                depth: 1,
+                children_layout: 0,
+                text: Text::borrowed(label),
+                path: Text::borrowed(""),
+                rect: SceneRect::default().into(),
+            }
+        } else {
             return Ok(0);
         };
-        *out.as_mut().ok_or("null caption")? = caption_view(c);
+        *out.as_mut().ok_or("null caption")? = caption;
         Ok(1)
     })
     .unwrap_or(0)

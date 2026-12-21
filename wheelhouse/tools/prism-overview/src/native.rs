@@ -378,8 +378,12 @@ pub fn submit_flat(layer: &mut Layer, tiles: &[Tile], width: u32, height: u32, t
     unsafe { step(layer, tiles, width, height, texture, LensState::default()) }
 }
 
+fn admissible(tiles: &[Tile], width: u32, height: u32) -> bool {
+    (1..=MAX).contains(&tiles.len()) && (32..=2048).contains(&width) && (32..=2048).contains(&height)
+}
+
 unsafe fn step(layer: &mut Layer, tiles: &[Tile], width: u32, height: u32, texture: &mut *const c_void, pose: LensState) -> i32 {
-    if tiles.is_empty() || tiles.len() > MAX || !(32..=2048).contains(&width) || !(32..=2048).contains(&height) {
+    if !admissible(tiles, width, height) {
         return -1;
     }
     if layer.replay_switch && pose.mode != 0 {
@@ -647,6 +651,28 @@ mod tests {
         assert_eq!(worker.tiles[MAX - 1].item, 1);
         assert_eq!(ALLOCS.get(), 0);
         eprintln!("Scene job {} bytes, tile capacity {} bytes", size_of::<Scene>(), size_of::<[Tile; MAX]>());
+    }
+
+    #[test]
+    fn rejecting_oversize_input_preserves_the_last_frame_and_queue() {
+        let (jobs, rx) = sync_channel(1);
+        let (_out, results) = sync_channel(1);
+        let mut layer = Layer::new(jobs, results);
+        let tiles = [Tile::default(); MAX + 1];
+        for count in [MAX - 1, MAX] {
+            for width in [32, 2047, 2048] {
+                assert_eq!(submit_flat(&mut layer, &tiles[..count], width, 100, &mut ptr::null()), 1);
+                let job = rx.try_recv().unwrap();
+                assert_eq!((job.len, job.width), (count, width));
+                layer.shown = job.rev;
+                for (n, w, h) in [(0, width, 100), (MAX + 1, width, 100), (count, 2049, 100), (count, width, 31), (count, 100, 2049)] {
+                    assert_eq!(submit_flat(&mut layer, &tiles[..n], w, h, &mut ptr::null()), -1);
+                    assert_eq!((layer.scene.rev, layer.sent, layer.shown), (job.rev, job.rev, job.rev));
+                    assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+                }
+                assert_eq!(submit_flat(&mut layer, &tiles[..count], width, 100, &mut ptr::null()), 0);
+            }
+        }
     }
 
     #[test]

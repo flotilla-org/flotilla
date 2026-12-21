@@ -327,7 +327,9 @@ pub fn submit(
     pose: LensState,
     source_revision: u64,
 ) -> i32 {
-    if inputs.branches().is_empty() {
+    // A rejected request must not change the active branch table or
+    // invalidate picks on a presentation that is still on screen.
+    if inputs.revision() != Some(source_revision) || inputs.branches().is_empty() || !super::admissible(inputs.tiles(), width, height) {
         return -1;
     }
     if layer.scene.source_revision != source_revision {
@@ -475,9 +477,15 @@ mod tests {
         let mut nav = Navigation::default();
         nav.press(Some(before));
         let previous = a.shown;
+        let state = (a.scene.rev, a.scene.source_revision, a.requested_motion());
+        let revision = source.revision().unwrap();
+        for (width, requested) in [(31, revision), (2049, revision), (256, revision + 1)] {
+            assert_eq!(submit(&mut a, &source, width, 160, &mut std::ptr::null(), LensState::default(), requested), -1);
+            assert_eq!((a.scene.rev, a.scene.source_revision, a.requested_motion()), state);
+            assert_eq!(pick(&a, &source), before);
+        }
         assert!(a.replace_motion(before.generation, MotionProvider::Resident));
         let pose = LensState { mode: 1, zoom: 1., pitch: 0.7, yaw: 0.05, ..Default::default() };
-        let revision = source.revision().unwrap();
         let start = Instant::now();
         // All six attachments have outstanding readers. Observe a real
         // worker retry without withdrawing the previously shown frame.
@@ -511,7 +519,21 @@ mod tests {
             present(&mut a, &source, width, i as f32 * 0.05);
             assert_eq!(pick(&a, &source), after);
         }
-        assert_eq!(pick(&b, &source), peer);
+        // Revoke the profile. Plain grouping still owns the same visible
+        // occurrence, although it no longer has a document caption.
+        window.set_document(None, 6000.);
+        window.update_unchanged(Some(id), 1.6, 6100.);
+        assert!(source.refresh(&window, true));
+        assert!(window.captions().is_empty());
+        present(&mut a, &source, 256, 0.);
+        present(&mut b, &source, 256, 0.3);
+        let ordinary = pick(&a, &source);
+        assert_eq!(ordinary.item, pick(&b, &source).item);
+        let revision = source.revision().unwrap();
+        assert_eq!(
+            source.destination(revision, ordinary.cluster, ordinary.group, ordinary.cluster, ordinary.item),
+            Some(wheelhouse_core::overview::spatial::Destination::Item(ordinary.item))
+        );
     }
 
     #[test]

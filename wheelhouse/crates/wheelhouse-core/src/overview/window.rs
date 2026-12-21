@@ -713,6 +713,16 @@ impl OverviewWindow {
     pub fn metrics(&self) -> &[Metrics] {
         &self.metrics
     }
+    /// Ordinary groups have no document captions. Preserve each child
+    /// occurrence for spatial navigation, including collapsed children.
+    pub fn plain_branches(&self) -> impl Iterator<Item = (usize, u64, u64, &str)> {
+        let ordinary = self.document.is_none() || self.options.mode != ViewMode::Grid;
+        let groups = if ordinary { self.layout.groups.as_slice() } else { &[] };
+        groups.iter().enumerate().flat_map(|(index, group)| {
+            group.clusters.iter().filter_map(move |c| (c.id.0 != group.id).then_some((index, group.id, c.id.0, c.label.as_str())))
+        })
+    }
+
     pub fn captions(&self) -> &[Caption] {
         &self.captions
     }

@@ -80,6 +80,9 @@ impl SpatialInputs {
                 layout: child_layout(cap.children_layout),
             });
         }
+        for (_, group, id, _) in window.plain_branches() {
+            self.branches.push(Branch { id, parent: group, group, layout: 0 });
+        }
         // Preserve the reference's summary-first order and each cluster occurrence.
         for (index, _, c) in layout.clusters().filter(|(_, _, c)| !c.is_open()) {
             self.tiles.push(Tile {
