@@ -169,6 +169,11 @@ fn worker(
     let exit = std::env::var("WH_PRISM_WORKER_EXIT")
         .ok()
         .filter(|_| std::env::args_os().any(|a| a.to_string_lossy().starts_with("--overview_benchmark:")));
+    // The benchmark may hold its first shrinking branch frame in flight. Keep
+    // ordinary workers independent of the replay and its timing.
+    let mut delay_resize = std::env::var_os("WH_PRISM_HOLD_RESIZE").is_some()
+        && std::env::args_os().any(|a| a.to_string_lossy().starts_with("--overview_benchmark:"));
+    let mut previous_width = 0;
     let entered = start.elapsed();
     let adapter = pollster::block_on(Instance::default().request_adapter(&Default::default()))?;
     let adapter_ready = start.elapsed();
@@ -207,6 +212,14 @@ fn worker(
         if !first && exit.as_deref().is_some_and(|policy| replay_exit(policy, &s)) {
             return Err("replay disconnected the worker".into());
         }
+        if delay_resize && s.pose.branch != 0 && s.width < previous_width {
+            delay_resize = false;
+            let held = Instant::now();
+            eprintln!("Prism holding resize rev={}", s.rev);
+            thread::sleep(std::time::Duration::from_millis(300));
+            eprintln!("Prism released resize rev={} elapsed_us={}", s.rev, held.elapsed().as_micros());
+        }
+        previous_width = s.width;
         let received = first.then(|| start.elapsed());
         let size = Extent3d { width: s.width, height: s.height, depth_or_array_layers: 1 };
         let make = || {

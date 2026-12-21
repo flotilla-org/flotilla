@@ -11,7 +11,7 @@ EVENTS = ('120 k 1 0 0;130 k 0 1 0;150 k 1 0 0;192 k 0 0 0;'
           '380 k 1 0 0;390 k 0 1 0;400 k 0 0 0;432 k 1 0 0;442 k 0 0 0')
 
 
-def audit(run, idle, invoke):
+def audit(run, idle, invoke, hold):
     log = (run / 'output.log').read_text()
     world = run.name in WORLDS
     if 'panicked' in log or 'Invalid Wheelhouse' in log or 'applied=0' in log:
@@ -27,6 +27,16 @@ def audit(run, idle, invoke):
         raise ValueError(f'Lost focus before activation in {run}')
     if any(focus.get(str(frame)) != focus['390'] for frame in range(391,400)):
         raise ValueError(f'Focus moved after stale request in {run}')
+    if hold:
+        delay = re.findall(r'^Prism holding resize rev=(\d+)$(.*?)^Prism released resize rev=\1 elapsed_us=(\d+)$',
+                           log, re.M | re.S)
+        if len(delay) != 1 or int(delay[0][2]) < 300000:
+            raise ValueError(f'Missing worker hold in {run}')
+        pending = delay[0][1]
+        ticks = re.findall(r'^Placement frame=(\d+) ', pending, re.M)
+        if '452' not in ticks or 'Mark frame=' in pending or 'Overview key opened' in pending:
+            raise ValueError(f'Stale target or no input during hold in {run}')
+        print(run.name, 'window steps during worker hold', len(ticks))
     if world:
         # Phase 5 narrows the window, phase 6 grows it. The visible subset
         # may change. Each new selection must be inside the entered branch.
@@ -74,6 +84,9 @@ def audit(run, idle, invoke):
     elif 'Overview key opened=1' not in log:
         raise ValueError(f'Failed to open the chosen workspace in {run}')
 
+    if hold:
+        return
+
     def pixels(folder):
         data = (folder / 'phase-1.ppm').read_bytes()
         header = b'P6\n1540 980\n255\n'
@@ -101,27 +114,36 @@ def main():
     parser.add_argument('root', type=Path)
     parser.add_argument('--reference', type=Path)
     parser.add_argument('--audit', action='store_true')
-    parser.add_argument('--invoke', action='store_true')
+    trial = parser.add_mutually_exclusive_group()
+    trial.add_argument('--invoke', action='store_true')
+    trial.add_argument('--hold', action='store_true', help='stall the pooled worker during a branch resize')
     args = parser.parse_args()
     if not args.audit:
         subprocess.run(['codesign', '--verify', 'build/wheelhouse'], check=True)
     for name in ('Index', 'Bubbles', 'Cost vs revenue', *WORLDS):
+        if args.hold and name not in WORLDS:
+            continue
         run, idle = args.root / name, (args.reference or args.root / 'idle') / name
         if not args.audit:
             for folder, events in [(idle, ''), (run, EVENTS)]:
-                if folder == idle and (args.reference or args.invoke):
+                if folder == idle and (args.reference or args.invoke or args.hold):
                     continue
                 if name in WORLDS and events:
                     events += ';510 k 1 0 0;575 k 1 0 0' if args.invoke else ';448 k 1 0 0'
+                    if args.hold:
+                        events += ';452 k 0 0 0'
                     events += ';600 k 0 0 0'
                 env = dict(os.environ, WH_BENCH_PLACEMENT='1', WH_SPATIAL_INPUT=events)
                 env.pop('WH_BENCH_MARK', None)
+                env.pop('WH_PRISM_HOLD_RESIZE', None)
+                if args.hold:
+                    env.update(WH_PRISM_POOL='1', WH_PRISM_HOLD_RESIZE='1')
                 if args.invoke:
                     env.update(WH_BENCH_MARK='1', WH_SPATIAL_INPUT=events.replace('400 k 0 0 0;', ''))
                 subprocess.run([sys.executable, Path(__file__).with_name('demo.py'), folder,
                                 '--check-reference', '--world', name],
                                env=env, check=True)
-        audit(run, idle, args.invoke)
+        audit(run, idle, args.invoke, args.hold)
 
 
 if __name__ == '__main__':
