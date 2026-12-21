@@ -1,0 +1,121 @@
+//! Spatial arrangements of rectangular patches. No workspace or GPU dependencies.
+use glam::{Mat4, Vec2, Vec3, Vec4};
+use std::f32::consts::PI;
+
+#[derive(Clone, Copy)]
+pub enum Surface {
+    Wall,
+    Globe,
+}
+#[derive(Clone, Copy)]
+pub struct Lens {
+    pub surface: Surface,
+    pub aspect: f32,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub zoom: f32,
+}
+impl Lens {
+    pub fn globe_transform(self) -> Mat4 {
+        let k = 2.55 * self.zoom;
+        Mat4::from_cols(Vec4::X * (k / self.aspect), Vec4::Y * k, Vec4::new(0., 0., -0.9, -1.), Vec4::new(0., 0., -0.025, 0.))
+            * Mat4::from_translation(-Vec3::Z * 3.6)
+            * Mat4::from_rotation_x(self.pitch)
+            * Mat4::from_rotation_y(-self.yaw)
+    }
+
+    /// A patch maps a centred unit quad (Y up) to homogeneous clip space.
+    pub fn patch(self, i: usize, n: usize, aspect: f32) -> Option<Mat4> {
+        if i >= n || !(aspect > 0. && self.aspect > 0. && self.zoom > 0.) {
+            return None;
+        }
+        let (p, right, up, span) = match self.surface {
+            Surface::Wall => {
+                let step = 0.52f32.min(PI * 1.23 / n as f32);
+                let limit = step * (n - 1) as f32 * 0.5;
+                let theta = step * i as f32 - limit - self.yaw.clamp(-limit, limit);
+                let (s, c) = theta.sin_cos();
+                if c <= 0.05 {
+                    return None;
+                }
+                (Vec3::new(s, self.pitch, -c), Vec3::new(c, 0., s), Vec3::Y, 1.9 * (0.5 * step).tan())
+            }
+            Surface::Globe => {
+                let y = 1. - 2. * (i as f32 + 0.5) / n as f32;
+                let theta = i as f32 * PI * (3. - 5f32.sqrt());
+                let basis = Mat4::from_rotation_x(self.pitch) * Mat4::from_rotation_y(theta - self.yaw) * Mat4::from_rotation_x(-y.asin());
+                let normal = basis.z_axis.truncate();
+                let centre = normal - Vec3::Z * 3.6;
+                if normal.dot(-centre) <= 0.02 {
+                    return None;
+                }
+                let span = (2.65 / (n as f32).sqrt()).min(1.65);
+                (centre, basis.x_axis.truncate(), basis.y_axis.truncate(), span)
+            }
+        };
+        let width = span * aspect.min(1.35) / 1.35;
+        let k = self.zoom
+            * match self.surface {
+                Surface::Wall => 1.32,
+                Surface::Globe => 2.55,
+            };
+        let clip = |v: Vec3| Vec4::new(v.x * k / self.aspect, v.y * k, -v.z * 0.9, -v.z);
+        let mut origin = clip(p);
+        origin.z -= 0.025;
+        let m = Mat4::from_cols(clip(right * width), clip(up * (width / aspect)), Vec4::Z, origin);
+        let extent = (m.x_axis.abs() + m.y_axis.abs()) * 0.5;
+        if origin.w <= extent.w + 0.03 || origin.x.abs() > origin.w + extent.x + extent.w || origin.y.abs() > origin.w + extent.y + extent.w
+        {
+            return None;
+        }
+        Some(m)
+    }
+}
+
+/// Invert the same projective transform the vertex shader receives.
+pub fn hit(m: Mat4, at: Vec2) -> Option<(Vec2, f32)> {
+    let row = |c: Vec4| c.truncate().truncate() - at * c.w;
+    let (x, y, b) = (row(m.x_axis), row(m.y_axis), -row(m.w_axis));
+    let det = x.perp_dot(y);
+    if det.abs() < 1e-8 {
+        return None;
+    }
+    let p = Vec2::new(b.perp_dot(y), x.perp_dot(b)) / det;
+    if p.abs().max_element() > 0.5 {
+        return None;
+    }
+    let w = m.x_axis.w * p.x + m.y_axis.w * p.y + m.w_axis.w;
+    (w > 0.).then_some((Vec2::new(0.5 + p.x, 0.5 - p.y), w))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn projected_picks_follow_motion() {
+        for surface in [Surface::Wall, Surface::Globe] {
+            for n in [1, 4, 16, 48, 128] {
+                let mut seen = vec![false; n];
+                for step in -36..=36 {
+                    for (i, visible) in seen.iter_mut().enumerate() {
+                        for pitch in [-1.2, 0., 1.2] {
+                            let lens = Lens { surface, aspect: 1.7, yaw: step as f32 * std::f32::consts::TAU / 72., pitch, zoom: 1. };
+                            let Some(m) = lens.patch(i, n, 1.4) else { continue };
+                            for (x, y) in [(-0.4, 0.3), (0., 0.), (0.2, -0.4)] {
+                                let p = m * Vec4::new(x, y, 0., 1.);
+                                let ndc = p.truncate().truncate() / p.w;
+                                if ndc.abs().max_element() > 1. {
+                                    continue;
+                                }
+                                let (uv, depth) = hit(m, ndc).unwrap();
+                                assert!(uv.distance(Vec2::new(x + 0.5, 0.5 - y)) < 0.001 && (depth - p.w).abs() < 0.001);
+                                *visible = true;
+                            }
+                        }
+                    }
+                }
+                assert!(seen.iter().all(|x| *x));
+            }
+        }
+    }
+}

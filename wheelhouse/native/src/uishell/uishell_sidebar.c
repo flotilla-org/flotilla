@@ -380,6 +380,30 @@ struct UIShell_SidebarState
   // or panning): whether the press has become one, what it moves, from
   // where, and its speed (scene units a millisecond) at the last move.
   // What's let go of while moving glides on, slowing.
+#if WH_PRISM
+  void *prism;
+  R_Handle prism_image, lens_atlas;
+  U32 lens_mode, world_image_mode;
+  F32 world_yaw,world_pitch,world_zoom,world_focus;
+  U64 world_target,world_branch,world_previous;
+  F32 world_blend;
+  F64 world_ms;
+  B32 lens_enabled, lens_init;
+  B32 adjust_open, adjust_init, adjust_saved;
+  B32 book_active, book_workspace;
+  U32 book_menu;
+  U64 book_level;
+  U32 book_pending;
+  U64 book_row, book_first, book_local;
+  U32 adjust_outer, adjust_inner, adjust_detail;
+  U64 adjust_group, book_page, group_page;
+  B32 nested_globe;
+  B32 adjust_pinned;
+  F32 lens_yaw, lens_pitch, lens_zoom;
+  Vec2F32 lens_drag;
+  B32 prism_disabled, prism_trace;
+  U64 prism_pending_since;
+#endif
   F64 overview_clock_ms;
   U64 overview_clock_frame;
   B32 overview_toggle_seen;
@@ -709,6 +733,16 @@ uishell_sidebar_release(UIShell_SidebarState *state)
 {
   if(state != 0)
   {
+#if WH_PRISM
+    if(!r_handle_match(state->lens_atlas,r_handle_zero())) { r_tex2d_release(state->lens_atlas); }
+    if(state->prism)
+    {
+      extern void wh_prism_free(void *);
+      wh_prism_free(state->prism);
+      if(!r_handle_match(state->prism_image,r_handle_zero())) { r_tex2d_release(state->prism_image); }
+      state->prism = 0;
+    }
+#endif
     // What the window's sidebar holds is saved before its core goes.
     if(state->window && state->core)
     {

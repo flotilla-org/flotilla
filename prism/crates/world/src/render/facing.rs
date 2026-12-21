@@ -1,0 +1,256 @@
+//! Camera-independent depth and radiance for the two facing flanks and the sea.
+use super::*;
+
+use crate::FacingPair;
+use std::mem::offset_of;
+
+pub(super) struct Capture {
+    pair: FacingPair,
+    color: TextureView,
+    frame: Buffer,
+    primary: Vec<BindGroup>,
+    pub(super) alternate: Vec<BindGroup>,
+}
+
+impl Capture {
+    pub(super) fn invalidate_tables(&mut self) {
+        self.primary.clear();
+        self.alternate.clear();
+    }
+}
+
+pub(super) struct Bindings<'a> {
+    pub(super) ranges: &'a [Vec<(u32, u32, usize)>; 2],
+    pub(super) extras: &'a [Capture],
+    pub(super) lighting: &'a shadows::Lighting<'a>,
+}
+
+impl Bindings<'_> {
+    pub(super) fn bind(&self, r: &mut RenderPass<'_>, pass: &Pass, owner: usize) {
+        let group = match (owner, pass.shadow_group) {
+            (0, _) | (_, None) => self.lighting.group(pass),
+            (_, Some(i)) => {
+                let capture = &self.extras[owner - 1];
+                if self.lighting.groups.is_empty() {
+                    &capture.primary[i]
+                } else {
+                    &capture.alternate[i]
+                }
+            }
+        };
+        r.set_bind_group(0, group, &[]);
+    }
+
+    // Dynamic fittings and CPU-expanded kits can occupy disjoint ranges.
+    // Preserve submission order, including overlapping transparent surfaces.
+    pub(super) fn draw(
+        &self,
+        r: &mut RenderPass<'_>,
+        pass: &Pass,
+        glass: bool,
+        range: std::ops::Range<u32>,
+    ) {
+        let mut start = range.start;
+        for &(lo, hi, owner) in &self.ranges[glass as usize] {
+            if lo >= range.end {
+                break;
+            }
+            if hi <= start {
+                continue;
+            }
+            if lo > start {
+                r.draw_indexed(start..lo, 0, 0..1);
+            }
+            self.bind(r, pass, owner);
+            r.draw_indexed(start.max(lo)..hi.min(range.end), 0, 0..1);
+            self.bind(r, pass, 0);
+            start = hi;
+        }
+        if start < range.end {
+            r.draw_indexed(start..range.end, 0, 0..1);
+        }
+    }
+}
+
+impl Renderer {
+    /// One 640-square flank view above a 640-square sea view per pair.
+    /// Rebind only when crossing between an empty and a populated scene.
+    pub(super) fn resize_facing(&mut self, d: &Device, active: bool) -> bool {
+        if active == self.facing_depth.is_some() {
+            return false;
+        }
+        self.facing_color = if active {
+            texture(d, 640, 1280, HDR)
+        } else {
+            texture(d, 1, 1, HDR)
+        };
+        self.facing_depth = active.then(|| attachment(d, 640, 1280, DEPTH, 1));
+        true
+    }
+
+    pub(super) fn prepare_pairs(&mut self, d: &Device, q: &Queue, mesh: &Mesh) {
+        for ranges in &mut self.pair_ranges {
+            ranges.clear();
+        }
+        self.extra_pairs
+            .truncate(mesh.pairs.len().saturating_sub(1));
+        for (i, pair) in mesh.pairs.iter().skip(1).enumerate() {
+            if self.extra_pairs.len() == i {
+                self.extra_pairs.push(Capture {
+                    pair: *pair,
+                    frame: buffer(d, size_of::<Frame>() as u64, BufferUsages::UNIFORM),
+                    color: texture(d, 640, 1280, HDR),
+                    primary: Vec::new(),
+                    alternate: Vec::new(),
+                });
+            }
+            for [lo, hi] in pair.spans {
+                if hi > lo {
+                    self.pair_ranges[0].push((lo, hi, i + 1));
+                }
+            }
+            let [lo, hi] = pair.glass;
+            if hi > lo {
+                self.pair_ranges[1].push((lo, hi, i + 1));
+            }
+            let slot = &mut self.extra_pairs[i];
+            slot.pair = *pair;
+            let values = [pair.centers[0], pair.centers[1], pair.lateral];
+            q.write_buffer(
+                &slot.frame,
+                offset_of!(Frame, centers) as u64,
+                bytemuck::cast_slice(&values),
+            );
+        }
+        for ranges in &mut self.pair_ranges {
+            ranges.sort_unstable();
+        }
+    }
+
+    // Copy the final lens (including GPU camera corrections) around the
+    // pair-specific probe data. The ordinary one-pair path does no copies.
+    pub(super) fn sync_pairs(&mut self, d: &Device, e: &mut CommandEncoder, alternate: bool) {
+        let before = offset_of!(Frame, centers) as u64;
+        let after = offset_of!(Frame, livery) as u64;
+        for slot in &mut self.extra_pairs {
+            e.copy_buffer_to_buffer(&self.frame, 0, &slot.frame, 0, before);
+            e.copy_buffer_to_buffer(
+                &self.frame,
+                after,
+                &slot.frame,
+                after,
+                size_of::<Frame>() as u64 - after,
+            );
+            let (map, groups) = if alternate {
+                (
+                    &self.shadows.alternate.as_ref().unwrap().0,
+                    &mut slot.alternate,
+                )
+            } else {
+                (&self.map, &mut slot.primary)
+            };
+            if groups.is_empty() {
+                let entries = bindings(
+                    &slot.frame,
+                    map,
+                    &self.sampler,
+                    &slot.color,
+                    &self.facing_filter,
+                    &self.strips,
+                    &self.road_vehicles,
+                    #[cfg(feature = "equipment")]
+                    &self.receivers,
+                );
+                for (layout, count) in &self.shadow_layouts {
+                    groups.push(d.create_bind_group(&BindGroupDescriptor {
+                        label: Some("Prism local facing camera"),
+                        layout,
+                        entries: &entries[..*count],
+                    }));
+                }
+            }
+        }
+    }
+
+    pub(super) fn capture_surfaces(
+        &self,
+        e: &mut CommandEncoder,
+        water: [u32; 2],
+        faces: &Bindings<'_>,
+    ) {
+        for owner in 0..=self.extra_pairs.len() {
+            let (pair, color) = if owner == 0 {
+                (&self.pair, &self.facing_color)
+            } else {
+                let slot = &self.extra_pairs[owner - 1];
+                (&slot.pair, &slot.color)
+            };
+            let mut r = e.begin_render_pass(&RenderPassDescriptor {
+                label: Some("Prism facing surfaces"),
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view: color,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: Operations {
+                        load: LoadOp::Clear(Color::TRANSPARENT),
+                        store: StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                    view: self.facing_depth.as_ref().expect("prepared capture depth"),
+                    depth_ops: Some(Operations {
+                        load: LoadOp::Clear(1.),
+                        store: StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            r.set_pipeline(&self.facing.pipeline);
+            faces.bind(&mut r, &self.facing, owner);
+            r.set_vertex_buffer(1, self.offsets.slice(..));
+            if pair.lateral[3] < 0. {
+                r.set_viewport(0., 640., 640., 640., 0., 1.);
+                r.set_vertex_buffer(0, self.vertices.slice(..));
+                r.set_index_buffer(self.indices.slice(..), IndexFormat::Uint32);
+                r.draw_indexed(water[0]..water[1], 0, 0..1);
+                if pair.centers[0][3] == 0. {
+                    continue;
+                }
+            }
+            r.set_viewport(0., 0., 640., 640., 0., 1.);
+            self.parts.draw_flanks(&mut r, false, owner);
+            self.parts.draw_flanks(&mut r, true, owner);
+            r.set_vertex_buffer(0, self.vertices.slice(..));
+            r.set_index_buffer(self.indices.slice(..), IndexFormat::Uint32);
+            for [start, end] in pair.spans {
+                if end > start {
+                    r.draw_indexed(start..end, 0, 0..1);
+                }
+            }
+            let [lo, hi] = pair.glass;
+            if hi > lo {
+                r.set_index_buffer(self.glazing.slice(..), IndexFormat::Uint32);
+                r.draw_indexed(lo..hi, 0, 0..1);
+            }
+        }
+    }
+}
+
+#[cfg(all(test, feature = "performance"))]
+impl Renderer {
+    pub(crate) fn check_facing_targets(&self, count: usize) {
+        let size = self.facing_color.texture().size();
+        assert_eq!(self.extra_pairs.len(), count.saturating_sub(1));
+        if count == 0 {
+            assert_eq!((size.width, size.height), (1, 1));
+            assert!(self.facing_depth.is_none());
+        } else {
+            assert_eq!((size.width, size.height), (640, 1280));
+            assert_eq!(self.facing_depth.as_ref().unwrap().texture().size(), size);
+            for capture in &self.extra_pairs {
+                assert_eq!(capture.color.texture().size(), size);
+            }
+        }
+    }
+}

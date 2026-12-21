@@ -3,6 +3,30 @@
 
 // Deterministic rendering workload; this intentionally bypasses PTY/VT parsing.
 // Replay enters at the same render-update consumer as a live Cleat terminal.
+// Inspect the actual build before the shell restores the last presented
+// surface versions for windows without a drawable (including startup).
+internal void
+uishell_overview_benchmark_admission(RD_WindowState *ws)
+{
+  UIShell_OverviewBenchmark *b = &uishell_overview_benchmark;
+  if(!b->enabled || !b->initialized) { return; }
+  for(U64 i = 0; i < ws->workspace_surface_entry_count; i += 1)
+  {
+    RD_WorkspaceSurfaceEntry *entry = &ws->workspace_surface_entries[i];
+    if(entry->full_res || entry->composite)
+    {
+      RD_SurfaceCacheNode *node = rd_window_surface_node_lookup(ws, entry->box_key);
+      if(entry->defer_render || node == 0 || node->rendered_hash == 0 ||
+         node->workspace_content_version != entry->content_version_accum)
+      {
+        fprintf(stderr, "selected workspace missed render admission at frame %u (ready=%d, deferred=%d)\n",
+                b->frame, ws->render_ready, entry->defer_render);
+        abort_self(2);
+      }
+    }
+  }
+}
+
 internal void
 uishell_overview_benchmark_init(CmdLine *cmd)
 {
@@ -10,8 +34,8 @@ uishell_overview_benchmark_init(CmdLine *cmd)
   b->directory = cmd_line_string(cmd, str8_lit("overview_benchmark"));
   if(b->directory.size == 0) { return; }
   b->count = (U32)u64_from_str8(cmd_line_string(cmd, str8_lit("overview_benchmark_count")), 10);
-  if(b->count != 1 && b->count != 16 && b->count != 48)
-  { fprintf(stderr, "overview benchmark count must be 1, 16 or 48\n"); abort_self(2); }
+  if(b->count != 1 && b->count != 16 && b->count != 32 && b->count != 48 && b->count != 111)
+  { fprintf(stderr, "overview benchmark count must be 1, 16, 32, 48 or 111\n"); abort_self(2); }
 #if !OS_MAC
   fprintf(stderr, "overview benchmark native resize currently requires macOS\n");
   abort_self(2);
@@ -32,8 +56,11 @@ uishell_overview_benchmark_init(CmdLine *cmd)
   uishell_terminal_metrics = &b->terminal_metrics;
   rd_state->frame_replay.fixed_dt = b->interactive ? 0 : 1.f/60.f;
   rd_state->frame_replay.suppress_input = !b->interactive;
+  rd_state->frame_replay.inspect_window = uishell_overview_benchmark_admission;
   rd_state->frame_replay.prepare_window = uishell_overview_benchmark_window;
-  b->phase_frames = 30;
+  // A cold renderer may still be compiling pipelines when a short replay ends.
+  U64 frames = u64_from_str8(cmd_line_string(cmd, str8_lit("overview_benchmark_phase_frames")), 10);
+  b->phase_frames = !b->interactive && frames >= 30 && frames <= 600 ? (U32)frames : 30;
   b->screenshots = !cmd_line_has_flag(cmd, str8_lit("overview_benchmark_no_screenshots"));
   String8 path = push_str8f(rd_state->arena, "%S/frames.csv", b->directory);
   b->metrics = fopen((char *)path.str, "w");
@@ -77,7 +104,7 @@ uishell_overview_benchmark_window(RD_WindowState *ws)
     ws->root_controlled_split_initialized = 1;
     ws->root_controlled_split_selected_workspace_id = b->owners[0];
     b->initialized = 1;
-    if(b->live) { ws->workspace_zoom_open = 1; }
+    if(b->live || (b->interactive && getenv("WH_PROTOTYPE_FLEET"))) { ws->workspace_zoom_open = 1; }
   }
   if(b->live && b->live_transitions)
   {
@@ -98,6 +125,32 @@ uishell_overview_benchmark_window(RD_WindowState *ws)
     }
   }
   if(b->interactive) { return; }
+#if WH_PRISM
+  // Optional input replay in the isolated benchmark only. Frame, kind, x, y, scroll.
+  char *events=getenv("WH_SPATIAL_INPUT");
+  if(events)
+  {
+    rd_state->frame_replay.inject_input=1;
+    rd_state->frame_replay.events=(UI_EventList){0};
+    while(events && *events)
+    {
+      unsigned frame; char kind; float x,y,dy;
+      if(sscanf(events,"%u %c %f %f %f",&frame,&kind,&x,&y,&dy)!=5) {abort_self(2);}
+      if(b->frame==frame)
+      {
+        rd_state->frame_replay.mouse=v2f32(x,y);
+        UI_Event event={.pos=v2f32(x,y),.timestamp_us=1000000+frame*16667};
+        if(kind=='s'){event.kind=UI_EventKind_Scroll;event.delta_2f32.y=dy;}
+        else if(kind=='z'){event.kind=UI_EventKind_Magnify;event.delta_2f32.x=dy;}
+        else if(kind=='m'){event.kind=UI_EventKind_MouseMove;}
+        else { event.kind=kind=='p'?UI_EventKind_Press:UI_EventKind_Release;event.key=WM_Key_LeftMouseButton; }
+        ui_event_list_push(rd_frame_arena(),&rd_state->frame_replay.events,&event);
+      }
+      events=strchr(events,';');
+      if(events) {events++;}
+    }
+  }
+#endif
   if(b->interrupt)
   {
     if(b->frame == 32 || b->frame == 36)
@@ -235,21 +288,13 @@ uishell_overview_benchmark_end(void)
     if(b->interactive) { fclose(b->metrics); b->metrics = 0; b->enabled = 0; return; }
     fprintf(stderr, "benchmark window lost\n"); abort_self(2);
   }
-  B32 pending[48] = {0};
-  // Selected/expanding workspaces must never wait behind the preview queue.
+  B32 pending[111] = {0};
   for(U64 i = 0; i < ws->workspace_surface_entry_count; i += 1)
   {
     RD_WorkspaceSurfaceEntry *entry = &ws->workspace_surface_entries[i];
     for(U32 j = 0; j < b->count; j += 1)
     {
       if(b->owners[j] == entry->workspace_id) { pending[j] = entry->defer_render; break; }
-    }
-    if(entry->full_res || entry->composite)
-    {
-      RD_SurfaceCacheNode *node = rd_window_surface_node_lookup(ws, entry->box_key);
-      if(entry->defer_render || node == 0 || node->rendered_hash == 0 ||
-         node->workspace_content_version != entry->content_version_accum)
-      { fprintf(stderr, "selected workspace missed render admission at frame %u\n", b->frame); abort_self(2); }
     }
   }
   for(U32 i = 0; i < b->count; i += 1)
@@ -332,7 +377,16 @@ uishell_overview_benchmark_end(void)
     B32 drained = live_final_count == b->count && b->terminal_metrics.deferred == 0 &&
                   b->shell_metrics.surface_deferred == 0 && b->terminal_metrics.snapshot_deferred == 0 &&
                   b->terminal_metrics.updates == 0 && b->terminal_metrics.rebuilds == 0 && b->shell_metrics.surface_admissions == 0;
+    // A final update can leave the app idle before the capture gets a
+    // drawable. Only the screenshot run requests extra presentation ticks.
+    drained = drained && ws->render_ready;
     if(drained) { phase = 6; }
+    else if(live_final_count == b->count && !(b->live_checkpoint_mask & (1u<<6)) &&
+            b->drain_requests < 2 + (b->count+3)/4)
+    {
+      b->drain_requests += 1;
+      rd_request_frame();
+    }
     phase_checkpoint = !(b->live_checkpoint_mask & (1u << phase)) &&
                        (drained || now_time_us()-b->start_us >= (2*phase+1)*1000000ull);
     if(phase_checkpoint) { b->live_checkpoint_mask |= 1u << phase; }

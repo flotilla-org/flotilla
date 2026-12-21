@@ -1,0 +1,148 @@
+use super::*;
+use crate::{block_on, Grade, Livery, Sun};
+use glam::vec3;
+
+#[test]
+#[ignore = "requires Metal"]
+fn transition_pixels() -> Result<(), Box<dyn std::error::Error>> {
+    let adapter = block_on(Instance::default().request_adapter(&Default::default()))?;
+    let (d, q) = block_on(adapter.request_device(&Default::default()))?;
+    let format = TextureFormat::Rgba8UnormSrgb;
+    let mut renderer = Renderer::new(&d, format);
+    renderer.grade = Grade::Stock;
+    renderer.livery = Livery::default();
+    let mut mesh = Mesh::default();
+    for (x, z) in [(-2., -2.), (-2., 2.), (2., 2.), (2., -2.)] {
+        mesh.vertex(
+            vec3(x, 0., z),
+            Vec3::Y,
+            vec3(x, z, 0xfac204u32 as f32),
+            0.35,
+            0.,
+            20.,
+        );
+    }
+    mesh.indices.extend([0, 1, 2, 2, 3, 0]);
+    let sun = Sun {
+        direction: vec3(-0.5, 0.8, 0.1).normalize(),
+        time: 1.,
+        speed: 0.,
+        shaft: [0.; 4],
+        bend: Default::default(),
+    };
+    let cam = Camera {
+        eye: vec3(0., 3., -2.),
+        target: Vec3::ZERO,
+        fov_y: 0.9,
+    };
+    let single = Composition::Single {
+        camera: cam,
+        original: false,
+    };
+    let reveal = |shape, incoming| Composition::Reveal {
+        cameras: [cam; 2],
+        shape,
+        incoming,
+        anchor: None,
+    };
+    let wipe = |incoming| Composition::Handoff {
+        cameras: [cam; 2],
+        incoming,
+    };
+    let paint = "ef1827/gloss,stock".parse::<Livery>()?.panels();
+    for [w, h] in [[321u32, 191], [191, 321]] {
+        let size = Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        };
+        let tex = d.create_texture(&TextureDescriptor {
+            label: None,
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format,
+            usage: TextureUsages::COPY_SRC | TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let target = tex.create_view(&Default::default());
+        let stride = (w * 4).next_multiple_of(256);
+        let read = d.create_buffer(&BufferDescriptor {
+            label: None,
+            size: (stride * h) as u64,
+            usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut baseline = vec![];
+        for fresh in [true, false] {
+            renderer.force_fresh = fresh;
+            renderer.finishes = Default::default();
+            let mut e = d.create_command_encoder(&Default::default());
+            renderer.prepare(&d, &q, &mut e, &mesh, sun);
+            q.submit([e.finish()]);
+            for (i, layout) in [
+                single,
+                single,
+                reveal(Aperture::Iris, 0.33),
+                reveal(Aperture::Star, 0.6),
+                wipe(0.32),
+                wipe(0.8),
+                single,
+                single,
+                single,
+                wipe(0.28),
+                single,
+                Composition::Split([cam; 2]),
+                single,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let before = renderer.resolved_reuses();
+                match i {
+                    1 => renderer.finishes[0].grading = Some(Grade::Silver.uniform()),
+                    7 => renderer.finishes[0].panels = paint,
+                    9 => renderer.finishes = Default::default(),
+                    _ => {}
+                }
+                let mut e = d.create_command_encoder(&Default::default());
+                assert!(renderer.compose(&d, &q, &mut e, &target, [w, h], None, layout));
+                e.copy_texture_to_buffer(
+                    tex.as_image_copy(),
+                    TexelCopyBufferInfo {
+                        buffer: &read,
+                        layout: TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(stride),
+                            rows_per_image: None,
+                        },
+                    },
+                    size,
+                );
+                q.submit([e.finish()]);
+                read.slice(..).map_async(MapMode::Read, |r| r.unwrap());
+                d.poll(PollType::wait_indefinitely())?;
+                let pixels = read.slice(..).get_mapped_range()?.to_vec();
+                read.unmap();
+                if fresh {
+                    if matches!(i, 1 | 2 | 3 | 7) {
+                        assert!(pixels != baseline[i - 1], "invisible change at {i}");
+                    }
+                    baseline.push(pixels);
+                } else {
+                    let hits = renderer.resolved_reuses() - before;
+                    eprintln!("{w} frame {i} reuses {hits}");
+                    assert!(pixels == baseline[i], "pixel mismatch {w} frame {i}");
+                    match i {
+                        0 | 7 | 10 => assert_eq!(hits, 0),
+                        1 | 6 | 8 => assert_eq!(hits, 1),
+                        2..=5 => assert_eq!(hits, 2),
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}

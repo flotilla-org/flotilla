@@ -6,11 +6,15 @@
       "levels": [
         {
           "by": "project",
-          "profile": "Rows"
+          "profile": "Rows",
+          "many": "each",
+          "none": "overflow"
         },
         {
           "by": "convoy",
-          "profile": "Strip"
+          "profile": "Strip",
+          "many": "each",
+          "none": "overflow"
         }
       ],
       "members": "Strip",
@@ -21,7 +25,9 @@
       "levels": [
         {
           "by": "host",
-          "profile": "Grid"
+          "profile": "Grid",
+          "many": "each",
+          "none": "overflow"
         }
       ],
       "members": "Grid",
@@ -34,11 +40,15 @@
       "levels": [
         {
           "by": "host",
-          "profile": "Rows"
+          "profile": "Rows",
+          "many": "each",
+          "none": "overflow"
         },
         {
           "by": "convoy",
-          "profile": "Strip"
+          "profile": "Strip",
+          "many": "each",
+          "none": "overflow"
         }
       ],
       "members": "Strip",
@@ -51,11 +61,15 @@
       "levels": [
         {
           "by": "project",
-          "profile": "Cost vs revenue"
+          "profile": "Cost vs revenue",
+          "many": "each",
+          "none": "overflow"
         },
         {
           "by": "convoy",
-          "profile": "Globe"
+          "profile": "Globe",
+          "many": "each",
+          "none": "overflow"
         }
       ],
       "members": "Globe",
@@ -66,11 +80,15 @@
       "levels": [
         {
           "by": "project",
-          "profile": "Index"
+          "profile": "Index",
+          "many": "each",
+          "none": "overflow"
         },
         {
           "by": "convoy",
-          "profile": "Strip"
+          "profile": "Strip",
+          "many": "each",
+          "none": "overflow"
         }
       ],
       "members": "Strip",
@@ -82,11 +100,14 @@
         {
           "by": "spend",
           "none": "hide",
-          "profile": "Grid"
+          "profile": "Grid",
+          "many": "each"
         },
         {
           "by": "project",
-          "profile": "Grid"
+          "profile": "Grid",
+          "many": "each",
+          "none": "overflow"
         }
       ],
       "members": "Grid",
