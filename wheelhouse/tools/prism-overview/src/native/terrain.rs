@@ -128,7 +128,9 @@ mod tests {
         assert_eq!(mesh.vertices, other.vertices);
         assert_eq!(mesh.indices, other.indices);
         assert!(mesh.vertices.len() > W * H);
-        for t in mesh.indices.chunks_exact(3) {
+        let (triangles, trailing) = mesh.indices.as_chunks::<3>();
+        assert!(trailing.is_empty());
+        for t in triangles {
             let p = |i: usize| Vec3::from_slice(&mesh.vertices[t[i] as usize].position);
             assert!((p(1) - p(0)).cross(p(2) - p(0)).y > 0.);
         }
