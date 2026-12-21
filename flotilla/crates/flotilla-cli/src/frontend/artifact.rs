@@ -130,7 +130,16 @@ async fn crew_artifact(
             }
         }
         ArtifactSubCommand::Get { reference, output } => {
+            // Relative to the crew's shell, not the session's directory the daemon would join.
             let path = output.clone().unwrap_or_else(|| default_output(reference));
+            let path = if path.is_absolute() {
+                path
+            } else {
+                match std::env::current_dir() {
+                    Ok(cwd) => cwd.join(path),
+                    Err(error) => return Some(Err(error.to_string())),
+                }
+            };
             seated(cli, seat, true).await.and_then(|seat| crew_verbs::artifact_get(&seat, reference, &path))
         }
     };
