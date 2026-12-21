@@ -38,6 +38,7 @@ run: copies TREE (a Buck symlinked_dir of tree files) into a fresh directory,
 """
 import argparse
 import http.server
+import json
 import os
 import shutil
 import subprocess
@@ -138,38 +139,69 @@ def link_tree(src, dst):
 
 
 def install(args):
-    out = os.path.abspath(args.out)
-    with tempfile.TemporaryDirectory() as temp:
+    # The store beside it (hard links need the same file system); the
+    # project installed outside buck-out (see WORKSPACE_LINKS), then copied in.
+    with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory(prefix="node-install-", dir=OUTSIDE) as project:
         env = environment(args, temp)
         writable_store = os.path.join(temp, "store")
         link_tree(os.path.abspath(args.store), writable_store)
+        out = os.path.join(project, "project")
         copy_lockfile_dir(args.lockfile, out)
         pnpm(env, out, "install", "--offline", "--frozen-lockfile", "--store-dir", writable_store)
+        keep_node_modules(out)
+        shutil.copytree(out, os.path.abspath(args.out), symlinks=True)
+
+
+def keep_node_modules(out):
     # Leave only the node_modules directories.
     for dirpath, dirs, files in os.walk(out):
         if "node_modules" in dirs:
             dirs.remove("node_modules")
         for name in files:
             os.remove(os.path.join(dirpath, name))
+    # A workspace package's link points back up into this directory (a
+    # consumer's link to the package that contains it is a loop), and a loop
+    # in buck-out breaks Buck's file watcher. Record the links instead; `run`
+    # makes them in its own tree, outside buck-out.
+    links = {}
+    for dirpath, dirs, _ in os.walk(out):
+        for name in list(dirs):
+            path = os.path.join(dirpath, name)
+            if not os.path.islink(path):
+                continue
+            dirs.remove(name)
+            rel = os.path.relpath(os.path.realpath(path), os.path.realpath(out))
+            if not rel.startswith("..") and "node_modules" not in rel.split(os.sep):
+                # .pnpm/node_modules's hoisted copies (only for packages that
+                # import what they never declared) are dropped.
+                link = os.path.relpath(path, out)
+                if ".pnpm" not in link.split(os.sep):
+                    links[link] = rel
+                os.remove(path)
+    with open(os.path.join(out, WORKSPACE_LINKS), "w") as f:
+        json.dump(links, f, indent=1, sort_keys=True)
 
 
-def link_entries(src, dest, modules, project):
-    """Link each entry of the installed node_modules `src` from `dest`. A
-    workspace package's link points into the install's own directory, where
-    there is no package; it is pointed at the working copy instead."""
+# Where actions lay out a project: outside buck-out, where Buck points TMPDIR
+# for builds, since a workspace package's link is a loop and a loop under
+# buck-out trips Buck's file watcher for every command on the daemon.
+OUTSIDE = "/tmp" if os.path.isdir("/tmp") else None
+
+# The install's record of its workspace packages' links: link path to
+# package directory, both relative to the lockfile's directory.
+WORKSPACE_LINKS = "workspace-links.json"
+
+
+def link_entries(src, dest):
+    """Link each entry of the installed node_modules `src` from `dest`, a
+    directory of the tree's own, so tools may write caches into it."""
     os.makedirs(dest, exist_ok=True)
     for entry in os.listdir(src):
         path = os.path.join(src, entry)
         if entry.startswith("@") and not os.path.islink(path):
-            link_entries(path, os.path.join(dest, entry), modules, project)
-            continue
-        target = path
-        if os.path.islink(path):
-            resolved = os.path.normpath(os.path.join(os.path.dirname(path), os.readlink(path)))
-            rel = os.path.relpath(resolved, modules)
-            if not rel.startswith("..") and "node_modules" not in rel.split(os.sep):
-                target = os.path.join(project, rel)
-        os.symlink(target, os.path.join(dest, entry))
+            link_entries(path, os.path.join(dest, entry))
+        else:
+            os.symlink(path, os.path.join(dest, entry))
 
 
 def copy_over(src, dst):
@@ -177,7 +209,9 @@ def copy_over(src, dst):
 
 
 def run(args):
-    work = tempfile.mkdtemp(prefix="node-run-")
+    # Outside buck-out (Buck points TMPDIR into it for builds): a workspace
+    # package's link is a loop, which Buck's file watcher trips over.
+    work = tempfile.mkdtemp(prefix="node-run-", dir=OUTSIDE)
     try:
         env = environment(args, os.path.join(work, ".tmp"))
         tree = os.path.join(work, "tree")
@@ -193,8 +227,14 @@ def run(args):
                     # A directory of links to the installed entries, so that
                     # tools writing caches into node_modules (vite's .vite)
                     # write here rather than into Buck's output.
-                    link_entries(os.path.join(dirpath, "node_modules"), dest, modules, os.path.join(tree, args.lockfile_dir))
+                    link_entries(os.path.join(dirpath, "node_modules"), dest)
                     dirs.remove("node_modules")
+            project = os.path.join(tree, args.lockfile_dir)
+            with open(os.path.join(modules, WORKSPACE_LINKS)) as f:
+                for link, package in json.load(f).items():
+                    link = os.path.join(project, link)
+                    os.makedirs(os.path.dirname(link), exist_ok=True)
+                    os.symlink(os.path.relpath(os.path.join(project, package), os.path.dirname(link)), link)
         for overlay in args.overlay:
             sub, _, src = overlay.partition("=")
             copy_over(os.path.abspath(src), os.path.join(tree, sub))
