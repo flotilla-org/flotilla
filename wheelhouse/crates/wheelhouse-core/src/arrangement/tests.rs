@@ -112,7 +112,9 @@ fn edits_keep_their_promises(tc: TestCase) {
             }
         }
         match &edit {
-            Edit::DetachTab { tab } => assert!(out.removed.is_empty() && left == [*tab].repeat(out.applied as usize), "{what}"),
+            Edit::DetachTab { tab } | Edit::CloseTab { tab, keep_view: true } => {
+                assert!(out.removed.is_empty() && left == [*tab].repeat(out.applied as usize), "{what}")
+            }
             Edit::Readdress { .. } => assert!(out.removed.is_empty(), "{what}"),
             _ => assert_eq!(out.removed, left, "removed: {what}"),
         }
@@ -851,6 +853,9 @@ fn intents_have_stable_distinct_names() {
         Intent::ReorderPanel { owner: o, panel: p, after: None },
         Intent::ResizePanel { owner: o, panel: p, delta: 0.0, floor: 0.0 },
         Intent::EqualizePanel { owner: o, panel: p },
+        Intent::CycleTab { owner: o, panel: p, forward: true },
+        Intent::ShiftTab { owner: o, tab: "text#1".to_string(), forward: true },
+        Intent::RotateColumns { owner: o, panel: p },
     ];
     let names: Vec<&str> = intents.iter().map(Intent::name).collect();
     assert_eq!(
@@ -864,7 +869,10 @@ fn intents_have_stable_distinct_names() {
             "close-panel",
             "reorder-panel",
             "resize-panel",
-            "equalize-panel"
+            "equalize-panel",
+            "cycle-tab",
+            "shift-tab",
+            "rotate-columns"
         ]
     );
     assert!(intents.iter().all(|i| i.owner() == o));
@@ -891,4 +899,124 @@ fn close_tab_closes_an_emptied_unnamed_panel() {
     let out = apply_intent(&mut single.a, &Intent::CloseTab { owner: owner(), tab: only }, None, &hide).outcome;
     assert!(out.applied && out.heir.is_none() && root(&single.a).tabs.is_empty(), "the root stays");
     valid(&f.a);
+}
+
+// ---------------------------------------------------------------------------
+// The tab rules against the C they replaced (reference.rs)
+
+/// A grown valid arrangement, a leaf with a tab, the tab (selected there
+/// when the draw says so), and random tabs hidden.
+fn with_tab_hidden(tc: &TestCase) -> Option<(Arrangement<Tab>, PanelId, Tab, Vec<Tab>)> {
+    let (mut a, panel, tab) = with_a_tab(tc)?;
+    if tc.draw(gs::booleans()) {
+        assert!(apply(&mut a, &Edit::Select { panel, tab: Some(tab) }, &|_| false).applied);
+    }
+    let hidden = super::generate::draw_hidden(tc, &a);
+    Some((a, panel, tab, hidden))
+}
+
+/// Closing a tab selects what close_tab did: the next tab shown, else the
+/// nearest shown before it, when the tab was selected; otherwise the
+/// selection stays. Keeping the View changes only whether it is removed.
+#[hegel::test(test_cases = 400)]
+fn closing_a_tab_selects_what_close_tab_did(tc: TestCase) {
+    let Some((mut a, panel, tab, hidden)) = with_tab_hidden(&tc) else { return };
+    let hide = |t: &Tab| hidden.contains(t);
+    let before = a.panel(panel).expect("there").clone();
+    let expected = if before.selected == Some(tab) { reference::close_tab(&before, &tab, &hide) } else { before.selected };
+    let keep_view = tc.draw(gs::booleans());
+    let out = apply(&mut a, &Edit::CloseTab { tab, keep_view }, &hide);
+    assert!(out.applied);
+    assert_eq!(a.panel(panel).expect("kept").selected, expected, "closing {tab} of {before:?} hiding {hidden:?}");
+    assert_eq!(out.removed, if keep_view { vec![] } else { vec![tab] });
+}
+
+/// close-tab follows the same rule when its panel stays.
+#[hegel::test(test_cases = 200)]
+fn the_close_tab_intent_selects_what_close_tab_did(tc: TestCase) {
+    let Some((mut a, panel, tab, hidden)) = with_tab_hidden(&tc) else { return };
+    let hide = |t: &Tab| hidden.contains(t);
+    let before = a.panel(panel).expect("there").clone();
+    let expected = if before.selected == Some(tab) { reference::close_tab(&before, &tab, &hide) } else { before.selected };
+    assert!(apply_intent(&mut a, &Intent::CloseTab { owner: owner(), tab }, None, &hide).outcome.applied);
+    if let Some(p) = a.panel(panel) {
+        assert_eq!(p.selected, expected);
+    }
+}
+
+/// Closing a local section's View chose the next tab, else the previous,
+/// ignoring the project filter: the same tab as the one rule whenever
+/// nothing is hidden, as nothing in a sidebar dock is.
+#[hegel::test(test_cases = 300)]
+fn the_local_section_close_is_the_one_rule_when_nothing_is_hidden(tc: TestCase) {
+    let Some((a, panel, tab, _)) = with_tab_hidden(&tc) else { return };
+    let p = a.panel(panel).expect("there");
+    if p.selected == Some(tab) {
+        assert_eq!(p.successor(&tab, &|_| false).copied(), reference::local_section_close(p, &tab));
+    }
+}
+
+/// The workspace store chose the previous tab first, where the one rule
+/// takes the next: an intended difference (#5058), so that every close
+/// selects alike. They agree only when the tab closed is at an end.
+#[hegel::test(test_cases = 300)]
+fn the_store_chose_the_previous_tab_first(tc: TestCase) {
+    let Some((a, panel, tab, _)) = with_tab_hidden(&tc) else { return };
+    let p = a.panel(panel).expect("there");
+    if p.selected != Some(tab) {
+        return;
+    }
+    let at_an_end = p.tabs.first() == Some(&tab) || p.tabs.last() == Some(&tab);
+    assert_eq!(p.successor(&tab, &|_| false).copied() == reference::store_close(p, &tab), at_an_end, "{p:?} closing {tab}");
+}
+
+/// next-tab and prev-tab select what uishell_tab_neighbour chose.
+#[hegel::test(test_cases = 300)]
+fn cycling_selects_the_cs_neighbour(tc: TestCase) {
+    let Some((mut a, panel, _, hidden)) = with_tab_hidden(&tc) else { return };
+    let hide = |t: &Tab| hidden.contains(t);
+    let forward = tc.draw(gs::booleans());
+    let before = a.panel(panel).expect("there").clone();
+    let expected = before.selected.and_then(|s| reference::tab_neighbour(&before, &s, forward, &hide));
+    let out = apply_intent(&mut a, &Intent::CycleTab { owner: owner(), panel, forward }, None, &hide).outcome;
+    assert_eq!(out.applied, expected.is_some());
+    assert_eq!(a.panel(panel).expect("kept").selected, expected.or(before.selected));
+}
+
+/// move-tab-right and move-tab-left put the tab where the C did, selected.
+#[hegel::test(test_cases = 300)]
+fn shifting_moves_the_tab_where_the_c_did(tc: TestCase) {
+    let Some((mut a, panel, tab, hidden)) = with_tab_hidden(&tc) else { return };
+    let hide = |t: &Tab| hidden.contains(t);
+    let forward = tc.draw(gs::booleans());
+    let before = a.panel(panel).expect("there").clone();
+    let out = apply_intent(&mut a, &Intent::ShiftTab { owner: owner(), tab, forward }, None, &hide).outcome;
+    let mut expected = before.clone();
+    match reference::move_tab(&before, &tab, forward, &hide) {
+        None => assert!(!out.applied),
+        Some(after) => {
+            assert!(out.applied);
+            expected.tabs.retain(|t| *t != tab);
+            let at = after.and_then(|after| expected.tabs.iter().position(|t| *t == after)).map_or(0, |i| i + 1);
+            expected.tabs.insert(at, tab);
+            expected.selected = Some(tab);
+        }
+    }
+    assert_eq!(a.panel(panel).expect("kept"), &expected);
+}
+
+/// rotate-panel-columns moves the same panel after the same one as the C.
+#[hegel::test(test_cases = 300)]
+fn rotating_columns_reorders_what_the_c_did(tc: TestCase) {
+    let mut next_tab = 1;
+    let mut a = valid_build(&tc, &mut next_tab);
+    let panel = draw_panel(&tc, &a);
+    let mut expected = a.clone();
+    let applied = match reference::rotate_columns(&a, panel) {
+        Some((first, last)) => apply(&mut expected, &Edit::Reorder { panel: first, after: Some(last) }, &|_| false).applied,
+        None => false,
+    };
+    let out = apply_intent(&mut a, &Intent::RotateColumns { owner: owner(), panel }, None, &|_| false).outcome;
+    assert_eq!(out.applied, applied);
+    assert_eq!(a, expected);
 }

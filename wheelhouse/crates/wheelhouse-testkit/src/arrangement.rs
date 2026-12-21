@@ -164,7 +164,7 @@ pub fn build_step(tc: &TestCase, a: &Arrangement<Tab>, next_tab: &mut Tab) -> St
 /// Any edit, with random tabs hidden. `fresh` bounds the tabs that may be
 /// nowhere.
 pub fn edit_step(tc: &TestCase, a: &Arrangement<Tab>, fresh: Tab) -> Step {
-    let edit = match tc.draw(gs::integers::<u8>().max_value(16)) {
+    let edit = match tc.draw(gs::integers::<u8>().max_value(17)) {
         0 => Edit::Clear,
         1 => Edit::Discard,
         2 => Edit::Split { panel: draw_panel(tc, a), dir: draw_dir(tc) },
@@ -194,6 +194,7 @@ pub fn edit_step(tc: &TestCase, a: &Arrangement<Tab>, fresh: Tab) -> Step {
             Edit::Resize { panel: draw_panel(tc, a), delta, floor }
         }
         15 => Edit::Equalize { panel: draw_panel(tc, a) },
+        16 => Edit::CloseTab { tab: draw_tab(tc, a, fresh), keep_view: tc.draw(gs::booleans()) },
         _ => Edit::Readdress { from: draw_tab(tc, a, fresh), to: draw_tab(tc, a, fresh + 3) },
     };
     Step::Edit { edit, hidden: draw_hidden(tc, a) }

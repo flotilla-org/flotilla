@@ -178,11 +178,25 @@ fn local_sections_take_their_containers_place_and_hints() {
     let keys: Vec<&str> = with_local.sections.iter().map(|s| s.key.as_str()).collect();
     assert_eq!(keys, ["tree", "git", ".section:workspaces", ".section:pins", ".section:later", UNPLACED]);
     // Adding a local section places it among its siblings; the container
-    // that stood in for them is flagged until the host drops it.
+    // that stood in for them goes, with the panel it leaves empty (once
+    // uishell_sidebar_store_drop_containers).
     let mut arrangement = fresh(&plain);
+    assert!(arrangement.doc.tabs().contains(&"local"));
+    let panels = arrangement.doc.panels().len();
     let report = arrangement.follow(&with_local);
     assert_eq!(report.placed, [".section:workspaces", ".section:pins", ".section:later"]);
-    assert_eq!(report.unresolved, ["local"]);
+    assert!(report.unresolved.is_empty());
+    assert!(!arrangement.doc.tabs().contains(&"local"));
+    assert_eq!(arrangement.doc.panels().len(), panels - 1 + 3, "its panel went; each local section has one");
+    // Sharing a panel, it passes the selection to its successor, and the
+    // panel stays.
+    let mut shared = fresh(&plain);
+    shared.commit(&plain, dock(vec![tabs("1", 0.5, &["local", "tree"]), tabs("2", 0.5, &["git", UNPLACED])])).unwrap();
+    shared.follow(&with_local);
+    assert_eq!(children(&shared.doc)[0].node, PanelNode::Tabs { tabs: vec!["tree".into()], selected: Some("tree".into()) });
+    // With no local sections left, the container is placed again.
+    let report = shared.follow(&plain);
+    assert_eq!(report.placed, ["local"]);
 
     // An unhinted container: the default section goes last, like .unplaced.
     let unhinted = [region("tree", None), RegionHints { hosts_local_sections: true, ..region("local", None) }];

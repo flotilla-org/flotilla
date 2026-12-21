@@ -43,6 +43,8 @@ pub fn boundary_partner(weights: &[f32], i: usize) -> Option<usize> {
 #[path = "../../wheelhouse-testkit/src/arrangement.rs"]
 pub(crate) mod generate;
 #[cfg(test)]
+mod reference;
+#[cfg(test)]
 mod tests;
 
 /// A panel's ID, stable within its arrangement. 0 is no panel.
@@ -139,6 +141,45 @@ impl<T> Panel<T> {
     }
 }
 
+/// The tab rules (#441 step 4). `hidden` is [`apply`]'s: the tabs a
+/// frontend doesn't show, which no rule chooses.
+impl<T: PartialEq> Panel<T> {
+    /// The tab that takes over when `tab` goes: the next one shown, else
+    /// the nearest shown before it.
+    pub fn successor(&self, tab: &T, hidden: &dyn Fn(&T) -> bool) -> Option<&T> {
+        let i = self.tabs.iter().position(|t| t == tab)?;
+        let shown = |t: &&T| !hidden(t);
+        self.tabs[i + 1..].iter().find(shown).or_else(|| self.tabs[..i].iter().rev().find(shown))
+    }
+
+    /// The tab shown next to `tab` going round the panel, forwards or
+    /// backwards; none when no other is shown.
+    pub fn neighbour(&self, tab: &T, forward: bool, hidden: &dyn Fn(&T) -> bool) -> Option<&T> {
+        let i = self.tabs.iter().position(|t| t == tab)?;
+        let n = self.tabs.len();
+        (1..n).map(|step| if forward { (i + step) % n } else { (i + n - step) % n }).map(|j| &self.tabs[j]).find(|t| !hidden(t))
+    }
+
+    /// Where shifting `tab` one place among the shown tabs puts it: after
+    /// the tab returned (none: first), wrapping round at either end. None
+    /// when it would not move.
+    pub fn shifted(&self, tab: &T, forward: bool, hidden: &dyn Fn(&T) -> bool) -> Option<Option<&T>> {
+        let shown: Vec<&T> = self.tabs.iter().filter(|t| !hidden(t)).collect();
+        let at = |i: Option<usize>| i.and_then(|i| shown.get(i).copied());
+        let i = shown.iter().position(|t| *t == tab);
+        let (before_previous, previous, next) = match i {
+            Some(i) => (at(i.checked_sub(2)), at(i.checked_sub(1)), at(Some(i + 1))),
+            None => (None, None, None),
+        };
+        let mut after = if forward { next } else { before_previous };
+        // Placing it after the tab it already follows wraps it round.
+        if after == previous {
+            after = shown.last().copied();
+        }
+        (after != Some(tab)).then_some(after)
+    }
+}
+
 /// An arrangement: at most one root, and what it was edited from.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Arrangement<T> {
@@ -198,6 +239,10 @@ pub enum Edit<T> {
     DetachTab { tab: T },
     /// Removes `tab`; its View goes when the arrangement is set.
     RemoveTab { tab: T },
+    /// Closes `tab` as a frontend does: removed, or taken out keeping its
+    /// View when `keep_view`, with its successor ([`Panel::successor`])
+    /// becoming the Selected View when `tab` was.
+    CloseTab { tab: T, keep_view: bool },
     /// Drops `tab` into `to` (no `dir`), or into the new panel a split of
     /// `to` towards `dir` makes, after `after` as a move places it, and
     /// settles the panel it left, when this arrangement has it, in the same
@@ -243,6 +288,7 @@ impl<T> Edit<T> {
             Edit::InsertTab { .. } => "insert-tab",
             Edit::DetachTab { .. } => "detach-tab",
             Edit::RemoveTab { .. } => "remove-tab",
+            Edit::CloseTab { .. } => "close-tab",
             Edit::Drop { .. } => "drop",
             Edit::Settle { .. } => "settle",
             Edit::Select { .. } => "select",
@@ -328,6 +374,15 @@ impl<T: Clone + PartialEq> Arrangement<T> {
     /// depth.
     pub fn split_axis(&self, id: PanelId) -> Option<Axis> {
         self.path(id.0).map(|path| self.axis_at(path.len()))
+    }
+
+    /// The first and last children of the nearest split above `id` whose
+    /// children sit side by side, when it has two or more.
+    pub fn columns_above(&self, id: PanelId) -> Option<(PanelId, PanelId)> {
+        let path = self.path(id.0)?;
+        let depth = (0..path.len()).rev().find(|&depth| self.axis_at(depth) == Axis::Row)?;
+        let children = &self.at(&path[..depth]).children;
+        (children.len() > 1).then(|| (children[0].id, children[children.len() - 1].id))
     }
 
     pub fn panel_mut(&mut self, id: PanelId) -> Option<&mut Panel<T>> {
@@ -748,6 +803,21 @@ pub fn apply<T: Clone + PartialEq>(a: &mut Arrangement<T>, edit: &Edit<T>, hidde
                 removed.push(tab.clone());
             }
         }
+        Edit::CloseTab { tab, keep_view } => {
+            let heir = a
+                .panel_with(tab)
+                .filter(|p| p.selected.as_ref() == Some(tab))
+                .and_then(|p| Some((p.id, p.successor(tab, hidden)?.clone())));
+            out.applied = a.unlink_tab(tab);
+            if out.applied {
+                if let Some((panel, next)) = heir {
+                    a.panel_mut(panel).expect("unlinking a tab keeps the panels").selected = Some(next);
+                }
+                if !keep_view {
+                    removed.push(tab.clone());
+                }
+            }
+        }
         Edit::Drop { tab, to, dir, after } => {
             let source = tab.as_ref().and_then(|tab| a.panel_with(tab)).map_or(0, |p| p.id.0);
             let target = match dir {
@@ -857,6 +927,15 @@ pub enum Intent<T> {
     /// Removes `tab`, and closes its panel when that leaves it empty and
     /// unnamed; reports the heir.
     CloseTab { owner: Owner, tab: T },
+    /// Selects the tab next to `panel`'s Selected View going round it
+    /// ([`Panel::neighbour`]): the next tab and previous tab commands.
+    CycleTab { owner: Owner, panel: PanelId, forward: bool },
+    /// Moves `tab` one place among its panel's shown tabs, wrapping round
+    /// ([`Panel::shifted`]), selected there.
+    ShiftTab { owner: Owner, tab: T, forward: bool },
+    /// The nearest split above `panel` whose children sit side by side
+    /// moves its first child after its last.
+    RotateColumns { owner: Owner, panel: PanelId },
     /// A tab drag's drop: into `to`, or into the panel a split of `to`
     /// towards `dir` makes. The panel the tab left is settled in the same
     /// edit, in the arrangement it is in.
@@ -882,6 +961,9 @@ impl<T> Intent<T> {
             Intent::SelectTab { .. } => "select-tab",
             Intent::MoveTab { .. } => "move-tab",
             Intent::CloseTab { .. } => "close-tab",
+            Intent::CycleTab { .. } => "cycle-tab",
+            Intent::ShiftTab { .. } => "shift-tab",
+            Intent::RotateColumns { .. } => "rotate-columns",
             Intent::DropTab { .. } => "drop-tab",
             Intent::SplitPanel { .. } => "split-panel",
             Intent::ClosePanel { .. } => "close-panel",
@@ -897,6 +979,9 @@ impl<T> Intent<T> {
             Intent::SelectTab { owner, .. }
             | Intent::MoveTab { owner, .. }
             | Intent::CloseTab { owner, .. }
+            | Intent::CycleTab { owner, .. }
+            | Intent::ShiftTab { owner, .. }
+            | Intent::RotateColumns { owner, .. }
             | Intent::DropTab { owner, .. }
             | Intent::SplitPanel { owner, .. }
             | Intent::ClosePanel { owner, .. }
@@ -929,7 +1014,7 @@ pub fn apply_intent<T: Clone + PartialEq>(
         Intent::MoveTab { tab, to, after, .. } => Edit::InsertTab { tab: tab.clone(), to: *to, after: after.clone(), select: true },
         Intent::CloseTab { tab, .. } => {
             let panel = a.panel_with(tab).map(|p| p.id);
-            let mut out = apply(a, &Edit::RemoveTab { tab: tab.clone() }, hidden);
+            let mut out = apply(a, &Edit::CloseTab { tab: tab.clone(), keep_view: false }, hidden);
             // A panel left with no tabs goes, and its siblings grow into its
             // space (#358); a root panel, or one a layout planned, stays.
             if let Some(panel) = panel.filter(|_| out.applied) {
@@ -941,6 +1026,24 @@ pub fn apply_intent<T: Clone + PartialEq>(
             }
             return IntentOutcome { outcome: out, source: None };
         }
+        Intent::CycleTab { panel, forward, .. } => {
+            let next = a.panel(*panel).and_then(|p| p.neighbour(p.selected.as_ref()?, *forward, hidden)).cloned();
+            match next {
+                Some(tab) => Edit::Select { panel: *panel, tab: Some(tab) },
+                None => return IntentOutcome { outcome: Outcome::default(), source: None },
+            }
+        }
+        Intent::ShiftTab { tab, forward, .. } => {
+            let place = a.panel_with(tab).and_then(|p| Some((p.id, p.shifted(tab, *forward, hidden)?.cloned())));
+            match place {
+                Some((to, after)) => Edit::InsertTab { tab: tab.clone(), to, after, select: true },
+                None => return IntentOutcome { outcome: Outcome::default(), source: None },
+            }
+        }
+        Intent::RotateColumns { panel, .. } => match a.columns_above(*panel) {
+            Some((first, last)) => Edit::Reorder { panel: first, after: Some(last) },
+            None => return IntentOutcome { outcome: Outcome::default(), source: None },
+        },
         Intent::DropTab { tab, to, dir, after, .. } => {
             if let Some(source) = source {
                 let (outcome, settled) = drop_across(a, source, tab, *to, *dir, after.clone(), hidden);

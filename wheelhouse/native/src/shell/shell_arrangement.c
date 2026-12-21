@@ -936,6 +936,15 @@ rd_arrangement_remove_tab(RD_Arrangement *arrangement, RD_ViewAddress view)
   return rd_arrangement_apply(arrangement, edit, 0).applied;
 }
 
+internal B32
+rd_arrangement_close_tab(RD_Arrangement *arrangement, RD_ViewAddress view, B32 keep_view, RD_ArrangementTabRule *shown)
+{
+  if(rd_arrangement_panel_from_view(arrangement, view) == &rd_nil_arrangement_panel) { return 0; }
+  WheelhouseEdit edit = rd_arrangement_edit(keep_view ? WHEELHOUSE_EDIT_CLOSE_TAB_KEEPING_VIEW : WHEELHOUSE_EDIT_CLOSE_TAB);
+  rd_arrangement_edit_tab(&edit.has_tab, &edit.tab, view);
+  return rd_arrangement_apply(arrangement, edit, shown).applied;
+}
+
 internal void
 rd_arrangement_discard(RD_Arrangement *arrangement)
 {
