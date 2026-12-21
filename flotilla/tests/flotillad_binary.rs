@@ -89,9 +89,18 @@ impl Host {
         self.root.path().join("state")
     }
 
-    /// drydock.toml declaring a Docker Sandboxes instance named like the built-in Docker provider.
-    fn clash_with_docker(&self) {
-        std::fs::write(self.config().join("drydock.toml"), "[providers.docker]\nmodule = \"docker_sandboxes\"\n").expect("drydock.toml");
+    /// daemon.toml with `addition` after its keys.
+    fn daemon_toml(&self, addition: &str) {
+        std::fs::write(
+            self.config().join("daemon.toml"),
+            format!("fleet = \"lab\"\nhost_name = \"config-check\"\nmachine_id = \"config-check\"\n{addition}"),
+        )
+        .expect("daemon.toml");
+    }
+
+    /// daemon.toml giving a drydock instance a lab reach with no port.
+    fn unreachable_lab(&self) {
+        self.daemon_toml("[drydock.provider.sandbox.lab_reach]\nhostname = \"lab\"\nport = 0\n");
     }
 
     /// flotillad over these directories; a start ends on its own after a second without clients.
@@ -134,14 +143,14 @@ impl Host {
 // The check refuses as a start refuses, with the start's words, and leaves the host as it found it:
 // no state written, no socket bound.
 #[test]
-fn check_config_refuses_a_drydock_instance_named_like_a_built_in_provider() {
+fn check_config_refuses_as_a_start_refuses() {
     let host = Host::new();
-    host.clash_with_docker();
+    host.unreachable_lab();
     let before = Host::files(host.root.path());
     let check = host.flotillad(&["--check-config"]);
     assert_eq!(check.status.code(), Some(1), "{check:?}");
     let refusal = String::from_utf8(check.stderr).expect("UTF-8 error");
-    assert!(refusal.contains("duplicate environment provider instance docker"), "{refusal}");
+    assert!(refusal.contains("lab reach requires a hostname and nonzero port"), "{refusal}");
     assert_eq!(Host::files(host.root.path()), before, "the check wrote to the host");
     assert!(!host.config().join("run").exists(), "the check made a socket directory");
 
@@ -149,7 +158,7 @@ fn check_config_refuses_a_drydock_instance_named_like_a_built_in_provider() {
     assert_eq!(start.status.code(), Some(1), "{start:?}");
     assert_eq!(String::from_utf8(start.stderr).expect("UTF-8 error"), refusal);
 
-    std::fs::remove_file(host.config().join("drydock.toml")).expect("remove drydock.toml");
+    host.daemon_toml("[drydock.provider.sandbox.lab_reach]\nhostname = \"lab\"\nport = 2222\n");
     let accepted = host.flotillad(&["--check-config"]);
     assert!(accepted.status.success(), "{accepted:?}");
 }
@@ -180,7 +189,7 @@ fn a_start_refused_on_config_leaves_the_store_byte_identical() {
     let store = host.store();
     assert!(!store.is_empty(), "the first start wrote no store under {}", host.state().display());
 
-    host.clash_with_docker();
+    host.unreachable_lab();
     let refused = host.flotillad(&["--timeout", "1"]);
     assert_eq!(refused.status.code(), Some(1), "{refused:?}");
     assert_eq!(host.store(), store, "the refused start changed the store");

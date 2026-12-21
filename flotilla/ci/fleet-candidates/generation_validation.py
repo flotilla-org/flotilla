@@ -67,17 +67,17 @@ CANARY_PAYLOAD = {
     # roll; new candidates do not package it. Remove in generation 3.
     "crew-image-baseline.yaml",
 }
-# Shipped beside flotillad on every platform: its embedded drydock daemon finds
-# provider hosts there. Like the CODEX_HOME template it is required at
-# production (`produced-payload`, run by build-candidate.sh) and tolerated at
-# consumption, so health rollback to a generation built before it still
-# validates. Remove from the tolerance (move to REQUIRED_PAYLOAD) one roll
-# after every installed generation carries it.
+# `bin/drydockd` is drydock's daemon, run beside flotillad as its own service, and
+# `bin/drydock-host` the provider host it supervises. Like the CODEX_HOME template
+# they are required at production (`produced-payload`, run by build-candidate.sh)
+# and tolerated at consumption, so health rollback to a generation built before
+# them still validates. Remove from the tolerance (move to REQUIRED_PAYLOAD) one
+# roll after every installed generation carries them.
 # `bin/tender` is the per-account Tender daemon (rigging's `tender serve`), run beside
 # flotillad as its own service; it follows the same rule.
-PRODUCED_PAYLOAD = {"bin/drydock-host", "bin/tender"}
-# drydock's TypeScript host: an executable wrapper beside flotillad (where the
-# embedded drydock finds `drydock-host-typescript`) and the tree it runs, with
+PRODUCED_PAYLOAD = {"bin/drydockd", "bin/drydock-host", "bin/tender"}
+# drydock's TypeScript host: an executable wrapper beside drydockd (where it
+# finds `drydock-host-typescript`) and the tree it runs, with
 # production dependencies installed and no symlinks. Required at production,
 # tolerated at consumption for health rollback, like `bin/drydock-host`; the
 # wrapper is a script, so it is not a Darwin signing target.
@@ -738,7 +738,7 @@ def sibling_paths(paths):
 # A generation's payload, grouped into the components a host installs and restarts separately.
 # Every path belongs to exactly one: the first whose rule matches, else `other`. flotilla's CLI,
 # daemon, vessel CLI and siblings are one component, since the siblings must match the CLI's build.
-COMPONENT_NAMES = ("flotilla", "tender", "cleat", "drydock-agent", "drydock-host", "skills", "codex-home",
+COMPONENT_NAMES = ("flotilla", "tender", "cleat", "drydock-agent", "drydockd", "drydock-host", "skills", "codex-home",
                    "guest-tools", "installer", "other")
 INSTALLER_PAYLOAD = {"install.sh", "generation_validation.py"} | CANARY_PAYLOAD
 
@@ -754,6 +754,8 @@ def component_of(path):
         return "cleat"
     if path == "bin/drydock-agent":
         return "drydock-agent"
+    if path == "bin/drydockd":
+        return "drydockd"
     if path in {"bin/drydock-host", TYPESCRIPT_HOST_WRAPPER} or path.startswith(TYPESCRIPT_HOST_TREE + "/"):
         return "drydock-host"
     if pure.parts[:3] == SKILLS_PREFIX:
@@ -1966,6 +1968,197 @@ def write_launchd_follow_agent(destination, label, installer, channel, path, fle
         plistlib.dump(content, output, sort_keys=False)
 
 
+# drydock.toml in flotilla's config directory: the configuration of the drydockd an older flotillad
+# embeds (drydock's provider document plus flotilla's `[flotilla]` table). drydockd now runs as its
+# own service with its own configuration, and flotillad names the drydockds it drives in
+# daemon.toml's `[drydock]`. The legacy file is rewritten so that an older flotillad, after a
+# rollback, embeds nothing and drives the standalone drydockd as a client.
+LEGACY_DRYDOCK_HEADER = (
+    "# Rewritten by fleet-install: drydockd runs as its own service, configured by its own\n"
+    "# drydock.toml, and flotillad names it in daemon.toml's [drydock]. An older flotillad reads\n"
+    "# this file and drives that drydockd through its socket. The original is drydock.toml.before-drydockd.\n"
+)
+TOML_BARE_KEY = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def read_toml(text, description):
+    try:
+        import tomllib
+    except ImportError:
+        raise ValidationError(f"reading {description} needs Python 3.11 or later (tomllib)") from None
+    try:
+        return tomllib.loads(text)
+    except tomllib.TOMLDecodeError as error:
+        raise ValidationError(f"{description} is not valid TOML: {error}") from None
+
+
+def toml_string(value):
+    escaped = []
+    for character in value:
+        if character in '"\\':
+            escaped.append("\\" + character)
+        elif ord(character) < 0x20 or ord(character) == 0x7F:
+            escaped.append(f"\\u{ord(character):04X}")
+        else:
+            escaped.append(character)
+    return '"' + "".join(escaped) + '"'
+
+
+def toml_key(key):
+    return key if TOML_BARE_KEY.fullmatch(key) else toml_string(key)
+
+
+def toml_value(value):
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        if value != value:
+            return "nan"
+        if value in (float("inf"), float("-inf")):
+            return "inf" if value > 0 else "-inf"
+        return repr(value)
+    if isinstance(value, str):
+        return toml_string(value)
+    if isinstance(value, list):
+        return "[" + ", ".join(toml_value(item) for item in value) + "]"
+    if isinstance(value, dict):
+        return "{" + ", ".join(f"{toml_key(key)} = {toml_value(item)}" for key, item in value.items()) + "}"
+    raise ValidationError(f"cannot write {type(value).__name__} values in a TOML document")
+
+
+def toml_document(document, path=()):
+    """`document` as TOML: each table's plain values, then its subtables under their own headers."""
+    lines = [f"{toml_key(key)} = {toml_value(value)}" for key, value in document.items() if not isinstance(value, dict)]
+    for key, value in document.items():
+        if isinstance(value, dict):
+            table = (*path, key)
+            body = toml_document(value, table)
+            if lines:
+                lines.append("")
+            lines.append("[" + ".".join(toml_key(part) for part in table) + "]")
+            if body:
+                lines.append(body)
+    return "\n".join(lines)
+
+
+def split_legacy_drydock(text, socket):
+    """The legacy drydock.toml as (drydock's own configuration or None, daemon.toml's `[drydock]`
+    table or None, the legacy file an older flotillad reads or None when it stays as it is).
+
+    drydock's part is everything but `[flotilla]`, with providers spelt `providers`. It is None
+    unless the file configures providers, which is when an older flotillad embeds a drydockd."""
+    document = read_toml(text, "flotilla's drydock.toml")
+    flotilla = document.pop("flotilla", {})
+    if not isinstance(flotilla, dict):
+        raise ValidationError("drydock.toml's flotilla entry is not a table")
+    if "provider" in document:
+        if "providers" in document:
+            raise ValidationError("drydock.toml names both `provider` and `providers`")
+        document["providers"] = document.pop("provider")
+    providers = document.get("providers") or {}
+    if not isinstance(providers, dict):
+        raise ValidationError("drydock.toml's providers entry is not a table")
+    settings = flotilla.get("provider") or {}
+    others = list(flotilla.get("drydockd") or [])
+    publication = flotilla.get("publication")
+    embedded = bool(providers)
+    drydockds = []
+    if embedded:
+        drydockds.append({"socket": socket, **({"publication": publication} if publication is not None else {})})
+    drydockds += others
+    daemon = None
+    if drydockds:
+        daemon = {"drydockd": drydockds, **({"provider": settings} if settings else {})}
+    if not embedded:
+        return None, daemon, None
+    legacy = {}
+    if publication is not None:
+        legacy["drydockd"] = [{"publication": publication, "socket": socket}, *others]
+    elif others:
+        legacy["drydockd"] = others
+    if settings:
+        legacy["provider"] = settings
+    legacy_text = LEGACY_DRYDOCK_HEADER + (toml_document({"flotilla": legacy}) + "\n" if legacy else "")
+    return toml_document(document) + "\n", daemon, legacy_text
+
+
+def write_atomically(path, text, mode=0o600):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.fleet-install")
+    temporary.write_text(text)
+    temporary.chmod(mode)
+    os.replace(temporary, path)
+
+
+def keep_or_refuse(path, text, what):
+    """True when `path` must be written; refuses when it holds something else."""
+    path = Path(path)
+    if not path.exists():
+        return True
+    if path.read_text() != text:
+        raise ValidationError(f"{path} already exists and differs from the {what} fleet-install would write; "
+                              f"reconcile it with {what} by hand, then retry")
+    return False
+
+
+def drydock_split(legacy, socket, destination):
+    """Write the split of `legacy` into `destination` (drydock.toml, daemon-drydock.toml,
+    legacy-drydock.toml, each only when there is one) and print `embedded` when it configures
+    providers. Writes nothing to the host."""
+    drydock, daemon, rewritten = split_legacy_drydock(Path(legacy).read_text(), socket)
+    destination = Path(destination)
+    destination.mkdir(parents=True, exist_ok=True)
+    for name, text in (("drydock.toml", drydock), ("legacy-drydock.toml", rewritten),
+                       ("daemon-drydock.toml", None if daemon is None else toml_document({"drydock": daemon}) + "\n")):
+        if text is not None:
+            (destination / name).write_text(text)
+    if drydock is not None:
+        print("embedded")
+
+
+def migrate_drydock(legacy, daemon_toml, drydock_config, socket, legacy_keys, keys):
+    """Move the legacy drydock.toml's configuration to drydockd's own file and daemon.toml's
+    `[drydock]`, copy the embedded drydockd's keys and exposure records to drydockd's, and rewrite
+    the legacy file for older flotillads. Each step is skipped once done, so a rerun, or a roll
+    after a rollback, changes nothing; a file holding something else refuses."""
+    legacy = Path(legacy)
+    if not legacy.is_file():
+        return
+    text = legacy.read_text()
+    drydock, daemon, rewritten = split_legacy_drydock(text, socket)
+    daemon_toml = Path(daemon_toml)
+    if daemon is not None:
+        current = daemon_toml.read_text() if daemon_toml.exists() else ""
+        if "drydock" in read_toml(current, str(daemon_toml)):
+            print(f"kept {daemon_toml}'s [drydock]")
+        else:
+            separator = "" if not current or current.endswith("\n") else "\n"
+            write_atomically(daemon_toml, current + separator + "\n" + toml_document({"drydock": daemon}) + "\n",
+                             daemon_toml.stat().st_mode & 0o777 if daemon_toml.exists() else 0o644)
+            print(f"named this host's drydockds in {daemon_toml}")
+    if drydock is None:
+        return
+    if keep_or_refuse(drydock_config, drydock, "drydock configuration"):
+        write_atomically(drydock_config, drydock)
+        print(f"moved drydock's configuration to {drydock_config}")
+    keys, legacy_keys = Path(keys), Path(legacy_keys)
+    if legacy_keys.is_dir() and not keys.exists():
+        keys.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        copied = keys.with_name(f".{keys.name}.fleet-install")
+        shutil.rmtree(copied, ignore_errors=True)
+        shutil.copytree(legacy_keys, copied, symlinks=True)
+        os.replace(copied, keys)
+        print(f"copied the embedded drydockd's keys to {keys}")
+    backup = legacy.with_name(legacy.name + ".before-drydockd")
+    if keep_or_refuse(backup, text, "legacy drydock.toml"):
+        write_atomically(backup, text, legacy.stat().st_mode & 0o777)
+    write_atomically(legacy, rewritten, legacy.stat().st_mode & 0o777)
+    print(f"rewrote {legacy} for older flotillads to drive drydockd at {socket}")
+
+
 def refresh_darwin_payload(source, destination):
     # Preserve recovery ordering: prune stale libraries first, then publish each
     # file atomically. This is not a tree-wide transaction: a later copy failure
@@ -2250,6 +2443,12 @@ def main():
     helper = sub.add_parser("ntfy-publish")
     for argument in ("url", "topic", "token_file", "title", "body_file"):
         helper.add_argument(argument)
+    helper = sub.add_parser("drydock-split")
+    for argument in ("legacy", "socket", "destination"):
+        helper.add_argument(argument)
+    helper = sub.add_parser("drydock-migrate")
+    for argument in ("legacy", "daemon_toml", "drydock_config", "socket", "legacy_keys", "keys"):
+        helper.add_argument(argument)
     helper = sub.add_parser("darwin-payload")
     helper.add_argument("source")
     helper.add_argument("destination")
@@ -2353,6 +2552,10 @@ def main():
             share_unchanged(args.current, args.incoming)
         elif args.command == "ntfy-publish":
             ntfy_publish(args.url, args.topic, read_secret(args.token_file), args.title, Path(args.body_file).read_bytes())
+        elif args.command == "drydock-split":
+            drydock_split(args.legacy, args.socket, args.destination)
+        elif args.command == "drydock-migrate":
+            migrate_drydock(args.legacy, args.daemon_toml, args.drydock_config, args.socket, args.legacy_keys, args.keys)
         elif args.command == "darwin-payload":
             refresh_darwin_payload(args.source, args.destination)
         elif args.command == "disarm-confirmation":

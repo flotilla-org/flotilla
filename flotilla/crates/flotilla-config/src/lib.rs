@@ -416,6 +416,9 @@ pub struct DaemonConfig {
     /// `[docker_vessels]`, parsed and validated by the Docker environment adapter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub docker_vessels: Option<toml::Table>,
+    /// `[drydock]`: the drydockds this daemon drives; absent, it drives none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drydock: Option<drydock::DrydockConfig>,
 }
 
 /// `[tracing]` enables OTLP/HTTP protobuf span export.
@@ -501,6 +504,7 @@ impl Default for DaemonConfig {
             web: WebConfig::default(),
             max_vessels: None,
             docker_vessels: None,
+            drydock: None,
         }
     }
 }
