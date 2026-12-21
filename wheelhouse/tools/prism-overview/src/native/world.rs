@@ -327,7 +327,7 @@ mod tests {
     #[test]
     fn pending_camera_frames_are_usable_only_with_matching_viewport_and_content() {
         let mut scene = Scene::new();
-        scene.update(&[Tile::default()], 1200, 800);
+        scene.update(&[Tile::default()], 1200, 800, &mut []);
         scene.pose.mode = 1;
         let (shown, _) = Stage::default().draw(&mut Mesh::default(), &scene);
         scene.pose.yaw += 0.2;
@@ -356,6 +356,7 @@ mod tests {
             ],
             1200,
             900,
+            &mut [],
         );
         scene.branches = Arc::from([
             Branch { group: 1, id: 1, parent: 0, layout: 3 },
@@ -364,8 +365,8 @@ mod tests {
         ]);
         let original = stage.draw(&mut mesh, &scene).0;
         let find = |s: &Snapshot, cluster| *s.boxes.iter().find(|b| b.item == 5 && b.cluster == cluster).unwrap();
-        scene.tiles[0].status = 1;
-        scene.tiles[2].attention = 1;
+        Arc::make_mut(&mut scene.tiles)[0].status = 1;
+        Arc::make_mut(&mut scene.tiles)[2].attention = 1;
         let updated = stage.draw(&mut mesh, &scene).0;
         assert_eq!(find(&original, 2), find(&updated, 2));
         assert_ne!(find(&original, 3), find(&updated, 3));
@@ -377,12 +378,12 @@ mod tests {
         drop(updated);
         ALLOCS.set(0);
         for i in 0..100 {
-            scene.tiles[0].status = i % 3;
+            Arc::make_mut(&mut scene.tiles)[0].status = i % 3;
             stage.draw(&mut mesh, &scene);
         }
         assert_eq!(ALLOCS.get(), 0);
         assert_eq!((stage.terrain_builds, stage.refreshed), (1, 102));
-        scene.tiles.swap(0, 1);
+        Arc::make_mut(&mut scene.tiles).swap(0, 1);
         stage.draw(&mut mesh, &scene);
         assert_eq!(stage.builds, 2);
     }
@@ -402,6 +403,7 @@ mod tests {
                 ],
                 1200,
                 900,
+                &mut [],
             );
             scene.branches = Arc::from([
                 Branch { group: 1, id: 1, parent: 0, layout: 4 },
@@ -413,7 +415,7 @@ mod tests {
             assert!(stage.patches().is_empty());
             let mut uploaded = mesh.vertices.clone();
             for (selected, expected) in [(1, 2), (2, 2), (0, 4)] {
-                for (i, tile) in scene.tiles[..3].iter_mut().enumerate() {
+                for (i, tile) in Arc::make_mut(&mut scene.tiles)[..3].iter_mut().enumerate() {
                     tile.current = u32::from(selected == i);
                 }
                 let frame = stage.draw(&mut mesh, &scene).0;
@@ -431,8 +433,8 @@ mod tests {
                 assert!(mesh == reference);
             }
             assert_eq!(stage.builds, 1);
-            scene.tiles[1].status = 1;
-            scene.tiles[0].attention = 1;
+            Arc::make_mut(&mut scene.tiles)[1].status = 1;
+            Arc::make_mut(&mut scene.tiles)[0].attention = 1;
             assert!(stage.draw(&mut mesh, &scene).1);
             assert!(stage.patches().is_empty());
         }
@@ -448,7 +450,7 @@ mod tests {
             Tile { group: 123, cluster: 10, item: 11, axes: [4., 12., 2.], ..Tile::default() },
             Tile { group: 1, cluster: 54, item: 13, axes: [1., 3., 1.], ..Tile::default() },
         ];
-        scene.update(&tiles, 1200, 900);
+        scene.update(&tiles, 1200, 900, &mut []);
         scene.branches = Arc::from([
             Branch { id: 123, parent: 0, group: 123, layout: 0 },
             Branch { id: 1, parent: 0, group: 1, layout: 0 },
@@ -475,7 +477,7 @@ mod tests {
         assert_eq!(ALLOCS.get(), 0);
         let before = land.boxes.to_vec();
         for (i, status) in [(0, 2), (1, 1), (2, 3), (1, 0)] {
-            scene.tiles[i].status = status;
+            Arc::make_mut(&mut scene.tiles)[i].status = status;
             let (snapshot, changed) = stage.draw(&mut mesh, &scene);
             assert!(changed);
             let mut full = Mesh::default();
@@ -485,7 +487,7 @@ mod tests {
             assert_eq!(&*land.boxes, before);
         }
         assert_eq!((stage.builds, stage.terrain_builds, stage.refreshed), (2, 1, 4));
-        scene.tiles[0].current = 1;
+        Arc::make_mut(&mut scene.tiles)[0].current = 1;
         assert!(stage.draw(&mut mesh, &scene).1);
         assert_eq!((stage.builds, stage.terrain_builds, stage.rails), (2, 1, 1));
         assert_eq!(stage.patches().len(), 2);

@@ -21,9 +21,15 @@ use world::{HitBox, LensState, Snapshot};
 
 pub use wheelhouse_core::overview::spatial::{Branch, Tile};
 pub const MAX: usize = 512;
+type Tiles = Arc<[Tile; MAX]>;
+
+fn empty_tiles() -> Tiles {
+    Arc::new([Tile::default(); MAX])
+}
+
 #[derive(Clone)]
 struct Scene {
-    tiles: [Tile; MAX],
+    tiles: Tiles,
     branches: Arc<[Branch]>,
     len: usize,
     width: u32,
@@ -36,7 +42,7 @@ impl Scene {
     fn new() -> Self {
         Self {
             branches: Arc::default(),
-            tiles: [Tile::default(); MAX],
+            tiles: empty_tiles(),
             len: 0,
             width: 0,
             height: 0,
@@ -45,12 +51,22 @@ impl Scene {
             pose: LensState::default(),
         }
     }
-    fn update(&mut self, tiles: &[Tile], width: u32, height: u32) {
-        if self.width != width || self.height != height || self.tiles[..self.len] != *tiles {
+    fn update(&mut self, tiles: &[Tile], width: u32, height: u32, spare: &mut [Tiles]) {
+        let content = self.tiles[..self.len] != *tiles;
+        if content {
+            if Arc::get_mut(&mut self.tiles).is_none() {
+                // One queued, one rendering, and briefly a newer frame being
+                // coalesced by the worker. Snapshots never retain the input.
+                if let Some(slot) = spare.iter_mut().find(|slot| Arc::strong_count(slot) == 1) {
+                    std::mem::swap(&mut self.tiles, slot);
+                }
+            }
+            Arc::make_mut(&mut self.tiles)[..tiles.len()].copy_from_slice(tiles);
+            self.len = tiles.len();
+        }
+        if content || self.width != width || self.height != height {
             self.width = width;
             self.height = height;
-            self.len = tiles.len();
-            self.tiles[..tiles.len()].copy_from_slice(tiles);
             self.rev += 1;
         }
     }
@@ -61,12 +77,28 @@ enum Delivery {
 }
 pub struct Layer {
     scene: Scene,
+    spare: [Tiles; 3],
     sent: u64,
     shown: u64,
     jobs: SyncSender<Scene>,
     results: Receiver<Delivery>,
     displayed: Option<Snapshot>,
     lease: Option<Arc<Texture>>,
+}
+
+impl Layer {
+    fn new(jobs: SyncSender<Scene>, results: Receiver<Delivery>) -> Self {
+        Self {
+            scene: Scene::new(),
+            spare: std::array::from_fn(|_| empty_tiles()),
+            sent: 0,
+            shown: 0,
+            jobs,
+            results,
+            displayed: None,
+            lease: None,
+        }
+    }
 }
 
 fn worker(jobs: Receiver<Scene>, out: SyncSender<Delivery>, pooled: bool) -> Result<(), Box<dyn std::error::Error>> {
@@ -248,7 +280,7 @@ fn new_layer(pooled: bool) -> *mut Layer {
     {
         return ptr::null_mut();
     }
-    Box::into_raw(Box::new(Layer { scene: Scene::new(), sent: 0, shown: 0, jobs, results, displayed: None, lease: None }))
+    Box::into_raw(Box::new(Layer::new(jobs, results)))
 }
 
 /// Caller provides an exclusive live layer and a valid tile slice. A returned
@@ -281,7 +313,7 @@ unsafe fn step(layer: &mut Layer, tiles: &[Tile], width: u32, height: u32, textu
         layer.scene.pose = pose;
         layer.scene.rev += 1;
     }
-    layer.scene.update(tiles, width, height);
+    layer.scene.update(tiles, width, height, &mut layer.spare);
     if layer.sent != layer.scene.rev {
         match layer.jobs.try_send(layer.scene.clone()) {
             Ok(()) => layer.sent = layer.scene.rev,
@@ -431,7 +463,7 @@ mod tests {
     fn retry_resends_the_latest_revision_without_an_input_change() {
         let (jobs, rx) = sync_channel(1);
         let (out, results) = sync_channel(1);
-        let mut layer = Layer { scene: Scene::new(), sent: 0, shown: 0, jobs, results, displayed: None, lease: None };
+        let mut layer = Layer::new(jobs, results);
         let tile = Tile::default();
         let mut next = || unsafe { wh_prism_step(&mut layer, &tile, 1, 128, 96, &mut ptr::null()) };
         assert_eq!(next(), 1);
@@ -443,10 +475,43 @@ mod tests {
     }
 
     #[test]
+    fn camera_jobs_share_immutable_tiles_through_queue_pressure() {
+        let (jobs, rx) = sync_channel(1);
+        let (_out, results) = sync_channel(1);
+        let mut layer = Layer::new(jobs, results);
+        let mut tiles = [Tile::default(); MAX];
+        let send = |l: &mut Layer, tiles: &[Tile], yaw: f32| unsafe {
+            step(l, tiles, 1024, 768, &mut ptr::null(), LensState { mode: 1, yaw, ..Default::default() })
+        };
+        assert_eq!(send(&mut layer, &tiles, 0.), 1);
+        let original = rx.recv().unwrap();
+        ALLOCS.set(0);
+        for i in 1..=100 {
+            assert_eq!(send(&mut layer, &tiles, i as f32), 1);
+            assert!(Arc::ptr_eq(&original.tiles, &rx.recv().unwrap().tiles));
+        }
+        let change = |l: &mut Layer, tiles: &mut [Tile], id| {
+            tiles[MAX - 1].item = id;
+            assert_eq!(send(l, tiles, 100.), 1);
+        };
+        change(&mut layer, &mut tiles, 1);
+        let worker = rx.recv().unwrap();
+        change(&mut layer, &mut tiles, 2);
+        change(&mut layer, &mut tiles, 3);
+        assert_eq!(rx.recv().unwrap().tiles[MAX - 1].item, 2);
+        assert_eq!(send(&mut layer, &tiles, 100.), 1);
+        assert_eq!(rx.recv().unwrap().tiles[MAX - 1].item, 3);
+        assert_eq!(original.tiles[MAX - 1].item, 0);
+        assert_eq!(worker.tiles[MAX - 1].item, 1);
+        assert_eq!(ALLOCS.get(), 0);
+        eprintln!("Scene job {} bytes, tile capacity {} bytes", size_of::<Scene>(), size_of::<[Tile; MAX]>());
+    }
+
+    #[test]
     fn overview_ui_path() {
         let (jobs, rx) = sync_channel(1);
         let (_out, results) = sync_channel(1);
-        let mut layer = Layer { scene: Scene::new(), sent: 0, shown: 0, jobs, results, displayed: None, lease: None };
+        let mut layer = Layer::new(jobs, results);
         let mut parts = [Tile::default(); 48];
         let step = |l: &mut Layer, tiles: &[Tile]| unsafe { wh_prism_step(l, tiles.as_ptr(), tiles.len(), 1024, 768, &mut ptr::null()) };
         assert_eq!(step(&mut layer, &parts), 1);
