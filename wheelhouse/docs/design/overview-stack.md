@@ -224,14 +224,63 @@ changing the scene. Its queue test covers 511, 512 and 513 tiles. The
 Metal fixture checks 32 and 2048 pixel widths plus rejection at 31 and
 2049. These checks don't exercise system input or simultaneous native
 window suspension. One projection shared by two workers still involves
-two scene extractions. A moving simulation with independent observers
-remains a separate proof.
+two scene extractions. See [five views of a moving hierarchy](#five-views-of-a-moving-hierarchy)
+for the separate single-worker test.
 
 ```sh
 # From wheelhouse
 python3 tools/prism-overview/verify-resize.py "$(mktemp -d)"
 cargo test --locked -p prism-overview --lib one_projection -- --ignored
 ```
+
+### Five views of a moving hierarchy
+
+At `fb34be4` the optional worker advances the hierarchy once and fits a
+camera on the result. The [Metal test](../../tools/prism-overview/src/native/world/observers.rs)
+varies camera yaw, aspect and draw order over seven animation steps.
+It switches CPU → resident → CPU. The same item appears in two clusters.
+Picking must still find occurrence (1, 4, 5). One observer keeps the
+first texture and pick map across four updates while another switches
+to portrait. The six-slot pool serves all five observers. Reading the held
+texture again after the fourth update returned its original bytes.
+
+| Comparison | Result |
+|---|---|
+| Shared geometry vs fresh CPU construction per view | 31/31 RGBA images, bounds and projected picks identical |
+| Shared preparation vs one observer with the same provider changes | Both prepared seven times with 7,579,248 dynamic mesh bytes. Extra cameras added zero to this counter. |
+| Fresh CPU reference | 31 preparations and 53,272,320 dynamic mesh bytes |
+| One debug run, redraw through synchronous readback | 2.53 ms median, 6.44 ms maximum |
+
+These bytes omit other GPU traffic. The fresh CPU path rebuilds each
+view. Its upload total overstates the cost of separate retained workers.
+The times include a readback buffer and fence. They cannot establish
+display latency or speedup. This fixture shares a prepared hierarchy on
+one device. Production windows still run separate workers. Their clocks,
+profiles, grants and gestures can differ even for the same workspace.
+
+The close camera exposed a framing bug. At yaw zero and pitch 0.95 the
+marker moved from normalized device x = −0.594 to −1.042 at 80% focus
+and back to zero. Scaling an interpolated camera distance applied the
+zoom twice during the move. Interpolating the fitted eyes keeps the
+marker visible and pickable in 606 samples covering three angles, two
+aspects and 101 focus values. The wider five-view comparison uses 35%
+focus. The camera regression runs without Metal.
+
+```sh
+cargo test --locked -p prism-overview --lib observers -- --include-ignored --test-threads=1 --nocapture
+```
+
+Signed macOS release `19e6302a0c52` loads the Rust bridge dynamically.
+The initial split with bridge `5b4b64104fc0` matched all 80 previous
+worker replay captures. With the camera fix in `ea486718cbab`, the
+[tree replay](../../tools/prism-overview/verify-tree.py) matched all 48
+earlier captures including both placements, nested selection and return.
+All 80 worker replay images also matched after the camera fix.
+All 32 overview tests passed including four Metal cases. The broad
+Wheelhouse run had 1,130 passes, 14 ignored and the same upstream
+reading-anchor failure documented above.
+The captures sample scripted input at fixed phases. The 606 intermediate
+projections above have separate fixture coverage.
 
 ### Worker loss during a press
 
