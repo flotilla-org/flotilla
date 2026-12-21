@@ -94,5 +94,11 @@ else:
     with (root/'output.log').open('w') as output:
         subprocess.run(cmd,env=env,stdout=output,stderr=subprocess.STDOUT,timeout=120,check=True)
     log=(root/'output.log').read_text()
-    assert 'Invalid Wheelhouse' not in log and 'applied=0' not in log and len(list(root.glob('phase-*.ppm')))==8
+    if '--expect-invalid-book' in sys.argv:
+        diagnostic = 'Invalid Wheelhouse presentation document'
+        if '--restore-user' not in sys.argv or log.count(diagnostic) != 1:
+            raise ValueError('Expected one rejection of the saved book')
+        log = log.replace(diagnostic, '')
+    if 'Invalid Wheelhouse' in log or 'applied=0' in log or 'panicked' in log or len(list(root.glob('phase-*.ppm'))) != 8:
+        raise ValueError(f'Incomplete or failed replay in {root}')
     print([s for s in log.splitlines() if s.startswith('Presentation op')])

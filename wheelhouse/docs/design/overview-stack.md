@@ -78,6 +78,38 @@ python3 tools/prism-overview/verify-replacement.py "$out/linked"
 cargo test --locked -p prism-overview --lib -- --include-ignored --test-threads=1
 ```
 
+### Saved profiles and changing membership on the refreshed host
+
+The signed replay kept both versions of conflicting saves across two
+windows. Copy, Update and Revert preserved unknown definitions over three
+launches. Removing a branch during descent and during return cleared the
+stale path one frame after each membership change. These are scripted
+workspaces. The peer test uses two windows in one process.
+
+The recovery check truncates the inner profile JSON while preserving
+the outer Wheelhouse configuration syntax. It checks the diagnostic,
+fallback membership and preservation of the broken payload. A fresh launch
+with the original text restored must recover the saved seventh profile.
+This exercises operator repair. Automatic reconstruction remains open.
+The outer settings format requires literal UTF-8. A first fixture wrote
+JSON Unicode escapes at the outer level and changed punctuation on read.
+
+```sh
+# From wheelhouse with the signed optional build
+out=$(mktemp -d)
+python3 tools/prism-overview/verify-peers.py "$out/peers"
+python3 tools/prism-overview/verify-removal.py "$out/removal"
+python3 tools/prism-overview/verify-persistence.py "$out/saved"
+python3 tools/prism-overview/verify-recovery.py "$out/recovery" "$out/saved/revert/user"
+```
+
+The local P4 follow-up `codex/r976-mixed` at `b216df0` compares inline,
+boxed and keyed panel contact storage. The full results are in that
+branch's prism/README.md. With 16 panels among 1,024 placements the
+median CPU pack cost was 4.061, 5.430 and 5.979 microseconds respectively.
+The dense upload remained 196,800 bytes for each. This experiment has no
+production renderer or Orbit pin changes on the combined branch.
+
 ## Work order
 
 | When | Independent work | Evidence needed to move on |
