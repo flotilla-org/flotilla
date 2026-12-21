@@ -1,5 +1,7 @@
 # Move overview decisions into Rust
 
+See the [integration log](overview-stack.md) for current stack bases, signed replay evidence and remaining gaps.
+
 Proposal for [Wheelhouse #976](https://github.com/flotilla-org/wheelhouse/issues/976). This is the landing order for the [overview scene](overview-scene.md) and the [Prism engine plan](prism-engine.md). The working trial lives on a separate branch. Main can accept the first steps without shipping a GPU dependency.
 
 ## A user-visible test
