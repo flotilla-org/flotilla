@@ -110,11 +110,6 @@ PLATFORMS = {
 
 RUST = 'kind("rust_library|rust_binary|rust_test", {})'
 
-# Variables a provisioning step sets for the tests (Buck's test runner passes
-# none from the caller's environment).
-PASS_ENV = ["TENDER_TEST_SSH"]
-
-
 def packages():
     graph = json.load(open(os.path.join(ROOT, "buck2", "workspace-graph.json")))
     return {k.split(" ")[0]: v["directory"].split("/")[0] for k, v in graph.items() if "directory" in v}
@@ -222,9 +217,6 @@ def main():
         # two harness threads each keep the runner busy without starving the
         # tests that time themselves.
         executor = ["--", "--timeout", "900", "--env", "RUST_TEST_THREADS=2"]
-        for name in PASS_ENV:
-            if os.environ.get(name):
-                executor += ["--env", f"{name}={os.environ[name]}"]
         if tests:
             status |= run(["buck2", "test", "--keep-going", argfile("tests", tests), *executor])
         for target, filters in filtered:
