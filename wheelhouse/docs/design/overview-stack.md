@@ -168,6 +168,23 @@ The first version updated open markers alone. All 48 images matched, yet the act
 
 The initial timing comparison worsened, including views with zero partial uploads. A same-build comparison alternated the old and new update policies with `WH_WORLD_STATS=1` and the benchmark-only `WH_WORLD_REFERENCE=1` control. In reference, retained, retained, reference order, Islands p95 was 11475, 11369, 11147 and 11210 µs. All eight captures matched across the four launches and build counts were 5, 3, 3 and 5. This isolates the preparation policy, not every code change. The timing ranges overlap. These loaded runs include event wait and do not establish a frame rate improvement.
 
+## Worker payload and upstream check
+
+The full signed suite at `59c48f3` matched the `0d79eeb` baseline across all 192 full-window captures, 24 action traces and 5,830 atlas records. Post-startup p95 across Tree, World and Fourth was 11560, 11272 and 11124 µs in that loaded run.
+
+At `81deb96` the worker takes a shared tile snapshot. One local job is 112 bytes on arm64 macOS. The old message included 36,864 bytes of inline tile capacity. A layer reserves four buffers (144 KiB of tiles) to isolate the producer, queued frame and worker during coalescing. The input still gets compared on the host. Tile edits copy the active slice into uniquely owned storage. A camera change can reuse the existing buffer. No process-local handle crosses a wire.
+
+```sh
+cargo test --locked -p prism-overview --lib -- --nocapture
+cargo test --locked -p prism-overview --lib held_frames_survive -- --ignored --nocapture
+```
+
+The allocation counter observed zero allocations during 1,000 idle and 1,000 busy calls. A pressure test holds distinct old snapshots, rotates the camera 100 times and checks the latest submission after the queue fills. The signed spatial replay after this change matched all 48 images against `dc03800`. Post-startup p95 was 10238 µs for World and 10299 µs for activity. The same four partial uploads were observed. Treat elapsed timings as descriptive given the concurrent load.
+
+All 20 portable adapter tests passed, followed by the separately enabled two-worker Metal exhaustion, resize and replacement test. The signed peer-window and restart suites passed again using the new queue. The complete 192-frame suite above predates this queue change.
+
+A dry merge of `81deb96` against upstream `03e1452` was clean. The two commits since the shared `dc23312` base did not touch Wheelhouse. Repeat the merge and behaviour checks before splitting reviews.
+
 ## Open work
 
 Check accessibility, keyboard navigation and live previews on each route. Review detail thresholds across a resize cycle. Keep provider extraction, grant-scoped attachment and runtime replacement separate from this evidence. Orbit remains pinned. No production Tide publisher or presentation scheduling experiment is included.
