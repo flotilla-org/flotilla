@@ -19,6 +19,10 @@ The combined trial is on `codex/overview-976-stack`. Review the portable stack i
 
 After each merge, retarget the next draft and verify its diff against main. The published navigation cut includes the newer pick identity API. Use it in place of the local navigation rehearsal below. The Binnacle grouping and Wheelhouse core overview source at `cfb696b` match `6e91573`. Preserve the allocation tests and portable guide when bringing later adapters forward. Other cuts below remain local rehearsals.
 
+The current combined branch includes main `3953619` at `d2f99af`. Its tree matches the independent reassembly on `codex/r976-ba2-panel-traffic`. The main update changed only two test files for Wheelhouse tables. The three portable draft diffs matched their originals exactly after trial merges with this main. Both table action allocation tests and Buck regeneration passed.
+
+### Earlier rehearsal
+
 Use the local `codex/r976-ba2-*` branches on main `ba2b880`. The base
 is main itself. Its generated Wheelhouse BUCK file already matches the
 old base fix `8776d43`. The refresh kept the review dependency graph.
