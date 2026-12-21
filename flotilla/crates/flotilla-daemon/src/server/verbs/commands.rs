@@ -1,6 +1,6 @@
 //! A verb's command, and the way to a subject's home. The verb route runs a verb at the home
-//! holding its subject, so a verb's command runs here, authorized for a crew as the command route
-//! authorizes one, and answers with the value it came to. A verb about a subject homed elsewhere
+//! holding its subject, so a verb's command runs here as the caller, whom the route checked
+//! against the subject (#4967), and answers with the value it came to. A verb about a subject homed elsewhere
 //! is called at that home through its front door, as a command is.
 use std::sync::Arc;
 
@@ -10,11 +10,11 @@ use flotilla_crew::verbs::ConvoyCommands;
 use flotilla_protocol::{
     call::CommandCall,
     verbs::{Invocation, Invoked},
-    Command, CommandAction, CommandCaller, CommandValue, Request,
+    Command, CommandAction, CommandCaller, CommandValue, Message, Request, Response, ResponseResult,
 };
 
 use super::invoke::{Homes, NotRun};
-use crate::server::{environment_supervision, remote_commands::RemoteCommandRouter};
+use crate::server::{remote_commands::RemoteCommandRouter, request_dispatch::RequestDispatcher};
 
 /// Convoy commands run here, where the verb route runs the verb: a command whose record is
 /// homed elsewhere is refused naming that home, not passed on.
@@ -27,19 +27,30 @@ pub(crate) struct RoutedCommands {
 impl ConvoyCommands for RoutedCommands {
     async fn run(&self, caller: &CommandCaller, action: CommandAction) -> Result<CommandValue, String> {
         let command = Command { node_id: None, provisioning_target: None, context_repo: None, action };
-        let command = match &caller.crew {
-            // A crew may act only within its supervision, as on the command route.
-            Some(crew) => {
-                let mut request = Request::Execute { command, request_key: None, trace_context: flotilla_tracing::inject() };
-                if let Err(message) = environment_supervision::authorize(&self.daemon, &mut request, crew).await {
-                    return Ok(CommandValue::Error { message });
-                }
-                let Request::Execute { command, .. } = request else { unreachable!("authorization keeps the request an Execute") };
-                command
-            }
-            None => command,
-        };
         self.router.run_here(command, caller.clone()).await
+    }
+
+    /// An artifact's put or listing, served as the request route serves a client's: a crew's
+    /// file is read where the crew runs.
+    async fn request(&self, caller: &CommandCaller, request: Request) -> Result<Response, String> {
+        if !matches!(request, Request::ArtifactPut { .. } | Request::ArtifactList { .. }) {
+            return Err("a verb's request is an artifact's put or listing".into());
+        }
+        let dispatcher = RequestDispatcher::new_with_caller(
+            &self.daemon,
+            &self.router,
+            self.daemon.agent_state_store(),
+            uuid::Uuid::new_v4(),
+            Default::default(),
+            caller.clone(),
+        );
+        match dispatcher.dispatch(0, request).await {
+            Message::Response { response, .. } => match *response {
+                ResponseResult::Ok { response } => Ok(*response),
+                ResponseResult::Err { message, .. } => Err(message),
+            },
+            _ => Err("the request answered with no response".into()),
+        }
     }
 }
 

@@ -14,8 +14,8 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::{
-    catalog::{Catalog, Entry, Subjects},
-    invoke::{allow_all, Arrival, Policy, Refusal, Verbs},
+    catalog::{Catalog, Subjects},
+    invoke::{AllowAll, Arrival, Policy, Refusal, Verbs},
     subjects::StoredSubjects,
 };
 use crate::server::tables::{self, Held};
@@ -253,8 +253,8 @@ impl super::Homes for Running {
 // it runs nowhere; each of its subjects says so. Held at one other home, the set runs there.
 #[tokio::test]
 async fn a_set_held_at_different_homes_runs_nowhere() {
-    let Verbs { catalog, .. } = verbs(allow_all);
-    let verbs = Verbs { catalog, subjects: Arc::new(RowsAndAway), policy: allow_all, homes: Arc::new(Running) };
+    let Verbs { catalog, .. } = verbs(Arc::new(AllowAll));
+    let verbs = Verbs { catalog, subjects: Arc::new(RowsAndAway), policy: Arc::new(AllowAll), homes: Arc::new(Running) };
     let invoked = call(&verbs, "convoy.group", &[RUNNING, AWAY], json!({})).await.unwrap();
     assert_eq!(statuses(&invoked), [Status::Failed, Status::Failed]);
     assert!(invoked
@@ -266,15 +266,20 @@ async fn a_set_held_at_different_homes_runs_nowhere() {
 }
 
 /// Refuses every caller on `OTHER`.
-fn not_other(_caller: &CommandCaller, _entry: &Entry, subject: &Address) -> Result<(), String> {
-    if subject.as_str() == OTHER {
-        Err("not on other".into())
-    } else {
-        Ok(())
+struct NotOther;
+
+#[async_trait::async_trait]
+impl Policy for NotOther {
+    async fn allows(&self, _: &CommandCaller, _: &str, _: &flotilla_verbs::VerbDeclaration, subject: &Address) -> Result<(), String> {
+        if subject.as_str() == OTHER {
+            Err("not on other".into())
+        } else {
+            Ok(())
+        }
     }
 }
 
-fn verbs(policy: Policy) -> Verbs {
+fn verbs(policy: Arc<dyn Policy>) -> Verbs {
     let mut registry = VerbRegistry::new();
     registry.register(echo::<Group>()).unwrap();
     registry.register(echo::<Tag>()).unwrap();
@@ -309,7 +314,7 @@ fn statuses(invoked: &Invoked) -> Vec<Status> {
 // subjects that passed answer `failed` saying so.
 #[tokio::test]
 async fn a_set_runs_once_with_every_subject_or_not_at_all() {
-    let verbs = verbs(allow_all);
+    let verbs = verbs(Arc::new(AllowAll));
     let invoked = call(&verbs, "convoy.group", &[RUNNING, OTHER], json!({})).await.unwrap();
     assert_eq!(statuses(&invoked), [Status::Done, Status::Done]);
     let ran = json!({"subjects": [RUNNING, OTHER], "params": {}});
@@ -320,23 +325,26 @@ async fn a_set_runs_once_with_every_subject_or_not_at_all() {
     assert!(invoked.outcomes.iter().all(|outcome| outcome.result.is_none()));
 }
 
-// Behaviour (#4182 ruling 6): a subject the policy refuses answers `refused` with its reason and
-// does not run; the other subjects still run under `each`.
+// Behaviour (#4967): a subject the caller may not reach refuses the whole call, naming the subject
+// and why, before any subject runs; a call naming only subjects it reaches runs.
 #[tokio::test]
-async fn a_policy_refusal_answers_refused_with_the_reason() {
-    let verbs = verbs(not_other);
-    let invoked = call(&verbs, "convoy.tag", &[RUNNING, OTHER], json!({"count": 1})).await.unwrap();
-    assert_eq!(statuses(&invoked), [Status::Done, Status::Refused]);
-    assert_eq!(invoked.outcomes[1].reason.as_deref(), Some("not on other"));
-    let invoked = call(&verbs, "convoy.group", &[RUNNING, OTHER], json!({})).await.unwrap();
-    assert_eq!(statuses(&invoked), [Status::Failed, Status::Refused], "a set with a refused subject does not run");
+async fn a_policy_refusal_refuses_the_call_naming_the_subject() {
+    let verbs = verbs(Arc::new(NotOther));
+    for verb in ["convoy.tag", "convoy.group"] {
+        let params = if verb == "convoy.tag" { json!({"count": 1}) } else { json!({}) };
+        let refused = call(&verbs, verb, &[RUNNING, OTHER], params.clone()).await.unwrap_err();
+        assert!(matches!(&refused, Refusal::Unauthorized { subject, .. } if subject == OTHER), "{refused:?}");
+        assert_eq!(refused.to_string(), format!("{OTHER}: not on other"));
+        let invoked = call(&verbs, verb, &[RUNNING], params).await.unwrap();
+        assert_eq!(statuses(&invoked), [Status::Done]);
+    }
 }
 
 // Behaviour (#4197): a literal default fills an unset parameter, and a given value (or null,
 // meaning unset) wins over it.
 #[tokio::test]
 async fn literal_defaults_fill_unset_parameters() {
-    let verbs = verbs(allow_all);
+    let verbs = verbs(Arc::new(AllowAll));
     let invoked = call(&verbs, "convoy.tag", &[RUNNING, LANDED], json!({"count": 2, "ratio": null, "mode": null})).await.unwrap();
     let params = |index: usize| invoked.outcomes[index].result.as_ref().expect("result")["params"].clone();
     assert_eq!(params(0), json!({"count": 2, "mode": "a", "retries": 3}));
@@ -354,7 +362,7 @@ async fn literal_defaults_fill_unset_parameters() {
 // its options and a subject of another kind. Every refusal is the request's, as `Invalid`.
 #[tokio::test]
 async fn parameter_values_must_fit_their_declared_types() {
-    let verbs = verbs(allow_all);
+    let verbs = verbs(Arc::new(AllowAll));
     for (params, fits) in [
         (json!({"count": 1}), true),
         (json!({"count": -1}), true),
