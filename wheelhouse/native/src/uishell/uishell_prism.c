@@ -1,22 +1,9 @@
 // Optional Metal underlay. The shell keeps the camera, previews and input.
-typedef struct UIShell_PrismTile UIShell_PrismTile;
-struct UIShell_PrismTile
-{
-  F32 rect[4];
-  U64 group;
-  U32 current, attention, summary_count;
-  F32 label_bottom;
-  U64 cluster,item;
-  U32 status;
-  F32 axes[3];
-};
-
 extern void *wh_prism_new(void);
 extern void *wh_prism_new_pooled(void);
 extern const void *wh_prism_acquire(void *);
 extern void wh_prism_hold(const void *);
 extern void wh_prism_complete(const void *);
-extern int wh_prism_step(void *, UIShell_PrismTile *, size_t, U32, U32, void **);
 extern void wh_prism_free(void *);
 
 internal R_Handle
@@ -79,7 +66,7 @@ wh_ensure_prism(UIShell_SidebarState *s)
 }
 
 internal void
-uishell_prism_layer(UIShell_Overview *o, Arena *arena, UI_Box *scene)
+uishell_prism_layer(UIShell_Overview *o, UI_Box *scene)
 {
   UIShell_SidebarState *s = o->state;
   WheelhouseOverviewFrame *f = o->frame;
@@ -90,60 +77,20 @@ uishell_prism_layer(UIShell_Overview *o, Arena *arena, UI_Box *scene)
     s->prism_image=r_handle_zero();
     s->world_image_mode=0;
   }
-  if(s->prism_disabled || f->tile_count > 512) { return; }
-  // The ABI indexes clusters within their group, and stores them in group order.
-  if(f->group_count > 512 || f->cluster_count > 512) { return; }
-  U64 *first = push_array(arena, U64, f->group_count);
-  U64 count = f->tile_count;
-  for(U64 i = 0; i < f->cluster_count; i++)
-  {
-    if(f->clusters[i].group >= f->group_count) { return; }
-    if(f->clusters[i].cluster == 0) { first[f->clusters[i].group] = i; }
-    if(!f->clusters[i].open) { count++; }
-  }
-  if(!count || count > 512) { return; }
+  if(s->prism_disabled) { return; }
   WheelhouseOverviewRect bounds = f->bounds;
   F64 w = bounds.x1 - bounds.x0, h = bounds.y1 - bounds.y0;
-  if(!(w > 0 && h > 0)) { return; }
-  UIShell_PrismTile *parts = push_array(arena, UIShell_PrismTile, count);
-  U64 live = 0, cards = 0;
-  for(U64 i = 0; i < f->tile_count; i++)
-  {
-    const WheelhouseOverviewTile *tile = &f->tiles[i];
-    if(tile->group >= f->group_count) { return; }
-    U64 index = first[tile->group] + tile->cluster;
-    if(index >= f->cluster_count) { return; }
-    const WheelhouseOverviewCluster *owner = &f->clusters[index];
-    if(owner->group != tile->group || owner->cluster != tile->cluster) { return; }
-    live += tile->view == WHEELHOUSE_ITEM_VIEW_LIVE_PREVIEW;
-    cards += tile->view == WHEELHOUSE_ITEM_VIEW_CARD;
-    WheelhouseOverviewRect r = tile->rect;
-    parts[i] = (UIShell_PrismTile){{(r.x0-bounds.x0)/w, (r.y0-bounds.y0)/h,
-                                    (r.x1-bounds.x0)/w, (r.y1-bounds.y0)/h},
-                                   f->groups[tile->group].group_id, tile->current, tile->attention, 0,
-                                   owner->count > 1 ? (tile->label.y1-bounds.y0)/h : 0, owner->cluster_id};
-  }
-  U64 next = f->tile_count;
-  for(U64 i = 0; i < f->cluster_count; i++)
-  {
-    const WheelhouseOverviewCluster *cluster = &f->clusters[i];
-    if(cluster->open) { continue; }
-    if(cluster->group >= f->group_count) { return; }
-    WheelhouseOverviewRect r = cluster->bounds;
-    parts[next++] = (UIShell_PrismTile){{(r.x0-bounds.x0)/w, (r.y0-bounds.y0)/h,
-                                         (r.x1-bounds.x0)/w, (r.y1-bounds.y0)/h},
-                                        f->groups[cluster->group].group_id, cluster->current,
-                                        cluster->attention != 0, (U32)Min(cluster->count, 8), 0, cluster->cluster_id};
-  }
-  F64 scale = 1536./Max(w,h);
+  size_t counts[3] = {0};
   void *raw = 0;
-  int result = wh_prism_step(s->prism, parts, count, Max(32,w*scale), Max(32,h*scale), &raw);
+  int result = wheelhouse_flat_render(s->core, s->prism, f, (const void **)&raw, counts);
+  if(result == -2) { return; }
+  U64 live = counts[0], cards = counts[1];
   if(s->prism_trace)
   {
     fprintf(stderr, "Prism frame=%llu version=%llu result=%d live=%llu card=%llu chip=%llu closed=%llu flying=%u\n",
             (unsigned long long)rd_state->frame_index, (unsigned long long)f->content_version, result,
             (unsigned long long)live, (unsigned long long)cards, (unsigned long long)(f->tile_count-live-cards),
-            (unsigned long long)(count-f->tile_count), f->flying);
+            (unsigned long long)counts[2], f->flying);
   }
   if(result == 1)
   {

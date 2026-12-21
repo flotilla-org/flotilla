@@ -248,5 +248,5 @@ pub fn run(
 #[cfg(target_os = "macos")]
 mod native;
 #[cfg(target_os = "macos")]
-pub use native::{submit, Layer};
+pub use native::{submit, submit_flat, Layer, MAX};
 pub mod surface;

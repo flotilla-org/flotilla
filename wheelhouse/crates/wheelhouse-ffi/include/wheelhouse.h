@@ -3961,6 +3961,19 @@ int32_t wheelhouse_spatial_render(WheelhouseCore *h,
                                   const void **texture);
 #endif
 
+#if defined(WH_PRISM)
+// Render the flat atlas from the original allocation returned by
+// wheelhouse_overview_frame. Do not pass a copy or a freed frame.
+// The caller owns the layer exclusively and retains any returned texture
+// before the next submission. -2 skips an unsupported frame without
+// disabling the worker. Counts are live, card and closed, in that order.
+int32_t wheelhouse_flat_render(WheelhouseCore *h,
+                               void *layer,
+                               const WheelhouseOverviewFrame *frame,
+                               const void **texture,
+                               size_t *counts);
+#endif
+
 // Open UTF-8 markdown under 4 GiB; free it with wheelhouse_rich_text_free.
 // NULL with an error on invalid input (a NULL pointer with a length, or 4
 // GiB or more) or if parsing panicked.

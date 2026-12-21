@@ -611,7 +611,7 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
       else {o->state->lens_mode=0;}
     }
     else {spatial=interactive && wh_lens_switch(o,(side ? side_rect.x0 : switch_rects[0].x0)-switch_gap);}
-    if(!summary){uishell_prism_layer(o, scratch.arena, scene_box);}
+    if(!summary){uishell_prism_layer(o, scene_box);}
     if(summary){spatial=1;}
     else if(spatial)
     {

@@ -20,7 +20,7 @@ pub use world::submit;
 use world::{HitBox, LensState, Snapshot};
 
 pub use wheelhouse_core::overview::spatial::{Branch, Tile};
-const MAX: usize = 512;
+pub const MAX: usize = 512;
 #[derive(Clone)]
 struct Scene {
     tiles: [Tile; MAX],
@@ -250,7 +250,12 @@ pub unsafe extern "C" fn wh_prism_step(
     if tiles.is_null() || count > MAX {
         return -1;
     }
-    step(layer, slice::from_raw_parts(tiles, count), width, height, texture, LensState::default())
+    submit_flat(layer, slice::from_raw_parts(tiles, count), width, height, texture)
+}
+
+pub fn submit_flat(layer: &mut Layer, tiles: &[Tile], width: u32, height: u32, texture: &mut *const c_void) -> i32 {
+    // The layer owns the Metal resource and retains the returned frame.
+    unsafe { step(layer, tiles, width, height, texture, LensState::default()) }
 }
 
 unsafe fn step(layer: &mut Layer, tiles: &[Tile], width: u32, height: u32, texture: &mut *const c_void, pose: LensState) -> i32 {

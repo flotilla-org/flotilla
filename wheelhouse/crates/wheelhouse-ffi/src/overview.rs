@@ -1212,3 +1212,94 @@ pub unsafe extern "C" fn wheelhouse_spatial_render(
     })
     .unwrap_or(-1)
 }
+
+/// Render the flat atlas from the original allocation returned by
+/// wheelhouse_overview_frame. Do not pass a copy or a freed frame.
+/// The caller owns the layer exclusively and retains any returned texture
+/// before the next submission. -2 skips an unsupported frame without
+/// disabling the worker. Counts are live, card and closed, in that order.
+#[cfg(all(target_os = "macos", feature = "prism"))]
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_flat_render(
+    h: *mut WheelhouseCore,
+    layer: *mut std::ffi::c_void,
+    frame: *const WheelhouseOverviewFrame,
+    texture: *mut *const std::ffi::c_void,
+    counts: *mut usize,
+) -> i32 {
+    use prism_overview::{submit_flat, Layer, MAX};
+    use wheelhouse_core::overview::spatial::Tile;
+    run(h, std::ptr::null_mut(), |h| {
+        let layer = layer.cast::<Layer>().as_mut().ok_or("null layer")?;
+        let texture = texture.as_mut().ok_or("null texture")?;
+        let counts = counts.cast::<[usize; 3]>().as_mut().ok_or("null counters")?;
+        // give() stores the immutable backing vectors after the public frame.
+        let owned = frame.cast::<Owned<WheelhouseOverviewFrame, FrameKeep>>().as_ref().ok_or("null frame")?;
+        let (tiles, groups, _, clusters) = &owned.keep;
+        let bounds = owned.value.bounds;
+        let (w, height) = (bounds.x1 - bounds.x0, bounds.y1 - bounds.y0);
+        if owned.value.content_version != h.overview.content_version()
+            || !(w > 0.0 && height > 0.0)
+            || tiles.len() > MAX
+            || groups.len() > MAX
+            || clusters.len() > MAX
+        {
+            return Ok(-2);
+        }
+        let rect = |r: WheelhouseOverviewRect| {
+            [
+                ((r.x0 - bounds.x0) / w) as f32,
+                ((r.y0 - bounds.y0) / height) as f32,
+                ((r.x1 - bounds.x0) / w) as f32,
+                ((r.y1 - bounds.y0) / height) as f32,
+            ]
+        };
+        let mut first = [0; MAX];
+        let mut parts = [Tile::default(); MAX];
+        let mut n = tiles.len();
+        for (i, c) in clusters.iter().enumerate() {
+            let Some(group) = groups.get(c.group) else { return Ok(-2) };
+            if c.cluster == 0 {
+                first[c.group] = i;
+            }
+            if c.open == 0 {
+                let Some(part) = parts.get_mut(n) else { return Ok(-2) };
+                *part = Tile {
+                    rect: rect(c.bounds),
+                    group: group.group_id,
+                    cluster: c.cluster_id,
+                    current: c.current,
+                    attention: u32::from(c.attention != 0),
+                    summary_count: c.count.min(8) as u32,
+                    ..Tile::default()
+                };
+                n += 1;
+            }
+        }
+        if n == 0 {
+            return Ok(-2);
+        }
+        *counts = [0, 0, n - tiles.len()];
+        for (t, part) in tiles.iter().zip(&mut parts) {
+            let Some(group) = groups.get(t.group) else { return Ok(-2) };
+            let Some(owner) = clusters.get(first[t.group] + t.cluster) else { return Ok(-2) };
+            if owner.group != t.group || owner.cluster != t.cluster {
+                return Ok(-2);
+            }
+            counts[0] += usize::from(t.view == WHEELHOUSE_ITEM_VIEW_LIVE_PREVIEW);
+            counts[1] += usize::from(t.view == WHEELHOUSE_ITEM_VIEW_CARD);
+            *part = Tile {
+                rect: rect(t.rect),
+                group: group.group_id,
+                cluster: owner.cluster_id,
+                current: t.current,
+                attention: t.attention,
+                label_bottom: if owner.count > 1 { ((t.label.y1 - bounds.y0) / height) as f32 } else { 0.0 },
+                ..Tile::default()
+            };
+        }
+        let scale = 1536.0 / w.max(height);
+        Ok(submit_flat(layer, &parts[..n], (w * scale).max(32.0) as u32, (height * scale).max(32.0) as u32, texture))
+    })
+    .unwrap_or(-1)
+}
