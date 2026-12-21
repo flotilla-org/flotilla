@@ -709,6 +709,29 @@ Five world trials created 41 targets cumulatively across sizes and workers and r
 
 ## Live terminal demand
 
+**Four-size check at 4291122.** Signed arm64 Wheelhouse `d9491c7d7104`
+ran 48 real Cleat terminals with generated output and Grid fitting.
+The same window visited 1540×980, 900×600, 1200×800 and 1540×980.
+The last frames at those sizes recorded 48, 1, 1 and 48 terminal visits.
+Small tiles kept their reduced demand at the intermediate width. All 48
+received a placement and final marker, cleared images, drained their
+queues and reached two seconds of idle after the wide return.
+
+| Run | Maximum active frame after first paint | Outcome |
+|---|---:|---|
+| Rapid replacement without screenshots | 46.513 ms | Passed, first paint 124.355 ms |
+| Rapid replacement with screenshots | 40.707 ms | Failed colour check. Only the pink image appeared in sampled frames |
+| Two-second colour phases, still writing at 10 Hz | 38.693 ms | Eight checkpoints passed. Pink in phase 1, teal in phase 2, neither at drain |
+| Three 16-terminal runs, no transitions or readbacks | 37.649, 41.753, 35.826 ms | All passed with image churn |
+
+Two-second colour phases make replacement visible at the checkpoint
+frequency. They cannot establish visibility of each 100 ms update in
+the rapid run. Terminal visits measure demand. They do not certify
+every thumbnail pixel. Keep the 50 ms gate and the earlier outliers.
+The resize option changes benchmark state only. The ordinary overview
+and its promotion thresholds are unchanged. Both moving-target gestures in
+the signed crossing replay cancelled when the marker crossed the press.
+
 See [live benchmark commands](../validation/overview-performance.md). These runs use isolated Cleat terminals with generated content. They exercise native preview demand. They do not establish spatial texture publication.
 
 * Default Rows showed five of 16 final markers even without Prism. In the signed reveal trial, the first two final markers triggered Grid. All 16 then arrived and the app went idle. The maximum active frame after first paint was 43.71 ms. Earlier always-visible 16-tile trials reached 50.73 and 88.59 ms, above the 50 ms limit.

@@ -120,10 +120,11 @@ start a remote process or grant terminal access.
 
 ### Remaining route checks
 
-* **Rows, Grid and live previews.** Reproduce the [48-terminal resize](overview-stack.md#live-terminal-demand)
-  through 1540 × 980, 900 × 600, 1200 × 800 and back. Distinguish deliberate
-  chips from stale previews. Check final markers, release, idle and the
-  existing 50 ms active-frame budget. Repeat the 16-terminal outliers.
+* **Rows, Grid and live previews.** The [four-size check](overview-stack.md#live-terminal-demand)
+  recovered 48 terminals, final markers and idle in the same window.
+  Three 16-terminal runs passed. Rapid screenshots missed teal once.
+  Test freshness per visible occurrence through promotion, repeated
+  placements and denial. Preserve the 50 ms active-frame budget.
 * **Flat, Wall and Globe.** Trace demand, hit testing, keyboard focus,
   clipping and occlusion against the same displayed placements. Include a
   hidden selection. Decide whether to reveal or move focus explicitly.
