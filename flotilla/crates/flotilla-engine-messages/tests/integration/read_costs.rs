@@ -1,5 +1,5 @@
 //! A receiver's waiting messages and a message by name are read without loading the rest of the
-//! replica (#3108): with thousands of settled messages held, each read through an inbox's index or
+//! replica (#3108): with settled messages held, each read through an inbox's index or
 //! by name loads and converts only the messages it answers with. The generic verb's listing is the
 //! one read that loads the whole table.
 
@@ -23,7 +23,10 @@ const BUSY: &str = "flotilla/coder";
 const QUIET: &str = "flotilla/reviewer";
 /// A person's role in no project's context: the fleet's operator.
 const PERSON: &str = "fleet:lab/role:operator";
-const SETTLED: usize = 2000;
+/// Settled messages held beside the open ones. Every cost below is an exact count, so a read that
+/// loads more than it answers with fails at any size; the by-name reads name `settled-17`, so
+/// there are at least 18.
+const SETTLED: usize = 50;
 
 fn intent(receiver: &str, body: &str) -> Intent {
     flotilla_engine_messages_testkit::intent("system:turn-rules", receiver, MessageRelation::System, body)

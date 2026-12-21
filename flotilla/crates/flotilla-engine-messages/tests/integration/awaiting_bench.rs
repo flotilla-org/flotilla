@@ -1,7 +1,7 @@
 //! AwaitingReply under load (#3587 layer 7): ignored by default.
 //!
 //! ```text
-//! FLOTILLA_AWAITING_BENCH_N=1000 cargo test -p flotilla-core --release --locked --test awaiting_bench -- --ignored --nocapture
+//! FLOTILLA_AWAITING_BENCH_N=1000 cargo test -p flotilla-engine-messages --release --locked --test integration awaiting_bench:: -- --ignored --nocapture
 //! ```
 //!
 //! `FLOTILLA_AWAITING_BENCH_N` records (default 10,000) at one home over a temp-file decided

@@ -14,10 +14,7 @@ use flotilla_resources::{
 use flotilla_schema_sqlite::stream::Service;
 use flotilla_state_machines::machines::message::{Message, MessageState};
 
-#[path = "common/served.rs"]
-mod served;
-
-use served::Served;
+use crate::served::Served;
 
 const NAMESPACE: &str = "flotilla";
 const CREW: &str = "flotilla/demo/work/coder";
@@ -317,6 +314,42 @@ async fn a_message_dropped_undelivered_sends_a_dead_letter_to_its_senders_operat
             letters.iter().find(|(_, message)| message.name() == letter).unwrap_or_else(|| panic!("no dead letter at {operator}"));
         assert_eq!(letter.spec().sender.as_str(), "fleet:lab/role:turn-rules");
         assert!(letter.spec().references.iter().any(|reference| reference.subject && reference.address.as_str() == dropped), "{letter:?}");
+    }
+}
+
+// Behaviour (#4869): a message waiting in a bound inbox is never undeliverable, so a sweep past the
+// unbound threshold does not try to drop it: nothing is dropped, no drop is refused, and the
+// messages stay pending for their consumer. The unbound case is the dead letter test above.
+#[tokio::test(start_paused = true)]
+async fn messages_waiting_in_a_bound_inbox_are_not_tried_as_undeliverable() {
+    use flotilla_engine_messages::sweep::OpenMessages;
+    let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::DEBUG);
+    let _logs = tracing::dispatcher::set_default(&dispatch);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let start = flotilla_resources::clock::now();
+    let clock = Arc::new(flotilla_store_testkit::VirtualClock::new(start));
+    let primitives = primitives_at(&dir, Arc::clone(&clock) as Arc<dyn flotilla_resources::Clock>).await;
+    let now = flotilla_schema::Timestamp::from_datetime(&start);
+    let session = primitives.register("session-coder", agent_session_request(), now).await.expect("register");
+    let inbox = primitives.inbox_for(NAMESPACE, CREW).await.expect("the crew's inbox");
+    primitives.inbox().bind(inbox.clone(), session).await.expect("bind");
+    let records: Vec<_> =
+        (0..3).map(|index| flotilla_resources::message_record_name(CREW, "system:turn-rules", &format!("waiting-{index}"))).collect();
+    for record in &records {
+        primitives.admit(record, &intent("system:turn-rules", CREW)).await.expect("admitted");
+    }
+    let mut open = OpenMessages::default();
+    assert_eq!(primitives.sweep(NAMESPACE, now, &mut open).await.expect("sweep"), Default::default(), "nothing is due yet");
+
+    // Past the day after which an unbound inbox's messages are undeliverable.
+    let later = start + chrono::Duration::hours(25);
+    clock.set(later);
+    let report = primitives.sweep(NAMESPACE, flotilla_schema::Timestamp::from_datetime(&later), &mut open).await.expect("sweep");
+    assert_eq!(report.undeliverable, 0, "{report:?}");
+    let refused: Vec<_> = logs.lines().into_iter().filter(|line| line.contains("message did not drop")).collect();
+    assert!(refused.is_empty(), "a bound inbox's drop is tried: {refused:?}");
+    for record in &records {
+        assert_eq!(*engine_message(&primitives, CREW, record).await.state(), MessageState::Pending, "{record} waits");
     }
 }
 
