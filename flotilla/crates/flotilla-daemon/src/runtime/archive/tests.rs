@@ -29,6 +29,7 @@ fn inbox() -> Address {
 
 struct Harness {
     store: Arc<StoreHandle>,
+    s3: Arc<S3StandIn>,
     targets: Vec<Arc<dyn ArchiveTarget>>,
     clock: Arc<dyn Clock>,
     shipper: ArchiveShipper,
