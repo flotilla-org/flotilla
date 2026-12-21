@@ -43,6 +43,8 @@ impl Settings {
             Some(spec) => Some(HttpListenAddress::resolve(spec).await?),
             None => None,
         };
+        // A host names its fleet (#4980).
+        daemon_config.fleet()?;
         // Hardcoded directives are appended after RUST_LOG and take precedence,
         // so these noisy crates stay at INFO even if RUST_LOG sets them to DEBUG.
         let filter_builder =

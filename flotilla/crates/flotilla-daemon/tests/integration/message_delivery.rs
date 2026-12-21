@@ -222,7 +222,13 @@ async fn a_retry_due_while_delivery_waits_on_the_fleet_designation_does_not_spin
     assert_eq!(fleet.counts().submissions_refused, before + 1, "no turn is offered while delivery waits: {:?}", fleet.counts());
 
     // The designation's return ends the wait, and the due retry is offered.
-    let designation = flotilla_resources::FleetDesignationSpec { fleet: Some("lab".into()), project: "fleet".into(), image_cache: None };
+    let designation = flotilla_resources::FleetDesignationSpec {
+        fleet: Some("lab".into()),
+        project: "fleet".into(),
+        image_cache: None,
+        homes: Vec::new(),
+        people: Vec::new(),
+    };
     fleet.apply::<flotilla_resources::FleetDesignation>(flotilla_resources::FLEET_DESIGNATION_NAME, designation).await;
     tokio::time::timeout(REFUSED_BACKOFF_CAP, async {
         while fleet.counts().submissions_refused == before + 1 {

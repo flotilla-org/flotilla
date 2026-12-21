@@ -1984,7 +1984,7 @@ mod project_hierarchy_projection_tests {
             .apply(
                 "flotilla",
                 flotilla_store::kind_ports::ApplyMeta::of(&InputMeta::builder().name("fleet".into()).build()),
-                FleetDesignationSpec { fleet: None, project: "root".into(), image_cache: None },
+                FleetDesignationSpec { fleet: None, project: "root".into(), image_cache: None, homes: Vec::new(), people: Vec::new() },
             )
             .await
             .expect("fleet");

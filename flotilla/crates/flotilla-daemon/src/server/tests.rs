@@ -740,7 +740,13 @@ async fn managed_hook_turns_update_attention_through_terminal_session() {
             .create(
                 "flotilla",
                 &InputMeta::builder().name(FLEET_DESIGNATION_NAME.into()).build(),
-                FleetDesignationSpec { fleet: Some("fleet".into()), project: "fleet".into(), image_cache: None },
+                FleetDesignationSpec {
+                    fleet: Some("fleet".into()),
+                    project: "fleet".into(),
+                    image_cache: None,
+                    homes: Vec::new(),
+                    people: Vec::new(),
+                },
             )
             .await
             .expect("fleet designation");
@@ -2171,6 +2177,7 @@ async fn environment_transport_refuses_other_convoy_and_host_commands() {
         process: Some(flotilla_protocol::CallerProcess::builder().pid(42).uid(1000).container("kernel-container".into()).build()),
         crew: None,
         host: None,
+        via: None,
     };
     let claims = std::collections::HashMap::from([
         ("FLOTILLA_NAMESPACE".into(), "flotilla".into()),
@@ -2638,6 +2645,7 @@ async fn host_direct_caller_keeps_crew_stall_and_promise() {
         process: Some(flotilla_protocol::CallerProcess::builder().pid(42).uid(1000).build()),
         crew: None,
         host: None,
+        via: None,
     };
     // A host-direct environment cannot establish container authority, even when realised under
     // the caller's container ID and its dedicated mount name matches.
@@ -2670,6 +2678,7 @@ async fn crew_commands_answer_on_acceptance_and_keyed_retries_run_once() {
         process: Some(flotilla_protocol::CallerProcess::builder().pid(42).uid(1000).build()),
         crew: None,
         host: None,
+        via: None,
     };
     let caller = super::caller::resolve_main_caller(&daemon, evidence, &placed_caller_claims(&daemon), None).await.unwrap().caller;
     let context = CrewCommandContext { crew_id: caller.crew.as_ref().map(|crew| crew.crew_id.clone()), ..Default::default() };
@@ -2730,6 +2739,7 @@ async fn legacy_mount_caller_keeps_working_until_vessel_ends() {
         process: Some(flotilla_protocol::CallerProcess::builder().pid(42).uid(1000).container("kernel-container".into()).build()),
         crew: None,
         host: None,
+        via: None,
     };
     let claims = placed_caller_claims(&daemon);
     let environment = EnvironmentId::new("placed-environment");
@@ -2786,6 +2796,7 @@ fn bound_caller_surface_cannot_replace_principal() {
         process: None,
         crew: None,
         host: None,
+        via: None,
     };
     for bound in [false, true] {
         let mut surface = flotilla_protocol::SurfaceDeclaration::focal_for_namespace("forged");
@@ -3130,7 +3141,7 @@ async fn a_home_is_followed_through_its_front_door() {
     let door = sockets.socket_path("home.sock");
     serve_front_door(&home_runtime, Arc::clone(&home), door.clone(), "local").await;
     let holds = super::change_stream::StreamHolds::default();
-    super::change_stream::round(Arc::clone(&target), "home", &door, &holds).await.unwrap();
+    super::change_stream::round(Arc::clone(&target), "home", &door, &holds, None).await.unwrap();
     // Twenty writes, each a change and its entry (#4024).
     assert_eq!(target.watermark("home").unwrap().home_seq, 40);
 
@@ -3156,19 +3167,19 @@ async fn a_home_is_followed_through_its_front_door() {
             socket.write_all(response).await.unwrap();
         }
     });
-    let refused = super::change_stream::round(Arc::clone(&target), "home", &damaged, &holds).await.unwrap_err();
+    let refused = super::change_stream::round(Arc::clone(&target), "home", &damaged, &holds, None).await.unwrap_err();
     assert_eq!(refused.message, "its front door answered 403 Forbidden: no");
     assert_eq!(refused.retry_after, None);
-    let busy = super::change_stream::round(Arc::clone(&target), "home", &damaged, &holds).await.unwrap_err();
+    let busy = super::change_stream::round(Arc::clone(&target), "home", &damaged, &holds, None).await.unwrap_err();
     assert_eq!(busy.message, "its front door answered 503 Service Unavailable: busy");
     assert_eq!(busy.retry_after, Some(Duration::from_secs(7)), "the wait the home asked for");
-    let truncated = super::change_stream::round(Arc::clone(&target), "home", &damaged, &holds).await.unwrap_err();
+    let truncated = super::change_stream::round(Arc::clone(&target), "home", &damaged, &holds, None).await.unwrap_err();
     assert_eq!(truncated.message, "truncated home stream");
     serving.await.unwrap();
     assert_eq!(target.watermark("home").unwrap().home_seq, 40);
 
     seed("tail");
-    super::change_stream::round(Arc::clone(&target), "home", &door, &holds).await.unwrap();
+    super::change_stream::round(Arc::clone(&target), "home", &door, &holds, None).await.unwrap();
     assert_eq!(target.watermark("home").unwrap().home_seq, 42);
     for index in 0..=20 {
         let name = if index == 20 { "tail".into() } else { format!("item-{index}") };
@@ -3187,12 +3198,12 @@ async fn a_home_is_followed_through_its_front_door() {
     // A record missing here is read at its home, and absent there is absent; a door that does not
     // answer proves nothing absent.
     let identity = |name: &str| Identity { kind: DoorStreamSample::CODE, name: name.into(), home: "home".into() };
-    let read = super::change_stream::read_record(Arc::clone(&fresh), identity("item-0"), &door, || Timestamp(1)).await.unwrap();
+    let read = super::change_stream::read_record(Arc::clone(&fresh), identity("item-0"), &door, None, || Timestamp(1)).await.unwrap();
     assert!(read.remote && read.value.is_some_and(|value| value.name == "item-0"));
-    let absent = super::change_stream::read_record(Arc::clone(&fresh), identity("unseen"), &door, || Timestamp(1)).await.unwrap();
+    let absent = super::change_stream::read_record(Arc::clone(&fresh), identity("unseen"), &door, None, || Timestamp(1)).await.unwrap();
     assert!(absent.remote && absent.value.is_none());
     let missing = sockets.socket_path("missing.sock");
-    assert!(super::change_stream::read_record(Arc::clone(&fresh), identity("unseen"), &missing, || Timestamp(1)).await.is_err());
+    assert!(super::change_stream::read_record(Arc::clone(&fresh), identity("unseen"), &missing, None, || Timestamp(1)).await.is_err());
 
     // A growing resource can exceed snapshot assembly while each update and tail
     // remains bounded. A fresh follower exposes the identity and committed zero,
@@ -3255,7 +3266,7 @@ async fn a_home_is_followed_through_its_front_door() {
     assert!(metrics.stream_failures.get() >= 1);
     assert_eq!(metrics.snapshots.get(), 0);
 
-    super::change_stream::round(Arc::clone(&target), "home", &door, &holds).await.unwrap();
+    super::change_stream::round(Arc::clone(&target), "home", &door, &holds, None).await.unwrap();
     assert_eq!(target.watermark("home").unwrap().home_seq, 174);
     let hosts = home.list_hosts_internal().await.unwrap();
     let environment = &hosts.hosts.iter().find(|host| host.is_local).unwrap().environment_id.clone().unwrap();

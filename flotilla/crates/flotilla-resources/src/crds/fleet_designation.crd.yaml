@@ -24,3 +24,22 @@ spec:
                 project:
                   type: string
                   minLength: 1
+                homes:
+                  type: array
+                  items:
+                    type: string
+                    pattern: '^[0-9a-f]{64}$'
+                people:
+                  type: array
+                  items:
+                    type: object
+                    required: [name]
+                    properties:
+                      name:
+                        type: string
+                        minLength: 1
+                      instances:
+                        type: array
+                        items:
+                          type: string
+                          pattern: '^[0-9a-f]{64}$'

@@ -18,7 +18,7 @@ use rigging_http_wire::Encoding;
 use super::{login::SessionId, RouterState};
 use crate::server::{
     caller::{self, CallerResolution, PeerCredential},
-    environment_connection,
+    environment_connection, CallerPerson,
 };
 
 /// Test double only for the kernel/procfs evidence boundary; resolution remains real. A test
@@ -65,6 +65,10 @@ pub(in crate::server) enum CallerAuth {
     /// Another host's flotillad, arriving through this host's front door as Tender names it. It
     /// reaches only the calls one host makes of another.
     Host(CallerHost),
+    /// A person of the fleet, arriving through this host's front door from one of their Tender
+    /// instances (#4981): the caller acts as that person, with the fleet-level control every person
+    /// of the fleet has.
+    Person(CallerPerson),
 }
 
 impl CallerAuth {
@@ -72,7 +76,7 @@ impl CallerAuth {
     /// anonymous caller.
     pub(super) fn user_refusal(&self) -> Option<(StatusCode, String)> {
         match self {
-            Self::Socket(_) | Self::Bearer | Self::Session(_) => None,
+            Self::Socket(_) | Self::Bearer | Self::Session(_) | Self::Person(_) => None,
             Self::Environment { .. } => Some((StatusCode::FORBIDDEN, "this route is not available to an environment".into())),
             Self::Hook { .. } => Some((StatusCode::FORBIDDEN, "a hook token reaches only the hook routes".into())),
             Self::Anonymous => Some((StatusCode::UNAUTHORIZED, "authentication required".into())),
@@ -177,19 +181,25 @@ pub(super) async fn command_caller(
             let crew = caller::check_claims(crews, &claims).map_err(|error| (StatusCode::FORBIDDEN, error))?;
             let principal_ref = PrincipalRef::implicit_for_namespace(&crew.namespace);
             Ok(CallerResolution {
-                caller: CommandCaller { principal_ref, process: None, crew: Some(crew), host: None },
+                caller: CommandCaller { principal_ref, process: None, crew: Some(crew), host: None, via: None },
                 transport_bound: true,
             })
         }
         CallerAuth::Bearer | CallerAuth::Session(_) => {
             let principal_ref = PrincipalRef::implicit_for_namespace(namespace);
-            Ok(CallerResolution { caller: CommandCaller { principal_ref, process: None, crew: None, host: None }, transport_bound: false })
+            Ok(CallerResolution {
+                caller: CommandCaller { principal_ref, process: None, crew: None, host: None, via: None },
+                transport_bound: false,
+            })
         }
         CallerAuth::Hook { .. } => Err((StatusCode::FORBIDDEN, "a hook token reaches only the hook routes".into())),
         CallerAuth::Anonymous => Err((StatusCode::UNAUTHORIZED, "authentication required".into())),
+        CallerAuth::Person(person) => {
+            Ok(CallerResolution { caller: crate::server::person_caller(namespace.to_owned(), person.clone()), transport_bound: false })
+        }
         CallerAuth::Host(host) => {
             let principal_ref = PrincipalRef::implicit_for_namespace(namespace);
-            let caller = CommandCaller { principal_ref, process: None, crew: None, host: Some(host.clone()) };
+            let caller = CommandCaller { principal_ref, process: None, crew: None, host: Some(host.clone()), via: None };
             Ok(CallerResolution { caller, transport_bound: false })
         }
     }
