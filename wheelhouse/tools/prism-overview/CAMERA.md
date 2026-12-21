@@ -92,3 +92,41 @@ performance clock. Publication-to-texture time excludes rendering,
 the pipe and display presentation. A successful texture copy does not
 establish a scanout time or final colour conversion. Ordinary user grants,
 process discovery, GPU transport and remote replacement stay open.
+
+## Metal presentation receipts
+
+The disposable signed receiver now tags its CPU texture with the Jackstay
+version. The Metal probe follows the tag through cached surfaces and
+records it on an encoded UI draw after clipping. A new surface pass clears
+the inherited tag on first touch. This check assumes one source per tab.
+Combining different versions in one command is an error in this fixture.
+
+The [audit](camera_presentation.py) runs at the end of each order. To
+repeat it on saved traces, run `python3 -B camera_presentation.py TRIAL`
+from this directory, with TRIAL containing camera-first and host-first.
+Keep result.json and tab/{sender,receiver}.log together. It writes
+presentation.json beside each result. Read the recorded intervals as follows.
+
+* Publication begins immediately before the sender offers RGBA bytes to
+  Jackstay. The camera may have been rendering or waiting in a pipe before
+  this point.
+* Each drawable request brackets CACurrentMediaTime with CLOCK_MONOTONIC
+  samples. Add the elapsed Core Animation time through presentedTime to
+  the midpoint. Sort callbacks by presentedTime. Count the first positive
+  timestamp per version. Keep zero stamps, missing callbacks and versions
+  without a receipt separate. A retained texture may span multiple refreshes.
+* The terminal interval begins at the scripted command write. It includes
+  processing, publication at the requested 4 Hz, Tide composition and
+  the return to Wheelhouse. It ends at the first presented version whose
+  CRC matches the verified updated terminal scene.
+* Loss and revocation begin immediately before terminating the source or
+  withdrawing the grant. End at the first positively stamped opaque clear.
+  The publisher can't recall a frame already queued at the display.
+
+The audit checks the ordered producer and clear sequence and all six
+terminal states, including return to the empty scene. A superseded camera
+frame is reported even if another refresh displayed identical pixels.
+The trace is evidence of a stamped drawable containing the sampled texture.
+It cannot measure optical scanout, detect every possible occluder, or
+establish latency before the first source observation. The input remains a
+generated test fixture. Ordinary sessions never enable this instrumentation.

@@ -1,19 +1,18 @@
 --- a/wheelhouse/native/src/uishell/uishell_jackstay.c
 +++ b/wheelhouse/native/src/uishell/uishell_jackstay.c
-@@ -571,5 +571,7 @@
+@@ -571,4 +571,6 @@
  // A connected View: the producer's frames, its navigation, and input. A web
  // View's navigation row is its address bar, and it has no connection row.
 +#include <zlib.h>
 +#include <time.h>
  internal R_Handle uishell_jackstay_cpu_texture(WH_JS_Frame *frame)
  {
-   R_ResourceKind kind=R_ResourceKind_Static;
-@@ -618,6 +620,14 @@
-   {
+@@ -619,4 +621,13 @@
      R_Handle texture=uishell_jackstay_cpu_texture(&frame);
      if(!r_handle_match(texture,r_handle_zero())) {
 +      if(getenv("WH_CAMERA_RECEIPTS"))
 +      {
++        r_mtl_tex2d_from_handle(texture)->camera_version=frame.version;
 +        // Only for the generated camera fixture. Record at texture admission.
 +        if(frame.pixel_format!=FT_PIXEL_FORMAT_RGBA8_UNORM) {abort_self(2);}
 +        U64 at=clock_gettime_nsec_np(CLOCK_MONOTONIC)/1000;
@@ -22,4 +21,57 @@
 +      }
        // A CPU frame replaces any shown import.
        uishell_jackstay_retire(v);
-       uishell_jackstay_forget_imports(v,1);
+--- a/wheelhouse/native/src/render/metal/render_metal.h
++++ b/wheelhouse/native/src/render/metal/render_metal.h
+@@ -76,4 +76,5 @@
+   id<MTLTexture> texture;
+   // Retaining an imported Metal object does not stop its owner overwriting it.
++  U64 camera_version;
+   const void *read_lease;
+   void (*hold_read)(const void *);
+@@ -128,4 +129,5 @@
+ struct R_MTL_TouchedTargets
+ {
++  U64 camera_version;
+   R_MTL_Tex2D *v[64];
+   U64 count;
+--- a/wheelhouse/native/src/render/metal/render_metal.c
++++ b/wheelhouse/native/src/render/metal/render_metal.c
+@@ -1559,4 +1559,5 @@
+       }
+     }
++    if(target_first_touch) {target->camera_version=0;}
+     if(target_first_touch && touched->count < ArrayCount(touched->v))
+     {
+@@ -1630,4 +1631,12 @@
+       [encoder setVertexBuffer:uniform_buffer offset:uniform_offset atIndex:0];
+       [encoder setFragmentBuffer:uniform_buffer offset:uniform_offset atIndex:0];
++      // This isolated receiver has one camera. Propagate it through cached
++      // surfaces only when the texture survives clipping and is sampled.
++      if(texture->camera_version && inst_count)
++      {
++        U64 *stamp=to_surface ? &target->camera_version : &touched->camera_version;
++        if(*stamp && *stamp!=texture->camera_version) {abort_self(2);}
++        *stamp=texture->camera_version;
++      }
+       r_mtl_hold_read(texture, command_buffer);
+       [encoder setFragmentTexture:texture->texture atIndex:0];
+@@ -1777,4 +1786,18 @@
+                                  number, serial, submitted, target, shown.presentedTime, display_driven);
+             if(count > 0) { (void)write(trace_fd, line, Min((U64)count, sizeof(line)-1)); }
++          }];
++        }
++        if(touched.camera_version)
++        {
++          // Pair the Core Animation clock with the publisher clock on this submit.
++          U64 version=touched.camera_version;
++          U64 before=clock_gettime_nsec_np(CLOCK_MONOTONIC);
++          double ca=CACurrentMediaTime();
++          U64 after=clock_gettime_nsec_np(CLOCK_MONOTONIC);
++          fprintf(stderr,"return-submit %llu %llu\n",version,before);
++          [drawable addPresentedHandler:^(id<MTLDrawable> shown)
++          {
++            fprintf(stderr,"return-shown %llu %llu %llu %.9f %.9f\n",
++                    version,before,after,ca,shown.presentedTime);
+           }];
+         }

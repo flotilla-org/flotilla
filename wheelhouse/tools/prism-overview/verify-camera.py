@@ -12,6 +12,7 @@ import tempfile
 import time
 import zlib
 
+from camera_presentation import audit
 from hosted_return import HostedReturn
 from session_routes import Session
 
@@ -185,6 +186,7 @@ def run(native, sender, score, out, camera_first, held):
         stable('both')
         routes.revoke(left)
         stable('tern')
+        command_us = clock_us()
         os.write(inputs[1], b'9\n')
         assert b.frame(4) != before
         stable('updated')
@@ -194,7 +196,11 @@ def run(native, sender, score, out, camera_first, held):
         ends[7] = clock_us()
         routes.revoke(live)
         assert not routes.grants
-        seen(0, 3)
+        cleared = seen(0, 3)[-1][1]
+        # Do not terminate the viewer while its final opaque frame is in flight.
+        wait(lambda: any(line.startswith(f'return-shown {cleared} ') and line.endswith('\n')
+                         and float(line.split()[-1]) > 0
+                         for line in receiver.draws.read_text().splitlines(True)))
         receiver.fixture.observe('hosted')
         rows = frames()
         views = drawn()
@@ -249,11 +255,13 @@ def run(native, sender, score, out, camera_first, held):
                 clears[left_g] = received[right_v][1] - ends[left_g]
         assert set(clears) == set(ends) and min(clears.values()) >= 0
         assert set(switches) == {'1-3', '3-4', '4-5'}
-        report = dict(terminal_states=states, producers=results, published=len(rows), admitted=len(shown),
+        report = dict(terminal_states=states, terminal_command_us=command_us,
+                      ended_us=ends, producers=results, published=len(rows), admitted=len(shown),
                       switch_gap_us=switches, loss_or_revoke_to_clear_us=clears,
                       submit_to_texture_us=dict(median=statistics.median(delays), maximum=max(delays)))
         (out/'result.json').write_text(json.dumps(report, indent=2)+'\n')
         print(out.name, report)
+        audit(out)
         return states, [r['first_crc'] for r in results.values()]
 
 

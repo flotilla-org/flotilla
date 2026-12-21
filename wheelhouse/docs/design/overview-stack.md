@@ -1483,3 +1483,34 @@ The four 3D Scatter final frames also matched the preceding build. All 43 librar
 Flotilla `9ef17fc` adds cumulative queue counters only to the equipment build. Orbit's isolated intake branch `codex/intake-panel-traffic` at `402b9c3` records the signed Studio commands, poses and hashes in docs/PRISM-CONVERGENCE.md. The normalized shared and standalone source trees matched. The engine passed the Metal dense table comparison after edits and the minimal build check.
 
 On the 15-view Soundstage sweep the player queued 576 bytes in three writes over 408 lighting updates. Rewriting every active slot would have queued 78,336 bytes. The Lakeside run queued 768 bytes in two writes over 90 updates against a calculated 51,072 bytes. All 41 RGB viewports matched the earlier package at the scripted poses. All four monitors refreshed together at 21 checked advances. Only one and three slots were active respectively. The larger count includes landscape placements with empty fields. The measured bytes do not establish faster rendering or validate sparse storage at fleet scale. Preserve the current dense representation until a representative large mixed scene demonstrates a memory or time constraint.
+
+## Camera timing through drawable presentation
+
+The [single-source receipt probe](../../tools/prism-overview/CAMERA.md#metal-presentation-receipts)
+ran on the disposable signed Wheelhouse receiver 6981391fb730 with the
+08c2390 scratch host and publication overlay, Orbit score 7603c17bbe4b,
+Tide voyage ffde3160f881, fixed camera e5511146dd2f and local publisher
+7b6f0a28d5f6. The two pairs reused these binaries. No ordinary tab or
+personal terminal was captured. This measures an earlier isolated host
+with a new diagnostic patch. It has not been repeated on combined main.
+
+| Run and first participant | Stamped versions / published | Median / p95 / max publish to shown, ms | Command to shown, ms | Zero drawable stamps |
+| --- | --- | --- | --- | --- |
+| receipt, camera | 150 / 150 | 49.4 / 122.2 / 153.6 | 137.1 | 35 |
+| receipt, host | 154 / 154 | 46.0 / 53.7 / 59.2 | 153.6 | 2 |
+| repeat, camera | 152 / 153 | 48.2 / 61.2 / 64.2 | 166.2 | 3 |
+| repeat, host | 153 / 153 | 44.2 / 53.5 / 56.2 | 105.3 | 0 |
+
+All callbacks returned. Version 113 in the third run reached draw admission
+and all three presentation callbacks returned zero. Its empty camera image
+appeared on other versions. All six steps in the terminal sequence
+and all three clears in each run had positive receipts. The twelve clear
+latencies ranged from 44.2 to 86.5 ms. In the slowest sample, frame 61 of
+the first run, 46.8 ms preceded texture admission, 1.0 ms preceded the
+drawable request and 105.8 ms elapsed after the request. These samples do
+not establish a launch-order effect. Removing a complete clear or zeroing
+all timestamps in a copy of the first log caused the audit to fail.
+
+Keep the separate texture timings above for comparison. Live performance
+clocks, ordinary grants, multi-source provenance and external latency
+before the local publisher are still open.
