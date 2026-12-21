@@ -2,13 +2,16 @@
 //! turn (#4969). The stall judge takes this step for each convoy it judges, so it follows the
 //! convoys' changes and runs no loop of its own: a convoy that ends or asks is judged, and the
 //! turn it owes its starter is delivered once, keyed by what it is about and when that began.
-use std::collections::HashSet;
+use std::{collections::HashMap, sync::Arc};
 
 use chrono::{DateTime, Utc};
-use flotilla_resources::{Convoy, ConvoyPhase, ResourceObject, ResourceProvenance};
+use flotilla_resources::{convoy_compose, Convoy, ConvoyPhase, ResourceObject};
 use flotilla_store::off_frame;
 
-use super::wake::ReconcilerWake;
+use super::{
+    schedule::{StallSchedule, Waits},
+    wake::{ConvoyRead, ReconcilerWake},
+};
 use super::{CrewTurnIntent, Party};
 use crate::children::{report_text, starting_seat, ChildState, StartingSeat, REPORT_INLINE_LIMIT};
 
@@ -58,32 +61,91 @@ fn first_line(text: &str) -> &str {
 }
 
 impl ReconcilerWake {
-    /// Tells each started convoy's starter what the convoy came to, for every convoy held here in
-    /// `convoys`, the pass's own reading of them: the judge's convoys are those its rows follow,
-    /// and an ended launch is no longer among them. A failed delivery has the namespace judged
-    /// again then.
+    /// Notes that local convoy `name` left the judge's view: a launch retires once it has ended
+    /// and nothing holds it, and a retired launch is in no listing. It is read by name, which a
+    /// retired launch still answers with how it ended; an ended one that names its starter is kept
+    /// for the passes to tell, and one is due now. So a child that ends and retires before a pass
+    /// reads it ended is told all the same.
+    pub(super) async fn heard_gone(&self, namespace: &str, name: &str, now: DateTime<Utc>, schedule: &mut StallSchedule) {
+        let reads = Arc::clone(&self.subscriptions.inner.lifecycle_reads);
+        let (read_namespace, read_name) = (namespace.to_owned(), name.to_owned());
+        let read = tokio::task::spawn_blocking(flotilla_store::load_metrics::carry(move || {
+            convoy_compose::compose(reads.as_ref(), &read_namespace, &read_name, None)
+        }))
+        .await
+        .map_err(|error| error.to_string())
+        .and_then(|read| read);
+        let child = match read {
+            Ok(Some(read)) => read.object,
+            Ok(None) => return,
+            Err(error) => {
+                tracing::warn!(namespace, convoy = name, %error, "a convoy that left the view does not read by name");
+                return;
+            }
+        };
+        if starting_seat(&child).is_none() || !child.status.as_ref().is_some_and(|status| status.phase.is_terminal()) {
+            return;
+        }
+        self.subscriptions
+            .inner
+            .retired_children
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert((namespace.to_owned(), name.to_owned()), child);
+        let mut due = Waits::default();
+        due.due(now);
+        schedule.namespace_waits(due);
+    }
+
+    /// Tells each started convoy's starter what the convoy came to, for every convoy held here:
+    /// `convoys`, the judge's own, and the retired launches [`Self::heard_gone`] kept, each told
+    /// once and then let go. A starter is read from `available`, the pass's listing of every
+    /// home's convoys, or else from `convoys`. A failed delivery has the namespace judged again
+    /// then.
     pub(super) async fn tell_starters(
         &self,
         namespace: &str,
         now: DateTime<Utc>,
-        convoys: &flotilla_resources::ReadResourceList<Convoy>,
-        waits: &std::sync::Mutex<super::schedule::Waits>,
+        convoys: &HashMap<String, impl ConvoyRead>,
+        available: &flotilla_resources::ReadResourceList<Convoy>,
+        waits: &std::sync::Mutex<Waits>,
     ) {
-        let held = |convoy: &&flotilla_resources::ReadResourceObject<Convoy>| convoy.provenance == ResourceProvenance::Local;
-        // A convoy no longer held here has nothing more to tell its starter.
-        let names: HashSet<&str> = convoys.items.iter().filter(held).map(|convoy| convoy.object.metadata.name.as_str()).collect();
-        self.subscriptions
-            .inner
-            .children_told
-            .lock()
+        let retired: Vec<ResourceObject<Convoy>> = (self.subscriptions.inner.retired_children.lock())
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .retain(|told| told.namespace != namespace || names.contains(told.child.as_str()));
-        for child in convoys.items.iter().filter(held) {
-            let Some(seat) = starting_seat(&child.object) else { continue };
-            let parent = convoys.items.iter().find(|parent| parent.object.metadata.name == seat.convoy);
-            let parent = parent.map(|parent| (&seat, &parent.object));
-            if let Some(retry) = off_frame(|| self.tell_starter(namespace, now, &child.object, parent)).await {
+            .iter()
+            .filter(|((ns, _), _)| ns == namespace)
+            .map(|(_, child)| child.clone())
+            .collect();
+        // A convoy no longer held here, nor retired untold, has nothing more to tell its starter.
+        self.subscriptions.inner.children_told.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).retain(|told| {
+            told.namespace != namespace
+                || convoys.contains_key(&told.child)
+                || retired.iter().any(|child| child.metadata.name == told.child)
+        });
+        let starter = |seat: &StartingSeat| {
+            available
+                .items
+                .iter()
+                .map(|parent| &parent.object)
+                .find(|parent| parent.metadata.name == seat.convoy)
+                .or_else(|| convoys.get(&seat.convoy).map(ConvoyRead::convoy))
+        };
+        for child in convoys.values().map(ConvoyRead::convoy) {
+            let Some(seat) = starting_seat(child) else { continue };
+            let parent = starter(&seat).map(|parent| (&seat, parent));
+            if let Some(retry) = off_frame(|| self.tell_starter(namespace, now, child, parent)).await {
                 waits.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).due(retry);
+            }
+        }
+        for child in &retired {
+            let Some(seat) = starting_seat(child) else { continue };
+            let parent = starter(&seat).map(|parent| (&seat, parent));
+            match off_frame(|| self.tell_starter(namespace, now, child, parent)).await {
+                Some(retry) => waits.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).due(retry),
+                None => {
+                    let key = (namespace.to_owned(), child.metadata.name.clone());
+                    self.subscriptions.inner.retired_children.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&key);
+                }
             }
         }
     }

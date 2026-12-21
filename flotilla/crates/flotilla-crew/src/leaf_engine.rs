@@ -238,6 +238,10 @@ struct LeafSubscriptionTableInner {
     artifact_bodies: Mutex<Arc<dyn crate::children::ArtifactBodies>>,
     /// The turns started convoys' starters were told, so a convoy judged again is not told again.
     children_told: std::sync::Mutex<HashSet<children::Told>>,
+    /// Ended launches that retired before a pass told their starters, read by name with how they
+    /// ended, by namespace and name: each pass tells them, as it does the convoys it holds, and
+    /// leaves out each once told (#4969).
+    retired_children: std::sync::Mutex<HashMap<(String, String), flotilla_resources::ResourceObject<flotilla_resources::Convoy>>>,
     /// Which vessels may be suspended while their crews wait.
     vessel_suspension: Mutex<Arc<dyn crate::ports::VesselSuspension>>,
     /// Each vessel's last activity sample read, by vessel launch.
@@ -360,6 +364,7 @@ impl LeafSubscriptionTable {
                 turn_delivery: Mutex::new(Arc::new(UnavailableTurnDeliveryActuator)),
                 artifact_bodies: Mutex::new(Arc::new(crate::children::NoArtifactBodies)),
                 children_told: Default::default(),
+                retired_children: Default::default(),
                 vessel_suspension: Mutex::new(Arc::new(crate::ports::NoSuspension)),
                 activity_samples: Default::default(),
                 episode_limit,

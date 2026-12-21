@@ -300,11 +300,16 @@ impl ReconcilerWake {
                         Ok(Some(name)) => {
                             if let Some(item) = views.convoys.shared_named(&name).await.map_err(|e| e.to_string())?.into_iter().find(|item| matches!(item.provenance, flotilla_resources::ResourceProvenance::Local)) {
                                 convoy_objects.insert(name.clone(), SharedConvoy(item));
-                            } else { convoy_objects.remove(&name); }
+                            } else if convoy_objects.remove(&name).is_some() {
+                                self.heard_gone(&namespace, &name, clock.now(), &mut schedule).await;
+                            }
                             Some(HashSet::from([name]))
                         }
                         Ok(None) | Err(broadcast::error::RecvError::Lagged(_)) => {
-                            convoy_objects = views.local_convoys().await?.as_ref().clone();
+                            let held = std::mem::replace(&mut convoy_objects, views.local_convoys().await?.as_ref().clone());
+                            for name in held.keys().filter(|name| !convoy_objects.contains_key(*name)) {
+                                self.heard_gone(&namespace, name, clock.now(), &mut schedule).await;
+                            }
                             None
                         }
                         Err(broadcast::error::RecvError::Closed) => return Err("convoy view stopped".into()),
