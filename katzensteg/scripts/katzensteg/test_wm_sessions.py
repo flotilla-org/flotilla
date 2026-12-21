@@ -25,9 +25,6 @@ from test_wm_placeholder_host import Screen
 BINARY = None
 WM = None
 REAL_PRODUCER = False
-# The real SDL producer starts and draws under whatever else the runner runs
-# (Buck runs a test per core); its frames get longer than the 8 s default.
-PRODUCER_WAIT = 30
 
 # Fixed positioned-window geometry used by the PTY and content assertions.
 FIXTURE_ROWS = 40
@@ -371,19 +368,19 @@ with (root / 'input.received').open('ab', buffering=0) as output:
         wm = self.start(profiles=("probe.input",), presentation="placeholder")
         def session_content(screen):
             return [screen.cells.get((r, c), (" ",))[0] for r in range(5, 39) for c in range(4, 98)]
-        self.until(wm, lambda s: s.frames.get(100000, 0) > 0 and "SESSION_TEXT" in self.text(s, 5) and GLYPH not in session_content(s), PRODUCER_WAIT)
+        self.until(wm, lambda s: s.frames.get(100000, 0) > 0 and "SESSION_TEXT" in self.text(s, 5) and GLYPH not in session_content(s))
         self.assertNotIn(GLYPH, session_content(wm[3]))
         os.write(wm[1], b"\x1d\t")  # Focus the already higher session.
         self.until(wm, lambda s: "*katzensteg wm wm-test" in self.text(s, 3))
         os.write(wm[1], b"\x1d\t")  # Raise the producer above the session.
         self.until(wm, lambda s: "SESSION_TEXT" not in self.text(s, 5) and GLYPH in session_content(s))
         before = wm[3].frames.get(100000, 0)
-        self.until(wm, lambda s: s.frames.get(100000, 0) > before, PRODUCER_WAIT)
+        self.until(wm, lambda s: s.frames.get(100000, 0) > before)
         self.assertNotIn("SESSION_TEXT", self.text(wm[3], 5))
         os.write(wm[1], b"\x1d\t")
         self.until(wm, lambda s: "SESSION_TEXT" in self.text(s, 5) and GLYPH not in session_content(s))
         before = wm[3].frames.get(100000, 0)
-        self.until(wm, lambda s: s.frames.get(100000, 0) > before, PRODUCER_WAIT)
+        self.until(wm, lambda s: s.frames.get(100000, 0) > before)
         self.assertNotIn(GLYPH, session_content(wm[3]))
         os.write(wm[1], b"\x1dQ")
         self.until(wm, lambda s: b"\x1b[?1049l" in s.raw)
@@ -396,7 +393,7 @@ with (root / 'input.received').open('ab', buffering=0) as output:
         wm = self.start(requests=(), presentation="placeholder")
         self.until(wm, lambda s: "wm windows=0" in self.text(s, 40))
         self.launch_prompt(wm, "probe.input")
-        self.until(wm, lambda s: s.frames.get(100000, 0) > 0 and any("probe.input" in self.text(s, row) for row in range(1, 40)), PRODUCER_WAIT)
+        self.until(wm, lambda s: s.frames.get(100000, 0) > 0 and any("probe.input" in self.text(s, row) for row in range(1, 40)))
         self.assertTrue(any("probe.input" in self.text(wm[3], row) for row in range(1, 40)))
 
     def test_resize_geometry_and_controller_role(self):
