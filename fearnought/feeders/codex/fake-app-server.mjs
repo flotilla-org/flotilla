@@ -3,6 +3,7 @@
 // imported by the feeder's test, or run on its own for the server's
 // compatibility test, where it prints its URL and plays a short script.
 import { createHash } from 'node:crypto';
+import { realpathSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 
@@ -105,4 +106,6 @@ export function script(port) {
   app.listen(port).then((bound) => process.stdout.write(`ws://127.0.0.1:${bound}\n`));
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) script();
+// Node resolves symlinks in import.meta.url but not in argv[1]; Buck's test
+// runs this through a symlink.
+if (realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) script();

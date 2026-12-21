@@ -1,10 +1,11 @@
 name: 'wheelhouse: Core'
 
-# The core on wasm, the web sidebar, the C header and the crate boundary
-# (Andamento's checks, brought over in #440). The Rust crates (the sidebar
-# core, its C ABI, frontends and the ingress) are formatted, linted and tested
-# by Buck2 on Linux, macOS and Windows (buck2.yml, #5004). The native app's
-# builds and harnesses are in wheelhouse-build.yml.
+# The web sidebar (Andamento's checks, brought over in #440). The Rust crates
+# (the sidebar core, its C ABI, frontends and the ingress) are formatted,
+# linted and tested by Buck2 on Linux, macOS and Windows (buck2.yml, #5004),
+# which also builds the core for wasm and checks the C header and the crate
+# boundary (wheelhouse/checks.bzl). The native app's builds and harnesses are
+# in wheelhouse-build.yml.
 on:
   pull_request:
   push:
@@ -41,26 +42,6 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           GH_TOKEN: ${{ github.token }}
         run: bash flotilla/ci/affected/select-project.sh wheelhouse
-
-  wasm:
-    name: 'wheelhouse: Core on wasm'
-    runs-on: ubuntu-latest
-    needs:
-    # The Zellij plugin used to keep the core building for wasm; the web
-    # sidebar (#428) needs it to stay that way.
-      - select
-    if: needs.select.outputs.selected == 'true'
-    defaults:
-      run:
-        working-directory: wheelhouse
-    env:
-      CARGO_TARGET_DIR: ${{ github.workspace }}/wheelhouse/target  # <project>/target, from any directory (#4791)
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-      - run: cargo check -p wheelhouse-core --target wasm32-unknown-unknown --locked
 
   web:
     name: 'wheelhouse: Web sidebar'
@@ -99,35 +80,3 @@ jobs:
         timeout-minutes: 5
       # The test's server builds the core and the page first.
       - run: pnpm test
-
-  header:
-    name: 'wheelhouse: C header is generated'
-    needs: select
-    if: needs.select.outputs.selected == 'true'
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: wheelhouse
-    env:
-      CARGO_TARGET_DIR: ${{ github.workspace }}/wheelhouse/target  # <project>/target, from any directory (#4791)
-    steps:
-      - uses: actions/checkout@v4
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cbindgen@0.29.4
-      - run: scripts/generate-header.sh --check
-
-  independent:
-    name: 'wheelhouse: No Zellij or Flotilla crates'
-    needs: select
-    if: needs.select.outputs.selected == 'true'
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: wheelhouse
-    env:
-      CARGO_TARGET_DIR: ${{ github.workspace }}/wheelhouse/target  # <project>/target, from any directory (#4791)
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - run: python3 scripts/check-independent-core.py
