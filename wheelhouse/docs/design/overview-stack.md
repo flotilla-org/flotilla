@@ -103,6 +103,28 @@ Four signed release runs alternated fresh, pooled, pooled, fresh. The readable a
 
 All 11,320 atlas records matched the pre-migration windows reference. Of 96 whole-window captures, 52 matched byte for byte. Every difference in the other 44 was confined to title-bar rows 4–25, consistent with active window changes. The content below that region matched in all 96. The checker still requires whole-frame equality for the single-window suites. Two runs per mode do not establish a general memory advantage.
 
+## Panel and summary migration
+
+At `d54284b` one projection of the retained frame drives preview demand, native drawing and depth-aware panel hits. The shell caches it for that frame and camera. Metal atlas composition, gestures and the final tile test remain native. At `0d79eeb` Rust fills Index, Scatter and Bubbles marks and maxima in one call over borrowed metrics. The C arena owns the output. A stale revision cannot supply current marks. The hovered world point still has a separate lookup.
+
+Run the [signed panel and summary replays](../../tools/prism-overview/README.md#replay-panel-and-summary-changes) with isolated test windows. The 32-terminal panel fixture matched `4849442` across all six runs, including the camera and selection traces and 48 full-window captures.
+
+The first tree, world and fourth-pass replay at `d54284b` matched all 5,830 atlas submissions. Sixteen world frames differed from `4849442` only in rows 4–25 while another test window was active. The isolated combined replay at `0d79eeb` matched all 24 action traces and all 192 whole-window captures without exclusions.
+
+| Suite | Atlas records matched | Reference p95 µs | Combined p95 µs |
+|---|---:|---:|---:|
+| Tree | 228 | 10473 | 10266 |
+| World | 175 | 11439 | 10238 |
+| Fourth pass | 5427 | 11608 | 10336 |
+
+These are single-run application frame times after phase zero. No presentation or speedup claim. All sessions here used scripted data.
+
+The 111-source summaries compared against `d54284b` matched 40/48 captures in two runs. All selections reached the expected final view. The eight idle Scatter captures failed the strict whole-frame check both times. The two candidates agree byte for byte. Only rows 4–25 differ from the original Scatter reference. Those rows match the original idle Index title bar at each corresponding phase. The comparison remains strict.
+
+## Feature boundaries
+
+Run `bash wheelhouse/ci/check-prism.sh` on macOS. This checks the ordinary C bridge dependency graph, the minimal world's empty feature set, engine library tests, the performance build and the optional Mac bridge tests in separate Cargo invocations. Locally 27 engine tests passed, five hardware cases were ignored and five overview bridge tests passed. The affected selector now reaches the existing macOS matrix for changes to Prism crates, the overview adapter and overview Rust sources. All 31 selector tests passed. This does not exercise hosted CI or replace signed replay.
+
 ## Open work
 
 Confirm profile persistence and removal during motion with two native windows. Check accessibility, keyboard navigation and live previews on each route. Review detail thresholds across a resize cycle. Keep provider extraction, grant-scoped attachment and runtime replacement separate from this evidence. Orbit remains pinned. No production Tide publisher or presentation scheduling experiment is included.
