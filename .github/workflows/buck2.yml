@@ -436,10 +436,6 @@ jobs:
           BASE: ${{ needs.select.outputs.base }}
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
-          # The prelude keeps no build-script link path outside its out dir,
-          # so the linker finds Homebrew's libvpx through clang's LIBRARY_PATH,
-          # which Buck's daemon passes to its local actions.
-          export LIBRARY_PATH="$(brew --prefix)/lib"
           python3 buck2/platform_tests.py macos --base "$BASE" | tee "$RUNNER_TEMP/selection.txt"
           echo "macOS: $(wc -l < "$RUNNER_TEMP/selection.txt") selected against $BASE" >> "$GITHUB_STEP_SUMMARY"
           start=$(date +%s)

@@ -5671,7 +5671,12 @@ rust_test(
         "-Wunsafe_op_in_unsafe_fn",
         "--check-cfg=cfg(docsrs,test)",
         "--check-cfg=cfg(feature,values(\"vp9\"))",
-    ],
+    ] + select({
+        "prelude//os:macos": [
+            "-Lnative=/opt/homebrew/lib",
+        ],
+        "DEFAULT": [],
+    }),
     deps = [
         "//jackstay:jackstay",
         "//jackstay:jackstay-graph",
@@ -5732,7 +5737,12 @@ rust_binary(
         "-Wunsafe_op_in_unsafe_fn",
         "--check-cfg=cfg(docsrs,test)",
         "--check-cfg=cfg(feature,values(\"vp9\"))",
-    ],
+    ] + select({
+        "prelude//os:macos": [
+            "-Lnative=/opt/homebrew/lib",
+        ],
+        "DEFAULT": [],
+    }),
     deps = [
         "//jackstay:jackstay",
         "//jackstay:jackstay-graph",
@@ -5788,7 +5798,12 @@ rust_test(
         "-Wunsafe_op_in_unsafe_fn",
         "--check-cfg=cfg(docsrs,test)",
         "--check-cfg=cfg(feature,values(\"vp9\"))",
-    ],
+    ] + select({
+        "prelude//os:macos": [
+            "-Lnative=/opt/homebrew/lib",
+        ],
+        "DEFAULT": [],
+    }),
     deps = [
         "//jackstay:jackstay",
         "//jackstay:jackstay-graph",
@@ -5850,7 +5865,12 @@ rust_binary(
         "-Wunsafe_op_in_unsafe_fn",
         "--check-cfg=cfg(docsrs,test)",
         "--check-cfg=cfg(feature,values(\"vp9\"))",
-    ],
+    ] + select({
+        "prelude//os:macos": [
+            "-Lnative=/opt/homebrew/lib",
+        ],
+        "DEFAULT": [],
+    }),
     deps = [
         "//jackstay:jackstay",
         "//jackstay:jackstay-graph",
@@ -5906,7 +5926,12 @@ rust_test(
         "-Wunsafe_op_in_unsafe_fn",
         "--check-cfg=cfg(docsrs,test)",
         "--check-cfg=cfg(feature,values(\"vp9\"))",
-    ],
+    ] + select({
+        "prelude//os:macos": [
+            "-Lnative=/opt/homebrew/lib",
+        ],
+        "DEFAULT": [],
+    }),
     deps = [
         "//jackstay:jackstay",
         "//jackstay:jackstay-graph",
@@ -5970,7 +5995,12 @@ rust_test(
         "-Wunsafe_op_in_unsafe_fn",
         "--check-cfg=cfg(docsrs,test)",
         "--check-cfg=cfg(feature,values(\"vp9\"))",
-    ],
+    ] + select({
+        "prelude//os:macos": [
+            "-Lnative=/opt/homebrew/lib",
+        ],
+        "DEFAULT": [],
+    }),
     deps = [
         "//jackstay:jackstay",
         "//jackstay:jackstay-graph",
@@ -6034,7 +6064,12 @@ rust_test(
         "-Wunsafe_op_in_unsafe_fn",
         "--check-cfg=cfg(docsrs,test)",
         "--check-cfg=cfg(feature,values(\"vp9\"))",
-    ],
+    ] + select({
+        "prelude//os:macos": [
+            "-Lnative=/opt/homebrew/lib",
+        ],
+        "DEFAULT": [],
+    }),
     deps = [
         "//jackstay:jackstay",
         "//jackstay:jackstay-graph",
@@ -6098,7 +6133,12 @@ rust_test(
         "-Wunsafe_op_in_unsafe_fn",
         "--check-cfg=cfg(docsrs,test)",
         "--check-cfg=cfg(feature,values(\"vp9\"))",
-    ],
+    ] + select({
+        "prelude//os:macos": [
+            "-Lnative=/opt/homebrew/lib",
+        ],
+        "DEFAULT": [],
+    }),
     deps = [
         "//jackstay:jackstay",
         "//jackstay:jackstay-graph",

@@ -80,11 +80,16 @@ PLATFORM_DEPS = {"cleat": {"windows": ["//cleat:conpty-runtime"]}}
 # added to every platform's, and the optional dependencies those enable.
 # `platforms` limits a variant to the hosts that have what it links; `tests`,
 # when given, names the only integration tests it has (no unit tests);
-# `buildscript_env` sets variables for its build script.
+# `buildscript_env` sets variables for its build script; `link_search` gives
+# its executables a platform's library directories, where its build script
+# finds a system library outside the tree (the prelude keeps a build script's
+# search path only inside its out dir).
 VARIANTS = {
     "cleat": {"no-vt": {"remove": ["ghostty-vt"]}},
     "jackstay": {"no-backend": {"remove": ["backend-linux", "backend-macos", "backend-windows"]}},
-    "jackstay-net": {"vp9": {"add": ["vp9"], "platforms": ["linux", "macos"]}},
+    # libvpx from Homebrew on macOS (`brew install libvpx`).
+    "jackstay-net": {"vp9": {"add": ["vp9"], "platforms": ["linux", "macos"],
+                             "link_search": {"macos": ["/opt/homebrew/lib"]}}},
     # Built and linted only: third-party features are the tree's, so reqwest
     # keeps rustls (without a provider) and the local client would panic in a
     # test, as it never does in a Buck build, where `tls` is always on.
@@ -736,8 +741,11 @@ buildscript_run(
     bin_env = {f"CARGO_BIN_EXE_{t['name']}": f"$(location :{name}-bin-{t['name']})" for t in bins}
     lt = lib_target(p)
 
-    def link_args(tname, t):
-        by_plat = BIN_LINK_ARGS.get((pkg, t["name"]))
+    def link_args(rule, t):
+        by_plat = {plat: [f"-Lnative={d}" for d in dirs] for plat, dirs in spec.get("link_search", {}).items()}
+        if rule == "rust_binary":
+            for plat, args in BIN_LINK_ARGS.get((pkg, t["name"]), {}).items():
+                by_plat[plat] = by_plat.get(plat, []) + args
         if not by_plat:
             return ""
         return (" + select({\n" + "".join(f"        {q(PLATFORMS[plat][1])}: {fmt_list(a, '        ')},\n" for plat, a in by_plat.items())
@@ -752,7 +760,7 @@ buildscript_run(
     edition = {q(t['edition'])},
     features = {features},
     env = {fmt_dict(tenv)},
-    rustc_flags = {fmt_list(rustc_flags + pkg_flags + (flags or []))}{link_args(tname, t) if rule == "rust_binary" else ""},
+    rustc_flags = {fmt_list(rustc_flags + pkg_flags + (flags or []))}{link_args(rule, t) if rule in ("rust_binary", "rust_test") else ""},
     deps = {fmt_sel_list(deps)},
     named_deps = {fmt_sel_dict(ndeps)},{clippy_attr}{"" if "compatible_with" in extra else variant_compat}{extra}{test_run_env if rule == "rust_test" else ""}{RUNTIME_SHARED_LIBS if rule in ("rust_binary", "rust_test") else ""}
     visibility = ["PUBLIC"],
