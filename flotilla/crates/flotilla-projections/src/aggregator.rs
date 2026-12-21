@@ -2493,16 +2493,12 @@ impl Aggregator {
             })
             .collect::<BTreeSet<_>>();
         let terminal_condition = (!terminal_conditions.is_empty()).then(|| terminal_conditions.into_iter().collect::<Vec<_>>().join("; "));
-        // #3460: an idle agent that cannot take a turn needs an operator, and says why; so does
-        // one whose terminal refused every turn offered it past the bound (#4795).
+        // #3460: an idle agent that cannot take a turn needs an operator, and says why.
         let obstruction = matching_sessions()
             .filter_map(|session| {
                 let status = session.object.status.as_ref().filter(|status| status.phase == TerminalSessionPhase::Running)?;
                 let name = status.session_id.as_deref().unwrap_or(&session.object.metadata.name);
-                let described = status.attention_obstruction().map(|obstruction| obstruction.describe(name)).or_else(|| {
-                    status.delivery_refusals.as_ref().filter(|refusals| refusals.need_attention()).map(|refusals| refusals.describe(name))
-                })?;
-                Some(format!("{}: {described}", session.object.spec.role))
+                Some(format!("{}: {}", session.object.spec.role, status.attention_obstruction()?.describe(name)))
             })
             // Several blocked sessions on one vessel show one, chosen
             // lexicographically (role first) so the row is stable.
