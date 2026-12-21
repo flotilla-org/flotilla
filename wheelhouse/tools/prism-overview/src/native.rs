@@ -1,5 +1,6 @@
 //! Optional Wheelhouse overview underlay. See prism/README.md.
 mod cast;
+mod targets;
 mod terrain;
 mod view;
 mod world;
@@ -13,6 +14,7 @@ use std::{
     sync::Arc,
     thread,
 };
+use targets::Targets;
 use wgpu::{hal::api::Metal, Extent3d, Instance, PollType, Texture, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages};
 pub use world::submit;
 use world::{HitBox, LensState, Snapshot};
@@ -53,17 +55,21 @@ impl Scene {
         }
     }
 }
+enum Delivery {
+    Frame(u64, Arc<Texture>, Option<Snapshot>),
+    Retry(u64),
+}
 pub struct Layer {
     scene: Scene,
     sent: u64,
     shown: u64,
     jobs: SyncSender<Scene>,
-    results: Receiver<(u64, Texture, Option<Snapshot>)>,
+    results: Receiver<Delivery>,
     displayed: Option<Snapshot>,
-    lease: Option<Texture>,
+    lease: Option<Arc<Texture>>,
 }
 
-fn worker(jobs: Receiver<Scene>, out: SyncSender<(u64, Texture, Option<Snapshot>)>) -> Result<(), Box<dyn std::error::Error>> {
+fn worker(jobs: Receiver<Scene>, out: SyncSender<Delivery>, pooled: bool) -> Result<(), Box<dyn std::error::Error>> {
     let adapter = pollster::block_on(Instance::default().request_adapter(&Default::default()))?;
     let (d, q) = pollster::block_on(adapter.request_device(&Default::default()))?;
     let format = TextureFormat::Rgba8UnormSrgb;
@@ -71,11 +77,40 @@ fn worker(jobs: Receiver<Scene>, out: SyncSender<(u64, Texture, Option<Snapshot>
     let mut mesh = Mesh::default();
     let sun = Sun { direction: v(-0.5, 0.9, 0.35).normalize(), time: 0., speed: 0., shaft: [0.; 4], bend: Default::default() };
     let mut stage = world::Stage::default();
+    // Three host retirement slots plus displayed, awaiting collection and drawing.
+    let mut targets = Targets::<Texture, 6>::default();
     let stats = std::env::var_os("WH_WORLD_STATS").is_some();
     while let Ok(mut s) = jobs.recv() {
         if let Ok(new) = jobs.try_recv() {
             s = new
         }
+        let size = Extent3d { width: s.width, height: s.height, depth_or_array_layers: 1 };
+        let make = || {
+            d.create_texture(&TextureDescriptor {
+                label: Some("Wheelhouse overview"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format,
+                usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+        };
+        let texture = if pooled {
+            let Some(image) = targets.acquire([s.width, s.height], make) else {
+                if out.send(Delivery::Retry(s.rev)).is_err() {
+                    break;
+                }
+                continue;
+            };
+            if stats {
+                eprintln!("Prism targets created={} reused={} busy={}", targets.created, targets.reused, targets.busy);
+            }
+            image
+        } else {
+            Arc::new(make())
+        };
         let (cam, snapshot, changed) = if s.pose.mode == 0 {
             stage.reset();
             (flat(&mut mesh, &s), None, true)
@@ -86,17 +121,6 @@ fn worker(jobs: Receiver<Scene>, out: SyncSender<(u64, Texture, Option<Snapshot>
             }
             (frame.camera, Some(frame), changed)
         };
-        let size = Extent3d { width: s.width, height: s.height, depth_or_array_layers: 1 };
-        let texture = d.create_texture(&TextureDescriptor {
-            label: Some("Wheelhouse overview"),
-            size,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: TextureDimension::D2,
-            format,
-            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
         let mut e = d.create_command_encoder(&Default::default());
         if changed {
             renderer.prepare(&d, &q, &mut e, &mesh, sun);
@@ -107,7 +131,7 @@ fn worker(jobs: Receiver<Scene>, out: SyncSender<(u64, Texture, Option<Snapshot>
         q.submit([e.finish()]);
         // Publish only an immutable, finished image. The UI never waits for the GPU.
         d.poll(PollType::wait_indefinitely())?;
-        if out.send((s.rev, texture, snapshot)).is_err() {
+        if out.send(Delivery::Frame(s.rev, texture, snapshot)).is_err() {
             break;
         }
     }
@@ -184,12 +208,21 @@ fn flat(mesh: &mut Mesh, s: &Scene) -> Camera {
 
 #[no_mangle]
 pub extern "C" fn wh_prism_new() -> *mut Layer {
+    new_layer(false)
+}
+
+#[no_mangle]
+pub extern "C" fn wh_prism_new_pooled() -> *mut Layer {
+    new_layer(true)
+}
+
+fn new_layer(pooled: bool) -> *mut Layer {
     let (jobs, rx) = sync_channel(1);
     let (tx, results) = sync_channel(1);
     if thread::Builder::new()
         .name("wheelhouse-prism".into())
         .spawn(move || {
-            if let Err(e) = worker(rx, tx) {
+            if let Err(e) = worker(rx, tx, pooled) {
                 eprintln!("Prism unavailable: {e}")
             }
         })
@@ -237,7 +270,13 @@ unsafe fn step(layer: &mut Layer, tiles: &[Tile], width: u32, height: u32, textu
         return 0;
     }
     match layer.results.try_recv() {
-        Ok((rev, t, snapshot))
+        Ok(Delivery::Retry(rev)) => {
+            if layer.sent == rev {
+                layer.sent = layer.shown;
+            }
+            1
+        }
+        Ok(Delivery::Frame(rev, t, snapshot))
             if rev == layer.scene.rev || (rev > layer.shown && snapshot.as_ref().is_some_and(|p| p.compatible(&layer.scene))) =>
         {
             layer.displayed = snapshot;
@@ -255,6 +294,27 @@ unsafe fn step(layer: &mut Layer, tiles: &[Tile], width: u32, height: u32, textu
         _ => 1,
     }
 }
+/// A host lease can outlive its worker and window. Each Metal command
+/// sampling this image holds another reference until completion.
+#[no_mangle]
+pub extern "C" fn wh_prism_acquire(layer: &Layer) -> *const c_void {
+    layer.lease.as_ref().map_or(ptr::null(), |image| Arc::into_raw(image.clone()).cast())
+}
+
+/// # Safety
+/// The caller holds a live lease returned by wh_prism_acquire.
+#[no_mangle]
+pub unsafe extern "C" fn wh_prism_hold(token: *const c_void) {
+    Arc::increment_strong_count(token.cast::<Texture>())
+}
+
+/// # Safety
+/// Consumes one reference from wh_prism_acquire or wh_prism_hold.
+#[no_mangle]
+pub unsafe extern "C" fn wh_prism_complete(token: *const c_void) {
+    Arc::decrement_strong_count(token.cast::<Texture>())
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn wh_prism_free(p: *mut Layer) {
     if !p.is_null() {
@@ -313,6 +373,85 @@ mod tests {
             System.dealloc(p, layout)
         }
     }
+    #[test]
+    #[ignore = "needs two Metal workers and a local GPU"]
+    fn held_frames_survive_exhaustion_resize_and_worker_replacement() {
+        use std::time::{Duration, Instant};
+
+        struct Read(*const c_void);
+        impl Drop for Read {
+            fn drop(&mut self) {
+                unsafe { wh_prism_complete(self.0) }
+            }
+        }
+        fn layer() -> Box<Layer> {
+            let raw = wh_prism_new_pooled();
+            assert!(!raw.is_null());
+            unsafe { Box::from_raw(raw) }
+        }
+        fn draw(l: &mut Layer, id: u64, w: u32) -> (*const c_void, Read) {
+            let tile = Tile { rect: [0.1, 0.1, 0.9, 0.9], group: id, ..Default::default() };
+            let start = Instant::now();
+            loop {
+                let mut raw = ptr::null();
+                let result = unsafe { wh_prism_step(l, &tile, 1, w, 96, &mut raw) };
+                if result == 2 {
+                    assert!(!raw.is_null());
+                    let host = Read(wh_prism_acquire(l));
+                    assert!(!host.0.is_null());
+                    unsafe { wh_prism_hold(host.0) };
+                    let command = Read(host.0);
+                    drop(host);
+                    return (raw, command);
+                }
+                assert_eq!(result, 1);
+                assert!(start.elapsed() < Duration::from_secs(30));
+                thread::sleep(Duration::from_millis(2));
+            }
+        }
+        let mut a = layer();
+        let mut b = layer();
+        let mut reads = Vec::new();
+        for i in 1..=6 {
+            let frame = draw(&mut a, i, 128);
+            assert!(reads.iter().all(|(raw, _)| *raw != frame.0));
+            reads.push(frame);
+        }
+        let b_frame = draw(&mut b, 19, 160);
+        let request = Tile { rect: [0.1, 0.1, 0.9, 0.9], group: 7, ..Default::default() };
+        assert_eq!(unsafe { wh_prism_step(&mut a, &request, 1, 128, 96, &mut ptr::null()) }, 1);
+        let stalled = a.results.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(matches!(stalled, Delivery::Retry(rev) if rev==a.scene.rev));
+        // Return the observed result via a separate unit test for step below.
+        a.sent = a.shown;
+        let (free, token) = reads.remove(0);
+        drop(token);
+        let resumed = draw(&mut a, 7, 128);
+        assert_eq!(resumed.0, free);
+        drop(a);
+        let mut replacement = layer();
+        let fresh = draw(&mut replacement, 8, 192);
+        assert!(reads.iter().all(|(raw, _)| *raw != fresh.0));
+        assert_ne!(fresh.0, b_frame.0);
+        let resized = draw(&mut b, 20, 256);
+        assert_ne!(resized.0, b_frame.0);
+    }
+
+    #[test]
+    fn retry_resends_the_latest_revision_without_an_input_change() {
+        let (jobs, rx) = sync_channel(1);
+        let (out, results) = sync_channel(1);
+        let mut layer = Layer { scene: Scene::new(), sent: 0, shown: 0, jobs, results, displayed: None, lease: None };
+        let tile = Tile::default();
+        let mut next = || unsafe { wh_prism_step(&mut layer, &tile, 1, 128, 96, &mut ptr::null()) };
+        assert_eq!(next(), 1);
+        let rev = rx.try_recv().unwrap().rev;
+        out.try_send(Delivery::Retry(rev)).unwrap();
+        assert_eq!(next(), 1);
+        assert_eq!(next(), 1);
+        assert_eq!(rx.try_recv().unwrap().rev, rev);
+    }
+
     #[test]
     fn overview_ui_path() {
         let (jobs, rx) = sync_channel(1);

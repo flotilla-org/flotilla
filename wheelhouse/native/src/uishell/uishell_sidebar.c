@@ -398,7 +398,7 @@ struct UIShell_SidebarState
   B32 adjust_pinned;
   F32 lens_yaw, lens_pitch, lens_zoom;
   Vec2F32 lens_drag;
-  B32 prism_disabled, prism_trace;
+  B32 prism_disabled, prism_trace, prism_pool;
   U64 prism_pending_since;
 #endif
   F64 overview_clock_ms;

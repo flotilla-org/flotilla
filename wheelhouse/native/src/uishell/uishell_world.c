@@ -84,7 +84,7 @@ wh_world_ui(UIShell_Overview *o,UI_Box *scene,UIShell_OverviewMove *move,U32 mod
   if(result<0){return 0;}
   if(result>=2)
   {
-    R_Handle image=uishell_prism_retain(raw);
+    R_Handle image=uishell_prism_retain(s,raw);
     if(r_handle_match(image,r_handle_zero())){return 0;}
     if(!r_handle_match(s->prism_image,r_handle_zero())){r_tex2d_release(s->prism_image);}
     s->prism_image=image;

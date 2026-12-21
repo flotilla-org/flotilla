@@ -12,11 +12,15 @@ struct UIShell_PrismTile
 };
 
 extern void *wh_prism_new(void);
+extern void *wh_prism_new_pooled(void);
+extern const void *wh_prism_acquire(void *);
+extern void wh_prism_hold(const void *);
+extern void wh_prism_complete(const void *);
 extern int wh_prism_step(void *, UIShell_PrismTile *, size_t, U32, U32, void **);
 extern void wh_prism_free(void *);
 
 internal R_Handle
-uishell_prism_retain(void *raw)
+uishell_prism_retain(UIShell_SidebarState *s,void *raw)
 {
   id<MTLTexture> image = (id<MTLTexture>)raw;
   R_Handle handle = {0};
@@ -27,6 +31,12 @@ uishell_prism_retain(void *raw)
     if(tex) { SLLStackPop(r_mtl_state->free_tex2d); }
     else { tex = push_array_no_zero(r_mtl_state->arena, R_MTL_Tex2D, 1); }
     MemoryZeroStruct(tex);
+    if(s->prism_pool)
+    {
+      tex->read_lease = wh_prism_acquire(s->prism);
+      tex->hold_read = wh_prism_hold;
+      tex->end_read = wh_prism_complete;
+    }
     tex->texture = [image retain];
     tex->kind = R_ResourceKind_Dynamic;
     tex->format = R_Tex2DFormat_RGBA8;
@@ -60,7 +70,9 @@ wh_ensure_prism(UIShell_SidebarState *s)
     {
       s->prism_trace = getenv("WHEELHOUSE_PRISM_TRACE") != 0;
       s->prism_pending_since = now_time_us();
-      s->prism = wh_prism_new();
+      char *pool = getenv("WH_PRISM_POOL");
+      s->prism_pool = pool && pool[0] == '1';
+      s->prism = s->prism_pool ? wh_prism_new_pooled() : wh_prism_new();
     }
     s->prism_disabled = !s->prism;
   }
@@ -141,7 +153,7 @@ uishell_prism_layer(UIShell_Overview *o, Arena *arena, UI_Box *scene)
   }
   if(result == 2)
   {
-    R_Handle handle = uishell_prism_retain(raw);
+    R_Handle handle = uishell_prism_retain(s,raw);
     if(!r_handle_match(s->prism_image, r_handle_zero())) { r_tex2d_release(s->prism_image); }
     s->prism_image = handle;
     if(s->prism_trace && !r_handle_match(handle, r_handle_zero()))
