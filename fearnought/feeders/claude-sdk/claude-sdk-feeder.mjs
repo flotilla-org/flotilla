@@ -203,8 +203,6 @@ function child(toolCallId) {
   children.set(toolCallId, c);
   write({ type: 'Hello', contract: 2, threadId: id, cwd, capabilities: { input: false, roots: [{ path: cwd, local: true }] },
     parent: { threadId, toolCallId } });
-  const task = [...tasks.values()].find((t) => t.toolCallId === toolCallId && t.kind === 'subagent');
-  if (task && !task.childThreadId) { task.childThreadId = id; publishTasks(); }
   return c;
 }
 function enter(c) {
@@ -324,7 +322,6 @@ function onMessage(m) {
     case 'result': {
       // What still waits when the turn ends will never be answered.
       if (waits.size) answer([...waits.keys()].map((interruptId) => ({ interruptId, status: 'cancelled' })), false);
-      for (const c of children.values()) if (c.runOpen) { enter(c); finishRun(stopping ? { type: 'cancelled' } : undefined); leave(); }
       if (!runOpen) startRun();
       finishRun(stopping ? { type: 'cancelled' } : undefined);
       if (m.subtype !== 'success') say(`\n[turn ended: ${m.subtype}]\n`);

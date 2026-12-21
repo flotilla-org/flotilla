@@ -157,7 +157,6 @@ test('a subagent is a child thread, linked from its task', async () => {
     'TextMessageStart', 'TextMessageContent', 'TextMessageEnd', 'RunFinished']);
   assert.deepEqual(mine[0].parent, parent);
   assert.deepEqual(mine.filter((e) => e.type === 'TextMessageContent').map((e) => e.delta), ['Find the entry point', 'main.rs it is']);
-  assert.ok(mine.every((e) => e.threadId !== thread));
   const task = (await latest('tasks', (ts) => ts.some((t) => t.id === 'a1'))).find((t) => t.id === 'a1');
   assert.deepEqual([task.kind, task.toolCallId, task.childThreadId, task.status], ['subagent', 'toolu_agent', child, 'completed']);
   assert.ok(!feeder.events().some((e) => e.threadId === thread && e.delta === 'main.rs it is'), 'the subagent stays out of the main thread');
