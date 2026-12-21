@@ -30,6 +30,13 @@ pub fn session_log(harness: &str, version: &str) -> Option<&'static dyn SessionL
     session_logs(harness)?.session_log(version)
 }
 
+/// The session log of `harness` at `version` where that is known and recorded, else of its newest
+/// recorded version: how a transcript whose version is unknown is read.
+pub fn session_log_or_latest(harness: &str, version: Option<&str>) -> Option<&'static dyn SessionLog> {
+    let logs = session_logs(harness)?;
+    Some(version.and_then(|version| logs.session_log(version)).unwrap_or_else(|| logs.latest()))
+}
+
 /// The home `harness` keeps its session logs under, run with the variables `environment` gives,
 /// where its connector declares session logs.
 pub fn harness_home(harness: &str, environment: &dyn Fn(&str) -> Option<String>) -> Option<String> {

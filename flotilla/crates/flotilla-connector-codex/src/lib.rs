@@ -110,6 +110,10 @@ impl SessionLogs for Codex {
             _ => None,
         }
     }
+
+    fn latest(&self) -> &'static dyn SessionLog {
+        &Rollouts
+    }
 }
 
 /// Codex 0.174.0, recorded in `tests/fixtures/codex-0.174.0.json`, and 0.160.0 before it, recorded

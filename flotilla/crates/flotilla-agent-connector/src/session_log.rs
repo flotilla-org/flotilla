@@ -279,4 +279,7 @@ pub trait SessionLogs: Send + Sync {
     /// The log of a harness version recorded against the real harness. Another version has
     /// none: its files are not assumed to keep a recorded shape.
     fn session_log(&self, version: &str) -> Option<&'static dyn SessionLog>;
+    /// The log of the newest version recorded: what a log whose version is no longer known, such
+    /// as a shipped one whose launch is gone, is read as.
+    fn latest(&self) -> &'static dyn SessionLog;
 }

@@ -95,6 +95,10 @@ impl SessionLogs for ClaudeCode {
             _ => None,
         }
     }
+
+    fn latest(&self) -> &'static dyn SessionLog {
+        &Transcripts
+    }
 }
 
 /// Claude Code 2.1.337, recorded in `tests/fixtures/claude-code-2.1.337.json`, and 2.1.287 before
