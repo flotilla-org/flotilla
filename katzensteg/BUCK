@@ -1,0 +1,157 @@
+# Katzensteg under Buck2 (#5004). Katzensteg has no Cargo packages, so this
+# file is written by hand rather than generated (buck2/gen_first_party.py).
+#
+#     //katzensteg:zig-out             `zig build`: the launcher, preload libraries and probes
+#     //katzensteg:zig-out-jackstay    `zig build -Djackstay=true` against //jackstay
+#     //katzensteg:zig-out-cleat       `zig build -Dcleat=true` against //cleat
+#     //katzensteg:jackstay-prefix     include/ and lib/libjackstay.so, for -Djackstay-prefix
+#     //katzensteg:cleat-prefix        include/, lib/libcleat.so and bin/cleat, for -Dcleat-prefix
+#     //katzensteg:sdl3                SDL 3 from its pinned source (buck/sdl3.bzl)
+#     //katzensteg:zig-test*           `zig build test`: plain, with Jackstay, with Cleat
+#     //katzensteg:<script>            the Python tests under scripts/katzensteg/
+#     //katzensteg:jackstay*           the Jackstay connectors' Python tests
+#     //katzensteg:claude-plugin       the Claude plugin's hook tests (Node)
+#
+# Linux only, as katzensteg-ci.yml was. Every `zig build` runs offline as one
+# action with the pinned Zig (toolchains//:zig-dist) and build.zig.zon's
+# packages as pinned archives, as cleat/ghostty/BUCK builds Ghostty
+# (buck/zig_build.py). SDL 2, libyuv, Vulkan and GL are the host's
+# (libsdl2-dev, libyuv-dev, libvulkan-dev, libgl-dev), or those of the sysroot
+# wheelhouse.linux_sysroot names.
+
+load("//buck2/script_test:defs.bzl", "script_test")
+load("//katzensteg/buck:defs.bzl", "image", "prefix", "python_test", "zig_out", "zig_packages", "zig_test")
+load("//katzensteg/buck:sdl3.bzl", "sdl3")
+
+python_bootstrap_binary(name = "zig-build", main = "buck/zig_build.py")
+
+python_bootstrap_binary(name = "prefix-tool", main = "buck/prefix.py")
+
+python_bootstrap_binary(name = "image-tool", main = "buck/image.py")
+
+sdl3(name = "sdl3", visibility = ["PUBLIC"])
+
+export_file(name = "sdl3.pc", src = "buck/sdl3/sdl3.pc")
+
+# SDL 3 laid out for `zig build --search-prefix` and pkg-config, in place of
+# the CI step's `cmake --install` to /usr/local.
+prefix(
+    name = "sdl3-prefix",
+    files = {
+        "include": "$(location :sdl3-src[include])",
+        "lib/libSDL3.so.0": "$(location :sdl3[shared])",
+        "lib/pkgconfig/sdl3.pc": "$(location :sdl3.pc)",
+    },
+    symlinks = {"lib/libSDL3.so": "libSDL3.so.0"},
+)
+
+# The C ABI libraries the optional connectors link, from the tree's jackstay/
+# and cleat/.
+JACKSTAY_HEADERS = ["capture_transfer.h", "jackstay_input.h", "jackstay_affordances.h", "jackstay_audio.h", "jackstay_handshake.h"]
+
+prefix(
+    name = "jackstay-prefix",
+    files = {
+        "include/" + h: "$(location //jackstay:jackstay[sources])/crates/jackstay/include/" + h
+        for h in JACKSTAY_HEADERS
+    } | {"lib/libjackstay.so": "$(location //jackstay:jackstay[cdylib])"},
+    sonames = ["lib/libjackstay.so"],
+)
+
+prefix(
+    name = "cleat-prefix",
+    files = {
+        "bin/cleat": "$(location //cleat:cleat-bin-cleat)",
+        "include/cleat_provider.h": "$(location //cleat:cleat[sources])/crates/cleat/include/cleat_provider.h",
+        "lib/libcleat.so": "$(location //cleat:cleat[cdylib])",
+    },
+    sonames = ["lib/libcleat.so"],
+)
+
+zig_packages(name = "zig-packages")
+
+ZIG = {"packages": ":zig-packages", "sdl3": ":sdl3-prefix"}
+
+# What build.zig reads to build (profiles/cleat-dependency.json: @embedFile).
+ZIG_SOURCES = glob(["build.zig", "build.zig.zon", "src/**", "examples/**"]) + ["profiles/cleat-dependency.json"]
+
+zig_out(name = "zig-out", srcs = ZIG_SOURCES, **ZIG)
+
+zig_out(name = "zig-out-jackstay", srcs = ZIG_SOURCES, jackstay = ":jackstay-prefix", **ZIG)
+
+zig_out(name = "zig-out-cleat", srcs = ZIG_SOURCES, cleat = ":cleat-prefix", **ZIG)
+
+TREE = glob(["**"], exclude = ["BUCK", "zig-out/**", ".zig-cache/**"])
+
+zig_test(name = "zig-test", srcs = TREE, **ZIG)
+
+zig_test(name = "zig-test-jackstay", srcs = TREE, flags = ["--jackstay", "$(location :jackstay-prefix)"], **ZIG)
+
+zig_test(name = "zig-test-cleat", srcs = TREE, flags = ["--cleat", "$(location :cleat-prefix)"], **ZIG)
+
+image(name = "image", srcs = TREE, zig_out = ":zig-out")
+
+image(name = "image-jackstay", srcs = TREE, zig_out = ":zig-out-jackstay")
+
+# katzensteg-ci.yml's "Python tests" step, against the default build.
+PYTHON_TESTS = [
+    "test_audio_probes.py",
+    "test_sdl2_audio_model.py",
+    "test_sdl3_audio_model.py",
+    "test_bootstrap_external_projects.py",
+    "test_dynapi_slots.py",
+    "test_env_scrub.py",
+    "test_image_fastpath_portable.py",
+    "test_katzensteg_banner.py",
+    "test_launcher_target.py",
+    "test_launcher_output.py",
+    "test_injected_io.py",
+    "test_command_mode.py",
+    "test_embed_render_batches.py",
+    "test_headless_wm.py",
+    "test_wm_wrap.py",
+    "test_wm_placeholder_host.py",
+    "test_linux_preload_exports.py",
+    "test_no_preload_stderr.py",
+    "test_summarize_review_permissions.py",
+    "test_verify_review_posted.py",
+    "test_vulkan_linux_wiring.py",
+    "test_vulkan_layer_windows_env.py",
+]
+
+[
+    python_test(
+        name = script.removeprefix("test_").removesuffix(".py").replace("_", "-"),
+        script = script,
+        image = ":image",
+        sdl3 = ":sdl3-prefix",
+    )
+    for script in PYTHON_TESTS
+]
+
+# The "Build and test Jackstay connectors" step, against the Jackstay build.
+JACKSTAY_ENV = {
+    "JACKSTAY_REFERENCE_VIEWER": "$(location //jackstay:capture-viewer-sdl)",
+    "KATZENSTEG_JACKSTAY_PREFIX": "$(location :jackstay-prefix)",
+}
+
+[
+    python_test(name = name, script = script, image = ":image-jackstay", sdl3 = ":sdl3-prefix", env = JACKSTAY_ENV)
+    for name, script in [
+        ("jackstay", "test_jackstay.py"),
+        ("jackstay-input", "test_jackstay_input.py"),
+        ("jackstay-audio", "test_jackstay_audio.py"),
+        ("jackstay-injected-io", "test_injected_io.py"),
+    ]
+]
+
+# katzensteg-ci.yml's claude-plugin job, on the tree's pinned Node 24
+# (toolchains//node), which strips the tests' TypeScript types and expands the
+# glob itself.
+script_test(
+    name = "claude-plugin",
+    cmd = ["$(location toolchains//node:node)/bin/node", "--test", "tools/claude-code-plugin/hooks/*.test.ts"],
+    srcs = glob(["tools/claude-code-plugin/**"]),
+    labels = ["node"],
+    target_compatible_with = ["prelude//os:linux", "prelude//cpu:x86_64"],
+)

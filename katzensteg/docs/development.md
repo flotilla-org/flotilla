@@ -313,24 +313,20 @@ Cleat is off by default. The default build and tests need neither Rust nor
 cleat. To build the daemon provider and run its byte/state integration tests:
 
 ```bash
-python3 scripts/katzensteg/prepare_cleat.py --prefix /tmp/ks-cleat
-zig build -Dcleat=true -Dcleat-prefix=/tmp/ks-cleat
-zig build test -Dcleat=true -Dcleat-prefix=/tmp/ks-cleat
+ks_cleat_prefix="$(buck2 build //katzensteg:cleat-prefix --show-full-output | cut -d' ' -f2)"
+zig build -Dcleat=true -Dcleat-prefix="$ks_cleat_prefix"
+zig build test -Dcleat=true -Dcleat-prefix="$ks_cleat_prefix"
 ```
 
-`--in-tree` uses the clean sibling `cleat/` in the same Git work tree.
-In the monorepo tree, where `katzensteg/` sits beside `cleat/` and `jackstay/`,
-CI passes `--in-tree` to both helpers, so a pull request builds against the
-tree's own sources; the provider still checks the ABI and protocol in
+`//katzensteg:cleat-prefix` builds the cleat library (with the Ghostty VT
+engine) and the cleat binary from the tree's `cleat/`, so CI
+(`buck2 test //katzensteg:zig-test-cleat`) builds against the tree's own
+sources; the provider still checks the ABI and protocol in
 `profiles/cleat-dependency.json`, so a Cleat ABI change in the tree updates that
 file in the same change.
 
-Preparation builds the pinned Ghostty VT engine, cleat library, and cleat binary
-from `profiles/cleat-dependency.json`. It requires Git, Cargo/rustup (the pinned
-cleat toolchain), Bash, curl, and tar; the upstream preparation tool downloads
-its pinned Zig toolchain if needed. `--source <checkout>` uses a clean checkout
-at the exact pinned revision. The prepared prefix contains `include/`, `lib/`,
-and `bin/cleat`. The library must come from the same cleat revision as the
+The prefix contains `include/`, `lib/`, and `bin/cleat`. The library must come
+from the same cleat revision as the
 installed binary. Provider open checks the library's reported ABI and the
 selected binary's `cleat --version` protocol against the pin, returning a
 mismatch with both expected and actual pairs before connecting.
@@ -354,7 +350,7 @@ and quitting the WM detaches every session. New sessions receive the outer
 terminal's queried default colours; attached sessions keep their existing ones.
 
 `zig build wm` builds just the desktop, and `zig build test-wm` runs its
-standalone unit tests. With `-Dcleat=true -Dcleat-prefix=<prepared-prefix>`,
+standalone unit tests. With `-Dcleat=true -Dcleat-prefix=<cleat-prefix>`,
 `zig build test-cleat` also runs the desktop PTY scenarios against a private
 daemon. These check terminal bytes and daemon state without a graphical terminal.
 
