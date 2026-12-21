@@ -95,6 +95,9 @@ fn a_busy_frames_cost_does_not_grow() {
             ("status.phase".to_owned(), text(&format!("phase {n}"))),
         ]
         .into();
+        // A frame that ran before its row came would cost nothing and pass
+        // the cost of two to the next.
+        host.forget_wakes();
         fake.push(Step::Upsert { table: "convoys".into(), row });
         host.wait();
         busy.push(allocations(|| frame(&mut host)));
