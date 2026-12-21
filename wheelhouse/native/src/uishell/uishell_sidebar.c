@@ -399,7 +399,8 @@ struct UIShell_SidebarState
   F32 lens_yaw, lens_pitch, lens_zoom;
   Vec2F32 lens_drag;
   B32 prism_disabled, prism_trace, prism_pool;
-  U64 prism_pending_since;
+  U64 prism_pending_since, prism_retry_at, prism_ready_since;
+  U32 prism_failures;
   // Three decimal u64 IDs with two separators. Borrowed AccessKit text
   // expires before the next draw can check the occurrence.
   U8 mark_request[64];
@@ -2109,6 +2110,10 @@ uishell_sidebar_store_settle(UIShell_SidebarState *state, CFG_Node *window)
 internal void uishell_sidebar_sync_direct_attach(UIShell_SidebarState *state);
 internal void uishell_sidebar_sync_agent_opens_as(UIShell_SidebarState *state);
 
+#if WH_PRISM
+internal void wh_ensure_prism(UIShell_SidebarState *s);
+#endif
+
 internal UIShell_SidebarState *
 uishell_sidebar_init(RD_WindowState *ws)
 {
@@ -2135,6 +2140,10 @@ uishell_sidebar_init(RD_WindowState *ws)
     scratch_end(scratch);
     if(uishell_sidebar_result(state, state->core != 0, error))
     {
+#if WH_PRISM
+      char *prepare = getenv("WH_PRISM_PREPARE");
+      if(prepare && prepare[0]=='1') { wh_ensure_prism(state); }
+#endif
       // Before any facts or records: what publishes as whom, and how
       // primaries are reached.
       uishell_subscriptions_prepare_core(state->core);

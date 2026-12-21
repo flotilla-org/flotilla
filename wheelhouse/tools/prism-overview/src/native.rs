@@ -10,10 +10,12 @@ use glam::{vec3 as v, Vec3};
 use prism_world::{Camera, Mesh, Renderer, Sun};
 use std::{
     ffi::c_void,
+    io::{stderr, Write},
     ptr, slice,
     sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError, TrySendError},
     sync::Arc,
     thread,
+    time::Instant,
 };
 use targets::Targets;
 use wgpu::{hal::api::Metal, Extent3d, Instance, PollType, Texture, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages};
@@ -140,11 +142,28 @@ impl Layer {
     }
 }
 
-fn worker(jobs: Receiver<Scene>, out: SyncSender<Delivery>, pooled: bool) -> Result<(), Box<dyn std::error::Error>> {
+// Only the native replay can ask a worker to exit after a successful submission.
+fn replay_exit(policy: &str, request: &Scene) -> bool {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static USED: AtomicBool = AtomicBool::new(false);
+    let eligible = policy == "once" || (policy == "zoom" && request.pose.mode != 0 && request.pose.zoom > 1.05);
+    policy == "always" || (eligible && !USED.swap(true, Ordering::Relaxed))
+}
+
+fn worker(jobs: Receiver<Scene>, out: SyncSender<Delivery>, pooled: bool, start: Instant) -> Result<(), Box<dyn std::error::Error>> {
+    let trace = std::env::var_os("WHEELHOUSE_PRISM_TRACE").is_some();
+    let exit = std::env::var("WH_PRISM_WORKER_EXIT")
+        .ok()
+        .filter(|_| std::env::args_os().any(|a| a.to_string_lossy().starts_with("--overview_benchmark:")));
+    let entered = start.elapsed();
     let adapter = pollster::block_on(Instance::default().request_adapter(&Default::default()))?;
+    let adapter_ready = start.elapsed();
     let (d, q) = pollster::block_on(adapter.request_device(&Default::default()))?;
+    let device_ready = start.elapsed();
     let format = TextureFormat::Rgba8UnormSrgb;
     let mut renderer = Renderer::new(&d, format);
+    let ready = start.elapsed();
+    let mut first = true;
     let mut mesh = Mesh::default();
     let sun = Sun { direction: v(-0.5, 0.9, 0.35).normalize(), time: 0., speed: 0., shaft: [0.; 4], bend: Default::default() };
     let mut stage = world::Stage::default();
@@ -166,6 +185,10 @@ fn worker(jobs: Receiver<Scene>, out: SyncSender<Delivery>, pooled: bool) -> Res
         if let Ok(new) = jobs.try_recv() {
             s = new
         }
+        if !first && exit.as_deref().is_some_and(|policy| replay_exit(policy, &s)) {
+            return Err("replay disconnected the worker".into());
+        }
+        let received = first.then(|| start.elapsed());
         let size = Extent3d { width: s.width, height: s.height, depth_or_array_layers: 1 };
         let make = || {
             d.create_texture(&TextureDescriptor {
@@ -188,7 +211,6 @@ fn worker(jobs: Receiver<Scene>, out: SyncSender<Delivery>, pooled: bool) -> Res
             };
             if stats {
                 // C input traces share this descriptor. Emit the complete line in one write.
-                use std::io::Write;
                 let line = format!(
                     "Prism targets created={} reused={} busy={} rgba_bytes={} peak_rgba_bytes={} size={}x{}\n",
                     targets.created,
@@ -199,7 +221,7 @@ fn worker(jobs: Receiver<Scene>, out: SyncSender<Delivery>, pooled: bool) -> Res
                     s.width,
                     s.height
                 );
-                let _ = std::io::stderr().write_all(line.as_bytes());
+                let _ = stderr().write_all(line.as_bytes());
             }
             image
         } else {
@@ -241,8 +263,23 @@ fn worker(jobs: Receiver<Scene>, out: SyncSender<Delivery>, pooled: bool) -> Res
             break;
         }
         q.submit([e.finish()]);
+        let submitted = first.then(|| start.elapsed());
         // Publish only an immutable, finished image. The UI never waits for the GPU.
         d.poll(PollType::wait_indefinitely())?;
+        if let (true, Some(input), Some(encoded)) = (trace, received, submitted) {
+            let line = format!(
+                "Prism startup_us spawn={} adapter={} device={} pipelines={} demand_wait={} encode={} fence={}\n",
+                entered.as_micros(),
+                (adapter_ready - entered).as_micros(),
+                (device_ready - adapter_ready).as_micros(),
+                (ready - device_ready).as_micros(),
+                (input - ready).as_micros(),
+                (encoded - input).as_micros(),
+                (start.elapsed() - encoded).as_micros()
+            );
+            let _ = stderr().write_all(line.as_bytes());
+        }
+        first = false;
         if out.send(Delivery::Frame(s.rev, texture, snapshot)).is_err() {
             break;
         }
@@ -332,10 +369,11 @@ pub extern "C" fn wh_prism_new_pooled() -> *mut Layer {
 fn new_layer(pooled: bool) -> *mut Layer {
     let (jobs, rx) = sync_channel(1);
     let (tx, results) = sync_channel(1);
+    let start = Instant::now();
     if thread::Builder::new()
         .name("wheelhouse-prism".into())
         .spawn(move || {
-            if let Err(e) = worker(rx, tx, pooled) {
+            if let Err(e) = worker(rx, tx, pooled, start) {
                 eprintln!("Prism unavailable: {e}")
             }
         })
@@ -398,7 +436,7 @@ unsafe fn step(layer: &mut Layer, tiles: &[Tile], width: u32, height: u32, textu
     if layer.sent != layer.scene.rev {
         match layer.jobs.try_send(layer.scene.clone()) {
             Ok(()) => layer.sent = layer.scene.rev,
-            Err(TrySendError::Disconnected(_)) => return -1,
+            Err(TrySendError::Disconnected(_)) => return -3,
             Err(TrySendError::Full(_)) => {}
         }
     }
@@ -431,7 +469,7 @@ unsafe fn step(layer: &mut Layer, tiles: &[Tile], width: u32, height: u32, textu
                 3
             }
         }
-        Err(TryRecvError::Disconnected) => -1,
+        Err(TryRecvError::Disconnected) => -3,
         _ => 1,
     }
 }
@@ -587,11 +625,20 @@ mod tests {
         }
         let b_frame = draw(&mut b, 19, 160);
         let request = Tile { rect: [0.1, 0.1, 0.9, 0.9], group: 7, ..Default::default() };
-        assert_eq!(unsafe { wh_prism_step(&mut a, &request, 1, 128, 96, &mut ptr::null()) }, 1);
-        let stalled = a.results.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(matches!(stalled, Delivery::Retry(rev) if rev==a.scene.rev));
-        // Return the observed result via a separate unit test for step below.
-        a.sent = a.shown;
+        // A busy pool may answer inside the submitting step. Poll through
+        // the host path until it consumes Retry and makes the revision eligible.
+        let held = a.shown;
+        let start = Instant::now();
+        loop {
+            assert_eq!(unsafe { wh_prism_step(&mut a, &request, 1, 128, 96, &mut ptr::null()) }, 1);
+            assert_eq!(a.shown, held);
+            assert_ne!(a.scene.rev, held);
+            if a.sent == held {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5));
+            thread::sleep(Duration::from_millis(2));
+        }
         let (free, token) = reads.remove(0);
         drop(token);
         let resumed = draw(&mut a, 7, 128);

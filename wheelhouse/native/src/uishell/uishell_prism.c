@@ -52,16 +52,51 @@ wh_ensure_prism(UIShell_SidebarState *s)
 {
   if(!s->prism && !s->prism_disabled)
   {
+    if(s->prism_retry_at && now_time_us()<s->prism_retry_at)
+    {
+      rd_request_frame_at(s->prism_retry_at);
+      return;
+    }
+    s->prism_retry_at = 0;
     char *flag = getenv("WHEELHOUSE_PRISM");
     if(flag && flag[0] == '1')
     {
       s->prism_trace = getenv("WHEELHOUSE_PRISM_TRACE") != 0;
-      s->prism_pending_since = now_time_us();
+      s->prism_pending_since = 0;
       char *pool = getenv("WH_PRISM_POOL");
       s->prism_pool = pool && pool[0] == '1';
       s->prism = s->prism_pool ? wh_prism_new_pooled() : wh_prism_new();
     }
     s->prism_disabled = !s->prism;
+  }
+}
+
+// Only a lost worker (-3) merits reconstruction. A bad frame or device
+// mismatch needs the ordinary fallback. Preserve the core and its camera.
+internal void
+wh_prism_lost(UIShell_SidebarState *s)
+{
+  U64 now = now_time_us();
+  if(s->prism_ready_since && now-s->prism_ready_since>=10000000) { s->prism_failures=0; }
+  s->prism_ready_since=0;
+  s->world_image_mode=0;
+  s->overview_cursor.active=0;
+  wheelhouse_spatial_finish_pick(s->core,(WheelhouseSpatialPick){0});
+  if(!r_handle_match(s->prism_image,r_handle_zero())) { r_tex2d_release(s->prism_image); }
+  s->prism_image=r_handle_zero();
+  wh_prism_free(s->prism);
+  s->prism=0;
+  s->prism_failures++;
+  if(s->prism_failures<=2)
+  {
+    s->prism_retry_at=now+(s->prism_failures==1 ? 100000 : 400000);
+    rd_request_frame_at(s->prism_retry_at);
+  }
+  else { s->prism_disabled=1; }
+  if(s->prism_trace)
+  {
+    fprintf(stderr,"Prism lost frame=%llu failures=%u retry=%d\n",
+            (unsigned long long)rd_state->frame_index,s->prism_failures,!s->prism_disabled);
   }
 }
 
@@ -77,12 +112,13 @@ uishell_prism_layer(UIShell_Overview *o, UI_Box *scene)
     s->prism_image=r_handle_zero();
     s->world_image_mode=0;
   }
-  if(s->prism_disabled) { return; }
+  if(!s->prism || s->prism_disabled) { return; }
   WheelhouseOverviewRect bounds = f->bounds;
   F64 w = bounds.x1 - bounds.x0, h = bounds.y1 - bounds.y0;
   size_t counts[3] = {0};
   void *raw = 0;
   int result = wheelhouse_flat_render(s->core, s->prism, f, (const void **)&raw, counts);
+  if(result == -3) { wh_prism_lost(s); return; }
   if(result == -2) { return; }
   U64 live = counts[0], cards = counts[1];
   if(s->prism_trace)
@@ -103,6 +139,7 @@ uishell_prism_layer(UIShell_Overview *o, UI_Box *scene)
     R_Handle handle = uishell_prism_retain(s,raw);
     if(!r_handle_match(s->prism_image, r_handle_zero())) { r_tex2d_release(s->prism_image); }
     s->prism_image = handle;
+    if(!s->prism_ready_since) {s->prism_ready_since=now_time_us();}
     if(s->prism_trace && !r_handle_match(handle, r_handle_zero()))
     {
       if(uishell_overview_benchmark.enabled && uishell_overview_benchmark.count == 32 && getenv("WH_PROTOTYPE_FLEET"))
