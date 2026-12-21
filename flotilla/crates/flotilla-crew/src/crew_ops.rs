@@ -2206,6 +2206,45 @@ impl CrewService {
         self.convoy_resume_with_sender_locked(namespace, name, prompt, target, attribution, intent).await
     }
 
+    /// Sends `text` to the crew member of convoy `name` that `target` selects, from
+    /// `attribution`'s sender, as a plain message to that member's seat (#5002): a crew sends from
+    /// its own seat, a person from the role they hold in the convoy's project. It reopens no work
+    /// and displaces nothing; the seat's holder receives it as its next turn. The message is named
+    /// from `attribution`'s invocation, which a send must carry, so a repeat of the invocation is
+    /// the message already sent. Expecting a reply records the sender's half, as any send
+    /// expecting one does. Its address.
+    pub async fn send_message(
+        &self,
+        namespace: &str,
+        name: &str,
+        text: &str,
+        target: (Option<&str>, Option<&str>),
+        attribution: MessageAttribution,
+        expects_reply: bool,
+    ) -> Result<flotilla_address::Address, String> {
+        if text.trim().is_empty() {
+            return Err("a message needs text".to_string());
+        }
+        let selected = off_frame(|| self.resume_selection(namespace, name, target)).await?;
+        let project = selected.project().to_owned();
+        let seat = Party::Seat { project: project.clone(), convoy: name.to_owned(), role: selected.role.clone() };
+        let receiver = self.party_inbox(namespace, &seat, &project).await?;
+        let sender = self.party_inbox(namespace, &attribution.party, &project).await?;
+        let relation = match attribution.party {
+            Party::Person(_) => flotilla_resources::MessageRelation::Supervisor,
+            _ => flotilla_resources::MessageRelation::Peer,
+        };
+        let mut intent = Intent::new(sender, receiver, relation, text.to_owned());
+        intent.principal = attribution.party.principal();
+        if expects_reply {
+            intent.expectation = flotilla_messaging::IntentExpectation::Reply;
+        }
+        let invocation = attribution.invocation.as_deref().ok_or("a message is named from the invocation that sends it")?;
+        let record = intent_record_name(&intent, &format!("send:invocation:{invocation}"));
+        self.publish_message_intent(namespace, &record, &intent).await?;
+        flotilla_address::Address::message(&intent.inbox, &record).map_err(|error| error.to_string())
+    }
+
     /// Resumes one crew member, the message lock held. Each step is its own function and runs from
     /// this small frame: a debug build's poll frame holds every local of its function, and the
     /// publication at the end of each path routes deep (#3108).

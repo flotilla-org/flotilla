@@ -1,6 +1,7 @@
 //! A crew's commands as the verbs it calls (#4967). A crew acts on the daemon only through
 //! `POST /verbs/{name}`, as itself: each command `flotilla crew …`, `flotilla convoy …`,
-//! `flotilla project …`, `flotilla artifact …` or `flotilla session-log …` ran for it through the
+//! `flotilla project …`, `flotilla artifact …`, `flotilla session-log …` or
+//! `flotilla message acknowledge|answer` (#5002) ran for it through the
 //! crew allowlists is the verb here, on the subject the command named, and the verb's answer reads
 //! back as the command's value. Over a forwarded environment socket the daemon cannot read the
 //! calling process's environment, so the call states its crew identity in the claims header, as a
@@ -161,6 +162,11 @@ pub fn crew_call(action: &CommandAction, seat: &Seat) -> Result<Option<CrewCall>
             CrewCall::new("project.fleet", project(named.as_ref())?, json!({ "convoy": convoy }))
         }
         CommandAction::QueryCrewStalls { full } => CrewCall::new("project.stalls", project(None)?, json!({ "full": full })),
+        // A crew takes a message as itself (#5002), named by its address.
+        CommandAction::PersonAcknowledge { message, .. } => CrewCall::new("message.acknowledge", message_address(message)?, json!({})),
+        CommandAction::PersonAnswer { message, body, .. } => {
+            CrewCall::new("message.answer", message_address(message)?, json!({ "text": body }))
+        }
         _ => return Ok(None),
     };
     Ok(Some(call))
@@ -268,6 +274,14 @@ fn done(invoked: Invoked) -> Result<Option<Value>, String> {
         Status::NotApplicable => Err(format!("not applicable: `{}` does not hold", condition.unwrap_or_default())),
         Status::Refused => Err(reason.unwrap_or_else(|| "refused".into())),
         Status::Failed => Err(error.unwrap_or_else(|| "failed".into())),
+    }
+}
+
+/// A message as a crew names it: its address under the inbox that received it.
+fn message_address(message: &str) -> Result<String, String> {
+    match message.parse::<Address>() {
+        Ok(address) if address.kind() == Kind::Message => Ok(address.to_string()),
+        _ => Err(format!("message `{message}`: a crew names a message by its address, `<inbox>/message:<id>`")),
     }
 }
 
@@ -446,6 +460,12 @@ mod tests {
             ("convoy.supervise", json!("fail"), "convoy:target")
         );
         assert!(crew_call(&CommandAction::Refresh { repo: None }, &seat()).unwrap().is_none());
+        // A crew takes a message by its address (#5002); a bare record name is not one.
+        let message = "project:flotilla/convoy:convoy-abc%231/role:coder/message:message-1";
+        let answer = CommandAction::PersonAnswer { namespace: None, message: message.into(), body: "done".into() };
+        assert_eq!(crew_call(&answer, &seat()).unwrap(), Some(CrewCall::new("message.answer", message.into(), json!({"text": "done"}))));
+        let acknowledge = CommandAction::PersonAcknowledge { namespace: None, message: "message-1".into() };
+        assert!(crew_call(&acknowledge, &seat()).unwrap_err().contains("by its address"));
     }
 
     // Behaviour: an answer reads whole, its body de-chunked when the daemon chunks it.
