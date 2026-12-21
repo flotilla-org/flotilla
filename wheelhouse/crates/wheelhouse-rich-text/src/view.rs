@@ -91,9 +91,10 @@ pub struct Line {
 
 /// What [`View::place`] asks the frontend, which lays the Blocks out.
 pub trait Measure {
-    /// The entry's height at the current width; a non-finite one (an
-    /// entry the frontend can't lay out) leaves the entry as it is.
-    fn height(&mut self, key: Key, part: Part) -> f32;
+    /// The heights of `window`'s entries at the current width, in order,
+    /// into `heights`, which comes as long as the entries; a non-finite one
+    /// (an entry the frontend can't lay out) leaves its entry as it is.
+    fn heights(&mut self, window: &Window, heights: &mut [f32]);
     /// The Block's lines in order, and a stamp that changes whenever the
     /// Block is laid out anew; `None` while it has none.
     fn lines(&mut self, key: Key) -> Option<(u64, &[Line])>;
@@ -148,6 +149,8 @@ pub struct View {
     /// anchor is the Block laid out anew.
     held: Option<(Key, u32)>,
     held_stamp: u64,
+    /// [`View::place`]'s heights, kept for the buffer.
+    measured: Vec<f32>,
 }
 
 pub(crate) fn estimate(doc: &Tree, entry: Entry, metrics: &Metrics) -> f32 {
@@ -208,6 +211,7 @@ impl View {
             find: None,
             held: None,
             held_stamp: 0,
+            measured: Vec::new(),
         };
         let rows: Vec<Row> = doc.entries().iter().map(|&e| Row::estimated(estimate(doc, e, &view.metrics), 0)).collect();
         view.heights.insert(0, &rows);
@@ -681,11 +685,14 @@ impl View {
     /// layouts (at most [`PLACE_PASSES`] times), then keeps the Scroll
     /// Anchor on its line. `out` is the Window as of the last pass's start.
     pub fn place(&mut self, doc: &Tree, width: f32, measure: &mut dyn Measure, out: &mut Window) -> Result<(), String> {
+        let mut heights = std::mem::take(&mut self.measured);
         for _ in 0..PLACE_PASSES {
             self.window_into(doc, out);
+            heights.clear();
+            heights.resize(out.entries.len(), f32::INFINITY);
+            measure.heights(out, &mut heights);
             let mut changed = false;
-            for e in &out.entries {
-                let height = measure.height(e.key, e.part);
+            for (e, &height) in out.entries.iter().zip(&heights) {
                 if !height.is_finite() {
                     continue;
                 }
@@ -698,6 +705,7 @@ impl View {
                 break;
             }
         }
+        self.measured = heights;
         self.hold_anchor(out, measure);
         Ok(())
     }

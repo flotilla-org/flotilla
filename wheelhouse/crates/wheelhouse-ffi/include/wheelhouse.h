@@ -2252,10 +2252,10 @@ typedef struct {
 // call only, with user.
 typedef struct {
   void *user;
-  // The entry's (WHEELHOUSE_RICH_PART_*) height at the current width; a
-  // non-finite one, for an entry the host can't lay out, leaves it as
-  // it is.
-  float (*height)(void *user, uint64_t key, uint32_t part);
+  // The heights of the count entries at the current width into
+  // heights[0..count], once a pass for the whole Window; a non-finite
+  // one, for an entry the host can't lay out, leaves it as it is.
+  void (*heights)(void *user, const WheelhouseRichWindowEntry *entries, size_t count, float *heights);
   // The Block's lines in order into *lines and *count, borrowed until
   // the next call to either, and a stamp in *stamp that changes whenever
   // the Block is laid out anew: 1, or 0 while it has none. NULL for a

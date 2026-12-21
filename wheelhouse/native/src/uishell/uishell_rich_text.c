@@ -4124,16 +4124,25 @@ struct UIShell_RtMeasure
   Arena *arena;
 };
 
-// An entry's height as placed below; one with no node can't be laid out.
-internal float
-uishell_rt_measure_height(void *user, uint64_t key, uint32_t part)
+// The entries' heights as placed below, once a pass; one with no node
+// can't be laid out.
+internal void
+uishell_rt_measure_heights(void *user, const WheelhouseRichWindowEntry *entries, size_t count, float *heights)
 {
   UIShell_RichTextState *s = ((UIShell_RtMeasure *)user)->s;
-  UIShell_RtNode *n = uishell_rt_node(&s->model, key);
-  if(n == 0) { return inf32(); }
-  if(part == WHEELHOUSE_RICH_PART_BLOCK) { return uishell_rt_block_height(s, n, dim_1f32(uishell_rt_column(s, n)), 0); }
-  UIShell_RtContainerStyle *st = uishell_rt_container_style(s->styles, n);
-  return part == WHEELHOUSE_RICH_PART_HEADER ? uishell_rt_header_height(&s->theme, st) : uishell_rt_footer_height(&s->theme, st);
+  for(size_t i = 0; i < count; i += 1)
+  {
+    const WheelhouseRichWindowEntry *e = &entries[i];
+    UIShell_RtNode *n = uishell_rt_node(&s->model, e->key);
+    if(n == 0) { heights[i] = inf32(); continue; }
+    if(e->part == WHEELHOUSE_RICH_PART_BLOCK)
+    {
+      heights[i] = uishell_rt_block_height(s, n, dim_1f32(uishell_rt_column(s, n)), 0);
+      continue;
+    }
+    UIShell_RtContainerStyle *st = uishell_rt_container_style(s->styles, n);
+    heights[i] = e->part == WHEELHOUSE_RICH_PART_HEADER ? uishell_rt_header_height(&s->theme, st) : uishell_rt_footer_height(&s->theme, st);
+  }
 }
 
 // A Block's lines, laid out as placed below, their tops from the Block's
@@ -4172,7 +4181,7 @@ uishell_rt_place(Arena *arena, UIShell_RichTextState *s, F32 content_x, F32 cont
   char *error = 0;
   U64 layouts_before = s->layouts.layouts, layout_us_before = s->layouts.layout_us;
   UIShell_RtMeasure m = {s, arena};
-  WheelhouseRichMeasure measure = {&m, uishell_rt_measure_height, uishell_rt_measure_lines};
+  WheelhouseRichMeasure measure = {&m, uishell_rt_measure_heights, uishell_rt_measure_lines};
   WheelhouseRichWindow w = {0};
   if(!wheelhouse_rich_text_place(s->doc, s->sub, content_width, &measure, &w, &error)) { uishell_rt_error(&error); return pl; }
   // Borrowed until the next call on the handle.

@@ -1409,10 +1409,11 @@ pub struct WheelhouseRichLine {
 #[repr(C)]
 pub struct WheelhouseRichMeasure {
     pub user: *mut c_void,
-    /// The entry's (WHEELHOUSE_RICH_PART_*) height at the current width; a
-    /// non-finite one, for an entry the host can't lay out, leaves it as
-    /// it is.
-    pub height: Option<unsafe extern "C" fn(user: *mut c_void, key: u64, part: u32) -> f32>,
+    /// The heights of the count entries at the current width into
+    /// heights[0..count], once a pass for the whole Window; a non-finite
+    /// one, for an entry the host can't lay out, leaves it as it is.
+    pub heights:
+        Option<unsafe extern "C" fn(user: *mut c_void, entries: *const WheelhouseRichWindowEntry, count: usize, heights: *mut f32)>,
     /// The Block's lines in order into *lines and *count, borrowed until
     /// the next call to either, and a stamp in *stamp that changes whenever
     /// the Block is laid out anew: 1, or 0 while it has none. NULL for a
@@ -1424,14 +1425,18 @@ pub struct WheelhouseRichMeasure {
 
 struct HostMeasure<'a> {
     host: &'a WheelhouseRichMeasure,
-    height: unsafe extern "C" fn(*mut c_void, u64, u32) -> f32,
+    heights: unsafe extern "C" fn(*mut c_void, *const WheelhouseRichWindowEntry, usize, *mut f32),
+    /// The entries as the host reads them.
+    entries: &'a mut Vec<WheelhouseRichWindowEntry>,
     lines: &'a mut Vec<Line>,
 }
 
 impl Measure for HostMeasure<'_> {
-    fn height(&mut self, key: Key, part: Part) -> f32 {
-        // SAFETY: the caller of wheelhouse_rich_text_place's contract.
-        unsafe { (self.height)(self.host.user, key.0, part as u32) }
+    fn heights(&mut self, window: &Window, heights: &mut [f32]) {
+        window_out(self.entries, window);
+        // SAFETY: the caller of wheelhouse_rich_text_place's contract; the
+        // buffers are as long as count says.
+        unsafe { (self.heights)(self.host.user, range(self.entries, (0, self.entries.len())), self.entries.len(), heights.as_mut_ptr()) }
     }
 
     fn lines(&mut self, key: Key) -> Option<(u64, &[Line])> {
@@ -1466,11 +1471,11 @@ pub unsafe extern "C" fn wheelhouse_rich_text_place(
     run(h, error_out, |h| {
         let out = out.as_mut().ok_or("null output")?;
         let host = measure.as_ref().ok_or("null measure")?;
-        let height = host.height.ok_or("no height to measure with")?;
+        let heights = host.heights.ok_or("no heights to measure with")?;
         finite(&[width.into()])?;
         let WheelhouseRichText { rich, window, read, lines, .. } = h;
         let (doc, view) = rich.view_mut(SubscriptionId(subscription)).map_err(|e| e.to_string())?;
-        view.place(doc, width, &mut HostMeasure { host, height, lines }, read)?;
+        view.place(doc, width, &mut HostMeasure { host, heights, entries: window, lines }, read)?;
         *out = window_out(window, read);
         Ok(())
     })

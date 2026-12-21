@@ -69,12 +69,15 @@ const PAD: f32 = 3.0;
 struct Host {
     generation: u64,
     lines: Vec<WheelhouseRichLine>,
+    /// Entries measured, and lines read.
     calls: u64,
+    /// Batches of heights asked for across the ABI.
+    batches: u64,
 }
 
 impl Host {
     fn new() -> Host {
-        Host { generation: 0, lines: Vec::with_capacity(16), calls: 0 }
+        Host { generation: 0, lines: Vec::with_capacity(16), calls: 0, batches: 0 }
     }
     fn line_count(&self, key: u64) -> u64 {
         1 + key.wrapping_mul(7).wrapping_add(self.generation * 3) % 5
@@ -96,8 +99,14 @@ impl Host {
     }
 }
 
-unsafe extern "C" fn host_height(user: *mut c_void, key: u64, part: u32) -> f32 {
-    (*(user as *mut Host)).height(key, part)
+unsafe extern "C" fn host_heights(user: *mut c_void, entries: *const WheelhouseRichWindowEntry, count: usize, heights: *mut f32) {
+    let host = &mut *(user as *mut Host);
+    host.batches += 1;
+    let entries = slice::from_raw_parts(entries, count);
+    let heights = slice::from_raw_parts_mut(heights, count);
+    for (e, h) in entries.iter().zip(heights) {
+        *h = host.height(e.key, e.part);
+    }
 }
 
 unsafe extern "C" fn host_lines(
@@ -222,7 +231,7 @@ impl Reference {
 
 unsafe fn place(h: *mut WheelhouseRichText, sub: u64, host: &mut Host, w: &mut WheelhouseRichWindow) -> u32 {
     let mut error = ptr::null_mut();
-    let measure = WheelhouseRichMeasure { user: host as *mut Host as *mut c_void, height: Some(host_height), lines: Some(host_lines) };
+    let measure = WheelhouseRichMeasure { user: host as *mut Host as *mut c_void, heights: Some(host_heights), lines: Some(host_lines) };
     let ok = wheelhouse_rich_text_place(h, sub, WIDTH, &measure, w, &mut error);
     assert!(error.is_null());
     ok
@@ -333,9 +342,9 @@ fn a_frames_placement_is_one_call_that_allocates_nothing_when_idle() {
         old_host.calls = 0;
         let (_, old_idle) = allocations(|| reference.run(old, old_sub, &mut old_host));
         let (old_calls, old_callbacks) = (reference.calls, old_host.calls);
-        new_host.calls = 0;
+        (new_host.calls, new_host.batches) = (0, 0);
         let (_, idle) = allocations(|| place(new, new_sub, &mut new_host, &mut w));
-        let idle_callbacks = new_host.calls;
+        let (idle_measures, idle_batches) = (new_host.calls, new_host.batches);
         let entries = w.entry_count;
         let (_, window_idle) = allocations(|| wheelhouse_rich_text_window(new, new_sub, &mut w, &mut error));
 
@@ -348,9 +357,9 @@ fn a_frames_placement_is_one_call_that_allocates_nothing_when_idle() {
         old_host.calls = 0;
         let (_, relayout_old) = allocations(|| reference.run(old, old_sub, &mut old_host));
         let (relayout_calls, relayout_old_callbacks) = (reference.calls, old_host.calls);
-        new_host.calls = 0;
+        (new_host.calls, new_host.batches) = (0, 0);
         let (_, relayout) = allocations(|| place(new, new_sub, &mut new_host, &mut w));
-        let relayout_callbacks = new_host.calls;
+        let (relayout_measures, relayout_batches) = (new_host.calls, new_host.batches);
         // And a scroll, the buffers grown.
         assert_eq!(wheelhouse_rich_text_scroll_by(new, new_sub, 400.0, &mut error), 1);
         place(new, new_sub, &mut new_host, &mut w);
@@ -358,10 +367,11 @@ fn a_frames_placement_is_one_call_that_allocates_nothing_when_idle() {
         let (_, scrolled) = allocations(|| place(new, new_sub, &mut new_host, &mut w));
 
         println!(
-            "rich text place, {entries} entries: idle frame before {old_calls} calls into the core ({old_callbacks} measures), \
-             {old_idle} allocations; after 1 call ({idle_callbacks} calls back), {idle} allocations; window alone {window_idle}. \
-             New layout: before {relayout_calls} calls ({relayout_old_callbacks} measures), {relayout_old} allocations; after 1 call ({relayout_callbacks} calls back), \
-             {relayout} allocations; scrolled {scrolled}"
+            "rich text place, {entries} entries (measures and line reads are the host's own work): \
+             idle frame before {old_calls} calls into the core, {old_callbacks} measures, {old_idle} allocations; \
+             after 1 call and {idle_batches} height batches back, {idle_measures} measures, {idle} allocations; window alone {window_idle}. \
+             New layout: before {relayout_calls} calls, {relayout_old_callbacks} measures, {relayout_old} allocations; \
+             after 1 call and {relayout_batches} height batches back, {relayout_measures} measures, {relayout} allocations; scrolled {scrolled}"
         );
         assert!(error.is_null());
         assert_eq!((idle, window_idle, scrolled), (0, 0, 0));
