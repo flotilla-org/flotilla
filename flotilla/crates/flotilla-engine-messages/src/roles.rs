@@ -35,6 +35,11 @@ pub const STANDING: FleetRole = FleetRole {
 pub const TEARDOWN: FleetRole =
     FleetRole { name: "teardown", purpose: "Reclaims a finished convoy's resources, and tells a person when reclaim is refused." };
 
+pub const STARTED_CONVOYS: FleetRole = FleetRole {
+    name: "started-convoys",
+    purpose: "Tells the seat that started a convoy when it lands, fails, is abandoned or asks a question, with its report.",
+};
+
 /// The checkout inspector (#3108): each host's service that inspects the checkouts homed there
 /// when a gate asks, through its host's inbox `host:<host>/role:checkout-inspector`.
 pub const CHECKOUT_INSPECTOR: &str = "checkout-inspector";
@@ -60,7 +65,7 @@ pub fn forge_observer(host: &str) -> Result<Address, String> {
 }
 
 /// The defaults the system sends as, in declaration order.
-pub const FLEET_ROLES: [FleetRole; 7] = [TURN_RULES, NUDGE, STALL_JUDGE, CAPABILITIES, FLEET_STORE, STANDING, TEARDOWN];
+pub const FLEET_ROLES: [FleetRole; 8] = [TURN_RULES, NUDGE, STALL_JUDGE, CAPABILITIES, FLEET_STORE, STANDING, TEARDOWN, STARTED_CONVOYS];
 
 /// A person's role for the matters of its context (#3938): crew stalls
 /// escalated past every supervisor, held turns waiting on a ruling, and the

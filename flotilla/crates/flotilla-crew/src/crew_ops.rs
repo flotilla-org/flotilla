@@ -612,6 +612,14 @@ impl CrewService {
         self.leaf_subscriptions.set_vessel_suspension(suspension).await;
     }
 
+    pub async fn set_artifact_bodies(&self, bodies: Arc<dyn crate::children::ArtifactBodies>) {
+        self.leaf_subscriptions.set_artifact_bodies(bodies).await;
+    }
+
+    pub async fn artifact_bodies(&self) -> Arc<dyn crate::children::ArtifactBodies> {
+        self.leaf_subscriptions.artifact_bodies().await
+    }
+
     pub fn subscription_diagnostics(&self) -> &LeafSubscriptionTable {
         &self.leaf_subscriptions
     }

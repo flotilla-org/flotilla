@@ -50,6 +50,17 @@ impl ConvoyCommands for RoutedCommands {
             _ => Err("the request answered with no response".into()),
         }
     }
+
+    /// The convoys and artifacts this host reads, its own and those replicated here, with the
+    /// bodies its blob tiers hold.
+    async fn wait_reads(&self) -> Result<flotilla_crew::verbs::WaitReads, String> {
+        let reads = self.daemon.resource_reads();
+        Ok(flotilla_crew::verbs::WaitReads {
+            convoys: reads.queried(),
+            artifacts: reads.queried(),
+            bodies: self.daemon.artifact_bodies().await,
+        })
+    }
 }
 
 /// Other homes, called through their front doors as a command's home is, on behalf of the caller.

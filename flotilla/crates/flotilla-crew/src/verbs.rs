@@ -24,6 +24,9 @@ use serde_json::Value;
 flotilla_verbs::baked!();
 
 mod crew;
+mod wait;
+
+pub use wait::{WaitReads, DEFAULT_WAIT, LONGEST_WAIT};
 
 /// Runs a convoy's command as a caller at the convoy's home, where the verb runs.
 #[async_trait]
@@ -37,6 +40,11 @@ pub trait ConvoyCommands: Send + Sync {
     async fn artifact(&self, caller: &CommandCaller, call: ArtifactCall) -> Result<flotilla_protocol::Response, String> {
         let _ = (caller, call);
         Err("no artifacts are served here".into())
+    }
+
+    /// The convoys, their artifacts and the artifacts' bodies, read here, for `convoy.wait`.
+    async fn wait_reads(&self) -> Result<WaitReads, String> {
+        Err("no convoys are read here".into())
     }
 }
 
@@ -73,6 +81,7 @@ pub fn register_verbs(registry: &mut VerbRegistry, commands: Arc<dyn ConvoyComma
     registry.register(RenameConvoy { commands: Arc::clone(&commands) })?;
     registry.register(ResumeConvoy { commands: Arc::clone(&commands) })?;
     registry.register(StartConvoy { commands: Arc::clone(&commands) })?;
+    registry.register(wait::WaitConvoys { commands: Arc::clone(&commands) })?;
     crew::register(registry, commands)?;
     registry.present(flotilla_verbs::presentations(VERBS))
 }

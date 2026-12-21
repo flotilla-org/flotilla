@@ -2002,6 +2002,16 @@ impl InProcessDaemon {
         self.crew.set_work_credential_reconciler(reconciler).await;
     }
 
+    /// Where started convoys' report bodies are read (#4969).
+    pub async fn set_artifact_bodies(&self, bodies: Arc<dyn flotilla_crew::children::ArtifactBodies>) {
+        self.crew.set_artifact_bodies(bodies).await;
+    }
+
+    /// Where started convoys' report bodies are read: [`Self::set_artifact_bodies`]'s, or none.
+    pub async fn artifact_bodies(&self) -> Arc<dyn flotilla_crew::children::ArtifactBodies> {
+        self.crew.artifact_bodies().await
+    }
+
     pub async fn set_vessel_suspension(&self, suspension: Arc<dyn flotilla_crew::ports::VesselSuspension>) {
         self.crew.set_vessel_suspension(suspension).await;
     }
