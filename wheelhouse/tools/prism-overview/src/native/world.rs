@@ -43,6 +43,10 @@ pub(super) struct Stage {
     sorted: Vec<Tile>,
     order: Vec<usize>,
     beacons: Vec<cast::Beacon>,
+    platforms: Vec<cast::Platform>,
+    patches: Vec<std::ops::Range<usize>>,
+    rails: u64,
+    pub(super) reference_updates: bool,
     patch: Box<Mesh>,
     builds: u64,
     refreshed: u64,
@@ -57,12 +61,17 @@ pub(super) struct Stage {
 }
 impl Stage {
     pub fn log_work(&self) {
-        eprintln!("World builds={} terrain={} beacons={}", self.builds, self.terrain_builds, self.refreshed);
+        eprintln!("World builds={} terrain={} beacons={} rails={}", self.builds, self.terrain_builds, self.refreshed, self.rails);
+    }
+    // Ranges are valid only until the next draw. Empty means full preparation.
+    pub fn patches(&self) -> &[std::ops::Range<usize>] {
+        &self.patches
     }
     pub fn reset(&mut self) {
         self.mode = 0;
     }
     pub fn draw(&mut self, mesh: &mut Mesh, s: &Scene) -> (Snapshot, bool) {
+        self.patches.clear();
         let pose = s.pose;
         let tiles = &s.tiles[..s.len];
         let changed = self.mode != pose.mode || self.tiles != tiles || self.branches != s.branches;
@@ -71,17 +80,39 @@ impl Stage {
             && self.branches == s.branches
             && self.tiles.len() == tiles.len()
             && self.tiles.iter().zip(tiles).all(|(old, new)| {
-                // A current item lights its whole platform. Closed summaries
-                // have distinct geometry and are rebuilt when they change.
-                old == new || (new.summary_count == 0 && *old == Tile { status: old.status, attention: old.attention, ..*new })
+                // Counts stay fixed so a closed stack keeps its footprint and topology.
+                if self.reference_updates {
+                    return old == new || (new.summary_count == 0 && *old == Tile { status: old.status, attention: old.attention, ..*new });
+                }
+                *old == Tile { status: old.status, attention: old.attention, current: old.current, ..*new }
             });
         if appearance_only {
+            for (sorted, &i) in self.sorted.iter_mut().zip(&self.order) {
+                *sorted = tiles[i];
+            }
+            for platform in &mut self.platforms {
+                if platform.refresh(&self.sorted, mesh, &mut self.patch) {
+                    self.patches.push(platform.vertices.clone());
+                    self.rails += 1;
+                }
+            }
+            let mut moved = false;
             for beacon in &self.beacons {
                 let i = self.order[beacon.tile];
                 if self.tiles[i] != tiles[i] {
-                    beacon.refresh(&tiles[i], Arc::make_mut(&mut self.boxes), mesh, &mut self.patch);
+                    if let Some((hit, top)) = beacon.refresh(&tiles[i], mesh, &mut self.patch) {
+                        if self.tiles[i].status != tiles[i].status {
+                            Arc::make_mut(&mut self.boxes)[hit].max.y = top;
+                            moved = true;
+                        }
+                    }
+                    self.patches.push(beacon.vertices.clone());
                     self.refreshed += 1;
                 }
+            }
+            // Status also changes height and shadow bounds.
+            if moved {
+                self.patches.clear();
             }
             self.tiles.copy_from_slice(tiles);
         } else if changed {
@@ -99,6 +130,7 @@ impl Stage {
             self.sorted.clear();
             self.sorted.extend(self.order.iter().map(|&i| tiles[i]));
             self.beacons.clear();
+            self.platforms.clear();
             let mut base = 0;
             self.anchors.clear();
             self.groups.clear();
@@ -120,6 +152,10 @@ impl Stage {
                 self.anchors.push(p);
                 self.groups.push(t.group);
                 cast::build(mesh, p, group, &mut boxes, &self.branches, &mut self.scratch);
+                if let Some(mut platform) = self.scratch.platform.take() {
+                    platform.tiles = base..base + group.len();
+                    self.platforms.push(platform);
+                }
                 for mut b in self.scratch.beacons.drain(..) {
                     b.tile += base;
                     self.beacons.push(b);
@@ -352,6 +388,57 @@ mod tests {
     }
 
     #[test]
+    fn applying_only_published_ranges_matches_full_preparation() {
+        for mode in [1, 2] {
+            let mut stage = Stage::default();
+            let mut mesh = Mesh::default();
+            let mut scene = Scene::new();
+            scene.pose.mode = mode;
+            scene.update(
+                &[
+                    Tile { group: 2, cluster: 21, item: 5, ..Default::default() },
+                    Tile { group: 1, cluster: 11, item: 5, ..Default::default() },
+                    Tile { group: 1, cluster: 11, summary_count: 5, ..Default::default() },
+                ],
+                1200,
+                900,
+            );
+            scene.branches = Arc::from([
+                Branch { group: 1, id: 1, parent: 0, layout: 4 },
+                Branch { group: 1, id: 11, parent: 1, layout: 3 },
+                Branch { group: 2, id: 2, parent: 0, layout: 3 },
+                Branch { group: 2, id: 21, parent: 2, layout: 4 },
+            ]);
+            let original = stage.draw(&mut mesh, &scene).0;
+            assert!(stage.patches().is_empty());
+            let mut uploaded = mesh.vertices.clone();
+            for (selected, expected) in [(1, 2), (2, 2), (0, 4)] {
+                for (i, tile) in scene.tiles[..3].iter_mut().enumerate() {
+                    tile.current = u32::from(selected == i);
+                }
+                let frame = stage.draw(&mut mesh, &scene).0;
+                assert_eq!(frame.boxes, original.boxes);
+                assert_eq!(stage.patches().len(), expected);
+                for range in stage.patches() {
+                    for (dst, src) in uploaded[range.clone()].iter_mut().zip(&mesh.vertices[range.clone()]) {
+                        assert_eq!(dst.position, src.position);
+                        *dst = *src;
+                    }
+                }
+                let mut reference = Mesh::default();
+                Stage::default().draw(&mut reference, &scene);
+                assert_eq!(uploaded, reference.vertices);
+                assert!(mesh == reference);
+            }
+            assert_eq!(stage.builds, 1);
+            scene.tiles[1].status = 1;
+            scene.tiles[0].attention = 1;
+            assert!(stage.draw(&mut mesh, &scene).1);
+            assert!(stage.patches().is_empty());
+        }
+    }
+
+    #[test]
     fn changing_placement_keeps_identity_and_camera_motion_keeps_geometry() {
         let mut stage = Stage::default();
         let mut mesh = Mesh::default();
@@ -400,6 +487,10 @@ mod tests {
         assert_eq!((stage.builds, stage.terrain_builds, stage.refreshed), (2, 1, 4));
         scene.tiles[0].current = 1;
         assert!(stage.draw(&mut mesh, &scene).1);
-        assert_eq!((stage.builds, stage.terrain_builds), (3, 1));
+        assert_eq!((stage.builds, stage.terrain_builds, stage.rails), (2, 1, 1));
+        assert_eq!(stage.patches().len(), 2);
+        let mut full = Mesh::default();
+        Stage::default().draw(&mut full, &scene);
+        assert!(mesh == full);
     }
 }

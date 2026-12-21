@@ -1,4 +1,4 @@
-"""Compare two complete verify-tree/world/fourth runs at identical framing."""
+"""Compare signed native replays at identical framing."""
 import argparse
 import csv
 import math
@@ -12,10 +12,11 @@ def atlas_trace(log):
     return re.findall(r'^Prism frame=(\d+) version=(\d+) result=\d+ (live=\d+ card=\d+ chip=\d+ closed=\d+ flying=\d+)$', log, re.M)
 
 
-def read(root):
+def read(root, suites):
     cases = {}
-    for suite, count in [('tree', 6), ('world', 5), ('fourth', 13)]:
-        runs = sorted((root / suite).glob('*/frames.csv'))
+    for suite, count in suites.items():
+        pattern = 'frames.csv' if suite == 'activity' else '*/frames.csv'
+        runs = sorted((root / suite).glob(pattern))
         if len(runs) != count:
             raise ValueError(f'{suite} has {len(runs)} runs, expected {count}')
         for csv_file in runs:
@@ -30,17 +31,38 @@ def read(root):
     return cases
 
 
+def report_updates(root, cases):
+    builds = patches = vertices = total = 0
+    for name in cases:
+        log = (root / name / 'output.log').read_text()
+        counts = re.findall(r'^World builds=(\d+)', log, re.M)
+        if not counts:
+            raise ValueError(f'Missing WH_WORLD_STATS in {root / name}')
+        builds += int(counts[-1])
+        for changed, whole in re.findall(r'^World upload partial=true vertices=(\d+) total=(\d+)', log, re.M):
+            if not 0 < int(changed) <= int(whole):
+                raise ValueError(f'Invalid vertex count in {root / name}')
+            patches += 1
+            vertices += int(changed)
+            total += int(whole)
+    print(root, 'full builds', builds, 'recorded partial submissions', patches,
+          'vertices in partial submissions', vertices, 'of', total)
+    return patches
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('before', type=Path)
     parser.add_argument('after', type=Path)
     parser.add_argument('--atlas', action='store_true', help='require per-frame atlas detail parity with Prism tracing enabled')
+    parser.add_argument('--spatial', action='store_true', help='compare verify-world and verify-activity together')
     args = parser.parse_args()
-    before, after = read(args.before), read(args.after)
+    suites = {'world': 5, 'activity': 1} if args.spatial else {'tree': 6, 'world': 5, 'fourth': 13}
+    before, after = read(args.before, suites), read(args.after, suites)
     if before.keys() != after.keys():
         raise ValueError('Replay cases differ')
     changed = []
-    for suite in ('tree', 'world', 'fourth'):
+    for suite in suites:
         samples = [[], []]
         matches = total = atlas_frames = 0
         for name in before:
@@ -79,6 +101,10 @@ def main():
             print(suite, atlas_frames, 'matching atlas submissions')
         print(suite, f'{matches}/{total} byte identical', 'frame_us p95 after phase 0',
               *(sorted(s)[math.ceil(len(s)*.95)-1] for s in samples))
+    if args.spatial:
+        report_updates(args.before, before)
+        if not report_updates(args.after, after):
+            raise ValueError('No partial submissions observed in the candidate')
     if changed:
         raise SystemExit('Inspect differing images\n' + '\n'.join(changed))
 

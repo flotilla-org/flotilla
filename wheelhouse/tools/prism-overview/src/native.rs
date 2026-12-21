@@ -80,6 +80,10 @@ fn worker(jobs: Receiver<Scene>, out: SyncSender<Delivery>, pooled: bool) -> Res
     // Three host retirement slots plus displayed, awaiting collection and drawing.
     let mut targets = Targets::<Texture, 6>::default();
     let stats = std::env::var_os("WH_WORLD_STATS").is_some();
+    // The replay control uses the previous full preparation policy in this same binary.
+    stage.reference_updates = stats
+        && std::env::var_os("WH_WORLD_REFERENCE").is_some()
+        && std::env::args_os().any(|a| a.to_string_lossy().starts_with("--overview_benchmark:"));
     while let Ok(mut s) = jobs.recv() {
         if let Ok(new) = jobs.try_recv() {
             s = new
@@ -126,7 +130,18 @@ fn worker(jobs: Receiver<Scene>, out: SyncSender<Delivery>, pooled: bool) -> Res
         };
         let mut e = d.create_command_encoder(&Default::default());
         if changed {
-            renderer.prepare(&d, &q, &mut e, &mesh, sun);
+            let patches = stage.patches();
+            let patched = !stage.reference_updates
+                && s.pose.mode != 0
+                && !patches.is_empty()
+                && patches.iter().all(|range| renderer.refresh_vertices(&q, range.start, &mesh.vertices[range.clone()]));
+            if !patched {
+                renderer.prepare(&d, &q, &mut e, &mesh, sun);
+            }
+            if stats && s.pose.mode != 0 {
+                let vertices = if patched { patches.iter().map(|r| r.len()).sum() } else { mesh.vertices.len() };
+                eprintln!("World upload partial={patched} vertices={vertices} total={}", mesh.vertices.len());
+            }
         }
         if !renderer.redraw(&d, &q, &mut e, &texture.create_view(&Default::default()), [s.width, s.height], cam, false) {
             break;

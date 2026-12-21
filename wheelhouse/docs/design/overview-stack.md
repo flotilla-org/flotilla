@@ -143,6 +143,31 @@ At `a62bdd0`, two native windows in one process independently edited Overview an
 
 At `97c967e`, a regrouping event moved the synthetic subjects into replacement convoys. The number of branches fell from 95 to 43. During descent on frame 144 and return on frame 156, the signed app kept project 4814543161596953905 and dropped the missing endpoint on the first new revision. The former return path kept referring to a popped branch. A core regression case reproduced this before the fix and checks removal, reparenting and unchanged ancestry. The signed removal replay exercises one window. It checks computed poses, not compositor timing or hardware input.
 
+## Partial updates in the spatial worker
+
+Selection can change a platform rail, a marker rim or the colour of a closed stack. Retain the sorted occurrence mapping and the authored positions and rotations for these cases. Rebuild only affected vertex ranges, keeping the current hit map shared. A marker height change updates its bounds and still needs full GPU preparation. Changed membership, axes, counts, layout or projection also take the full path. Prism can refuse a partial write, in which case the worker prepares the complete mesh before drawing. The previous frame has already been submitted.
+
+Run the following in wheelhouse for each signed release, starting with the reference at `dc03800`. Keep separate output directories. The comparison requires evidence of partial updates on the candidate.
+
+```sh
+out=$(mktemp -d)
+WH_WORLD_STATS=1 python3 tools/prism-overview/verify-world.py "$out/world"
+python3 tools/prism-overview/verify-activity.py "$out/activity"
+echo "$out"
+# On the candidate
+python3 tools/prism-overview/compare-replays.py --spatial "$before" "$after"
+python3 tools/prism-overview/verify-updates.py "$(mktemp -d)"
+```
+
+The first version updated open markers alone. All 48 images matched, yet the actual app did no partial submissions. Adding closed stacks reduced full scene builds across the six launches from 24 to 20. Four partial submissions wrote 1,440 vertices out of 119,482 in the four corresponding meshes. Both candidate runs matched all 48 whole windows, recorded actions and frame sizes. Only closed-stack changes took the partial path in those replays. Open selection and platform lighting have CPU coverage against complete rebuilt meshes for rotated groups in both scenes.
+
+| Post-startup frame p95 µs | Reference | Candidate | Repeat |
+|---|---:|---:|---:|
+| Spatial suite | 10267 | 11212 | 11295 |
+| Islands activity | 10270 | 11153 | 11615 |
+
+The initial timing comparison worsened, including views with zero partial uploads. A same-build comparison alternated the old and new update policies with `WH_WORLD_STATS=1` and the benchmark-only `WH_WORLD_REFERENCE=1` control. In reference, retained, retained, reference order, Islands p95 was 11475, 11369, 11147 and 11210 µs. All eight captures matched across the four launches and build counts were 5, 3, 3 and 5. This isolates the preparation policy, not every code change. The timing ranges overlap. These loaded runs include event wait and do not establish a frame rate improvement.
+
 ## Open work
 
 Check accessibility, keyboard navigation and live previews on each route. Review detail thresholds across a resize cycle. Keep provider extraction, grant-scoped attachment and runtime replacement separate from this evidence. Orbit remains pinned. No production Tide publisher or presentation scheduling experiment is included.
