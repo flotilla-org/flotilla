@@ -68,6 +68,21 @@ impl DrainAttempt {
     }
 }
 
+/// A target a turnover addressed that had nothing to hand over. It records no attempt, and an
+/// earlier failed attempt on it is settled rather than carried forward.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettledTarget {
+    pub environment: String,
+    pub runtime_root: PathBuf,
+    pub name: String,
+}
+
+impl SettledTarget {
+    pub fn settles(&self, attempt: &DrainAttempt) -> bool {
+        self.environment == attempt.environment && self.runtime_root == attempt.runtime_root && self.name == attempt.name
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, bon::Builder)]
 pub struct RollReport {
     pub host: String,
@@ -117,6 +132,7 @@ pub async fn persist(report: &mut RollReport, directory: &Path) {
 #[derive(Debug, Default)]
 pub struct Turnover {
     pub attempts: Vec<DrainAttempt>,
+    pub settled: Vec<SettledTarget>,
     pub errors: Vec<String>,
     pub information: Vec<String>,
 }

@@ -306,9 +306,8 @@ async fn contained_legacy_without_live_daemon_is_informational() {
     assert!(!report.failed(), "{report:?}");
     assert!(assess_drain(&report).actionable.is_empty());
     assert_eq!(report.information.len(), 1);
-    assert!(report.information[0].contains("no running host cleat daemon"));
-    assert!(!report.attempts[0].success, "retain the actual failed handover exit");
-    assert!(report.attempts[0].stderr.starts_with("connect daemon:"));
+    assert!(report.information[0].contains("no running host cleat daemon (connect daemon:"), "{:?}", report.information);
+    assert!(report.attempts.is_empty(), "nothing to hand over is no attempt: {:?}", report.attempts);
     let entries =
         std::fs::read_dir(&target.runtime_root).expect("runtime root").map(|entry| entry.expect("entry").file_name()).collect::<Vec<_>>();
     assert_eq!(entries, [std::ffi::OsString::from(".fleet-bin")], "no daemon directory or socket may be created");
@@ -691,8 +690,7 @@ async fn absent_current_reports_waiting_for_live_generations() {
             let message = report.information.iter().find(|message| message.contains(name)).expect("live generation waiting state");
             assert!(message.contains("waiting for sessions to end"), "{message}");
         }
-        assert!(!report.attempts[0].success, "retain the actual CLI exit status");
-        assert!(report.attempts[0].stderr.starts_with("connect daemon:"));
+        assert!(report.attempts.is_empty(), "waiting on older generations is no attempt: {:?}", report.attempts);
         assert_eq!(runner.remaining(), 0);
     }
 }

@@ -8,8 +8,10 @@ With Forgejo, each lane host follows `channels/staging.json` on `lab/fleet-chann
 host does (Forgejo for the channel and the packages, ntfy for the wake). Publishing does:
 
 1. refresh the lane's scripts on every lane host (`~/staging-lane/bin`, and the installer a
-   first install runs, `~/staging-lane/bin/installer`), from this checkout, and copy the
-   generation's dummy catalog emitter, built beside it, to `~/staging-lane/catalog/<generation>/`;
+   first install runs, `~/staging-lane/bin/installer`), from this checkout, run `setup-drydock`
+   there (each host's Docker Engine declared to drydockd, before the install starts drydockd),
+   and copy the generation's dummy catalog emitter, built beside it, to
+   `~/staging-lane/catalog/<generation>/`;
 2. copy the generation from the build host to the relay host's `~/staging-lane/upload/`;
 3. run `upload-generation` where the package write token is (`upload.via`), which fetches the
    generation from the relay and uploads it to the package store; or, with `upload.via` "pull",
@@ -108,6 +110,11 @@ def refresh_scripts(hosts):
               " && find ~/staging-lane/.bin/scripts/staging-lane -maxdepth 1 -type f -exec cp -t ~/staging-lane/bin/ {} +"
                   " && cp ~/staging-lane/.bin/scripts/fleet-install ~/staging-lane/.bin/ci/fleet-candidates/generation_validation.py"
                   " ~/staging-lane/bin/installer/ && rm -rf ~/staging-lane/.bin", input=archive, check=True)
+
+
+def setup_drydock(hosts):
+    for host in hosts:
+        ssh(host, "~/staging-lane/bin/setup-drydock", check=True)
 
 
 def copy_catalog(config, generation):
@@ -304,6 +311,7 @@ def main():
 
     started = time.monotonic()
     refresh_scripts(hosts)
+    setup_drydock(hosts)
     copy_catalog(config, generation)
     mode = config["channel"].get("mode", "forgejo")
     if mode == "local":
