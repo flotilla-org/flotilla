@@ -6,7 +6,7 @@ import subprocess
 
 
 class HostedReturn:
-    def __init__(self, stack, native, sender, root, evidence):
+    def __init__(self, stack, native, sender, root, evidence, *, control=subprocess.PIPE):
         from multiple import process, wait
         self.wait = wait
         # The pinned fixture stores its workspace configuration in module globals.
@@ -23,12 +23,14 @@ class HostedReturn:
         self.resources = stack.enter_context(ExitStack())
         log = self.resources.enter_context(self.log.open('w'))
         self.sender = self.resources.enter_context(process(
-            [sender, root/'outer.sock'], stdout=log, stdin=subprocess.PIPE))
+            [sender, root/'outer.sock'], stdout=log, stdin=control))
         self.until('ready')
         args = [r.terminal.WH/'build/wheelhouse', *[f'--{key}:{root}/{key}' for key in
                 ('user', 'project', 'dashboard', 'automation_socket')]]
         env = dict(HOME=str(root), PATH='/usr/bin:/bin:/usr/sbin:/sbin',
                    SHELL='/bin/sh', USER=os.environ['USER'], TMPDIR=str(root))
+        if control != subprocess.PIPE:
+            env['WH_CAMERA_RECEIPTS'] = '1'
         self.draws = evidence/'receiver.log'
         trace = self.resources.enter_context(self.draws.open('w'))
         self.host = self.resources.enter_context(process(args, env=env, cwd=root, stderr=trace))

@@ -1,0 +1,25 @@
+--- a/wheelhouse/native/src/uishell/uishell_jackstay.c
++++ b/wheelhouse/native/src/uishell/uishell_jackstay.c
+@@ -571,5 +571,7 @@
+ // A connected View: the producer's frames, its navigation, and input. A web
+ // View's navigation row is its address bar, and it has no connection row.
++#include <zlib.h>
++#include <time.h>
+ internal R_Handle uishell_jackstay_cpu_texture(WH_JS_Frame *frame)
+ {
+   R_ResourceKind kind=R_ResourceKind_Static;
+@@ -618,6 +620,14 @@
+   {
+     R_Handle texture=uishell_jackstay_cpu_texture(&frame);
+     if(!r_handle_match(texture,r_handle_zero())) {
++      if(getenv("WH_CAMERA_RECEIPTS"))
++      {
++        // Only for the generated camera fixture. Record at texture admission.
++        if(frame.pixel_format!=FT_PIXEL_FORMAT_RGBA8_UNORM) {abort_self(2);}
++        U64 at=clock_gettime_nsec_np(CLOCK_MONOTONIC)/1000;
++        fprintf(stderr,"return-rgba %llu %08lx %llu\n",(unsigned long long)frame.version,
++                crc32(0,(const Bytef *)frame.pixels,frame.width*frame.height*4),(unsigned long long)at);
++      }
+       // A CPU frame replaces any shown import.
+       uishell_jackstay_retire(v);
+       uishell_jackstay_forget_imports(v,1);
