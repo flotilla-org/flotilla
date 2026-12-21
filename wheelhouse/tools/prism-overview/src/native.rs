@@ -9,11 +9,12 @@ use super::slab;
 use glam::{vec3 as v, Vec3};
 use prism_world::{Camera, Mesh, Renderer, Sun};
 use std::{
+    cell::RefCell,
     ffi::c_void,
     io::{stderr, Write},
     ptr, slice,
     sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError, TrySendError},
-    sync::Arc,
+    sync::{Arc, Weak},
     thread,
     time::Instant,
 };
@@ -45,6 +46,7 @@ fn next_generation() -> u64 {
 
 #[derive(Clone)]
 struct Scene {
+    peer: bool,
     generation: u64,
     provider: MotionProvider,
     tiles: Tiles,
@@ -59,6 +61,7 @@ struct Scene {
 impl Scene {
     fn new() -> Self {
         Self {
+            peer: false,
             branches: Arc::default(),
             generation: next_generation(),
             provider: MotionProvider::Static,
@@ -101,7 +104,9 @@ pub struct Layer {
     spare: [Tiles; 3],
     sent: u64,
     shown: u64,
-    jobs: SyncSender<Scene>,
+    linked: bool,
+    pending: Option<Instant>,
+    jobs: Arc<SyncSender<Scene>>,
     results: Receiver<Delivery>,
     displayed: Option<Snapshot>,
     lease: Option<Arc<Texture>>,
@@ -134,7 +139,9 @@ impl Layer {
             spare: std::array::from_fn(|_| empty_tiles()),
             sent: 0,
             shown: 0,
-            jobs,
+            linked: false,
+            pending: None,
+            jobs: Arc::new(jobs),
             results,
             displayed: None,
             lease: None,
@@ -150,7 +157,13 @@ fn replay_exit(policy: &str, request: &Scene) -> bool {
     policy == "always" || (eligible && !USED.swap(true, Ordering::Relaxed))
 }
 
-fn worker(jobs: Receiver<Scene>, out: SyncSender<Delivery>, pooled: bool, start: Instant) -> Result<(), Box<dyn std::error::Error>> {
+fn worker(
+    jobs: Receiver<Scene>,
+    primary: SyncSender<Delivery>,
+    secondary: Option<SyncSender<Delivery>>,
+    pooled: bool,
+    start: Instant,
+) -> Result<(), Box<dyn std::error::Error>> {
     let trace = std::env::var_os("WHEELHOUSE_PRISM_TRACE").is_some();
     let exit = std::env::var("WH_PRISM_WORKER_EXIT")
         .ok()
@@ -181,10 +194,15 @@ fn worker(jobs: Receiver<Scene>, out: SyncSender<Delivery>, pooled: bool, start:
     stage.reference_updates = stats
         && std::env::var_os("WH_WORLD_REFERENCE").is_some()
         && std::env::args_os().any(|a| a.to_string_lossy().starts_with("--overview_benchmark:"));
+    let mut peer_targets = Targets::<Texture, 6>::default();
+    let mut shared = world::SharedPose::default();
     while let Ok(mut s) = jobs.recv() {
-        if let Ok(new) = jobs.try_recv() {
-            s = new
+        if secondary.is_none() {
+            if let Ok(new) = jobs.try_recv() {
+                s = new
+            }
         }
+        let (out, targets) = if s.peer { (secondary.as_ref().unwrap(), &mut peer_targets) } else { (&primary, &mut targets) };
         if !first && exit.as_deref().is_some_and(|policy| replay_exit(policy, &s)) {
             return Err("replay disconnected the worker".into());
         }
@@ -204,7 +222,7 @@ fn worker(jobs: Receiver<Scene>, out: SyncSender<Delivery>, pooled: bool, start:
         };
         let texture = if pooled {
             let Some(image) = targets.acquire([s.width, s.height], make) else {
-                if out.send(Delivery::Retry(s.rev)).is_err() {
+                if out.send(Delivery::Retry(s.rev)).is_err() && secondary.is_none() {
                     break;
                 }
                 continue;
@@ -228,14 +246,17 @@ fn worker(jobs: Receiver<Scene>, out: SyncSender<Delivery>, pooled: bool, start:
             Arc::new(make())
         };
         if s.provider != active {
+            shared.clear();
             stage.set_provider(s.provider);
             active = s.provider;
         }
         let (cam, snapshot, changed) = if s.pose.mode == 0 {
+            shared.clear();
             stage.reset();
             (flat(&mut mesh, &s), None, true)
         } else {
-            let (frame, changed) = stage.draw(&mut mesh, &s);
+            let (frame, changed) =
+                if secondary.is_some() { shared.draw(&mut stage, &mut mesh, &s, trace) } else { stage.draw(&mut mesh, &s) };
             if stats && changed {
                 stage.log_work();
             }
@@ -280,7 +301,7 @@ fn worker(jobs: Receiver<Scene>, out: SyncSender<Delivery>, pooled: bool, start:
             let _ = stderr().write_all(line.as_bytes());
         }
         first = false;
-        if out.send(Delivery::Frame(s.rev, texture, snapshot)).is_err() {
+        if out.send(Delivery::Frame(s.rev, texture, snapshot)).is_err() && secondary.is_none() {
             break;
         }
     }
@@ -366,22 +387,54 @@ pub extern "C" fn wh_prism_new_pooled() -> *mut Layer {
     new_layer(true)
 }
 
-fn new_layer(pooled: bool) -> *mut Layer {
-    let (jobs, rx) = sync_channel(1);
+// Only the isolated two-window benchmark grants a pair. The waiting
+// endpoint must never keep a closed window or its render worker alive.
+struct Invitation {
+    jobs: Weak<SyncSender<Scene>>,
+    results: Receiver<Delivery>,
+}
+thread_local! {
+    static REPLAY_PAIR: RefCell<Option<Invitation>> = const { RefCell::new(None) };
+}
+
+fn start_layer(pooled: bool, linked: bool) -> Option<Layer> {
+    if linked {
+        if let Some(peer) = REPLAY_PAIR.take() {
+            if let Some(jobs) = peer.jobs.upgrade() {
+                let mut layer = Layer::new((*jobs).clone(), peer.results);
+                layer.scene.peer = true;
+                layer.linked = true;
+                return Some(layer);
+            }
+        }
+    }
+    let (jobs, rx) = sync_channel(if linked { 2 } else { 1 });
     let (tx, results) = sync_channel(1);
+    let mut layer = Layer::new(jobs, results);
+    let peer = linked.then(|| {
+        let (send, results) = sync_channel(1);
+        REPLAY_PAIR.set(Some(Invitation { jobs: Arc::downgrade(&layer.jobs), results }));
+        send
+    });
     let start = Instant::now();
-    if thread::Builder::new()
+    thread::Builder::new()
         .name("wheelhouse-prism".into())
         .spawn(move || {
-            if let Err(e) = worker(rx, tx, pooled, start) {
+            if let Err(e) = worker(rx, tx, peer, pooled, start) {
                 eprintln!("Prism unavailable: {e}")
             }
         })
-        .is_err()
-    {
-        return ptr::null_mut();
-    }
-    let mut layer = Layer::new(jobs, results);
+        .ok()?;
+    layer.linked = linked;
+    Some(layer)
+}
+
+fn new_layer(pooled: bool) -> *mut Layer {
+    let linked = pooled
+        && std::env::var("WH_PRISM_LINK").as_deref() == Ok("1")
+        && std::env::var_os("WH_PEER_INPUT").is_some()
+        && std::env::args_os().any(|a| a.to_string_lossy().starts_with("--overview_benchmark:"));
+    let Some(mut layer) = start_layer(pooled, linked) else { return ptr::null_mut() };
     layer.scene.provider = match std::env::var("WH_WORLD_LIFT").as_deref() {
         Ok("1") => MotionProvider::Cpu,
         Ok("gpu") => MotionProvider::Resident,
@@ -433,17 +486,45 @@ unsafe fn step(layer: &mut Layer, tiles: &[Tile], width: u32, height: u32, textu
         layer.scene.rev += 1;
     }
     layer.scene.update(tiles, width, height, &mut layer.spare);
+    // One outstanding job per linked observer leaves room for its reply
+    // even if the UI stops polling that window indefinitely.
+    let ready = if let Some(sent) = layer.pending {
+        match layer.results.try_recv() {
+            Ok(reply) => {
+                layer.pending = None;
+                if matches!(reply, Delivery::Frame(..)) {
+                    eprintln!("Prism received peer={} rev={} wait_us={}", layer.scene.peer, layer.sent, sent.elapsed().as_micros());
+                }
+                Some(reply)
+            }
+            Err(TryRecvError::Disconnected) => return -3,
+            Err(TryRecvError::Empty) => return 1,
+        }
+    } else {
+        None
+    };
     if layer.sent != layer.scene.rev {
         match layer.jobs.try_send(layer.scene.clone()) {
-            Ok(()) => layer.sent = layer.scene.rev,
+            Ok(()) => {
+                layer.sent = layer.scene.rev;
+                layer.pending = layer.linked.then(Instant::now);
+            }
             Err(TrySendError::Disconnected(_)) => return -3,
             Err(TrySendError::Full(_)) => {}
         }
     }
     if layer.shown == layer.scene.rev {
+        // A peer can lose the shared device while this camera is idle.
+        // With no outstanding request the reply queue must be empty.
+        if layer.linked && matches!(layer.results.try_recv(), Err(TryRecvError::Disconnected)) {
+            return -3;
+        }
         return 0;
     }
-    match layer.results.try_recv() {
+    if layer.linked && ready.is_none() {
+        return 1;
+    }
+    match ready.map_or_else(|| layer.results.try_recv(), Ok) {
         Ok(Delivery::Retry(rev)) => {
             if layer.sent == rev {
                 layer.sent = layer.shown;

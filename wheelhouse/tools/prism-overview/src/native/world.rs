@@ -2,7 +2,11 @@
 use super::{cast, slab, terrain, view, Branch, Layer, Scene, Tile};
 use glam::{vec3 as v, Vec2, Vec3};
 use prism_world::{Camera, Mesh};
-use std::{ffi::c_void, sync::Arc};
+use std::{
+    ffi::c_void,
+    io::{stderr, Write},
+    sync::Arc,
+};
 use wheelhouse_core::overview::spatial::SpatialInputs;
 
 pub use wheelhouse_core::overview::navigation::SpatialPose as LensState;
@@ -255,6 +259,49 @@ struct PosedFrame {
     target: Option<Vec3>,
     boxes: Arc<[HitBox]>,
     changed: bool,
+}
+
+#[derive(Default)]
+pub(super) struct SharedPose {
+    last: Option<PosedFrame>,
+    advances: u64,
+}
+impl SharedPose {
+    pub(super) fn clear(&mut self) {
+        self.last = None;
+    }
+    pub(super) fn draw(&mut self, stage: &mut Stage, mesh: &mut Mesh, s: &Scene, trace: bool) -> (Snapshot, bool) {
+        let p = s.pose;
+        // Revision and generation belong to a window. Verify actual
+        // content and all simulation inputs before reusing a pose.
+        let reuse = self.last.as_ref().is_some_and(|f| {
+            let old = f.pose;
+            old.mode == p.mode
+                && old.target == p.target
+                && old.branch == p.branch
+                && old.previous == p.previous
+                && old.blend == p.blend
+                && stage.tiles == s.tiles[..s.len]
+                && stage.branches == s.branches
+        });
+        if !reuse {
+            self.last = Some(stage.advance(mesh, s));
+            self.advances += 1;
+        }
+        let posed = self.last.as_ref().unwrap();
+        let mut snapshot = posed.observe([s.width, s.height], p.yaw, p.pitch, p.zoom, p.focus);
+        snapshot.generation = s.generation;
+        snapshot.source_revision = s.source_revision;
+        if trace {
+            // Native input traces write to this descriptor concurrently.
+            let line = format!(
+                "Prism linked peer={} rev={} generation={} step={} reuse={} branch={} blend={} yaw={}\n",
+                s.peer, s.rev, s.generation, self.advances, reuse, p.branch, p.blend, p.yaw
+            );
+            let _ = stderr().write_all(line.as_bytes());
+        }
+        (snapshot, !reuse && posed.changed)
+    }
 }
 
 impl PosedFrame {

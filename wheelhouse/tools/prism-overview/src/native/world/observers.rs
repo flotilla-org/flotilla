@@ -209,3 +209,65 @@ fn five_observers_share_one_moving_hierarchy() {
         times.last().unwrap()
     );
 }
+
+#[test]
+fn only_camera_and_window_identity_can_differ_on_a_shared_pose() {
+    let mut stage = Stage::default();
+    stage.enable_motion();
+    let mut shared = SharedPose::default();
+    let mut mesh = Mesh::default();
+    let mut scene = hierarchy();
+    scene.pose.blend = 0.5;
+    let (first, changed) = shared.draw(&mut stage, &mut mesh, &scene, false);
+    assert!(changed);
+    scene.generation += 1;
+    scene.source_revision += 1;
+    scene.width = 384;
+    scene.pose.yaw = 0.8;
+    let (second, changed) = shared.draw(&mut stage, &mut mesh, &scene, false);
+    assert!(!changed && second.compatible(&scene) && !first.compatible(&scene));
+    assert_ne!(first.camera.eye, second.camera.eye);
+    assert!(Arc::ptr_eq(&first.boxes, &second.boxes));
+    assert_eq!(shared.advances, 1);
+    scene.pose.blend = 0.75;
+    let (moved, changed) = shared.draw(&mut stage, &mut mesh, &scene, false);
+    assert!(changed);
+    assert_ne!(moved.boxes, first.boxes);
+    Arc::make_mut(&mut scene.tiles)[0].item = 21;
+    let (replaced, changed) = shared.draw(&mut stage, &mut mesh, &scene, false);
+    assert!(changed);
+    assert!(replaced.boxes.iter().any(|b| b.item == 21));
+    assert!(!first.boxes.iter().any(|b| b.item == 21));
+    Arc::make_mut(&mut scene.branches)[3].parent = 1;
+    assert!(shared.draw(&mut stage, &mut mesh, &scene, false).1);
+    assert_eq!(shared.advances, 4);
+}
+
+#[test]
+#[ignore = "requires local Metal"]
+fn unread_or_closed_observer_does_not_block_the_other_window() {
+    use crate::native::{start_layer, submit_flat};
+    use std::{ptr, thread, time::Duration};
+    let mut a = start_layer(true, true).unwrap();
+    let mut b = start_layer(true, true).unwrap();
+    assert!(a.linked && b.scene.peer);
+    let tiles = [Tile::default()];
+    let mut raw = ptr::null();
+    assert_eq!(submit_flat(&mut a, &tiles, 128, 128, &mut raw), 1);
+    let start = Instant::now();
+    let mut render = |width| loop {
+        match submit_flat(&mut b, &tiles, width, 128, &mut raw) {
+            1 if start.elapsed() < Duration::from_secs(10) => thread::sleep(Duration::from_millis(2)),
+            2 => break,
+            status => panic!("peer presentation {status}"),
+        }
+    };
+    for width in 128..133 {
+        render(width);
+    }
+    assert!(a.pending.is_some());
+    drop(a);
+    for width in 133..139 {
+        render(width);
+    }
+}
