@@ -74,13 +74,18 @@ EXTRA_DEPS = {"cleat": {"ghostty-vt": ["//cleat/ghostty:ghostty-vt"]}}
 # `--features` and `--no-default-features` runs did: each is a copy of the
 # package's targets, `<package>--<variant>...`, with features removed from or
 # added to every platform's, and the optional dependencies those enable.
-# `platforms` limits a variant to the hosts that have what it links.
+# `platforms` limits a variant to the hosts that have what it links; `tests`,
+# when given, names the only integration tests it has (no unit tests).
 VARIANTS = {
     "cleat": {"no-vt": {"remove": ["ghostty-vt"]}},
     "jackstay": {"no-backend": {"remove": ["backend-linux", "backend-macos", "backend-windows"]}},
     "jackstay-net": {"vp9": {"add": ["vp9"], "platforms": ["linux", "macos"]}},
-    "rigging-http-client": {"no-default": {"remove": ["default", "tls"]}},
-    "tender": {"ssh-cleat-proof": {"add": ["ssh-cleat-proof"], "platforms": ["linux"]}},
+    # Built and linted only: third-party features are the tree's, so reqwest
+    # keeps rustls (without a provider) and the local client would panic in a
+    # test, as it never does in a Buck build, where `tls` is always on.
+    "rigging-http-client": {"no-default": {"remove": ["default", "tls"], "tests": []}},
+    # The real-SSH Cleat proof (rigging-tender-ssh-cleat.yml before #5004).
+    "tender": {"ssh-cleat-proof": {"add": ["ssh-cleat-proof"], "platforms": ["linux"], "tests": ["ssh_cleat"]}},
 }
 # Crates whose build script's link directives Buck replaces with EXTRA_DEPS.
 BUILDSCRIPT_LINKS_BY_BUCK = {"cleat"}
@@ -130,6 +135,9 @@ TEST_RUN_ENV = {
     "flotilla-forge-github": {"RIGGING_PROCESS_SOURCE": "$(location //rigging:rigging-process-source)/crates/rigging-process/src/lib.rs"},
     "flotilla-schema": {"FLOTILLA_SCHEMA_UI_DIAGNOSTICS": "$(location :flotilla-schema-compile-fail)"},
     "xtask": WORKSPACE_GRAPH,
+    # A variant's own entry (`<package>--<variant>`) replaces its package's.
+    # The SSH proof drives the tree's Cleat, as rigging/ci/tender/build-cleat.sh built it.
+    "tender--ssh-cleat-proof": {"TENDER_TEST_CLEAT": "$(location //cleat:cleat-bin-cleat)"},
 }
 # Files of a project that another project's tests read, as a filegroup.
 EXPORTED_FILES = {
@@ -641,7 +649,7 @@ for pid, variant in jobs:
     edition = {q(bs['edition'])},
     features = {features},
     env = {fmt_dict(env)},
-    rustc_flags = {fmt_list(pkg_flags)},{clippy_attr}{variant_compat}
+    rustc_flags = {fmt_list(pkg_flags)},{clippy_attr}
     deps = {fmt_sel_list(bplain)},
     named_deps = {fmt_sel_dict(bnamed)},
 )
@@ -728,7 +736,7 @@ buildscript_run(
     # Buck test has no such sibling, so its run gets CARGO_BIN_EXE_<bin>.
     # Buck's test runner passes no SHELL from the caller; cleat's sessions
     # start $SHELL (else /bin/sh, whose `cd` its leader-cwd tests do not see).
-    run_env = dict(TEST_ENV, CARGO_MANIFEST_DIR=rel(crate_dir), INSTA_WORKSPACE_ROOT=".", SHELL="/bin/bash", **bin_env, **TEST_RUN_ENV.get(pkg, {}))
+    run_env = dict(TEST_ENV, CARGO_MANIFEST_DIR=rel(crate_dir), INSTA_WORKSPACE_ROOT=".", SHELL="/bin/bash", **bin_env, **TEST_RUN_ENV.get(name, TEST_RUN_ENV.get(pkg, {})))
     probe = crate_dir
     while probe.startswith(ROOT) and probe != ROOT:
         if os.path.isfile(os.path.join(probe, "hegel.toml")):
@@ -744,7 +752,7 @@ buildscript_run(
         doctests = "\n    doctests = %s," % (lt.get("doctest", True) and has_doctests(crate_dir))
         target("rust_library", name, lt, plain, named, lib_srcs, dict(env, CARGO_CRATE_NAME=lt["name"].replace("-", "_")),
                ("\n    proc_macro = True," if proc else "") + doctests + incremental)
-        if lt.get("test", True):
+        if lt.get("test", True) and "tests" not in spec:
             summary["tests"] += 1
             # A proc macro's unit tests are an ordinary crate that still uses `proc_macro`.
             target("rust_test", name + "-unittest", lt, tplain, tnamed, test_srcs, dict(env, CARGO_CRATE_NAME=lt["name"].replace("-", "_")), incremental,
@@ -754,11 +762,11 @@ buildscript_run(
         summary["binaries"] += 1
         benv = dict(env, CARGO_BIN_NAME=t["name"], CARGO_CRATE_NAME=t["name"].replace("-", "_"))
         target("rust_binary", f"{name}-bin-{t['name']}", t, {plat: d + own for plat, d in plain.items()}, named, lib_srcs, benv, compatible(t) + incremental)
-        if t.get("test", True):
+        if t.get("test", True) and "tests" not in spec:
             summary["tests"] += 1
             target("rust_test", f"{name}-bin-{t['name']}-unittest", t, with_own(tplain, own), tnamed, test_srcs, dict(benv, **bin_env), compatible(t) + incremental)
     for t in p["targets"]:
-        if "test" not in t["kind"] or not enabled(t):
+        if "test" not in t["kind"] or not enabled(t) or t["name"] not in spec.get("tests", [t["name"]]):
             continue
         summary["tests"] += 1
         # Cargo's scratch directory for integration tests; any writable one will do.

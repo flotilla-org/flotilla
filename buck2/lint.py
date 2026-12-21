@@ -4,8 +4,8 @@
     buck2/lint.py fmt [PATTERN...]      # `cargo fmt --check`
     buck2/lint.py clippy [PATTERN...]   # `cargo clippy --all-targets -- -D warnings`
 
-PATTERN is any Buck target pattern (`//cleat/...`, `//jackstay:jackstay-net`);
-the default is `//...`. A package name selects all of its targets and its
+PATTERN is any Buck target pattern (`//cleat/...`, `//jackstay:jackstay-net`)
+or `@FILE`, a file of target labels; the default is `//...`. A package name selects all of its targets and its
 feature variants (`cleat` gives `//cleat:cleat`, `//cleat:cleat--no-vt`, their
 tests, binaries and examples).
 
@@ -37,6 +37,10 @@ def expand(patterns):
     out = []
     graph = None
     for pattern in patterns or ["//..."]:
+        if pattern.startswith("@"):
+            labels = [line.strip() for line in open(pattern[1:]) if line.strip()]
+            out.append("set(%s)" % " ".join(labels))
+            continue
         if pattern.startswith(("//", "root//")):
             out.append(pattern)
             continue

@@ -5452,10 +5452,6 @@ rust_binary(
         "--check-cfg=cfg(docsrs,test)",
         "--check-cfg=cfg(feature,values(\"vp9\"))",
     ],
-    compatible_with = [
-        "prelude//os:linux",
-        "prelude//os:macos",
-    ],
     deps = [
         "//third-party:cc",
         "//third-party:pkg-config",

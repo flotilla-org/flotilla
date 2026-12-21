@@ -41,11 +41,17 @@ def uquery(expr):
 
 
 def main(base, head):
+    return affected(base, head, TESTS)
+
+
+def affected(base, head, template):
+    """The targets of `template` (a query with `{}` for the universe) that a
+    change between two commits can affect."""
     every = [line for line in git("diff", "--name-only", "--no-renames", f"{base}...{head}").splitlines() if line]
     if not every:
         return set()
     if any(path == g or (g.endswith("/") and path.startswith(g)) for path in every for g in GLOBAL):
-        return uquery(TESTS.format("//..."))
+        return uquery(template.format("//..."))
     deleted = set(git("diff", "--name-only", "--no-renames", "--diff-filter=D", f"{base}...{head}").splitlines())
     changed = [path for path in every if path not in deleted]
     tests = set()
@@ -56,13 +62,13 @@ def main(base, head):
                        and os.path.isfile(os.path.join(path.split("/")[0], "BUCK"))})
     if projects:
         targets = " + ".join(f"//{project}:" for project in projects)
-        tests |= uquery(TESTS.format(f"rdeps(//..., {targets})"))
+        tests |= uquery(template.format(f"rdeps(//..., {targets})"))
     sources = [path for path in changed if not path.endswith("/BUCK")]
     if sources:
         # A path no target holds (top-level docs, workflows) owns nothing.
         for start in range(0, len(sources), 200):
             owners = " + ".join("owner(%s)" % json.dumps(path) for path in sources[start:start + 200])
-            tests |= uquery(TESTS.format(f"rdeps(//..., {owners})"))
+            tests |= uquery(template.format(f"rdeps(//..., {owners})"))
     return tests
 
 
