@@ -32,9 +32,14 @@ def main():
     parser.add_argument('--no-render-budget', action='store_true')
     parser.add_argument('--screenshots', action='store_true', help='capture phase readbacks; adds GPU synchronization')
     parser.add_argument('--images', action='store_true')
-    parser.add_argument('--fit-grid', action='store_true', help='show every producer in the grid, including small tiles')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--reveal-grid', action='store_true', help='switch from Rows to Grid on the first final update')
+    mode.add_argument('--fit-grid', action='store_true', help='show every producer in the grid, including small tiles')
+    parser.add_argument('--restore-wide', action='store_true', help='end transitions at 1540x980 so chip tiles can regain live detail')
     parser.add_argument('--transitions', action='store_true')
     args = parser.parse_args()
+    if args.restore_wide and not args.transitions:
+        parser.error('--restore-wide requires --transitions')
     if sys.platform != 'darwin':
         parser.error('the native overview test driver currently supports macOS only')
     if args.timeout <= (20 if args.transitions else 12) or args.max_frame_ms <= 0:
@@ -48,6 +53,8 @@ def main():
     (output / 'dashboard/id').write_text('benchmark')
     (output / 'presentation').mkdir()
     (output / 'presentation/benchmark.wheelhouse').write_text('window:\n{\n size: 1200 800\n}\n')
+    if args.reveal_grid:
+        (output / 'user').write_text('overview_view_mode: rows\noverview_readable_tile_width: 0\n')
     if args.fit_grid:
         (output / 'user').write_text('overview_view_mode: grid\noverview_readable_tile_width: 0\n')
     command = shlex.join([sys.executable, str(source), '--duration', '14' if args.transitions else '8',
@@ -61,6 +68,10 @@ def main():
         launch.append('--overview_benchmark_no_screenshots')
     if args.transitions:
         launch.append('--overview_benchmark_live_transitions')
+    if args.restore_wide:
+        launch.append('--overview_benchmark_restore_wide')
+    if args.reveal_grid:
+        launch.append('--overview_benchmark_reveal_grid')
     if args.no_render_budget:
         launch.append('--no_preview_render_budget')
     samples = []
@@ -100,8 +111,12 @@ def main():
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
+    if args.reveal_grid and 'Revealing grid after ' not in (output / 'output.log').read_text(errors='replace'):
+        failures.append('missing grid reveal')
     if not frames:
         raise RuntimeError('no frame metrics recorded')
+    if args.restore_wide and (frames[-1]['width'], frames[-1]['height']) != (1540, 980):
+        failures.append('wide viewport not restored')
     if sum(row['provider_starts'] for row in frames) != args.count:
         failures.append('not all terminal providers started exactly once')
     if not args.no_render_budget and max(row['background_starts'] for row in frames) > 1:

@@ -46,6 +46,8 @@ uishell_overview_benchmark_init(CmdLine *cmd)
   b->command = cmd_line_string(cmd, str8_lit("overview_benchmark_command"));
   b->live = b->command.size != 0;
   b->live_transitions = cmd_line_has_flag(cmd, str8_lit("overview_benchmark_live_transitions"));
+  b->reveal_grid = cmd_line_has_flag(cmd, str8_lit("overview_benchmark_reveal_grid"));
+  b->restore_wide = cmd_line_has_flag(cmd, str8_lit("overview_benchmark_restore_wide"));
   b->live_phase = max_U32;
   b->interactive = b->live || cmd_line_has_flag(cmd, str8_lit("overview_benchmark_interactive"));
   b->start_us = now_time_us();
@@ -119,7 +121,8 @@ uishell_overview_benchmark_window(RD_WindowState *ws)
       if(phase == 4 || phase == 5)
       {
         MAC_WM_Window *window = mac_wm_window_from_handle(ws->os);
-        [window->ns_window setContentSize:NSMakeSize(phase == 4 ? 900 : 1200, phase == 4 ? 600 : 800)];
+        NSSize restored = b->restore_wide ? NSMakeSize(1540, 980) : NSMakeSize(1200, 800);
+        [window->ns_window setContentSize:phase == 4 ? NSMakeSize(900, 600) : restored];
       }
 #endif
     }
@@ -345,6 +348,14 @@ uishell_overview_benchmark_end(void)
         if(matches) { live_final_count += 1; break; }
       }
     }
+  }
+  // Trigger demand from a real terminal update, even when the app would go idle.
+  if(b->live && b->reveal_grid && live_final_count > 0)
+  {
+    b->reveal_grid = 0;
+    if(!uishell_overview_set_view_mode_setting(WHEELHOUSE_OVERVIEW_GRID)) { abort_self(2); }
+    fprintf(stderr, "Revealing grid after %llu final updates\n", (unsigned long long)live_final_count);
+    rd_request_frame();
   }
   U64 pixels=0;
   for(RD_SurfaceCacheNode *n=ws->first_surface_cache_node; n; n=n->next)

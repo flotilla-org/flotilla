@@ -75,7 +75,9 @@ python3 tools/benchmark-overview.py --output local/overview-check \
   --preview-refresh-budget --preview-surface-budget --preview-render-budget \
   --max-frame-ms 50
 python3 tools/benchmark-overview-live.py --output local/overview-live \
-  --transitions --images --screenshots
+  --fit-grid --transitions --restore-wide --images --screenshots
+python3 tools/benchmark-overview-live.py --output local/overview-reveal \
+  --count 16 --reveal-grid --transitions --screenshots
 ```
 
 Both native drivers currently require macOS. Each output directory must be new.
@@ -106,6 +108,15 @@ visited, selected-surface freshness, pending-work fairness, actual background
 redraws as well as admissions, and final quiet convergence. Tiny intermediate
 previews may intentionally differ from controls. The synthetic source bypasses
 PTY/VT work and drives frames itself; it cannot establish real idle behavior.
+
+The all-terminal check needs a final viewport with demand for every preview.
+Default Rows can leave offscreen terminals unsubscribed. Use `--fit-grid` for
+an unzoomed grid. Shrinking a 48-tile grid to 900×600 can demote previews
+to chips that remain chips at 1200×800 due to detail hysteresis. Use
+`--restore-wide` for a 1540×980 final viewport. Omit it to reproduce the
+1200×800 case. Keep timings separate across these viewport sizes.
+`--reveal-grid` starts in Rows and requests Grid when the first final marker
+arrives, exercising renewed demand without polling the application from outside.
 
 The live runner uses ordinary Cleat/PTY/VT providers with coloured mixed glyphs,
 optional Kitty same-ID image replacement/deletion, and a final text marker followed
