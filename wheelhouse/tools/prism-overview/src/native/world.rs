@@ -68,11 +68,22 @@ impl Stage {
         self.scratch.motion = Some(Default::default());
         self.reset();
     }
+    pub fn enable_gpu_motion(&mut self) {
+        self.enable_motion();
+        self.scratch.motion.as_mut().unwrap().enable_gpu();
+    }
+    pub fn submission<'a>(&'a self, mesh: &'a Mesh) -> &'a Mesh {
+        if self.mode == 0 {
+            return mesh;
+        }
+        self.scratch.motion.as_ref().and_then(|m| m.submission()).unwrap_or(mesh)
+    }
     pub fn log_work(&self) {
         if let Some(models) = &self.scratch.models {
             eprintln!("World models={} platforms={}", models.count(), self.platforms.len());
         }
         if let Some(m) = &self.scratch.motion {
+            m.log_work();
             eprintln!("World motion={}", m.updates);
         }
         eprintln!("World builds={} terrain={} beacons={} rails={}", self.builds, self.terrain_builds, self.refreshed, self.rails);
@@ -190,6 +201,9 @@ impl Stage {
                 }
                 base += group.len();
             }
+            if let Some(m) = &mut self.scratch.motion {
+                m.background(mesh);
+            }
             if pose.mode == 2 {
                 self.terrain_builds += u64::from(self.coast.append(mesh, &self.anchors));
             } else {
@@ -197,9 +211,10 @@ impl Stage {
             }
             self.boxes = boxes.into();
         }
+        let was_resident = self.scratch.motion.as_ref().is_some_and(|m| m.submission().is_some());
         let (boxes, moved) =
             if let Some(m) = &mut self.scratch.motion { m.apply(mesh, &self.boxes, pose, changed) } else { (self.boxes.clone(), false) };
-        if moved {
+        if moved || was_resident || self.scratch.motion.as_ref().is_some_and(|m| m.submission().is_some()) {
             self.patches.clear();
         }
         let aspect = s.width as f32 / s.height as f32;
@@ -349,6 +364,84 @@ pub extern "C" fn wh_world_visible(layer: &Layer, i: usize) -> bool {
 mod tests {
     use super::*;
     use crate::native::tests::ALLOCS;
+    #[test]
+    fn resident_poses_match_cpu_across_content_edits_and_held_frames() {
+        let mut scene = Scene::new();
+        scene.pose.mode = 2;
+        scene.pose.target = 1;
+        scene.update(
+            &[Tile { group: 1, cluster: 4, item: 5, ..Default::default() }, Tile { group: 1, cluster: 3, item: 5, ..Default::default() }],
+            1200,
+            900,
+            &mut [],
+        );
+        scene.branches = Arc::from([
+            Branch { group: 1, id: 1, parent: 0, layout: 3 },
+            Branch { group: 1, id: 2, parent: 1, layout: 3 },
+            Branch { group: 1, id: 3, parent: 1, layout: 0 },
+            Branch { group: 1, id: 4, parent: 2, layout: 0 },
+        ]);
+        for shared in [false, true] {
+            let (mut cpu, mut gpu) = (Stage::default(), Stage::default());
+            if shared {
+                cpu.enable_models();
+                gpu.enable_models();
+            }
+            cpu.enable_motion();
+            gpu.enable_gpu_motion();
+            let (mut reference, mut bind) = (Mesh::default(), Mesh::default());
+            let mut held = None;
+            let mut previous = None;
+            for (branch, blend, status) in
+                [(0, 0., 0), (2, 0.35, 0), (2, 1., 0), (4, 0.7, 0), (4, 0.9, 1), (4, 1., 1), (0, 1., 1), (0, 1., 2)]
+            {
+                scene.pose.previous = if branch == 4 { 2 } else { 0 };
+                scene.pose.branch = branch;
+                scene.pose.blend = blend;
+                Arc::make_mut(&mut scene.tiles)[0].status = status;
+                let (a, changed) = cpu.draw(&mut reference, &scene);
+                let (b, prepared) = gpu.draw(&mut bind, &scene);
+                assert_eq!(changed, prepared);
+                assert_eq!(a.boxes, b.boxes);
+                assert_eq!(a.camera.target, b.camera.target);
+                let out = gpu.submission(&bind);
+                if branch == 0 && status != 1 {
+                    assert!(std::ptr::eq(out, &bind));
+                    assert_eq!(bind.vertices, reference.vertices);
+                    assert_eq!(bind.indices, reference.indices);
+                    assert!(bind.assemblies.iter().eq(reference.assemblies.iter()));
+                    continue;
+                }
+                let mounted = out.assemblies.iter().last().unwrap();
+                if let Some((last, old)) = previous.take() {
+                    assert_eq!(Arc::ptr_eq(&last, &mounted.source), old == status);
+                }
+                previous = Some((mounted.source.clone(), status));
+                let body = mounted.source.articulation.as_ref().unwrap();
+                for ((vertex, &slot), expected) in body.vertices.iter().zip(&body.joints).zip(&reference.vertices) {
+                    let mut v = *vertex;
+                    let delta = Vec3::from_slice(&mounted.palette[slot as usize].transform[3]);
+                    let point = Vec3::from_slice(&v.position) + delta;
+                    v.position[..3].copy_from_slice(&point.to_array());
+                    assert_eq!(v, *expected);
+                }
+                assert_eq!(mounted.source.vertices, reference.vertices[body.vertices.len()..]);
+                assert_eq!(body.indices, reference.indices[..body.indices.len()]);
+                assert!(mounted
+                    .source
+                    .indices
+                    .iter()
+                    .map(|&i| i + body.vertices.len() as u32)
+                    .eq(reference.indices[body.indices.len()..].iter().copied()));
+                assert!(gpu.patches().is_empty());
+                if held.is_none() {
+                    held = Some((a, b));
+                }
+            }
+            let (a, b) = held.unwrap();
+            assert_eq!(a.boxes, b.boxes);
+        }
+    }
     #[test]
     fn platform_instances_share_models_but_retire_old_handles() {
         let mut scene = Scene::new();

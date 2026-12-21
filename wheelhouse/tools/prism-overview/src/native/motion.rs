@@ -2,7 +2,7 @@
 //! survive reordering, dense indices are private to this revision.
 use super::{HitBox, LensState};
 use glam::Vec3;
-use prism_world::Mesh;
+use prism_world::{Articulation, Assembly, JointPose, Mesh};
 use std::{ops::Range, sync::Arc};
 
 struct Node {
@@ -27,9 +27,31 @@ pub(super) struct Motion {
     displayed: Arc<[HitBox]>,
     spare: Vec<Arc<[HitBox]>>,
     pub updates: u64,
+    resident: Option<Box<Mesh>>,
+    background: (usize, usize),
+    builds: u64,
 }
 
 impl Motion {
+    pub fn enable_gpu(&mut self) {
+        self.resident = Some(Box::default());
+    }
+
+    pub fn background(&mut self, mesh: &Mesh) {
+        self.background = (mesh.vertices.len(), mesh.indices.len());
+    }
+
+    pub fn submission(&self) -> Option<&Mesh> {
+        self.resident.as_deref().filter(|m| !m.assemblies.is_empty())
+    }
+
+    pub fn log_work(&self) {
+        if let Some(mesh) = self.submission() {
+            let palette = mesh.assemblies.iter().map(|a| a.palette.len()).sum::<usize>();
+            eprintln!("World resident={} palette_bytes={}", self.builds, palette * size_of::<JointPose>());
+        }
+    }
+
     pub fn reset(&mut self) {
         self.nodes.clear();
         self.spans.clear();
@@ -47,11 +69,16 @@ impl Motion {
         }
         let vertices = start..mesh.vertices.len();
         let bind = self.rest.len();
-        self.rest.extend(mesh.vertices[vertices.clone()].iter().map(|v| Vec3::from_slice(&v.position)));
+        if self.resident.is_none() {
+            self.rest.extend(mesh.vertices[vertices.clone()].iter().map(|v| Vec3::from_slice(&v.position)));
+        }
         self.spans.push(Span { node: hit, vertices, start: bind, replaced: false });
     }
 
     pub fn replace(&mut self, mesh: &Mesh, range: &Range<usize>) {
+        if self.resident.is_some() {
+            return;
+        }
         let i = self.spans.partition_point(|s| s.vertices.start < range.start);
         let span = &mut self.spans[i];
         debug_assert_eq!(&span.vertices, range);
@@ -89,14 +116,34 @@ impl Motion {
             moved |= node.dirty;
             active |= offset != Vec3::ZERO;
         }
-        for span in &mut self.spans {
-            let node = &self.nodes[span.node];
-            if !node.dirty && !span.replaced {
-                continue;
+        if let Some(out) = &mut self.resident {
+            // Keep the initial frame and idle edits on the ordinary path.
+            // The first actual displacement pays for compute. Keep the bind
+            // data across return trips until a content edit invalidates it.
+            if content_changed {
+                out.assemblies.clear();
             }
-            span.replaced = false;
-            for (v, p) in mesh.vertices[span.vertices.clone()].iter_mut().zip(&self.rest[span.start..]) {
-                v.position[..3].copy_from_slice(&(*p + node.offset).to_array());
+            if active && out.assemblies.is_empty() {
+                self.builds += 1;
+                assemble(out, mesh, self.background, &self.spans, self.nodes.len());
+            }
+            if content_changed || moved {
+                if let Some((_, placement)) = out.assemblies.entries_mut().last() {
+                    for (pose, node) in placement.palette.iter_mut().zip(&self.nodes) {
+                        pose.transform[3] = node.offset.extend(1.).to_array();
+                    }
+                }
+            }
+        } else {
+            for span in &mut self.spans {
+                let node = &self.nodes[span.node];
+                if !node.dirty && !span.replaced {
+                    continue;
+                }
+                span.replaced = false;
+                for (v, p) in mesh.vertices[span.vertices.clone()].iter_mut().zip(&self.rest[span.start..]) {
+                    v.position[..3].copy_from_slice(&(*p + node.offset).to_array());
+                }
             }
         }
         self.updates += u64::from(moved);
@@ -123,4 +170,41 @@ impl Motion {
         }
         (self.displayed.clone(), moved)
     }
+}
+
+// The cast and its background each emit independent indexed triangles. Keep
+// the backdrop fixed and assign the foreground to Prism's pose compute pass.
+// Chart marks outside attachment spans belong to a final identity joint.
+fn assemble(out: &mut Mesh, mesh: &Mesh, (vertices, indices): (usize, usize), spans: &[Span], count: usize) {
+    if vertices == 0 {
+        return;
+    }
+    out.assemblies.snapshot_from(&mesh.assemblies);
+    let mut joints = vec![count as u32; vertices];
+    for span in spans {
+        joints[span.vertices.clone()].fill(span.node as u32);
+    }
+    let joint_count = count + 1;
+    let mut source = Mesh::default();
+    source.vertices.extend_from_slice(&mesh.vertices[vertices..]);
+    source.indices.extend(mesh.indices[indices..].iter().map(|&i| i - vertices as u32));
+    source.articulation = Some(Arc::new(Articulation {
+        vertices: mesh.vertices[..vertices].to_vec(),
+        indices: mesh.indices[..indices].to_vec(),
+        joints,
+        joint_count,
+        ..Default::default()
+    }));
+    let identity = JointPose { transform: glam::Mat4::IDENTITY.to_cols_array_2d(), lamp: -1., pulse: 0., scale: 1., observed: -1. };
+    out.assemblies
+        .mount(
+            "overview",
+            Assembly {
+                source: Arc::new(source),
+                translation: Vec3::ZERO,
+                palette: vec![identity; joint_count],
+                contacts: Default::default(),
+            },
+        )
+        .expect("reserved overview name");
 }

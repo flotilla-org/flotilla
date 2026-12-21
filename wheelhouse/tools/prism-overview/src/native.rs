@@ -113,8 +113,10 @@ fn worker(jobs: Receiver<Scene>, out: SyncSender<Delivery>, pooled: bool) -> Res
     if std::env::var("WH_WORLD_MODELS").as_deref() == Ok("1") {
         stage.enable_models();
     }
-    if std::env::var("WH_WORLD_LIFT").as_deref() == Ok("1") {
-        stage.enable_motion();
+    match std::env::var("WH_WORLD_LIFT").as_deref() {
+        Ok("1") => stage.enable_motion(),
+        Ok("gpu") => stage.enable_gpu_motion(),
+        _ => (),
     }
     // Three host retirement slots plus displayed, awaiting collection and drawing.
     let mut targets = Targets::<Texture, 6>::default();
@@ -169,16 +171,19 @@ fn worker(jobs: Receiver<Scene>, out: SyncSender<Delivery>, pooled: bool) -> Res
         };
         let mut e = d.create_command_encoder(&Default::default());
         if changed {
+            let mesh = stage.submission(&mesh);
+            let before = renderer.dynamic_mesh_bytes();
             let patches = stage.patches();
             let patched = !stage.reference_updates
                 && s.pose.mode != 0
                 && !patches.is_empty()
                 && patches.iter().all(|range| renderer.refresh_vertices(&q, range.start, &mesh.vertices[range.clone()]));
             if !patched {
-                renderer.prepare(&d, &q, &mut e, &mesh, sun);
+                renderer.prepare(&d, &q, &mut e, mesh, sun);
             }
             if stats && s.pose.mode != 0 {
                 let vertices = if patched { patches.iter().map(|r| r.len()).sum() } else { mesh.vertices.len() };
+                eprintln!("World dynamic_bytes={}", renderer.dynamic_mesh_bytes() - before);
                 eprintln!("World upload partial={patched} vertices={vertices} total={}", mesh.vertices.len());
             }
         }

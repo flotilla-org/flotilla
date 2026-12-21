@@ -224,3 +224,32 @@ The signed replay passed all six interaction sequences. Across 192 spatial prepa
 The strict comparison exited nonzero. 46 of 48 images matched byte for byte. In phase 1, two pixels in curve and one in return differed by one channel level at most. Assembly translation takes place after local vertex construction, which changes floating point order. We have not isolated a specific cause for each pixel. Keep both switches opt-in. Only the root platforms share models in this experiment. Child shells and markers still use the dynamic mesh. The worker tests cover selection isolation, source reuse on deselection, stale handles and flat reset.
 
 With both switches unset on the final build, all six routes and 48 full-window images matched e19d0b4. Both runs recorded post-startup p95 of 10327 µs. All 22 portable tests and the separately enabled Metal lifetime test passed.
+
+## GPU motion in the signed window
+
+`WH_WORLD_LIFT=gpu` uses the existing Prism articulation compute pass. A single instance carries the fixed backdrop and the indexed foreground. Its palette follows the same retained occurrence offsets as CPU lift. Chart measurements use the identity slot. Lamp modulation stays disabled. The rendered hit map and camera still come from the CPU snapshot for that frame. The controller and the pinned engine have no new API.
+
+From wheelhouse, run the following with an empty output directory. The second command rechecks the recorded files without launching windows.
+
+```sh
+python3 tools/prism-overview/verify-motion.py "$out"
+python3 tools/prism-overview/verify-motion.py "$out" --audit
+WH_PRISM_POOL=1 WH_WORLD_STATS=1 WH_WORLD_LIFT=gpu python3 tools/prism-overview/verify-removal.py "$out/removal"
+```
+
+The first prototype built the compute model before showing the initial view. The first launch missed the scripted descent. A repeat passed all six routes and matched the CPU images. The revised implementation uses the ordinary path until the first displacement, retains the model through return trips and discards it on content changes. This avoids requiring the compute pipeline for the first view. A cold pipeline may still delay the first move. The shader cache was not cleared for the revised test, so cold behaviour remains unverified.
+
+In a pair of signed runs with platform sharing and pooled targets enabled, all 48 full-window captures, recorded actions and frame sizes matched. The GPU arm ran first. Frame p95 after phase zero was 10281 µs CPU and 10291 µs GPU. The first use of each model includes a source upload and is excluded from both columns below. The CPU column measures Prism's dynamic mesh byte counter. The GPU column measures the pose array passed to the queue. The corresponding GPU dynamic mesh counter was zero. Neither column includes all queue traffic, device-local work or the cost of rebuilding an immutable model.
+
+| Sequence | Continuing updates | CPU dynamic bytes | GPU palette bytes |
+|---|---:|---:|---:|
+| Return | 38 | 40,660,608 | 629,280 |
+| Moving item | 31 | 33,170,496 | 513,360 |
+| Settled label | 39 | 41,730,624 | 645,840 |
+| Curve | 19 | 26,349,504 | 314,640 |
+| Curve and Islands | 38 | 52,699,008 | 629,280 |
+| Total | 165 | 194,610,240 | 2,732,400 |
+
+The adjustment control had no lift. This is a transfer reduction for continuing motion. It does not establish a frame rate improvement. Active status changes still rebuild the immutable source, including its backdrop. The signed removal runs with platform sharing disabled retained the valid parent at frames 144 and 156. The adapter test compares indexed geometry, pose palette, held bounds and framing through nested movement and status changes in Islands, with and without shared models.
+
+The final signed build with default lift and model settings matched all 48 captures against 1284fd0. Post-startup p95 was 10327 µs before and 10284 µs after. All 23 portable tests and the separate Metal lifetime case passed.
