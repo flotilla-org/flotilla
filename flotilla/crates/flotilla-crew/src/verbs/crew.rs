@@ -8,12 +8,12 @@ use std::{collections::BTreeMap, sync::Arc};
 use async_trait::async_trait;
 use flotilla_protocol::commands::CrewPromiseOperation;
 use flotilla_protocol::{
-    CallerCrew, CommandAction, CommandValue, CrewCommandContext, CrewSupervisionAction, Request, StallProposedDisposition, StallReason,
+    CallerCrew, CommandAction, CommandValue, CrewCommandContext, CrewSupervisionAction, StallProposedDisposition, StallReason,
 };
 use flotilla_verbs::{Call, Duplicate, Failure, NativeVerb, Verb, VerbRegistry};
 use serde_json::Value;
 
-use super::{answer, convoy, ConvoyCommands};
+use super::{answer, convoy, entries, given, ArtifactCall, ConvoyCommands};
 
 pub(super) fn register(registry: &mut VerbRegistry, commands: Arc<dyn ConvoyCommands>) -> Result<(), Duplicate> {
     let run = || Commands(Arc::clone(&commands));
@@ -51,10 +51,10 @@ trait SeatCommand: Verb + serde::de::DeserializeOwned + Send + Sync + 'static {
     fn action(&self, context: CrewCommandContext, crew: &CallerCrew) -> Result<Seated, Failure>;
 }
 
-/// What a seat verb runs: a command, or a client request (an artifact's).
+/// What a seat verb runs: a command, or an artifact's put or listing.
 enum Seated {
     Command(CommandAction),
-    Request(Request),
+    Artifact(ArtifactCall),
 }
 
 /// A read verb's command, from its subject's convoy or project record and its parameters.
@@ -81,8 +81,8 @@ impl<P: SeatCommand> NativeVerb for Seat<P> {
         let context = CrewCommandContext { crew_id: Some(crew.crew_id.clone()), ..Default::default() };
         match params.action(context, crew)? {
             Seated::Command(action) => json(answer(self.0 .0.run(call.caller, action).await)?),
-            Seated::Request(request) => {
-                let response = self.0 .0.request(call.caller, request).await.map_err(Failure::Refused)?;
+            Seated::Artifact(artifact) => {
+                let response = self.0 .0.artifact(call.caller, artifact).await.map_err(Failure::Refused)?;
                 serde_json::to_value(response).map(Some).map_err(|error| Failure::Failed(error.to_string()))
             }
         }
@@ -102,11 +102,6 @@ impl<P: SubjectCommand> NativeVerb for Read<P> {
 
 fn json(value: CommandValue) -> Result<Option<Value>, Failure> {
     serde_json::to_value(value).map(Some).map_err(|error| Failure::Failed(error.to_string()))
-}
-
-/// The entries of a comma-separated list parameter.
-fn entries(list: &Option<String>) -> impl Iterator<Item = &str> {
-    list.as_deref().unwrap_or_default().split(',').map(str::trim).filter(|entry| !entry.is_empty())
 }
 
 /// `key=value` pairs, comma-separated.
@@ -255,7 +250,7 @@ struct PutArtifact {
 impl SeatCommand for PutArtifact {
     fn action(&self, _: CrewCommandContext, _: &CallerCrew) -> Result<Seated, Failure> {
         let summary = pairs(&self.summary, "summary")?.into_iter().map(|(key, value)| (key, Value::String(value))).collect();
-        Ok(Seated::Request(Request::ArtifactPut {
+        Ok(Seated::Artifact(ArtifactCall::Put {
             kind: self.kind.clone(),
             subject: self.about.clone().unwrap_or_default(),
             summary,
@@ -275,11 +270,7 @@ struct Artifacts {
 
 impl SeatCommand for Artifacts {
     fn action(&self, _: CrewCommandContext, crew: &CallerCrew) -> Result<Seated, Failure> {
-        Ok(Seated::Request(Request::ArtifactList {
-            convoy: Some(crew.convoy.clone()),
-            kind: self.kind.clone(),
-            subject: self.about.clone(),
-        }))
+        Ok(Seated::Artifact(ArtifactCall::List { convoy: crew.convoy.clone(), kind: self.kind.clone(), subject: self.about.clone() }))
     }
 }
 
@@ -394,11 +385,6 @@ impl NativeVerb for Read<Supervise> {
         };
         json(answer(self.0 .0.run(call.caller, action).await)?)
     }
-}
-
-/// A text parameter's value, unless it is unset or blank.
-fn given(text: &Option<String>) -> Option<String> {
-    text.clone().filter(|text| !text.trim().is_empty())
 }
 
 /// The project the verb's one subject is.

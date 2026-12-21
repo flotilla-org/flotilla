@@ -4,7 +4,9 @@
 //! serves. A crew in its vessel calls every command it may run as a verb, as itself (#4967): its
 //! crew, convoy, project and artifact commands are each the verb [`crew_verbs`] names, posted
 //! with its claims, and the verb's answer is printed as the command's value.
-use flotilla_client::crew_verbs::{self, Seat};
+#[cfg(unix)]
+use flotilla_client::crew_verbs;
+use flotilla_client::crew_verbs::Seat;
 use flotilla_protocol::{
     verbs::{Invocation, Invoked, Outcome, Status},
     CommandAction, CommandValue,
@@ -205,6 +207,7 @@ pub async fn run_verb_command(
     }
 }
 
+#[cfg(unix)]
 /// Prints the verbs: as JSON whole, or one line a verb (its name, effect, what a crew reaches with
 /// it, and its parameters, an optional one in brackets).
 fn print_listing(listing: &Value, format: flotilla_protocol::output::OutputFormat) -> color_eyre::Result<()> {
