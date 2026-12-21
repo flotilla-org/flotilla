@@ -311,6 +311,7 @@ const DRAFT="Let's go over the + picker mockup for #4962: what should the first 
 
 let state="local", kind="ws", menu=true, pins=false;
 const drafts={};
+let made=null;
 
 const side=(mode)=>{
  const nr={local:["new","New…","",1],conv:["new","New…","",1],prov:["prov","Picker redesign chat","starting",1],live:["live","Picker redesign chat","",1],roll:["live","Wheelhouse picker","",1]}[mode];
@@ -333,7 +334,7 @@ const pickerHTML=()=>{
  let box;
  if(!k.wf){
   const [ph,val]=k.field;
-  box=`<div class="cin"><input value="${val}" placeholder="${ph}" aria-label="${ph}"><div class="row2"><span></span><button class="send txt" tabindex="-1">${k.cta} ↵</button></div></div>
+  box=`<div class="cin"><input id="lin" value="${val}" placeholder="${ph}" aria-label="${ph}"><div class="row2"><span></span><button class="send txt" id="create" tabindex="-1">${k.cta} ↵</button></div></div>
   <div class="chips">${k.chips.map(([l,v])=>chip(l,`${l} <span style="color:var(--ink)">${v}</span>`)).join("")}</div>`;
  }else{
   const m=k.mem;
@@ -353,7 +354,7 @@ const pickerHTML=()=>{
   ${pins?`<div class="pins">${chip("Needs","needs")}${chip("Promises","promises")}${chip("Account","account")}${chip("Features","features")}${chip("Copy as command","Copy as command",{dd:false})}</div>`:""}
   ${text.trim()?"":`<p class="why">Start waits for a message.</p>`}`;
  }
- return head+`<div class="content pick2"><div class="empty"><p>${k.hint}</p></div><div class="cbox">${box}</div></div>`;
+ return head+`<div class="content pick2"><div class="empty"><p>${made===kind?`In the app this would make the ${k.name.toLowerCase()} and close the picker; its row would replace New… in the sidebar.`:k.hint}</p></div><div class="cbox">${box}</div></div>`;
 };
 
 const hdr=(t,sub,edit)=>`<div class="hdr"><span class="t">${edit?`<span class="edit">${t}▏</span>`:t}</span><span class="sub">${sub}</span></div>`;
@@ -402,16 +403,16 @@ const render=()=>{
 
 document.querySelector(".steps").addEventListener("click",e=>{
  const b=e.target.closest("button"); if(!b) return;
- state=b.dataset.s; pins=false;
+ state=b.dataset.s; pins=false; made=null;
  if(state==="local"){kind="ws";menu=true}
  if(state==="conv"){kind="conv";menu=false;drafts.conv=DRAFT}
  render();
 });
 $("#win").addEventListener("click",e=>{
- if(e.target.closest("#kindbtn")){menu=!menu;render();return}
+ if(e.target.closest("#kindbtn")){menu=!menu;render();if(menu)$("#q").focus();else $("#kindbtn").focus();return}
  if(e.target.closest("#pinsbtn")){pins=!pins;render();return}
  const m=e.target.closest(".mi"); if(!m) return;
- kind=m.dataset.k; menu=false; state=all.find(x=>x.id===kind).wf?"conv":"local";
+ kind=m.dataset.k; menu=false; made=null; state=all.find(x=>x.id===kind).wf?"conv":"local";
  if(kind==="conv"&&drafts.conv===undefined) drafts.conv=DRAFT;
  render();
 });
@@ -425,6 +426,30 @@ $("#win").addEventListener("input",e=>{
  if(e.target.id!=="q") return;
  const q=e.target.value.toLowerCase();
  document.querySelectorAll(".mi").forEach(b=>b.hidden=q&&!b.textContent.toLowerCase().includes(q));
+});
+const start=()=>{const k=all.find(x=>x.id===kind);
+ if(!k.wf){made=kind;render();return}
+ if(!(drafts[kind]||"").trim()) return;
+ state="prov";render();
+};
+const focusMenu=()=>{const q=$("#q");if(q)q.focus()};
+$("#win").addEventListener("click",e=>{
+ if(e.target.closest("#send")||e.target.closest("#create")){start();return}
+},true);
+$("#win").addEventListener("keydown",e=>{
+ const open=!!document.querySelector(".menu");
+ if(open){
+  const items=[...document.querySelectorAll(".mi")].filter(b=>!b.hidden);
+  const i=items.indexOf(document.activeElement);
+  if(e.key==="Escape"){e.preventDefault();menu=false;render();$("#kindbtn").focus();return}
+  if(e.key==="ArrowDown"||e.key==="ArrowUp"){e.preventDefault();
+   const n=e.key==="ArrowDown"?(i<0?0:Math.min(i+1,items.length-1)):(i<=0?-1:i-1);
+   n<0?focusMenu():items[n].focus();return}
+  if(e.key==="Enter"&&e.target.id==="q"&&items[0]){e.preventDefault();items[0].click();return}
+  return;
+ }
+ if(e.key==="Enter"&&(e.metaKey||e.ctrlKey)&&e.target.id==="msg"){e.preventDefault();start();return}
+ if(e.key==="Enter"&&e.target.id==="lin"){e.preventDefault();start();return}
 });
 render();
 }
