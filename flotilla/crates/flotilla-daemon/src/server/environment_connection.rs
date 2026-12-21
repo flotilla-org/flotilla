@@ -241,6 +241,7 @@ pub(super) async fn serve(
             process: None,
             crew: Some(crew),
             host: None,
+            via: None,
         };
         let completion = daemon.capture_completion();
         let dispatcher = RequestDispatcher::new_with_caller(

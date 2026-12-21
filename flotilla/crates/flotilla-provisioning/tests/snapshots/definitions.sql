@@ -416,6 +416,25 @@ CREATE TABLE "fleet_designation" (
       AND "image_cache_push_credential" IS NULL
       END)
 ) STRICT;
+CREATE TABLE "fleet_designation_homes" (
+  "fleet_designation" INTEGER NOT NULL,
+  "value" TEXT NOT NULL,
+  PRIMARY KEY ("fleet_designation", "value"),
+  FOREIGN KEY ("fleet_designation") REFERENCES "fleet_designation" ("id") ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
+CREATE TABLE "fleet_designation_people" (
+  "fleet_designation" INTEGER NOT NULL,
+  "key" TEXT NOT NULL,
+  PRIMARY KEY ("fleet_designation", "key"),
+  FOREIGN KEY ("fleet_designation") REFERENCES "fleet_designation" ("id") ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
+CREATE TABLE "fleet_designation_people_instances" (
+  "fleet_designation" INTEGER NOT NULL,
+  "people_key" TEXT NOT NULL,
+  "value" TEXT NOT NULL,
+  PRIMARY KEY ("fleet_designation", "people_key", "value"),
+  FOREIGN KEY ("fleet_designation", "people_key") REFERENCES "fleet_designation_people" ("fleet_designation", "key") ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
 CREATE VIEW "fleet_designation_view" AS SELECT
   "fleet_designation"."id",
   "fleet_designation"."version",
@@ -425,6 +444,19 @@ CREATE VIEW "fleet_designation_view" AS SELECT
   "fleet_designation"."image_cache_pull_credential",
   "fleet_designation"."image_cache_push_credential"
 FROM "fleet_designation";
+CREATE VIEW "fleet_designation_homes_view" AS SELECT
+  "fleet_designation_homes"."fleet_designation",
+  "fleet_designation_homes"."value"
+FROM "fleet_designation_homes";
+CREATE VIEW "fleet_designation_people_view" AS SELECT
+  "fleet_designation_people"."fleet_designation",
+  "fleet_designation_people"."key"
+FROM "fleet_designation_people";
+CREATE VIEW "fleet_designation_people_instances_view" AS SELECT
+  "fleet_designation_people_instances"."fleet_designation",
+  "fleet_designation_people_instances"."people_key",
+  "fleet_designation_people_instances"."value"
+FROM "fleet_designation_people_instances";
 CREATE TABLE "forge" (
   "id" INTEGER PRIMARY KEY REFERENCES "resource_identity" ("id"),
   "version" INTEGER NOT NULL,

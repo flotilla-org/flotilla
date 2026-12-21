@@ -744,6 +744,8 @@ pub struct InProcessDaemon {
     owners: Arc<dyn flotilla_resources::ownership::Owners>,
     /// The way to another home, once the runtime installs it.
     owner_calls: std::sync::OnceLock<Arc<dyn crate::owner_calls::OwnerCalls>>,
+    /// The fleet `daemon.toml` names, once the runtime reads it (#4980).
+    fleet_name: std::sync::OnceLock<String>,
     /// The blobs this host holds, read for another host, once the runtime installs its store.
     held_blobs: std::sync::OnceLock<Arc<dyn HeldBlobs>>,
     /// What admits a message at its receiver's home; the crew refers to it weakly.
@@ -1741,6 +1743,7 @@ impl InProcessDaemon {
             owners: Arc::clone(&engine.owners) as Arc<dyn flotilla_resources::ownership::Owners>,
             message_publisher: std::sync::OnceLock::new(),
             owner_calls: std::sync::OnceLock::new(),
+            fleet_name: std::sync::OnceLock::new(),
             held_blobs: std::sync::OnceLock::new(),
             change_stream_rounds: Default::default(),
             lifecycle_reads: Arc::clone(&lifecycle_reads),
@@ -5304,6 +5307,17 @@ impl InProcessDaemon {
         self.message_primitives().install_delivery(Arc::new(crate::owner_calls::CallDelivery(calls)))
     }
 
+    /// Names the fleet this host belongs to, as `daemon.toml` does (#4980). It is named once.
+    pub fn set_fleet_name(&self, fleet: String) -> Result<(), String> {
+        self.fleet_name.set(fleet).map_err(|_| "this host's fleet is already named".to_owned())
+    }
+
+    /// The fleet this host belongs to, once named: what its calls to other hosts state, and what
+    /// it requires of theirs.
+    pub fn fleet_name(&self) -> Option<&str> {
+        self.fleet_name.get().map(String::as_str)
+    }
+
     /// The way to other homes, once installed.
     pub fn owner_calls(&self) -> Result<Arc<dyn crate::owner_calls::OwnerCalls>, String> {
         self.owner_calls.get().cloned().ok_or_else(|| "no way to other homes is installed".to_owned())
@@ -5653,8 +5667,13 @@ impl InProcessDaemon {
     }
 
     pub async fn execute_for_principal(&self, command: Command, principal_ref: Option<PrincipalRef>) -> Result<u64, String> {
-        let caller =
-            principal_ref.map(|principal_ref| flotilla_protocol::CommandCaller { principal_ref, process: None, crew: None, host: None });
+        let caller = principal_ref.map(|principal_ref| flotilla_protocol::CommandCaller {
+            principal_ref,
+            process: None,
+            crew: None,
+            host: None,
+            via: None,
+        });
         self.execute_for_caller(command, caller).await
     }
 
@@ -5776,6 +5795,17 @@ impl InProcessDaemon {
         namespace: &str,
         document: serde_json::Value,
     ) -> Result<flotilla_read_surface::DynamicResourceObject, ResourceError> {
+        if document.get("kind").and_then(serde_json::Value::as_str) == Some("FleetDesignation") {
+            // A home of one fleet holds no designation of another, so none federates to its
+            // fleet's other hosts (#4980).
+            if let (Some(own), Some(named)) = (self.fleet_name(), document.pointer("/spec/fleet").and_then(serde_json::Value::as_str)) {
+                if named != own {
+                    return Err(ResourceError::invalid(format!(
+                        "this FleetDesignation names fleet `{named}`, and this host's fleet is `{own}`: a host holds only its own fleet's designation"
+                    )));
+                }
+            }
+        }
         if document.get("kind").and_then(serde_json::Value::as_str) != Some("Message") {
             flotilla_store::refuse_unknown_resource_fields(&document)?;
             return self.resource_reads.apply(namespace, document).await;

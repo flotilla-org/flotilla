@@ -255,7 +255,7 @@ impl Operator {
 async fn seed(reads: &ResourceReads, port: &Operator, config: &flotilla_config::dummy_fleet::DummyFleetConfig) {
     let host = reads.listed::<Host>().local(NAMESPACE).await.expect("hosts").into_iter().next().expect("local host");
     let mut documents =
-        catalog::documents(&config.forge_service_url, &host.metadata.name, config.agent.long_runner_turns).expect("dummy catalog");
+        catalog::documents(&config.forge_service_url, &host.metadata.name, config.agent.long_runner_turns, "lab").expect("dummy catalog");
     documents.extend(catalog::standing_governor_documents(&config.forge_service_url).expect("standing governor"));
     for catalog::CatalogDocument { kind, name, document } in documents {
         let applied = port.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document }).await;

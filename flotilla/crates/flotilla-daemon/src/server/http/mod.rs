@@ -402,6 +402,9 @@ async fn resource_api(
             Ok(version) => tracing::debug!(version, "agreed hosts version for replication"),
             Err(refusal) => return auth::refusal(StatusCode::CONFLICT, &refusal),
         }
+        if let Some(refusal) = fleet_refusal(state.daemon.as_deref(), request.headers(), "the replicating host") {
+            return auth::refusal(StatusCode::FORBIDDEN, &refusal);
+        }
     } else if let Some(refused) = caller.refusal_unless_user() {
         return refused;
     }
@@ -434,6 +437,22 @@ async fn resource_api(
     let target = request.uri().path_and_query().map_or_else(|| request.uri().path().to_owned(), |target| target.as_str().to_owned());
     let reply = resource_api::respond(request.method().as_str(), &target, &state.reads, state.daemon.as_ref()).await;
     render(reply).await
+}
+
+/// Why a host's request, stating its fleet in `headers`, is refused here: it names another fleet
+/// than this host's (#4980). Hosts of different fleets do not federate, even where their Tenders
+/// trust each other. A host that has no fleet named refuses none for it.
+pub(in crate::server) fn fleet_refusal(daemon: Option<&InProcessDaemon>, headers: &axum::http::HeaderMap, caller: &str) -> Option<String> {
+    let own = daemon?.fleet_name()?;
+    // Shim `fleetless-host-request`: a build before #4980 states no fleet, and is admitted as
+    // before.
+    let stated = headers.get(flotilla_protocol::result_set::FLEET_HEADER)?;
+    let stated = stated.to_str().unwrap_or("(unreadable)");
+    if stated == own {
+        return None;
+    }
+    tracing::warn!(fleet = %stated, own = %own, "refusing a host of another fleet");
+    Some(format!("this host is of fleet `{own}`, and {caller} names fleet `{stated}`: hosts of different fleets do not federate"))
 }
 
 async fn render(reply: Reply) -> Response {

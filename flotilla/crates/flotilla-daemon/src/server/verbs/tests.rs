@@ -292,7 +292,13 @@ async fn call(verbs: &Verbs, verb: &str, subjects: &[&str], params: Value) -> Re
     verbs
         .invoke(
             Arrival::Client,
-            &CommandCaller { principal_ref: PrincipalRef::implicit_for_namespace("default"), process: None, crew: None, host: None },
+            &CommandCaller {
+                principal_ref: PrincipalRef::implicit_for_namespace("default"),
+                process: None,
+                crew: None,
+                host: None,
+                via: None,
+            },
             "default",
             verb,
             Invocation { invocation: "id".into(), subjects: subjects.iter().map(|s| (*s).to_owned()).collect(), params },

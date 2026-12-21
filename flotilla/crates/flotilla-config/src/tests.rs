@@ -417,6 +417,18 @@ free_space_floor_gib = 50
     assert!(config.environments.is_empty());
 }
 
+// Behaviour (#4980): a host names its fleet; a missing key, or a name a front door's publication
+// name cannot carry, is refused naming why.
+#[test]
+fn a_daemon_config_names_its_fleet() {
+    let fleet = |toml: &str| toml::from_str::<DaemonConfig>(toml).unwrap().fleet().map(str::to_owned);
+    assert_eq!(fleet("fleet = \"change-direction_2.0\"\n"), Ok("change-direction_2.0".to_owned()));
+    assert!(fleet("").unwrap_err().contains("no `fleet` key"));
+    for refused in ["", "a/b", "two words", "\u{e9}"] {
+        assert!(fleet(&format!("fleet = {refused:?}\n")).unwrap_err().contains("a fleet's name is"), "{refused:?}");
+    }
+}
+
 #[test]
 fn parse_daemon_config_defaults() {
     let config: DaemonConfig = toml::from_str("").unwrap();
