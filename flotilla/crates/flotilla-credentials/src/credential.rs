@@ -6720,9 +6720,19 @@ interactions:
 
         let directory = tempfile::tempdir().expect("tempdir");
         let path = |name: &str| directory.path().join(name);
-        // The real `gh` is a subprocess boundary: this one prints the token it was given.
-        std::fs::write(path("real-gh"), "#!/bin/sh\nprintf '%s' \"$GH_TOKEN\"\n").expect("write gh");
-        std::fs::set_permissions(path("real-gh"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("gh mode");
+        // The real `gh` is a subprocess boundary: this one prints the token it was given. The
+        // wrapper execs it by path, so a child process writes it and this process never holds it
+        // open for writing: other tests here fork on other threads, and a child forked while this
+        // one held the write descriptor keeps it until it execs, failing that exec with ETXTBSY.
+        let mut writer = std::process::Command::new("sh")
+            .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+            .arg(path("real-gh"))
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn the gh writer");
+        std::io::Write::write_all(&mut writer.stdin.take().expect("gh writer stdin"), b"#!/bin/sh\nprintf '%s' \"$GH_TOKEN\"\n")
+            .expect("write gh");
+        assert!(writer.wait().expect("gh writer").success(), "write gh");
         std::fs::write(path("gh"), gh_wrapper_script(&path("real-gh").to_string_lossy())).expect("write wrapper");
         std::fs::write(path("token"), "code-token").expect("write code token");
         if trackers_present {
