@@ -213,6 +213,8 @@ pub unsafe extern "C" fn wheelhouse_overview_update(
 ) -> u32 {
     run(h, error_out, |h| {
         h.overview.set_motion(motion != 0);
+        let pose = h.navigation.pose();
+        h.overview.set_detail_target((pose.branch != 0).then_some((pose.target, pose.branch)));
         let subjects = h.sidebar.subjects();
         if h.overview_subjects != Some(subjects.version()) {
             h.overview_subjects = Some(subjects.version());

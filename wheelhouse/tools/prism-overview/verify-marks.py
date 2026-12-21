@@ -27,6 +27,21 @@ def audit(run, idle, invoke):
         raise ValueError(f'Lost focus before activation in {run}')
     if any(focus.get(str(frame)) != focus['390'] for frame in range(391,400)):
         raise ValueError(f'Focus moved after stale request in {run}')
+    if world:
+        # Phase 5 narrows the window, phase 6 grows it. The visible subset
+        # may change. Each new selection must be inside the entered branch.
+        if len(accepts) < 2:
+            raise ValueError(f'Missing branch or workspace in {run}')
+        leaf = marks[accepts.pop()]
+        parent, child, _ = marks[accepts[-1]][3:]
+        for frame in ('511', '599'):
+            key = focus.get(frame, '')
+            if not key.startswith(f'{parent}.{child}.') or key.endswith('.0'):
+                raise ValueError(f'No member of the focused branch at {frame} in {run}')
+        if (focus['599'] != '.'.join(map(str, leaf[3:])) or
+                re.findall(r'^Overview key opened=1 item=(\d+)$', log, re.M) != [str(leaf[5])]):
+            raise ValueError(f'Wrong native workspace after resize in {run}')
+        print(run.name, 'opened workspace after both resizes', leaf[5])
     if invoke:
         if len(accepts) != int(world):
             raise ValueError(f'Unexpected keyboard activation in {run}')
@@ -34,7 +49,7 @@ def audit(run, idle, invoke):
         if branch or item:
             raise ValueError(f'Expected group focus in {run}')
         if world:
-            if not marks[-1][4] or marks[-1][3] != group or 'focus=1.000' not in log:
+            if not child or parent != group or 'focus=1.000' not in log:
                 raise ValueError(f'Accessible descent failed in {run}')
         elif 'Overview key opened=1' not in log:
             raise ValueError(f'Failed to open a workspace after accessible descent in {run}')
@@ -89,6 +104,8 @@ def main():
             for folder, events in [(idle, ''), (run, EVENTS)]:
                 if folder == idle and (args.reference or args.invoke):
                     continue
+                if name in WORLDS and events:
+                    events += ';510 k 1 0 0;575 k 1 0 0;600 k 0 0 0'
                 env = dict(os.environ, WH_BENCH_PLACEMENT='1', WH_SPATIAL_INPUT=events)
                 env.pop('WH_BENCH_MARK', None)
                 if args.invoke:

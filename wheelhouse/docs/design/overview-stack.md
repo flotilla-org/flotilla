@@ -357,3 +357,25 @@ idle Scatter differences were confined to the top window strip (rows 4–25
 at phases 0, 4 and 7). The wider Wheelhouse run had 1,107 passes, 11 ignored
 and one reproducible rich-text reader anchor failure in
 `a_view_follows_a_growing_conversation`. That crate is unchanged from main.
+
+#### Resize and descend
+
+The overview formerly estimated all detail from the flat camera. The world
+camera fitted a branch, then narrowing the window reduced its children to
+a single summary with no eligible member label. The window now considers
+the active group and branch first among optional clusters. Current workspace,
+explicit collapse and both capacity limits keep their existing precedence.
+This does not materialise a branch larger than the remaining budget.
+
+The two commands above now also check the item opened by the native host.
+All ten signed runs passed with the fourth presentation fixture. Both 3D
+views had three member targets at 900 × 600 and four at 1200 × 800.
+The selected label can leave the visible set on resize. The replay takes a
+fresh directional step at each size and checks the selected workspace against
+the last focused occurrence. The accessibility trial uses the native action
+for the group and keys for its branch and workspace. Core and FFI passed
+633 tests with seven ignored. Independent core, headers and wasm checks passed.
+
+Replaying the generated rich-text failure on upstream a2707ae with only the
+Hegel reproduction attribute added yielded the same Footer byte 0 vs Block
+byte 4 mismatch. Treat that as an independent failure when reviewing the stack.

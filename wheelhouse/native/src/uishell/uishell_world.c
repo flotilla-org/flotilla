@@ -161,7 +161,18 @@ wh_world_ui(RD_WindowState *ws,UIShell_Overview *o,UI_Box *scene,UIShell_Overvie
     WheelhouseOverviewCursor key=nav.keys[focused];
     hover=(WH_WorldTarget){key.group,key.cluster,key.item,0,0};
     hit=1;
-    if(nav.accepted){wh_world_activate(o,move,hover);}
+    if(nav.accepted)
+    {
+      wh_world_activate(o,move,hover);
+      if(s->prism_trace && move->activates && key.item)
+      {
+        for(U64 j=0;j<f->tile_count;j++)if(f->tiles[j].item_id==key.item && f->tiles[j].group==wh_world_group(f,key.group))
+        {
+          move->keyboard_workspace=uishell_workspace_cfg_id_from_id(uishell_workspace_id_from_core(f->tiles[j].workspace_id));
+          break;
+        }
+      }
+    }
   }
   if(hit && !fitted)
   {

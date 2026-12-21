@@ -2170,3 +2170,23 @@ fn concurrent_edits_preserve_other_documents_and_conflicting_drafts() {
     first.save_against(true, conflicting.encoded()).unwrap();
     assert_eq!(first.len(), original.len() + 2);
 }
+
+#[test]
+fn a_second_lens_keeps_its_cluster_readable_within_the_same_budget() {
+    let mut window = long_row();
+    let group = &window.layout().groups[0];
+    let target = (group.id, group.clusters[9].id.0);
+    window.set_budget(Budget { clusters: 2, items: 2, width: 100.0 });
+    window.set_detail_target(Some(target));
+    window.update_unchanged(window.current(), 1.6, 6000.0);
+    assert_eq!(opened(&window), [0, 9]);
+    window.set_grid(GridPacking::Shelves, 0.0, 50.0, 6010.0);
+    window.update_unchanged(window.current(), 1.6, 6010.0);
+    assert_eq!(opened(&window), [0, 9]);
+    window.set_budget(Budget { clusters: 2, items: 1, width: 100.0 });
+    assert_eq!(opened(&window), [0]);
+    window.set_budget(Budget { clusters: 2, items: 2, width: 100.0 });
+    window.set_detail_target(None);
+    window.update_unchanged(window.current(), 1.6, 6020.0);
+    assert_eq!(opened(&window), [0]);
+}
