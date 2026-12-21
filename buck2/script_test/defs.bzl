@@ -38,6 +38,8 @@ def _script_test_impl(ctx: AnalysisContext) -> list[Provider]:
     command = cmd_args(python, ctx.attrs._runner, "--cwd", cwd)
     for name, value in ctx.attrs.env.items():
         command.add("--env", cmd_args(name, "=", value, delimiter = ""))
+    for directory in ctx.attrs.path:
+        command.add("--path", directory)
     command.add("--")
     command.add(ctx.attrs.cmd)
     inputs = cmd_args(hidden = [ctx.attrs.srcs] + [dep[DefaultInfo].default_outputs + dep[DefaultInfo].other_outputs for dep in ctx.attrs.deps])
@@ -64,6 +66,7 @@ script_test = rule(
         "deps": attrs.list(attrs.dep(), default = [], doc = "Targets built before the test runs, beyond those `cmd` and `env` name."),
         "env": attrs.dict(attrs.string(), attrs.arg(), default = {}),
         "labels": attrs.list(attrs.string(), default = []),
+        "path": attrs.list(attrs.arg(), default = [], doc = "Directories put first on PATH, such as a pinned tool's bin (`$(location toolchains//node:node)/bin`)."),
         "srcs": attrs.list(attrs.source(), default = [], doc = "Tree files the command reads."),
         "_python_bootstrap": attrs.default_only(attrs.toolchain_dep(default = "toolchains//:python_bootstrap", providers = [PythonBootstrapToolchainInfo])),
         "_runner": attrs.default_only(attrs.source(default = "//buck2/script_test:run.py")),

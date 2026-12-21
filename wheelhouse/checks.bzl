@@ -63,11 +63,12 @@ def checks():
             target_compatible_with = LINUX,
         )
 
-    # The Codex bridge uses Node's own WebSocket client: Node 22 or later, on
-    # PATH (buck2.yml's setup-node).
+    # The Codex bridge uses Node's own WebSocket client: Node 22 or later, the
+    # pinned toolchains//node.
     script_test(
         name = "codex-agent-host",
         cmd = ["node", "tools/test-codex-agent-host.mjs"],
+        path = ["$(location toolchains//node:node)/bin"],
         srcs = ["tools/test-codex-agent-host.mjs", "tools/codex-agent-host.mjs"],
         target_compatible_with = LINUX,
     )

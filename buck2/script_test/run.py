@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Run a script_test's command (buck2/script_test/defs.bzl).
 
-  run.py --cwd DIR [--env NAME=VALUE]... -- CMD...
+  run.py --cwd DIR [--env NAME=VALUE]... [--path DIR]... -- CMD...
 
 Buck runs this from the tree's root and passes the artifacts the target's
 macros named as root-relative paths (buck-out/...); they are made absolute
-here, in CMD and in each --env value, so the command may run in DIR. {python}
+here, in CMD, in each --env value and in each --path directory (put first
+on PATH, in order), so the command may run in DIR. {python}
 in CMD becomes this interpreter and {root} the tree's root.
 
 Python rather than a shell script: on Windows the prelude would run a shell
@@ -30,6 +31,7 @@ def main(argv):
     root = os.getcwd()
     cwd = "."
     env = dict(os.environ)
+    path = []
     while argv and argv[0] != "--":
         flag, value, argv = argv[0], argv[1], argv[2:]
         if flag == "--cwd":
@@ -37,11 +39,15 @@ def main(argv):
         elif flag == "--env":
             name, _, setting = value.partition("=")
             env[name] = absolute(setting, root)
+        elif flag == "--path":
+            path.append(absolute(value, root))
         else:
             sys.exit(f"run.py: unknown flag {flag}")
     cmd = [absolute(arg, root).replace("{python}", sys.executable).replace("{root}", root) for arg in argv[1:]]
     if not cmd:
         sys.exit(__doc__)
+    if path:
+        env["PATH"] = os.pathsep.join(path + [env.get("PATH", "")])
     return subprocess.call(cmd, cwd=os.path.join(root, cwd), env=env)
 
 
