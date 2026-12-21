@@ -13,7 +13,12 @@
 # platform properties and so into its key: another toolchain misses rather than
 # reusing a different compiler's output.
 #
-# Both values are read when the platform is configured, so buck2/cache.sh sets
+# An action whose outputs pass `flotilla.cache_upload_limit_mib` (24 MiB) is not
+# written: those are mostly test binaries, 27 of the 44 GiB a `//...` build
+# writes but under a seventh of its action time, and with them the cache
+# outgrows its cap and evicts each entry before the next run reads it.
+#
+# These values are read when the platform is configured, so buck2/cache.sh sets
 # them in a user-level config (~/.buckconfig.d/), which Buck reads with the
 # cache's address when its daemon starts.
 load("@prelude//cfg/exec_platform:marker.bzl", "get_exec_platform_marker")
@@ -31,6 +36,7 @@ def _host_execution_platform_impl(ctx: AnalysisContext) -> list[Provider]:
             remote_enabled = False,
             remote_cache_enabled = True,
             allow_cache_uploads = True,
+            max_cache_upload_mebibytes = ctx.attrs.cache_upload_limit_mib,
             remote_execution_properties = {"flotilla-cache-salt": ctx.attrs.cache_salt},
             use_windows_path_separators = ctx.attrs.use_windows_path_separators,
         )
@@ -65,6 +71,7 @@ host_execution_platform = rule(
     attrs = {
         "action_cache": attrs.bool(default = _read_bool("flotilla", "action_cache")),
         "cache_salt": attrs.string(default = read_root_config("flotilla", "cache_salt", "")),
+        "cache_upload_limit_mib": attrs.int(default = int(read_root_config("flotilla", "cache_upload_limit_mib", "24"))),
         "cpu_configuration": attrs.dep(providers = [ConfigurationInfo], default = host_configuration.cpu),
         "os_configuration": attrs.dep(providers = [ConfigurationInfo], default = host_configuration.os),
         "use_windows_path_separators": attrs.bool(default = host_info().os.is_windows),
