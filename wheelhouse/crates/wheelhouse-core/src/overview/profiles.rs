@@ -1,7 +1,7 @@
 //! Resolve field overrides for saved presentations. See docs/design/overview-acceptance.md.
 use super::document::{Arrangement, Document};
-use binnacle_core::{Condition, Key, SortColumn, SortDirection, Value as Fact};
-use binnacle_group::items::{GroupBy, Missing, Several, Structure};
+use binnacle_core::{Key, Value as Fact};
+use binnacle_group::items::{GroupBy, Missing, Several};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -150,64 +150,6 @@ pub struct Level<F = String> {
     pub none: Absence,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Presentation {
-    pub name: String,
-    pub levels: Vec<Level>,
-    pub members: String,
-    #[serde(default)]
-    pub kinds: Vec<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Book<P = Presentation> {
-    pub selected: usize,
-    pub presentations: Vec<P>,
-    pub catalog: Catalog,
-}
-
-#[derive(Debug)]
-pub struct Resolved {
-    pub structure: Structure,
-    pub levels: Vec<Resolution>,
-    pub members: Resolution,
-}
-
-impl Book {
-    /// Compile once on document or source schema changes. Hosts supply stable field IDs.
-    pub fn resolve(&self, index: usize, fields: &BTreeMap<String, Key>, order: Key) -> Result<Resolved, String> {
-        let doc = self.presentations.get(index).ok_or("Missing presentation")?;
-        if doc.name.trim().is_empty() || doc.levels.is_empty() {
-            return Err("Expected a name and grouping levels".into());
-        }
-        let field = |name: &str| fields.get(name).copied().ok_or_else(|| format!("Unknown grouping field {name}"));
-        let style = |target: &str, name: &str| {
-            if !self.catalog.names(target, "").iter().any(|n| n == name) {
-                return Err(format!("Unknown {target} profile {name}"));
-            }
-            let area = Setting { profile: Some(name.to_owned()), ..Default::default() };
-            let resolved = self.catalog.resolve(target, "", &area, &Setting::default());
-            if resolved.text("layout").is_none() {
-                return Err(format!("Missing layout for {name}"));
-            }
-            Ok(resolved)
-        };
-        let mut structure = Structure::default();
-        if !doc.kinds.is_empty() {
-            structure.slicers.push(Condition::one_of(field("kind")?, doc.kinds.iter().cloned().map(Fact::Text).collect()));
-        }
-        let mut levels = Vec::new();
-        for (i, level) in doc.levels.iter().enumerate() {
-            levels.push(style(if i == 0 { "groups" } else { "members" }, &level.profile)?);
-            structure.levels.push(self.catalog.group_by(level, (&level.by, field(&level.by)?)));
-        }
-        structure.sort.push(SortColumn { key: order, direction: SortDirection::Ascending });
-        Ok(Resolved { structure, levels, members: style("members", &doc.members)? })
-    }
-}
-
 impl Document {
     pub fn resolution(&self, i: usize, group: Option<u64>) -> Resolution {
         let name = self.levels.get(i).map_or(&self.members, |l| &l.profile);
@@ -227,43 +169,20 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{from_str, json, to_string};
-
+    use crate::overview::document::Book;
+    use serde_json::json;
     const SAVED: &str = include_str!("../../examples/fourth.json");
 
     #[test]
-    fn saved_presentations_resolve_independently_of_their_names() {
-        let mut book: Book = from_str(SAVED).unwrap();
-        let fields = book.catalog.order.keys().enumerate().map(|(i, name)| (name.clone(), Key(i as u64))).collect();
-        for (i, layout) in ["rows", "grid", "rows", "scatter", "table", "grid"].into_iter().enumerate() {
-            book.presentations[i].name = format!("Custom {i}");
-            let resolved = book.resolve(i, &fields, Key(100)).unwrap();
-            assert_eq!(resolved.levels[0].text("layout"), Some(layout));
-        }
-        let mut third = book.presentations[0].levels[1].clone();
-        third.by = "status".into();
-        third.profile = "Globe".into();
-        book.presentations[0].levels.push(third);
-        let saved = to_string(&book).unwrap();
-        let mut draft: Book = from_str(&saved).unwrap();
-        let resolved = draft.resolve(draft.selected, &fields, Key(100)).unwrap();
-        assert_eq!(resolved.structure.levels.len(), 3);
-        assert_eq!(resolved.levels[2].text("layout"), Some("globe"));
-        assert_eq!(resolved.members.text("layout"), Some("strip"));
-        draft.presentations[0].levels[2].by = "missing".into();
-        assert!(draft.resolve(0, &fields, Key(100)).is_err());
-        assert_eq!(book, from_str(&saved).unwrap());
-    }
-
-    #[test]
     fn instance_edits_keep_unrelated_area_fields_and_do_not_leak_to_siblings() {
-        let book: Book = from_str(SAVED).unwrap();
+        let saved = Book::read(SAVED).unwrap();
+        let catalog = saved.draft().catalog.as_ref().unwrap();
         let area = Setting { profile: Some("Grid".into()), edits: BTreeMap::from([("bindings.x".into(), json!("time"))]) };
         let local = Setting { profile: Some("Globe".into()), edits: BTreeMap::from([("layout".into(), json!("scatter"))]) };
-        let branch = book.catalog.resolve("members", "", &area, &local);
+        let branch = catalog.resolve("members", "", &area, &local);
         assert_eq!(branch.text("layout"), Some("scatter"));
         assert_eq!(branch.from["layout"], "instance edit");
         assert_eq!(branch.text("bindings.x"), Some("time"));
-        assert_eq!(book.catalog.resolve("members", "", &area, &Setting::default()).text("layout"), Some("grid"));
+        assert_eq!(catalog.resolve("members", "", &area, &Setting::default()).text("layout"), Some("grid"));
     }
 }

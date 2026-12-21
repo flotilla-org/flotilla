@@ -7,7 +7,7 @@ use super::scene::{Scene, SceneCluster, SceneGroup, SceneOptions, SceneRect, Sce
 use crate::subject_source::subject_id;
 use crate::{EntityRef, PlacementKey, WorkspaceId};
 use binnacle_core::{AggregateValue, Condition, Value};
-use binnacle_group::items::{membership, Body, GroupBy, GroupKey as Key, Query};
+use binnacle_group::items::{membership, Body, GroupKey as Key, Query, Structure};
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -75,6 +75,30 @@ impl Document {
         let doc: Self = serde_json::from_str(input).map_err(|e| e.to_string())?;
         doc.validate()?;
         Ok(doc)
+    }
+    /// Use the same grouping compiler with either sidebar or fixture field IDs.
+    pub fn structure(&self, mut structure: Structure, key: impl Fn(Field) -> binnacle_core::Key) -> Structure {
+        let Some(catalog) = &self.catalog else {
+            // Earlier workspace documents grouped by ancestry. Keep their
+            // original routes until saved presentations have been migrated.
+            let hierarchy = default_structure().levels;
+            structure.levels = self
+                .levels
+                .iter()
+                .map(|level| match level.by {
+                    Field::Project => hierarchy[0].clone(),
+                    Field::Convoy => hierarchy[1].clone(),
+                    field => binnacle_group::items::GroupBy::field(key(field)),
+                })
+                .collect();
+            return structure;
+        };
+        structure.order = Default::default();
+        if !self.kinds.is_empty() {
+            structure.slicers.push(Condition::one_of(key(Field::Kind), self.kinds.iter().cloned().map(Value::Text).collect()));
+        }
+        structure.levels = self.levels.iter().map(|l| catalog.group_by(l, (l.by.binding().0, key(l.by)))).collect();
+        structure
     }
     fn validate(&self) -> Result<(), String> {
         let doc = self;
@@ -152,30 +176,13 @@ impl Tree {
         current: Option<WorkspaceId>,
         collapsed: &BTreeSet<PlacementKey>,
     ) -> (LogicalLayout, Self) {
-        let mut structure = default_structure();
-        if let Some(cat) = &doc.catalog {
-            structure.order = Default::default();
+        let mut structure = doc.structure(default_structure(), |f| f.binding().1);
+        if doc.catalog.is_some() {
             structure.values.extend([
                 AggregateValue::new(Some(COST), "sum"),
                 AggregateValue::new(Some(REVENUE), "maximum"),
                 AggregateValue::new(Some(PRS), "sum"),
             ]);
-            if !doc.kinds.is_empty() {
-                structure.slicers.push(Condition::one_of(KIND, doc.kinds.iter().cloned().map(Value::Text).collect()));
-            }
-            structure.levels = doc.levels.iter().map(|level| cat.group_by(level, level.by.binding())).collect();
-        } else {
-            // Legacy workspace documents use ancestry for the first two facets.
-            let hierarchy = structure.levels;
-            structure.levels = doc
-                .levels
-                .iter()
-                .map(|level| match level.by {
-                    Field::Project => hierarchy[0].clone(),
-                    Field::Convoy => hierarchy[1].clone(),
-                    field => GroupBy::field(field.binding().1),
-                })
-                .collect();
         }
         let focus = current.and_then(|w| items.open_in(w)).map(|id| membership(&items.description, &items.read, &structure, id));
         let mut layout = LogicalLayout::default();
@@ -386,7 +393,14 @@ impl Book {
     pub fn read(json: &str) -> Result<Self, String> {
         // Built-in books share a catalogue. Edited books can also carry per-document overrides.
         let (index, saved): (usize, Vec<Document>) = if json.trim_start().starts_with('{') {
-            let mut shared: profiles::Book<Document> = serde_json::from_str(json).map_err(|e| e.to_string())?;
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct File {
+                selected: usize,
+                presentations: Vec<Document>,
+                catalog: Catalog,
+            }
+            let mut shared: File = serde_json::from_str(json).map_err(|e| e.to_string())?;
             for doc in &mut shared.presentations {
                 if doc.catalog.is_some() {
                     return Err("Conflicting catalogues".into());

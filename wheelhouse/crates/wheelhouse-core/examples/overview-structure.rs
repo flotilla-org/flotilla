@@ -1,6 +1,10 @@
 //! Cross-check the Presentations fixture with Binnacle. See tools/check-overview-structure.py.
+use binnacle_core::{SortColumn, SortDirection};
 use std::{collections::BTreeMap, io};
-use wheelhouse_core::overview::profiles::{Absence, Book, Level, Multiplicity, Presentation};
+use wheelhouse_core::overview::{
+    document::{Book, Field, Level},
+    profiles::{Absence, Multiplicity},
+};
 
 use binnacle_core::{Key, Scalar, Value};
 use binnacle_group::items::{answer, membership, Attribute, Body, Description, GroupKey, Item, ItemField, Query};
@@ -109,36 +113,40 @@ fn main() {
             item.with_scalar(fields.len(), Some(Scalar::Number(row.order)))
         })
         .collect();
-    let mut book: Book = serde_json::from_str(include_str!("fourth.json")).unwrap();
+    let mut book = Book::read(include_str!("fourth.json")).unwrap();
     for case in cases {
-        let index = book.presentations.iter().position(|p| p.name == case.name);
+        let index = book.names().position(|name| name == case.name);
         for level in &case.levels {
-            assert_eq!(book.catalog.order[&level.by], level.order);
+            assert_eq!(book.draft().catalog.as_ref().unwrap().order[&level.by], level.order);
         }
         if let Some(i) = index {
             // A fully populated fixture can mask a wrong missing-value policy.
-            let saved = &book.presentations[i];
+            book.jump(i);
+            let saved = book.draft();
             assert_eq!(saved.kinds, case.kinds);
             assert_eq!(saved.levels.len(), case.levels.len());
             for (level, reference) in saved.levels.iter().zip(&case.levels) {
-                assert_eq!((&level.by, &level.many, &level.none), (&reference.by, &reference.many, &reference.none), "{}", case.name);
+                assert_eq!(
+                    (json!(level.by), &level.many, &level.none),
+                    (json!(reference.by), &reference.many, &reference.none),
+                    "{}",
+                    case.name
+                );
             }
         }
-        let synthetic = index.is_none();
-        let i = index.unwrap_or_else(|| {
+        let mut doc = book.draft().clone();
+        if index.is_none() {
             assert!(case.name.contains('/'), "missing saved presentation {}", case.name);
-            book.presentations.push(Presentation {
-                name: case.name,
-                levels: case.levels.into_iter().map(|l| Level { by: l.by, profile: "Grid".into(), many: l.many, none: l.none }).collect(),
-                members: "Grid".into(),
-                kinds: case.kinds,
-            });
-            book.presentations.len() - 1
-        });
-        let structure = book.resolve(i, &keys, order).unwrap().structure;
-        if synthetic {
-            book.presentations.pop();
+            doc.levels = case
+                .levels
+                .into_iter()
+                .map(|l| Level { by: serde_json::from_value(json!(l.by)).unwrap(), profile: "Grid".into(), many: l.many, none: l.none })
+                .collect();
+            doc.kinds = case.kinds;
         }
+        let mut base = binnacle_group::items::Structure::default();
+        base.sort.push(SortColumn { key: order, direction: SortDirection::Ascending });
+        let structure = doc.structure(base, |f: Field| keys[json!(f).as_str().unwrap()]);
         let mut out = Vec::new();
         walk(&desc, &items, &rows, Query::new(structure), &mut out);
         println!("{}", json!(out));
