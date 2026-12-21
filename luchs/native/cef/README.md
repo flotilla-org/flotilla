@@ -1,27 +1,25 @@
 # Optional CEF renderer spike
 
 The ordinary Luchs build and default renderer stay on the native WebView path.
-Build the macOS arm64 experiment explicitly:
+Build the macOS arm64 experiment explicitly, from the tree's root:
 
 ```sh
-python3 scripts/build-cef.py --output target/cef/LuchsCEF.app
+buck2 build -c luchs.cef=true //luchs:LuchsCEF.app --out target/cef/LuchsCEF.app
 target/cef/LuchsCEF.app/Contents/MacOS/LuchsCEF --renderer cef --fps 60 page.html
 ```
 
-The script downloads the pinned CEF distribution, verifies its SHA256 and published SHA1,
-builds its sandbox-enabled wrapper, bundles the framework and subprocess helpers,
-and signs the development bundle. It refuses to overwrite an existing bundle.
-The SDK, wrapper and Cargo targets can be supplied explicitly. CEF is an optional
-Cargo feature; normal builds neither download nor link it.
+Buck fetches the pinned CEF distribution (`luchs/targets.bzl`, checked by SHA-256),
+builds its sandbox-enabled wrapper with CEF's CMake, builds Luchs with the `cef`
+Cargo feature, and `scripts/build-cef.py` bundles the framework and subprocess
+helpers and signs the development bundle. Without `-c luchs.cef=true` these
+targets are incompatible, so ordinary builds, including `buck2 build //...`,
+neither download nor link CEF.
 
-`python3 scripts/test-cef-builder.py` checks interrupted extraction and checksum
-failure without downloading CEF. After building a bundle, run
+After building a bundle, run
 `python3 scripts/test-cef-startup.py path/to/LuchsCEF` to check profile cleanup
 when setup fails before native initialization.
 The ad-hoc development bundle enables debugging and disables library validation;
 it is not a distributable application.
-Downloads have a timeout, and cached SDKs are installed from complete staged
-extractions. An interrupted extraction cannot become a reusable SDK cache.
 
 Every CEF run uses a fresh disposable profile. The browser and subprocesses use
 Chromium's mock Keychain; Media Router and DIAL discovery are disabled. This

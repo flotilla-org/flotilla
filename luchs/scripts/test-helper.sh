@@ -1,15 +1,18 @@
 #!/bin/sh
+# The native helper tests; //luchs:helper-tests runs this with Buck's
+# libjackstay.dylib and Jackstay's C headers in LUCHS_JACKSTAY_DYLIB and
+# LUCHS_JACKSTAY_INCLUDE.
 set -eu
 if [ "$(uname -s)" != Darwin ]; then
     echo 'The native helper tests require macOS.' >&2
     exit 1
 fi
-for dependency in cargo python3 swiftc; do
-    if ! command -v "$dependency" >/dev/null 2>&1; then
-        echo "The native helper tests require $dependency." >&2
-        exit 1
-    fi
-done
+: "${LUCHS_JACKSTAY_DYLIB:?the built libjackstay.dylib (//luchs:libjackstay)}"
+: "${LUCHS_JACKSTAY_INCLUDE:?Jackstay C headers directory (//jackstay:c-headers)}"
+swiftc() {
+    # The swiftc of the selected Xcode, through xcrun (xcrun(1)).
+    /usr/bin/xcrun swiftc "$@"
+}
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 temporary=$(mktemp -d)
 trap 'rm -rf "$temporary"' EXIT
@@ -33,13 +36,11 @@ swiftc -O -parse-as-library \
     "$repo/native/tests/PageAffordancesTests.swift" \
     -o "$temporary/page-affordances-tests"
 "$temporary/page-affordances-tests"
-# Headless writer-import tests link the pinned Jackstay dylib, built exactly as
-# scripts/build-helper.sh builds it. Its install name is @rpath/libjackstay.dylib,
-# so the test binary finds the copy beside it through the @executable_path rpath.
-jackstay_manifest=$("$repo/scripts/pinned-jackstay.sh" manifest)
-jackstay_include=$(dirname "$jackstay_manifest")/include
-"$repo/scripts/pinned-jackstay.sh" dylib "$temporary"
-swiftc -O -parse-as-library -I "$jackstay_include" -L "$temporary" -ljackstay \
+# Headless writer-import tests link the same Jackstay dylib as the helper. Its
+# install name is @rpath/libjackstay.dylib, so the test binary finds the copy
+# beside it through the @executable_path rpath.
+cp "$LUCHS_JACKSTAY_DYLIB" "$temporary/libjackstay.dylib"
+swiftc -O -parse-as-library -I "$LUCHS_JACKSTAY_INCLUDE" -L "$temporary" -ljackstay \
     -Xlinker -rpath -Xlinker @executable_path \
     "$repo/native/macos/WriterImport.swift" \
     "$repo/native/tests/WriterImportTests.swift" \

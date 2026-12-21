@@ -12,7 +12,7 @@ fn main() {
     );
     let root = PathBuf::from(
         env::var_os("CEF_ROOT")
-            .expect("Run scripts/build-cef.py to build the optional CEF renderer"),
+            .expect("Build //luchs:LuchsCEF.app to build the optional CEF renderer"),
     );
     let wrapper = PathBuf::from(env::var_os("CEF_WRAPPER_LIB").expect("CEF_WRAPPER_LIB"));
     let source = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap())
