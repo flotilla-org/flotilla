@@ -33,5 +33,17 @@ lib="$FLOTILLA/target/release"
 clang -std=c11 -Wall -Wextra -Werror "$here/camera-source.c" -lz \
   -I"$FLOTILLA/jackstay/crates/jackstay/include" -L"$lib" -ljackstay \
   -Wl,-rpath,"$lib" -o "$out/camera-source"
-shasum -a 256 "$out/probed/wheelhouse" "$score" "$d/orbit/.local-evidence/tide-target/release/voyage" "$out/camera-source" >"$out/sources"
-python3 -Bu "$here/verify-camera.py" "$native" "$out/camera-source" "$score" "$out/trial"
+# Compile the same Tide renderer with an additional fixed-camera command.
+(
+  cd -P "$native/../.."
+  extra=$(mktemp -d ../camera.XXXXXX)
+  cp Cargo.toml Cargo.lock "$extra/"
+  cp -R src "$extra/"
+  cd -P "$extra"
+  git apply "$here/continuous-tide.patch"
+  CARGO_TARGET_DIR="$d/orbit/.local-evidence/tide-target" cargo build --config "$d/shared.toml" --offline --locked --release \
+      --features resident,prism-world/surface-map,prism-world/compute-vertices --bin camera
+  cp "$d/orbit/.local-evidence/tide-target/release/camera" "$out/held"
+)
+shasum -a 256 "$out/held" "$out/probed/wheelhouse" "$score" "$d/orbit/.local-evidence/tide-target/release/voyage" "$out/camera-source" >"$out/sources"
+python3 -Bu "$here/verify-camera.py" "$native" "$out/camera-source" "$score" "$out/trial" "$out/held"

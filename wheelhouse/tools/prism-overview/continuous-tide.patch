@@ -1,0 +1,24 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -22,3 +22,3 @@
+-name = "voyage"
++name = "camera"
+ path = "src/voyage/main.rs"
+ required-features = ["resident"]
+--- a/src/voyage/main.rs
++++ b/src/voyage/main.rs
+@@ -275,6 +275,14 @@
+     let mut player = Player::new()?;
+     match args.next().as_deref() {
++        Some("hold") => {
++            let shot = Shot::parse(&args.next().ok_or("camera pose")?).ok_or("invalid pose")?;
++            let mut out = std::io::stdout().lock();
++            loop {
++                out.write_all(&player.render(shot)?)?;
++                out.flush()?;
++            }
++        }
+         Some("frames") => {
+             let n: usize = args.next().ok_or("frame count")?.parse()?;
+             let mut out = std::io::stdout().lock();
+             for i in 0..n {

@@ -16,9 +16,9 @@ from hosted_return import HostedReturn
 from session_routes import Session
 
 
-def run(native, sender, score, out, camera_first):
+def run(native, sender, score, out, camera_first, held):
     sys.path.insert(0, str(native))
-    from multiple import VOYAGE, process, wait
+    from multiple import VOYAGE, process, wait, launch, Subscription
     out.mkdir(parents=True)
     with tempfile.TemporaryDirectory(dir='/tmp') as tmp, ExitStack() as stack:
         control, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -26,11 +26,18 @@ def run(native, sender, score, out, camera_first):
         stack.enter_context(child)
         control.settimeout(3)
         root = Path(tmp)
+        def clock_us():
+            return time.clock_gettime_ns(time.CLOCK_MONOTONIC) // 1000
+
         origins = {}
+        ends = {}
+        feeds = [root/'petrel', root/'tern']
 
         def start(generation, command):
             log = stack.enter_context((out/f'camera-{generation}.log').open('w'))
             env = dict(os.environ, ORBIT_PRISM_SCORE='set')
+            if command[0] == held:
+                env.update(TIDE_RGBA_SOCKET=str(feeds[0]), TIDE_AUX_SOCKET=str(feeds[1]))
             return stack.enter_context(process(command, env=env, stdout=subprocess.PIPE, stderr=log))
 
         tide = [VOYAGE, 'frames', '720']
@@ -67,7 +74,7 @@ def run(native, sender, score, out, camera_first):
             first = approve('harbour', 1, tide, (960, 540))
 
         def grant(generation, stream, size, rate=24):
-            origins[generation] = time.clock_gettime_ns(time.CLOCK_MONOTONIC) // 1000
+            origins[generation] = clock_us()
             sent = control.sendmsg([struct.pack('=IIII', generation, *size, rate)],
                             [(socket.SOL_SOCKET, socket.SCM_RIGHTS, struct.pack('i', stream.fileno()))])
             assert sent == 16
@@ -119,11 +126,12 @@ def run(native, sender, score, out, camera_first):
         routes.request(relief, 'preview', 24)
         seen(4, 5)
         routes.withdraw(second.source)
-        assert running.proc.wait(timeout=5) is not None
+        running.proc.wait(timeout=5)
         restart = approve('track', 5, race, (1280, 720))
         running = routes.request(restart, 'preview', 24)
         seen(5, 7)
         routes.withdraw(relief.source)
+        ends[5] = clock_us()
         running.proc.kill()
         running.proc.wait(timeout=6)
         receiver.until('lost 5 ')
@@ -137,9 +145,56 @@ def run(native, sender, score, out, camera_first):
         assert third.source is not first.source and routes.resolve('harbour') is third.source
         routes.request(third, 'preview', 24)
         seen(6, 5)
+        ends[6] = clock_us()
         routes.revoke(third)
-        assert not routes.grants
         seen(0, 2)
+
+        # The very same tab now observes a camera looking back at a
+        # different Wheelhouse. Keep the pose fixed to isolate feed changes.
+        owner = root/'owner'
+        owner.mkdir(mode=0o700)
+        broker, host, inputs = launch(stack, owner)
+        live = approve('bridge', 7, [held, 'hold', 'placements/7/panel/4/2/0/3/0/0/0.78'], (960, 540))
+        terminals = [routes.offer(f'terminal/{i}', lambda i=i: Subscription(stack, broker, i+1, feeds[i]))
+                     for i in range(2)]
+        left, right = routes.approve_all([(source, live.source) for source in terminals])
+        routes.request(live, 'preview', 24)
+        states = {}
+
+        def stable(name, expected=None):
+            # Ignore frames already in the pipe. A changed state must reach
+            # the actual tab and persist for at least three draw admissions.
+            previous = len(frames())
+            def changed():
+                versions = {v for v, *_ in drawn()}
+                recent = [r[5] for r in frames()[previous:] if int(r[1]) in versions and r[2] == '7']
+                if len(recent) < 3 or len(set(recent[-3:])) != 1:
+                    return
+                crc = recent[-1]
+                if crc == expected or (not expected and crc not in states.values()):
+                    return crc
+            states[name] = wait(changed)
+            print(name, states[name])
+
+        stable('empty')
+        a = routes.request(left, 'panel', 4)
+        a.frame(4)
+        stable('petrel')
+        b = routes.request(right, 'panel', 4)
+        before = b.frame(4)
+        stable('both')
+        routes.revoke(left)
+        stable('tern')
+        os.write(inputs[1], b'9\n')
+        assert b.frame(4) != before
+        stable('updated')
+        routes.revoke(right)
+        stable('cleared', states['empty'])
+        assert host.poll() is None
+        ends[7] = clock_us()
+        routes.revoke(live)
+        assert not routes.grants
+        seen(0, 3)
         receiver.fixture.observe('hosted')
         rows = frames()
         views = drawn()
@@ -149,8 +204,8 @@ def run(native, sender, score, out, camera_first):
         # separate. An admitted frame may be superseded before a draw.
         assert [int(r[1]) for r in rows] == list(range(1, len(rows)+1))
         groups = [int(r[2]) for r in rows]
-        assert [g for i, g in enumerate(groups) if not i or groups[i-1] != g] == [1,3,4,5,0,6,0], groups
-        assert groups.count(0) == 2
+        assert [g for i, g in enumerate(groups) if not i or groups[i-1] != g] == [1,3,4,5,0,6,0,7,0], groups
+        assert groups.count(0) == 3
         for r in rows:
             if r[2] == '0':
                 assert int(r[5], 16) == zlib.crc32(bytes((0,0,0,255)) * (int(r[3])*int(r[4])))
@@ -170,7 +225,7 @@ def run(native, sender, score, out, camera_first):
         assert min(delays) >= 0
         assert all(a[0] <= b[0] for a,b in zip(views, views[1:]))
         results = {}
-        for g in (1,3,4,5,6):
+        for g in (1,3,4,5,6,7):
             seq = [r for r in rows if int(r[2]) == g]
             assert len(set(r[5] for r in seq)) >= 3
             assert int(seq[0][6]) >= origins[g]
@@ -180,18 +235,33 @@ def run(native, sender, score, out, camera_first):
         assert results[1]['first_crc'] == results[4]['first_crc'] == results[6]['first_crc']
         assert results[3]['first_crc'] == results[5]['first_crc']
         assert results[1]['first_crc'] != results[3]['first_crc']
-        report = dict(producers=results, published=len(rows), admitted=len({r[0] for r in views}),
+        # Measure through the viewer, including any publications coalesced
+        # by its latest-frame mailbox. Do not count a sender ACK as visible.
+        shown = sorted(set(v for v, *_ in views))
+        switches, clears = {}, {}
+        for left_v, right_v in zip(shown, shown[1:]):
+            left_g, right_g = groups[left_v-1], groups[right_v-1]
+            if left_g == right_g or not left_g:
+                continue
+            if right_g:
+                switches[f'{left_g}-{right_g}'] = received[right_v][1] - received[left_v][1]
+            else:
+                clears[left_g] = received[right_v][1] - ends[left_g]
+        assert set(clears) == set(ends) and min(clears.values()) >= 0
+        assert set(switches) == {'1-3', '3-4', '4-5'}
+        report = dict(terminal_states=states, producers=results, published=len(rows), admitted=len(shown),
+                      switch_gap_us=switches, loss_or_revoke_to_clear_us=clears,
                       submit_to_texture_us=dict(median=statistics.median(delays), maximum=max(delays)))
         (out/'result.json').write_text(json.dumps(report, indent=2)+'\n')
         print(out.name, report)
-        return [r['first_crc'] for r in results.values()]
+        return states, [r['first_crc'] for r in results.values()]
 
 
 if __name__ == '__main__':
     if not __debug__ or not os.environ.get('TIDE_WHEELHOUSE'):
         raise SystemExit('Run with the disposable signed verify-tide.sh host and assertions enabled')
-    native, sender, score, out = map(Path, sys.argv[1:])
+    native, sender, score, out, held = map(Path, sys.argv[1:])
     subprocess.run(['codesign', '--verify', Path(os.environ['TIDE_WHEELHOUSE'])/'build/wheelhouse'], check=True)
-    a = run(native.resolve(strict=True), sender, score, out/'camera-first', True)
-    b = run(native.resolve(strict=True), sender, score, out/'host-first', False)
+    a = run(native.resolve(strict=True), sender, score, out/'camera-first', True, held)
+    b = run(native.resolve(strict=True), sender, score, out/'host-first', False, held)
     assert a == b

@@ -86,7 +86,13 @@ use a trusted launcher and disposable workspaces. It knows the slots,
 passes descriptors and controls grants. The [local session trial](wheelhouse/docs/design/overview-stack.md#tide-startup-and-display-ownership)
 now exercises both startup orders, fan-out, revocation and a fresh grant
 after restart. A separate camera grant feeds a native Wheelhouse tab.
-The launcher relays requested frames to a private Jackstay publisher.
+The initial launcher relays requested frames to a private Jackstay
+publisher. In the [continuous trial](wheelhouse/tools/prism-overview/CAMERA.md)
+the launcher hands over a descriptor. The producer owns rendering and
+a stable publisher owns the tab connection through replacements.
+This lets a new renderer start while the previous one is still useful.
+A partial frame cannot commit a change. Revoking the live source
+clears its image even if the replacement has yet to deliver.
 A normal session cannot yet
 perform the following exchange unaided.
 

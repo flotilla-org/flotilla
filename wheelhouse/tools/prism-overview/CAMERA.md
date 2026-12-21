@@ -66,12 +66,27 @@ version, checks dimensions, CRC32 and control denial, and checks redaction
 through automation. Submission and texture clocks use CLOCK_MONOTONIC.
 Only these synthetic pixels are instrumented.
 
+## Continuous round trip
+
+The same tab also takes a [fixed-camera variant](continuous-tide.patch)
+built in a scratch sibling of Tide. It calls the existing shot parser and
+renderer on each step. The fixed pose exposes terminal changes while
+holding camera and world time still. A second signed Wheelhouse instance
+starts two generated Cleat terminals. Each has an independent read-only
+Jackstay subscription. Petrel feeds two placements. Tern feeds one.
+The launcher changes a scripted input through the fixture pipe. The
+Jackstay camera never obtains keyboard access.
+
+The test requires three successive admitted frames with the same checksum
+for each state. Empty, Petrel, both, Tern and edited Tern must be distinct.
+After withdrawing the last terminal the scene must match the original
+empty image. Withdrawing the camera itself must instead publish black.
+The earlier [display probe](verify-displays.swift) checks individual
+placements on fixed JPEGs. The continuous check compares full RGBA frames.
+
 ## What is still separate
 
-The earlier launcher-driven JPEG test proves bidirectional composition
-with real terminal subscriptions. This continuous test drives the raw
-camera path on its own. A composed, continuous return with changing
-terminal inputs is still outstanding. The renderer examples advance
+The travelling renderer examples advance
 fixed source steps under pipe backpressure. They do not follow a live
 performance clock. Publication-to-texture time excludes rendering,
 the pipe and display presentation. A successful texture copy does not

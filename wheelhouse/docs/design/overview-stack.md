@@ -621,11 +621,55 @@ The final compositor output and presentation latency are unverified.
 
 **Scope.** The trial trusts a local launcher with inherited descriptors
 and scripted data. Its object references do not authenticate another
-process. The launcher still relays the camera on demand. Peer discovery
+process. The JPEG trial relays the camera on demand. Peer discovery
 outside the launcher, ordinary consent, identity resolution across aliases,
-concurrent rebinds, remote operation and independent continuous camera
-publication remain open. No input control or production preview feature
+concurrent rebinds and remote operation remain open. No input control or production preview feature
 is enabled by the trial.
+
+### Continuous producer replacement
+
+[Run the camera trial](../../tools/prism-overview/CAMERA.md) after the
+Tide verifier. The local trial used `08c2390` with the isolated publisher
+and draw probe, Orbit `80e0b71`'s release score example and the same
+Tide revision as above. The signed receiver with the extra checksum
+probe was `55ef45c2bdca`. The shared engine matched the reference on
+56 Tide captures, six display replacements and the two launch orders.
+All 105 ingress tests passed.
+
+One stable Jackstay video connection delivered Tide at 960×540 and
+Orbit Stage at 1280×720. The launcher granted a stream descriptor once
+per incarnation. Each candidate rendered in a separate process while
+the existing camera continued. A seven-byte candidate was rejected,
+a delayed grant could not reconnect and a late withdrawal left the
+successor running. Both runs switched back to Tide after 74 Slipstream
+frames, inside the first 16-beat phrase at 120 BPM. This is an interval
+in the fixture's source timeline. The separate processes did not
+synchronise their playheads.
+
+| Observation | Camera offer first | Host first |
+|---|---:|---:|
+| Draw versions admitted / publications | 160 / 160 | 156 / 156 |
+| Publisher submission to texture, median / max (ms) | 17.67 / 27.48 | 17.86 / 29.68 |
+| First Orbit grant to first publication (ms) | 235.19 | 255.25 |
+| Gaps between textures across three planned switches (ms) | 30.59, 29.45, 50.06 | 40.49, 59.84, 30.27 |
+| Kill request to black texture (ms) | 30.39 | 70.00 |
+| Camera withdrawals to black texture (ms) | 16.11, 22.65 | 14.28, 29.51 |
+
+The fixed Tide camera then showed an independent signed Wheelhouse
+with two generated Cleat terminals. The returned texture changed when
+Petrel appeared, Tern joined, Petrel left and Tern's content changed.
+Withdrawing Tern restored the empty scene in both orders. Withdrawing
+the camera cleared the tab. CRC32 matched across the publication and
+texture boundaries for all admitted versions. The tab stayed redacted
+and closing it restored the sibling. No input track was offered.
+
+The first timing probe mixed Python and C clock domains and returned
+negative durations. Discard those measurements. Both sides now use
+CLOCK_MONOTONIC. These are two local trials using CPU readback and
+bounded pipes with a requested ceiling of 24 Hz. They do not measure
+age before publication, scanout, or a production frame budget. Verify
+live clock changes and downstream backpressure before choosing a
+transport. The launcher remains a trusted local fixture.
 
 ## Work order
 
