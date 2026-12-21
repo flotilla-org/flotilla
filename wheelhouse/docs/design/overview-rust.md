@@ -9,10 +9,6 @@ Start with the [profile acceptance cases](overview-acceptance.md). A document su
 3. Call `Navigation::advance` with the scene, content revision, mode, fitted group, time in milliseconds and motion preference. Draw from the pose and arrays. On a revision change the path retains only its connected prefix. During an upward flight the departing branch must still belong to its original parent.
 4. The host projects geometry and hit-tests it. Supply the actual `SpatialPick` at both press and release, including the producer generation, group, cluster and item. A drag, changed target or stale press cancels activation. Resolve a successful click against the current revision. `SpatialInputs::destination` descends one edge at a time even when a deeper item is visible. For keyboard movement pass the projected centres to `directional_focus`.
 
-## Other consumers
-
-`overview::summary::Layout` produces rows or discs for Index, Scatter and Bubbles. Hosts supply viewport dimensions and retain fonts, labels and painting. A host can use summaries without a spatial renderer. These modules add no native entry points.
-
 ## Checks
 
 Run `cargo test --locked -p wheelhouse-core --lib overview` and

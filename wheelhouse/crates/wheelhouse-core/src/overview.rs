@@ -20,7 +20,6 @@ pub mod profiles;
 mod scene;
 pub mod scroller;
 pub mod spatial;
-pub mod summary;
 mod views;
 mod window;
 

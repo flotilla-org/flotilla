@@ -4,12 +4,10 @@ use super::{document::Arrangement, OverviewWindow};
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Tile {
-    pub rect: [f32; 4],
     pub group: u64,
     pub current: u32,
     pub attention: u32,
     pub summary_count: u32,
-    pub label_bottom: f32,
     pub cluster: u64,
     pub item: u64,
     pub status: u32,
@@ -43,9 +41,6 @@ pub struct SpatialInputs {
 }
 
 impl SpatialInputs {
-    pub fn revision(&self) -> Option<u64> {
-        self.source.map(|(revision, _)| revision)
-    }
     pub fn tiles(&self) -> &[Tile] {
         &self.tiles
     }
@@ -80,7 +75,7 @@ impl SpatialInputs {
                 layout: child_layout(cap.children_layout),
             });
         }
-        for (_, group, id, _) in window.plain_branches() {
+        for (group, id) in window.plain_branches() {
             self.branches.push(Branch { id, parent: group, group, layout: 0 });
         }
         // Preserve the reference's summary-first order and each cluster occurrence.
