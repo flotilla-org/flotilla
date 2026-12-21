@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """Build libghostty-vt with the pinned Zig, offline, inside a Buck genrule.
 
-  build.py [--windows]     (in a genrule: $SRCDIR, $OUT and $TMP from Buck)
+  build.py [--windows | --shared] [--target T]   (in a genrule: $SRCDIR, $OUT and $TMP from Buck)
 
 $SRCDIR holds `src` (the Ghostty source), `zig` (the Zig distribution) and
 `pkg/` (the package archives `zig build` asks for). Every package goes into a
 private cache with `zig fetch`, and the build runs against an unreachable
 proxy, so a package missing from the list fails instead of downloading.
 
-Linux and macOS keep the static library; Windows builds the gnu ABI's DLL and
-import library, as tools/prepare-ghostty-vt.ps1 does (Zig's msvc ABI compiles
-the vendored C++ against the host's MSVC STL, which its Clang rejects).
+Linux and macOS keep the static library; `--shared` keeps Linux's shared one
+instead, as lib/libghostty-vt.so.0 (its soname), which fleet candidates ship
+beside Cleat (flotilla/stdlib/guest-layers). Windows builds the gnu ABI's DLL
+and import library, as tools/prepare-ghostty-vt.ps1 does (Zig's msvc ABI
+compiles the vendored C++ against the host's MSVC STL, which its Clang rejects).
 """
 import os
 import shutil
@@ -36,11 +38,27 @@ args = [
 ]
 if windows:
     args.append("-Dtarget=x86_64-windows-gnu")
+elif "--target" in sys.argv[1:]:
+    # A fixed target rather than this host's (`-c flotilla.ghostty_zig_target`): Zig's native
+    # Linux target takes the running kernel as both minimum and maximum, so two builders of one
+    # commit differ. Candidates build x86_64-linux-gnu.2.36, as prepare-ghostty-vt.sh does.
+    args.append("-Dtarget=" + sys.argv[sys.argv.index("--target") + 1])
 subprocess.run(args, cwd=src, env=dict(env, **offline), check=True)
+shared = "--shared" in sys.argv[1:]
 if not windows:
+    # One real file under the name the output declares; the rest (symlinks,
+    # the other linkage's library) go.
+    kept = (out / "lib" / "libghostty-vt.so.0") if shared else (out / "lib" / "libghostty-vt.a")
+    real = next(lib for lib in sorted((out / "lib").glob("libghostty-vt.*")) if not lib.is_symlink()
+                and (lib.suffix == ".a") != shared)
+    content = real.read_bytes()
     for lib in (out / "lib").glob("libghostty-vt.*"):
-        if lib.suffix != ".a":
-            lib.unlink()
+        lib.unlink()
+    kept.write_bytes(content)
+    kept.chmod(0o755 if shared else 0o644)
+    if shared:
+        # The development name, by which Cleat's build script finds a dynamic install.
+        (out / "lib" / "libghostty-vt.so").symlink_to(kept.name)
 else:
     # The DLL lands in bin/ or lib/ depending on Ghostty's revision.
     dll = out / "bin" / "ghostty-vt.dll"

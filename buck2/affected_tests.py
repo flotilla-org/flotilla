@@ -15,7 +15,9 @@ fixture), so it selects every test above its project, as a changed BUCK does.
 Renames are read as a deletion and an addition, so a file moved out of a glob
 counts as deleted from its old project.
 
-`--all` prints every test target.
+`--all` prints every test target. `--rust` before either form prints the
+first-party Rust targets (libraries, binaries, tests) instead, which
+buck2.yml's Clippy job checks (buck2/lint.py).
 
 Run it from the tree's root with buck2 on PATH; <base> and <head> are any Git
 revisions (for a pull request, `git merge-base origin/main HEAD` and HEAD).
@@ -27,7 +29,8 @@ import sys
 
 # Paths whose change can alter every target.
 GLOBAL = (".buckconfig", ".cargo/", ".buckroot", ".buckversion", "reindeer.toml", "rust-toolchain.toml", "toolchains/", "buck2/", "third-party/", "BUCK")
-TESTS = 'kind("rust_test", {})'
+# Test targets, and the libraries whose doctests `buck2 test` runs (`doctests = True`).
+TESTS = 'kind("rust_test", {0}) + attrfilter(doctests, "True", kind("rust_library", {0}))'
 
 
 def git(*args):
@@ -40,11 +43,17 @@ def uquery(expr):
 
 
 def main(base, head):
+    return affected(base, head, TESTS)
+
+
+def affected(base, head, template):
+    """The targets of `template` (a query with `{}` for the universe) that a
+    change between two commits can affect."""
     every = [line for line in git("diff", "--name-only", "--no-renames", f"{base}...{head}").splitlines() if line]
     if not every:
         return set()
     if any(path == g or (g.endswith("/") and path.startswith(g)) for path in every for g in GLOBAL):
-        return uquery(TESTS.format("//..."))
+        return uquery(template.format("//..."))
     deleted = set(git("diff", "--name-only", "--no-renames", "--diff-filter=D", f"{base}...{head}").splitlines())
     changed = [path for path in every if path not in deleted]
     tests = set()
@@ -55,21 +64,29 @@ def main(base, head):
                        and os.path.isfile(os.path.join(path.split("/")[0], "BUCK"))})
     if projects:
         targets = " + ".join(f"//{project}:" for project in projects)
-        tests |= uquery(TESTS.format(f"rdeps(//..., {targets})"))
+        tests |= uquery(template.format(f"rdeps(//..., {targets})"))
     sources = [path for path in changed if not path.endswith("/BUCK")]
     if sources:
         # A path no target holds (top-level docs, workflows) owns nothing.
         for start in range(0, len(sources), 200):
             owners = " + ".join("owner(%s)" % json.dumps(path) for path in sources[start:start + 200])
-            tests |= uquery(TESTS.format(f"rdeps(//..., {owners})"))
+            tests |= uquery(template.format(f"rdeps(//..., {owners})"))
     return tests
 
 
+# Every first-party Rust target, for Clippy (buck2/lint.py).
+RUST = 'kind("rust_library|rust_binary|rust_test", {}) - //third-party/...'
+
+
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--all"]:
-        selected = uquery(TESTS.format("//..."))
-    elif len(sys.argv) == 3:
-        selected = main(sys.argv[1], sys.argv[2])
+    args = sys.argv[1:]
+    template = TESTS
+    if args[:1] == ["--rust"]:
+        template, args = RUST, args[1:]
+    if args == ["--all"]:
+        selected = uquery(template.format("//..."))
+    elif len(args) == 2:
+        selected = affected(args[0], args[1], template)
     else:
         sys.exit(__doc__)
     for target in sorted(selected):

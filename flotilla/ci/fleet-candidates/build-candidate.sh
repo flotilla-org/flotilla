@@ -20,7 +20,7 @@ fetch_exact() {
   git -C "$destination" fetch --depth=1 origin "$commit"
   test "$(git -C "$destination" rev-parse FETCH_HEAD)" = "$commit"
   git -C "$destination" checkout --detach --force FETCH_HEAD
-  git -C "$destination" clean -ffdx -e target/ -e .tools/
+  git -C "$destination" clean -ffdx -e target/ -e .tools/ -e buck-out/
 }
 
 sha256_file() {
@@ -105,12 +105,12 @@ WRAPPER
 }
 
 package_cleat_terminfo() {
-  local cleat_root="$1" bundle="$2"
+  local terminfo="$1" bundle="$2"
   # cleat #337 owns the emitter; preserve its in-bundle terminfo aliases.
-  test -f "$cleat_root/.tools/ghostty-install/share/terminfo/x/xterm-ghostty"
-  test -f "$cleat_root/.tools/ghostty-install/share/terminfo/LICENSE"
+  test -f "$terminfo/x/xterm-ghostty"
+  test -f "$terminfo/LICENSE"
   mkdir -p "$bundle/share/terminfo"
-  cp -RP "$cleat_root/.tools/ghostty-install/share/terminfo/." "$bundle/share/terminfo/"
+  cp -RP "$terminfo/." "$bundle/share/terminfo/"
   infocmp -A "$bundle/share/terminfo" xterm-ghostty >/dev/null
 }
 
@@ -174,6 +174,12 @@ if python3 "$layout_tool" is-tree "$checkout_root"; then
   # its one Cargo workspace with its one compiler pin.
   source_layout=tree
   tree_root="$checkout_root"
+  # Buck builds a tree commit that has its release configuration (#5004); Cargo
+  # builds an older one, which a rollback can still name.
+  builder=cargo
+  if grep -q '^ghostty_zig_target' "$tree_root/.buckconfig" 2>/dev/null; then
+    builder=buck
+  fi
   flotilla_root="$tree_root/flotilla"
   cleat_root="$tree_root/cleat"
   drydock_root="$tree_root/drydock"
@@ -186,6 +192,7 @@ if python3 "$layout_tool" is-tree "$checkout_root"; then
 else
   # Flotilla's own repository: Cleat comes from flotilla-org/cleat.
   source_layout=repository
+  builder=cargo
   flotilla_root="$checkout_root"
   cleat_root="$source_root/cleat"
   rust_pin_file="$flotilla_root/rust-toolchain.toml"
@@ -199,6 +206,14 @@ rust_toolchain="$(read_rust_pin "$rust_pin_file")"
 rustup toolchain install "$rust_toolchain" --profile minimal
 export RUSTUP_TOOLCHAIN="$rust_toolchain"
 assert_rust_pin "$rust_pin_file"
+if [[ "$builder" == buck ]]; then
+  # Buck's outputs, copied under Cargo's names; Buck runs every action in the
+  # tree with relative paths, so no builder path needs remapping.
+  target_dir="$PWD/buck-release"
+  # Zig and Ghostty's packages are Buck's pinned downloads (cleat/ghostty/BUCK),
+  # checked by digest.
+  zig_package_mirror=
+else
 metadata="$(cd "$flotilla_root" && cargo metadata --locked --no-deps --format-version 1)"
 if [[ "$source_layout" == tree ]]; then
   # One Cargo workspace: its target directory (CARGO_TARGET_DIR when set) holds
@@ -214,6 +229,7 @@ RUSTFLAGS="$(fleet_remap_rustflags "$source_root" "$target_dir")"
 export RUSTFLAGS
 zig_version="$(read_cleat_toolchain_value "$cleat_root/tools/ghostty-toolchain.toml" zig version)"
 test "$(zig version)" = "$zig_version"
+fi
 
 rm -rf "$output_root"
 mkdir -p "$bundle/bin" "$bundle/lib"
@@ -291,15 +307,68 @@ python3 "$(dirname "$0")/generation_validation.py" codex-home "$codex_home_bundl
 # The siblings `flotilla` hands commands to (#4249): its allowlist, read from the source, less any
 # whose crate has not landed yet (no `flotilla-<command>` binary in the workspace).
 siblings=()
+if [[ "$builder" == buck ]]; then
+  buck_binaries="$(cd "$tree_root" && buck2/fetch-tools.sh >/dev/null && .tools/bin/buck2 uquery 'kind(rust_binary, //flotilla:)')"
+fi
+has_sibling_binary() {
+  if [[ "$builder" == buck ]]; then
+    grep -Fxq "root//flotilla:flotilla-$1-bin-flotilla-$1" <<<"$buck_binaries"
+  else
+    python3 -c 'import json, sys; sys.exit(sys.argv[1] not in {t["name"] for p in json.load(sys.stdin)["packages"] for t in p["targets"] if "bin" in t["kind"]})' "flotilla-$1" <<<"$metadata"
+  fi
+}
 while IFS= read -r sibling; do
-  if python3 -c 'import json, sys; sys.exit(sys.argv[1] not in {t["name"] for p in json.load(sys.stdin)["packages"] for t in p["targets"] if "bin" in t["kind"]})' "flotilla-$sibling" <<<"$metadata"; then
+  if has_sibling_binary "$sibling"; then
     siblings+=("$sibling")
   else
     printf 'skipping sibling flotilla-%s: no such binary in this flotilla revision yet\n' "$sibling" >&2
   fi
 done < <(python3 "$(dirname "${BASH_SOURCE[0]}")/generation_validation.py" siblings "$flotilla_root/crates/flotilla-client/src/sibling.rs")
 
-if [[ "$source_layout" == tree ]]; then
+if [[ "$builder" == buck ]]; then
+(
+  cd "$tree_root"
+  # Cargo's release profile, stamped with the tree commit, which leads the build id
+  # (`wire=`) and names the stdlib layer and Cleat's revision (buck2/README.md).
+  buck_config=(-c flotilla.release=true -c "flotilla.tree_commit=$flotilla_sha" -c flotilla.incremental=false)
+  if [[ "$platform" == linux-x86_64-gnu2.36 ]]; then
+    # The bundle's glibc and Zig's default Linux version range, not this builder's kernel (S4).
+    # Cleat loads libghostty-vt.so.0 from lib/, as the guest tools declare
+    # (stdlib/guest-layers), so it links Ghostty's shared library.
+    buck_config+=(-c flotilla.ghostty_zig_target=x86_64-linux-gnu.2.36 -c flotilla.ghostty_shared=true)
+  fi
+  # Each output's Cargo name, beside the target that builds it.
+  outputs=(
+    flotilla=//flotilla:flotilla-bin-flotilla
+    flotillad=//flotilla:flotilla-bin-flotillad
+    drydockd=//drydock:drydock-bin-drydockd
+    drydock-host=//drydock:drydock-host-bin-drydock-host
+    tender=//rigging:tender-bin-tender
+    cleat=//cleat:cleat-bin-cleat
+    terminfo=//cleat/ghostty:terminfo
+  )
+  for sibling in ${siblings[@]+"${siblings[@]}"}; do
+    outputs+=("flotilla-$sibling=//flotilla:flotilla-$sibling-bin-flotilla-$sibling")
+  done
+  if [[ "$platform" == linux-* ]]; then
+    outputs+=(flotilla-vessel=//flotilla:flotilla-cli-bin-flotilla-vessel drydock-agent=//drydock:drydock-agent-bin-drydock-agent
+      libghostty-vt.so.0='//cleat/ghostty:ghostty-vt-install[shared]')
+  fi
+  rm -rf "$target_dir"
+  mkdir -p "$target_dir/release"
+  for output in "${outputs[@]}"; do
+    .tools/bin/buck2 build "${buck_config[@]}" "${output#*=}" --out "$target_dir/release/${output%%=*}"
+  done
+  .tools/bin/buck2 kill
+  # The TypeScript host comes from the same tree commit.
+  build_typescript_host "$drydock_root" "$target_dir/drydock-host-typescript"
+)
+drydockd_binary="$target_dir/release/drydockd"
+drydock_host_binary="$target_dir/release/drydock-host"
+tender_binary="$target_dir/release/tender"
+cleat_binary="$target_dir/release/cleat"
+cleat_terminfo="$target_dir/release/terminfo"
+elif [[ "$source_layout" == tree ]]; then
 (
   cd "$tree_root"
   export FLOTILLA_BUILD_ID="${flotilla_sha:0:12}"
@@ -363,6 +432,7 @@ drydock_host_binary="$flotilla_root/target/drydock-host-install/bin/drydock-host
 tender_binary="$flotilla_root/target/tender-install/bin/tender"
 fi
 
+if [[ "$builder" == cargo ]]; then
 (
   cd "$cleat_root"
   # Zig packages come from the lab mirror (see "Zig package mirror" in the
@@ -399,16 +469,18 @@ fi
   fi
 )
 
-# Descriptor handover is a release gate on the host, below the provider/Docker
-# seam. Passthrough is sufficient: this proves PTY ownership, not rendering.
-"$(dirname "${BASH_SOURCE[0]}")/test-tools-handover.sh" "$cleat_root"
-
 # Cleat's binary: the tree's one target directory, or the Cleat checkout's own.
 if [[ "$source_layout" == tree ]]; then
   cleat_binary="$target_dir/release/cleat"
 else
   cleat_binary="$cleat_root/target/release/cleat"
 fi
+cleat_terminfo="$cleat_root/.tools/ghostty-install/share/terminfo"
+fi
+
+# Descriptor handover is a release gate on the host, below the provider/Docker
+# seam. Passthrough is sufficient: this proves PTY ownership, not rendering.
+"$(dirname "${BASH_SOURCE[0]}")/test-tools-handover.sh" "$cleat_root" "$builder"
 install -m 0755 "$target_dir/release/flotilla" "$bundle/bin/flotilla"
 install -m 0755 "$target_dir/release/flotillad" "$bundle/bin/flotillad"
 install -m 0755 "$drydockd_binary" "$bundle/bin/drydockd"
@@ -426,16 +498,21 @@ for sibling in ${siblings[@]+"${siblings[@]}"}; do
   install -m 0755 "$target_dir/release/flotilla-$sibling" "$bundle/bin/flotilla-$sibling"
 done
 install -m 0755 "$cleat_binary" "$bundle/bin/cleat"
-package_cleat_terminfo "$cleat_root" "$bundle"
+package_cleat_terminfo "$cleat_terminfo" "$bundle"
 
-if [[ "$platform" == darwin-aarch64 && -f "$cleat_root/.tools/ghostty-install/lib/$ghostty_library" ]]; then
+# Buck links libghostty-vt statically on Darwin: no library to ship or point the binary at.
+if [[ "$builder" == cargo && "$platform" == darwin-aarch64 && -f "$cleat_root/.tools/ghostty-install/lib/$ghostty_library" ]]; then
   install -m 0755 "$cleat_root/.tools/ghostty-install/lib/$ghostty_library" "$bundle/lib/$ghostty_library"
 fi
 
 if [[ "$platform" == linux-x86_64-gnu2.36 ]]; then
   dependency="$(patchelf --print-needed "$bundle/bin/cleat" | awk '/^libghostty-vt\.so/{print; exit}')"
   if [[ -n "$dependency" ]]; then
-    ghostty_source="$cleat_root/.tools/ghostty-install/lib/$dependency"
+    if [[ "$builder" == buck ]]; then
+      ghostty_source="$target_dir/release/$dependency"
+    else
+      ghostty_source="$cleat_root/.tools/ghostty-install/lib/$dependency"
+    fi
     if [[ ! -f "$ghostty_source" ]]; then
       ghostty_source="$cleat_root/.tools/ghostty-install/lib/$ghostty_library"
     fi
@@ -464,6 +541,11 @@ else
   else
     rm -f "$bundle/lib/$ghostty_library"
   fi
+fi
+
+# Every member the guest layers declare, laid out, before anything is packaged.
+if [[ "$platform" == linux-x86_64-gnu2.36 ]]; then
+  python3 "$(dirname "${BASH_SOURCE[0]}")/generation_validation.py" guest-members "$bundle" "$flotilla_root/stdlib/guest-layers"
 fi
 
 cp "$flotilla_root/scripts/fleet-install" "$bundle/install.sh"
