@@ -455,6 +455,7 @@ impl LocalProvisioningProfile {
 pub(super) async fn probe_local_provider_registry(
     daemon: &Arc<InProcessDaemon>,
     config: &ConfigStore,
+    drydock: Option<&flotilla_config::drydock::DrydockConfig>,
 ) -> Result<(Arc<ProviderRegistry>, Vec<HostCondition>), String> {
     let local_bag = daemon.local_environment_bag().ok_or_else(|| "local environment bag unavailable".to_string())?;
     let runner = daemon.local_command_runner().ok_or_else(|| "local command runner unavailable".to_string())?;
@@ -466,8 +467,7 @@ pub(super) async fn probe_local_provider_registry(
         .map(ExecutionEnvironmentPath::new)
         .unwrap_or_else(|| ExecutionEnvironmentPath::new("/"));
     let mut registry = daemon.discovery_runtime().factories.probe_all(&local_bag, config, &probe_root, runner).await;
-    let drydock = config.load_daemon_config()?.drydock;
-    let conditions = super::compose_drydock(drydock.as_ref(), &mut registry).await;
+    let conditions = super::compose_drydock(drydock, &mut registry).await;
     Ok((Arc::new(registry), conditions))
 }
 

@@ -39,7 +39,7 @@ async fn engine_crew(adapter: &str, pool: Arc<dyn TerminalPool>) -> EngineCrew {
     fs::write(temp.path().join("daemon.toml"), "machine_id = \"engine-turn-test\"\n").expect("daemon config");
     let config = Arc::new(ConfigStore::with_base(temp.path()));
     let (daemon, _) = crew_daemon(config.clone()).await;
-    let mut registry = probe_local_provider_registry(&daemon, &config).await.expect("registry").0;
+    let mut registry = probe_local_provider_registry(&daemon, &config, None).await.expect("registry").0;
     Arc::get_mut(&mut registry).expect("exclusive registry").terminal_pools.insert(
         "turn-probe",
         ProviderDescriptor::named(ProviderCategory::TerminalPool, "turn-probe"),

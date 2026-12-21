@@ -1063,6 +1063,12 @@ restart_linux_daemon_service() {
       systemctl --user restart tender.service
     fi
   fi
+  DRYDOCKD_START_FAILED=0
+  # Listening before flotillad starts, so flotillad's first connection queues on the socket
+  # instead of finding no socket at all.
+  if drydockd_runs_here; then
+    systemctl --user start drydockd.socket || DRYDOCKD_START_FAILED=1
+  fi
   if ((DAEMON_SERVICE_DISABLED)); then
     printf 'fleet-install: preserving flotillad dev mode; systemd user unit remains disabled\n'
   else
@@ -1071,13 +1077,15 @@ restart_linux_daemon_service() {
   restart_linux_drydockd_service
 }
 
+drydockd_runs_here() {
+  ((!DRYDOCKD_SERVICE_DISABLED)) && generation_ships_drydockd
+}
+
 # After flotillad, which never waits for it: flotillad's connections queue on the socket until
 # drydockd says it is ready. With Type=notify, a start returns once drydockd serves or has failed.
 # A failed start never takes flotillad's generation down with it: the health report says so.
 restart_linux_drydockd_service() {
-  DRYDOCKD_START_FAILED=0
-  ((!DRYDOCKD_SERVICE_DISABLED)) && generation_ships_drydockd || return 0
-  systemctl --user start drydockd.socket || DRYDOCKD_START_FAILED=1
+  drydockd_runs_here || return 0
   if ((DRYDOCKD_UNCHANGED)); then
     systemctl --user start drydockd.service || DRYDOCKD_START_FAILED=1
   else

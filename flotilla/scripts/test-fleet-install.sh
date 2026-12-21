@@ -1757,6 +1757,9 @@ grep -Fxq -- '--user restart drydockd.service' "$drydock_home.systemctl.log" || 
 test "$(grep -nFx -- '--user restart flotillad.service' "$drydock_home.systemctl.log" | cut -d: -f1)" \
   -lt "$(grep -nFx -- '--user restart drydockd.service' "$drydock_home.systemctl.log" | cut -d: -f1)" \
   || fail 'flotillad waited for drydockd to start'
+test "$(grep -nFx -- '--user start drydockd.socket' "$drydock_home.systemctl.log" | cut -d: -f1)" \
+  -lt "$(grep -nFx -- '--user restart flotillad.service' "$drydock_home.systemctl.log" | cut -d: -f1)" \
+  || fail 'flotillad started before drydockd.socket listened'
 drydock_two_files="$(drydock_files)"
 
 # Rolling back to a generation without drydockd leaves its service running and alone; the older

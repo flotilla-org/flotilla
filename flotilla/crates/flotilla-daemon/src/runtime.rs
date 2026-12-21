@@ -268,7 +268,8 @@ impl DaemonRuntime {
             }
         }
         let (local_registry, drydock_conditions) =
-            result_phase("probe_local_provider_registry", probe_local_provider_registry(&daemon, &config)).await?;
+            result_phase("probe_local_provider_registry", probe_local_provider_registry(&daemon, &config, daemon_config.drydock.as_ref()))
+                .await?;
         let mut profile = result_phase("build_local_profile", build_local_profile(&daemon, &local_registry)).await?;
         profile.max_vessels = daemon_config.max_vessels;
         let host_direct_environment_name = host_direct_environment_name(&profile.host_id);
