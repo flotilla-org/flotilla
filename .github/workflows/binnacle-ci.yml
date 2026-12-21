@@ -1,7 +1,8 @@
 name: 'binnacle: CI'
 
-# The Rust workspace (core, memory, group, ratatui, FFI with its C smoke
-# test, wasm bridge) and the web adapter under web/.
+# The web adapter under web/. The Rust crates (core, memory, group, ratatui,
+# FFI with its C smoke test, wasm bridge) are linted, documented and tested
+# by Buck2 (buck2.yml, #5004).
 # End-to-end tests run in full (every browser) on main, nightly, by hand,
 # and on a PR labelled `full-e2e`. Other PRs run Chromium only, and only
 # when the change can reach the web adapter.
@@ -33,7 +34,6 @@ jobs:
       pull-requests: read  # the ci:macos label, read live
     outputs:
       selected: ${{ steps.gate.outputs.selected }}
-      packages: ${{ steps.gate.outputs.packages }}
       macos: ${{ steps.gate.outputs.macos }}
     defaults:
       run:
@@ -96,82 +96,11 @@ jobs:
             echo "e2e=$WEB" >> "$GITHUB_OUTPUT"
           fi
 
-  fmt:
-    name: 'binnacle: Format'
-    needs: select
-    if: needs.select.outputs.selected == 'true'
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: binnacle
-    env:
-      CARGO_TARGET_DIR: ${{ github.workspace }}/binnacle/target  # <project>/target, from any directory (#4791)
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt
-      - run: cargo fmt ${{ needs.select.outputs.packages }} --check
-
-  clippy:
-    name: 'binnacle: Clippy'
-    runs-on: ubuntu-latest
-    needs:
-      - select
-      - fmt
-    if: needs.select.outputs.selected == 'true'
-    defaults:
-      run:
-        working-directory: binnacle
-    env:
-      CARGO_TARGET_DIR: ${{ github.workspace }}/binnacle/target  # <project>/target, from any directory (#4791)
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: . -> binnacle/target
-      - run: cargo clippy ${{ needs.select.outputs.packages }} --all-targets --locked -- -D warnings
-      - name: Check documentation
-        env:
-          RUSTDOCFLAGS: -D warnings
-        run: cargo doc ${{ needs.select.outputs.packages }} --no-deps --locked
-
-  test:
-    name: 'binnacle: Test / ${{ matrix.os }}'
-    runs-on: ${{ matrix.os }}
-    needs:
-      - select
-      - fmt
-    if: needs.select.outputs.selected == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        # macOS only when the select job says so (always on main and staging).
-        os: ${{ fromJSON(needs.select.outputs.macos == 'true' && '["ubuntu-latest", "macos-15"]' || '["ubuntu-latest"]') }}
-    defaults:
-      run:
-        working-directory: binnacle
-    env:
-      CARGO_TARGET_DIR: ${{ github.workspace }}/binnacle/target  # <project>/target, from any directory (#4791)
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      # Hegel property tests draw fresh cases each run; examples they save
-      # under .hegel/ stay on the runner.
-        with:
-          workspaces: . -> binnacle/target
-      - run: cargo test ${{ needs.select.outputs.packages }} --locked --no-fail-fast
-
   web:
     name: 'binnacle: Web'
     runs-on: ubuntu-latest
     needs:
       - select
-      - fmt
     if: needs.select.outputs.selected == 'true'
     defaults:
       run:
@@ -204,7 +133,7 @@ jobs:
   e2e:
     name: 'binnacle: E2E / ${{ matrix.project }}'
     runs-on: ubuntu-latest
-    needs: [select, fmt, changes]
+    needs: [select, changes]
     if: needs.select.outputs.selected == 'true' && (needs.changes.outputs.e2e == 'true')
     timeout-minutes: 25
     strategy:
