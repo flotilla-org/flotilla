@@ -75,19 +75,22 @@ The projects' own workflows keep what is not a Rust gate:
 | Project | Workflows | What they run |
 |---|---|---|
 | binnacle | `binnacle-ci.yml` | `web/`: pnpm typecheck, tests and Playwright |
-| cleat | `cleat-ci.yml` | the Ghostty terminfo check |
-| drydock | `drydock-ci.yml`, `drydock-tools-image.yml` | the TypeScript host and OpenAPI checks; the tools image |
-| fearnought | `fearnought-ci.yml` | `ci/test-feeders.sh` |
-| flotilla | `ci.yml`, `compose-integration.yml`, `coverage.yml` | script contracts and repository checks; compose integration; coverage and benchmarks (Cargo); see `flotilla/CLAUDE.md` |
-| jackstay | `jackstay-ci.yml` | `scripts/smoke-viewer.sh` and the C ABI |
-| katzensteg | `katzensteg-ci.yml` | no Cargo packages: `zig build`, `zig build test` and the Python tests under `scripts/katzensteg/` |
-| luchs | `luchs-ci.yml` | the CEF builder test; the macOS helper |
-| porthole | `porthole-ci.yml` | Python tests under `scripts/` |
+| cleat | none | the Ghostty terminfo check is `//cleat:terminfo` |
+| drydock | `drydock-tools-image.yml` | the tools image; the TypeScript host and OpenAPI checks are Buck tests |
+| fearnought | none | the feeders are `//fearnought:feeder-tests` |
+| flotilla | `ci.yml`, `compose-integration.yml`, `coverage.yml` | script contracts and repository checks; compose integration; coverage and benchmarks (Cargo); the Quint tiers and the other script tests are Buck targets; see `flotilla/CLAUDE.md` |
+| jackstay | none | the viewers and ABI checks are Buck tests |
+| katzensteg | none | no Cargo packages: `katzensteg/BUCK` runs `zig build`, its tests and the Python tests |
+| luchs | none | the helper is a Buck target |
+| porthole | none | the script tests and helpers are Buck targets |
 | rigging | none | |
 | spyglass | none | |
-| wheelhouse | `wheelhouse-core.yml`, `wheelhouse-build.yml`, `wheelhouse-shaders.yml`, `wheelhouse-sidebar-memory.yml` | wasm check; native build; web tests |
+| wheelhouse | `wheelhouse-sidebar-memory.yml` | the sidebar memory regression; the wasm build, native app, harnesses, shaders and web tests are Buck targets |
 
-`buck2.yml` also builds every target and checks the generated Buck files. After changing any
+`buck2.yml` also builds every target and checks the generated Buck files. Every non-Rust
+build and check is a Buck target: a `script_test` (`buck2/script_test/defs.bzl`) in the
+project's `targets.bzl` (katzensteg's `BUCK`), run with `buck2 test //<project>/...`; macOS-
+and Windows-only ones run in `buck2.yml`'s macOS and Windows jobs. After changing any
 `Cargo.toml` or `Cargo.lock`, run `buck2/regenerate.sh` and commit its output
 (`buck2/regenerate.sh --check` is the CI check; see `buck2/README.md`).
 
