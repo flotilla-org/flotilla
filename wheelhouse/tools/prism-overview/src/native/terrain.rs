@@ -1,7 +1,7 @@
 //! Island foundations for the native chart. See ../../SPATIAL-COMPOSITION.md.
 use glam::{vec3 as v, Vec3};
 use prism_world::Mesh;
-use std::f32::consts::TAU;
+use std::{f32::consts::TAU, sync::Arc};
 
 const STEP: f32 = 0.08;
 const W: usize = 209;
@@ -71,17 +71,26 @@ fn pine(mesh: &mut Mesh, base: Vec3, size: f32) {
 #[derive(Default)]
 pub(super) struct Coast {
     anchors: Vec<Vec3>,
-    mesh: Box<Mesh>,
+    mesh: Arc<Mesh>,
 }
 impl Coast {
+    pub fn source(&self) -> Arc<Mesh> {
+        self.mesh.clone()
+    }
+
     pub fn append(&mut self, out: &mut Mesh, anchors: &[Vec3]) -> bool {
         let regenerate = self.mesh.vertices.is_empty() || self.anchors != anchors;
         if regenerate {
             self.anchors.clear();
             self.anchors.extend_from_slice(anchors);
-            self.mesh.vertices.clear();
-            self.mesh.indices.clear();
-            build(&mut self.mesh, anchors);
+            // A renderer may still own the previous coast during replacement.
+            if Arc::get_mut(&mut self.mesh).is_none() {
+                self.mesh = Arc::default();
+            }
+            let mesh = Arc::get_mut(&mut self.mesh).unwrap();
+            mesh.vertices.clear();
+            mesh.indices.clear();
+            build(mesh, anchors);
         }
         let base = out.vertices.len() as u32;
         out.vertices.extend_from_slice(&self.mesh.vertices);

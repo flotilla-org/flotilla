@@ -29,6 +29,7 @@ pub(super) struct Motion {
     pub updates: u64,
     resident: Option<Box<Mesh>>,
     background: (usize, usize),
+    coast: Option<Arc<Mesh>>,
     builds: u64,
 }
 
@@ -39,6 +40,12 @@ impl Motion {
 
     pub fn background(&mut self, mesh: &Mesh) {
         self.background = (mesh.vertices.len(), mesh.indices.len());
+    }
+
+    pub fn retain_coast(&mut self, coast: Arc<Mesh>) {
+        if self.resident.is_some() {
+            self.coast = Some(coast);
+        }
     }
 
     pub fn submission(&self) -> Option<&Mesh> {
@@ -53,6 +60,10 @@ impl Motion {
     }
 
     pub fn reset(&mut self) {
+        if let Some(out) = &mut self.resident {
+            out.assemblies.clear();
+        }
+        self.coast = None;
         self.nodes.clear();
         self.spans.clear();
         self.rest.clear();
@@ -124,13 +135,14 @@ impl Motion {
         if let Some(out) = &mut self.resident {
             // Keep the initial frame and idle edits on the ordinary path.
             // The first actual displacement pays for compute. Keep the bind
-            // data across return trips until a content edit invalidates it.
+            // mesh across return trips and the coast across foreground edits.
+            let keep_coast = self.coast.is_some() && !out.assemblies.is_empty();
             if content_changed {
                 out.assemblies.clear();
             }
-            if active && out.assemblies.is_empty() {
+            if (active || keep_coast) && out.assemblies.is_empty() {
                 self.builds += 1;
-                assemble(out, mesh, self.background, &self.spans, self.nodes.len());
+                assemble(out, mesh, self.background, &self.spans, self.nodes.len(), self.coast.as_ref());
             }
             if content_changed || moved {
                 if let Some((_, placement)) = out.assemblies.entries_mut().last() {
@@ -180,7 +192,7 @@ impl Motion {
 // The cast and its background each emit independent indexed triangles. Keep
 // the backdrop fixed and assign the foreground to Prism's pose compute pass.
 // Chart marks outside attachment spans belong to a final identity joint.
-fn assemble(out: &mut Mesh, mesh: &Mesh, (vertices, indices): (usize, usize), spans: &[Span], count: usize) {
+fn assemble(out: &mut Mesh, mesh: &Mesh, (vertices, indices): (usize, usize), spans: &[Span], count: usize, coast: Option<&Arc<Mesh>>) {
     if vertices == 0 {
         return;
     }
@@ -191,8 +203,16 @@ fn assemble(out: &mut Mesh, mesh: &Mesh, (vertices, indices): (usize, usize), sp
     }
     let joint_count = count + 1;
     let mut source = Mesh::default();
-    source.vertices.extend_from_slice(&mesh.vertices[vertices..]);
-    source.indices.extend(mesh.indices[indices..].iter().map(|&i| i - vertices as u32));
+    if let Some(coast) = coast {
+        // Stable source identity lets Prism retain the terrain buffers across
+        // foreground edits. Keep its draw before the articulated geometry.
+        out.assemblies
+            .mount("coast", Assembly { source: coast.clone(), translation: Vec3::ZERO, palette: Vec::new(), contacts: Default::default() })
+            .expect("reserved coast name");
+    } else {
+        source.vertices.extend_from_slice(&mesh.vertices[vertices..]);
+        source.indices.extend(mesh.indices[indices..].iter().map(|&i| i - vertices as u32));
+    }
     source.articulation = Some(Arc::new(Articulation {
         vertices: mesh.vertices[..vertices].to_vec(),
         indices: mesh.indices[..indices].to_vec(),

@@ -153,10 +153,11 @@ impl Stage {
         let pose = s.pose;
         let tiles = &s.tiles[..s.len];
         let same_structure = self.mode == pose.mode && self.branches == s.branches && self.tiles.len() == tiles.len();
-        if same_structure && !self.reference_updates && self.tiles != tiles {
+        let mut changed = !same_structure || self.tiles != tiles;
+        if changed && same_structure && !self.reference_updates {
             self.align_tiles(tiles);
+            changed = self.tiles != tiles;
         }
-        let changed = !same_structure || self.tiles != tiles;
         let appearance_only = changed
             && same_structure
             && self.tiles.iter().zip(tiles).all(|(old, new)| {
@@ -261,6 +262,9 @@ impl Stage {
             }
             if pose.mode == 2 {
                 self.terrain_builds += u64::from(self.coast.append(mesh, &self.anchors));
+                if let Some(m) = &mut self.scratch.motion {
+                    m.retain_coast(self.coast.source());
+                }
             } else {
                 chart(mesh);
             }
@@ -715,7 +719,7 @@ mod tests {
                 assert_eq!(a.boxes, b.boxes);
                 assert_eq!(a.camera.target, b.camera.target);
                 let out = gpu.submission(&bind);
-                if branch == 0 && status != 1 {
+                if branch == 0 && status == 0 {
                     assert!(std::ptr::eq(out, &bind));
                     assert_eq!(bind.vertices, reference.vertices);
                     assert_eq!(bind.indices, reference.indices);
@@ -735,10 +739,12 @@ mod tests {
                     v.position[..3].copy_from_slice(&point.to_array());
                     assert_eq!(v, *expected);
                 }
-                assert_eq!(mounted.source.vertices, reference.vertices[body.vertices.len()..]);
+                let coast = &out.assemblies.get(out.assemblies.resolve("coast").unwrap()).unwrap().source;
+                assert!(Arc::ptr_eq(coast, &gpu.coast.source()));
+                assert!(mounted.source.vertices.is_empty() && mounted.source.indices.is_empty());
+                assert_eq!(coast.vertices, reference.vertices[body.vertices.len()..]);
                 assert_eq!(body.indices, reference.indices[..body.indices.len()]);
-                assert!(mounted
-                    .source
+                assert!(coast
                     .indices
                     .iter()
                     .map(|&i| i + body.vertices.len() as u32)
