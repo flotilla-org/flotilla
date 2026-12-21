@@ -189,7 +189,8 @@ fn resizing_respects_the_floor_and_equalizing_evens(tc: TestCase) {
     if let (None, Some(j)) = (problem(&equalized), boundary_partner(&left, i)) {
         apply(&mut equalized, &Edit::Equalize { panel }, &|_| false);
         let (e, e_next) = (equalized.at(parent).children[i].weight, equalized.at(parent).children[j].weight);
-        assert!((e - e_next).abs() <= 1e-6, "{w2} and {next2} equalized to {e} and {e_next}");
+        // Within f32 rounding of their sum, as the resize's sum is above.
+        assert!((e - e_next).abs() <= 2e-6, "{w2} and {next2} equalized to {e} and {e_next}");
     }
 }
 
