@@ -13,8 +13,8 @@ downloading (cleat/ghostty/build.py does the same for Ghostty).
 
 `--source` is the Katzensteg tree to build, the current directory by default;
 it is copied, and the caches are temporary ($TMP in a genrule), so the tree
-gets no .zig-cache or zig-out. `--prefix` is where `zig build` installs, a
-temporary directory by default. `--jackstay` and `--cleat` name the prefixes
+gets no .zig-cache or zig-out. `--prefix` is where `zig build` installs, the
+copy's own zig-out/ by default. `--jackstay` and `--cleat` name the prefixes
 of //katzensteg:jackstay-prefix and //katzensteg:cleat-prefix, which turn on
 the optional connectors.
 
@@ -74,7 +74,10 @@ def main(argv):
         for archive in sorted(options.packages.iterdir()):
             subprocess.run([zig, "fetch", str(archive.resolve())], cwd=source, env=env, check=True, stdout=subprocess.DEVNULL)
         offline = {name: "http://127.0.0.1:9" for name in ("https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY")}
-        prefix = options.prefix.resolve() if options.prefix else tmp / "zig-out"
+        # By default zig-out/ inside the copy, as in a checkout: the probe
+        # profiles name their programs as {repo}/zig-out/bin/... and the
+        # real-producer session tests launch them from there.
+        prefix = options.prefix.resolve() if options.prefix else source / "zig-out"
         command = [
             zig, "build", *args,
             "--prefix", str(prefix),
