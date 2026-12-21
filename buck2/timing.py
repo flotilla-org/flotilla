@@ -8,10 +8,10 @@ actions ran locally and how many came from the action cache, and its critical
 path (`buck2 log critical-path`). Then the slowest actions over all of them
 (`buck2 log what-ran`), the twenty slowest first.
 
-The logs are every build and test event log under buck-out/v2/log/ (or
---log-dir) written since EPOCH (seconds since the epoch). Buck keeps only its
-last dozen logs, so a caller that runs more commands than that copies them
-out as they are written and names the copies' directory. --copy-to copies each log into DIR, to
+The logs are every build and test event log under buck-out/v2/log/ written
+since EPOCH (seconds since the epoch), or every event log in --log-dir written
+since then. Buck keeps only its last dozen logs, so a caller that runs more
+commands than that has each write one there too (`--event-log PATH`). --copy-to copies each log into DIR, to
 upload or keep beside a build's own log; `buck2 log critical-path <log>`
 reads one back anywhere. --summary appends a Markdown table of the slowest
 actions to FILE (GitHub's $GITHUB_STEP_SUMMARY).
@@ -48,12 +48,17 @@ def run(*args):
 
 
 def logs_since(log_dir, since):
+    """Buck's own build and test logs, or every log in a directory of `--event-log` files."""
     if not log_dir.is_dir():
         return []
     found = []
     for path in log_dir.iterdir():
-        parts = path.name.split("_")
-        if len(parts) >= 4 and parts[1] in COMMANDS and "_events." in path.name and path.stat().st_mtime >= since:
+        if log_dir == LOG_DIR:
+            parts = path.name.split("_")
+            ours = len(parts) >= 4 and parts[1] in COMMANDS and "_events." in path.name
+        else:
+            ours = path.name.endswith(".pb.zst")
+        if ours and path.stat().st_mtime >= since:
             found.append(path)
     return sorted(found, key=lambda p: p.stat().st_mtime)
 

@@ -96,8 +96,8 @@ fi
 # A commit with buck2/cache.sh builds its Buck targets against an action cache kept in
 # $work/buck2-cache (#5028): the container, and the Buck daemon in it, end with each build, so
 # without one every build is cold. The cache's server runs inside the container and ends with it.
-# Afterwards buck2/timing.py prints each Buck command's critical path and the slowest actions to
-# this log, and the Buck event logs are copied to --event-logs.
+# Each Buck build's event log is kept in --event-logs, and afterwards buck2/timing.py prints
+# their critical paths and the slowest actions to this log.
 build=$(cat <<'SH'
 set -euo pipefail
 scripts="$ORCH/flotilla/ci/fleet-candidates"
@@ -109,22 +109,13 @@ if [[ -x "$ORCH/buck2/cache.sh" ]]; then
   BUCK2_CACHE_TOOLS="$BUCK2_CACHE/tools" "$ORCH/buck2/cache.sh" start --dir "$BUCK2_CACHE" --max-size 40 \
     --salt "$BUILDER_IMAGE" --salt-file "$PWD/sources/tree/rust-toolchain.toml"
 fi
-# Buck keeps only its last dozen event logs and the candidate runs more commands than that, so
-# each log is copied out as it is written (timestamps kept, so `--since` still holds).
-buck_logs="${EVENT_LOGS:-$PWD/buck2-event-logs}"
-mkdir -p "$buck_logs"
-copy_logs() {
-  [[ -d $PWD/sources/tree/buck-out/v2/log ]] || return 0
-  find "$PWD/sources/tree/buck-out/v2/log" -maxdepth 1 -name '*_events.pb.zst' -newermt "@$since" \
-    -exec cp -u -p {} "$buck_logs"/ \;
-}
-( while sleep 2; do copy_logs; done ) &
-copier=$!
+# Buck keeps only its last dozen event logs, fewer than the candidate's Buck commands, so
+# build-candidate.sh writes each command's log here as well (FLEET_BUCK2_EVENT_LOGS).
+export FLEET_BUCK2_EVENT_LOGS="${EVENT_LOGS:-$PWD/buck2-event-logs}"
+mkdir -p "$FLEET_BUCK2_EVENT_LOGS"
 buck_timing() {
-  kill "$copier" 2>/dev/null || true
-  copy_logs
   if [[ -f "$ORCH/buck2/timing.py" && -d "$PWD/sources/tree/buck-out" ]]; then
-    (cd "$PWD/sources/tree" && python3 "$ORCH/buck2/timing.py" --since "$since" --log-dir "$buck_logs") || true
+    (cd "$PWD/sources/tree" && python3 "$ORCH/buck2/timing.py" --since "$since" --log-dir "$FLEET_BUCK2_EVENT_LOGS") || true
   fi
   if [[ -x "$ORCH/buck2/cache.sh" ]]; then "$ORCH/buck2/cache.sh" stop --dir "$BUCK2_CACHE" || true; fi
 }
