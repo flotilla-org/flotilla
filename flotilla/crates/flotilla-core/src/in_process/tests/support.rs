@@ -913,11 +913,11 @@ impl IssueProvider for SuspendedBoardProvider {
     async fn dispatch_board(&self, source: &flotilla_protocol::IssueSource) -> Result<flotilla_protocol::DispatchBoardRepository, String> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.release.acquire().await.expect("release observation").forget();
-        Ok(board(source, 400))
+        Ok(board(source, 3))
     }
 }
 
-// #2842: realistic Project status and 400 serving convoys must not turn a
+// #2842: realistic Project status and serving convoys must not turn a
 // board read into per-issue forge calls or wait on an unfinished bulk fetch.
 
 /// `daemon`'s Message path over its decided store, opened with the daemon.

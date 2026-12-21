@@ -1509,27 +1509,26 @@ mod tests {
         assert!(condition.to_string().contains(diagnostic));
     }
 
-    // #2677: a ledger artifact attributed to the claiming crew is evidence even without a PR comment.
+    // #2677: a decision ledger artifact attributed to the claiming crew is evidence whether or not
+    // the convoy is bound to a PR, its forge projection failed, or a comment was projected: a
+    // PR-less artifact explains as present, and a bound PR with a failed projection reports the
+    // artifact as present and flags the projection. Every row also checks absent and
+    // misattributed evidence before publishing the claiming crew's ledger.
     #[tokio::test(start_paused = true)]
-    async fn prless_decision_ledger_artifact_explains_as_present() {
-        decision_ledger_explanation_case(false, false, false).await;
-    }
-
-    // #2677: a bound PR with a failed projection reports the artifact as present and flags the projection.
-    #[tokio::test(start_paused = true)]
-    async fn bound_decision_ledger_artifact_flags_failed_projection() {
-        decision_ledger_explanation_case(true, true, false).await;
-    }
-
-    // Generate PR binding, projection failures, and successful comment projections independently.
-    // Every scenario also checks absent and misattributed evidence before publishing the claiming crew's ledger.
-    #[hegel::test]
-    fn decision_ledger_evidence_is_independent_of_pr_projection(tc: hegel::TestCase) {
-        let pr_bound = tc.draw(gs::booleans());
-        let projection_failure = tc.draw(gs::booleans());
-        let comment = tc.draw(gs::booleans());
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
-        runtime.block_on(decision_ledger_explanation_case(pr_bound, projection_failure, comment));
+    async fn decision_ledger_evidence_is_independent_of_pr_projection() {
+        // (pr_bound, projection_failure, comment)
+        for (pr_bound, projection_failure, comment) in [
+            (false, false, false),
+            (false, false, true),
+            (false, true, false),
+            (false, true, true),
+            (true, false, false),
+            (true, false, true),
+            (true, true, false),
+            (true, true, true),
+        ] {
+            decision_ledger_explanation_case(pr_bound, projection_failure, comment).await;
+        }
     }
 
     // A terminal convoy has no working crew obligations, even when its stored
@@ -1627,16 +1626,32 @@ mod tests {
     }
 
     // Review #2681: HandedBack claims must not borrow a later turn's body; local evidence
-    // wins over a replica regardless of list order. Generate known/legacy claim identity,
-    // matching/different bodies, before/after recording times, and both source orderings.
-    #[hegel::test]
-    fn ledger_artifact_selection_respects_claim_identity_and_local_authority(tc: hegel::TestCase) {
-        let known_digest = tc.draw(gs::booleans());
-        let matching = tc.draw(gs::booleans());
-        let later = tc.draw(gs::booleans());
-        let replica_first = tc.draw(gs::booleans());
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
-        runtime.block_on(async {
+    // wins over a replica regardless of list order. Every combination of known/legacy claim
+    // identity, matching/different bodies, before/after recording times, and both source
+    // orderings: a claim with a known digest has its ledger only if the bodies match; a legacy
+    // claim without one only if the body was recorded before the claim finished.
+    #[tokio::test(start_paused = true)]
+    async fn ledger_artifact_selection_respects_claim_identity_and_local_authority() {
+        // (known_digest, matching, later, replica_first, present)
+        for (known_digest, matching, later, replica_first, present) in [
+            (false, false, false, false, true),
+            (false, false, false, true, true),
+            (false, false, true, false, false),
+            (false, false, true, true, false),
+            (false, true, false, false, true),
+            (false, true, false, true, true),
+            (false, true, true, false, false),
+            (false, true, true, true, false),
+            (true, false, false, false, false),
+            (true, false, false, true, false),
+            (true, false, true, false, false),
+            (true, false, true, true, false),
+            (true, true, false, false, true),
+            (true, true, false, true, true),
+            (true, true, true, false, true),
+            (true, true, true, true, true),
+        ] {
+            let row = format!("known_digest={known_digest} matching={matching} later={later} replica_first={replica_first}");
             let resources = flotilla_provisioning_testkit::EngineReads::open("home");
             let at = Utc.with_ymd_and_hms(2026, 10, 5, 12, 0, 0).single().expect("timestamp");
             let name = flotilla_resources::address::record_name(
@@ -1674,11 +1689,10 @@ mod tests {
                 ..Default::default()
             };
             let ledgers = explained_decision_ledgers("claimed", Some(&status), &artifacts);
-            let present = if known_digest { matching } else { !later };
-            assert_eq!(ledgers[0].missing, !present);
-            assert_eq!(ledgers[0].artifact_address.is_some(), present);
-            assert_eq!(ledgers[0].comment_url.as_deref(), present.then_some("https://example.test/local"));
-        });
+            assert_eq!(ledgers[0].missing, !present, "{row}");
+            assert_eq!(ledgers[0].artifact_address.is_some(), present, "{row}");
+            assert_eq!(ledgers[0].comment_url.as_deref(), present.then_some("https://example.test/local"), "{row}");
+        }
     }
 
     // A legacy PR projection can outlive its retained artifact. Report the surviving
