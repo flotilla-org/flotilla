@@ -6572,7 +6572,11 @@ mod project_parent_tests {
         }
         engine
             .keyed::<FleetDesignation>()
-            .apply("flotilla", ApplyMeta::named("fleet"), FleetDesignationSpec { fleet: None, project: "root".into(), image_cache: None })
+            .apply(
+                "flotilla",
+                ApplyMeta::named("fleet"),
+                FleetDesignationSpec { fleet: None, project: "root".into(), image_cache: None, homes: Vec::new(), people: Vec::new() },
+            )
             .await
             .expect("designation");
         let state = AggregatorProjectionState::new();

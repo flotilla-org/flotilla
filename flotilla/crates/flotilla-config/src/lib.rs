@@ -357,6 +357,10 @@ impl HostsConfig {
 /// Loaded from `~/.config/flotilla/daemon.toml`.
 #[derive(Debug, Deserialize, Serialize)]
 pub struct DaemonConfig {
+    /// The fleet this host belongs to (#4980). A start refuses a file without it: the host follows
+    /// only its own fleet's front doors, and publishes its own under the fleet's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fleet: Option<String>,
     /// OTLP tracing export; absent means no network export.
     #[serde(default)]
     pub tracing: Option<DaemonTracingConfig>,
@@ -456,11 +460,26 @@ pub struct WebConfig {
     pub link_prefix: Option<String>,
 }
 
+impl DaemonConfig {
+    /// The fleet `daemon.toml` names, or why a start refuses it: the key is missing, or the name is
+    /// not one a front door's publication name can carry (letters, digits, `.`, `_` and `-`).
+    pub fn fleet(&self) -> Result<&str, String> {
+        let fleet = self.fleet.as_deref().ok_or_else(|| {
+            "daemon.toml has no `fleet` key: name the fleet this host belongs to, as fleet-install writes it (`fleet = \"lab\"`)".to_owned()
+        })?;
+        if fleet.is_empty() || !fleet.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')) {
+            return Err(format!("daemon.toml's `fleet` is {fleet:?}: a fleet's name is letters, digits, `.`, `_` and `-`"));
+        }
+        Ok(fleet)
+    }
+}
+
 pub const DEFAULT_CHECKOUT_REMOVAL_CONCURRENCY: NonZeroUsize = NonZeroUsize::new(2).expect("default removal limit is positive");
 
 impl Default for DaemonConfig {
     fn default() -> Self {
         Self {
+            fleet: None,
             tracing: None,
             machine_id: None,
             host_name: None,

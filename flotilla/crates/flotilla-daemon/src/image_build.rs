@@ -175,6 +175,8 @@ mod tests {
                         pull_credential: "crew-image-registry-pull".into(),
                         push_credential: "crew-image-registry-push".into(),
                     }),
+                    homes: Vec::new(),
+                    people: Vec::new(),
                 },
             )
             .await

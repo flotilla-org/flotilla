@@ -1654,6 +1654,7 @@ async fn in_memory_mutation_preserves_socket_caller_in_status_and_explain() {
                 .build(),
         ),
         host: None,
+        via: None,
     };
     let topology =
         spawn_in_memory_request_topology_stateful_with_caller(Arc::clone(&leader), follower, SurfaceDeclaration { principal_ref }, caller)
@@ -1775,6 +1776,7 @@ async fn artifact_requests_store_body_locally_and_route_envelope_to_convoy_home(
                 .build(),
         ),
         host: None,
+        via: None,
     };
     let state = tempfile::tempdir().expect("blob state");
     let store = Arc::new(TieredBlobStore::new(state.path(), vec![]));
@@ -2023,6 +2025,7 @@ async fn artifact_environment_reference_contract() {
                     .build(),
             ),
             host: None,
+            via: None,
         };
         let state = tempfile::tempdir().expect("blob state");
         let store = Arc::new(TieredBlobStore::new(state.path(), vec![]));
@@ -2106,7 +2109,13 @@ async fn artifact_environment_reference_contract() {
             leader.clone(),
             follower.clone(),
             SurfaceDeclaration::focal_for_namespace(namespace),
-            CommandCaller { principal_ref: PrincipalRef::implicit_for_namespace(namespace), process: None, crew: None, host: None },
+            CommandCaller {
+                principal_ref: PrincipalRef::implicit_for_namespace(namespace),
+                process: None,
+                crew: None,
+                host: None,
+                via: None,
+            },
             store.clone(),
         )
         .await
@@ -2903,6 +2912,7 @@ async fn governor_crew_caller_routes_admission_to_its_projects_home_over_peer_se
                 .build(),
         ),
         host: None,
+        via: None,
     };
     assert_convoy_start_routes_through_peer_session(Some(caller)).await;
 }

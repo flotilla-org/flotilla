@@ -608,7 +608,7 @@ class Trial:
         (config / 'drydock.toml').write_text(text)
         # macOS has no /etc/machine-id; each trial is its own machine anyway.
         # The fleet's 20 GiB floor guards a host's own vessels; a trial vessel is throwaway.
-        daemon = f'machine_id = "trial-fleet-{self.root.name}"\n[admission]\nfree_space_floor_gib = 2\n'
+        daemon = f'fleet = "trial"\nmachine_id = "trial-fleet-{self.root.name}"\n[admission]\nfree_space_floor_gib = 2\n'
         gitconfig = '[user]\n\tname = Trial\n\temail = trial@localhost\n[push]\n\tdefault = current\n'
         if self.real is not None:
             # The daemon reads the forge as the fleet's daemons do, with its own credential.

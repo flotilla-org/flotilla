@@ -47,7 +47,13 @@ async fn primitives_at(dir: &tempfile::TempDir, clock: Arc<dyn flotilla_resource
         .create(
             NAMESPACE,
             &InputMeta::builder().name(FLEET_DESIGNATION_NAME.to_string()).build(),
-            FleetDesignationSpec { fleet: Some("lab".into()), project: "fleet".into(), image_cache: None },
+            FleetDesignationSpec {
+                fleet: Some("lab".into()),
+                project: "fleet".into(),
+                image_cache: None,
+                homes: Vec::new(),
+                people: Vec::new(),
+            },
         )
         .await
         .expect("designation");

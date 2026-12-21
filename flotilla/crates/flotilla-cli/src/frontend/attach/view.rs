@@ -6,7 +6,7 @@
 use std::{cell::RefCell, collections::BTreeMap, path::PathBuf, time::Duration};
 
 use async_trait::async_trait;
-use flotilla_protocol::{commands::AttachMode, result_set::front_door_publication_name};
+use flotilla_protocol::{commands::AttachMode, result_set::front_door};
 use tender_types::{
     api::{Event, EVENTS},
     paths::control_socket,
@@ -259,7 +259,8 @@ impl Tender {
     async fn watch(&self, facet: &Facet) -> Result<PathBuf, Failure> {
         let refused = |why: String| Failure::Refused(why);
         let name = facet.field("name").ok_or_else(|| refused(format!("{} names no publication", facet.address)))?;
-        let front_door = facet.field("host").map(front_door_publication_name);
+        // The host's front door, of whichever fleet: a home's node id names one machine's daemon.
+        let host = facet.field("host");
         let mut instance = None;
         let mut available = BTreeMap::new();
         let mut lines = get(connect(&control_socket(&self.runtime)).await?, "tender", EVENTS, "application/jsonl").await?;
@@ -267,7 +268,9 @@ impl Tender {
             match serde_json::from_slice(&line).map_err(|error| refused(format!("Tender's change feed: {error}")))? {
                 Event::Binding { binding } => {
                     let publication = &binding.publication;
-                    if Some(&publication.name) == front_door.as_ref() && publication.scope.owner().is_some() {
+                    if host.is_some_and(|host| front_door(&publication.name).is_some_and(|(_, home)| home == host))
+                        && publication.scope.owner().is_some()
+                    {
                         instance = Some(publication.scope.0.clone());
                     }
                     if publication.name == name {

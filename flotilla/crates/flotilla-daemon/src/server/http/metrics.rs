@@ -314,7 +314,13 @@ mod tests {
             .create(
                 "flotilla",
                 &InputMeta::builder().name(FLEET_DESIGNATION_NAME.into()).build(),
-                FleetDesignationSpec { fleet: Some("lab".into()), project: "fleet".into(), image_cache: None },
+                FleetDesignationSpec {
+                    fleet: Some("lab".into()),
+                    project: "fleet".into(),
+                    image_cache: None,
+                    homes: Vec::new(),
+                    people: Vec::new(),
+                },
             )
             .await
             .unwrap();
