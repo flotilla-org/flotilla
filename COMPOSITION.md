@@ -85,7 +85,9 @@ The [Tide experiments](wheelhouse/docs/design/overview-stack.md#p6--tide-on-the-
 use a trusted launcher and disposable workspaces. It knows the slots,
 passes descriptors and controls grants. The [local session trial](wheelhouse/docs/design/overview-stack.md#tide-startup-and-display-ownership)
 now exercises both startup orders, fan-out, revocation and a fresh grant
-after restart. Its return reader still runs in the launcher. A normal session cannot yet
+after restart. A separate camera grant feeds a native Wheelhouse tab.
+The launcher relays requested frames to a private Jackstay publisher.
+A normal session cannot yet
 perform the following exchange unaided.
 
 ```mermaid

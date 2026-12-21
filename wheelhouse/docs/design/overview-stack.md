@@ -170,11 +170,11 @@ placements request frames through it.
 | Operation | Required observation |
 |---|---|
 | Start either process first | The missing offer resolves to nothing. Publishing and approving offers starts zero terminal subscriptions. |
-| Propose camera → tab → camera | Reject the whole batch before opening a source. Reject the closing edge separately after the return reader attaches. |
+| Propose camera → tab → camera | Reject the whole batch before opening a source. Reject the closing edge separately after approving the return route. |
 | Demand 1, then 4, then 1 Hz | A single native subscription delivers widths 199 → 398 → 199. The lower demand survives removing the faster observer. |
 | Attach another camera reader | Same JPEG and upload counts. Withdrawing it leaves the first reader live. |
 | Withdraw Petrel | The boat monitor and upper panel equal their blank references. The lower panel retains Tern with no extra upload. |
-| Close and reopen the return reader | Tern continues delivering. A new terminal command updates just the lower panel. |
+| Revoke the camera and replace its tab | The sender drains, the idle sibling appears and Tern continues delivering. Only a fresh grant opens the next tab. A terminal command updates just the lower panel. |
 | Replace Wheelhouse under the same names | Both placements remain blank before a fresh grant. Stale handles fail. The new Tern image matches its initial reference. |
 
 The [pixel check](../../tools/prism-overview/verify-displays.swift) reads
@@ -196,15 +196,37 @@ counters also matched across startup order and renderer. Both displays
 of the first source cleared while the third continued to update.
 The signed app used disposable scripted workspaces only.
 
+**Native return.** The [receiver](../../tools/prism-overview/hosted_return.py)
+now opens a selected Jackstay tab in a second disposable Wheelhouse process
+on demand. Tide serves each requested view over loopback. The pinned sender
+decodes the JPEG and publishes a 960 × 540 CPU frame over a private v3
+connection. Only video and presentation feedback are admitted. The second
+reader still checks the local camera independently.
+
+The first two instrumented runs stalled at the third frame. After Petrel was
+withdrawn, the sender reported success but the tab only drew its replacement
+during cleanup. The shell consumes a worker wake before render admission.
+Wheelhouse now checks for an image left in the Jackstay mailbox under the
+snapshot lock and requests a render if the window has none pending.
+The preview diagnostic publishes into an idle window and goes quiet for
+the next build.
+
+Run the full verifier above to apply the [draw probe](../../tools/prism-overview/tide-return.patch)
+only in the disposable host. Each publication waits for a new tab draw
+version before sending another. Inspect `receiver.log`, `sender.log` and
+`receipts.json` under each startup order. Both renderers and both orders
+produced 32 draw admissions across eight tabs. JPEGs and decoded frame
+checksums matched. The native view remained redacted in automation and
+closing the tab restored its sibling. This measures draw-list inclusion.
+The final compositor output and presentation latency are unverified.
+
 **Scope.** The trial trusts a local launcher with inherited descriptors
-and scripted data. Terminal previews use v3. Return readers fetch local
-JPEGs independently. The tab is a dependency endpoint in the coordinator,
-not a native Wheelhouse tab rendering Tide. The coordinator has no
-public listener. Its object references do not authenticate another
-process. Peer discovery outside the launcher, normal-session consent,
-identity resolution across aliases, concurrent rebinds, remote operation
-and an independent return publication remain open. No input channel or
-production preview feature is enabled.
+and scripted data. Its object references do not authenticate another
+process. The launcher still relays the camera on demand. Peer discovery
+outside the launcher, ordinary consent, identity resolution across aliases,
+concurrent rebinds, remote operation and independent continuous camera
+publication remain open. No input control or production preview feature
+is enabled by the trial.
 
 ## Work order
 

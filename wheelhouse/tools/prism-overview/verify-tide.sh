@@ -16,6 +16,7 @@ echo "Evidence in $d"
 git -C "$repo" worktree add --detach "$d/host" HEAD
 # Only the experiment delta. Merging its parent would restore old UI code.
 git -C "$repo" diff --binary "$base" "$publisher" | git -C "$d/host" apply -
+git -C "$d/host" apply "$here/tide-return.patch"
 mkdir "$d/orbit"
 git -C "$orbit" archive "$consumer" orbit/tools/prism/{tide,core,world,flotilla.py} | tar -x -C "$d/orbit"
 export FLOTILLA="$d/host" TIDE_WHEELHOUSE="$d/host/wheelhouse"
@@ -38,8 +39,12 @@ native="$d/orbit/orbit/tools/prism/tide/design/native"
   FLOTILLA="$d/transport-pin" ./transport/run --build-only
   git -C "$repo" worktree remove "$d/transport-pin"
 )
+lib="$FLOTILLA/target/release"
+clang -Wall -Wextra -Werror "$native/../reverse/sender.c" -lz \
+  -I"$FLOTILLA/jackstay/crates/jackstay/include" -L"$lib" -ljackstay \
+  -Wl,-rpath,"$lib" -framework ApplicationServices -o "$d/sender"
 session_trial() {
-  python3 -Bu "$here/verify-session.py" "$native" "$1"
+  python3 -Bu "$here/verify-session.py" "$native" "$1" "$d/sender"
   swift "$here/verify-displays.swift" "$1/host-first" "$1/viewer-first"
 }
 session_trial "$d/session" > "$d/session.log" 2>&1
@@ -68,6 +73,7 @@ done
 python3 -Bu "$here/verify-tide-handoff.py" "$native" "$d/shared-swap" >"$d/shared-swap.log" 2>&1
 session_trial "$d/shared-session" > "$d/shared-session.log" 2>&1
 cmp "$d/session/host-first/results.json" "$d/shared-session/host-first/results.json"
+cmp "$d/session/host-first/receipts.json" "$d/shared-session/host-first/receipts.json"
 cmp "$d/swap/frames.json" "$d/shared-swap/frames.json"
 python3 - "$d" <<'PY'
 from pathlib import Path

@@ -1,0 +1,12 @@
+--- a/wheelhouse/native/src/uishell/uishell_jackstay.c
++++ b/wheelhouse/native/src/uishell/uishell_jackstay.c
+@@ -716,6 +716,9 @@
+   DR_BucketScope(bucket)
+   {if(v->width && v->height)dr_img(image,r2f32p(0,0,v->width,v->height),v->texture,state.connected?v4f32(1,1,1,1):v4f32(.45f,.45f,.45f,1),0,0,0);}
+   ui_box_equip_draw_bucket(canvas,bucket);
++  // Disposable receiver only. Report draw admission without exporting pixels.
++  if(v->version && v->image_frame==rd_state->frame_index && v->width && v->height)
++    fprintf(stderr,"return-draw %llu %u %u %d\n",(unsigned long long)v->version,v->width,v->height,state.control?1:0);
+   Vec2F32 mouse=ui_mouse();
+   B32 inside=mouse.x>=image.x0 && mouse.x<image.x1 && mouse.y>=image.y0 && mouse.y<image.y1;
+   if(focused && state.control && !state.resetting && scale>0)
