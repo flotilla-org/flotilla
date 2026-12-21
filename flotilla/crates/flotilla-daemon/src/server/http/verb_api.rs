@@ -1,16 +1,13 @@
 //! `POST /verbs/{name}` (#4182 ruling 6): one invocation of a native verb, answered with an
-//! outcome per subject. The caller is the user or a crew (#4967), resolved as the command routes
-//! resolve theirs and named on the invocation's span; each subject is checked against it before
-//! any runs, and a subject it may not reach refuses the invocation (`403 unauthorized`, naming the
-//! subject and why). A subject homed elsewhere runs at its home, called on the caller's behalf.
-//! `GET /verbs` lists the catalog to the same callers.
+//! outcome per subject. The caller is resolved as the command routes resolve theirs, and named on
+//! the invocation's span. A subject homed elsewhere runs at its home, called on the caller's behalf.
 use std::sync::Arc;
 
 use axum::{extract::Path, http::StatusCode, response::Response, Extension};
 use flotilla_protocol::verbs::Invocation;
 use rigging_http_wire::{Encoding, Wire};
 
-use super::auth::VerbCaller;
+use super::auth::UserCommandCaller;
 use crate::server::verbs::{Arrival, Refusal, Verbs};
 
 /// An invocation names subjects and a few parameters; a larger body is not one.
@@ -20,8 +17,9 @@ pub(super) async fn invoke(
     Extension(verbs): Extension<Arc<Verbs>>,
     Path(name): Path<String>,
     encoding: Encoding,
+    // Only callers acting as the user run verbs until policy decides per caller (#4182 ruling 6).
     // The caller is checked and resolved before `Wire` reads the body.
-    VerbCaller { caller, namespace }: VerbCaller,
+    UserCommandCaller { caller, namespace }: UserCommandCaller,
     Wire(request): Wire<Invocation, BODY_LIMIT>,
 ) -> Response {
     match verbs.invoke(Arrival::Client, &caller, &namespace, &name, request).await {
@@ -29,12 +27,5 @@ pub(super) async fn invoke(
         Err(Refusal::UnknownVerb(name)) => encoding.error_code(StatusCode::NOT_FOUND, "not_found", format!("no verb `{name}`")),
         Err(Refusal::Invalid(message)) => encoding.error_code(StatusCode::BAD_REQUEST, "invalid_request", message),
         Err(Refusal::Conflict(message)) => encoding.error_code(StatusCode::CONFLICT, "conflict", message),
-        Err(refusal @ Refusal::Unauthorized { .. }) => encoding.error_code(StatusCode::FORBIDDEN, "unauthorized", refusal.to_string()),
     }
-}
-
-/// The catalog as `flotilla verb list` shows it: each verb's declaration and how a crew reaches
-/// its subjects, the `verbs` table's rows without its presentation columns.
-pub(super) async fn list(Extension(verbs): Extension<Arc<Verbs>>, encoding: Encoding, VerbCaller { .. }: VerbCaller) -> Response {
-    encoding.render(StatusCode::OK, verbs.listing())
 }

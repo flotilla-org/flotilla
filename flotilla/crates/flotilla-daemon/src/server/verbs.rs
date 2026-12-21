@@ -9,10 +9,8 @@
 //! - [`when`]: applicability conditions over a subject's row.
 //! - [`subjects`]: subjects' rows, from the table describing each kind's rows.
 //! - [`commands`]: a verb's command, run here at its subject's home, and the way to other homes.
-//! - [`crew`]: which subjects a crew caller reaches (#4967).
 pub(crate) mod catalog;
 pub(crate) mod commands;
-pub(crate) mod crew;
 pub(crate) mod invoke;
 pub(crate) mod subjects;
 pub(crate) mod when;
@@ -23,38 +21,15 @@ use flotilla_verbs::VerbRegistry;
 
 use crate::server::tables::DerivedSet;
 use catalog::{Catalog, Subjects};
-pub(crate) use invoke::{AllowAll, Arrival, Homes, Policy, Refusal, Verbs};
+pub(crate) use invoke::{Arrival, Homes, Refusal, Verbs};
 
-/// The verb route over `registry`'s verbs and `subjects`' rows, letting callers reach subjects as
-/// `policy` allows and reaching other homes through `homes`.
-pub(crate) fn serve(registry: VerbRegistry, subjects: Arc<dyn Subjects>, policy: Arc<dyn Policy>, homes: Arc<dyn Homes>) -> Verbs {
-    Verbs { catalog: Catalog::new(registry, subjects.as_ref()), subjects, policy, homes }
+/// The verb route over `registry`'s verbs and `subjects`' rows, reaching other homes through
+/// `homes`.
+pub(crate) fn serve(registry: VerbRegistry, subjects: Arc<dyn Subjects>, homes: Arc<dyn Homes>) -> Verbs {
+    Verbs { catalog: Catalog::new(registry, subjects.as_ref()), subjects, policy: invoke::allow_all, homes }
 }
 
 impl Verbs {
-    /// The catalog as `GET /verbs` lists it (#4967): each verb's `verbs` row without its
-    /// presentation columns, with its parameters.
-    pub(crate) fn listing(&self) -> serde_json::Value {
-        const LISTED: [&str; 8] = ["name", "subject", "label", "help", "effect", "crew", "result_subject", "broken"];
-        const PARAM: [&str; 5] = ["name", "type", "required", "default", "options"];
-        let (verbs, params) = self.catalog.rows();
-        let pick = |row: &flotilla_protocol::table::Row, keys: &[&str]| -> serde_json::Map<String, serde_json::Value> {
-            keys.iter()
-                .filter_map(|key| row.get(*key).filter(|value| !value.is_null()).map(|value| ((*key).to_owned(), value.clone())))
-                .collect()
-        };
-        let verbs = verbs
-            .iter()
-            .map(|verb| {
-                let mut listed = pick(verb, &LISTED);
-                let of_verb = params.iter().filter(|param| param.get("verb") == verb.get("name")).map(|param| pick(param, &PARAM));
-                listed.insert("params".into(), serde_json::Value::Array(of_verb.map(serde_json::Value::Object).collect()));
-                serde_json::Value::Object(listed)
-            })
-            .collect();
-        serde_json::json!({ "verbs": serde_json::Value::Array(verbs) })
-    }
-
     /// The `verbs` and `verbs_params` tables, derived from the catalog.
     pub(crate) fn tables(&self) -> DerivedSet {
         let (verbs, params) = self.catalog.rows();

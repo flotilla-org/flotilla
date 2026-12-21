@@ -1356,17 +1356,10 @@ pub(crate) fn format_command_result(result: &flotilla_protocol::commands::Comman
         CommandValue::Blob { content: Some(content) } => format!("blob, {} base64 characters", content.len()),
         CommandValue::Blob { content: None } => "no such blob is held here".to_string(),
         CommandValue::ConvoyBriefDelivered { displaced: None } => "brief delivered now".to_string(),
-        CommandValue::ConvoyBriefQueued { displaced, waiting } => {
-            let mut output = "brief queued for turn end".to_string();
-            // #4795: why the crew's terminal cannot take it now, when that is known.
-            if let Some(waiting) = waiting {
-                output.push_str(&format!("; waiting: {waiting}"));
-            }
-            if let Some(displaced) = displaced {
-                output.push_str(&format!("; displaced brief:\n{displaced}"));
-            }
-            output
+        CommandValue::ConvoyBriefQueued { displaced: Some(displaced) } => {
+            format!("brief queued for turn end; displaced brief:\n{displaced}")
         }
+        CommandValue::ConvoyBriefQueued { displaced: None } => "brief queued for turn end".to_string(),
         CommandValue::ConvoyBriefWithdrawn { withdrawn: Some(withdrawn) } => format!("pending brief withdrawn:\n{withdrawn}"),
         CommandValue::ConvoyBriefWithdrawn { withdrawn: None } => "no pending brief to withdraw".to_string(),
         CommandValue::RepoTracked { path, resolved_from, identity_change } => {

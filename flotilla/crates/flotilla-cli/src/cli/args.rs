@@ -104,7 +104,7 @@ pub enum SubCommand {
         #[command(subcommand)]
         command: EnsureSubCommand,
     },
-    /// Invoke a native verb on this host's daemon (`flotilla verb run convoy.start --subject project:P --brief ...`), or list them
+    /// Invoke a native verb on this host's daemon (`flotilla verb run convoy.start --subject project:P --brief ...`)
     Verb {
         #[command(subcommand)]
         command: VerbSubCommand,
@@ -573,8 +573,6 @@ pub enum VerbSubCommand {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, value_name = "--PARAM VALUE")]
         params: Vec<String>,
     },
-    /// List the verbs the daemon serves, with their parameters and what a crew may reach with each
-    List,
 }
 
 #[derive(clap::Subcommand)]

@@ -41,7 +41,6 @@ async fn run() -> Result<()> {
         Some(SubCommand::Hook(args)) => frontend::hooks::run_hook(&cli, &args.harness, &args.event_type, args.payload.as_deref()).await,
         Some(SubCommand::Hooks { command }) => frontend::hooks::run_hooks_command(&command).await,
         Some(SubCommand::Artifact { command }) => frontend::artifact::run_artifact_command(&cli, command, format).await,
-        Some(SubCommand::Verb { command }) => frontend::verbs::run_verb_command(&cli, command, format).await,
         Some(SubCommand::Complete(args)) => {
             frontend::hooks::run_complete(&args.line, args.cursor_pos);
             Ok(())
@@ -50,8 +49,6 @@ async fn run() -> Result<()> {
             frontend::hooks::run_completions(args.shell);
             Ok(())
         }
-        _ => Err(eyre!(
-            "this vessel CLI provides domain commands, verbs, tables, artifacts and hooks; use the host CLI for operator surfaces"
-        )),
+        _ => Err(eyre!("this vessel CLI provides domain commands, tables, artifacts and hooks; use the host CLI for operator surfaces")),
     }
 }

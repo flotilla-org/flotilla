@@ -191,19 +191,13 @@ impl Catalog {
         layout.column("reads", ColumnType::Cbor, true);
         layout.property("type", array());
         layout.column("result_subject", ColumnType::Text, false);
-        layout.column("crew", ColumnType::Cbor, true);
-        layout.property("type", array());
-        layout.property(
-            "description",
-            json!("how a crew caller may reach the verb's subjects: own, started, project, supervised (#4967); none: the user's alone"),
-        );
         layout.column("source", ColumnType::Text, true);
         layout.column("broken", ColumnType::Text, false);
         layout.table("params", TableRole::Child, |layout| {
             layout.key(|layout| layout.column("name", ColumnType::Text, true));
             layout.column("label", ColumnType::Text, true);
             layout.column("type", ColumnType::Text, true);
-            layout.property("description", json!("string, text, integer, number, bool, enum, json, or a subject's address kind"));
+            layout.property("description", json!("string, text, integer, number, bool, enum, or a subject's address kind"));
             layout.column("required", ColumnType::Bool, true);
             layout.column("default", ColumnType::Text, false);
             layout.column("options", ColumnType::Cbor, false);
@@ -227,7 +221,7 @@ impl Catalog {
         let mut verbs = Vec::new();
         let mut params = Vec::new();
         for entry in self.entries.values() {
-            let VerbDeclaration { name, subject, effect, idempotent, result, crew, .. } = &entry.declaration;
+            let VerbDeclaration { name, subject, effect, idempotent, result, .. } = &entry.declaration;
             let presentation = &entry.presentation;
             verbs.push(Row::from([
                 ("name".into(), json!(name)),
@@ -243,7 +237,6 @@ impl Catalog {
                 ("confirm".into(), json!(presentation.confirm)),
                 ("reads".into(), json!(entry.reads())),
                 ("result_subject".into(), json!(result.map(Kind::as_str))),
-                ("crew".into(), json!(crew.iter().map(|grant| grant.as_str()).collect::<Vec<_>>())),
                 ("source".into(), json!("builtin")),
                 ("broken".into(), json!(entry.broken)),
             ]));

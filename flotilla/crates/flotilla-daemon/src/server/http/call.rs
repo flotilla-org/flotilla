@@ -63,7 +63,9 @@ pub(super) async fn handle(state: &HttpRouter, authenticated: CallerAuth, reques
         (_, None) => {
             let namespace = daemon.provisioning_namespace().await;
             match command_caller(daemon, &namespace, Some(commands.socket_path()), &authenticated).await {
-                Ok(resolved) if resolved.transport_bound => return refuse(StatusCode::FORBIDDEN, super::commands::CREW_COMMAND_REFUSAL),
+                Ok(resolved) if resolved.transport_bound => {
+                    return refuse(StatusCode::FORBIDDEN, "a crew's environment runs commands through command records, not calls")
+                }
                 Ok(resolved) => resolved.caller,
                 Err((status, message)) => return refuse(status, &message),
             }

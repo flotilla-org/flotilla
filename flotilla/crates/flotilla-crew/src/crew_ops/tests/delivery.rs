@@ -38,7 +38,7 @@ async fn resume_restores_work_until_credentials_are_staged() {
         )
         .await
         .expect("retry"),
-        ConvoyResumeOutcome::Queued { displaced: None, waiting: None }
+        ConvoyResumeOutcome::Queued { displaced: None }
     );
     let messages = surface.listed::<flotilla_resources::Message>().local("flotilla").await.expect("inbox");
     assert_eq!(messages.len(), 1);
@@ -78,7 +78,7 @@ fn queued_resume_replaces_and_withdraws_without_staging(tc: hegel::TestCase) {
                     let prompt = if operation == 0 { "first" } else { "second" };
                     assert_eq!(
                         crew.resume("flotilla", launch, prompt, None, None).await.expect("queue"),
-                        ConvoyResumeOutcome::Queued { displaced: expected.clone(), waiting: None }
+                        ConvoyResumeOutcome::Queued { displaced: expected.clone() }
                     );
                     expected = Some(prompt.to_string());
                 }
