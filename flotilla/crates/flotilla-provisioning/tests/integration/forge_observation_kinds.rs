@@ -1,4 +1,3 @@
-
 use flotilla_provisioning::stored::forge_observation::{self as stored};
 use flotilla_schema_sqlite::{schema_ddl, DdlMode, Store};
 

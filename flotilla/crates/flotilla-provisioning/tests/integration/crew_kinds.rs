@@ -4,7 +4,6 @@
 
 use std::collections::BTreeMap;
 
-
 use flotilla_provisioning::stored::{
     environment::Environment,
     process::{Process, ProcessKindTag, ProcessRequest},

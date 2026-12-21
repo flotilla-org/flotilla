@@ -1,7 +1,6 @@
 //! ManifestRoot's stored shape (#3824 layer 2c): a run of every edge through the store's log, read
 //! back. Its DDL, view and statement plans are `stored_schemas`'.
 
-
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,

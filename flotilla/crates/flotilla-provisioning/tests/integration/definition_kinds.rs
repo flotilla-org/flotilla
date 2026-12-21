@@ -2,8 +2,6 @@
 //! CredentialSpec, CredentialGrant, CrewDefaults, ImageLayer and WorkflowTemplate, through the
 //! generated tables' codec. Their DDL, view and statement plans are `stored_schemas`'.
 
-
-
 // Behaviour (#4981): a FleetDesignation's homes and people, each person with the Tender instances
 // that act for them, read back through the generated tables' codec as they were written: the same
 // homes, the same people with the same instances, in the tables' order. The generator spans no people and

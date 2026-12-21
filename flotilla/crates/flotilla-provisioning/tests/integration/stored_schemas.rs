@@ -80,12 +80,7 @@ const SCHEMAS: &[Schema] = &[
         identity_indexes: &[],
     },
     Schema { file: "host", title: "Host", registry: || stored::host::registry().expect("registry"), identity_indexes: &[] },
-    Schema {
-        file: "placement",
-        title: "Placement",
-        registry: || stored::placement::registry().expect("registry"),
-        identity_indexes: &[],
-    },
+    Schema { file: "placement", title: "Placement", registry: || stored::placement::registry().expect("registry"), identity_indexes: &[] },
     Schema {
         file: "standing_role",
         title: "StandingRole",

@@ -35,6 +35,6 @@ mod stored_kinds;
 mod stored_schemas;
 mod terminal_controller;
 mod terminal_records;
-mod vessel_controller;
 #[path = "../../../../tests/support/integration_modules.rs"]
 mod test_module_registration;
+mod vessel_controller;

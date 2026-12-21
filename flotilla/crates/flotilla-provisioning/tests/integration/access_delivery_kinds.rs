@@ -1,7 +1,6 @@
 //! The access layer's per-access status (#3964): AccessDelivery through the schema codec. Its DDL,
 //! view and statement plans are `stored_schemas`'; its code is pinned in `stored_kinds`.
 
-
 use flotilla_resources::{access_delivery, AccessDeliverySpec};
 
 // Behaviour (#3964, ADR 0047): an access delivery reads back as written, through the resource

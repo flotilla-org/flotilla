@@ -2,7 +2,6 @@
 //! generation stored. Their DDL, view and statement plans are `stored_schemas`'; their codes are
 //! pinned in `stored_kinds`.
 
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, TimeZone, Utc};
