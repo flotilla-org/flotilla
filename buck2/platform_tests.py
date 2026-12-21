@@ -169,7 +169,7 @@ def select(os_name, base):
     clippy = keep(compatible(RUST.format(" + ".join(pattern(e, members) for e in table["clippy"])))) if table["clippy"] else []
     build = keep(compatible(RUST.format(" + ".join(pattern(e, members) for e in table["build"])))) if table["build"] else []
     tests_query = " + ".join(pattern(e, members) for e in plain(table["test"]))
-    tests = keep(compatible(affected_tests.TESTS.format(tests_query))) if tests_query else []
+    tests = keep(compatible(affected_tests.RUST_TESTS.format(tests_query))) if tests_query else []
     filtered = []
     for entry in table["test"]:
         if isinstance(entry, tuple):
