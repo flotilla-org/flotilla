@@ -835,6 +835,7 @@ mod tests {
                 process: Some(flotilla_protocol::CallerProcess::builder().pid(42).uid(1000).build()),
                 crew: None,
                 host: None,
+                via: None,
             },
             claims: Default::default(),
             mounts: None,
@@ -926,6 +927,7 @@ mod tests {
                         process: None,
                         crew: None,
                         host: None,
+                        via: None,
                     },
                     state,
                     _registration: None,
@@ -1596,7 +1598,7 @@ mod tests {
     }
 
     fn user() -> CommandCaller {
-        CommandCaller { principal_ref: PrincipalRef::implicit_for_namespace("flotilla"), process: None, crew: None, host: None }
+        CommandCaller { principal_ref: PrincipalRef::implicit_for_namespace("flotilla"), process: None, crew: None, host: None, via: None }
     }
 
     fn step(description: String) -> DaemonEvent {

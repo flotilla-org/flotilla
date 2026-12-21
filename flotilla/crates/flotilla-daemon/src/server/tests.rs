@@ -740,7 +740,13 @@ async fn managed_hook_turns_update_attention_through_terminal_session() {
             .create(
                 "flotilla",
                 &InputMeta::builder().name(FLEET_DESIGNATION_NAME.into()).build(),
-                FleetDesignationSpec { fleet: Some("fleet".into()), project: "fleet".into(), image_cache: None },
+                FleetDesignationSpec {
+                    fleet: Some("fleet".into()),
+                    project: "fleet".into(),
+                    image_cache: None,
+                    homes: Vec::new(),
+                    people: Vec::new(),
+                },
             )
             .await
             .expect("fleet designation");
@@ -2171,6 +2177,7 @@ async fn environment_transport_refuses_other_convoy_and_host_commands() {
         process: Some(flotilla_protocol::CallerProcess::builder().pid(42).uid(1000).container("kernel-container".into()).build()),
         crew: None,
         host: None,
+        via: None,
     };
     let claims = std::collections::HashMap::from([
         ("FLOTILLA_NAMESPACE".into(), "flotilla".into()),
@@ -2638,6 +2645,7 @@ async fn host_direct_caller_keeps_crew_stall_and_promise() {
         process: Some(flotilla_protocol::CallerProcess::builder().pid(42).uid(1000).build()),
         crew: None,
         host: None,
+        via: None,
     };
     // A host-direct environment cannot establish container authority, even when realised under
     // the caller's container ID and its dedicated mount name matches.
@@ -2670,6 +2678,7 @@ async fn crew_commands_answer_on_acceptance_and_keyed_retries_run_once() {
         process: Some(flotilla_protocol::CallerProcess::builder().pid(42).uid(1000).build()),
         crew: None,
         host: None,
+        via: None,
     };
     let caller = super::caller::resolve_main_caller(&daemon, evidence, &placed_caller_claims(&daemon), None).await.unwrap().caller;
     let context = CrewCommandContext { crew_id: caller.crew.as_ref().map(|crew| crew.crew_id.clone()), ..Default::default() };
@@ -2730,6 +2739,7 @@ async fn legacy_mount_caller_keeps_working_until_vessel_ends() {
         process: Some(flotilla_protocol::CallerProcess::builder().pid(42).uid(1000).container("kernel-container".into()).build()),
         crew: None,
         host: None,
+        via: None,
     };
     let claims = placed_caller_claims(&daemon);
     let environment = EnvironmentId::new("placed-environment");
@@ -2786,6 +2796,7 @@ fn bound_caller_surface_cannot_replace_principal() {
         process: None,
         crew: None,
         host: None,
+        via: None,
     };
     for bound in [false, true] {
         let mut surface = flotilla_protocol::SurfaceDeclaration::focal_for_namespace("forged");

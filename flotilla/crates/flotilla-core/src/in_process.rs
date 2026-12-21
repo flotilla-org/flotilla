@@ -5653,8 +5653,13 @@ impl InProcessDaemon {
     }
 
     pub async fn execute_for_principal(&self, command: Command, principal_ref: Option<PrincipalRef>) -> Result<u64, String> {
-        let caller =
-            principal_ref.map(|principal_ref| flotilla_protocol::CommandCaller { principal_ref, process: None, crew: None, host: None });
+        let caller = principal_ref.map(|principal_ref| flotilla_protocol::CommandCaller {
+            principal_ref,
+            process: None,
+            crew: None,
+            host: None,
+            via: None,
+        });
         self.execute_for_caller(command, caller).await
     }
 

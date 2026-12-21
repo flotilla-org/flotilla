@@ -319,7 +319,8 @@ impl DaemonRuntime {
         // The main socket, published through Tender once the controllers start, and withdrawn by a clean stop.
         let front_door = options.tender_runtime.clone().zip(daemon_socket_path.clone()).map(|(runtime, socket)| {
             let tender = tender_link::TenderLink::new(runtime, runtime_health.clone());
-            Arc::new(front_door_publication::FrontDoorPublisher::new(tender, socket, fleet.clone(), daemon.node_id().to_string()))
+            let members = crate::fleet_members::FleetMembers::new(Arc::clone(&daemon));
+            Arc::new(front_door_publication::FrontDoorPublisher::new(tender, socket, fleet.clone(), daemon.node_id().to_string(), members))
         });
         // Every other home's log is followed through its front door, as this account's Tender binds it.
         let replication = matches!(options.tender_runtime, Some(Ok(_)))

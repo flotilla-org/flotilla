@@ -14,8 +14,8 @@ use flotilla_protocol::{AgentOverride, RepositoryKey};
 use flotilla_resources::{
     ConvoyEnsureSpec, CredentialConsumer, CredentialGrantSelector, CredentialGrantSpec, CredentialLifecycle,
     CredentialPlacementRequirements, CredentialSource, CredentialSpecSpec, CrewDefaultsSpec, DispatchWeightsSpec, FleetDesignationSpec,
-    ForgeKind, ForgeSpec, HostActionSelector, HostImageAction, ImageCacheBinding, ImageLayerSource, ImageLayerSpec, ImageLayerTier,
-    ImageSelection, LandingCredentialScope, RepositoryTrust, RoleDefinition, WorkflowTemplateSpec,
+    FleetPerson, ForgeKind, ForgeSpec, HostActionSelector, HostImageAction, ImageCacheBinding, ImageLayerSource, ImageLayerSpec,
+    ImageLayerTier, ImageSelection, LandingCredentialScope, RepositoryTrust, RoleDefinition, WorkflowTemplateSpec,
 };
 use flotilla_schema::{Frozen, KindRegistry, RegistryError, Stored, Text};
 
@@ -83,8 +83,14 @@ impl FleetDesignationDefinition {
             fleet: spec.fleet.as_deref().map(Text::from),
             project: Text::from(&spec.project),
             image_cache: spec.image_cache.clone(),
-            homes: BTreeSet::new(),
-            people: BTreeMap::new(),
+            homes: spec.homes.iter().map(Text::from).collect(),
+            people: spec
+                .people
+                .iter()
+                .map(|person| {
+                    (Text::from(&person.name), FleetPersonDefinition { instances: person.instances.iter().map(Text::from).collect() })
+                })
+                .collect(),
         }
     }
 
@@ -93,6 +99,15 @@ impl FleetDesignationDefinition {
             fleet: self.fleet.as_deref().map(String::from),
             project: self.project.to_string(),
             image_cache: self.image_cache.clone(),
+            homes: self.homes.iter().map(Text::to_string).collect(),
+            people: self
+                .people
+                .iter()
+                .map(|(name, person)| FleetPerson {
+                    name: name.to_string(),
+                    instances: person.instances.iter().map(Text::to_string).collect(),
+                })
+                .collect(),
         }
     }
 }

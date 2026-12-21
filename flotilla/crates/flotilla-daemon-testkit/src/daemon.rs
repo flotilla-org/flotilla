@@ -439,6 +439,17 @@ impl TestDaemon {
         b.bound_to_front_door_of(&a_instance).await;
     }
 
+    /// The account's Tender, as an operator reaches it with `tender` on this host: its identity,
+    /// its Trusted Group and its Bindings. The daemon must have been started with one.
+    pub fn account_tender(&self) -> &TestTender {
+        self.composition.tender.as_ref().expect("a TestDaemon started with Tender")
+    }
+
+    /// The daemon's main socket, which its front door publishes.
+    pub fn main_socket(&self) -> std::path::PathBuf {
+        self.dir.path().join("flotilla.sock")
+    }
+
     /// The home this daemon is: its node id, as another home names it.
     pub fn home(&self) -> String {
         self.daemon.node_id().to_string()

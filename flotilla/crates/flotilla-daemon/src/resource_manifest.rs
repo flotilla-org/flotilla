@@ -219,7 +219,13 @@ impl ResourceManifestReconciler {
                 .iter()
                 .filter(|document| document.get("kind").and_then(Value::as_str) == Some("FleetDesignation"))
                 .find_map(|document| match document.pointer("/spec/fleet").and_then(Value::as_str) {
-                    Some(named) if named == fleet => None,
+                    // A fleet's front door admits only its homes and people (#4981): a charter
+                    // naming no home would leave every host of the fleet unreachable.
+                    Some(named) if named == fleet => document
+                        .pointer("/spec/homes")
+                        .and_then(Value::as_array)
+                        .is_none_or(Vec::is_empty)
+                        .then(|| format!("{}: the charter's FleetDesignation for fleet `{fleet}` names no homes", path.display())),
                     Some(named) => Some(format!(
                         "{}: the charter's FleetDesignation names fleet `{named}`, and this host's fleet is `{fleet}`",
                         path.display()
@@ -1765,10 +1771,13 @@ mod tests {
             );
         };
 
-        for (fleet, refused) in
-            [("  fleet: b\n", "names fleet `b`, and this host's fleet is `a`"), ("", "names no fleet, and this host's fleet is `a`")]
-        {
-            write(&dir.path().join("fleet.yaml"), &designation(fleet));
+        let home = format!("  homes: [{}]\n", "a".repeat(64));
+        for (fleet, refused) in [
+            (format!("  fleet: b\n{home}"), "names fleet `b`, and this host's fleet is `a`"),
+            (home.clone(), "names no fleet, and this host's fleet is `a`"),
+            ("  fleet: a\n".to_owned(), "for fleet `a` names no homes"),
+        ] {
+            write(&dir.path().join("fleet.yaml"), &designation(&fleet));
             let error = reconciler.reconcile_once_for_test().await.expect_err("another fleet's charter is refused");
             assert!(error.contains("fleet.yaml") && error.contains(refused), "{error}");
             nothing_applied().await;
@@ -1777,7 +1786,7 @@ mod tests {
             assert_eq!(reported.lock().expect("reports").last(), Some(&Some(error)));
         }
 
-        write(&dir.path().join("fleet.yaml"), &designation("  fleet: a\n"));
+        write(&dir.path().join("fleet.yaml"), &designation(&format!("  fleet: a\n{home}")));
         // The designation itself names a Project this charter does not declare, which refuses that
         // document alone; the rest of the revision applies.
         reconciler.reconcile_once_for_test().await.expect("this fleet's charter applies");

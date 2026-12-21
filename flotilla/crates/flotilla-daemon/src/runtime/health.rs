@@ -185,7 +185,7 @@ impl RuntimeHealth {
                     HostCondition::builder()
                         .condition_type(FLEET_CONDITION_TYPE)
                         .value(ConditionValue::False)
-                        .reason("CharterOfAnotherFleet")
+                        .reason("FleetCharterRefused")
                         .message(message)
                         .observed_at(flotilla_resources::clock::now())
                         .blocks_readiness(false)

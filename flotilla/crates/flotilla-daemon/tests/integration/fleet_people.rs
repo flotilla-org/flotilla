@@ -1,0 +1,180 @@
+//! A fleet's designation lists its homes and its people, each person with the Tender instances
+//! that act for them (#4981). Each home's front door is published to them alone: a home calls and
+//! follows it as a host, a person through their own Binding acts as themselves, and any other
+//! instance of the account's Trusted Group is refused.
+
+use std::{path::PathBuf, time::Duration};
+
+use flotilla_client::SocketDaemon;
+use flotilla_daemon_api::daemon::DaemonHandle;
+use flotilla_daemon_testkit::{daemon::TestDaemon, daemon::NAMESPACE, tender::TestTender};
+use flotilla_dummy_fleet::catalog::{self, CrewMix, DUMMY_FULFILMENT_KIND};
+use flotilla_protocol::{
+    result_set::{front_door, front_door_publication_name},
+    Command, PrincipalRef,
+};
+use flotilla_resources::{
+    Convoy, FleetDesignation, FleetDesignationSpec, FleetPerson, ResourceObject, WorkflowTemplate, FLEET_DESIGNATION_NAME,
+};
+use tender_types::{
+    api::{Instance, PublishEndpoint},
+    paths::binding_path,
+    BindingState, Label, PublicationId, Scope,
+};
+
+use crate::logged;
+
+/// The fleet's designation as the dummy catalog writes it, listing `homes` and `people`.
+fn designation(homes: &[&Instance], people: &[(&str, &Instance)]) -> FleetDesignationSpec {
+    FleetDesignationSpec {
+        fleet: Some("lab".into()),
+        project: catalog::FLEET_PROJECT.into(),
+        image_cache: None,
+        homes: homes.iter().map(|home| home.fingerprint.0.clone()).collect(),
+        people: people
+            .iter()
+            .map(|(name, instance)| FleetPerson { name: (*name).to_owned(), instances: vec![instance.fingerprint.0.clone()] })
+            .collect(),
+    }
+}
+
+/// Where `tender` holds its Binding of `home`'s front door, once it is available, or `None` while
+/// it holds none.
+async fn front_door_binding(tender: &TestTender, home: &Instance) -> Option<PathBuf> {
+    let scope = Scope::instance(&home.fingerprint);
+    tender.bindings().await.into_iter().find_map(|binding| {
+        (binding.publication.scope == scope
+            && front_door(&binding.publication.name).is_some()
+            && matches!(binding.state, BindingState::Available { .. }))
+        .then_some(binding.local_endpoint)
+    })
+}
+
+/// Waits, in Tender's real time, until `tender`'s Binding of `home`'s door is as `bound` says.
+async fn until_bound(tender: &TestTender, home: &Instance, bound: bool) {
+    for _ in 0..600 {
+        if front_door_binding(tender, home).await.is_some() == bound {
+            return;
+        }
+        let _ = tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(50))).await;
+    }
+    panic!("the Binding of the front door never became {}", if bound { "available" } else { "gone" });
+}
+
+/// Where `tender` holds its Binding of `publication`, once that is available.
+async fn bound_to(tender: &TestTender, publication: &PublicationId) -> PathBuf {
+    for _ in 0..600 {
+        let bindings = tender.bindings().await;
+        if bindings.iter().any(|binding| binding.publication == *publication && matches!(binding.state, BindingState::Available { .. })) {
+            return binding_path(&tender.runtime, publication);
+        }
+        let _ = tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(50))).await;
+    }
+    panic!("no available Binding of {publication}");
+}
+
+/// How a client fares connecting at `socket` and starting a convoy: its refusal, if any.
+async fn refusal(socket: &std::path::Path) -> Option<String> {
+    // Tender relays the connection in its own real time: the runtime waits on it as its own work.
+    let _busy = rigging_process::busy::busy();
+    match SocketDaemon::connect(socket).await {
+        Ok(client) => client
+            .execute(Command::builder().action(catalog::dispatch("refused", CrewMix::Coder.workflow_name(), DUMMY_FULFILMENT_KIND)).build())
+            .await
+            .err(),
+        Err(refused) => Some(refused),
+    }
+}
+
+// Two homes, a person's instance and a stranger's, all in the first home's Trusted Group. The
+// stranger, bound to the door while no designation listed the fleet's members, loses its Binding
+// once one does, and reaching the main socket another way it is refused,
+// named; the person starts a convoy through their own Binding and is recorded as its starter; the
+// homes follow each other as before. A person taken out of `people` loses their Binding, and is
+// refused when they call again.
+#[tokio::test(start_paused = true)]
+async fn the_front_door_admits_the_fleets_homes_and_people_and_refuses_anyone_else() {
+    let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::INFO);
+    let _logs = tracing::dispatcher::set_default(&dispatch);
+    let first = TestDaemon::builder().settings("host_name = \"first\"\n").tender(true).start().await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let second = TestDaemon::builder().settings("host_name = \"second\"\n").tender(true).start().await;
+    TestDaemon::trust(&first, &second).await;
+    let dir = tempfile::tempdir_in("/tmp").expect("instances' directory");
+    let (person, stranger) = (TestTender::start(&dir.path().join("p")), TestTender::start(&dir.path().join("s")));
+    let (home, other_home) = (first.account_tender().identity().await, second.account_tender().identity().await);
+    let (studio, outsider) = (person.identity().await, stranger.identity().await);
+    first.account_tender().trust(&outsider, "outsider").await;
+    person.trust(&home, "first").await;
+    stranger.trust(&home, "first").await;
+    // A second publication of the main socket, to the whole Trusted Group: a way to it the
+    // designation does not govern.
+    let side_door = PublicationId { scope: Scope::instance(&home.fingerprint), name: "side-door".into() };
+    let published = PublishEndpoint {
+        id: side_door.clone(),
+        label: Label("side-door".into()),
+        display: String::new(),
+        endpoint: first.main_socket(),
+        audience: None,
+    };
+    first.account_tender().publish(&published).await;
+
+    let listed = designation(&[&home, &other_home], &[("james", &studio)]);
+    for daemon in [&first, &second] {
+        daemon.apply::<FleetDesignation>(FLEET_DESIGNATION_NAME, listed.clone()).await;
+    }
+    // Trusted before the designation listed anyone, the stranger was bound to the door; its
+    // Binding goes when the door is published to the fleet's members.
+    until_bound(&stranger, &home, false).await;
+    // Trusted only now, the person's first Binding is of the door as it is now published.
+    first.account_tender().trust(&studio, "studio").await;
+    until_bound(&person, &home, true).await;
+    let door = binding_path(
+        &stranger.runtime,
+        &PublicationId { scope: Scope::instance(&home.fingerprint), name: front_door_publication_name("lab", &first.home()) },
+    );
+    assert!(refusal(&door).await.is_some(), "the stranger reached the door without a Binding");
+    let side = bound_to(&stranger, &side_door).await;
+    let refused = refusal(&side).await.expect("the stranger is refused at the main socket");
+    assert!(refused.contains(&outsider.fingerprint.0), "the refusal names the stranger's instance: {refused}");
+
+    let through = front_door_binding(&person, &home).await.expect("the person's Binding");
+    let client = {
+        let _busy = rigging_process::busy::busy();
+        let client = SocketDaemon::connect(&through).await.expect("the person connects through their Binding");
+        client
+            .execute(
+                Command::builder().action(catalog::dispatch("for-james", CrewMix::Coder.workflow_name(), DUMMY_FULFILMENT_KIND)).build(),
+            )
+            .await
+            .expect("the person starts a convoy");
+        client
+    };
+    let started = first.wait("james's convoy", |convoy: &ResourceObject<Convoy>| convoy.spec.role == "for-james").await;
+    assert_eq!(started.spec.dispatching_principal_ref, PrincipalRef { namespace: NAMESPACE.into(), name: "james".into() });
+    // The connection's spans and the command's record name the person and the instance.
+    logged(&logs, &["tender_caller{caller=james via studio}", "dispatch_execute", "caller_label=james via studio"]).await;
+    second.wait("the person's convoy followed", |convoy: &ResourceObject<Convoy>| convoy.spec.role == "for-james").await;
+    second.apply::<WorkflowTemplate>("written-at-second", CrewMix::Coder.workflow(0)).await;
+    first
+        .wait("the other home's template followed", |template: &ResourceObject<WorkflowTemplate>| {
+            template.metadata.name == "written-at-second"
+        })
+        .await;
+    drop(client);
+    // One change to the fleet's members, one new publication of the door: the door stays as it is
+    // while they do.
+    let republished = format!(
+        "withdrew the front door to publish it to the fleet's members as they now are publication=tender/{}:{}",
+        home.fingerprint.0,
+        front_door_publication_name("lab", &first.home())
+    );
+    assert_eq!(logs.lines().iter().filter(|line| line.contains(&republished)).count(), 1, "{}", logs.text());
+
+    first.apply::<FleetDesignation>(FLEET_DESIGNATION_NAME, designation(&[&home, &other_home], &[])).await;
+    until_bound(&person, &home, false).await;
+    assert!(refusal(&through).await.is_some(), "a person taken out of the fleet called through their old Binding");
+    let person_side = bound_to(&person, &side_door).await;
+    let refused = refusal(&person_side).await.expect("the removed person is refused at the main socket");
+    assert!(refused.contains(&studio.fingerprint.0), "the refusal names the person's instance: {refused}");
+}

@@ -239,7 +239,13 @@ impl CatalogDocument {
 pub fn documents(forge_service_url: &str, host_ref: &str, long_runner_turns: u32) -> Result<Vec<CatalogDocument>, String> {
     // Fleet identity and charter Project are declared independently; the
     // engine path resolves fleet roles from the replicated fleet identity.
-    let designation = FleetDesignationSpec { fleet: Some("lab".into()), project: FLEET_PROJECT.into(), image_cache: None };
+    let designation = FleetDesignationSpec {
+        fleet: Some("lab".into()),
+        project: FLEET_PROJECT.into(),
+        image_cache: None,
+        homes: Vec::new(),
+        people: Vec::new(),
+    };
     let forge = forge(forge_service_url);
     // A dispatched repository is tracked first; admission reads its resolved default branch.
     let repository = repository(&forge)?;

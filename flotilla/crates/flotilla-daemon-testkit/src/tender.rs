@@ -5,8 +5,12 @@ use std::{path::PathBuf, thread::JoinHandle};
 
 use flotilla_provider_runtime::{ChannelLabel, HttpClient, ReqwestHttpClient};
 use tender::daemon::{Daemon, Paths};
-use tender_types::api::{
-    BindingEntry, Instance, PeerRoute, PublicationEntry, PublicationList, TrustedInstance, BINDINGS, IDENTITY, PUBLICATIONS, TRUSTED,
+use tender_types::{
+    api::{
+        BindingEntry, Instance, PeerRoute, PublicationEntry, PublicationList, PublishEndpoint, TrustedInstance, BINDINGS, IDENTITY,
+        PUBLICATIONS, PUBLISH, TRUSTED,
+    },
+    Publication,
 };
 use tokio::sync::oneshot;
 
@@ -41,6 +45,16 @@ impl TestTender {
     pub async fn publications(&self) -> Vec<PublicationEntry> {
         let listing: PublicationList = self.control(reqwest::Method::GET, PUBLICATIONS, None).await;
         listing.publications
+    }
+
+    /// Its Bindings, as its control API lists them.
+    pub async fn bindings(&self) -> Vec<BindingEntry> {
+        self.control(reqwest::Method::GET, BINDINGS, None).await
+    }
+
+    /// Publishes `request` under this instance's own scope, as `tender publish` does.
+    pub async fn publish(&self, request: &PublishEndpoint) -> Publication {
+        self.control(reqwest::Method::POST, PUBLISH, Some(serde_json::to_vec(request).expect("publication"))).await
     }
 
     /// The instance, as its control API names it.

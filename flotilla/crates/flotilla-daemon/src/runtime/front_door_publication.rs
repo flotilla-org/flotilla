@@ -1,7 +1,8 @@
 //! flotillad's HTTP front door, the main socket the one router serves, published through the
-//! Tender instance of the account this daemon runs as, under that instance's own scope. A viewer
-//! in the Trusted Group gets a Binding to it. A caller relayed through the Binding is the host
-//! whose instance Tender names, never the user.
+//! Tender instance of the account this daemon runs as, under that instance's own scope. Its
+//! audience is the fleet's homes and every person's instances, as the designation lists them
+//! (#4981): only they get a Binding to it, and a change to them publishes it again to the new
+//! audience. A caller relayed through the Binding is who the designation says its instance is.
 //!
 //! A pass compares the socket with this instance's publication as Tender lists it, so a Tender
 //! restart (which withdraws every API publication under a new epoch) is answered by publishing
@@ -10,10 +11,11 @@
 //! clean stop does, and the retired names of its door: the bare `flotilla/http`, and its home's
 //! `flotilla/http/<home>` from before the name carried the fleet (#4980).
 
-use std::{path::PathBuf, sync::Arc};
+use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
 
 use flotilla_protocol::result_set::{front_door_publication_name, FRONT_DOOR_PUBLICATION_LABEL, FRONT_DOOR_PUBLICATION_NAME};
 use flotilla_store::load_metrics::{attributed, caller};
+use futures::StreamExt;
 use tender_types::{api::PublishEndpoint, Availability, Label, PublicationId};
 use tokio::{
     sync::{mpsc, Mutex},
@@ -22,6 +24,7 @@ use tokio::{
 use tracing::{info, warn};
 
 use super::{tender_link::TenderLink, ProcessComponent};
+use crate::fleet_members::FleetMembers;
 
 pub(super) struct FrontDoorPublisher {
     tender: TenderLink,
@@ -31,16 +34,19 @@ pub(super) struct FrontDoorPublisher {
     /// serves (this host's node id): together they name the publication.
     fleet: String,
     home: String,
+    /// The fleet's members, whom the door is published to.
+    members: FleetMembers,
     /// Set by a clean stop, which withdraws the door; held across a pass, so none publishes after.
     stopped: Mutex<bool>,
 }
 
 impl FrontDoorPublisher {
-    pub(super) fn new(tender: TenderLink, socket: PathBuf, fleet: String, home: String) -> Self {
-        Self { tender, socket, fleet, home, stopped: Mutex::new(false) }
+    pub(super) fn new(tender: TenderLink, socket: PathBuf, fleet: String, home: String, members: FleetMembers) -> Self {
+        Self { tender, socket, fleet, home, members, stopped: Mutex::new(false) }
     }
 
-    /// Publish the socket unless this instance already publishes exactly it.
+    /// Publish the socket to the fleet's members unless this instance already publishes exactly
+    /// that.
     pub(super) async fn pass(&self) {
         let stopped = self.stopped.lock().await;
         if *stopped {
@@ -71,15 +77,46 @@ impl FrontDoorPublisher {
                 }
             }
         }
+        let audience = match self.members.audience().await {
+            Ok(audience) => audience,
+            Err(reason) => return warn!(publication = %id, %reason, "the HTTP front door's audience is unknown; retrying when it changes"),
+        };
+        // Tender narrows a requested audience to the Trusted Group: the door is published as it
+        // should be when what it holds is that narrowing. Whether Tender counts this instance, which
+        // a home's designation lists, is its own affair: the comparison leaves it out.
+        let own = instance.owner();
+        let reaches = match &audience {
+            None => None,
+            Some(requested) => match control.trusted().await {
+                Ok(trusted) => Some(
+                    trusted
+                        .into_iter()
+                        .map(|member| member.fingerprint)
+                        .filter(|member| requested.contains(member) && Some(member) != own.as_ref())
+                        .collect::<BTreeSet<_>>(),
+                ),
+                Err(error) => return warn!(publication = %id, %error, "listing the Trusted Group failed; retrying when Tender changes"),
+            },
+        };
         let held = listing
             .publications
             .into_iter()
             .find(|entry| entry.publication.id == id && entry.publication.availability != Availability::Withdrawn)
-            .and_then(|entry| entry.endpoint);
+            .and_then(|entry| {
+                let held = entry.publication.audience.into_iter().filter(|member| Some(member) != own.as_ref()).collect::<BTreeSet<_>>();
+                Some((entry.endpoint?, held))
+            });
         match held {
-            Some(published) if published == self.socket => return,
+            Some((published, held)) if published == self.socket && reaches.as_ref().is_none_or(|reaches| *reaches == held) => return,
+            // Tender keeps a live publication's audience: a new one replaces it by withdrawal.
+            Some((published, _)) if published == self.socket => match control.withdraw(&id).await {
+                Ok(()) => info!(publication = %id, "withdrew the front door to publish it to the fleet's members as they now are"),
+                Err(error) => {
+                    return warn!(publication = %id, %error, "withdrawing the front door for its new audience failed; retrying next pass");
+                }
+            },
             // Tender keeps a live publication's socket: a new one replaces it by withdrawal.
-            Some(earlier) => match control.withdraw(&id).await {
+            Some((earlier, _)) => match control.withdraw(&id).await {
                 Ok(()) => info!(publication = %id, earlier = %earlier.display(), "withdrew the front door's earlier socket"),
                 Err(error) => {
                     return warn!(publication = %id, %error, "withdrawing the front door's earlier socket failed; retrying next pass");
@@ -92,7 +129,7 @@ impl FrontDoorPublisher {
             label: Label(FRONT_DOOR_PUBLICATION_LABEL.to_owned()),
             display: "flotillad HTTP front door".to_owned(),
             endpoint: self.socket.clone(),
-            audience: None,
+            audience,
         };
         match control.publish(&request).await {
             Ok(publication) => {
@@ -125,10 +162,25 @@ impl FrontDoorPublisher {
         }
     }
 
-    /// Passes once, then again at each change to Tender's control socket, until the task is aborted.
+    /// Passes once, then again at each change to Tender's control socket or to the fleet's
+    /// designation, until the task is aborted.
     pub(super) async fn follow(&self) {
         let (wake, mut woken) = mpsc::unbounded_channel();
-        let mut watch = self.tender.watch(wake);
+        let mut watch = self.tender.watch(wake.clone());
+        let designation = match self.members.changes().await {
+            Ok(mut changes) => Some(tokio::spawn(async move {
+                while changes.next().await.is_some() {
+                    if wake.send(()).is_err() {
+                        return;
+                    }
+                }
+            })),
+            Err(reason) => {
+                warn!(%reason, "the HTTP front door does not follow the fleet's members; it follows Tender alone");
+                None
+            }
+        };
+        let _designation = designation.map(AbortOnDrop);
         loop {
             if let Some(watch) = watch.as_mut() {
                 watch.arm();
@@ -139,6 +191,14 @@ impl FrontDoorPublisher {
             }
             while woken.try_recv().is_ok() {}
         }
+    }
+}
+
+struct AbortOnDrop(JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 
