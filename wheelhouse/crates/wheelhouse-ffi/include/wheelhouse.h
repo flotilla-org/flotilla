@@ -2017,9 +2017,6 @@ typedef struct {
   uint32_t kind;
   WheelhouseText label;
   WheelhouseText detail;
-  // A workflow's template; empty for the project's own, and for a local
-  // kind.
-  WheelhouseText workflow;
 } WheelhousePickerEntry;
 
 // A workflow start's choices; an empty text leaves one to the project's
@@ -2040,6 +2037,9 @@ typedef struct {
   // Empty: flotilla takes the brief cut short.
   WheelhouseText title;
   WheelhousePickerChoices choices;
+  // Called (if not NULL) from another thread when flotilla refuses the
+  // start, so the host asks again.
+  void (*wake)(void);
 } WheelhousePickerStart;
 
 // A node's Container role, kind and status, and a Tool Run's summary, as a
@@ -3842,6 +3842,13 @@ uint32_t wheelhouse_picker_started_published(WheelhouseCore *h, WheelhouseWorksp
 uint32_t wheelhouse_picker_started_convoy(WheelhouseCore *h,
                                           WheelhouseWorkspaceId workspace,
                                           WheelhouseText *out);
+
+// Why flotilla refused the last start the picker in `workspace` made,
+// borrowed until the next call; 0 if it didn't. Asked each frame a picker
+// shows: it allocates nothing.
+uint32_t wheelhouse_picker_start_refusal(WheelhouseCore *h,
+                                         WheelhouseWorkspaceId workspace,
+                                         WheelhouseText *out);
 
 // Open UTF-8 markdown under 4 GiB; free it with wheelhouse_rich_text_free.
 // NULL with an error on invalid input (a NULL pointer with a length, or 4

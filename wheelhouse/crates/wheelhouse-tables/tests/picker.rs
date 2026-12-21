@@ -44,10 +44,6 @@ fn a_started_convoy_takes_over_from_the_pickers_workspace_once_published() {
     assert!(argv.windows(2).any(|pair| pair == ["--title", "Picker chat"]), "{argv:?}");
     assert_eq!(fleet.sidebar.started_convoy(workspace), Some(format!("project:wheelhouse/convoy:{name}").as_str()));
     assert!(fleet.sidebar.dispatch(Action::StartConvoy { workspace, start: conversation(None) }).is_err(), "one start per picker");
-    let memory = fleet.sidebar.picker_memory();
-    let project = Origin::Project("wheelhouse".into());
-    assert_eq!(memory.opening_kind(&project), Kind::Workflow(Some("interactive-single".into())), "the project's next picker opens on it");
-    assert_eq!(memory.choices("wheelhouse", Some("interactive-single")), conversation(None).choices);
 
     assert!(!fleet.sidebar.started_convoy_published(workspace));
     assert!(fleet.sidebar.dispatch(Action::AdoptStartedConvoy { workspace }).is_err(), "nothing to hand on to yet");
@@ -66,6 +62,35 @@ fn a_started_convoy_takes_over_from_the_pickers_workspace_once_published() {
         other => panic!("expected the picker closed and the convoy's workspace opened: {other:?}"),
     }
     assert_eq!(fleet.sidebar.started_convoy(workspace), None);
+    let memory = fleet.sidebar.picker_memory();
+    let project = Origin::Project("wheelhouse".into());
+    assert_eq!(memory.opening_kind(&project), Kind::Workflow(Some("interactive-single".into())), "the project's next picker opens on it");
+    assert_eq!(memory.choices("wheelhouse", Some("interactive-single")), conversation(None).choices);
+}
+
+/// A start flotilla refuses (its command fails) stops the wait: the picker
+/// takes back its name and says why, nothing is remembered, and it can
+/// start again.
+#[test]
+fn a_start_flotilla_refuses_hands_the_picker_back_with_the_reason() {
+    let mut fleet = crewed();
+    let workspace = picker(&mut fleet);
+    let refused = ConvoyStart { choices: Choices { surface: Some("agentview".into()), ..Choices::default() }, ..conversation(None) };
+    fleet.sidebar.dispatch(Action::StartConvoy { workspace, start: refused }).unwrap();
+    assert_ne!(fleet.sidebar.overlay(workspace).unwrap().name.as_deref(), Some("New…"), "it waits under the convoy's name");
+
+    let reason = "error: invalid value 'agentview' for '--surface <SURFACE>'";
+    fleet.sidebar.convoy_start_refused(workspace, reason.into());
+    assert_eq!(fleet.sidebar.started_convoy(workspace), None, "it no longer waits");
+    assert_eq!(fleet.sidebar.start_refusal(workspace), Some(reason));
+    assert_eq!(fleet.sidebar.overlay(workspace).unwrap().name.as_deref(), Some("New…"));
+    let memory = fleet.sidebar.picker_memory();
+    assert_eq!(memory.opening_kind(&Origin::Project("wheelhouse".into())), Kind::Workflow(None), "a refused start isn't remembered");
+    assert_eq!(memory.choices("wheelhouse", Some("interactive-single")), Choices::default());
+
+    fleet.sidebar.dispatch(Action::StartConvoy { workspace, start: conversation(None) }).unwrap();
+    assert!(fleet.sidebar.started_convoy(workspace).is_some(), "changed, it starts again");
+    assert_eq!(fleet.sidebar.start_refusal(workspace), None);
 }
 
 /// A workflow starts from a message; a refused start changes nothing.

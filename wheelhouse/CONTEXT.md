@@ -124,7 +124,7 @@ The domain entity a **Workspace** represents, such as a project or convoy. A **V
 _Avoid_: Workspace ID, target reference, selected view
 
 **Picker**:
-What `+` opens: a subjectless **Workspace** whose one **View** chooses what to start in it, a workspace, a terminal or a conversation (a workflow's convoy). A local kind is made in the picker's own **Workspace**; a started convoy's own **Workspace** replaces it once flotilla publishes the convoy. Left without starting anything, it closes.
+What `+` opens: a subjectless **Workspace** whose one **View** chooses what to start in it, a workspace, a terminal or a conversation (a workflow's convoy). A local kind is made in the picker's own **Workspace**; a started convoy's own **Workspace** replaces it once flotilla publishes the convoy, and only then are the start's kind and choices remembered; a start flotilla refuses hands the picker back with the reason. Left without starting anything, it closes.
 _Avoid_: New workspace dialog, launcher
 
 **Runtime Instance**:

@@ -756,11 +756,21 @@ pub unsafe extern "C" fn wheelhouse_apply_intent(
 /// Applies `intent`: its commands run, its other effects wait for
 /// wheelhouse_effects_take, and its request ID goes to `request_out`.
 pub(crate) unsafe fn apply(h: &mut WheelhouseCore, intent: Intent, request_out: *mut u64) -> Result<(), String> {
+    apply_reporting(h, intent, request_out, |_| {})
+}
+
+/// [`apply`], with its commands' failures handed to `failed` as well.
+pub(crate) unsafe fn apply_reporting(
+    h: &mut WheelhouseCore,
+    intent: Intent,
+    request_out: *mut u64,
+    failed: impl Fn(String) + Clone + Send + 'static,
+) -> Result<(), String> {
     match h.sidebar.apply_intent(intent) {
         IntentReceipt::Accepted { request, effects } => {
             for effect in effects {
                 match effect {
-                    HostEffect::RunCommand { argv } => spawn_detached(&argv)?,
+                    HostEffect::RunCommand { argv } => spawn_reporting(&argv, failed.clone())?,
                     other => h.effects.push(other),
                 }
             }

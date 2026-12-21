@@ -87,7 +87,7 @@ pub struct Choices {
 
 /// What the picker remembers, a local preference: the kind last started
 /// from each group or project, and each project's and workflow's last
-/// choices. The host keeps it as JSON.
+/// choices. It is kept in the dashboard record.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Memory {
     #[serde(default)]
@@ -97,14 +97,6 @@ pub struct Memory {
 }
 
 impl Memory {
-    pub fn from_json(json: &str) -> Self {
-        serde_json::from_str(json).unwrap_or_default()
-    }
-
-    pub fn to_json(&self) -> String {
-        serde_json::to_string(self).expect("memory serializes")
-    }
-
     /// The kind the picker opens on from `origin`: the last one started
     /// there; the first time, Terminal in a local group and the project's
     /// workflow in a project (Robert, 2026-12-21).
@@ -155,11 +147,8 @@ pub struct ConvoyStart {
 }
 
 impl ConvoyStart {
-    /// Refuses a start Start can't make: no project, or no message.
+    /// Refuses a start Start can't make: one with no message.
     pub fn validate(&self) -> Result<(), String> {
-        if self.project.trim().is_empty() {
-            return Err("a start needs a project".into());
-        }
         if self.brief.trim().is_empty() {
             return Err("a workflow starts from a message".into());
         }
@@ -233,7 +222,7 @@ mod tests {
         assert_eq!(memory.opening_kind(&project), Kind::Workflow(None), "a project opens on its own workflow");
         memory.started(&project, &Kind::Workflow(Some("interactive-single".into())), Some(&Choices::default()));
         memory.started(&group, &Kind::Workspace, None);
-        let memory = Memory::from_json(&memory.to_json());
+        let memory: Memory = serde_json::from_str(&serde_json::to_string(&memory).unwrap()).unwrap();
         assert_eq!(memory.opening_kind(&project), Kind::Workflow(Some("interactive-single".into())));
         assert_eq!(memory.opening_kind(&group), Kind::Workspace);
         assert_eq!(memory.opening_kind(&Origin::Group("other".into())), Kind::Terminal, "each group remembers its own");
@@ -248,7 +237,6 @@ mod tests {
         assert_eq!(memory.choices("flotilla", Some("interactive-single")), chosen);
         assert_eq!(memory.choices("flotilla", Some("task")), Choices::default(), "another workflow keeps the dispatch defaults");
         assert_eq!(memory.choices("wheelhouse", Some("interactive-single")), Choices::default(), "another project too");
-        assert_eq!(Memory::from_json("not json"), Memory::default(), "a damaged preference is forgotten");
     }
 
     #[test]

@@ -72,6 +72,7 @@ fn a_pickers_frame_allocates_nothing() {
             let mut convoy = MaybeUninit::<Text>::zeroed();
             assert_eq!(wheelhouse_picker_started_convoy(h, workspace, convoy.as_mut_ptr()), 0);
             assert_eq!(wheelhouse_picker_started_published(h, workspace), 0);
+            assert_eq!(wheelhouse_picker_start_refusal(h, workspace, convoy.as_mut_ptr()), 0);
         };
         // The entries are built on first ask, once.
         frame();

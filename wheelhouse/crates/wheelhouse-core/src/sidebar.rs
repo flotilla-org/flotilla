@@ -11,7 +11,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::item_actions::{Best, Opening};
-use crate::picker::{self, ConvoyStart};
+use crate::picker::{self, Choices, ConvoyStart};
 use crate::wait::{SlotWait, WaitReason};
 
 use crate::{
@@ -395,6 +395,17 @@ enum Pending {
     Materialize(EntityRef, MaterializeLatentRequest),
 }
 
+/// A convoy a picker started: its address, what to remember once flotilla
+/// publishes it, and the name to take back if flotilla refuses it.
+#[derive(Debug, Clone)]
+struct Starting {
+    address: String,
+    origin: picker::Origin,
+    kind: picker::Kind,
+    choices: Choices,
+    user_name: Option<String>,
+}
+
 #[derive(Default)]
 pub struct Sidebar {
     state: ControllerState,
@@ -435,9 +446,11 @@ pub struct Sidebar {
     subscriptions: BTreeMap<SubscriptionId, Subscription>,
     next_subscription: u64,
     next_intent: u64,
-    /// Each picker workspace that started a convoy, and the convoy's
-    /// address, until flotilla publishes it.
-    starting: BTreeMap<WorkspaceId, String>,
+    /// Each picker workspace that started a convoy, until flotilla
+    /// publishes the convoy or refuses the start.
+    starting: BTreeMap<WorkspaceId, Starting>,
+    /// Why flotilla refused a picker's last start, until it starts again.
+    start_refusals: BTreeMap<WorkspaceId, String>,
     /// What the picker remembers, kept in the dashboard record.
     picker: picker::Memory,
 }
@@ -1003,11 +1016,38 @@ impl Sidebar {
         let origin = self.picker_origin(id)?;
         let name = start.name(&id.to_bytes());
         let label = start.title.clone().filter(|title| !title.trim().is_empty()).unwrap_or_else(|| format!("Starting {name}"));
+        let user_name = self.workspace(id)?.overlay(None).name;
         self.with_workspace(id, |record, clock, _, _| Ok::<_, String>(record.set_name(clock, Some(label))))?;
-        self.starting.insert(id, start.address(&name));
-        self.picker.started(&origin, &picker::Kind::Workflow(start.workflow.clone()), Some(&start.choices));
+        // Remembered only once flotilla publishes it: a refused start's
+        // choices would refuse the next one too.
+        let starting = Starting {
+            address: start.address(&name),
+            origin,
+            kind: picker::Kind::Workflow(start.workflow.clone()),
+            choices: start.choices.clone(),
+            user_name,
+        };
+        self.starting.insert(id, starting);
+        self.start_refusals.remove(&id);
         self.invalidate();
         Ok(vec![HostEffect::RunCommand { argv: start.argv(&name) }])
+    }
+
+    /// Flotilla refused the start the picker in `workspace` made: it stops
+    /// waiting, takes back its name, and says why, so the start can be
+    /// changed and made again.
+    pub fn convoy_start_refused(&mut self, workspace: WorkspaceId, reason: String) {
+        let Some(starting) = self.starting.remove(&workspace) else { return };
+        // A workspace closed meanwhile has no name to take back.
+        let _ = self.with_workspace(workspace, |record, clock, _, _| Ok::<_, String>(record.set_name(clock, starting.user_name)));
+        self.start_refusals.insert(workspace, reason);
+        self.invalidate();
+    }
+
+    /// Why flotilla refused the last start the picker in `workspace` made.
+    /// A host asks each frame the picker shows; it allocates nothing.
+    pub fn start_refusal(&self, workspace: WorkspaceId) -> Option<&str> {
+        self.start_refusals.get(&workspace).map(String::as_str)
     }
 
     /// Where the picker in `workspace` was opened: its Workspace Home.
@@ -1039,21 +1079,24 @@ impl Sidebar {
     /// The address of the convoy the picker in `workspace` started, while
     /// it waits for it.
     pub fn started_convoy(&self, workspace: WorkspaceId) -> Option<&str> {
-        self.starting.get(&workspace).map(String::as_str)
+        self.starting.get(&workspace).map(|starting| starting.address.as_str())
     }
 
     /// Whether the convoy the picker in `workspace` started is published,
     /// so [`Intent::AdoptStartedConvoy`] would hand it on. A host asks each
     /// frame the picker waits; it allocates nothing.
     pub fn started_convoy_published(&self, workspace: WorkspaceId) -> bool {
-        self.starting.get(&workspace).is_some_and(|address| self.state.published_entity("convoy", address).is_some())
+        self.starting.get(&workspace).is_some_and(|starting| self.state.published_entity("convoy", &starting.address).is_some())
     }
 
     fn adopt_started_convoy(&mut self, id: WorkspaceId) -> Result<Vec<HostEffect>, String> {
-        let address = self.starting.get(&id).ok_or_else(|| format!("workspace {id} started no convoy"))?;
+        let address = &self.starting.get(&id).ok_or_else(|| format!("workspace {id} started no convoy"))?.address;
         let convoy = self.state.published_entity("convoy", address).ok_or_else(|| format!("{address} isn't published yet"))?;
         let mut effects = self.close_workspace(id, false)?;
-        self.starting.remove(&id);
+        if let Some(starting) = self.starting.remove(&id) {
+            self.picker.started(&starting.origin, &starting.kind, Some(&starting.choices));
+        }
+        self.start_refusals.remove(&id);
         effects.retain(|effect| !matches!(effect, HostEffect::ShowWorkspace { .. }));
         effects.extend(self.open(convoy, Opening::OwnWorkspace)?);
         Ok(effects)

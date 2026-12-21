@@ -21,6 +21,7 @@ struct UIShell_Picker
   CFG_ID window;
   UIShell_WorkspaceId id;
   B32 make;
+  B32 waiting;                      // for a convoy it started
   U64 entry;
   U8 text[1024];                    // its message: what a local kind makes, or a draft when left
   U64 size;
@@ -145,6 +146,7 @@ uishell_picker_tick(void)
       if(picker->make) { uishell_picker_make(window, owner, state, picker); done = 1; }
       else if(wheelhouse_picker_started_convoy(state->core, workspace, &convoy))
       {
+        picker->waiting = 1;
         if(wheelhouse_picker_started_published(state->core, workspace))
         {
           WheelhouseIntent intent = {.kind = WHEELHOUSE_INTENT_ADOPT_STARTED_CONVOY, .workspace_id = workspace};
@@ -152,6 +154,8 @@ uishell_picker_tick(void)
           done = 1;
         }
       }
+      // Refused: the composer comes back with its reason.
+      else if(picker->waiting) { picker->waiting = 0; rd_request_frame(); }
       else if(!uishell_picker_selected(window, picker->id))
       {
         UIShell_PickerDraft *draft = picker->size ? uishell_picker_draft(picker->window, 1) : 0;
@@ -307,7 +311,10 @@ WH_VIEW_UI_FUNCTION_DEF(picker)
         UI_TagF(ready ? "" : "weak") { button = ui_button(verb); }
         start = ready && (ui_clicked(button) || start);
       }
+      WheelhouseText refused = {0};
       if(v->refusal_size) UI_TagF("bad") { ui_label(str8(v->refusal, v->refusal_size)); }
+      else if(wheelhouse_picker_start_refusal(core, workspace, &refused))
+        UI_TagF("bad") { ui_label(uishell_sidebar_string(refused)); }
     }
   }
   if(picker && !picker->make)
@@ -337,6 +344,7 @@ WH_VIEW_UI_FUNCTION_DEF(picker)
         .placement = uishell_sidebar_text(uishell_picker_text(v, UIShell_PickerField_Placement)),
         .surface = uishell_sidebar_text(uishell_picker_text(v, UIShell_PickerField_Surface)),
       },
+      .wake = wm_send_wakeup_event,
     };
     char *error = 0;
     U64 receipt = 0;

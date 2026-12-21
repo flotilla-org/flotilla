@@ -19,9 +19,6 @@ pub struct PickerEntryView {
     pub kind: u32,
     pub label: Text,
     pub detail: Text,
-    /// A workflow's template; empty for the project's own, and for a local
-    /// kind.
-    pub workflow: Text,
 }
 
 fn entries() -> &'static [picker::Entry] {
@@ -43,17 +40,12 @@ pub extern "C" fn wheelhouse_picker_entry_count() -> usize {
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_picker_entry(index: usize, out: *mut PickerEntryView) -> u32 {
     let (Ok(entry), Some(out)) = (entry(index), out.as_mut()) else { return 0 };
-    let (kind, workflow) = match &entry.kind {
-        Kind::Workspace => (WHEELHOUSE_PICKER_WORKSPACE, ""),
-        Kind::Terminal => (WHEELHOUSE_PICKER_TERMINAL, ""),
-        Kind::Workflow(workflow) => (WHEELHOUSE_PICKER_WORKFLOW, workflow.as_deref().unwrap_or("")),
+    let kind = match &entry.kind {
+        Kind::Workspace => WHEELHOUSE_PICKER_WORKSPACE,
+        Kind::Terminal => WHEELHOUSE_PICKER_TERMINAL,
+        Kind::Workflow(_) => WHEELHOUSE_PICKER_WORKFLOW,
     };
-    *out = PickerEntryView {
-        kind,
-        label: Text::borrowed(entry.label),
-        detail: Text::borrowed(entry.detail),
-        workflow: Text::borrowed(workflow),
-    };
+    *out = PickerEntryView { kind, label: Text::borrowed(entry.label), detail: Text::borrowed(entry.detail) };
     1
 }
 
@@ -158,6 +150,9 @@ pub struct PickerStartView {
     /// Empty: flotilla takes the brief cut short.
     pub title: Text,
     pub choices: PickerChoicesView,
+    /// Called (if not NULL) from another thread when flotilla refuses the
+    /// start, so the host asks again.
+    pub wake: Option<extern "C" fn()>,
 }
 
 /// Start a convoy from the picker (Intent::StartConvoy), running `flotilla
@@ -189,7 +184,17 @@ pub unsafe extern "C" fn wheelhouse_picker_start_convoy(
                 },
             },
         };
-        Ok(stream::apply(h, intent, request_out))
+        // Its command's failure comes back as the start's refusal.
+        let (failures, wake) = (h.start_failures.clone(), start.wake);
+        let report = move |reason: String| {
+            // Its first line: the rest (usage hints) went to stderr.
+            let reason = reason.lines().next().unwrap_or_default().to_owned();
+            failures.lock().unwrap_or_else(|e| e.into_inner()).push((workspace, reason));
+            if let Some(wake) = wake {
+                wake();
+            }
+        };
+        Ok(stream::apply_reporting(h, intent, request_out, report))
     });
     stream::receipt(result, error_out)
 }
@@ -208,9 +213,35 @@ pub unsafe extern "C" fn wheelhouse_picker_started_published(h: *mut WheelhouseC
 pub unsafe extern "C" fn wheelhouse_picker_started_convoy(h: *mut WheelhouseCore, workspace: WorkspaceIdView, out: *mut Text) -> u32 {
     // Asked each frame a picker shows: none started allocates no error.
     run(h, ptr::null_mut(), |h| {
+        take_start_failures(h);
         let Some(address) = h.sidebar.started_convoy(workspace.into()) else { return Ok(false) };
         if let Some(out) = out.as_mut() {
             *out = Text::borrowed(address);
+        }
+        Ok(true)
+    })
+    .unwrap_or(false) as u32
+}
+
+/// Hands the core each start whose command failed. With none, it allocates
+/// nothing.
+fn take_start_failures(h: &mut WheelhouseCore) {
+    let failed = std::mem::take(&mut *h.start_failures.lock().unwrap_or_else(|e| e.into_inner()));
+    for (workspace, reason) in failed {
+        h.sidebar.convoy_start_refused(workspace, reason);
+    }
+}
+
+/// Why flotilla refused the last start the picker in `workspace` made,
+/// borrowed until the next call; 0 if it didn't. Asked each frame a picker
+/// shows: it allocates nothing.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_picker_start_refusal(h: *mut WheelhouseCore, workspace: WorkspaceIdView, out: *mut Text) -> u32 {
+    run(h, ptr::null_mut(), |h| {
+        take_start_failures(h);
+        let Some(reason) = h.sidebar.start_refusal(workspace.into()) else { return Ok(false) };
+        if let Some(out) = out.as_mut() {
+            *out = Text::borrowed(reason);
         }
         Ok(true)
     })

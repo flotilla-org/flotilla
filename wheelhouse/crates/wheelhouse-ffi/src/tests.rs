@@ -2053,3 +2053,18 @@ fn no_two_cores_share_an_identity() {
         wheelhouse_destroy(b);
     }
 }
+
+/// A detached command's failure reaches its caller as what it said on
+/// stderr, which is how flotilla's refusal of a picker's start comes back.
+#[cfg(unix)]
+#[test]
+fn a_detached_commands_failure_reports_its_stderr() {
+    let (sent, failed) = std::sync::mpsc::channel();
+    let argv: Vec<String> = ["sh", "-c", "echo 'error: refused' >&2; exit 2"].map(String::from).into();
+    spawn_reporting(&argv, move |reason| sent.send(reason).unwrap()).unwrap();
+    assert_eq!(failed.recv_timeout(std::time::Duration::from_secs(10)).unwrap(), "error: refused");
+
+    let (sent, failed) = std::sync::mpsc::channel();
+    spawn_reporting(&["true".to_owned()], move |reason| sent.send(reason).unwrap()).unwrap();
+    assert!(failed.recv_timeout(std::time::Duration::from_secs(10)).is_err(), "a success reports nothing");
+}
