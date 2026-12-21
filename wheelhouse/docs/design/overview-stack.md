@@ -54,6 +54,7 @@ the preceding row, starting from `combined` at `13d74ec`.
 | evidence | `11954a9` | Plan and comparison notes through the camera trial |
 | footer | `06d6550` | Independent width for the world readout and camera control |
 | limit | `d702826` | Worker hold and capacity checks, same tree as `7036727` |
+| startup | `16accbf` | Early label interaction through first GPU image |
 
 The evidence tree equals the integrated `0182ef7` tree. Check with
 `git diff --exit-code 11954a9 0182ef7`. The receiver cut passed
@@ -73,8 +74,69 @@ same workspaces. Against combined `b7a80ac`, 15 of 16 captures matched.
 The cold Scatter launch spent 1.639 seconds building pipelines and
 missed the first keyboard walk. Its second opening passed. A repeat
 spent 34 ms building pipelines and all eight Scatter frames matched.
-Readiness during a cold launch remains open. Keep that first failure
-when comparing the two builds.
+Keep that failure when comparing the two builds. The
+[startup follow-up](#navigation-during-pipeline-compilation) tests navigation
+through the same interval with an injected delay.
+
+### Navigation during pipeline compilation
+
+The first worker job used to wait for all Metal pipelines before it
+could respond. The optional Mac renderer now starts compilation on a
+helper thread. The render worker can pose the scene and return a label
+snapshot over its bounded reply channel in the meantime. The shell
+shows “Preparing 3D…” and uses the usual captions, keyboard navigation
+and accessible marks. Arrow keys act on visible labels. No input is
+queued for a future layout.
+
+The provisional and displayed snapshots have different lifetimes.
+Changing the source, extent, branch, mode or provider invalidates a
+mismatched projection. Only a displayed image permits a ray pick or
+counts as a provider commit. Once compilation finishes, the same stage
+makes a full upload, even if it can reuse the last pose. Subsequent
+updates use the ordinary patch rules. Flat views keep their native
+fallback during pipeline setup.
+
+Run from `wheelhouse/` with the signed optional build and a fresh output root.
+
+```sh
+python3 -B tools/prism-overview/verify-startup.py "$out/startup"
+python3 -B tools/prism-overview/verify-startup-click.py "$out/pointer"
+python3 -B tools/prism-overview/verify-linked.py "$out/pressure" --source-hz 15 --pressure
+```
+
+Signed Wheelhouse `b46fdf014ff4` and bridge `c690866f0622` ran the
+fourth-pass fixture, opening the overview on step 210. The delayed
+case adds 1.6 seconds to pipeline setup only in the isolated benchmark.
+Times below are shell steps measured by the placement walk.
+
+| View | First mark, ordinary / delayed | First image, ordinary / delayed | Matched whole-window checkpoints |
+|---|---|---|---|
+| 3D Scatter | 212 / 212 | 216 / 378 | 8 of 8 |
+| Islands | 213 / 212 | 217 / 378 | 8 of 8 |
+
+A separate ordinary run matched all 16 complete checkpoints from
+before the change. The startup cut passed Buck and header regeneration,
+40 adapter tests including Metal, 63 overview core tests (one ignored)
+and five bridge tests.
+
+The three keys on steps 240, 250 and 260 visited the same occurrences.
+Focus held through step 419. Both subsequent descents opened the same
+workspace as their control. Those captures compare the complete views
+after handoff. They do not claim visual equivalence while only the
+labels are visible. The separate Expedition pointer trial clicks a
+platform visible in the control and absent during startup. That click
+has no effect during setup. Its visible caption enters the group.
+
+Two initial regressions were caught by the linked replay. Storing early
+labels as a displayed image suppressed the first CPU commit in the log.
+Omitting tracing during preparation then made the first shared pose look
+like a reuse without an advance. Separate snapshots and one projection
+function now keep both records accurate. The unchanged pressure check
+matched all 16 captures. During 14 texture retries the peer advanced
+three times. Both windows recovered from loss of the worker and a fresh
+click dispatched once. This tests synthetic host input and completed
+draws. Device acquisition, physical input, system accessibility delivery
+and monitor presentation latency remain separate checks.
 
 ### Regrouping and terrain lifetime
 

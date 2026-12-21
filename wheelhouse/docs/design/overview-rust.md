@@ -82,14 +82,24 @@ presentation. At press remember its target and generation. At release
 validate identity and membership, then dispatch once or cancel. Never
 reinterpret a held press on a replacement that inherited its coordinates.
 
+While the first pipelines compile, the same worker can present a
+[caption-only projection](overview-stack.md#navigation-during-pipeline-compilation)
+in the native shell. It uses the same pose, labels and visibility tests.
+Only a visible label can receive a click at this stage. A mesh hit
+requires the first displayed texture. The first upload must include the
+complete mesh even when the CPU pose has stopped changing. A caption
+snapshot grants neither a GPU lease nor a renderer commit.
+
 Exercise this with an intentionally delayed worker, independently of CPU
 load. Enter a subgroup during approach, hold while the layout changes,
 remove the subject, switch renderer and release. Repeat with an unchanged
 target and with a duplicate occurrence under another parent. Record
 requested and presented frame IDs, branch, target and dispatch on both
 edges. Keep the mid-motion test alongside a settled test. A longer sleep
-would hide the problem. The trial missed a label once during compilation.
-A repeated run succeeded. This is a risk to investigate, not a diagnosis.
+would hide the problem. The first cold trial missed a label. The signed
+[startup replay](overview-stack.md#navigation-during-pipeline-compilation)
+now exercises a delayed first image and checks label identity across
+the handoff. Earlier delays during device acquisition remain untested.
 
 ### A saved view should survive a renderer change
 
