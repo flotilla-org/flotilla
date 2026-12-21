@@ -220,6 +220,9 @@ impl DaemonRuntime {
             Ok(_) => Some(daemon_config.fleet()?.to_owned()),
             Err(_) => daemon_config.fleet.clone(),
         };
+        if let Some(named) = &named_fleet {
+            daemon.set_fleet_name(named.clone())?;
+        }
         let fleet = named_fleet.clone().unwrap_or_default();
         daemon.install_owner_calls(Arc::new(front_door_call::FrontDoorCalls::new(
             &daemon,

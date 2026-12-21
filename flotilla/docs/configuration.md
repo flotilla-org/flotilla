@@ -15,7 +15,10 @@ missing. A fleet's name is letters, digits, `.`, `_` and `-`. `fleet-install` wr
 The host's front door is published through Tender as `flotilla/http/<fleet>/<home>`, and the
 host follows and calls only its own fleet's doors. One Tender may trust hosts of several
 fleets: Tender says who may connect, and the fleet is flotilla's boundary on top. A Binding of
-another fleet's door is ignored, with one `debug` line naming that fleet. A charter whose
+another fleet's door is ignored, with one `debug` line naming that fleet. Each host names its
+fleet on the requests it makes of another host's door (the `flotilla-fleet` header), and a home
+refuses replication and command calls from a host that names another fleet, naming both, so a
+door reached another way does not federate two fleets either. A charter whose
 `FleetDesignation` names another fleet, or none, is refused whole before anything is applied:
 its ManifestRoot names both fleets as its source failure, which the host reports among its
 degraded conditions until a revision names this host's fleet. A charter whose designation names

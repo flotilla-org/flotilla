@@ -900,6 +900,10 @@ pub const FRONT_DOOR_PUBLICATION_LABEL: &str = "http";
 /// serves, as [`front_door_publication_name`] makes it.
 pub const FRONT_DOOR_PUBLICATION_NAME: &str = "flotilla/http";
 
+/// The HTTP header a host's request at another host's front door names its fleet in (#4980). A
+/// home refuses a caller that names another fleet than its own.
+pub const FLEET_HEADER: &str = "flotilla-fleet";
+
 /// The name of the front door publication of `home`, the node id of the daemon it serves, in
 /// `fleet` (#4980): `flotilla/http/<fleet>/<home>`. The name is an identifier Tender carries to
 /// every Binding of it, so another host finds the door of a home, and its fleet, from its Bindings

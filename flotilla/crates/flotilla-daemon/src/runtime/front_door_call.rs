@@ -14,7 +14,7 @@ use flotilla_core::in_process::InProcessDaemon;
 use flotilla_core::owner_calls::{Called, OwnerCalls};
 use flotilla_protocol::{
     call::{CallEvent, CommandCall},
-    result_set::front_door_home,
+    result_set::{front_door_home, FLEET_HEADER},
     versions::{Interface, HEADER},
 };
 use http_body_util::BodyExt;
@@ -61,7 +61,7 @@ impl OwnerCalls for FrontDoorCalls {
             Ok(door) => door,
             Err(reason) => return Called::Unreachable(reason),
         };
-        match run(&door, &call, progress).await {
+        match run(&door, &call, daemon.fleet_name(), progress).await {
             Ok(called) => called,
             Err(reason) => Called::Unreachable(format!("{}: {reason}", door_of(&named, home))),
         }
@@ -72,9 +72,10 @@ impl OwnerCalls for FrontDoorCalls {
     }
 }
 
-/// Makes `call` at the front door whose local endpoint is `door`, following its progress until
-/// its outcome. `Err` is a call that was never answered: the door could not be reached.
-async fn run(door: &Path, call: &CommandCall, progress: &mut (dyn FnMut(CallEvent) + Send)) -> Result<Called, String> {
+/// Makes `call` at the front door whose local endpoint is `door`, stating this host's `fleet`,
+/// following its progress until its outcome. `Err` is a call that was never answered: the door
+/// could not be reached.
+async fn run(door: &Path, call: &CommandCall, fleet: Option<&str>, progress: &mut (dyn FnMut(CallEvent) + Send)) -> Result<Called, String> {
     let body = Encoding::Cbor.encode(call)?;
     let stream = flotilla_transport::traffic::connect_unix(door).await.map_err(|error| error.to_string())?;
     let (mut sender, connection) =
@@ -85,6 +86,9 @@ async fn run(door: &Path, call: &CommandCall, progress: &mut (dyn FnMut(CallEven
     // The caller's trace continues at the home.
     for (name, value) in flotilla_tracing::inject() {
         request = request.header(name, value);
+    }
+    if let Some(fleet) = fleet {
+        request = request.header(FLEET_HEADER, fleet);
     }
     let request = request
         .header(hyper::header::HOST, "flotilla.local")

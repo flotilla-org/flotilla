@@ -74,19 +74,22 @@ impl From<&str> for Unanswered {
     }
 }
 
-/// A GET of `target` at the front door whose local endpoint is `door`, once its head is answered
-/// with success; a refusal is the door's message, with the wait it asks for.
-async fn get(door: &Path, target: &str) -> Result<hyper::Response<hyper::body::Incoming>, Unanswered> {
+/// A GET of `target` at the front door whose local endpoint is `door`, stating this host's
+/// `fleet`, once its head is answered with success; a refusal is the door's message, with the wait
+/// it asks for.
+async fn get(door: &Path, target: &str, fleet: Option<&str>) -> Result<hyper::Response<hyper::body::Incoming>, Unanswered> {
     let request = async {
         let stream = flotilla_transport::traffic::connect_unix(door).await.map_err(|error| format!("its front door: {error}"))?;
         let (mut sender, connection) =
             hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream)).await.map_err(|error| error.to_string())?;
         tokio::spawn(connection);
-        let request = hyper::Request::get(target)
+        let mut request = hyper::Request::get(target)
             .header(hyper::header::HOST, "flotilla.local")
-            .header(flotilla_protocol::versions::HEADER, Interface::Hosts.range().to_string())
-            .body(http_body_util::Empty::<Bytes>::new())
-            .map_err(|error| error.to_string())?;
+            .header(flotilla_protocol::versions::HEADER, Interface::Hosts.range().to_string());
+        if let Some(fleet) = fleet {
+            request = request.header(flotilla_protocol::result_set::FLEET_HEADER, fleet);
+        }
+        let request = request.body(http_body_util::Empty::<Bytes>::new()).map_err(|error| error.to_string())?;
         sender.send_request(request).await.map_err(|error| error.to_string())
     };
     let response = tokio::time::timeout(IO_DEADLINE, request).await.map_err(|_| "its front door did not answer".to_owned())??;
@@ -132,6 +135,7 @@ pub async fn read_record(
     service: Arc<Service>,
     identity: flotilla_schema::Identity,
     door: &Path,
+    fleet: Option<&str>,
     now: impl Fn() -> Timestamp,
 ) -> Result<stream::ReadResult, String> {
     let lookup = identity.clone();
@@ -157,7 +161,7 @@ pub async fn read_record(
     );
     // The home may answer through another process (Tender): its answer is the runtime's own work.
     let _busy = rigging_process::busy::busy();
-    let mut body = get(door, &target).await.map_err(|unanswered| unanswered.message)?.into_body();
+    let mut body = get(door, &target, fleet).await.map_err(|unanswered| unanswered.message)?.into_body();
     let mut bytes = Vec::new();
     while let Some(chunk) = chunk(&mut body).await? {
         if bytes.len().saturating_add(chunk.len()) > HEADER_LEN + FRAMING.limits.max_message {
@@ -195,6 +199,8 @@ struct DoorReads {
     service: Arc<Service>,
     followed: Weak<Mutex<Followed>>,
     clock: Arc<dyn flotilla_resources::Clock>,
+    /// This host's fleet, which each read states.
+    fleet: Option<String>,
 }
 
 #[async_trait::async_trait]
@@ -208,7 +214,11 @@ impl flotilla_engine_messages::ports::HomeReads for DoorReads {
         for (home, door) in doors {
             let identity = flotilla_schema::Identity { kind, name: name.to_owned(), home: home.clone() };
             let clock = Arc::clone(&self.clock);
-            match read_record(Arc::clone(&self.service), identity, &door, move || Timestamp::from_datetime(&clock.now())).await {
+            match read_record(Arc::clone(&self.service), identity, &door, self.fleet.as_deref(), move || {
+                Timestamp::from_datetime(&clock.now())
+            })
+            .await
+            {
                 Ok(read) if read.value.is_some() => return Ok(Some(read)),
                 Ok(_) => {}
                 Err(error) => unreachable.push(format!("{home}: {error}")),
@@ -238,7 +248,12 @@ impl Replication {
     /// Following nothing yet; a record missing here is read at the homes it comes to follow.
     pub fn new(daemon: Arc<InProcessDaemon>, holds: StreamHolds, metrics: Arc<ReplicationLoadMetrics>) -> Self {
         let followed = Arc::new(Mutex::new(Followed::new()));
-        let reads = DoorReads { service: daemon.decided_store(), followed: Arc::downgrade(&followed), clock: daemon.clock_for_scenarios() };
+        let reads = DoorReads {
+            service: daemon.decided_store(),
+            followed: Arc::downgrade(&followed),
+            clock: daemon.clock_for_scenarios(),
+            fleet: daemon.fleet_name().map(str::to_owned),
+        };
         if let Err(error) = daemon.message_primitives().install_home_reads(Arc::new(reads)) {
             debug!(%error, "engine home reads already installed");
         }
@@ -378,7 +393,7 @@ async fn follow(daemon: Arc<InProcessDaemon>, home: String, door: PathBuf, holds
     let mut failures: u32 = 0;
     loop {
         holds.released(&home).await;
-        let result = round(Arc::clone(&service), &home, &door, &holds).await;
+        let result = round(Arc::clone(&service), &home, &door, &holds, daemon.fleet_name()).await;
         count(&metrics, &result);
         let wait = match &result {
             Ok(_) => Duration::ZERO,
@@ -402,7 +417,13 @@ async fn follow(daemon: Arc<InProcessDaemon>, home: String, door: PathBuf, holds
 }
 
 /// One round of `home`'s log through its front door at `door`, staged on disk and installed.
-pub(super) async fn round(service: Arc<Service>, home: &str, door: &Path, holds: &StreamHolds) -> Result<Round, Unanswered> {
+pub(super) async fn round(
+    service: Arc<Service>,
+    home: &str,
+    door: &Path,
+    holds: &StreamHolds,
+    fleet: Option<&str>,
+) -> Result<Round, Unanswered> {
     let after =
         service.has_watermark(home).then(|| service.watermark(home)).transpose().map_err(|e| e.to_string())?.map(|mark| mark.home_seq);
     let target = match after {
@@ -412,7 +433,7 @@ pub(super) async fn round(service: Arc<Service>, home: &str, door: &Path, holds:
     let response = {
         // The home may answer through another process (Tender): its answer is the runtime's own work.
         let _busy = rigging_process::busy::busy();
-        get(door, &target).await?
+        get(door, &target, fleet).await?
     };
     // Stage a complete round on disk before acquiring the writer. This keeps frame memory
     // bounded and preserves atomic snapshot install without holding a lock over network waits.
