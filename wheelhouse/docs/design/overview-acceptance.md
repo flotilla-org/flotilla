@@ -2,6 +2,11 @@
 
 Working acceptance plan for [Wheelhouse #976](https://github.com/flotilla-org/wheelhouse/issues/976). Coordinate the picker and Adjust with that issue's existing owners. Use the [original prototype](presentations-prototype.html) as a behavioural reference. Record deliberate differences. A green structure test says nothing about the appearance or usability of a view.
 
+Use the [current status and integration order](overview-stack.md#current-base)
+before repeating these checks. This page preserves the original acceptance
+criteria. Follow [Wheelhouse](overview-rust.md#review-sequence) and
+[Prism](prism-engine.md#suggested-engine-prs) for the remaining work.
+
 ## Run the grouping comparison
 
 From wheelhouse with Chrome, uv and the workspace Rust toolchain installed, run
@@ -17,7 +22,7 @@ The original default parent-path trial matched 103 items. The six terminals have
 ## Review in small changes
 
 1. **Binnacle membership and ordering.** Review the two changes separately. Preserve existing level behaviour. Check first, mixed, copies, hidden children, page boundaries and reverse order. The new enum variant affects exhaustive Rust matches. Review downstream consumers before merging.
-2. **Real source and selection.** After the lazy and resolved-frame work lands, use stable IDs and explicit facts from the live subject source. Record missing facts. Test a terminal with both a host parent and a project. Use Binnacle membership to locate focus in closed groups. Keep occurrence paths distinct from activation IDs. Regroup, back out, then activate the original workspace.
+2. **Real source and selection.** With the upstream lazy and resolved-frame changes, use stable IDs and explicit facts from the live subject source. Record missing facts. Test a terminal with both a host parent and a project. Use Binnacle membership to locate focus in closed groups. Keep occurrence paths distinct from activation IDs. Regroup, back out, then activate the original workspace.
 3. **Recursive layout.** Consume Groups or Members at each depth. Page only visible branches. Preserve counts, attention and order under collapse, resize and navigation. Exercise one, two and three levels, multiple placements, empty results and budget pressure. Check the idle allocation test and actual frame costs.
 4. **Profiles and inspector.** Use the existing Binnacle layout ladder where it applies. Keep Structure independent. For each scope show resolved values, inherited source, local edits and an explicit way back to inherited settings. Change a group, a member layout and a single item. Prove siblings stay unchanged. Save as, update, reset and reopen. Inspect a copied item from both paths. Preserve selection, stable controls and keyboard navigation.
 5. **Native presentation review.** Capture Rows, Grid, Index, Wall, Globe, Bubbles and Scatter with matching population and camera. Include nested member layouts, readable detail thresholds, real previews, attention, opening, back, focus and inspector. Compare a sparse and dense scene. Distinguish physical touch tests from synthetic replay. Keep the standard renderer accessible.
@@ -35,4 +40,8 @@ The six named cases read the trial's [saved book](../../crates/wheelhouse-core/e
 
 Resolve a book when the presentation or source schema changes. The caller supplies categorical field keys and the source order key. Binnacle owns the resulting query, paging and focus lookup. The profile resolver returns layout fields and their provenance separately. Only replace a previous resolution on success.
 
-This checkpoint does not change the native window. Live facts, instance persistence by occurrence path, invalid document recovery in the host and comparison with the displayed frame remain to be verified.
+The source fixture alone cannot certify the native window. Later signed
+runs cover [same-process saves and membership changes](overview-stack.md#same-process-windows-and-changing-membership)
+and [preservation of unknown definitions](overview-stack.md#saved-definitions-across-different-clients).
+Keep invalid document recovery, live facts and occurrence identity through
+a renderer switch in the native checklist.

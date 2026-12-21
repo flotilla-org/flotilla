@@ -1,6 +1,6 @@
 # Move overview decisions into Rust
 
-See the [integration log](overview-stack.md) for current stack bases, signed replay evidence and remaining gaps.
+[Current base and review order](overview-stack.md#current-base) · [Phase status](#review-sequence) · [Acceptance checks](overview-acceptance.md)
 
 Proposal for [Wheelhouse #976](https://github.com/flotilla-org/wheelhouse/issues/976). This is the landing order for the [overview scene](overview-scene.md) and the [Prism engine plan](prism-engine.md). The working trial lives on a separate branch. Main can accept the first steps without shipping a GPU dependency.
 
@@ -12,21 +12,22 @@ This test should pass with the native controls, scripted inputs and later touch 
 
 ## What to integrate first
 
-Snapshot taken against Flotilla main `c068b70` on 21 December 2026. Recheck the PR heads before starting a dependent change.
+Land the Binnacle and portable controller line independently of the engine.
+Join them at the optional host. The [review rehearsal](overview-stack.md#reassembly-rehearsal-on-a2707ae)
+records the extracted commits. Follow the [new base checks](overview-stack.md#current-base)
+before submitting them. These status labels describe branch evidence only.
 
-| Work | Disposition |
-|---|---|
-| [Binnacle #4948](https://github.com/flotilla-org/flotilla/pull/4948) and [Wheelhouse #4952](https://github.com/flotilla-org/flotilla/pull/4952) | Already landed as `e231779` and `247635b`. Start from these versions. |
-| [Lazy groups #4955](https://github.com/flotilla-org/flotilla/pull/4955) and [resolved Item View frame #4973](https://github.com/flotilla-org/flotilla/pull/4973) | Both landed as `d0ca149` and `dc23312`. The integration stack reconciles the frame squash at `5de3d36`. Keep the upstream frame and budget intact when cutting reviews. |
-| Binnacle [membership](https://github.com/flotilla-org/flotilla/commit/f1cf400) and [category ordering](https://github.com/flotilla-org/flotilla/commit/883a1cb) | The stack carries `190a782` and `f276f9a` in that order. Compare against the latest Binnacle before submitting. Keep the 186 grouping comparisons independent of renderer choice. |
-| [Fourth-pass comparison](https://github.com/flotilla-org/flotilla/commit/318f86d) and [spatial trial](https://github.com/flotilla-org/flotilla/commit/2a103f7) | Use as evidence and sources of small patches. A trial-to-main merge simulation reported ten conflicts including both grouping and allocation tests. Preserve the trial as a runnable reference. |
-| Tide native publication | Review demand, grant lifetime and revocation with the Jackstay and Wheelhouse owners. No dependency for the controller. Keep the private launcher and C publisher experimental. |
+Already upstream are [grouping](https://github.com/flotilla-org/flotilla/pull/4948),
+[Wheelhouse integration](https://github.com/flotilla-org/flotilla/pull/4952),
+[lazy groups](https://github.com/flotilla-org/flotilla/pull/4955) and the
+[resolved frame](https://github.com/flotilla-org/flotilla/pull/4973).
+Keep the upstream budget and frame. Exclude their earlier trial equivalents.
+Review the two additional Binnacle changes separately for membership and
+category order. Keep the private Tide launcher out of this line.
 
-Review the individual changes against their intended parents. Squashed commits have different identities on main. Use patch comparisons and behaviour tests before taking any code. Check `git merge-tree --write-tree origin/main <trial>` in a clean checkout. Re-run on the planned PR base. A clean merge alone proves no semantic compatibility.
+## Ownership after the Rust migration
 
-## Remove the round trip
-
-The [trial shell](https://github.com/flotilla-org/flotilla/blob/2a103f7/wheelhouse/native/src/uishell/uishell_world.c) rebuilds parent links, interprets status strings and packs tiles after Rust has already resolved membership. The [overview FFI](https://github.com/flotilla-org/flotilla/blob/2a103f7/wheelhouse/crates/wheelhouse-ffi/src/overview.rs) also materialises arrays for native consumers. The [Rust adapter](https://github.com/flotilla-org/flotilla/blob/2a103f7/wheelhouse/tools/prism-overview/src/native.rs) then takes another owned copy. Caption searches can cross the ABI once per candidate.
+The original [trial shell](https://github.com/flotilla-org/flotilla/blob/2a103f7/wheelhouse/native/src/uishell/uishell_world.c) rebuilds parent links, interprets status strings and packs tiles after Rust has already resolved membership. The [overview FFI](https://github.com/flotilla-org/flotilla/blob/2a103f7/wheelhouse/crates/wheelhouse-ffi/src/overview.rs) also materialises arrays for native consumers. The [Rust adapter](https://github.com/flotilla-org/flotilla/blob/2a103f7/wheelhouse/tools/prism-overview/src/native.rs) then takes another owned copy. Caption searches can cross the ABI once per candidate.
 
 ```mermaid
 flowchart LR
@@ -46,7 +47,13 @@ flowchart LR
   P -->|leased texture| N
 ```
 
-**Linkage matters.** The trial builds wheelhouse-ffi and prism-overview as separate dynamic libraries. Put the adapter behind an optional Rust dependency composed into the same library as the Wheelhouse owner. Keep the controller host-independent and the GPU dependency out of wheelhouse-core. The adapter depends on a read model, never on wheelhouse-ffi. Keep a single C facade for the host. Do not pass Rust references, trait objects or allocator ownership between independently compiled libraries. If a separate producer becomes necessary, agree an explicit versioned representation.
+The stack now connects the spatial adapter directly to Rust in wheelhouse-ffi.
+[Panel and summary projection](overview-stack.md#panel-and-summary-migration)
+also moved forward. The shell still owns widgets, measured labels, gestures,
+Metal atlas composition and final panel hit testing.
+
+**Linkage matters.** Keep the adapter as an optional Rust dependency inside
+the same library as the Wheelhouse owner. Keep the controller host-independent and the GPU dependency out of wheelhouse-core. The adapter depends on a read model, never on wheelhouse-ffi. Keep a single C facade for the host. Do not pass Rust references, trait objects or allocator ownership between independently compiled libraries. If a separate producer becomes necessary, agree an explicit versioned representation.
 
 **Ownership matters.** Borrow the resolved layout on the owning thread. Freeze only the data the worker needs, retaining shared immutable buffers between updates. Never enqueue a borrowed text pointer, a C arena slice or a live core handle. Keep the existing native frame for consumers that still need it. Remove its redundant construction from the spatial path after measuring the remaining consumers.
 
@@ -101,19 +108,39 @@ start a remote process or grant terminal access.
 
 ## Review sequence
 
-Each row is a reviewable behaviour change. Split by subsystem when needed. Keep the working path selectable until the replacement passes its comparison.
-
-| PR | Scope and dependencies | Acceptance |
+| Phase | Evidence on the stack | Remaining acceptance work |
 |---|---|---|
-| W0 | Reproduce the trial and upstream fixtures. Record exact revisions, profiles, screenshots, interactions and costs. Can start now. | Compare repeated membership, lazy opening and allocation counts. Include default builds without Prism. |
-| W1 | Land missing Binnacle capabilities independently. Reconcile the source and frame contracts above. | Ordered groups, membership lookup, repeated placements, paging and budget tests pass without a Wheelhouse-specific grouping algorithm. |
-| W2 | Port profile documents and resolution onto the upstream frame. Keep UI changes separate. | Six reference queries agree. Save, reload, revert, local override and a new document with unfamiliar nesting work. Invalid profiles keep the previous usable state. |
-| W3 | Extract one typed Rust snapshot from W2. Compare with the existing adapter in the trial. | Same identities, order, measurements, validity, visibility, status and child layouts. No new per-item ABI calls. Account for idle and busy allocations. |
-| W4 | Move navigation, inspection, camera targets and hit reconciliation into a Rust controller. | Drive the opening scenario without a GPU. Cover drag cancellation, removed targets, a layout swap during flight and two windows with different profiles. |
-| W5 | Join W3 and W4 to the optional engine intake. Keep the native shell and old rendering routes. | Replay Expedition and Orrery in signed Wheelhouse. Verify same visible selection, labels, inspector scope, Up and activation at the displayed pose. |
-| W6 | Migrate remaining Flat, Globe, Wall and summary callers individually. Remove superseded translations only after parity. | Verify the two substitution checks above plus live preview, keyboard focus, reduced motion, accessibility, resize, fallback, selection and performance per route. Document any intentional difference. |
+| W0 · Baselines established | Fourth-pass HTML, native ordinary and optional builds, signed replay scripts and camera fixtures exist. | Refresh on the new base. Retain sparse and dense views, backing scale, title-bar differences, input traces and costs. |
+| W1 · Binnacle cut tested | 67 grouping tests and [186 fixture comparisons](overview-acceptance.md#run-the-grouping-comparison) passed. | Check downstream exhaustive enum matches. Verify live project and host facts, missing values, repeated copies and closed-group focus lookup. |
+| W2 · Documents working | Six profiles, nested edits, copy, update, revert, restart, conflicting same-process saves and preservation of unfamiliar layouts passed scoped trials. | Exercise malformed document recovery and two windows with different capabilities. Show inherited values and local overrides without changing siblings. Cross-process editing and idle-window updates remain separate. |
+| W3 · Direct spatial path working | Rust supplies the worker snapshot. Shared payloads replaced the inline tile array. Panel demand and drawing share a projection. | Trace remaining caption lookups and native copies. Check occurrence IDs, ordering, measurements and allocations across ordinary and optional builds before deleting any translation. |
+| W4 · Controller working, timing open | Per-window camera, branch removal and reparenting, drag cancellation and reduced motion have coverage. | Run the delayed press and release test above. Verify stale and duplicate targets during provider replacement, with two windows and independent clocks. |
+| W5 · Optional host tested | The signed host cut matched the complete stack in [40 spatial frames](overview-stack.md#spatial-parity-at-the-host-cut). Expedition and Orrery exercise nested layouts. | Restore feature checks on the new base. Repeat the full tree, world and fourth-pass suites on one revision. Test loss and return of optional rendering without rewriting the saved layout. |
+| W6 · Route migration partial | Panel projection, summary marks, world navigation, keyboard and AccessKit actions have signed fixture coverage. | Close the route checklist below before retiring each old path. |
 
-The controller can be developed against fixtures while the frame PRs move. Engine intake, benchmarks and host API research can proceed alongside it. W5 is the first join. An iOS port, toolkit rewrite, GPU backend decision and general plugin loader are separate decisions.
+### Remaining route checks
+
+* **Rows, Grid and live previews.** Reproduce the [48-terminal resize](overview-stack.md#live-terminal-demand)
+  through 1540 × 980, 900 × 600, 1200 × 800 and back. Distinguish deliberate
+  chips from stale previews. Check final markers, release, idle and the
+  existing 50 ms active-frame budget. Repeat the 16-terminal outliers.
+* **Flat, Wall and Globe.** Trace demand, hit testing, keyboard focus,
+  clipping and occlusion against the same displayed placements. Include a
+  hidden selection. Decide whether to reveal or move focus explicitly.
+* **Index, Bubbles, Cost vs revenue, Scatter and Islands.** Check repeated
+  occurrences, descent, Up, collapsed branches, removal and selected labels
+  across resize. The earlier test took a new directional step at each size.
+  It did not prove continuous focus. Exercise the adapter's 512-entry and
+  2048-pixel limits on both sides of each threshold.
+* **Every route.** Check physical touch, keyboard and VoiceOver, reduced
+  motion, live facts and preview denial. Separate synthetic AccessKit
+  actions from system delivery. Compare the inspector, overlays and
+  detail density with the [fourth-pass reference](presentations-prototype.html).
+  Record intentional differences. Preserve native fallback.
+
+Keep the current toolkit and platform event handling. A general loader,
+iOS port, remote terminal grants and a graphics backend decision can proceed
+independently of these reviews.
 
 ## Review evidence
 

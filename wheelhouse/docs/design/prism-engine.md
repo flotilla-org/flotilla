@@ -1,6 +1,11 @@
 # Prism as a reusable scene engine
 
-Design proposal from the Wheelhouse integration trial. Start with the [Rust overview and PR sequence](overview-rust.md). Keep the working renderers available while extracting the machinery that multiple hosts actually need.
+[Current base and work order](overview-stack.md#current-base) · [Phase status](#suggested-engine-prs) · [Wheelhouse dependencies](overview-rust.md#review-sequence)
+
+The engine import and the optional host can be reviewed before the runtime
+experiments. Keep the working renderers available until each replacement
+passes its own comparison. Status refers to the trial stack or the named
+local experiment. No new engine default is proposed.
 
 ## What should become easy
 
@@ -8,7 +13,7 @@ Place one live terminal on a convoy's bridge and in an inspector. Give each view
 
 The same machinery should let Orbit attach a visual effect to a posed mixer control, show a replay from several cameras and substitute a different vehicle. Use the second application to check proposed abstractions. Keep workspace and music semantics in their respective hosts.
 
-## Current liabilities
+## Liabilities at the original baseline
 
 This assessment describes [Prism at 9cb37f0](https://github.com/flotilla-org/flotilla/tree/9cb37f0/prism) and [Wheelhouse at 2a103f7](https://github.com/flotilla-org/flotilla/tree/2a103f7/wheelhouse/tools/prism-overview). Both are trial snapshots.
 
@@ -69,13 +74,21 @@ P0–P3 and the optional host split. Bring one replacement test forward
 before adding more providers. The labels below describe follow-up work,
 not prerequisites for Binnacle or the independent engine import.
 
-| Cut | What to change | What to demonstrate |
-|---|---|---|
-| P7a after P2/P3 | Use two linked implementations of a single placement or appearance calculation. Select one per scene. The scene owns identity and time. | Switch individual and batched extraction for the same instances while two observers run. Delay one old result, reject a candidate and switch back. Compare poses, IDs, hits, draws and upload bytes. No simulation restart or extra tick. |
-| P4 after P7a | Keep construction independent of enabled features. Start with contact storage and typed material packing. Keep the packed Slang layout private. | Exercise a minimal client, a CPU-only instrument and a combined equipment build. Then place an ordinary island alongside a mixer in one process. Measure ordinary placements in that mixed scene. |
-| P5 with P7a | Give each submitted result a provider generation as well as a content revision. Keep presentation and retirement separate. | Replace a worker while two observers retain different images, resize and leave one observer stalled. Verify bounded resources and no resurfacing of old results. |
-| P6 alongside P7a | Separate a logical display from its current texture. Commit a write or clear together with appearance invalidation for every observer. | Put one source on two meshes and a second independent source on a third. Revoke the first with stationary cameras. Only its placements clear. No stale resolves or unrelated geometry uploads. |
-| P7b after P6 | Repeat replacement with a separately started producer using the same logical request and a different delivery path. | Exercise Tide and an unrelated Orbit visualiser. Compare action traces, failure recovery and measured cost before choosing a runtime. |
+The next experiment is P7a. Choose a small, stateless calculation already
+available in two forms, such as individual and batched instance extraction.
+Use a scene-local choice. Build both into the same executable. The scene
+owns the clock and identities. The host alone dispatches actions.
+
+1. Render the same moving occurrence under two observers. Hold the last
+   frame on one observer. Record IDs, poses, bounds, picks, draws, bytes
+   uploaded and presentation times.
+2. Prepare a replacement from the current snapshot. Reject an incompatible
+   candidate, then accept a compatible one at a frame boundary. Delay an
+   old result until after the switch. Repeat during resize and a held press.
+3. Switch back. Verify one simulation step per tick, one dispatch per action,
+   no stale image, no loss of unrelated state and eventual lease retirement.
+   Compare the same framing and time against the unchanged implementation.
+   Report any visual differences and worst stalls separately from medians.
 
 Two specific reasons for this order emerged in the trial.
 
@@ -95,29 +108,43 @@ Two specific reasons for this order emerged in the trial.
 
 ## Suggested engine PRs
 
-| PR | Deliverable | Proof and dependency |
+Use these IDs to track behaviours across the [existing review cuts](overview-stack.md#reassembly-rehearsal-on-a2707ae).
+They do not imply a separate PR per row. P7a tests the boundary early.
+P7b tests whether it works across processes.
+
+| Phase | Evidence so far | Remaining acceptance work |
 |---|---|---|
-| P0 | Inventory ownership, feature flags and source pins. Record current baselines and add CI coverage for a minimal client. | Start now. Compare the shipped Orbit and trial Wheelhouse pictures and commands before moving code. |
-| P1 | Intake the minimum reusable core and world dependencies, preserving the compatibility build. Split mechanical imports from behaviour changes. | Build a minimal host, Orbit's performance set and the optional Wheelhouse adapter. Check Cargo and Buck, generated shaders, source paths and portable core builds. No requirement to merge the full trial history. |
-| P2 | Extract retained transforms, stable occurrence handles and bounds using the W3 snapshot contract. | Move a nested group with attached content. Compare visible pose and picking during motion. Share geometry between repeated occurrences. |
-| P3 | Separate structural, appearance and surface updates. Introduce counters per update class. | Exercise the table above. Change status in Islands while terrain generation stays unchanged. Preserve output against a full rebuild. |
-| P4 | Move specialist equipment, racing and terrain extraction into optional providers. Introduce typed material packing one family at a time. | Compare matching rig, water, lighting and reflection captures. Minimal Wheelhouse carries no unrelated per-scene equipment state. |
-| P5 | Introduce bounded render-target reuse and explicit completion for the existing native host. | Resize, suspend, disconnect and recreate while two views retain different frames. Check memory, freshness and absence of corruption under load. |
-| P6 | Attach an independently granted live surface to arbitrary geometry. Use Tide as a second consumer. | One terminal on two surfaces, two terminals with independent demand, identity replacement, denial, revocation and producer loss. No hidden input privileges. |
-| P7a / P7b | Test linked replacement early, then replace a producer across a process boundary. Keep process placement independent of content definitions. | Swap or remove a provider without losing unrelated state. Test unavailable capabilities and late frames. Choose packaging after this proof. |
+| P0 · Baselines recorded | [Signed comparisons](overview-stack.md#baselines-and-comparisons) and [feature checks](overview-stack.md#feature-boundaries) exist. | Re-establish CI on the refreshed base. Record one revision per client, enabled features, sources, device, scale, poses, memory and timings. |
+| P1 · Shared intake tested | The independent engine cut built minimal and performance variants. [Orbit intake](overview-stack.md#orbit-consumer-checkpoint) selected shared crates at 693697a and kept its bundled build. | Repeat shader generation, portable core, Buck and consumer checks on the new base. Resolve the 15 Hz detail monitor sampling difference before claiming whole-viewport parity. |
+| P2 · Retained geometry working in selected paths | [Shared platform models](overview-stack.md#shared-platform-models) and [GPU motion](overview-stack.md#gpu-motion-in-the-signed-window) ran in signed nested views. | Verify occurrence handles and bounds through reparenting, removal, motion and camera changes. Compare repeated placements and picking against cold builds. Keep independent cameras on one simulation. |
+| P3 · Partial updates working for selected edits | [The spatial worker](overview-stack.md#partial-updates-in-the-spatial-worker) updates selected colour and rail ranges. Marker height, membership and projection can still trigger full preparation. | Check each change in the update table above against a full rebuild. Report full fallbacks and their causes. Prove a status-only edit leaves unrelated terrain alone. |
+| P7a · Next experiment | Worker replacement has lifecycle coverage. Swapping two implementations in a running scene is unproven. | Run the linked replacement trial above with deliberately late results and failed admission. Pair with W4's presented-input checks. |
+| P5 · Pool tested behind an option | [Metal exhaustion and resize](overview-stack.md#native-fallback-and-metal-target-lifetime) passed with retained frames. Six 2048² RGBA targets can cost 96 MiB per worker before other resources. | Measure peak and steady memory, recovery after suspend, disconnect, repeated resizes and two live windows. Bound retry and prove old generations cannot overwrite a held result. |
+| P4 · Storage experiment only | Local provider branch at 2209e83 removed contact storage in minimal builds. Forty spatial frames matched. The completed navigation replay matched 47 of 48 frames. Four isolated repeats matched the return case. A loaded run missed a label. | After P7a, test mixed placement storage, then extract equipment, racing and terrain separately. Introduce typed material packing one family at a time. Replay rig, water, reflection and lighting in the packaged Orbit client with matching shared and bundled sources. |
+| P6 · Fixture integration only | [Tide](overview-stack.md#p6--tide-on-the-stacked-wheelhouse-host) exercised two approved sources through a private launcher. The shared engine reproduced 56 JPEGs. One display texture can cover several meshes. | Run the bootstrap and display trials below. Review consent and revocation with the resource owner before ordinary-session publication. |
+| P7b · Deferred until P6 and P7a | No general loader or cross-process replacement proof. | Replace a separately started producer using the same logical request. Repeat with an Orbit visualiser, a second signal and a mid-phrase switch. Measure loss, age, recovery and cost. |
 
-P0 and W0 share evidence. P1 can proceed while the upstream frame settles. Prototype P2 against fixtures before W3 lands. W5 joins the optional engine and controller. P5 can proceed with P7a. Use P7a to test the provider boundary before generalising P4. P6 needs a real grant path before becoming a default feature. Retire each old path separately after its callers and tests migrate.
+### P6 has two independent tests
 
-## Keep the hosting options open
+**Session bootstrap.** Follow the [proposed exchange](../../../COMPOSITION.md#how-two-participants-meet).
+Start either peer first. Resolve outputs without starting work on discovery.
+Request the return scene independently of terminal subscriptions. Attach a
+second viewer, vary demand and revoke one source. Restart a different
+terminal under the same address. Require a new grant. Reject a recursive
+capture of the hosting tab. Verify unrelated outputs survive. Keep input
+separately authorised. The fixture launcher remains the control case.
 
-Support rendering into an existing device and encoder, publishing a native texture with explicit completion, or publishing to another process. Use a capability check for each path. Let the host own the window, input and final presentation. Keep Slang. This proposal requires no immediate choice between native graphics APIs and wgpu for the whole toolkit, no network transport change, and no commitment to WASM, native plugins or scripts.
+**Display replacement.** Bind one logical source to two meshes and another
+to a third. Hold both cameras still. Write, clear and replace the first
+source with an old upload still queued. Check both placements, all cached
+views and the unaffected third mesh. Count geometry uploads, resource
+leases and image age. Run this with synthetic providers before coupling it
+to the session trial.
 
-For granted surfaces, the owner resolves identity and redaction, Jackstay carries samples and leases, and consumers report demand. Keep raw terminal and MIDI traffic outside the semantic overview. Local transport experiments can inform the contract without introducing a permanent launcher protocol.
+### Decisions that can wait
 
-## Evidence and release criteria
-
-Record source revisions, hardware, build flags, backend, target format, backing scale, fixture, clock and camera poses. Keep functional runs separate from timing runs. Compare identical poses including moving and partially occluded selections. Use exact pixel comparisons where deterministic and inspect differences elsewhere.
-
-Start with 111 subjects. Test 511, 512 and 513 entries, then thousands of logical items under bounded visible demand. Compare a single view with five observers sharing one performance. Measure CPU allocations, queries, geometry preparations, uploaded bytes, texture creations, GPU time, displayed intervals, input-to-visible latency and stale-frame age. Report distributions and worst gaps. Repeat with matched workloads before drawing performance conclusions.
-
-The reference Wheelhouse replays cover synthetic scenes. The combined Orbit checkpoint `217d2a1` verifies Matter, XP1 pages and Lakeside with a silent adapter. Tide's separate local experiments cover granted scripted terminals. None establishes general provider permissions, continuous live performance, cross-device timing or production parity. Publish gaps alongside each PR and retain the previous path where evidence is missing.
+Choose the runtime owner, native library ABI, Wasm host, remote placement
+and provisioning policy after the second consumer trial. Tender binding
+must still work without activating a provider. Keep privilege decisions
+with the resource owner. Any simulation that cannot resume from a checkpoint
+or replay must report a reset or decline a seamless switch.

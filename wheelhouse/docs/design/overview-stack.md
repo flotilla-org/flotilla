@@ -1,13 +1,56 @@
 # Wheelhouse overview integration log
 
-Working branch `codex/overview-976-stack`. Keep the commits together while proving the [Rust ownership](overview-rust.md) and [Prism](prism-engine.md) plans. Choose review boundaries after the behaviour settles.
-
-See [Keeping a running composition replaceable](../../../COMPOSITION.md)
-for the cross-project proposal. The planned [Prism replacement trials](prism-engine.md#review-for-substitution)
-and [Wheelhouse interaction checks](overview-rust.md#review-for-substitution)
-extend the acceptance criteria. The results below predate those checks.
+Start here for the current work order. The [Wheelhouse plan](overview-rust.md#review-sequence)
+owns W0–W6. The [Prism plan](prism-engine.md#suggested-engine-prs) owns P0–P7.
+The [acceptance checklist](overview-acceptance.md) describes what to exercise.
+[Composition](../../../COMPOSITION.md) explains why replacement matters.
+The dated revisions and measurements below are historical evidence. A
+passing suite at one cut does not certify later cuts.
 
 ## Current base
+
+The combined trial is on `codex/overview-976-stack`. Individual review
+branches are local. No review in this series has been submitted. At
+`1fbe871` the combined branch merged with `a2707ae` and the local reconstruction
+`78ecfca` produced the same tree, `9860643f0e70347c0b123d0cd7d42d18d39aa580`.
+That proof applies to the old base only.
+
+**First integration task on 095454d.** Upstream [Buck2 migration](https://github.com/flotilla-org/flotilla/pull/5009)
+removed the Rust test job which ran our macOS Prism feature checks.
+A fresh Git merge rehearsal found one conflicting file,
+`.github/workflows/wheelhouse-core.yml`, starting at the host cut.
+Grouping, profiles, navigation, engine, adapter and display merge without
+text conflicts. Host, interaction, retained, reassembled and providers
+all inherit the conflict. None of the cuts has been certified on this base.
+
+1. Rebuild the cuts on the new base. Keep upstream's Buck2 jobs. Give
+   [the isolated feature checks](../../ci/check-prism.sh) a selected macOS
+   job with the new gating policy. Verify selection for a Prism-only edit,
+   an adapter edit, a Wheelhouse edit and an unrelated edit.
+2. Regenerate Buck targets using the new generator. Check ordinary builds
+   without wgpu, optional builds, wasm, headers and the platform tests.
+   The rich-text failure reproduced on the old upstream base. Check it again
+   before attributing it to this series.
+3. Resolve the combined trial and the host cut with the same policy.
+   Reassemble and compare trees again. Repeat the signed host comparison
+   before publishing dependent reviews. Carry the comparison scripts and
+   documentation in the reconciliation commit so no files disappear.
+
+## Work order
+
+| When | Independent work | Evidence needed to move on |
+|---|---|---|
+| During base repair | Review Binnacle, profiles and navigation in order. Review the engine intake independently. | Prove each cut on the refreshed base. Neither line needs Tide. |
+| At the optional host | Join the adapter and native host. Run W4–W6 delayed input and fallback checks alongside P5 resource tests. | One target per gesture, correct displayed branch, no leaked leases and a usable ordinary build. |
+| Before extending providers | Run P7a with two linked implementations. Continue P6 session bootstrap independently. | A failed switch preserves authorised state. Two peers can attach in either order. |
+| After those proofs | Generalise P4 in mixed scenes. Exercise P7b with Tide and Orbit. | Repeat the same contracts with a different host and process placement. Decide on a loader only with evidence. |
+
+Keep the ordinary host, the existing Prism path and Orbit's bundled
+fallback selectable while these checks remain open. No dependency on a
+production terminal publisher, remote provisioning or a UI toolkit rewrite
+for the first reviews.
+
+## Earlier integration checkpoints
 
 Both frame prerequisites have landed. #4973 merged as `dc23312`, tree-identical to `ef03985`. Merge `5de3d36` resolved six duplicate-history conflicts. The resulting tree equals `c4d5a62`. The full binary diff against each corresponding base has SHA-256 `47db0e435fc79099eef08fed44daeaae4595d6fff33047a4705dfbe25df3af93`. Reproduce with `git diff --binary dc23312 5de3d36 | shasum -a 256`. The diff includes the mechanical Prism intake, generated shaders and Buck metadata. Keep those distinguishable from behaviour when cutting reviews. No new PRs yet.
 
@@ -192,7 +235,9 @@ A dry merge of `81deb96` against upstream `03e1452` was clean. The two commits s
 
 ## Open work
 
-Check accessibility, keyboard navigation and live previews on each route. Review detail thresholds across a resize cycle. Keep provider extraction, grant-scoped attachment and runtime replacement separate from this evidence. See the later consumer checkpoint for Orbit’s updated pin. No production Tide publisher or presentation scheduling experiment is included.
+Use the [current work order](#work-order) and the W and P tables above
+for outstanding checks. The remaining sections record individual trials,
+including known differences and commands for repeating them.
 
 ## Retained motion in nested spatial views
 
