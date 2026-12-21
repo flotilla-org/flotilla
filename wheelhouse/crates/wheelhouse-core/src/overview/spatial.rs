@@ -201,6 +201,37 @@ mod navigation_tests {
     }
 
     #[test]
+    fn leaving_a_branch_that_disappears_or_moves_during_the_return_flight() {
+        for replacement_parent in [None, Some(4), Some(2)] {
+            let mut scene = tree();
+            let mut nav = Navigation::default();
+            nav.advance(&scene, 7, 1, Some(1), 50., false);
+            for id in [2, 3] {
+                assert_eq!(nav.activate(&scene, 1, 3, 42, false), Some(Destination::Branch(id)));
+                nav.advance(&scene, 7, 1, Some(1), 100., false);
+            }
+            assert!(nav.up());
+            nav.advance(&scene, 7, 1, Some(1), 135., true);
+            nav.press(true);
+            assert!(nav.moving());
+            if let Some(parent) = replacement_parent {
+                scene.branches.iter_mut().find(|b| b.id == 3).unwrap().parent = parent;
+            } else {
+                scene.branches.retain(|b| b.id != 3);
+            }
+            scene.source = Some((8, true));
+            nav.advance(&scene, 8, 1, Some(1), 170., true);
+            assert!(!nav.release());
+            assert_eq!(nav.pose().branch, 2);
+            let survives = replacement_parent == Some(2);
+            assert_eq!(nav.moving(), survives);
+            assert_eq!(nav.pose().previous, if survives { 3 } else { 0 });
+            assert!(nav.up());
+            assert!(!nav.up());
+        }
+    }
+
+    #[test]
     fn two_windows_move_inspect_and_recover_independently() {
         let mut scene = tree();
         let mut a = Navigation::default();

@@ -77,7 +77,13 @@ impl Navigation {
                 parent = id;
                 valid += 1;
             }
-            if valid != self.path.len() {
+            // On Up, the departure branch has already been popped. Its original
+            // parent must still be the destination for the blend to be valid.
+            let previous = self.pose.previous;
+            let lost_departure = previous != 0
+                && !self.path.contains(&previous)
+                && !scene.branches().iter().any(|b| b.group == self.pose.target && b.id == previous && b.parent == parent);
+            if valid != self.path.len() || lost_departure {
                 self.path.truncate(valid);
                 self.pose.branch = self.path.last().copied().unwrap_or(0);
                 self.pose.previous = 0;

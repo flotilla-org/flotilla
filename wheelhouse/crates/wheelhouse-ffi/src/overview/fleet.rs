@@ -11,6 +11,7 @@ use wheelhouse_core::{
 pub(crate) struct Activity {
     facts: Vec<wheelhouse_core::overview::Facts>,
     start_ms: f64,
+    moves: std::collections::VecDeque<(u64, String, Option<String>)>,
     pending: std::collections::VecDeque<(u64, String, String)>,
 }
 
@@ -22,6 +23,13 @@ impl Activity {
             if let Some(f) = self.facts.iter_mut().find(|f| f.id == id) {
                 changed |= f.status != status;
                 f.status = status;
+            }
+        }
+        while self.moves.front().is_some_and(|(ms, _, _)| now_ms - self.start_ms >= *ms as f64) {
+            let (_, id, convoy) = self.moves.pop_front().unwrap();
+            if let Some(f) = self.facts.iter_mut().find(|f| f.id == id) {
+                changed |= f.convoy != convoy;
+                f.convoy = convoy;
             }
         }
         changed
@@ -39,6 +47,9 @@ pub(super) fn apply(
             let data = env::var("WH_FOURTH_SOURCE").map_err(|e| e.to_string())?;
             if let Ok(events) = env::var("WH_FOURTH_UPDATES") {
                 activity.pending = serde_json::from_str(&events).map_err(|e| e.to_string())?;
+            }
+            if let Ok(moves) = env::var("WH_FOURTH_MOVES") {
+                activity.moves = serde_json::from_str(&moves).map_err(|e| e.to_string())?;
             }
             activity.facts = serde_json::from_str(&data).map_err(|e| e.to_string())?;
             activity.start_ms = now_ms;

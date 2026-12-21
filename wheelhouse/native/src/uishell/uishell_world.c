@@ -77,6 +77,11 @@ wh_world_ui(UIShell_Overview *o,UI_Box *scene,UIShell_OverviewMove *move,U32 mod
   if(camera==2){rd_request_frame();}
   WheelhouseSpatialPose pose=s->world_pose;
   U64 n=inputs.tile_count, total=inputs.branch_count;
+  if(s->prism_trace && uishell_overview_benchmark.enabled && getenv("WH_FOURTH_MOVES"))
+  {
+    fprintf(stderr,"World pose frame=%u revision=%llu target=%llu branch=%llu previous=%llu blend=%.4f branches=%llu\n",
+            uishell_overview_benchmark.frame,inputs.revision,pose.target,pose.branch,pose.previous,pose.blend,total);
+  }
   U64 parent=pose.branch?pose.branch:pose.target;
   void *raw=0;
   F32 scale=Min(1.f,2048.f/Max(dim.x,dim.y));
