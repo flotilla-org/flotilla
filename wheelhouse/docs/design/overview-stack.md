@@ -101,6 +101,7 @@ python3 tools/prism-overview/verify-peers.py "$out/peers"
 python3 tools/prism-overview/verify-removal.py "$out/removal"
 python3 tools/prism-overview/verify-persistence.py "$out/saved"
 python3 tools/prism-overview/verify-recovery.py "$out/recovery" "$out/saved/revert/user"
+python3 tools/prism-overview/verify-capability.py "$out/capability" "$out/saved/revert/user"
 ```
 
 The local P4 follow-up `codex/r976-mixed` at `b216df0` compares inline,
@@ -109,6 +110,34 @@ branch's prism/README.md. With 16 panels among 1,024 placements the
 median CPU pack cost was 4.061, 5.430 and 5.979 microseconds respectively.
 The dense upload remained 196,800 bytes for each. This experiment has no
 production renderer or Orbit pin changes on the combined branch.
+
+### Interrupted access to Prism
+
+The [capability check](../../tools/prism-overview/verify-capability.py)
+runs the ordinary overview with clean settings, restores the saved
+four-level seventh presentation with Prism, disables Prism for one launch
+and reopens the result with Prism. Each process starts with a separate
+copy of the preceding settings. The six other presentations and unfamiliar
+layout definitions must survive as well. The saved document is compared in
+full, including its selected index. A missing document fails the test.
+
+On the signed fleet binary `8cdfbfe7e8dc` with 111 scripted sources, all
+eight plain captures matched their clean controls byte for byte. All eight
+restored captures matched the first Prism launch and the saved document
+was unchanged. Disabling Prism leaves the document dormant. The ordinary
+overview uses its own layout. This models availability across launches with
+a runtime flag. Simultaneous windows with different capabilities, live
+renderer loss and device recovery still need separate tests.
+
+A second signed fleet host with the Tide test overlay (`13f75b3bd61d`)
+missed phase 1 on the first attempt during a concurrent build. The first
+Metal result arrived at frame 361 after 2,712,614 µs. Membership and the
+document were correct, but 790,208 pixels differed. The repeat delivered
+the first results at frames 95 and 96 and matched all 16 comparisons.
+The cause of the delay remains open. The verifier rejects a result that
+first becomes ready after frame 179 even if both captures happen to show
+the same fallback. Use `--inspect` with the same arguments to recheck
+existing evidence without launching the client.
 
 ### Two observers under pressure
 
@@ -209,7 +238,10 @@ during cleanup. The shell consumes a worker wake before render admission.
 Wheelhouse now checks for an image left in the Jackstay mailbox under the
 snapshot lock and requests a render if the window has none pending.
 The preview diagnostic publishes into an idle window and goes quiet for
-the next build.
+the next build. The isolated fix `92b49aa` also applied alone to `095454d`.
+A signed release built there without Prism, the experimental publisher
+or the probe passed `--preview_diagnostics` with final publication 51 of
+51 and zero failures.
 
 Run the full verifier above to apply the [draw probe](../../tools/prism-overview/tide-return.patch)
 only in the disposable host. Each publication waits for a new tab draw

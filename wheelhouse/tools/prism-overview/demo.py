@@ -58,6 +58,8 @@ for at, subject, status in data['changes']:
         facts[subject]['status'] = status
 env = dict(os.environ,WHEELHOUSE_PRISM='1', WHEELHOUSE_PRISM_SURFACE='flat',
            WH_PROTOTYPE_FLEET="[]", WH_FOURTH_SOURCE=json.dumps(data['facts']), WH_PRESENTATIONS=json.dumps(book))
+if '--without-prism' in sys.argv:
+    env['WHEELHOUSE_PRISM'] = '0'
 if '--peer' in sys.argv:
     env['WH_PEER_INPUT'] = sys.argv[sys.argv.index('--peer') + 1]
 else:
