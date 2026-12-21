@@ -1,7 +1,8 @@
 // Spatial overview bridge. See tools/prism-overview/SPATIAL-COMPOSITION.md.
-typedef struct {U32 mode; F32 yaw,pitch,zoom,focus; U64 target;} WH_WorldPose;
+typedef struct {U32 mode; F32 yaw,pitch,zoom,focus; U64 target,branch,previous; F32 blend;} WH_WorldPose;
+typedef struct {U64 id,parent,group; U32 layout;} WH_Branch;
 typedef struct {U64 group,cluster,item; F32 x,y;} WH_WorldTarget;
-extern int wh_world_step(void *,UIShell_PrismTile *,size_t,U32,U32,void **,WH_WorldPose *);
+extern int wh_world_step(void *,UIShell_PrismTile *,size_t,U32,U32,void **,WH_WorldPose *,WH_Branch *,size_t);
 extern _Bool wh_world_hit(void *,F32,F32,WH_WorldTarget *);
 extern int wh_world_label(void *,size_t,WH_WorldTarget *);
 
@@ -10,6 +11,39 @@ wh_world_group(WheelhouseOverviewFrame *f,U64 id)
 {
   for(U64 i=0;i<f->group_count;i++){if(f->groups[i].group_id==id){return i;}}
   return max_U64;
+}
+
+// Reserve a single hit rectangle per visible label. Dense projections
+// keep the underlying 3D picks even when no adjacent label fits.
+internal B32
+wh_world_label_place(Vec2F32 dim,Vec2F32 anchor,F32 width,B32 item,Rng2F32 *used,U64 count)
+{
+  F32 x=anchor.x,y=anchor.y;
+  F32 offsets[]={0, width*.5f+34, -width*.5f-34, width*.5f+80, -width*.5f-80};
+  for(U64 i=item?1:0;i<ArrayCount(offsets);i++)
+  {
+    F32 center=x+offsets[i];
+    Rng2F32 box=r2f32p(center-width*.5f,y,center+width*.5f,y+24);
+    if(box.x0<4 || box.x1>dim.x-4 || box.y0<84 || box.y1>dim.y-54){continue;}
+    B32 free_slot=1;
+    for(U64 j=0;j<count;j++)
+    {
+      Vec2F32 overlap=dim_2f32(intersect_2f32(pad_2f32(box,3),used[j]));
+      if(overlap.x>0 && overlap.y>0){free_slot=0;break;}
+    }
+    if(!free_slot){continue;}
+    if(i)
+    {
+      F32 edge=center>x ? box.x0 : box.x1;
+      ui_set_next_rect(r2f32p(Min(edge,x),y+11,Max(edge,x),y+13));
+      UI_BackgroundColor(ui_color_from_name(str8_lit("text")))
+      {ui_build_box_from_key(UI_BoxFlag_DrawBackground,ui_key_zero());}
+    }
+    used[count]=box;
+    ui_set_next_rect(box);
+    return 1;
+  }
+  return 0;
 }
 
 internal B32
@@ -24,6 +58,10 @@ wh_world_ui(UIShell_Overview *o,UI_Box *scene,UIShell_OverviewMove *move,U32 mod
   if(!s->world_zoom){s->world_zoom=1;s->world_pitch=.61f;s->world_yaw=.18f;}
   s->lens_mode=0;
   B32 fitted=f->mode==WHEELHOUSE_OVERVIEW_GROUP && f->group<f->group_count;
+  WheelhouseCaption active={0};
+  if(!fitted || s->world_target!=f->groups[f->group].group_id ||
+     (s->world_branch && (!wh_world_find(s,s->world_branch,&active) || active.group!=f->group)))
+  {s->world_branch=s->world_previous=0;s->world_blend=1;}
   if(fitted){s->world_target=f->groups[f->group].group_id;}
   F32 target=fitted ? 1 : 0;
   F32 dt=Clamp(0.,o->now_ms-s->world_ms,50.);
@@ -31,11 +69,30 @@ wh_world_ui(UIShell_Overview *o,UI_Box *scene,UIShell_OverviewMove *move,U32 mod
   s->world_focus=o->motion ? s->world_focus+(target-s->world_focus)*(1-expf(-dt*.011f)) : target;
   if(fabsf(target-s->world_focus)<.002f){s->world_focus=target;}
   else {rd_request_frame();}
-  WH_WorldPose pose={mode,s->world_yaw,s->world_pitch,s->world_zoom,s->world_focus,s->world_target};
+  s->world_blend=o->motion ? Min(1.f,s->world_blend+dt/320.f) : 1;
+  if(s->world_blend<1){rd_request_frame();}
+  F32 t=s->world_blend;
+  WH_WorldPose pose={mode,s->world_yaw,s->world_pitch,s->world_zoom,s->world_focus,s->world_target,
+                     s->world_branch,s->world_previous,t*t*(3-2*t)};
   UIShell_PrismTile *parts=push_array(a,UIShell_PrismTile,f->tile_count+f->cluster_count);
   WheelhousePlotPoint *points=push_array(a,WheelhousePlotPoint,f->group_count);
   U64 *first=push_array(a,U64,f->group_count);
-  for(U64 i=0;i<f->group_count;i++){wheelhouse_presentation_point(s->core,i,points+i);}
+  U64 total=f->group_count+wheelhouse_presentation_caption(s->core,0,0);
+  WH_Branch *branches=push_array(a,WH_Branch,total);
+  for(U64 i=0;i<f->group_count;i++)
+  {
+    wheelhouse_presentation_point(s->core,i,points+i);
+    U64 id=f->groups[i].group_id;
+    branches[i]=(WH_Branch){id,0,id,points[i].children_layout};
+  }
+  for(U64 i=f->group_count;i<total;i++)
+  {
+    WheelhouseCaption cap={0};
+    wheelhouse_presentation_caption(s->core,i-f->group_count,&cap);
+    if(cap.group>=f->group_count){return 0;}
+    branches[i]=(WH_Branch){cap.id,cap.parent,f->groups[cap.group].group_id,cap.children_layout};
+  }
+  U64 parent=s->world_branch?s->world_branch:s->world_target;
   U64 n=0;
   for(U64 i=0;i<f->cluster_count;i++)
   {
@@ -65,7 +122,7 @@ wh_world_ui(UIShell_Overview *o,UI_Box *scene,UIShell_OverviewMove *move,U32 mod
   }
   void *raw=0;
   F32 scale=Min(1.f,2048.f/Max(dim.x,dim.y));
-  int result=wh_world_step(s->prism,parts,n,dim.x*scale,dim.y*scale,&raw,&pose);
+  int result=wh_world_step(s->prism,parts,n,dim.x*scale,dim.y*scale,&raw,&pose,branches,total);
   if(result<0){return 0;}
   if(result>=2)
   {
@@ -91,31 +148,46 @@ wh_world_ui(UIShell_Overview *o,UI_Box *scene,UIShell_OverviewMove *move,U32 mod
   Vec2F32 mouse=sub_2f32(ui_mouse(),o->region.p0);
   WH_WorldTarget hover={0};
   B32 hit=wh_world_hit(s->prism,mouse.x/dim.x,mouse.y/dim.y,&hover);
+  Rng2F32 *used=push_array(a,Rng2F32,total+n);
+  U64 labels=0;
   for(U64 i=0;;i++)
   {
     WH_WorldTarget t={0};
     int ok=wh_world_label(s->prism,i,&t);
     if(ok<0){break;}
-    if(!ok || t.item || !!t.cluster!=fitted){continue;}
+    if(!ok || !!t.cluster!=fitted){continue;}
     U64 index=wh_world_group(f,t.group);
     if(index==max_U64 || (fitted && s->world_target!=t.group)){continue;}
     const WheelhouseOverviewGroup *g=f->groups+index;
     String8 text=push_str8f(a,"%S  ·  %I64u",uishell_overview_text(a,g->heading),(U64)g->count);
-    if(t.cluster)
+    if(t.item)
     {
-      for(U64 j=0;j<f->cluster_count;j++)if(f->clusters[j].cluster_id==t.cluster)
-      {text=uishell_overview_text(a,f->clusters[j].label);break;}
+      if(t.cluster!=parent){continue;}
+      text=str8_zero();
+      for(U64 j=0;j<f->tile_count;j++)if(f->tiles[j].item_id==t.item && f->tiles[j].group==index)
+      {text=uishell_overview_text(a,f->tiles[j].title);break;}
+      if(!text.size){continue;}
+    }
+    else if(t.cluster)
+    {
+      WheelhouseCaption cap={0};
+      if(!wh_world_find(s,t.cluster,&cap) || cap.parent!=parent){continue;}
+      text=uishell_overview_text(a,cap.text);
     }
     F32 x=t.x*dim.x,y=t.y*dim.y+(t.cluster ? 15 : 12);
     if(y<72 || y>dim.y-28){continue;}
     F32 w=Clamp(60.f,fnt_dim_from_tag_size_string(ui_top_font(),ui_top_font_size(),0,0,text).x+20.f,200.f);
-    ui_set_next_rect(r2f32p(x-w/2,y,x+w/2,y+24));
+    if(labels>=total+n || !wh_world_label_place(dim,v2f32(x,y),w,!!t.item,used,labels)){continue;}
+    labels++;
     UI_Signal label={0};
     UI_TextAlignment(UI_TextAlign_Center) UI_CornerRadius(5)
-      label=ui_buttonf("%S###world_%I64u_%I64u",text,t.group,t.cluster);
+      label=ui_buttonf("%S###world_%I64u_%I64u_%I64u",text,t.group,t.cluster,t.item);
     if(ui_clicked(label))
     {
-      if(o->inspector || t.cluster){wh_pick_group(s,t.cluster?t.cluster:t.group);}
+      if(s->prism_trace){fprintf(stderr,"World label group=%llu cluster=%llu item=%llu\n",t.group,t.cluster,t.item);}
+      if(o->inspector){wh_pick_group(s,t.cluster?t.cluster:t.group);}
+      else if(t.item){move->activates=1;move->activate_item=t.item;}
+      else if(t.cluster){wh_world_enter(s,t.cluster);}
       else {move->zooms=1;move->zoom_group=index;}
     }
   }
@@ -163,11 +235,26 @@ wh_world_ui(UIShell_Overview *o,UI_Box *scene,UIShell_OverviewMove *move,U32 mod
     if(s->prism_trace){fprintf(stderr,"World hit group=%llu cluster=%llu item=%llu\n",hover.group,hover.cluster,hover.item);}
     if(index!=max_U64)
     {
-      if(o->inspector){wh_pick_group(s,fitted && hover.cluster?hover.cluster:hover.group);}
+      // A ray can land on a leaf several levels below the focus.
+      // Enter exactly the child that owns it, matching a click on its label.
+      U64 child=0;
+      if(fitted && index==f->group)
+      {
+        U64 cursor=hover.cluster;
+        WheelhouseCaption cap={0};
+        while(cursor && cursor!=parent && wh_world_find(s,cursor,&cap))
+        {
+          if(cap.parent==parent){child=cursor;break;}
+          cursor=cap.parent;
+        }
+        if(!child && hover.cluster!=parent && (s->world_branch || hover.cluster)){return 1;}
+      }
+      if(o->inspector){wh_pick_group(s,child?child:hover.group);}
       else if(!fitted || index!=f->group){move->zooms=1;move->zoom_group=index;}
+      else if(child){wh_world_enter(s,child);}
       else if(hover.item)
       {
-        for(U64 i=0;i<f->tile_count;i++)if(f->tiles[i].group==index && f->tiles[i].item_id==hover.item)
+        for(U64 i=0;i<f->tile_count;i++)if(f->tiles[i].group==index && f->tiles[i].item_id==hover.item && f->clusters[first[index]+f->tiles[i].cluster].cluster_id==parent)
         {move->activates=1;move->activate_item=hover.item;break;}
       }
     }

@@ -89,6 +89,8 @@ impl Document {
 
 #[derive(Clone, Debug, Default)]
 pub struct Caption {
+    pub parent: u64,
+    pub children_layout: Option<Arrangement>,
     pub id: u64,
     pub depth: usize,
     pub path: String,
@@ -98,6 +100,7 @@ pub struct Caption {
 }
 #[derive(Default)]
 struct Node {
+    parent: u64,
     id: u64,
     depth: usize,
     path: String,
@@ -117,6 +120,7 @@ pub(super) struct Tree {
 }
 #[derive(Clone, Debug, Default)]
 pub struct Metrics {
+    pub children_layout: Option<Arrangement>,
     pub spend: Option<f64>,
     pub revenue: Option<f64>,
     pub prs: Option<f64>,
@@ -221,6 +225,7 @@ impl Tree {
                         _ => None,
                     };
                     metrics.push(Metrics {
+                        children_layout: doc.arrangement(1, Some(id.0)),
                         spend,
                         revenue,
                         prs,
@@ -243,7 +248,8 @@ impl Tree {
                 nodes[parent].children.push(index);
                 let profile = doc.arrangement(depth + 1, Some(id.0));
                 let path = if parent == 0 { title.clone() } else { format!("{} › {title}", nodes[parent].path) };
-                let mut node = Node { id: id.0, depth: depth + 1, path, group, title: title.clone(), profile, ..Node::default() };
+                let mut node =
+                    Node { parent: parent_id, id: id.0, depth: depth + 1, path, group, title: title.clone(), profile, ..Node::default() };
                 if depth + 1 == doc.levels.len() {
                     let current = focus.as_ref().is_some_and(|m| m.contains(&g.members.within));
                     let key = PlacementKey::Subject(entity);
@@ -341,6 +347,8 @@ impl Tree {
                 });
             } else {
                 captions.push(Caption {
+                    parent: n.parent,
+                    children_layout: n.profile,
                     id: n.id,
                     depth: n.depth,
                     path: n.path.clone(),

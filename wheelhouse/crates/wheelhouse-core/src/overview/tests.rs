@@ -1947,7 +1947,8 @@ fn fourth_pass_placements() {
     let picked = captions.iter().find(|c| c.depth == 2).unwrap();
     let other = captions.iter().find(|c| c.depth == 2 && c.id != picked.id).unwrap();
     assert!(picked.path.contains(" › "));
-    assert!(captions.iter().any(|c| c.depth == 3 && c.path.starts_with(&picked.path)));
+    assert_eq!(picked.parent, layout.groups[picked.group].id);
+    assert!(captions.iter().any(|c| c.depth == 3 && c.parent == picked.id && c.path.starts_with(&picked.path)));
     let default = book.draft().arrangement(2, None);
     book.choose_local(picked.id, "Grid").unwrap();
     assert_ne!(book.draft().arrangement(2, Some(picked.id)), default);
@@ -1956,6 +1957,8 @@ fn fourth_pass_placements() {
     let mut moved = vec![];
     tree.place(&layout, SceneOptions::default(), &mut moved);
     assert!(moved.iter().any(|c| c.id == picked.id && c.path == picked.path));
+    assert_eq!(moved.iter().find(|c| c.id == picked.id).unwrap().children_layout, book.draft().arrangement(2, Some(picked.id)));
+    assert_eq!(moved.iter().find(|c| c.id == other.id).unwrap().children_layout, default);
     book.inherit(picked.id);
     assert_eq!(book.draft().arrangement(2, Some(picked.id)), default);
 

@@ -191,6 +191,7 @@ uishell_overview_begin(RD_WindowState *ws, CFG_Node *current, Rng2F32 region, B3
       if(state->book_workspace){uishell_overview_set_view_mode_setting((U32)state->book_row);}
       state->book_first=0;
       state->adjust_pinned=0;
+      state->world_branch=state->world_previous=0;
       state->lens_init=0;
     }
     if(applied && (op==WHEELHOUSE_PRESENTATION_FIELD || op==WHEELHOUSE_PRESENTATION_EARLIER ||
@@ -242,6 +243,38 @@ uishell_overview_end(UIShell_Overview *o)
   o->frame = 0;
 }
 
+#if WH_PRISM
+internal B32
+wh_world_find(UIShell_SidebarState *s,U64 id,WheelhouseCaption *out)
+{
+  if(id) for(U64 i=0;i<wheelhouse_presentation_caption(s->core,i,out);i++)
+  {
+    if(out->id==id){return 1;}
+  }
+  return 0;
+}
+
+internal void
+wh_world_enter(UIShell_SidebarState *s,U64 id)
+{
+  s->world_previous=s->world_branch;
+  s->world_branch=id;
+  s->world_blend=0;
+  if(s->prism_trace){fprintf(stderr,"World branch=%llu previous=%llu\n",id,s->world_previous);}
+  rd_request_frame();
+}
+
+internal B32
+wh_world_up(UIShell_SidebarState *s)
+{
+  if(!s->world_branch){return 0;}
+  WheelhouseCaption cap={0};
+  U64 id=wh_world_find(s,s->world_branch,&cap) ? cap.parent : 0;
+  wh_world_enter(s,id==s->world_target?0:id);
+  return 1;
+}
+#endif
+
 // Escape: back one level, from a group to the overview, from the overview
 // to the current workspace.
 internal void
@@ -250,6 +283,7 @@ uishell_overview_back(RD_WindowState *ws)
   UIShell_SidebarState *state = uishell_sidebar_init(ws);
   if(state->core == 0) { ws->workspace_zoom_open = 0; return; }
 #if WH_PRISM
+  if(!state->book_menu && !state->adjust_open && wh_world_up(state)){return;}
   if(state->book_menu || (state->book_active && state->adjust_open))
   {
     if(state->book_menu){state->book_menu=0;}
@@ -555,6 +589,7 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
       if(!o->state->book_workspace)
       {
         U32 world=wh_world_mode(o);
+        if(!world){o->state->world_branch=o->state->world_previous=0;}
         if(world){summary=wh_world_ui(o,scene_box,&move,world);}
         if(!summary)
         {

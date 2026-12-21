@@ -16,6 +16,7 @@ pub(crate) mod fleet;
 use super::*;
 use binnacle_core::Key;
 use binnacle_group::items::ItemSource;
+use wheelhouse_core::overview::document::Arrangement;
 use wheelhouse_core::overview::{entries, Camera, Facet, GridPacking, Grouping, ItemView, OverviewMode, SceneRect, Subject, ViewMode};
 use wheelhouse_core::subject_source::subject_kind;
 
@@ -756,8 +757,17 @@ pub struct WheelhousePresentationRow {
     pub count: usize,
     pub edited: u32,
 }
+fn child_layout(profile: Option<Arrangement>) -> u32 {
+    match profile {
+        Some(Arrangement::Strip) => 1,
+        Some(Arrangement::Rows | Arrangement::Table) => 2,
+        _ => 0,
+    }
+}
 #[repr(C)]
 pub struct WheelhouseCaption {
+    pub parent: u64,
+    pub children_layout: u32,
     pub id: u64,
     pub depth: usize,
     pub path: Text,
@@ -903,6 +913,8 @@ pub unsafe extern "C" fn wheelhouse_presentation_caption(h: *mut WheelhouseCore,
         let labels = h.overview.captions();
         if let (Some(c), Some(out)) = (labels.get(i), out.as_mut()) {
             *out = WheelhouseCaption {
+                parent: c.parent,
+                children_layout: child_layout(c.children_layout),
                 id: c.id,
                 depth: c.depth,
                 path: Text::borrowed(&c.path),
@@ -1025,6 +1037,7 @@ pub unsafe extern "C" fn wheelhouse_presentation_style(h: *mut WheelhouseCore, o
 }
 #[repr(C)]
 pub struct WheelhousePlotPoint {
+    pub children_layout: u32,
     pub z: f64,
     pub x: f64,
     pub y: f64,
@@ -1038,6 +1051,7 @@ pub unsafe extern "C" fn wheelhouse_presentation_point(h: *mut WheelhouseCore, i
     run(h, std::ptr::null_mut(), |h| {
         let Some(m) = h.overview.metrics().get(i) else { return Ok(0) };
         *out.as_mut().ok_or("null point")? = WheelhousePlotPoint {
+            children_layout: child_layout(m.children_layout),
             z: m.z.unwrap_or(f64::NAN),
             x: m.x.unwrap_or(f64::NAN),
             y: m.y.unwrap_or(f64::NAN),

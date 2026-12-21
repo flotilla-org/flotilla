@@ -50,10 +50,12 @@ The two trial profiles live in [world-profiles.json](world-profiles.json). The l
 
 ```sh
 WHEELHOUSE_FLEET_BUILD=1 WHEELHOUSE_PRISM_BUILD=1 bash native/build.sh wheelhouse release
-python3 tools/prism-overview/demo.py "$(mktemp -d)" --interactive --book tools/prism-overview/fourth.json --world '3D Scatter'
+python3 tools/prism-overview/demo.py "$(mktemp -d)" --interactive --add tools/prism-overview/expedition.json
 ```
 
-The explicit book keeps this run separate from saved personal presentations. Switch **Layout** to **Islands**. Drag to orbit and scroll to zoom. Click a platform to focus. Hover over a marker to read the subject and status. Use the bottom control to return. With Adjust open a platform selects a group for inspection. The two world views currently use the same compact platform arrangement regardless of local strip or grid overrides.
+The [Expedition profile](expedition.json) groups by project, convoy and kind. The launcher keeps this trial separate from saved personal presentations. Drag to orbit and scroll to zoom. Click a platform or its label to enter one level. Clicking a deep marker also enters its immediate containing branch one level at a time. Once inside a terminal group, hover over an item to read its status. Escape or the bottom control goes up one level. Switch **Layout** to **Islands** while focused to compare placements.
+
+Open **Adjust** to inspect the next group you pick. Change the child layout for that branch with Grid or Strip. Use default restores the inherited arrangement. Both placements use the same parent links, stable IDs and resolved layouts. Each child platform fits into its parent’s local space. A single-level presentation places items directly on the project platform.
 
 | Data | Visible result |
 | --- | --- |
@@ -64,6 +66,10 @@ The explicit book keeps this run separate from saved personal presentations. Swi
 
 [Scene adapter](../../native/src/uishell/uishell_world.c) sends owned numeric values into the existing [Metal worker](src/native.rs). [Placement](src/native/world.rs) changes the transforms and environment. [Contents](src/native/cast.rs) produces the same meshes and hit volumes in both views. [Camera and picking](src/native/view.rs) use the same snapshot as the published texture. The worker reuses prepared geometry for a camera change. Changes to geometry or activity currently rebuild the mesh, including terrain. The shell retains labels and interaction.
 
-This is a partial scene integration. It retains outer groups, terminal clusters and subject IDs. Intermediate ancestors in deeper documents still need a recursive scene representation. Other lenses retain their previous implementation. The current worker accepts at most 512 entries and a 2048-pixel long edge. Dense layouts can run out of space. Missing measurements currently land at the axis floor. The sea is opaque. There is no water simulation or depth test for shell labels. Picks test bounds rather than individual triangles. Test with the synthetic source before relying on a provider.
+This is a partial scene integration. Both worlds retain intermediate ancestors. Nested spatial lenses such as Globe and Wall still use grid placement inside a platform. Repeated subdivisions eventually reach the minimum component size and can overlap. Other lenses retain their previous implementation. The current worker accepts at most 512 entries and a 2048-pixel long edge. Dense layouts can run out of space. Missing measurements currently land at the axis floor. The sea is opaque. There is no water simulation or depth test for shell labels. Picks test bounds rather than individual triangles. Test with the synthetic source before relying on a provider.
 
 Run `python3 tools/prism-overview/verify-world.py "$(mktemp -d)"` from Wheelhouse after building. The script uses the signed app with the 111-subject fixture, checks drag, zoom, picks and a timed status stream, and compares settled scene crops for direct entry versus changing placement while focused. Run `--audit` with the same directory to recheck the evidence without relaunching. Pixel equality assumes the same machine, scale and window size.
+
+For the deeper Expedition profile, run `python3 tools/prism-overview/demo.py "$(mktemp -d)" --interactive --add tools/prism-overview/expedition.json`. Follow **flotilla → inbox-4716 → agent → pill bar**. Use Up before entering a workspace to return one level. Displaced labels retain their own item IDs. When no label fits, the marker remains pickable where visible.
+
+Run `python3 tools/prism-overview/verify-tree.py "$(mktemp -d)"` to exercise the same branch in the signed app. This checks the fixture IDs on descent and return, a local layout edit, and a marker versus label pick at two camera poses. It assumes the default window size and fixture. The replay uses a synthetic workspace.

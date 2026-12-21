@@ -385,7 +385,8 @@ struct UIShell_SidebarState
   R_Handle prism_image, lens_atlas;
   U32 lens_mode, world_image_mode;
   F32 world_yaw,world_pitch,world_zoom,world_focus;
-  U64 world_target;
+  U64 world_target,world_branch,world_previous;
+  F32 world_blend;
   F64 world_ms;
   B32 lens_enabled, lens_init;
   B32 adjust_open, adjust_init, adjust_saved;

@@ -2058,6 +2058,8 @@ typedef struct {
 } WheelhousePresentationRow;
 
 typedef struct {
+  uint64_t parent;
+  uint32_t children_layout;
   uint64_t id;
   size_t depth;
   WheelhouseText path;
@@ -2078,6 +2080,7 @@ typedef struct {
 } WheelhousePresentationStyle;
 
 typedef struct {
+  uint32_t children_layout;
   double z;
   double x;
   double y;

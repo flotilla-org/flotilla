@@ -10,6 +10,7 @@ use std::{
     ffi::c_void,
     ptr, slice,
     sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError, TrySendError},
+    sync::Arc,
     thread,
 };
 use wgpu::{hal::api::Metal, Extent3d, Instance, PollType, Texture, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages};
@@ -29,10 +30,19 @@ pub struct Tile {
     status: u32,
     axes: [f32; 3],
 }
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Branch {
+    id: u64,
+    parent: u64,
+    group: u64,
+    layout: u32,
+}
 const MAX: usize = 512;
 #[derive(Clone)]
 struct Scene {
     tiles: [Tile; MAX],
+    branches: Arc<[Branch]>,
     len: usize,
     width: u32,
     height: u32,
@@ -41,7 +51,7 @@ struct Scene {
 }
 impl Scene {
     fn new() -> Self {
-        Self { tiles: [Tile::default(); MAX], len: 0, width: 0, height: 0, rev: 0, pose: LensState::default() }
+        Self { branches: Arc::default(), tiles: [Tile::default(); MAX], len: 0, width: 0, height: 0, rev: 0, pose: LensState::default() }
     }
     fn update(&mut self, tiles: &[Tile], width: u32, height: u32) {
         if self.width != width || self.height != height || self.tiles[..self.len] != *tiles {

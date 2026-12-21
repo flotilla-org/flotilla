@@ -57,6 +57,11 @@ if '--live' in sys.argv or (interactive and '--freeze' not in sys.argv):
     env['WH_FOURTH_UPDATES'] = json.dumps([[at-offset,subject,status] for at,subject,status in data['changes'] if at>offset])
 cmd=['build/wheelhouse',f'--user:{root}/user',f'--project:{root}/project',f'--dashboard:{root}/dashboard',
      f'--overview_benchmark:{root}','--overview_benchmark_count:111','--overview_benchmark_phase_frames:90']
+if "--phase-frames" in sys.argv:
+    frames = int(sys.argv[sys.argv.index("--phase-frames")+1])
+    if not 30 <= frames <= 600:
+        raise ValueError("Expected 30 to 600 frames per phase")
+    cmd[-1] = f"--overview_benchmark_phase_frames:{frames}"
 if interactive:
     subprocess.run(cmd+['--overview_benchmark_interactive','--overview_benchmark_no_screenshots'],env=env,check=True)
     for line in (root/'user').read_text().splitlines():

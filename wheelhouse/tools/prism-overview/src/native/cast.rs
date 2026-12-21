@@ -1,5 +1,5 @@
 //! Shared Scatter and terrain platforms. See SPATIAL-COMPOSITION.md.
-use super::{HitBox, Tile};
+use super::{Branch, HitBox, Tile};
 use crate::{quad, slab};
 use glam::{vec3 as v, Vec3};
 use prism_world::Mesh;
@@ -41,10 +41,16 @@ fn shell(mesh: &mut Mesh, p: Vec3, w: f32, d: f32, cut: f32, bands: &[(f32, f32,
 }
 
 // Centre an incomplete last row, keeping the same spacing as full rows.
-fn cells(n: usize, w: f32, d: f32) -> impl Iterator<Item = (Vec3, f32, f32)> {
-    let cols = (((n as f32 * w / d).sqrt().round() as usize).max(1)).min(n);
+fn cells(n: usize, layout: u32, w: f32, d: f32) -> impl Iterator<Item = (Vec3, f32, f32)> {
+    let cols = match layout {
+        1 => n,
+        2 => 1,
+        _ => ((n as f32 * w / d).sqrt().round() as usize).clamp(1, n),
+    };
     let rows = n.div_ceil(cols);
-    let (dx, dz) = (w / cols as f32, d / rows as f32);
+    // Repeated subdivisions can fall below world-space float precision.
+    // Retain finite faces even when adjacent picks become subpixel.
+    let (dx, dz) = ((w / cols as f32).max(0.001), (d / rows as f32).max(0.001));
     (0..n).map(move |i| {
         let row = i / cols;
         let across = cols.min(n - row * cols);
@@ -90,9 +96,24 @@ fn beacon(mesh: &mut Mesh, p: Vec3, size: f32, tile: &Tile, hue: Vec3) -> f32 {
     h
 }
 
-pub(super) fn build(mesh: &mut Mesh, origin: Vec3, tiles: &[Tile], boxes: &mut Vec<HitBox>) {
+#[derive(Clone, Copy)]
+struct Deck {
+    branch: usize,
+    hit: usize,
+    top: Vec3,
+    width: f32,
+    depth: f32,
+}
+
+#[derive(Default)]
+pub(super) struct Scratch {
+    decks: Vec<Deck>,
+}
+
+pub(super) fn build(mesh: &mut Mesh, origin: Vec3, tiles: &[Tile], boxes: &mut Vec<HitBox>, branches: &[Branch], scratch: &mut Scratch) {
     let Some(first) = tiles.first() else { return };
     let group = first.group;
+    let Some(root) = branches.iter().position(|b| b.group == group && b.id == group && b.parent == 0) else { return };
     let hue = tint(group);
     let rail = if tiles.iter().any(|t| t.current != 0) { MINT } else { hue };
     shell(
@@ -111,19 +132,41 @@ pub(super) fn build(mesh: &mut Mesh, origin: Vec3, tiles: &[Tile], boxes: &mut V
     }
     boxes.push(bounds(origin, 1.79, 1.3, 0.204, group, 0, 0));
 
-    let clusters = tiles.chunk_by(|a, b| a.cluster == b.cluster);
-    let count = clusters.clone().count();
-    for (members, (offset, w, d)) in clusters.zip(cells(count, 1.57, 1.03)) {
-        let cluster = members[0].cluster;
-        let color = tint(cluster);
-        let p = origin + offset + Vec3::Y * 0.19;
-        let (w, d) = (w * 0.94, d * 0.91);
-        let h = 0.11f32.min(w.min(d) * 0.36);
-        shell(mesh, p, w, d, w.min(d) * 0.12, &[(h * 0.7, 1., color, 0.61), (h, 0.94, HULL + 0.23 * color, 0.)]);
-        let parent = boxes.len();
-        boxes.push(bounds(p, w, d, h, group, cluster, 0));
-        for (tile, (offset, width, depth)) in members.iter().zip(cells(members.len(), w * 0.85, d * 0.82)) {
-            let center = p + offset + Vec3::Y * h;
+    let decks = &mut scratch.decks;
+    decks.clear();
+    decks.push(Deck { branch: root, hit: boxes.len() - 1, top: origin + Vec3::Y * 0.19, width: 1.57, depth: 1.03 });
+    let mut cursor = 0;
+    while cursor < decks.len() {
+        let deck = decks[cursor];
+        cursor += 1;
+        let branch = &branches[deck.branch];
+        // Only walk forward in Binnacle order. A repeated subject in another
+        // group cannot borrow this placement's children.
+        let children = branches.iter().enumerate().skip(deck.branch + 1).filter(|(_, b)| b.group == group && b.parent == branch.id);
+        let start = tiles.partition_point(|t| t.cluster < branch.id);
+        let members = tiles[start..].iter().take_while(|t| t.cluster == branch.id);
+        let child_count = children.clone().count();
+        let count = child_count + members.clone().count();
+        if count == 0 {
+            continue;
+        }
+        let (width, depth) = if child_count == 0 { (deck.width * 0.85, deck.depth * 0.82) } else { (deck.width, deck.depth) };
+        let mut slots = cells(count, branch.layout, width, depth);
+        for ((index, child), (offset, w, d)) in children.zip(&mut slots) {
+            let color = tint(child.id);
+            let p = deck.top + offset;
+            // A chain of single-child decks gains height without continually
+            // reducing the usable area of its last tier.
+            let (w, d) = if count == 1 && deck.branch != root { (w, d) } else { (w * 0.94, d * 0.91) };
+            let h = 0.11f32.min(w.min(d) * 0.36);
+            shell(mesh, p, w, d, w.min(d) * 0.12, &[(h * 0.7, 1., color, 0.61), (h, 0.94, HULL + 0.23 * color, 0.)]);
+            decks.push(Deck { branch: index, hit: boxes.len(), top: p + Vec3::Y * h, width: w, depth: d });
+            boxes.push(bounds(p, w, d, h, group, child.id, 0));
+        }
+        let color = tint(branch.id);
+        let parent = deck.hit;
+        for (tile, (offset, width, depth)) in members.zip(slots) {
+            let center = deck.top + offset;
             let size = width.min(depth).min(0.67) * 0.79;
             if tile.summary_count != 0 {
                 // Keep closed stacks pickable as a single cluster.
@@ -143,7 +186,7 @@ pub(super) fn build(mesh: &mut Mesh, origin: Vec3, tiles: &[Tile], boxes: &mut V
                 boxes[parent].max.y = center.y + levels as f32 * size * 0.13;
             } else {
                 let height = beacon(mesh, center, size, tile, color);
-                boxes.push(bounds(center, size, size, height, group, cluster, tile.item));
+                boxes.push(bounds(center, size, size, height, group, branch.id, tile.item));
             }
         }
     }
@@ -154,17 +197,55 @@ mod tests {
     use super::*;
     use crate::native::tests::ALLOCS;
 
+    fn branch(group: u64, id: u64, parent: u64, layout: u32) -> Branch {
+        Branch { group, id, parent, layout }
+    }
+
+    #[test]
+    fn single_level_has_no_extra_cluster() {
+        let mut mesh = Mesh::default();
+        let mut boxes = Vec::new();
+        let tiles = [Tile { group: 42, cluster: 42, item: 16, ..Tile::default() }];
+        build(&mut mesh, Vec3::ZERO, &tiles, &mut boxes, &[branch(42, 42, 0, 0)], &mut Scratch::default());
+        assert_eq!(boxes.len(), 2);
+        assert_eq!((boxes[0].cluster, boxes[0].item), (0, 0));
+        assert_eq!((boxes[1].cluster, boxes[1].item), (42, 16));
+    }
+
+    #[test]
+    fn independent_layouts_across_four_levels() {
+        let mut mesh = Mesh::default();
+        let mut boxes = Vec::new();
+        let mut scratch = Scratch::default();
+        let branches =
+            [branch(9, 9, 0, 0), branch(9, 2, 9, 0), branch(9, 3, 2, 1), branch(9, 4, 3, 1), branch(9, 5, 3, 2), branch(8, 6, 3, 1)];
+        let tiles: [Tile; 5] =
+            std::array::from_fn(|i| Tile { group: 9, cluster: [3, 4, 4, 5, 5][i], item: i as u64 + 1, ..Default::default() });
+        build(&mut mesh, Vec3::ZERO, &tiles, &mut boxes, &branches, &mut scratch);
+        assert_eq!(boxes.len(), 10);
+        let find = |cluster, item| boxes.iter().find(|b| b.cluster == cluster && b.item == item).unwrap();
+        for (parent, child) in [(0, 2), (2, 3), (3, 4), (3, 5)] {
+            assert!(find(child, 0).min.y >= find(parent, 0).max.y - 0.015);
+        }
+        assert!(find(4, 0).max.x < find(5, 0).min.x);
+        assert!(find(5, 0).max.x < find(3, 1).min.x);
+        assert!(find(4, 2).max.x < find(4, 3).min.x);
+        assert!(find(5, 4).max.z < find(5, 5).min.z);
+    }
+
     #[test]
     fn warmed_geometry_reuses_buffers() {
         let mut mesh = Mesh::default();
         let mut boxes = Vec::new();
+        let mut scratch = Scratch::default();
+        let branches: [Branch; 9] = std::array::from_fn(|i| branch(1, i as u64 + 1, u64::from(i != 0), 0));
         let mut tiles = [Tile::default(); 64];
         for (i, tile) in tiles.iter_mut().enumerate() {
             tile.group = 1;
-            tile.cluster = 1 + i as u64 / 8;
+            tile.cluster = 2 + i as u64 / 8;
             tile.item = 1 + i as u64;
         }
-        build(&mut mesh, Vec3::ZERO, &tiles, &mut boxes);
+        build(&mut mesh, Vec3::ZERO, &tiles, &mut boxes, &branches, &mut scratch);
         for changed in [false, true] {
             ALLOCS.set(0);
             for i in 0..64 {
@@ -174,7 +255,7 @@ mod tests {
                 if changed {
                     tiles[i].status = (i % 3 + 1) as u32;
                 }
-                build(&mut mesh, Vec3::ZERO, &tiles, &mut boxes);
+                build(&mut mesh, Vec3::ZERO, &tiles, &mut boxes, &branches, &mut scratch);
             }
             assert_eq!(ALLOCS.get(), 0);
         }
@@ -188,13 +269,13 @@ mod tests {
         let a = Tile { group: 9, cluster: 6, item: 12, status: 1, ..Tile::default() };
         let b = Tile { item: 19, status: 2, ..a };
         let c = Tile { cluster: 7, item: 0, summary_count: 8, ..a };
-        build(&mut mesh, p, &[a, b, c], &mut boxes);
+        build(&mut mesh, p, &[a, b, c], &mut boxes, &[branch(9, 9, 0, 0), branch(9, 6, 9, 0), branch(9, 7, 9, 0)], &mut Scratch::default());
         assert_eq!(boxes.len(), 5);
-        for (hit, (cluster, item)) in boxes.iter().zip([(0, 0), (6, 0), (6, 12), (6, 19), (7, 0)]) {
+        for (hit, (cluster, item)) in boxes.iter().zip([(0, 0), (6, 0), (7, 0), (6, 12), (6, 19)]) {
             assert_eq!((hit.group, hit.cluster, hit.item), (9, cluster, item));
             assert!(hit.min.cmplt(hit.max).all());
         }
-        assert!(boxes[2].max.x < boxes[3].min.x || boxes[2].max.z < boxes[3].min.z);
+        assert!(boxes[3].max.x < boxes[4].min.x || boxes[3].max.z < boxes[4].min.z);
         for vertex in &mesh.vertices {
             let q = Vec3::from_slice(&vertex.position);
             let local = q - p;

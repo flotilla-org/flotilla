@@ -1,5 +1,5 @@
 //! Placement, camera and displayed hit map for SPATIAL-COMPOSITION.md.
-use super::{cast, slab, terrain, view, Layer, Scene, Tile};
+use super::{cast, slab, terrain, view, Branch, Layer, Scene, Tile};
 use glam::{vec3 as v, Vec2, Vec3};
 use prism_world::{Camera, Mesh};
 use std::{ffi::c_void, sync::Arc};
@@ -13,6 +13,9 @@ pub struct LensState {
     zoom: f32,
     focus: f32,
     target: u64,
+    branch: u64,
+    previous: u64,
+    blend: f32,
 }
 #[derive(Clone, Copy, Debug)]
 pub(super) struct HitBox {
@@ -32,6 +35,8 @@ pub(super) struct Snapshot {
 pub(super) struct Stage {
     mode: u32,
     sorted: Vec<Tile>,
+    branches: Arc<[Branch]>,
+    scratch: cast::Scratch,
     tiles: Vec<Tile>,
     boxes: Arc<[HitBox]>,
     anchors: Vec<Vec3>,
@@ -44,9 +49,10 @@ impl Stage {
     pub fn draw(&mut self, mesh: &mut Mesh, s: &Scene) -> (Snapshot, bool) {
         let pose = s.pose;
         let tiles = &s.tiles[..s.len];
-        let changed = self.mode != pose.mode || self.tiles != tiles;
+        let changed = self.mode != pose.mode || self.tiles != tiles || self.branches != s.branches;
         if changed {
             self.mode = pose.mode;
+            self.branches = s.branches.clone();
             self.tiles.clear();
             self.tiles.extend_from_slice(tiles);
             self.sorted.clone_from(&self.tiles);
@@ -70,7 +76,7 @@ impl Stage {
                 };
                 self.anchors.push(p);
                 self.groups.push(t.group);
-                cast::build(mesh, p, group, &mut boxes);
+                cast::build(mesh, p, group, &mut boxes, &self.branches, &mut self.scratch);
             }
             if pose.mode == 2 {
                 terrain::build(mesh, &self.anchors);
@@ -81,14 +87,26 @@ impl Stage {
         }
         let aspect = s.width as f32 / s.height as f32;
         let target = self.groups.iter().position(|&g| g == pose.target).map(|i| self.anchors[i] + Vec3::Y * 0.45);
-        let camera = view::camera(
-            aspect,
-            pose.yaw,
-            pose.pitch,
-            pose.zoom,
-            if target.is_some() { pose.focus } else { 0. },
-            target.unwrap_or_default(),
-        );
+        let shot = |branch| {
+            let mut center = target.unwrap_or_default();
+            let mut scale = 1.;
+            if branch != 0 {
+                if let Some(base) = self.boxes.iter().find(|b| b.group == pose.target && b.cluster == branch && b.item == 0) {
+                    let span = base.max - base.min;
+                    scale = (span.x / 1.8).max(span.z / 1.35).clamp(0.035, 1.);
+                    center = (base.min + base.max) * 0.5 + Vec3::Y * scale * 0.38;
+                }
+            }
+            let mut cam = view::camera(aspect, pose.yaw, pose.pitch, pose.zoom, if target.is_some() { pose.focus } else { 0. }, center);
+            cam.eye = cam.target + (cam.eye - cam.target) * (1. + (scale - 1.) * pose.focus);
+            cam
+        };
+        let mut camera = shot(pose.branch);
+        if pose.blend < 1. && pose.previous != pose.branch {
+            let from = shot(pose.previous);
+            camera.eye = from.eye.lerp(camera.eye, pose.blend);
+            camera.target = from.target.lerp(camera.target, pose.blend);
+        }
         (Snapshot { mode: self.mode, camera, aspect, boxes: self.boxes.clone() }, changed)
     }
 }
@@ -143,7 +161,17 @@ pub unsafe extern "C" fn wh_world_step(
     height: u32,
     texture: &mut *const c_void,
     pose: &LensState,
+    branches: *const Branch,
+    branch_count: usize,
 ) -> i32 {
+    if branches.is_null() || branch_count == 0 {
+        return -1;
+    }
+    let nodes = std::slice::from_raw_parts(branches, branch_count);
+    if layer.scene.branches.as_ref() != nodes {
+        layer.scene.branches = Arc::from(nodes);
+        layer.scene.rev += 1;
+    }
     super::step(layer, tiles, count, width, height, texture, *pose)
 }
 
@@ -191,7 +219,13 @@ mod tests {
             Tile { group: 1, cluster: 54, item: 13, axes: [1., 3., 1.], ..Tile::default() },
         ];
         scene.update(&tiles, 1200, 900);
-        scene.pose = LensState { mode: 1, yaw: 0., pitch: 0.61, zoom: 1., focus: 0., target: 123 };
+        scene.branches = Arc::from([
+            Branch { id: 123, parent: 0, group: 123, layout: 0 },
+            Branch { id: 1, parent: 0, group: 1, layout: 0 },
+            Branch { id: 10, parent: 123, group: 123, layout: 0 },
+            Branch { id: 54, parent: 1, group: 1, layout: 0 },
+        ]);
+        scene.pose = LensState { mode: 1, yaw: 0., pitch: 0.61, zoom: 1., focus: 0., target: 123, ..Default::default() };
         let (chart, changed) = stage.draw(&mut mesh, &scene);
         assert!(changed);
         scene.pose.mode = 2;
