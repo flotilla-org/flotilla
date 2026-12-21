@@ -14,6 +14,9 @@
 //! stalled seat (`convoy.supervise`) and reads its project (`project.explain`,
 //! `project.dispatch_board`, `project.dispatch_queue`, `project.fleet`, `project.stalls`). Each
 //! answers with the command's value, as JSON, so a client prints it as it printed the command's.
+//!
+//! The message verbs (`message.send`, `message.acknowledge`, `message.answer`, #5002) send and
+//! take messages as their caller, a crew as itself.
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -25,6 +28,9 @@ use serde_json::Value;
 flotilla_verbs::baked!();
 
 mod crew;
+mod message;
+
+pub use message::{answered, sent, MessageCall, MessageSend};
 
 /// Runs a convoy's command as a caller at the convoy's home, where the verb runs.
 #[async_trait]
@@ -38,6 +44,12 @@ pub trait ConvoyCommands: Send + Sync {
     async fn artifact(&self, caller: &CommandCaller, call: ArtifactCall) -> Result<flotilla_protocol::Response, String> {
         let _ = (caller, call);
         Err("no artifacts are served here".into())
+    }
+
+    /// What a message verb came to, run as `caller` here (#5002): its answer, or its refusal.
+    async fn message(&self, caller: &CommandCaller, call: MessageCall) -> Result<Value, String> {
+        let _ = (caller, call);
+        Err("no messages are served here".into())
     }
 }
 
@@ -83,7 +95,8 @@ pub fn register_verbs(registry: &mut VerbRegistry, commands: Arc<dyn ConvoyComma
     registry.register(RenameConvoy { commands: Arc::clone(&commands) })?;
     registry.register(ResumeConvoy { commands: Arc::clone(&commands) })?;
     registry.register(StartConvoy { commands: Arc::clone(&commands) })?;
-    crew::register(registry, commands)?;
+    crew::register(registry, Arc::clone(&commands))?;
+    message::register(registry, commands)?;
     registry.present(flotilla_verbs::presentations(VERBS))
 }
 

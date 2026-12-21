@@ -530,9 +530,12 @@ pub fn session_request(vessels: &dyn VesselRecords, vessel: Option<&str>, role: 
     })
 }
 
-/// Registers the session subject table (#4438): an `agent_session` row is addressed as its role's
-/// session in its convoy, `host:<convoy home>/convoy:<convoy>/role:<role>/session:<name>`. A
-/// session an earlier build created names no convoy and has no address.
+/// Registers the session and message subject tables. An `agent_session` row (#4438) is addressed
+/// as its role's session in its convoy,
+/// `host:<convoy home>/convoy:<convoy>/role:<role>/session:<name>`; a session an earlier build
+/// created names no convoy and has no address. A `message` row (#5002) is addressed by its own
+/// name, the message's address under the inbox that receives it, so the message verbs take a
+/// message as their subject.
 pub fn register_subjects(registry: &mut VerbRegistry) -> Result<(), Duplicate> {
     registry.register_subject(SubjectTable {
         kind: AddressKind::Session,
@@ -541,6 +544,13 @@ pub fn register_subjects(registry: &mut VerbRegistry) -> Result<(), Duplicate> {
             let text = |field: &str| row[field].as_str().filter(|text| !text.is_empty());
             session_address(text("convoy.home")?, text("convoy")?, text("role")?, text("resource.name")?)
         },
+        described: &[],
+        parent: None,
+    })?;
+    registry.register_subject(SubjectTable {
+        kind: AddressKind::Message,
+        table: "message",
+        address: |row| row["resource.name"].as_str()?.parse::<Address>().ok().filter(|address| address.kind() == AddressKind::Message),
         described: &[],
         parent: None,
     })
@@ -763,6 +773,26 @@ impl ConsumerPort for ServiceReceipts {
             .map(|_| ())
             .map_err(|error| flotilla_inbox::Error::Consumer(format!("{error:?}")))
     }
+}
+
+/// Who acknowledges or answers a message (#5002): the person consumer, or a crew session by its
+/// launch's name, which takes it with the AgentSession that launch declares.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Taker {
+    Person,
+    Crew { session: String },
+}
+
+/// What a crew session holds at this home ([`MessagePrimitives::crew_holding`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CrewHolding {
+    /// The AgentSession its launch declares, whose record takes its receipts.
+    pub agent_session: Option<String>,
+    /// The inboxes it holds: its seat, and the standing role it holds.
+    pub inboxes: BTreeSet<Address>,
+    /// The vessel launch it works aboard, and its role there: what its AgentSession is created
+    /// with when the delivery loop has not registered it yet.
+    seat: Option<(Option<String>, String)>,
 }
 
 /// The new path at one home.
@@ -1404,30 +1434,114 @@ impl MessagePrimitives {
     /// it. A message the person already took is acknowledged as it is.
     pub async fn acknowledge(&self, namespace: &str, record: &str) -> Result<Resource<Message>, String> {
         let (id, home) = self.person_message(namespace, record).await?;
+        let person = self.register_person(self.world.now()).await?;
+        self.take(&id, &home, record, &person, |receiver| receiver == &person).await
+    }
+
+    /// Message `message` acknowledged by `taker` (#5002): a person, for a message in one of the
+    /// person roles' inboxes, or a crew session, for one in an inbox that session holds here (its
+    /// seat, or the project's standing role it holds). The receipt is the taker's own, then the
+    /// message's deliver, as [`Self::acknowledge`] writes them; a message the taker already took
+    /// is acknowledged as it is. A crew whose seat took it through an earlier session took it too.
+    pub async fn acknowledge_as(&self, namespace: &str, message: &Address, taker: &Taker) -> Result<Resource<Message>, String> {
+        let inbox =
+            message.parent().filter(|_| message.kind() == AddressKind::Message).ok_or_else(|| format!("`{message}` is not a message"))?;
+        let located = self.locate_in(&inbox, message.name())?.ok_or_else(|| format!("message `{message}` is not in this home's replica"));
+        match taker {
+            Taker::Person => {
+                if !self.person_inboxes(namespace).await?.contains(&inbox) {
+                    return Err(format!("message `{message}` is in no person role's inbox"));
+                }
+                let (id, home) = located?;
+                let person = self.register_person(self.world.now()).await?;
+                self.take(&id, &home, message.as_str(), &person, |receiver| receiver == &person).await
+            }
+            Taker::Crew { session } => {
+                let holding = self.crew_holding(namespace, session).await?;
+                if !holding.inboxes.contains(&inbox) {
+                    return Err(format!("message `{message}` is not addressed to an inbox this crew holds"));
+                }
+                let (id, home) = located?;
+                let agent = holding.agent_session.ok_or("this crew's launch declares no agent session to take its receipts")?;
+                // The delivery loop registers each holder as it routes it; a crew acknowledging
+                // before that pass registers its session as the loop would.
+                let consumer = if self.registered(&agent) {
+                    self.consumer(&agent)
+                } else {
+                    let (vessel, role) = holding.seat.ok_or("this crew's launch names no seat")?;
+                    let sessions = Arc::clone(&self.sessions);
+                    let request = self.keyed.blocking(move |reads| sessions.crew_request(reads, vessel.as_deref(), &role)).await?;
+                    self.register(&agent, request, self.world.now()).await?
+                };
+                let seat = |name: &str| -> Option<(Option<Text>, Option<Text>)> {
+                    let spec = self.sessions.get(name).ok().flatten()?.spec().clone();
+                    Some((spec.convoy.map(|convoy| convoy.name), spec.role))
+                };
+                let own = seat(&agent);
+                let of_seat = |receiver: &Receiver| {
+                    receiver == &consumer
+                        || (receiver.kind == ConsumerKind::AgentSession && own.is_some() && seat(receiver.id.as_str()) == own)
+                };
+                self.take(&id, &home, message.as_str(), &consumer, of_seat).await
+            }
+        }
+    }
+
+    /// The inboxes crew session `session` (its launch's name, or its session's) holds at this home, as role
+    /// routing reads them, and the AgentSession its launch declares. A session that holds nothing
+    /// here holds no inbox.
+    pub async fn crew_holding(&self, namespace: &str, session: &str) -> Result<CrewHolding, String> {
+        let roles = self.roles(namespace).await?;
+        let routed = self.bindings.route(namespace, &roles, Some(&BTreeSet::from([session.to_owned()]))).await?;
+        Ok(routed
+            .holders
+            .into_iter()
+            .find(|holder| holder.launch.launch() == session || holder.launch.session() == session)
+            .map(|holder| {
+                let seat = match &holder.launch {
+                    ports::HeldLaunch::Terminal { terminal, .. } => {
+                        (terminal.metadata.labels.get(flotilla_resources::VESSEL_REF_LABEL).cloned(), terminal.spec.role.clone())
+                    }
+                    ports::HeldLaunch::Feeder(launch) => (Some(launch.vessel.clone()), launch.role().unwrap_or_default().to_owned()),
+                };
+                CrewHolding { agent_session: holder.launch.agent_session().map(str::to_owned), inboxes: holder.inboxes, seat: Some(seat) }
+            })
+            .unwrap_or_default())
+    }
+
+    /// `taker`'s receipt of message `id` homed at `home`, then its deliver. A message already
+    /// taken is acknowledged as it is when `taken_by_taker` says its receiver is the taker's.
+    async fn take(
+        &self,
+        id: &str,
+        home: &str,
+        shown: &str,
+        taker: &Receiver,
+        taken_by_taker: impl Fn(&Receiver) -> bool,
+    ) -> Result<Resource<Message>, String> {
         if home != self.home {
-            return Err(format!("message `{record}` is homed at {home}; acknowledge it there"));
+            return Err(format!("message `{shown}` is homed at {home}; acknowledge it there"));
         }
         let message =
-            self.inbox.get_async(&id).await.map_err(|error| error.to_string())?.ok_or_else(|| format!("message `{record}` is gone"))?;
-        let person = self.register_person(self.world.now()).await?;
+            self.inbox.get_async(id).await.map_err(|error| error.to_string())?.ok_or_else(|| format!("message `{shown}` is gone"))?;
         match message.state() {
             MessageState::Pending => {}
             // Acknowledged before: answering it takes nothing more.
-            taken if taken.receiver() == Some(&person) => return Ok(message),
-            taken => return Err(format!("message `{record}` was already taken: {taken:?}")),
+            taken if taken.receiver().is_some_and(&taken_by_taker) => return Ok(message),
+            taken => return Err(format!("message `{shown}` was already taken: {taken:?}")),
         }
-        self.inbox.receive(&person, &id, Transport::Turn).await.map_err(|error| error.to_string())?;
-        if let Err(error) = self.inbox.deliver(&id, Deliver { receiver: person.clone(), transport: Transport::Turn }).await {
+        self.inbox.receive(taker, id, Transport::Turn).await.map_err(|error| error.to_string())?;
+        if let Err(error) = self.inbox.deliver(id, Deliver { receiver: taker.clone(), transport: Transport::Turn }).await {
             // The sweep delivers a committed receipt too (#4310); one that won the race to this
-            // receipt has taken the message for the person already.
-            let taken = self.inbox.get_async(&id).await.map_err(|error| error.to_string())?;
-            if !taken.is_some_and(|message| delivered_to(message.state(), &person)) {
+            // receipt has taken the message for the taker already.
+            let taken = self.inbox.get_async(id).await.map_err(|error| error.to_string())?;
+            if !taken.is_some_and(|message| delivered_to(message.state(), taker)) {
                 return Err(error.to_string());
             }
         }
         let _ = self.attention_changes.send(());
         let _ = self.acknowledgements.send(());
-        self.inbox.get_async(&id).await.map_err(|error| error.to_string())?.ok_or_else(|| format!("message `{record}` is gone"))
+        self.inbox.get_async(id).await.map_err(|error| error.to_string())?.ok_or_else(|| format!("message `{shown}` is gone"))
     }
 
     /// The fleet roles of `namespace`, using the designation's fleet identity.
