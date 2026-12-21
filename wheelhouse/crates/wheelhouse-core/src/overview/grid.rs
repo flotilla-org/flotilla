@@ -46,7 +46,7 @@ struct Shape {
 }
 
 fn tile_count(group: &Group) -> usize {
-    group.clusters.iter().map(|c| c.tiles.len()).sum()
+    group.clusters.iter().map(|c| c.slots()).sum()
 }
 
 /// Where each of `group`'s tiles goes with `columns` columns, in sidebar
@@ -57,7 +57,7 @@ fn shape(group: &Group, columns: usize, keep_whole: bool) -> Shape {
     let (mut column, mut row) = (0, 0);
     let mut cells = vec![];
     for cluster in &group.clusters {
-        let n = cluster.tiles.len();
+        let n = cluster.slots();
         if keep_whole && column > 0 && column + n > columns {
             column = 0;
             row += 1;
