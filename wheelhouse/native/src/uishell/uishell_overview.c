@@ -753,6 +753,21 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
       }
     }
 
+    // Plain workspaces retain their existing interaction keys. A presentation
+    // can show the same workspace under several independently moving parents.
+#if WH_PRISM
+    U64 *cluster_base=0;
+    if(o->catalog && !o->state->book_workspace)
+    {
+      cluster_base=push_array(scratch.arena,U64,f->group_count);
+      for(U64 i=0;i<f->cluster_count;i++)
+      {
+        const WheelhouseOverviewCluster *c=&f->clusters[i];
+        if(c->group<f->group_count && c->cluster==0){cluster_base[c->group]=i;}
+      }
+    }
+#endif
+
     //- tiles, the current one last so it draws over the others it passes
     for(U64 pass = 0; pass < 2; pass++)
     {
@@ -764,12 +779,23 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
         Rng2F32 rect = uishell_overview_rect(o, tile->rect);
         Rng2F32 label_rect = uishell_overview_rect(o, tile->label);
         CFG_ID cfg_id = uishell_workspace_cfg_id_from_id(uishell_workspace_id_from_core(tile->workspace_id));
+        String8 occurrence=str8_zero();
+#if WH_PRISM
+        if(cluster_base && tile->group<f->group_count)
+        {
+          U64 index=cluster_base[tile->group]+tile->cluster;
+          if(index<f->cluster_count)
+          {
+            occurrence=push_str8f(scratch.arena,"_%I64u_%I64u",(U64)f->groups[tile->group].group_id,(U64)f->clusters[index].cluster_id);
+          }
+        }
+#endif
         UI_TagF("tab") UI_TagF(tile->current ? "" : "inactive")
         {
           ui_set_next_rect(rect);
           UI_Box *box = ui_build_box_from_stringf(UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawBorder|
                                                   (interactive ? UI_BoxFlag_Clickable|UI_BoxFlag_DrawHotEffects : 0),
-                                                  "###overview_tile_%I64u_%I64u_%I64u", cfg_id,(U64)tile->group,(U64)tile->cluster);
+                                                  "###overview_tile_%I64u%S", cfg_id,occurrence);
           if(uishell_placement_annotating)
           {
             uishell_placement_annotate_tile(box, split->owner_cfg, cfg_node_from_id(cfg_id), uishell_overview_text(scratch.arena, tile->title),
@@ -868,7 +894,7 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
           ui_set_next_rect(label_rect);
           UI_TextAlignment(UI_TextAlign_Center) UI_Transparency(1.f - label_alpha) UI_TagF(tile->current ? "" : "weak")
           {
-            UI_Box *label = ui_build_box_from_stringf(UI_BoxFlag_DrawText, "###overview_tile_label_%I64u_%I64u_%I64u", cfg_id,(U64)tile->group,(U64)tile->cluster);
+            UI_Box *label = ui_build_box_from_stringf(UI_BoxFlag_DrawText, "###overview_tile_label_%I64u%S", cfg_id,occurrence);
             ui_box_equip_display_string(label, uishell_overview_text(scratch.arena, tile->title));
           }
         }
