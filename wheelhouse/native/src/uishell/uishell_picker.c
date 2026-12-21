@@ -78,7 +78,8 @@ uishell_picker_open(CFG_Node *window, String8 group, String8 project)
   RD_PanelOwner panel_owner = rd_panel_owner_from_host(RD_PanelOwnerKind_Workspace, owner);
   RD_Arrangement *arrangement = rd_arrangement_from_panel_owner(scratch.arena, panel_owner);
   RD_PanelID panel = rd_arrangement_clear(arrangement);
-  rd_new_view_tab(arrangement, panel, str8_lit("picker"), str8_zero());
+  CFG_Node *view = rd_cfg_from_view(rd_new_view_tab(arrangement, panel, str8_lit("picker"), str8_zero()));
+  cfg_node_new(rd_state->cfg, cfg_node_new(rd_state->cfg, view, str8_lit("label")), str8_lit("New…"));
   rd_arrangement_set(arrangement);
   rd_panel_focus_mark(rd_panel_address(panel_owner, panel));
   scratch_end(scratch);
