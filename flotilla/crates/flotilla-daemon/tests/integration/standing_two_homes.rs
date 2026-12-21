@@ -191,13 +191,14 @@ async fn settle(a: &TestDaemon, b: &TestDaemon) {
     b.at_least(&a.written()).await;
 }
 
-// Behaviour (#4861): kiwi and udder each register wheelhouse and admit its governor before they
-// are linked. Linked, they keep the earlier generation and retire the later one. Then kiwi
-// registers a changed governor while the role is rolled: one live generation remains, and stays
-// one. That generation is explained and abandoned by each name the daemon prints of it, the
-// record a refusal lists and its canonical address, and abandoning it admits exactly one more.
+// Behaviour (#4861, #4957): kiwi and udder each register wheelhouse and admit its governor before
+// they are linked. Linked, they keep the earlier convoy and retire the later one. Then kiwi
+// registers a changed governor while the role is rolled: the roll relaunches the crew in the
+// convoy that holds the role, which remains the one open convoy, and stays so. That convoy is
+// explained and abandoned by each name the daemon prints of it, the record a refusal lists and its
+// canonical address, and abandoning it admits exactly one more.
 #[tokio::test(start_paused = true)]
-async fn a_standing_role_registered_and_rolled_from_two_hosts_keeps_one_live_generation() {
+async fn a_standing_role_registered_and_rolled_from_two_hosts_keeps_one_open_convoy() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (udder_ops, kiwi_ops) = (Ops::new(dir.path().join("udder").join("ops")), Ops::new(dir.path().join("kiwi").join("ops")));
     let udder = host("udder").await;
@@ -245,9 +246,12 @@ async fn a_standing_role_registered_and_rolled_from_two_hosts_keeps_one_live_gen
         let (at_udder, at_kiwi) = (all_generations(&udder, &ensure).await, all_generations(&kiwi, &ensure).await);
         panic!("roll: {rolled:?}\nat udder {at_udder:?}\nat kiwi {at_kiwi:?}");
     }
-    held_at([&udder, &kiwi], &ensure, "the rolled generation retired", false, |generation| *generation == kept).await;
-    held_at([&udder, &kiwi], &ensure, "the rolled-to generation", true, |generation| *generation != kept).await;
+    // The roll relaunches the role's crew in the convoy that holds it (#4957): no other is admitted.
+    let CommandValue::ResourceReconciled { message, .. } = &rolled else { panic!("roll: {rolled:?}") };
+    assert!(message.contains(&format!("relaunched convoy {} in place as launch ", kept.0)), "{message}");
+    settle(&udder, &kiwi).await;
     let held = one_generation(&udder, &kiwi, &ensure).await;
+    assert_eq!(held, kept, "the rolled convoy keeps holding the role");
     tokio::time::sleep(Duration::from_secs(10 * 60)).await;
     assert_eq!(live_generations(&udder, &ensure).await, std::slice::from_ref(&held), "the role stays held by one generation");
     assert_eq!(live_generations(&kiwi, &ensure).await, std::slice::from_ref(&held), "the role stays held by one generation");

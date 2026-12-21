@@ -1,9 +1,10 @@
 // A convoy is admitted to deliver what it promises. Seats own its promises and
 // its duties; a standing convoy, one holding a convoy-lifetime duty, grows
-// seats. Each generation is its own convoy, a launch of one name: nothing
-// rolls over. Each part of a convoy is its own variable, keyed by convoy, and
-// each edge writes only the parts it changes. Each edge's outcome is read
-// from the current parts first: it is accepted, or refused with a code.
+// seats and relaunches its crew in place (Relaunch), a roll applying its new
+// configuration's seats there. Each part of a convoy is its own variable,
+// keyed by convoy, and each edge writes only the parts it changes. Each edge's
+// outcome is read from the current parts first: it is accepted, or refused
+// with a code.
 module convoy {
   type PromiseId = int
   type DutyId = int
@@ -56,8 +57,20 @@ module convoy {
   // Verdict: an attributed decision with a reason, from Pending or Submitted.
   type Keeping = Observed({ promise: PromiseId, submission: int })
     | Verdict({ promise: PromiseId, by: Seat, authority: Authority, reason: str })
-  // The caller records `authorised` from seat relations. ReplaceSeat is the
-  // engine's own effect when a seat's vessel must be replaced, so it carries none.
+  // A seat a roll's configuration creates: its parent is an existing seat or
+  // one created earlier in the same list.
+  type NewSeat = { seat: Seat, parent: Parent, supervisedBy: str }
+  // What a roll applies in place: the seats its new crew needs, parents first,
+  // and the seats it no longer has, each retired. The workflow, admission
+  // document, promise kinds and held branches it also carries are not modelled.
+  type Configuration = { seats: List[NewSeat], retire: List[Seat] }
+  type Reconfiguration = Unconfigured | Configured(Configuration)
+  // A standing convoy's crew relaunched in place (#4957): each seat's next
+  // vessel replaces its current one and its Fail verdict is cleared. Its cause
+  // (roll, failure or resume) and reason are records only, so not modelled.
+  type RelaunchRequest = { seats: List[Seat], configuration: Reconfiguration }
+  // The caller records `authorised` from seat relations. ReplaceSeat and
+  // Relaunch are the engine's own effects, so they carry none.
   type Event = Declare({ promise: PromiseId, definition: Promise, owner: Seat })
     | Submit({ promise: PromiseId, by: Seat, reference: str, durable: bool })
     | Reject({ promise: PromiseId })
@@ -70,6 +83,7 @@ module convoy {
     | RetireSeat({ seat: Seat, authorised: bool })
     | FailSeat({ seat: Seat, reason: str, authorised: bool })
     | ReplaceSeat(Seat)
+    | Relaunch(RelaunchRequest)
     | Link({ subject: str, source: LinkSource, authorised: bool })
     | Unlink({ subject: str, authorised: bool })
     | Deliver({ disposition: str }) | Abandon({ authorised: bool, cause: AbandonCause, reason: str })
@@ -81,9 +95,11 @@ module convoy {
     | NotEnded | Held(Set[str]) | HoldsUnread
   type Outcome = Accepted | Refused(Refusal)
 
-  // The cap on a generation's seats, retired ones included.
+  // The cap on a convoy's seats, retired ones included when AddSeat checks it;
+  // a roll's Relaunch counts only the seats it leaves live.
   const SEAT_LIMIT: int
-  // The cap on the replacements requested for any one seat.
+  // The cap on the replacements ReplaceSeat requests for any one seat;
+  // Relaunch is bounded by the standing role instead.
   const REPLACEMENT_LIMIT: int
 
   // Each admitted convoy's parts, keyed by convoy. Project, priority and
@@ -107,7 +123,7 @@ module convoy {
       .flatten().filter(p => parents.keys().contains(p))
     parents.keys().fold(up(Set(seat)), (found, _) => found.union(up(found)))
   }
-  // Admission's seats form a tree; AddSeat keeps it one, since a new seat's parent already exists.
+  // Admission's seats form a tree; AddSeat and Relaunch keep it one, since a new seat's parent already exists.
   pure def acyclic(parents: Seat -> Parent): bool = parents.keys().forall(s => not(above(parents, s).contains(s)))
   pure def parentsOf(s: Seat -> SeatRecord): Seat -> Parent = s.keys().mapBy(seat => s.get(seat).parent)
   // Every owner, and every parent, is one of the admitted seats.
@@ -223,6 +239,47 @@ module convoy {
     else if (not(known(id, a.seat))) Refused(UnknownSeat)
     else if (seats.get(id).get(a.seat).failed != "") Refused(SeatFailed)
     else Accepted
+  pure def members(l: List[Seat]): Set[Seat] = l.foldl(Set(), (s, x) => s.union(Set(x)))
+  pure def retiring(c: Reconfiguration): Set[Seat] = match c { | Unconfigured => Set() | Configured(cf) => members(cf.retire) }
+  // Refusal order: each relaunched seat in turn is named once, known, and
+  // neither retired nor retired by the configuration; then the configuration.
+  def relaunched(id: int, a: RelaunchRequest): Outcome = {
+    val named = a.seats.foldl({ seen: Set(), outcome: Accepted }, (acc, s) =>
+      if (acc.outcome != Accepted) acc
+      else if (acc.seen.contains(s)) { ...acc, outcome: Refused(SeatExists) }
+      else if (not(known(id, s))) { ...acc, outcome: Refused(UnknownSeat) }
+      else if (seatRetired(id, s) or retiring(a.configuration).contains(s)) { ...acc, outcome: Refused(SeatRetired) }
+      else { ...acc, seen: acc.seen.union(Set(s)) })
+    if (named.outcome != Accepted) named.outcome
+    else match a.configuration { | Unconfigured => Accepted | Configured(c) => configured(id, c) }
+  }
+  // Each retired seat is known; the live seats, those not retired and not
+  // retiring, with the new ones fit the cap; each new seat's parent is known
+  // (created earlier counts) and not retiring, and its name was never used.
+  def configured(id: int, c: Configuration): Outcome = {
+    val leaving = members(c.retire)
+    val live = seats.get(id).keys().filter(s => not(seats.get(id).get(s).retired) and not(leaving.contains(s))).size()
+    val created = c.seats.foldl({ names: seats.get(id).keys(), outcome: Accepted }, (acc, n) =>
+      if (acc.outcome != Accepted) acc
+      else if (match n.parent { | Root => false | Under(p) => not(acc.names.contains(p)) or leaving.contains(p) })
+        { ...acc, outcome: Refused(UnknownSeat) }
+      else if (acc.names.contains(n.seat)) { ...acc, outcome: Refused(SeatExists) }
+      else { ...acc, names: acc.names.union(Set(n.seat)) })
+    if (not(leaving.forall(s => known(id, s)))) Refused(UnknownSeat)
+    else if (overSeatLimit(live + c.seats.length())) Refused(SeatsFull)
+    else created.outcome
+  }
+  // The seats after a relaunch: the configuration's seats retired and its new
+  // ones added, then each relaunched seat replaced once more and its verdict cleared.
+  pure def relaunchSeats(before: Seat -> SeatRecord, a: RelaunchRequest): Seat -> SeatRecord = {
+    val rolled = match a.configuration {
+      | Unconfigured => before
+      | Configured(c) => c.seats.foldl(
+          before.keys().mapBy(s => if (members(c.retire).contains(s)) { ...before.get(s), retired: true } else before.get(s)),
+          (m, n) => m.put(n.seat, { parent: n.parent, supervisedBy: n.supervisedBy, replacements: 0, failed: "", retired: false }))
+    }
+    a.seats.foldl(rolled, (m, s) => m.put(s, { ...m.get(s), replacements: m.get(s).replacements + 1, failed: "" }))
+  }
   def seatReplaced(id: int, seat: Seat): Outcome =
     if (not(known(id, seat))) Refused(UnknownSeat)
     else if (seatRetired(id, seat)) Refused(SeatRetired)
@@ -271,6 +328,7 @@ module convoy {
     | RetireSeat(a) => seatRetirement(id, a)
     | FailSeat(a) => seatFailed(id, a)
     | ReplaceSeat(seat) => seatReplaced(id, seat)
+    | Relaunch(a) => relaunched(id, a)
     | Link(a) => subjectLinked(id, a)
     | Unlink(a) => subjectUnlinked(id, a)
     | Deliver(_) => delivered(id)
@@ -373,6 +431,11 @@ module convoy {
     accepts(id, ReplaceSeat(s)),
     writeSeat(id, s, { ...seatRecord(id, s), replacements: seatRecord(id, s).replacements + 1 }),
   }
+  action relaunch(id: int, a: RelaunchRequest): bool = all {
+    accepts(id, Relaunch(a)),
+    seats' = seats.setBy(id, ss => relaunchSeats(ss, a)),
+    keepFixed, phase' = phase, retired' = retired, promises' = promises, subjects' = subjects,
+  }
   action link(id: int, subject: str, source: LinkSource, auth: bool): bool = all {
     accepts(id, Link({ subject: subject, source: source, authorised: auth })),
     writeSubjects(id, subjects.get(id).append({ subject: subject, source: source, unlinked: false })),
@@ -414,6 +477,7 @@ module convoy {
     | RetireSeat(a) => retireSeat(id, a.seat, a.authorised)
     | FailSeat(a) => failSeat(id, a.seat, a.reason, a.authorised)
     | ReplaceSeat(s) => replaceSeat(id, s)
+    | Relaunch(a) => relaunch(id, a)
     | Link(a) => link(id, a.subject, a.source, a.authorised)
     | Unlink(a) => unlink(id, a.subject, a.authorised)
     | Deliver(d) => deliver(id, d.disposition)

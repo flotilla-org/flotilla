@@ -44,3 +44,29 @@ async fn a_crew_with_no_identified_earlier_launch_has_no_thread_to_continue() {
     sessions.ensure("terminal-work-coder#1", agent_session_request(), Timestamp(0)).expect("created");
     assert_eq!(sessions.earlier_thread("terminal-work-coder#2", "claude-code").expect("read"), None);
 }
+
+// Behaviour (#4957): a crew relaunched aboard its work's next vessel launch continues the thread
+// its launches aboard the earlier vessel launches ran: those sessions are earlier, whatever their
+// launch numbers, and the newest earlier vessel launch's identified launch is the one continued.
+// A session outside the lineage (another convoy's launch of the work) is not its crew's.
+#[tokio::test]
+async fn a_relaunch_aboard_a_new_vessel_launch_continues_the_thread_of_the_earlier_ones() {
+    let home = EngineHome::open("home-a");
+    let sessions = home.messages.primitives().sessions();
+    let launch = |name: &str, identity: Option<(&str, &str)>| {
+        sessions.ensure(name, agent_session_request(), Timestamp(0)).expect("created");
+        if let Some((harness, thread)) = identity {
+            sessions.identify(name, harness, thread, Timestamp(1)).expect("identified");
+        }
+        sessions.end(name, EndReason::Lost, Timestamp(2)).expect("ended");
+    };
+    launch("feeder-work#1-coder#9", Some(("dummy", "first")));
+    launch("feeder-work#3-coder#12", Some(("dummy", "first")));
+    launch("feeder-work#3-coder#14", None);
+    launch("feeder-work#2-coder#20", Some(("dummy", "another-convoys")));
+
+    let lineage = ["feeder-work#1-coder".to_owned(), "feeder-work#3-coder".to_owned(), "feeder-work#5-coder".to_owned()];
+    let earlier = sessions.earlier_thread_in(&lineage, "feeder-work#5-coder#13", "dummy").expect("read");
+    assert_eq!(earlier, Some(EarlierThread { thread: "first".into(), started_by: "feeder-work#1-coder#9".into() }));
+    assert_eq!(sessions.earlier_thread_in(&lineage, "feeder-work#5-coder#13", "codex").expect("read"), None, "only its harness's");
+}

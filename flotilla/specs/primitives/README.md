@@ -56,7 +56,15 @@ against the seats; every owner, and every parent, must be a seat
 existing one (`AddSeat`, refused `SeatExists` for a name ever used), and
 `Resupervise` re-points a seat's supervisor; both are authorised by the
 caller, as `Abandon` is. Authority classes are worked out by the caller from
-these relations.
+these relations. `ReplaceSeat` and `Relaunch` are the engine's own edges and
+carry no authority. `Relaunch` (#4957) relaunches a standing convoy's crew in
+place: each named seat, known and live, counts one more replacement (no
+replacement limit applies) and its Fail verdict clears. A roll's configuration
+also retires its dropped seats and creates its new ones, parents first; the
+seats it leaves live must fit the seat cap (`SeatsFull`), a new seat's parent
+must be known and stay (`UnknownSeat`), and a new name must never have been
+used (`SeatExists`). Its cause, reason, workflow, admission document, kinds
+and branches are not modelled.
 Admission fixes the project, the duties and the priority; promises are work
 state, since the crew's `Declare` adds one while the convoy is Open (refused
 for an id ever used, retracted ids included).

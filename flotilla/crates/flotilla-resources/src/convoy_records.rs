@@ -68,6 +68,10 @@ impl Ending {
 pub struct SeatRecord {
     /// A supervisor's or operator's Fail verdict, its reason.
     pub failed: Option<String>,
+    /// When that verdict was written, as the launch's log holds it (#4957): a standing role counts
+    /// a failed seat as its crew launch's failure. None without a verdict, or where the log does not
+    /// hold its entry.
+    pub failed_at: Option<DateTime<Utc>>,
     /// Its promises were reassigned to another seat (a handoff).
     pub handed_back: bool,
     /// The open stall AwaitingReply raised about it, any home's.
@@ -77,6 +81,8 @@ pub struct SeatRecord {
     /// The seat it was added under, by work and role (a handoff's sender): the one that asked
     /// for it (#4959). None for a seat admission created.
     pub parent: Option<(String, String)>,
+    /// The times a standing convoy relaunched it in place (#4957); 0 for a convoy never relaunched.
+    pub relaunches: u32,
 }
 
 /// A seat's stall as its open stall record carries it to every home: the evidence its crew
@@ -349,9 +355,14 @@ pub struct ConvoyJoins<'a> {
 }
 
 impl ConvoyRecord {
-    /// Whether this is a standing role's generation.
+    /// Whether this is a standing role's convoy.
     pub fn standing(&self) -> bool {
         self.admission.ensure_admission.is_some()
+    }
+
+    /// The relaunches counted for work `work`: the most any of its seats counts (#4957).
+    pub fn relaunches(&self, work: &str) -> u32 {
+        self.seats.get(work).into_iter().flat_map(BTreeMap::values).map(|seat| seat.relaunches).max().unwrap_or(0)
     }
 
     /// Why it failed, when it ended failed and how is held here.
@@ -402,7 +413,9 @@ impl ConvoyRecord {
             })
             .collect();
         let crew = self.crew_readings(&BTreeSet::new(), None);
-        view::derive(&ConvoyFacts { ended: self.end(), snapshot, vessels: &vessels, crew: &crew }).phase.is_terminal()
+        view::derive(&ConvoyFacts { ended: self.end(), snapshot, vessels: &vessels, crew: &crew, standing: self.standing() })
+            .phase
+            .is_terminal()
     }
 
     /// A view's message for a launch that ended where how it ended is not held here.
@@ -474,7 +487,8 @@ impl ConvoyRecord {
         let snapshot = &self.admission.workflow_snapshot;
         let readings = self.crew_readings(joins.working, joins.notes);
         let vessels: BTreeMap<String, VesselReading> = joins.works.iter().map(|(work, facts)| (work.clone(), facts.reading)).collect();
-        let derived = view::derive(&ConvoyFacts { ended: self.end(), snapshot, vessels: &vessels, crew: &readings });
+        let derived =
+            view::derive(&ConvoyFacts { ended: self.end(), snapshot, vessels: &vessels, crew: &readings, standing: self.standing() });
         let notes = joins.notes.cloned().unwrap_or_default();
         let finished_at = self.held_end().map(|(_, at)| at);
 

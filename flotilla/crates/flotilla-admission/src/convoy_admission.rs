@@ -739,6 +739,21 @@ impl ConvoyAdmission {
         name: &str,
         bundle: ConvoySnapshotBundle<'_>,
     ) -> Result<(), String> {
+        self.write_launch(namespace, name, bundle, LaunchCommit::Admit).await.map(|_| ())
+    }
+
+    /// Writes what admission froze for launch `name` (its briefs, workflow and placement
+    /// snapshots, image builds) and commits it as `commit` says: admitted as a reserved launch, or
+    /// a standing convoy's crew relaunched in place under its configuration (#4957), which returns
+    /// the crew launches it started. The snapshots of a launch never admitted are released; a
+    /// refused relaunch leaves its convoy's as they were.
+    async fn write_launch(
+        &self,
+        namespace: &str,
+        name: &str,
+        bundle: ConvoySnapshotBundle<'_>,
+        commit: LaunchCommit<'_>,
+    ) -> Result<Vec<String>, String> {
         let ConvoySnapshotBundle {
             spec,
             workflow,
@@ -775,7 +790,16 @@ impl ConvoyAdmission {
             }
             let created = crate::image_build::demand_planned_builds(Arc::clone(&self.lifecycle_reads), image_builds).await?;
             let seed = ConvoyStatus { placement_decision, naming, ensure_admission: ensure.cloned(), ..ConvoyStatus::default() };
-            let result = self.admit_launch(namespace, name, spec, workflow, seed, annotations).await;
+            let convoy = self.launch_object(namespace, name, spec, workflow, seed, annotations)?;
+            let result = match commit {
+                LaunchCommit::Admit => self.convoys.admit_reserved(&convoy).await.map(|()| Vec::new()),
+                LaunchCommit::Relaunch { reason } => {
+                    let works: Vec<String> = workflow.vessels.iter().map(|vessel| vessel.name.clone()).collect();
+                    self.convoys
+                        .relaunch(&convoy, &works, flotilla_resources::convoy::engine::RelaunchCause::Roll, reason, Some(&convoy))
+                        .await
+                }
+            };
             if result.is_err() {
                 crate::image_build::withdraw_demanded_builds(Arc::clone(&self.lifecycle_reads), &created).await;
             }
@@ -783,8 +807,8 @@ impl ConvoyAdmission {
         }
         .await;
         // The snapshots written for a launch never admitted are its to release: no convoy's
-        // teardown will.
-        if let Err(error) = &result {
+        // teardown will. A relaunched convoy's teardown releases its own.
+        if let (Err(error), LaunchCommit::Admit) = (&result, commit) {
             let collector = flotilla_store::PreparedSnapshotGarbageCollector::new(
                 Arc::clone(&self.kinds.convoys),
                 Arc::clone(&self.kinds.workflow_templates),
@@ -827,10 +851,10 @@ impl ConvoyAdmission {
         self.convoys.reserve(launch_of).await
     }
 
-    /// Admits reserved launch `name` on the engine as admission froze it: `spec` at the launch's
-    /// number, the workflow snapshot frozen from `workflow`, the status `seed` and the
-    /// `annotations` naming what admission wrote for it. Nothing else is written for the launch.
-    async fn admit_launch(
+    /// Launch `name` as admission froze it: `spec` at the launch's number, the workflow snapshot
+    /// frozen from `workflow`, the status `seed` and the `annotations` naming what admission wrote
+    /// for it. Nothing else is written for the launch.
+    fn launch_object(
         &self,
         namespace: &str,
         name: &str,
@@ -838,7 +862,7 @@ impl ConvoyAdmission {
         workflow: &WorkflowTemplateSpec,
         seed: ConvoyStatus,
         annotations: BTreeMap<String, String>,
-    ) -> Result<(), String> {
+    ) -> Result<ResourceObject<flotilla_resources::Convoy>, String> {
         let (_, generation) = split_launch(name).ok_or_else(|| format!("`{name}` names no reserved launch"))?;
         let workflow_snapshot = admitted_snapshot(name, namespace, spec, workflow).map_err(|refusal| match refusal {
             SnapshotRefusal::Invalid(errors) => format!("workflow `{}` is invalid: {errors:?}", spec.workflow_ref),
@@ -866,7 +890,7 @@ impl ConvoyAdmission {
             spec,
             status: Some(ConvoyStatus { workflow_snapshot: Some(workflow_snapshot), ..seed }),
         };
-        self.convoys.admit_reserved(&convoy).await
+        Ok(convoy)
     }
 
     async fn prepared_brief_query(&self, namespace: &str, admission: &PreparedConvoyAdmission) -> Result<Option<StoreQuery>, String> {
@@ -1316,6 +1340,64 @@ impl ConvoyAdmission {
         .await?;
         self.accounts.open(namespace, bindings).await?;
         Ok(admission.name)
+    }
+
+    /// Rolls standing convoy `convoy` onto `admission`, prepared from its ensure's configuration
+    /// now (#4957): what admission freezes is written under the convoy's own name, and its crew is
+    /// relaunched in place under it, for the `changes` listed. Returns the crew launches started.
+    pub async fn roll_ensured_convoy(
+        &self,
+        namespace: &str,
+        ensure: &ResourceObject<ConvoyEnsure>,
+        convoy: &str,
+        mut admission: PreparedConvoyAdmission,
+        annotations: BTreeMap<String, String>,
+        changes: &str,
+    ) -> Result<Vec<String>, String> {
+        let inventory = convoy_admission_inventory(
+            &*self.kinds.convoys,
+            namespace,
+            &admission.spec,
+            Some(&ensure.metadata.name),
+            self.prepared_brief_query(namespace, &admission).await?,
+        )
+        .await?;
+        admission.name = convoy.to_owned();
+        let bindings = self
+            .choose_account_bindings(
+                namespace,
+                &admission.name,
+                &admission.spec,
+                &admission.workflow,
+                AdmittedPlacements {
+                    vessels: &admission.vessel_placements,
+                    convoy: admission.placement_kind.as_ref().zip(admission.placement_decision.as_ref()),
+                },
+                &[],
+            )
+            .await?;
+        let launches = self
+            .write_launch(
+                namespace,
+                &admission.name,
+                ConvoySnapshotBundle {
+                    evidence: BriefEvidence { definitions: &admission.evidence, convoys: &inventory },
+                    spec: &admission.spec,
+                    workflow: &admission.workflow,
+                    placement: admission.placement_kind.as_ref(),
+                    placement_decision: admission.placement_decision.clone(),
+                    vessel_placements: Some(&admission.vessel_placements),
+                    image_builds: &admission.image_builds,
+                    adopted_checkout: None,
+                    naming: admission.naming.clone(),
+                    ensure: Some(&ensure.spec),
+                    provenance: annotations,
+                },
+                LaunchCommit::Relaunch { reason: changes },
+            )
+            .await?;
+        self.accounts.open(namespace, bindings).await?;
+        Ok(launches)
     }
 }
 
@@ -3864,6 +3946,15 @@ struct BriefEvidence<'a> {
 enum BriefReadSource<'a> {
     Load,
     Prepared(BriefEvidence<'a>),
+}
+
+/// How [`ConvoyAdmission::write_launch`] commits what admission froze.
+#[derive(Clone, Copy)]
+enum LaunchCommit<'a> {
+    /// Admitted as its reserved launch.
+    Admit,
+    /// A standing convoy's roll: its crew relaunched in place under it, for what changed.
+    Relaunch { reason: &'a str },
 }
 
 struct ConvoySnapshotBundle<'a> {

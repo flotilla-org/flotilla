@@ -387,8 +387,9 @@ impl FearnoughtServers {
     /// new thread when there is none or the harness cannot continue it: a resume that fails (its
     /// transcript lost, its thread still held) leaves the crew working as before #4742.
     async fn start_continued(&self, record: &FeederRecord) -> Result<FeederLaunched, String> {
-        let resume =
-            super::earlier_thread(&self.state.daemon, &record.harness, &record.shape, &record.name).await.map(|resumed| resumed.thread);
+        let resume = super::earlier_thread(&self.state.daemon, &record.harness, &record.shape, &record.name, &record.vessel)
+            .await
+            .map(|resumed| resumed.thread);
         let Some(thread) = resume else { return self.start_feeder(record, None).await };
         match self.start_feeder(record, Some(thread.clone())).await {
             Ok(launched) => Ok(launched),
