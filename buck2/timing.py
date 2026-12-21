@@ -1,16 +1,15 @@
 #!/usr/bin/env python3
 """Show where a Buck2 build's time went (#5028).
 
-    buck2/timing.py [--since EPOCH] [--top N] [--copy-to DIR] [--summary FILE] [LOG ...]
+    buck2/timing.py --since EPOCH [--copy-to DIR] [--summary FILE]
 
 For each Buck2 build or test command's event log: its command line, how many
 actions ran locally and how many came from the action cache, and its critical
 path (`buck2 log critical-path`). Then the slowest actions over all of them
-(`buck2 log what-ran`), the slowest first.
+(`buck2 log what-ran`), the twenty slowest first.
 
-The logs are the LOG paths given; or, with --since, every build and test event
-log under buck-out/v2/log/ written since that time (seconds since the epoch);
-or else the most recent command's. --copy-to copies each log into DIR, to
+The logs are every build and test event log under buck-out/v2/log/ written
+since EPOCH (seconds since the epoch). --copy-to copies each log into DIR, to
 upload or keep beside a build's own log; `buck2 log critical-path <log>`
 reads one back anywhere. --summary appends a Markdown table of the slowest
 actions to FILE (GitHub's $GITHUB_STEP_SUMMARY).
@@ -71,23 +70,15 @@ def actions(log):
     for line in run("log", "what-ran", "--format", "json", str(log)).splitlines():
         if not line.strip():
             continue
-        try:
-            entry = json.loads(line)
-        except ValueError:
-            continue
+        entry = json.loads(line)
         executor = (entry.get("reproducer") or {}).get("executor", "?")
         out.append((seconds(entry.get("duration")), executor, entry.get("identity", "?")))
     return out
 
 
 def critical_path(log):
-    nodes = []
-    for line in run("log", "critical-path", "--format", "json", str(log)).splitlines():
-        try:
-            nodes.append(json.loads(line))
-        except ValueError:
-            continue
-    return render_critical_path(nodes)
+    out = run("log", "critical-path", "--format", "json", str(log))
+    return render_critical_path([json.loads(line) for line in out.splitlines() if line.strip()])
 
 
 def render_critical_path(nodes):
@@ -120,22 +111,12 @@ def render_critical_path(nodes):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("logs", nargs="*", type=Path)
-    parser.add_argument("--since", type=float, help="every build and test log written since EPOCH")
-    parser.add_argument("--top", type=int, default=20)
+    parser.add_argument("--since", type=float, required=True, help="every build and test log written since EPOCH")
     parser.add_argument("--copy-to", type=Path)
     parser.add_argument("--summary", type=Path)
     args = parser.parse_args()
 
-    logs = list(args.logs)
-    if not logs and args.since is not None:
-        logs = logs_since(args.since)
-    if not logs and args.since is None:
-        try:
-            logs = [Path(run("log", "path").strip())]
-        except RuntimeError as error:
-            print(f"timing: no recent Buck2 log: {error}")
-            return
+    logs = logs_since(args.since)
     if not logs:
         print("timing: no Buck2 build or test ran")
         return
@@ -157,7 +138,7 @@ def main():
         if os.environ.get("GITHUB_ACTIONS"):
             print("::endgroup::")
 
-    slowest = sorted(every, key=lambda a: a[0], reverse=True)[: args.top]
+    slowest = sorted(every, key=lambda a: a[0], reverse=True)[:20]
     print(f"Slowest {len(slowest)} of {len(every)} actions:")
     for duration, executor, identity in slowest:
         print(f"{duration:9.1f}s  {executor:<12} {identity}")

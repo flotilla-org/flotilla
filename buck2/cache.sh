@@ -12,7 +12,7 @@
 #       library) and the TEXT and FILE contents (the Rust toolchain pin, the
 #       image, the installed packages), which name what an action's key does
 #       not: a different salt misses instead of reusing another toolchain's output
-#   buck2/cache.sh start --dir DIR [--max-size GIB] [--port PORT] [--salt TEXT]... [--salt-file FILE]...
+#   buck2/cache.sh start --dir DIR [--max-size GIB] [--salt TEXT]... [--salt-file FILE]...
 #       start the server over DIR (default 10 GiB, least recently used evicted,
 #       port 9092 on 127.0.0.1) and write ~/.buckconfig.d/flotilla-action-cache
 #   buck2/cache.sh stop --dir DIR
@@ -39,7 +39,6 @@ while (($#)); do
   case "$1" in
     --dir) dir=${2:?}; shift 2 ;;
     --max-size) max_size=${2:?}; shift 2 ;;
-    --port) port=${2:?}; shift 2 ;;
     --salt) salts+=("text:${2?}"); shift 2 ;;
     --salt-file) salts+=("file:${2:?}"); shift 2 ;;
     *) die "unknown argument $1" ;;
@@ -68,7 +67,7 @@ bazel_remote() {
     mkdir -p "$tools"
     local tmp
     tmp="$(mktemp -d)"
-    curl --fail --location --silent --show-error --retry 3 --output "$tmp/bazel-remote" \
+    curl --fail --location --silent --show-error --output "$tmp/bazel-remote" \
       "https://github.com/buchgr/bazel-remote/releases/download/v$BAZEL_REMOTE_RELEASE/bazel-remote-$BAZEL_REMOTE_RELEASE-linux-amd64"
     echo "$BAZEL_REMOTE_SHA256  $tmp/bazel-remote" | sha256sum --check --quiet -
     chmod +x "$tmp/bazel-remote"
@@ -88,7 +87,6 @@ case "$command" in
   start)
     [[ -n $dir ]] || die "start needs --dir"
     [[ $max_size =~ ^[1-9][0-9]*$ ]] || die "--max-size takes whole GiB"
-    [[ $port =~ ^[1-9][0-9]*$ ]] || die "--port takes a number"
     mkdir -p "$dir"
     dir="$(cd "$dir" && pwd)"
     if [[ -f $dir/bazel-remote.pid ]] && kill -0 "$(cat "$dir/bazel-remote.pid")" 2>/dev/null; then
@@ -100,7 +98,6 @@ case "$command" in
     setsid "$bin" --dir "$dir/cas" --max_size "$max_size" --grpc_address "127.0.0.1:$port" \
       --http_address "127.0.0.1:$((port + 1))" >"$dir/bazel-remote.log" 2>&1 </dev/null &
     echo $! > "$dir/bazel-remote.pid"
-    echo "$port" > "$dir/bazel-remote.port"
     for _ in $(seq 1 60); do
       if status >/dev/null; then break; fi
       kill -0 "$(cat "$dir/bazel-remote.pid")" 2>/dev/null || { cat "$dir/bazel-remote.log" >&2; die "the cache server exited"; }
@@ -130,12 +127,10 @@ case "$command" in
     rm -f "$config"
     if [[ -f $dir/bazel-remote.pid ]]; then
       pid="$(cat "$dir/bazel-remote.pid")"
-      port="$(cat "$dir/bazel-remote.port" 2>/dev/null || echo "$port")"
       held="$(status 2>/dev/null | python3 -c 'import json, sys; s = json.load(sys.stdin); print("%s blobs, %.2f GiB" % (s.get("NumFiles", "?"), s.get("CurrSize", 0) / 2**30))' 2>/dev/null || echo "unknown")"
+      # It writes each blob as it arrives, so nothing is left to flush.
       kill "$pid" 2>/dev/null || true
-      for _ in $(seq 1 60); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
-      if kill -0 "$pid" 2>/dev/null; then kill -9 "$pid" 2>/dev/null || true; fi
-      rm -f "$dir/bazel-remote.pid" "$dir/bazel-remote.port"
+      rm -f "$dir/bazel-remote.pid"
       echo "buck2/cache.sh: stopped; the cache holds $held"
     fi
     ;;
