@@ -1,5 +1,7 @@
 # The overview scene and switching workspaces
 
+For the proposed implementation sequence, see [Rust overview ownership](overview-rust.md) and [Prism scene engine](prism-engine.md).
+
 Status: design, worked through with Robert on 2026-10-29 for #450, with a
 prototype. It answers part of the overview brainstorm (#190) and replaces the
 "Switching workspaces" sketch in
