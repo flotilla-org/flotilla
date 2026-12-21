@@ -138,8 +138,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(gallery.mesh.indices, topology);
     for i in 0..2 {
         let changed = |a: &[u8], b: &[u8]| {
-            a.chunks_exact(4)
-                .zip(b.chunks_exact(4))
+            a.as_chunks::<4>()
+                .0
+                .iter()
+                .zip(b.as_chunks::<4>().0)
                 .filter(|(a, b)| a != b)
                 .count()
         };

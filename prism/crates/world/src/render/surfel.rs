@@ -120,7 +120,7 @@ impl Resolver {
         [w, h]: [u32; 2],
     ) -> bool {
         let size = w as u64 * h as u64;
-        let limit = d.limits().max_storage_buffer_binding_size as u64 / 32;
+        let limit = d.limits().max_storage_buffer_binding_size / 32;
         if self.count == 0 || size > limit {
             return false;
         }

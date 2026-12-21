@@ -34,7 +34,7 @@ impl Selection {
             }
         }
         let mut runs: Vec<(Option<u32>, u32)> = Vec::new();
-        for tri in mesh.indices.chunks_exact(3) {
+        for tri in mesh.indices.as_chunks::<3>().0 {
             let joint = mesh.joints[tri[0] as usize];
             let owner = tri
                 .iter()
@@ -207,10 +207,16 @@ mod tests {
         };
         a.prepare(&[pose(0.), pose(3.)]);
         assert_eq!(ranges(&a, Vec3::ZERO), (2100, vec![0..1050, 2100..3150]));
-        assert_eq!(ranges(&a, Vec3::X * -3.), (1050, vec![1050..2100]));
+        assert_eq!(
+            ranges(&a, Vec3::X * -3.),
+            (1050, std::iter::once(1050..2100).collect())
+        );
         assert_eq!(ranges(&a, Vec3::Z), (0, vec![]));
         a.prepare(&[pose(0.), pose(1.25)]);
-        assert_eq!(ranges(&a, Vec3::ZERO), (3150, vec![0..3150]));
+        assert_eq!(
+            ranges(&a, Vec3::ZERO),
+            (3150, std::iter::once(0..3150).collect())
+        );
     }
 
     #[test]

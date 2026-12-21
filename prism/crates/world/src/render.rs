@@ -2043,8 +2043,17 @@ impl Renderer {
                 continue;
             }
             if !self.parts.empty() {
-                self.parts
-                    .draw_pass(&mut r, false, submerged, pass_clip, mirror, &faces, pass);
+                self.parts.draw_pass(
+                    &mut r,
+                    false,
+                    parts::Visibility {
+                        view: pass_clip,
+                        mirror,
+                        bed: submerged,
+                    },
+                    &faces,
+                    pass,
+                );
                 r.set_vertex_buffer(0, self.vertices.slice(..));
                 r.set_index_buffer(self.indices.slice(..), IndexFormat::Uint32);
             }
@@ -2157,8 +2166,17 @@ impl Renderer {
                 for pane in panes {
                     r.set_pipeline(pane.lens(reverse));
                     r.set_bind_group(0, lighting_pass.group(pane), &[]);
-                    self.parts
-                        .draw_pass(&mut r, true, false, pass_clip, mirror, &faces, pane);
+                    self.parts.draw_pass(
+                        &mut r,
+                        true,
+                        parts::Visibility {
+                            view: pass_clip,
+                            mirror,
+                            bed: false,
+                        },
+                        &faces,
+                        pane,
+                    );
                     if self.pane_count > 0 {
                         r.set_vertex_buffer(0, self.vertices.slice(..));
                         r.set_index_buffer(self.glazing.slice(..), IndexFormat::Uint32);

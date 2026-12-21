@@ -27,9 +27,10 @@ impl Controls {
         };
         // Keep material and owner metadata indexed. Both shading passes fetch
         // the same immutable local coordinates, including per-part normals.
-        let source = mesh.source.as_ref().filter(|s| {
-            s.geometry.len() as u64 * 48 <= u64::from(d.limits().max_storage_buffer_binding_size)
-        });
+        let source = mesh
+            .source
+            .as_ref()
+            .filter(|s| s.geometry.len() as u64 * 48 <= d.limits().max_storage_buffer_binding_size);
         let (raw, bind, scale, origin) = if let Some(s) = source {
             assert_eq!(mesh.source_vertices.len(), mesh.vertices.len());
             (s.geometry.buffer(d), s.bind.as_slice(), s.scale, s.origin)

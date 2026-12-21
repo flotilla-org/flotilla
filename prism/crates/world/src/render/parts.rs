@@ -4,6 +4,13 @@ use super::*;
 use std::ops::Range;
 use wgpu::util::DeviceExt;
 
+#[derive(Default)]
+pub(super) struct Visibility {
+    pub(super) view: Option<glam::Mat4>,
+    pub(super) mirror: bool,
+    pub(super) bed: bool,
+}
+
 pub(crate) type Pose = [f32; 13];
 pub(super) const STRIDE: u64 = size_of::<Pose>() as u64;
 
@@ -240,10 +247,8 @@ impl Parts {
         self.draw_batches(
             r,
             glass,
-            false,
             self.flank_batches,
-            None,
-            false,
+            Visibility::default(),
             Some(pair),
             None,
         );
@@ -253,35 +258,23 @@ impl Parts {
         &self,
         r: &mut RenderPass<'_>,
         glass: bool,
-        bed: bool,
-        view: Option<glam::Mat4>,
-        mirror: bool,
+        visibility: Visibility,
         faces: &facing::Bindings<'_>,
         pass: &Pass,
     ) {
-        self.draw_batches(
-            r,
-            glass,
-            bed,
-            self.active,
-            view,
-            mirror,
-            None,
-            Some((faces, pass)),
-        );
+        self.draw_batches(r, glass, self.active, visibility, None, Some((faces, pass)));
     }
 
     fn draw_batches(
         &self,
         r: &mut RenderPass<'_>,
         glass: bool,
-        bed: bool,
         count: usize,
-        view: Option<glam::Mat4>,
-        mirror: bool,
+        visibility: Visibility,
         capture: Option<usize>,
         bindings: Option<(&facing::Bindings<'_>, &Pass)>,
     ) {
+        let Visibility { view, mirror, bed } = visibility;
         let mut selected = 0;
         for part in &self.cache[..count] {
             let mid = part.source.indices.len() as u32;

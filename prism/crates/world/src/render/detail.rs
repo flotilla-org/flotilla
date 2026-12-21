@@ -49,7 +49,7 @@ pub(super) fn reduce_with_limit(
             std::iter::successors(Some(start), move |&i| (next[i] != start).then_some(next[i]))
         };
         let mut locked = vec![false; vertices.len()];
-        for face in indices.chunks_exact(3) {
+        for face in indices.as_chunks::<3>().0 {
             for k in 0..3 {
                 let a = group[face[k] as usize];
                 let b = group[face[(k + 1) % 3] as usize];
@@ -73,7 +73,7 @@ pub(super) fn reduce_with_limit(
             }
         }
     }
-    for face in indices.chunks_exact(3) {
+    for face in indices.as_chunks::<3>().0 {
         let [a, b, c] = [0, 1, 2].map(|i| remap[face[i] as usize]);
         let same = |i: u32, j: u32| {
             i == j

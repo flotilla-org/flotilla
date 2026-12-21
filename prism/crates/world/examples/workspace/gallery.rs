@@ -120,7 +120,9 @@ impl Screen {
         }
         let scale = if self.dots.len() == W * H * 4 { 1 } else { 3 };
         for (i, quad) in m.vertices[self.dots.clone()]
-            .chunks_exact_mut(4)
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
             .enumerate()
         {
             let x = (i % (W / scale)) * scale;

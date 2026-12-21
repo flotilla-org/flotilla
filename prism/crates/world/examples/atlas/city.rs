@@ -158,7 +158,7 @@ impl City {
                         };
                     let floors = if id == 6 {
                         9
-                    } else if id % 7 == 0 {
+                    } else if id.is_multiple_of(7) {
                         10
                     } else {
                         2 + (id * 37 + id / 9) % 6
