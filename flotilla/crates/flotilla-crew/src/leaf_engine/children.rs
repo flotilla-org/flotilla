@@ -152,7 +152,8 @@ impl ReconcilerWake {
 
     /// Tells the seat that started `child` what became of it, when it ended or asks a question
     /// the seat has not been told: `parent` is the starting convoy, as the judge's replica view
-    /// reads it. A failed delivery is retried at the instant returned.
+    /// reads it; a starter that has ended is not told. A failed delivery is retried at the
+    /// instant returned.
     async fn tell_starter(
         &self,
         namespace: &str,
@@ -161,6 +162,11 @@ impl ReconcilerWake {
         parent: Option<(&StartingSeat, &ResourceObject<Convoy>)>,
     ) -> Option<DateTime<Utc>> {
         let (seat, parent) = parent?;
+        // An ended seat has no next turn to be told: its convoy is let go, not retried while
+        // something still holds its record.
+        if parent.status.as_ref().is_some_and(|status| status.phase.is_terminal()) {
+            return None;
+        }
         let state = match ChildState::of(child) {
             Ok(state) => state,
             Err(error) => {

@@ -18,9 +18,9 @@ use super::ConvoyCommands;
 use crate::children::{report_text, ArtifactBodies, ChildState, REPORT_INLINE_LIMIT};
 
 /// How long a wait waits when it names no timeout.
-pub const DEFAULT_WAIT: Duration = Duration::from_secs(60);
+const DEFAULT_WAIT: Duration = Duration::from_secs(60);
 /// The longest a wait waits: past it, the caller calls again.
-pub const LONGEST_WAIT: Duration = Duration::from_secs(180);
+const LONGEST_WAIT: Duration = Duration::from_secs(180);
 
 /// What a wait reads where it runs: the convoys and their artifacts, and the artifacts' bodies.
 #[derive(Clone)]
@@ -36,15 +36,15 @@ pub struct WaitReads {
 #[derive(Verb, serde::Deserialize)]
 #[verb(name = "convoy.wait", subject = "convoy", effect = "read", idempotent, set, here, crew(own, started, supervised))]
 pub(super) struct Wait {
-    /// Seconds to wait at most: 60 unless given, and never more than 180.
+    /// Seconds to wait at most: 60 unless given, and never more than 180. It is text, as the
+    /// CLI sends every parameter and the verb route does not convert it to a declared type.
     timeout: Option<String>,
 }
 
 impl Wait {
     fn timeout(&self) -> Result<Duration, Failure> {
-        let Some(text) = self.timeout.as_deref().map(str::trim).filter(|text| !text.is_empty()) else { return Ok(DEFAULT_WAIT) };
-        let seconds = text.strip_suffix('s').unwrap_or(text);
-        let seconds: u64 = seconds.parse().map_err(|_| Failure::Refused(format!("timeout: `{text}` is not a number of seconds")))?;
+        let Some(text) = self.timeout.as_deref() else { return Ok(DEFAULT_WAIT) };
+        let seconds: u64 = text.parse().map_err(|_| Failure::Refused(format!("timeout: `{text}` is not a number of seconds")))?;
         Ok(Duration::from_secs(seconds).min(LONGEST_WAIT))
     }
 }

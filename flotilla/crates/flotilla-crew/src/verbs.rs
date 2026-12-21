@@ -32,7 +32,7 @@ mod message;
 mod wait;
 
 pub use message::{answered, sent, MessageCall, MessageSend};
-pub use wait::{WaitReads, DEFAULT_WAIT, LONGEST_WAIT};
+pub use wait::WaitReads;
 
 /// Runs a convoy's command as a caller at the convoy's home, where the verb runs.
 #[async_trait]
