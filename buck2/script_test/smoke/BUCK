@@ -1,0 +1,6 @@
+load("//buck2/script_test:defs.bzl", "script_test")
+
+script_test(
+    name = "smoke",
+    cmd = ["{python}", "-c", "import os, sys; sys.exit(0 if os.path.isfile(sys.argv[1]) and os.getcwd().endswith('smoke') else 1)", "$(location //buck2/script_test:run.py)"],
+)
