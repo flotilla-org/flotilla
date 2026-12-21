@@ -994,6 +994,19 @@ generation_ships_drydockd() {
   [[ -x "$CURRENT_LINK/bin/drydockd" ]]
 }
 
+# A host runs drydockd only when it declares drydock's configuration; none is made for it.
+drydockd_configured() {
+  [[ -f "$DRYDOCK_CONFIG" ]]
+}
+
+drydockd_statement() {
+  if drydockd_configured; then
+    printf 'drydockd: configured by %s\n' "$DRYDOCK_CONFIG"
+  else
+    printf 'drydockd: none; this host runs without drydockd (it has no %s)\n' "$DRYDOCK_CONFIG"
+  fi
+}
+
 systemd_path() {
   python3 "$GENERATION_VALIDATOR" systemd-path -- "$1" "$HOME"
 }
@@ -1078,7 +1091,7 @@ restart_linux_daemon_service() {
 }
 
 drydockd_runs_here() {
-  ((!DRYDOCKD_SERVICE_DISABLED)) && generation_ships_drydockd
+  ((!DRYDOCKD_SERVICE_DISABLED)) && generation_ships_drydockd && drydockd_configured
 }
 
 # After flotillad, which never waits for it: flotillad's connections queue on the socket until
@@ -1337,9 +1350,9 @@ confirm_tender_health() {
 # drydockd is healthy when its last start reported ready. Only a host with drydock's
 # configuration runs one; it is not rolled back with flotillad, but reported and fixed forward.
 confirm_drydockd_health() {
-  [[ "$PLATFORM" == linux-* && -f "$DRYDOCK_CONFIG" ]] || return 0
+  [[ "$PLATFORM" == linux-* ]] && generation_ships_drydockd || return 0
+  drydockd_configured || { printf 'fleet-install: %s\n' "$(drydockd_statement)"; return 0; }
   ((!DRYDOCKD_SERVICE_DISABLED)) || { printf 'fleet-install: drydockd health confirmation skipped while its service is disabled\n'; return 0; }
-  generation_ships_drydockd || return 0
   if ((DRYDOCKD_START_FAILED)) || ! systemctl --user is-active --quiet drydockd.service; then
     return 1
   fi
@@ -1707,7 +1720,9 @@ compare_components() {
     TENDER_UNCHANGED=1
     skipped="tender-restart"
   fi
-  if [[ "$PLATFORM" == linux-* && " $unchanged " == *" drydockd "* && " $changed " != *" drydock-host "* ]]; then
+  if [[ "$PLATFORM" == linux-* && -x "$RELEASES_DIR/$generation/bin/drydockd" ]] && ! drydockd_configured; then
+    skipped="${skipped:+$skipped,}drydockd-unconfigured"
+  elif [[ "$PLATFORM" == linux-* && " $unchanged " == *" drydockd "* && " $changed " != *" drydock-host "* ]]; then
     DRYDOCKD_UNCHANGED=1
     skipped="${skipped:+$skipped,}drydockd-restart"
   fi
@@ -2026,6 +2041,9 @@ show_status() {
     printf 'channel: %s sequence %s names %s (peer protocol %s)\n' "$channel" "$CHANNEL_SEQUENCE" "$CHANNEL_GENERATION" "$target_version"
   fi
   show_fleet_spread
+  if [[ "$PLATFORM" == linux-* ]] && generation_ships_drydockd; then
+    drydockd_statement
+  fi
   if [[ -n "$current_version" && -n "${target_version:-}" && "$current_version" != "$target_version" ]]; then
     printf 'warning: peer protocol changes from %s to %s; mixed generations may not peer\n' "$current_version" "$target_version"
   fi
