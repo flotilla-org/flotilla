@@ -758,6 +758,9 @@ pub struct WheelhousePresentationRow {
 }
 #[repr(C)]
 pub struct WheelhouseCaption {
+    pub id: u64,
+    pub depth: usize,
+    pub path: Text,
     pub text: Text,
     pub rect: WheelhouseOverviewRect,
     pub group: usize,
@@ -765,6 +768,7 @@ pub struct WheelhouseCaption {
 
 pub const WHEELHOUSE_PRESENTATION_WORKSPACES: u32 = 15;
 pub const WHEELHOUSE_PRESENTATION_RESUME: u32 = 16;
+pub const WHEELHOUSE_PRESENTATION_CHOOSE_LOCAL: u32 = 18;
 pub const WHEELHOUSE_PRESENTATION_CHOOSE_PROFILE: u32 = 17;
 pub const WHEELHOUSE_PRESENTATION_SELECT: u32 = 14;
 pub const WHEELHOUSE_PRESENTATION_LOAD: u32 = 1;
@@ -802,6 +806,13 @@ pub unsafe extern "C" fn wheelhouse_presentation_edit(
             WHEELHOUSE_PRESENTATION_WORKSPACES => {
                 h.overview.set_document(None, now);
                 return Ok(1);
+            }
+            WHEELHOUSE_PRESENTATION_CHOOSE_LOCAL => {
+                if !h.overview.layout().groups.iter().any(|g| g.id == group) && !h.overview.captions().iter().any(|c| c.id == group) {
+                    return Err("Group no longer visible".into());
+                }
+                let name = h.resolved_presentation.inner.get(row).ok_or("Unknown member profile")?;
+                b.choose_local(group, name)?;
             }
             WHEELHOUSE_PRESENTATION_CHOOSE_PROFILE => {
                 let name = h.resolved_presentation.choices(row).get(group as usize).ok_or("Unknown profile")?;
@@ -878,7 +889,14 @@ pub unsafe extern "C" fn wheelhouse_presentation_caption(h: *mut WheelhouseCore,
     run(h, std::ptr::null_mut(), |h| {
         let labels = h.overview.captions();
         if let (Some(c), Some(out)) = (labels.get(i), out.as_mut()) {
-            *out = WheelhouseCaption { text: Text::borrowed(&c.text), rect: c.rect.into(), group: c.group };
+            *out = WheelhouseCaption {
+                id: c.id,
+                depth: c.depth,
+                path: Text::borrowed(&c.path),
+                text: Text::borrowed(&c.text),
+                rect: c.rect.into(),
+                group: c.group,
+            };
         }
         Ok(labels.len())
     })

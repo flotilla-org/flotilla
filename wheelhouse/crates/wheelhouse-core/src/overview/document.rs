@@ -89,12 +89,18 @@ impl Document {
 
 #[derive(Clone, Debug, Default)]
 pub struct Caption {
+    pub id: u64,
+    pub depth: usize,
+    pub path: String,
     pub group: usize,
     pub text: String,
     pub rect: SceneRect,
 }
 #[derive(Default)]
 struct Node {
+    id: u64,
+    depth: usize,
+    path: String,
     children: Vec<usize>,
     group: usize,
     cluster: Option<usize>,
@@ -234,7 +240,8 @@ impl Tree {
                 let index = nodes.len();
                 nodes[parent].children.push(index);
                 let profile = doc.arrangement(depth + 1, Some(id.0));
-                let mut node = Node { group, title: title.clone(), profile, ..Node::default() };
+                let path = if parent == 0 { title.clone() } else { format!("{} › {title}", nodes[parent].path) };
+                let mut node = Node { id: id.0, depth: depth + 1, path, group, title: title.clone(), profile, ..Node::default() };
                 if depth + 1 == doc.levels.len() {
                     let current = focus.as_ref().is_some_and(|m| m.contains(&g.members.within));
                     let key = PlacementKey::Subject(entity);
@@ -331,7 +338,14 @@ impl Tree {
                     slide_min: 0.,
                 });
             } else {
-                captions.push(Caption { group: n.group, text: n.title.clone(), rect: heading });
+                captions.push(Caption {
+                    id: n.id,
+                    depth: n.depth,
+                    path: n.path.clone(),
+                    group: n.group,
+                    text: n.title.clone(),
+                    rect: heading,
+                });
             }
             if let Some(c) = n.cluster {
                 let cluster = &group.clusters[c];
@@ -453,6 +467,14 @@ impl Book {
                 Spend | Attention => Project,
             };
         }
+    }
+    pub fn choose_local(&mut self, group: u64, name: &str) -> Result<(), String> {
+        let cat = self.draft.catalog.as_ref().ok_or("No profile catalogue")?;
+        if !cat.names("members", "").iter().any(|n| n == name) {
+            return Err("Invalid member profile".into());
+        }
+        self.draft.instances.insert(group, name.to_owned());
+        Ok(())
     }
     pub fn choose_profile(&mut self, level: usize, name: &str) -> Result<(), String> {
         let d = &mut self.draft;

@@ -536,6 +536,8 @@ typedef struct BinnacleGrid BinnacleGrid;
 
 #define WHEELHOUSE_PRESENTATION_RESUME 16
 
+#define WHEELHOUSE_PRESENTATION_CHOOSE_LOCAL 18
+
 #define WHEELHOUSE_PRESENTATION_CHOOSE_PROFILE 17
 
 #define WHEELHOUSE_PRESENTATION_SELECT 14
@@ -2056,6 +2058,9 @@ typedef struct {
 } WheelhousePresentationRow;
 
 typedef struct {
+  uint64_t id;
+  size_t depth;
+  WheelhouseText path;
   WheelhouseText text;
   WheelhouseOverviewRect rect;
   size_t group;

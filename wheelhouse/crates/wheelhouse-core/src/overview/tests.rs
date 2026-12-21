@@ -1938,6 +1938,27 @@ fn fourth_pass_placements() {
         assert_eq!(serde_json::to_value(actual).unwrap(), serde_json::to_value(expected).unwrap());
     }
 
+    // A local choice follows the picked path and affects its children only.
+    book.jump(0);
+    book.add();
+    let (layout, mut tree) = Tree::resolve(book.draft(), &items, None, &BTreeSet::new());
+    let mut captions = vec![];
+    tree.place(&layout, SceneOptions::default(), &mut captions);
+    let picked = captions.iter().find(|c| c.depth == 2).unwrap();
+    let other = captions.iter().find(|c| c.depth == 2 && c.id != picked.id).unwrap();
+    assert!(picked.path.contains(" › "));
+    assert!(captions.iter().any(|c| c.depth == 3 && c.path.starts_with(&picked.path)));
+    let default = book.draft().arrangement(2, None);
+    book.choose_local(picked.id, "Grid").unwrap();
+    assert_ne!(book.draft().arrangement(2, Some(picked.id)), default);
+    assert_eq!(book.draft().arrangement(2, Some(other.id)), default);
+    let (layout, mut tree) = Tree::resolve(book.draft(), &items, None, &BTreeSet::new());
+    let mut moved = vec![];
+    tree.place(&layout, SceneOptions::default(), &mut moved);
+    assert!(moved.iter().any(|c| c.id == picked.id && c.path == picked.path));
+    book.inherit(picked.id);
+    assert_eq!(book.draft().arrangement(2, Some(picked.id)), default);
+
     book.jump(4);
     let saved = book.draft().clone();
     assert!(book.choose_profile(0, "Strip").is_err());

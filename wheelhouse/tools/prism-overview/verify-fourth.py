@@ -13,7 +13,11 @@ def choose(frame, row):
 
 
 cases = [
-    ("lens", choose(104,4)+[(123,1030,58),(132,960,173),(380,1150,58),(390,1458,190)], [4]),
+    ("targets", [(105,1150,58),(135,435,259),(397,666,269)], []),
+    ("branch", [(130,666,269),(151,1320,414),(387,1330,113)], []),
+    ("defaults", [(130,666,269),(151,1320,414),(387,1360,337)], []),
+    ("levels", [(105,1150,58),(120,1468,160)], []),
+    ("lens", choose(104,4)+[(123,1030,58),(132,960,173),(390,1432,58)], [4]),
     ("totals", choose(105,3)+choose(380,4), [3,4]),
     ("hosts", choose(107,1)+choose(383,2), [1,2]),
     ("spend", choose(380,5), [5]),
@@ -33,6 +37,14 @@ for name, clicks, expected in cases:
     log = (root/name/'output.log').read_text()
     rows = [int(x) for x in re.findall(r'Presentation op=14 row=(\d+) applied=1',log)]
     assert rows == expected, (name,rows)
+    if name == 'targets':
+        picked = re.findall(r'Picked group=(\d+) active=1',log)
+        assert len(set(picked)) == 2, picked
+    if name in ('branch','defaults'):
+        assert 'Presentation op=18 row=2 applied=1' in log
+        assert ('Presentation op=13 row=0 applied=1' in log) == (name=='defaults')
+    if name == 'levels':
+        assert 'Presentation op=7 row=0 applied=1' in log
     if name == 'lens':
         assert 'Presentation op=17 row=0 applied=1' in log and 'Spatial mode=2' in log
         assert 'Presentation op=4 row=0 applied=1' in log

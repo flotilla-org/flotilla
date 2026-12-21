@@ -382,6 +382,17 @@ wh_spatial_ui(RD_WindowState *ws, UIShell_Overview *o, UI_Box *scene, UIShell_Ov
   if(ui_clicked(sig) && !s->overview_dragged && picked!=max_U64)
   {
     if(has_item){move->activates=1;move->activate_item=item;}
+    else if(o->catalog && o->inspector)
+    {
+      U64 id=single ? f->clusters[start+picked].cluster_id : f->groups[picked].group_id;
+      for(U64 i=0;i<captions;i++)
+      {
+        WheelhouseCaption cap={0};
+        wheelhouse_presentation_caption(s->core,i,&cap);
+        if(cap.group==picked && contains_2f32(wh_patch_rect(cap.rect),point)){id=cap.id;break;}
+      }
+      wh_pick_group(s,id);
+    }
     else {move->zooms=1;move->zoom_group=nested ? f->group : single ? 0 : picked;}
   }
 }

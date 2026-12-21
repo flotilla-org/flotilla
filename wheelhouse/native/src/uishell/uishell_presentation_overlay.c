@@ -28,6 +28,14 @@ wh_plate_input(UI_Box *panel, Rng2F32 rect)
 }
 
 internal void
+wh_document_actions(UIShell_SidebarState *s,F32 x,F32 y)
+{
+  if(wh_adjust_cell(x,y,92,str8_lit("Save copy"),4,0)){wh_queue_edit(s,WHEELHOUSE_PRESENTATION_COPY,0,0);}
+  if(wh_adjust_cell(x+96,y,71,str8_lit("Update"),5,0)){wh_queue_edit(s,WHEELHOUSE_PRESENTATION_UPDATE,0,0);}
+  if(wh_adjust_cell(x+171,y,71,str8_lit("Revert"),6,0)){wh_queue_edit(s,WHEELHOUSE_PRESENTATION_REVERT,0,0);}
+}
+
+internal void
 wh_presentations_overlay(UIShell_Overview *o,UIShell_OverviewMove *move)
 {
   UIShell_SidebarState *s=o->state;
@@ -42,12 +50,21 @@ wh_presentations_overlay(UIShell_Overview *o,UIShell_OverviewMove *move)
   B32 wide=dim.x>=510 && !workspace;
   F32 width=Min(dim.x-12,wide ? 506.f : 286.f);
   F32 x=r.x0+floor_f32((dim.x-width)*.5f),y=r.y0+8;
+  B32 actions=wide && dim.x>=780;
+  F32 extra=actions ? 256 : 0;
+  x=Min(x,r.x1-6-width-extra);
   F32 start=wide ? 40 : 6;
   F32 end=width-(wide ? 274 : 90);
-  Rng2F32 rect=r2f32p(x,y,x+width,y+42);
+  Rng2F32 rect=r2f32p(x,y,x+width+extra,y+42);
   UI_Box *bar=wh_plate(rect,"bar");
   UI_Parent(bar)
   {
+    if(actions)
+    {
+      UI_Rect(r2f32p(width+2,9,width+3,33)) UI_BackgroundColor(ui_color_from_name(str8_lit("border")))
+      {ui_build_box_from_key(UI_BoxFlag_DrawBackground,ui_key_zero());}
+      wh_document_actions(s,width+8,6);
+    }
     String8 name=workspace ? (f->view_mode==WHEELHOUSE_OVERVIEW_ROWS ? str8_lit("Workspace rows") : str8_lit("Workspace grid")) :
       uishell_overview_text(a,head.title);
     if(wh_adjust_cell(start,6,end-start,push_str8f(a,"%S%s  ▾",name,!workspace && head.edited ? " *":""),700,s->book_menu==1))
@@ -64,24 +81,25 @@ wh_presentations_overlay(UIShell_Overview *o,UIShell_OverviewMove *move)
       if(wh_adjust_cell(width-84,6,78,str8_lit("Resume"),704,0)){wh_queue_edit(s,WHEELHOUSE_PRESENTATION_RESUME,0,0);}
     }
     else if(wh_adjust_cell(width-84,6,78,str8_lit("Adjust"),704,s->adjust_open))
-    {s->adjust_open=!s->adjust_open;s->book_menu=0;rd_request_frame();}
+    {s->adjust_open=!s->adjust_open;s->adjust_pinned=0;s->book_menu=0;rd_request_frame();}
   }
   wh_plate_input(bar,rect);
 
   if(s->book_menu)
   {
     B32 names=s->book_menu==1;
+    B32 menu_actions=names && !workspace && !actions;
     U64 count=o->style.count;
     if(!names)
     {
       count=0;
       while(wheelhouse_presentation_choice(s->core,s->book_level,count).len){count++;}
     }
-    U64 slots=Min(count,(U64)Max(1.f,floor_f32((dim.y-158)/34)));
+    U64 slots=Min(count,(U64)Max(1.f,floor_f32((dim.y-158-(menu_actions ? 40 : 0))/34)));
     U64 pages=slots ? (count+slots-1)/slots : 1;
     if(s->book_page>=pages){s->book_page=0;}
     F32 left=x+floor_f32((width-272)/2),top=y+46;
-    rect=r2f32p(left,top,left+272,top+42+34*slots+(names?40:0));
+    rect=r2f32p(left,top,left+272,top+42+34*slots+(names?40:0)+(menu_actions?40:0));
     UI_Box *menu=wh_plate(rect,"choices");
     UI_Parent(menu)
     {
@@ -112,6 +130,7 @@ wh_presentations_overlay(UIShell_Overview *o,UIShell_OverviewMove *move)
           rd_request_frame();
         }
       }
+      if(menu_actions){wh_document_actions(s,15,82+34*slots);}
       if(names) for(U32 i=0;i<2;i++)
       {
         U32 mode=i ? WHEELHOUSE_OVERVIEW_GRID : WHEELHOUSE_OVERVIEW_ROWS;
@@ -148,5 +167,7 @@ wh_presentations_overlay(UIShell_Overview *o,UIShell_OverviewMove *move)
     }
     wh_plate_input(nav,rect);
   }
-  if(s->book_pending && fitted){move->backs=1;}
+  if(fitted && (s->book_pending==WHEELHOUSE_PRESENTATION_SELECT || s->book_pending==WHEELHOUSE_PRESENTATION_WORKSPACES ||
+                s->book_pending==WHEELHOUSE_PRESENTATION_NEXT || s->book_pending==WHEELHOUSE_PRESENTATION_PREV ||
+                s->book_pending==WHEELHOUSE_PRESENTATION_RESUME)){move->backs=1;}
 }

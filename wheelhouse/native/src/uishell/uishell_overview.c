@@ -193,6 +193,9 @@ uishell_overview_begin(RD_WindowState *ws, CFG_Node *current, Rng2F32 region, B3
       state->adjust_pinned=0;
       state->lens_init=0;
     }
+    if(applied && (op==WHEELHOUSE_PRESENTATION_FIELD || op==WHEELHOUSE_PRESENTATION_EARLIER ||
+                   op==WHEELHOUSE_PRESENTATION_REMOVE || op==WHEELHOUSE_PRESENTATION_REVERT))
+    {state->adjust_pinned=0;}
     if(applied && (op==WHEELHOUSE_PRESENTATION_UPDATE || op==WHEELHOUSE_PRESENTATION_COPY))
     {
       CFG_Node *user=cfg_node_child_from_string(cfg_node_root(),str8_lit("user"));
@@ -249,7 +252,9 @@ uishell_overview_back(RD_WindowState *ws)
 #if WH_PRISM
   if(state->book_menu || (state->book_active && state->adjust_open))
   {
-    if(state->book_menu){state->book_menu=0;}else{state->adjust_open=0;}
+    if(state->book_menu){state->book_menu=0;}
+    else if(state->adjust_pinned){state->adjust_pinned=0;}
+    else{state->adjust_open=0;}
     rd_request_frame();
     return;
   }
@@ -437,6 +442,7 @@ uishell_overview_text(Arena *arena, WheelhouseText text)
 // overview: a switch's flight is only drawn.
 #if WH_PRISM
 #include "uishell/uishell_prism.c"
+internal void wh_pick_group(UIShell_SidebarState *s,U64 id);
 #include "uishell/uishell_spatial.c"
 #include "uishell/uishell_adjust.c"
 #endif
@@ -595,15 +601,23 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
       F32 text_w = fnt_dim_from_tag_size_string(ui_top_font(), ui_top_font_size(), 0, 0, heading).x + ui_top_font_size();
       rect.x1 = Min(rect.x1, rect.x0 + text_w);
       ui_set_next_rect(rect);
-      UI_Transparency(1.f - label_alpha) UI_TagF("weak")
+      B32 selected=0;
+#if WH_PRISM
+      selected=o->catalog && o->inspector && o->state->adjust_pinned && o->state->adjust_group==groups[i].group_id;
+      if(selected){ui_set_next_background_color(uishell_sidebar_selection_fill(1));}
+#endif
+      UI_Transparency(1.f - label_alpha) UI_TagF(selected ? "" : "weak")
       {
-        UI_Box *box = ui_build_box_from_stringf(UI_BoxFlag_DrawText|(interactive ? UI_BoxFlag_Clickable|UI_BoxFlag_DrawHotEffects : 0),
+        UI_Box *box = ui_build_box_from_stringf(UI_BoxFlag_DrawText|(selected ? UI_BoxFlag_DrawBackground : 0)|(interactive ? UI_BoxFlag_Clickable|UI_BoxFlag_DrawHotEffects : 0),
                                                 "###overview_heading_%I64u", i);
         ui_box_equip_display_string(box, heading);
         if(interactive && ui_clicked(ui_signal_from_box(box)))
         {
-          move.zooms = 1;
-          move.zoom_group = i;
+#if WH_PRISM
+          if(o->catalog && o->inspector){wh_pick_group(o->state,groups[i].group_id);}
+          else
+#endif
+          {move.zooms = 1;move.zoom_group = i;}
         }
       }
     }
@@ -617,8 +631,15 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
         Rng2F32 rect=uishell_overview_rect(o,cap.rect);
         if(rect.y0<40 || dim_2f32(rect).y<ui_top_font_size()*.76f || rect.y1<0 || rect.y0>dim.y){continue;}
         ui_set_next_rect(rect);
-        UI_TagF("weak") UI_FontSize(Min(ui_top_font_size(),dim_2f32(rect).y*.83f))
-          ui_box_equip_display_string(ui_build_box_from_stringf(UI_BoxFlag_DrawText,"###level_caption_%I64u",i),uishell_overview_text(scratch.arena,cap.text));
+        B32 selected=o->inspector && o->state->adjust_pinned && o->state->adjust_group==cap.id;
+        if(selected){ui_set_next_background_color(uishell_sidebar_selection_fill(1));}
+        UI_TagF(selected ? "" : "weak") UI_FontSize(Min(ui_top_font_size(),dim_2f32(rect).y*.83f))
+        {
+          UI_Box *box=ui_build_box_from_stringf(UI_BoxFlag_DrawText|UI_BoxFlag_Clickable|UI_BoxFlag_DrawHotEffects|
+                                               (selected ? UI_BoxFlag_DrawBackground : 0),"###level_caption_%I64u",cap.id);
+          ui_box_equip_display_string(box,uishell_overview_text(scratch.arena,cap.text));
+          if(ui_clicked(ui_signal_from_box(box))){wh_pick_group(o->state,cap.id);}
+        }
       }
     }
 #endif
