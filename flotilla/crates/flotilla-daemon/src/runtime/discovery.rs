@@ -450,10 +450,13 @@ impl LocalProvisioningProfile {
     }
 }
 
+/// This host's providers, with the conditions saying which of the drydock instances `daemon.toml`
+/// names could not be registered.
 pub(super) async fn probe_local_provider_registry(
     daemon: &Arc<InProcessDaemon>,
     config: &ConfigStore,
-) -> Result<Arc<ProviderRegistry>, String> {
+    drydock: Option<&flotilla_config::drydock::DrydockConfig>,
+) -> Result<(Arc<ProviderRegistry>, Vec<HostCondition>), String> {
     let local_bag = daemon.local_environment_bag().ok_or_else(|| "local environment bag unavailable".to_string())?;
     let runner = daemon.local_command_runner().ok_or_else(|| "local command runner unavailable".to_string())?;
     let probe_root = daemon
@@ -464,9 +467,8 @@ pub(super) async fn probe_local_provider_registry(
         .map(ExecutionEnvironmentPath::new)
         .unwrap_or_else(|| ExecutionEnvironmentPath::new("/"));
     let mut registry = daemon.discovery_runtime().factories.probe_all(&local_bag, config, &probe_root, runner).await;
-    #[cfg(unix)]
-    super::compose_drydock(config, &mut registry).await?;
-    Ok(Arc::new(registry))
+    let conditions = super::compose_drydock(drydock, &mut registry).await;
+    Ok((Arc::new(registry), conditions))
 }
 
 // Per-vessel providers that bring their own runtime do not need a host pool.

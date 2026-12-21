@@ -272,18 +272,30 @@ spec:
   size: { cpus: 4, memory_bytes: 8589934592 }   # docker_engine takes no disk_bytes
 ```
 
-A flotillad drives the drydockd it embeds from `~/.config/flotilla/drydock.toml`
-and any others on its machine by their API sockets, and names each by its
-publication there:
+drydockd runs as its own service beside flotillad (`docs/fleet-install.md`),
+reading and reloading its own `~/.config/drydock/drydock.toml`. flotillad is its
+client: `daemon.toml`'s `[drydock]` table names each drydockd by its API socket
+and the publication it is served under, and gives flotilla's own settings for
+its instances:
 
 ```toml
-[flotilla]
+[[drydock.drydockd]]
+socket = "/home/fleet/.config/drydock/run/drydock.sock"
 publication = { scope = "drydock:lab", name = "drydock/api" }
 
-[[flotilla.drydockd]]
-publication = { scope = "drydock:lab", name = "drydock/feta-2" }
-socket = "/run/drydock/api.sock"
+[drydock.provider.feta-docker]
+lab_reach = { hostname = "feta", port = 2222 }
+capture = { purser = "lab" }
 ```
+
+flotillad lists each drydockd's instances when it starts, and waits up to a
+minute for the answer. A drydockd that does not answer is a host condition,
+`Drydockd/Unreachable`, naming its socket; none of its instances are served, and
+nothing stands in for them. An instance named like a provider already
+registered is not served, under `Drydockd/InstanceNames`. Neither blocks the
+host's readiness. An instance a drydockd adds on reload is served from
+flotillad's next start; the instances it already serves follow drydockd's
+readiness as it changes.
 
 Admission places a drydock kind on the host whose flotillad advertises its
 drydockd. A kind whose drydockd or provider no host advertises is refused with
