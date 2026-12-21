@@ -79,6 +79,13 @@ uishell_overview_benchmark_begin(void)
   MemoryZeroStruct(&b->terminal_metrics);
   b->shell_metrics.begin_us = now_time_us();
   b->source_frame = b->interactive ? (U32)((b->shell_metrics.begin_us-b->start_us)*60/1000000) : Min(b->frame, 7*b->phase_frames);
+#if WH_PRISM
+  if(!b->live && !b->interactive && getenv("WH_PRISM_SOURCE"))
+  {
+    extern void wh_prism_source_tick(U32 frame);
+    wh_prism_source_tick(b->frame);
+  }
+#endif
   if(!b->live) { rd_request_frame(); }
 }
 

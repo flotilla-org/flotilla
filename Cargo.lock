@@ -8370,6 +8370,7 @@ version = "0.1.0"
 dependencies = [
  "glam",
  "pollster",
+ "prism-core",
  "prism-world",
  "serde_json",
  "wgpu",

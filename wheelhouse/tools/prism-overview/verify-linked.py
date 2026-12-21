@@ -11,7 +11,11 @@ import sys
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('root', type=Path)
 parser.add_argument('--audit', action='store_true')
+parser.add_argument('--source-hz', type=int, choices=(10,15,20,30,60))
+parser.add_argument('--primary-hz', type=int, choices=(20,30,60), default=60)
 args = parser.parse_args()
+if args.primary_hz != 60 and (not args.source_hz or args.source_hz >= args.primary_hz):
+    parser.error('select a slower --source-hz for the peer')
 folder = Path(__file__).parent
 clicks = [(134, 1056, 349), (164, 1052, 636), (188, 1153, 524)]
 path = ';'.join(f'{t} p {x} {y} 0;{t+2} r {x} {y} 0' for t, x, y in clicks)
@@ -20,11 +24,47 @@ orbit = path + ';193 p 702 240 0;197 m 822 255 0;200 m 930 305 0;204 r 930 305 0
 convoy, kind = '5925895069793956191', '6869332760697316018'
 
 
+def check_source(log, moving):
+    samples = re.findall(r'Prism source tick=(\d+) branch=(\d+) blend=([\d.]+) peer_due=(true|false) first_due=(true|false)', log)
+    if len(samples) != 38 or len({tick for tick, *_ in samples}) != len(samples):
+        raise ValueError(f'expected two 19-tick transitions, got {len(samples)} steps')
+    due = {}
+    for branch in (convoy,kind):
+        frames = [(int(t), phase, flag, first) for t, b, phase, flag, first in samples if b == branch]
+        if len(frames) != 19:
+            raise ValueError(f'incomplete source history {branch}')
+        for n, (tick, blend, flag, first) in enumerate(frames,1):
+            t = n * 1000 / (60 * 320)
+            if tick != frames[0][0] + n - 1 or abs(float(blend) - t*t*(3-2*t)) > 1e-6:
+                raise ValueError(f'invalid motion at {tick}')
+            if (flag == 'true') != (tick % (60 // args.source_hz) == 0):
+                raise ValueError(f'unexpected deadline at {tick}')
+            if (first == 'true') != (tick % (60 // args.primary_hz) == 0):
+                raise ValueError(f'unexpected primary deadline at {tick}')
+            due[branch, blend] = (first == 'true', flag == 'true')
+    counts = [0,0]
+    for key, views in moving:
+        if key not in due or any(eye in views and not due[key][i] for i, eye in enumerate(('false','true'))):
+            raise ValueError(f'unscheduled view {key}')
+        for i, observer in enumerate(('false','true')):
+            counts[i] += observer in views
+    if not counts[1] or (args.source_hz < 60 and counts[1] >= counts[0]):
+        raise ValueError(f'expected distinct observation rates {counts}')
+    unseen = sum(not any(pair) for pair in due.values())
+    if args.primary_hz != 60 and not unseen:
+        raise ValueError('no ticks without observers')
+    print('38 source steps, moving draws', counts, 'deadlines', [sum(col) for col in zip(*due.values())],
+          'ticks without observers', unseen)
+
+
 def check(linked):
     root = args.root / ('linked' if linked else 'independent')
     if not args.audit:
         env = dict(os.environ, WH_SPATIAL_INPUT=hold, WH_PRISM_LINK=str(int(linked)),
                    WH_PRISM_POOL='1', WH_WORLD_LIFT='swap', WH_PRISM_WORKER_EXIT='')
+        env.pop('WH_PRISM_SOURCE', None)
+        if linked and args.source_hz:
+            env['WH_PRISM_SOURCE'] = f'{args.primary_hz}:{args.source_hz}'
         subprocess.run([sys.executable, folder/'demo.py', root, '--check-reference',
                         '--add', folder/'expedition.json', '--peer', orbit, '--phase-frames', '120'],
                        env=env, check=True)
@@ -61,6 +101,8 @@ def check(linked):
         if len(set(key for key, _ in moving)) != len(moving):
             raise ValueError('a moving pose advanced twice')
         print(len(moving), 'moving poses, both observers saw', sum(len(views) == 2 for _, views in moving))
+        if args.source_hz:
+            check_source(log, moving)
         shared = [views for (branch, blend), views in steps.values()
                   if branch == kind and 0 < float(blend) < 1 and len(views) == 2
                   and views['false'][0] != views['true'][0] and views['false'][1] != views['true'][1]]

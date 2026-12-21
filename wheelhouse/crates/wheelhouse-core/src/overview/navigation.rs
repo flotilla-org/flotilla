@@ -15,12 +15,30 @@ pub struct SpatialPose {
     pub blend: f32,
 }
 
+/// Branch motion is independent of the camera and can be sampled by several views.
+#[derive(Default, Clone, Copy)]
+pub struct BranchMotion(f32);
+
+impl BranchMotion {
+    const SETTLED: Self = Self(1.);
+    pub fn advance(&mut self, dt_ms: f32) {
+        self.0 = (self.0 + dt_ms.max(0.) / 320.).min(1.);
+    }
+    pub fn moving(self) -> bool {
+        self.0 < 1.
+    }
+    pub fn blend(self) -> f32 {
+        let t = self.0;
+        t * t * (3. - 2. * t)
+    }
+}
+
 #[derive(Default)]
 pub struct Navigation {
     pose: SpatialPose,
     path: Vec<u64>,
     last_ms: f64,
-    progress: f32,
+    transition: BranchMotion,
     fitted: bool,
     revision: u64,
     press: Option<Press>,
@@ -48,13 +66,12 @@ impl Navigation {
         self.path.clear();
         self.pose.branch = 0;
         self.pose.previous = 0;
-        self.progress = 1.;
+        self.transition = BranchMotion::SETTLED;
         self.press = None;
     }
 
     pub fn pose(&self) -> SpatialPose {
-        let t = self.progress;
-        SpatialPose { blend: t * t * (3. - 2. * t), ..self.pose }
+        SpatialPose { blend: self.transition.blend(), ..self.pose }
     }
 
     pub fn matches_revision(&self, revision: u64) -> bool {
@@ -62,12 +79,12 @@ impl Navigation {
     }
 
     pub fn moving(&self) -> bool {
-        self.progress < 1. || (self.pose.focus != 0. && self.pose.focus != 1.)
+        self.transition.moving() || (self.pose.focus != 0. && self.pose.focus != 1.)
     }
 
     pub fn advance(&mut self, scene: &SpatialInputs, revision: u64, mode: u32, group: Option<u64>, now_ms: f64, motion: bool) {
         if self.pose.zoom == 0. {
-            self.progress = 1.;
+            self.transition = BranchMotion::SETTLED;
             self.pose.zoom = 1.;
             self.pose.yaw = 0.18;
             self.pose.pitch = 0.61;
@@ -97,7 +114,7 @@ impl Navigation {
                 self.path.truncate(valid);
                 self.pose.branch = self.path.last().copied().unwrap_or(0);
                 self.pose.previous = 0;
-                self.progress = 1.;
+                self.transition = BranchMotion::SETTLED;
             }
         }
         self.pose.mode = mode;
@@ -112,10 +129,10 @@ impl Navigation {
         let target = if self.fitted { 1. } else { 0. };
         if motion {
             self.pose.focus += (target - self.pose.focus) * (1. - (-dt * 0.011).exp());
-            self.progress = (self.progress + dt / 320.).min(1.);
+            self.transition.advance(dt);
         } else {
             self.pose.focus = target;
-            self.progress = 1.;
+            self.transition = BranchMotion::SETTLED;
         }
         if (target - self.pose.focus).abs() < 0.002 {
             self.pose.focus = target;
@@ -126,7 +143,7 @@ impl Navigation {
         self.pose.previous = self.pose.branch;
         self.pose.branch = self.path.last().copied().unwrap_or(0);
         self.press = None;
-        self.progress = 0.;
+        self.transition = BranchMotion::default();
     }
 
     pub fn up(&mut self) -> bool {

@@ -271,6 +271,11 @@ wh_world_find(UIShell_SidebarState *s,U64 id,WheelhouseCaption *out)
 internal void
 wh_world_moved(UIShell_SidebarState *s,U64 branch,U64 previous)
 {
+  if(uishell_overview_benchmark.enabled && s->prism && getenv("WH_PRISM_SOURCE"))
+  {
+    extern void wh_prism_source_move(U64 target,U64 previous,U64 branch);
+    wh_prism_source_move(s->world_pose.target,previous,branch);
+  }
   if(s->prism_trace){fprintf(stderr,"World branch=%llu previous=%llu\n",branch,previous);}
   rd_request_frame();
 }

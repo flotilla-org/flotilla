@@ -1,6 +1,7 @@
 //! Optional Wheelhouse overview underlay. See prism/README.md.
 mod cast;
 mod motion;
+mod source;
 mod targets;
 mod terrain;
 mod view;
@@ -477,6 +478,8 @@ unsafe fn step(layer: &mut Layer, tiles: &[Tile], width: u32, height: u32, textu
     if !admissible(tiles, width, height) {
         return -1;
     }
+    let mut pose = pose;
+    let due = !layer.linked || pose.mode == 0 || source::sample(layer.scene.peer, &mut pose);
     if layer.replay_switch && pose.mode != 0 {
         let next = if pose.branch != 0 { MotionProvider::Resident } else { MotionProvider::Cpu };
         layer.replace_motion(layer.scene.generation, next);
@@ -503,7 +506,7 @@ unsafe fn step(layer: &mut Layer, tiles: &[Tile], width: u32, height: u32, textu
     } else {
         None
     };
-    if layer.sent != layer.scene.rev {
+    if due && layer.sent != layer.scene.rev {
         match layer.jobs.try_send(layer.scene.clone()) {
             Ok(()) => {
                 layer.sent = layer.scene.rev;

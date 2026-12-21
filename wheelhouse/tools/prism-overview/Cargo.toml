@@ -7,6 +7,7 @@ publish = false
 
 [dependencies]
 wheelhouse-core = {path="../../crates/wheelhouse-core"}
+prism-core = {path="../../../prism/crates/core"}
 prism-world = {default-features=false, path="../../../prism/crates/world"}
 wgpu = {version="=30.0.2",default-features=false,features=["metal","std","parking_lot","wgsl"]}
 glam = "0.33"
