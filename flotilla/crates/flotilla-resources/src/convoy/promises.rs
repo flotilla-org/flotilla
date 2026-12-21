@@ -1768,6 +1768,23 @@ mod tests {
         }
     }
 
+    // Behaviour (#4958): a workflow marking no deliverer gives an omitted owner to its only agent
+    // crew member, as a conversation's one crew owns the promises its start passes.
+    #[test]
+    fn an_omitted_owner_is_the_only_agent_when_none_delivers() {
+        let workflow = crate::conversation_workflow_spec();
+        let request = flotilla_protocol::DispatchPromiseRequest { kind: "decision-ledger".into(), label: "notes".into(), owner: None };
+        assert_eq!(
+            resolve_dispatch_promises(&workflow, &authored_owners(&workflow), &[request]),
+            Ok(vec![DispatchPromise {
+                label: "notes".into(),
+                kind: PromiseKind::DecisionLedger,
+                vessel: "work".into(),
+                role: "conversant".into()
+            }])
+        );
+    }
+
     // ADR 0061: dispatchers name owners in the authored workflow, but
     // allocation may regroup, rename or matrix-expand vessels. An authored
     // owner resolves to the one final vessel holding that role, a final name

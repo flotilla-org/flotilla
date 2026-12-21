@@ -777,6 +777,13 @@ mod tests {
         assert!(error.contains("aliases `ghostty` and `ghostty-ops`"), "{error}");
         assert!(error.contains("repository repo-key"), "{error}");
     }
+
+    // Behaviour (#4958): a project may hold no repositories; its convoys are admitted with none.
+    #[test]
+    fn a_project_with_no_repositories_normalizes() {
+        let spec = ProjectSpec::builder().display_name("Chats".to_string()).repositories(Vec::new()).build();
+        assert!(normalize_project_spec(spec).expect("a project with no repositories").repositories.is_empty());
+    }
 }
 
 #[cfg(test)]

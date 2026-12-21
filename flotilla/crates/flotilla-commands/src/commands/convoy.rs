@@ -1025,6 +1025,25 @@ mod tests {
         assert_eq!(error, "a promise verdict requires a non-empty --reason");
     }
 
+    // Behaviour (#4958): `convoy end <convoy>` ends the convoy it names, with the reason given; a
+    // blank reason is none, and a convoy named before the verb is refused.
+    #[test]
+    fn convoy_end_resolves() {
+        for (args, reason) in [
+            (&["convoy", "end", "grill@fleet", "--reason", " done talking "][..], Some("done talking")),
+            (&["convoy", "end", "grill@fleet", "--reason", " "][..], None),
+            (&["convoy", "end", "grill@fleet"][..], None),
+        ] {
+            crate::test_utils::assert_needs_context(
+                parse(args).resolve().expect("resolve"),
+                CommandAction::ConvoyEnd { namespace: None, name: "grill@fleet".into(), reason: reason.map(str::to_owned) },
+                RepoContext::None,
+                HostResolution::Local,
+            );
+        }
+        assert!(parse(&["convoy", "convoy-a", "end", "grill@fleet"]).resolve().is_err());
+    }
+
     #[test]
     fn convoy_work_complete_with_message_resolves() {
         let resolved =
