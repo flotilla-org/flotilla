@@ -73,7 +73,8 @@ host_execution_platform = rule(
     attrs = {
         "action_cache": attrs.bool(default = _read_bool("flotilla", "action_cache")),
         "cache_salt": attrs.string(default = read_root_config("flotilla", "cache_salt", "")),
-        "cache_upload_limit_mib": attrs.string(default = read_root_config("flotilla", "cache_upload_limit_mib", "")),        "cpu_configuration": attrs.dep(providers = [ConfigurationInfo], default = host_configuration.cpu),
+        "cache_upload_limit_mib": attrs.string(default = read_root_config("flotilla", "cache_upload_limit_mib", "")),
+        "cpu_configuration": attrs.dep(providers = [ConfigurationInfo], default = host_configuration.cpu),
         "os_configuration": attrs.dep(providers = [ConfigurationInfo], default = host_configuration.os),
         "use_windows_path_separators": attrs.bool(default = host_info().os.is_windows),
     },
