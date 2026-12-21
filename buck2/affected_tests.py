@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Print the Buck test targets a change between two commits can affect (#4884).
 
-    buck2/affected_tests.py <base> <head>      # one target per line
+    buck2/affected_tests.py [--platform linux|macos|windows] <base> <head>   # one target per line
 
 Every test target that depends, directly or transitively, on a file the diff
 touches is printed: Buck's `owner()` maps each changed file to the targets
@@ -16,6 +16,10 @@ Renames are read as a deletion and an addition, so a file moved out of a glob
 counts as deleted from its old project.
 
 `--all` prints every test target.
+
+`--platform macos` (or `windows`) keeps only the tests labelled `ci-macos`
+(`ci-windows`), which are compatible with that OS alone and which buck2.yml's
+macOS (Windows) job runs; `--platform linux`, the default, leaves them out.
 
 Run it from the tree's root with buck2 on PATH; <base> and <head> are any Git
 revisions (for a pull request, `git merge-base origin/main HEAD` and HEAD).
@@ -39,6 +43,22 @@ def git(*args):
 def uquery(expr):
     out = subprocess.run(["buck2", "uquery", expr], check=True, capture_output=True, text=True).stdout
     return {line.strip() for line in out.splitlines() if line.strip()}
+
+
+# The label each OS-only test carries, and the OS whose job runs it.
+PLATFORM_LABELS = {"macos": "ci-macos", "windows": "ci-windows"}
+
+
+def for_platform(tests, platform):
+    """`tests` narrowed to those `platform`'s job runs."""
+    if not tests:
+        return tests
+    labelled = {}
+    for os_name, label in PLATFORM_LABELS.items():
+        labelled[os_name] = uquery('attrfilter(labels, "%s", set(%s))' % (label, " ".join(sorted(tests))))
+    if platform == "linux":
+        return tests - set().union(*labelled.values())
+    return labelled[platform]
 
 
 def main(base, head):
@@ -68,11 +88,19 @@ def main(base, head):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--all"]:
+    argv = sys.argv[1:]
+    platform = "linux"
+    if len(argv) >= 2 and argv[0] == "--platform":
+        platform = argv[1]
+        argv = argv[2:]
+        if platform not in ("linux", *PLATFORM_LABELS):
+            sys.exit(__doc__)
+    if argv == ["--all"]:
         selected = uquery(TESTS.format("//..."))
-    elif len(sys.argv) == 3:
-        selected = main(sys.argv[1], sys.argv[2])
+    elif len(argv) == 2:
+        selected = main(argv[0], argv[1])
     else:
         sys.exit(__doc__)
+    selected = for_platform(selected, platform)
     for target in sorted(selected):
         print(target)

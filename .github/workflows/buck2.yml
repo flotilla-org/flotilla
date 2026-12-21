@@ -33,10 +33,13 @@ jobs:
     outputs:
       windows: ${{ steps.buck.outputs.windows }}
       macos: ${{ steps.buck.outputs.macos }}
+      macos_tests: ${{ steps.tests.outputs.macos }}
+      windows_tests: ${{ steps.tests.outputs.windows }}
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          # The merge base with main selects the OS-only tests.
+          fetch-depth: 0
       - id: gate
         env:
           EVENT: ${{ github.event_name }}
@@ -60,6 +63,22 @@ jobs:
           if [ "$SELECTED" = true ] || [ "$buck" = true ]; then windows=true; fi
           echo "windows=$windows" | tee -a "$GITHUB_OUTPUT"
           echo "macos=$MACOS" | tee -a "$GITHUB_OUTPUT"
+      # The tests compatible with macOS or Windows alone (labelled ci-macos and
+      # ci-windows) that the change can affect; those jobs run them. A query
+      # only: nothing is built here.
+      - run: buck2/fetch-tools.sh
+      - id: tests
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            base=$(git merge-base "origin/${{ github.base_ref }}" HEAD)
+          else
+            base=$(git rev-parse HEAD^)
+          fi
+          for os in macos windows; do
+            buck2/affected_tests.py --platform "$os" "$base" HEAD > "$RUNNER_TEMP/$os.txt"
+            echo "$os=$(wc -l < "$RUNNER_TEMP/$os.txt")" | tee -a "$GITHUB_OUTPUT"
+          done
 
   fresh:
     name: 'Buck2: generated files'
@@ -123,7 +142,7 @@ jobs:
           else
             base=$(git rev-parse HEAD^)
           fi
-          buck2/affected_tests.py "$base" HEAD > "$RUNNER_TEMP/tests.txt"
+          buck2/affected_tests.py --platform linux "$base" HEAD > "$RUNNER_TEMP/tests.txt"
           echo "count=$(wc -l < "$RUNNER_TEMP/tests.txt")" >> "$GITHUB_OUTPUT"
           echo "Selected $(wc -l < "$RUNNER_TEMP/tests.txt") test targets against $base" >> "$GITHUB_STEP_SUMMARY"
       - name: Run the selected tests
@@ -163,14 +182,20 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE: '1'
         run: python3 ci/run-ui-diagnostics.py --os linux
 
-  wheelhouse-macos:
-    name: 'Buck2: Wheelhouse on macOS'
+  # Wheelhouse's bundle and diagnostics when Wheelhouse is selected, and the
+  # macOS-only tests (ci-macos) the change can affect.
+  macos:
+    name: 'Buck2: macOS'
     needs: select
-    if: needs.select.outputs.macos == 'true'
+    if: needs.select.outputs.macos == 'true' || needs.select.outputs.macos_tests != '0'
     runs-on: macos-15
     timeout-minutes: 120
+    env:
+      WHEELHOUSE: ${{ needs.select.outputs.macos }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -178,6 +203,7 @@ jobs:
         run: rustc --version
       - run: buck2/fetch-tools.sh
       - name: Build the bundle and Cleat
+        if: env.WHEELHOUSE == 'true'
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
           start=$(date +%s)
@@ -190,6 +216,7 @@ jobs:
       # As native/build.sh's sign_app_debug signs its build: ad hoc, with the
       # debug entitlements on the executables.
       - name: Codesign and verify the bundle
+        if: ${{ !cancelled() && env.WHEELHOUSE == 'true' }}
         working-directory: wheelhouse
         run: |
           entitlements=native/src/mac/uishell_debug.entitlements
@@ -198,22 +225,42 @@ jobs:
           codesign --force --sign - build/Wheelhouse.app
           codesign --verify --deep --strict build/Wheelhouse.app
       - name: Headless Jackstay viewport geometry
+        if: ${{ !cancelled() && env.WHEELHOUSE == 'true' }}
         working-directory: wheelhouse
         run: ./build/wheelhouse --jackstay_geometry_diagnostics
       - name: Headless terminal clipboard effects
+        if: ${{ !cancelled() && env.WHEELHOUSE == 'true' }}
         working-directory: wheelhouse
         run: ./build/wheelhouse --terminal_clipboard_diagnostics
       - name: macOS UI diagnostics
+        if: ${{ !cancelled() && env.WHEELHOUSE == 'true' }}
         working-directory: wheelhouse
         run: python3 ci/run-ui-diagnostics.py --os macos
+      - name: macOS-only tests
+        if: ${{ !cancelled() && needs.select.outputs.macos_tests != '0' }}
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            base=$(git merge-base "origin/${{ github.base_ref }}" HEAD)
+          else
+            base=$(git rev-parse HEAD^)
+          fi
+          buck2/affected_tests.py --platform macos "$base" HEAD > "$RUNNER_TEMP/tests.txt"
+          start=$(date +%s)
+          buck2 test @"$RUNNER_TEMP/tests.txt" -- --timeout 900
+          echo "macOS tests: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
 
-  wheelhouse-windows:
-    name: 'Buck2: Wheelhouse on Windows'
+  # The Windows graph check and Wheelhouse's app and checks when Wheelhouse or
+  # the Buck build is selected, and the Windows-only tests (ci-windows) the
+  # change can affect.
+  windows:
+    name: 'Buck2: Windows'
     needs: select
-    if: needs.select.outputs.windows == 'true'
+    if: needs.select.outputs.windows == 'true' || needs.select.outputs.windows_tests != '0'
     runs-on: windows-2022
     timeout-minutes: 120
     env:
+      WHEELHOUSE: ${{ needs.select.outputs.windows }}
       # Git Bash rewrites a leading // as a Windows path, so `//wheelhouse:...`
       # reached Buck2 as `/wheelhouse:...`. Exclude only arguments that start
       # with //: MSYS_NO_PATHCONV also stopped /tmp paths being converted for
@@ -229,6 +276,8 @@ jobs:
           git config --global core.autocrlf false
           git config --global core.longpaths true
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -248,6 +297,7 @@ jobs:
       # diagnostics (glyph_raster's fonts) and the ConPTY check look there.
       - name: Build the app
         id: build
+        if: env.WHEELHOUSE == 'true'
         shell: bash
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
@@ -259,9 +309,24 @@ jobs:
       # Buck's generated sources, copied over native/src, against the committed
       # copies. Windows is metagen's reference platform.
       - name: Verify generated sources
+        if: env.WHEELHOUSE == 'true'
         working-directory: wheelhouse
         run: python tools/check-generated.py
       - name: Windows checks against the Buck-built app
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         working-directory: wheelhouse
         run: python ci/run-windows-checks.py --only jackstay-geometry,ui-diagnostics,ui-diagnostics-preview,conpty-bundled,conpty-inbox
+      - name: Windows-only tests
+        if: ${{ !cancelled() && needs.select.outputs.windows_tests != '0' }}
+        shell: bash
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            base=$(git merge-base "origin/${{ github.base_ref }}" HEAD)
+          else
+            base=$(git rev-parse HEAD^)
+          fi
+          python buck2/affected_tests.py --platform windows "$base" HEAD > "$RUNNER_TEMP/tests.txt"
+          start=$(date +%s)
+          buck2 test @"$RUNNER_TEMP/tests.txt" -- --timeout 900
+          echo "Windows tests: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
