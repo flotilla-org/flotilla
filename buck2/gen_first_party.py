@@ -122,6 +122,7 @@ BUILDSCRIPT_INPUTS = {
 TEST_INPUTS = {
     "drydock-host": ["tools/**"],  # `python3 -m unittest discover -s tools`
     "flotilla-fake-forge": ["crates/flotilla-forgejo-providers/src/fixtures/**"],
+    "jackstay": ["scripts/swift/**"],  # scripts/smoke-swift.sh compiles it
     "xtask": ["apps/macos/bundle/**"],
 }
 

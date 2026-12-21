@@ -155,7 +155,7 @@ rust_library(
 
 rust_test(
     name = "jackstay-unittest",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "jackstay",
     crate_root = "crates/jackstay/src/lib.rs",
     edition = "2024",
@@ -223,7 +223,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-acquisition_admission",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_admission",
     crate_root = "crates/jackstay/tests/acquisition_admission.rs",
     edition = "2024",
@@ -293,7 +293,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-acquisition_arena",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_arena",
     crate_root = "crates/jackstay/tests/acquisition_arena.rs",
     edition = "2024",
@@ -363,7 +363,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-acquisition_cleanup",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_cleanup",
     crate_root = "crates/jackstay/tests/acquisition_cleanup.rs",
     edition = "2024",
@@ -433,7 +433,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-acquisition_cpu_server_ffi",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_cpu_server_ffi",
     crate_root = "crates/jackstay/tests/acquisition_cpu_server_ffi.rs",
     edition = "2024",
@@ -503,7 +503,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-acquisition_d3d11_ffi",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_d3d11_ffi",
     crate_root = "crates/jackstay/tests/acquisition_d3d11_ffi.rs",
     edition = "2024",
@@ -573,7 +573,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-acquisition_ffi",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_ffi",
     crate_root = "crates/jackstay/tests/acquisition_ffi.rs",
     edition = "2024",
@@ -643,7 +643,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-acquisition_producer_ffi",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_producer_ffi",
     crate_root = "crates/jackstay/tests/acquisition_producer_ffi.rs",
     edition = "2024",
@@ -713,7 +713,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-acquisition_reconfiguration",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_reconfiguration",
     crate_root = "crates/jackstay/tests/acquisition_reconfiguration.rs",
     edition = "2024",
@@ -783,7 +783,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-acquisition_release",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_release",
     crate_root = "crates/jackstay/tests/acquisition_release.rs",
     edition = "2024",
@@ -853,7 +853,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-acquisition_retirement",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_retirement",
     crate_root = "crates/jackstay/tests/acquisition_retirement.rs",
     edition = "2024",
@@ -923,7 +923,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-acquisition_session",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_session",
     crate_root = "crates/jackstay/tests/acquisition_session.rs",
     edition = "2024",
@@ -993,7 +993,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-acquisition_socket",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_socket",
     crate_root = "crates/jackstay/tests/acquisition_socket.rs",
     edition = "2024",
@@ -1063,7 +1063,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-acquisition_wait",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_wait",
     crate_root = "crates/jackstay/tests/acquisition_wait.rs",
     edition = "2024",
@@ -1133,7 +1133,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-acquisition_writer",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_writer",
     crate_root = "crates/jackstay/tests/acquisition_writer.rs",
     edition = "2024",
@@ -1203,7 +1203,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-affordances_ffi",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "affordances_ffi",
     crate_root = "crates/jackstay/tests/affordances_ffi.rs",
     edition = "2024",
@@ -1273,7 +1273,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-handshake",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "handshake",
     crate_root = "crates/jackstay/tests/handshake.rs",
     edition = "2024",
@@ -1343,7 +1343,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-handshake_ffi",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "handshake_ffi",
     crate_root = "crates/jackstay/tests/handshake_ffi.rs",
     edition = "2024",
@@ -1413,7 +1413,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-input_ffi",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "input_ffi",
     crate_root = "crates/jackstay/tests/input_ffi.rs",
     edition = "2024",
@@ -1483,7 +1483,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-input_sessions",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "input_sessions",
     crate_root = "crates/jackstay/tests/input_sessions.rs",
     edition = "2024",
@@ -1553,7 +1553,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-input_transport",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "input_transport",
     crate_root = "crates/jackstay/tests/input_transport.rs",
     edition = "2024",
@@ -1623,7 +1623,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-local_ffi_process",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "local_ffi_process",
     crate_root = "crates/jackstay/tests/local_ffi_process.rs",
     edition = "2024",
@@ -1693,7 +1693,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-native_arena_macos",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "native_arena_macos",
     crate_root = "crates/jackstay/tests/native_arena_macos.rs",
     edition = "2024",
@@ -1763,7 +1763,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-native_arena_windows",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "native_arena_windows",
     crate_root = "crates/jackstay/tests/native_arena_windows.rs",
     edition = "2024",
@@ -1833,7 +1833,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-native_arena_windows_process",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "native_arena_windows_process",
     crate_root = "crates/jackstay/tests/native_arena_windows_process.rs",
     edition = "2024",
@@ -1903,7 +1903,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-native_arena_xpc",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "native_arena_xpc",
     crate_root = "crates/jackstay/tests/native_arena_xpc.rs",
     edition = "2024",
@@ -1973,7 +1973,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-native_arena_xpc_process",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "native_arena_xpc_process",
     crate_root = "crates/jackstay/tests/native_arena_xpc_process.rs",
     edition = "2024",
@@ -2043,7 +2043,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-playback",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "playback",
     crate_root = "crates/jackstay/tests/playback.rs",
     edition = "2024",
@@ -2113,7 +2113,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-playback_ffi",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "playback_ffi",
     crate_root = "crates/jackstay/tests/playback_ffi.rs",
     edition = "2024",
@@ -2183,7 +2183,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-recording",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "recording",
     crate_root = "crates/jackstay/tests/recording.rs",
     edition = "2024",
@@ -2253,7 +2253,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-scroll_metadata",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "scroll_metadata",
     crate_root = "crates/jackstay/tests/scroll_metadata.rs",
     edition = "2024",
@@ -2323,7 +2323,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-swift_bindings",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "swift_bindings",
     crate_root = "crates/jackstay/tests/swift_bindings.rs",
     edition = "2024",
@@ -2393,7 +2393,7 @@ rust_test(
 
 rust_test(
     name = "jackstay-test-wgc_capture_windows",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "wgc_capture_windows",
     crate_root = "crates/jackstay/tests/wgc_capture_windows.rs",
     edition = "2024",
@@ -2463,7 +2463,7 @@ rust_test(
 
 rust_binary(
     name = "jackstay-example-d3d11_source",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "d3d11_source",
     crate_root = "crates/jackstay/examples/d3d11_source.rs",
     edition = "2024",
@@ -2529,7 +2529,7 @@ rust_binary(
 
 rust_binary(
     name = "jackstay-example-swift_writer_export",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "swift_writer_export",
     crate_root = "crates/jackstay/examples/swift_writer_export.rs",
     edition = "2024",
@@ -2592,7 +2592,7 @@ rust_binary(
 
 rust_binary(
     name = "jackstay-example-wgc_session_watch",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "wgc_session_watch",
     crate_root = "crates/jackstay/examples/wgc_session_watch.rs",
     edition = "2024",
@@ -2658,7 +2658,7 @@ rust_binary(
 
 rustfmt_check(
     name = "jackstay-rustfmt",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     roots = {
         "2024": ["crates/jackstay/build.rs", "crates/jackstay/examples/d3d11_source.rs", "crates/jackstay/examples/swift_writer_export.rs", "crates/jackstay/examples/wgc_session_watch.rs", "crates/jackstay/src/lib.rs", "crates/jackstay/tests/acquisition_admission.rs", "crates/jackstay/tests/acquisition_arena.rs", "crates/jackstay/tests/acquisition_cleanup.rs", "crates/jackstay/tests/acquisition_cpu_server_ffi.rs", "crates/jackstay/tests/acquisition_d3d11_ffi.rs", "crates/jackstay/tests/acquisition_ffi.rs", "crates/jackstay/tests/acquisition_producer_ffi.rs", "crates/jackstay/tests/acquisition_reconfiguration.rs", "crates/jackstay/tests/acquisition_release.rs", "crates/jackstay/tests/acquisition_retirement.rs", "crates/jackstay/tests/acquisition_session.rs", "crates/jackstay/tests/acquisition_socket.rs", "crates/jackstay/tests/acquisition_wait.rs", "crates/jackstay/tests/acquisition_writer.rs", "crates/jackstay/tests/affordances_ffi.rs", "crates/jackstay/tests/handshake.rs", "crates/jackstay/tests/handshake_ffi.rs", "crates/jackstay/tests/input_ffi.rs", "crates/jackstay/tests/input_sessions.rs", "crates/jackstay/tests/input_transport.rs", "crates/jackstay/tests/local_ffi_process.rs", "crates/jackstay/tests/native_arena_macos.rs", "crates/jackstay/tests/native_arena_windows.rs", "crates/jackstay/tests/native_arena_windows_process.rs", "crates/jackstay/tests/native_arena_xpc.rs", "crates/jackstay/tests/native_arena_xpc_process.rs", "crates/jackstay/tests/playback.rs", "crates/jackstay/tests/playback_ffi.rs", "crates/jackstay/tests/recording.rs", "crates/jackstay/tests/scroll_metadata.rs", "crates/jackstay/tests/swift_bindings.rs", "crates/jackstay/tests/wgc_capture_windows.rs"],
     },
@@ -3514,7 +3514,7 @@ rust_library(
 
 rust_test(
     name = "jackstay--no-backend-unittest",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "jackstay",
     crate_root = "crates/jackstay/src/lib.rs",
     edition = "2024",
@@ -3571,7 +3571,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-acquisition_admission",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_admission",
     crate_root = "crates/jackstay/tests/acquisition_admission.rs",
     edition = "2024",
@@ -3630,7 +3630,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-acquisition_arena",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_arena",
     crate_root = "crates/jackstay/tests/acquisition_arena.rs",
     edition = "2024",
@@ -3689,7 +3689,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-acquisition_cleanup",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_cleanup",
     crate_root = "crates/jackstay/tests/acquisition_cleanup.rs",
     edition = "2024",
@@ -3748,7 +3748,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-acquisition_cpu_server_ffi",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_cpu_server_ffi",
     crate_root = "crates/jackstay/tests/acquisition_cpu_server_ffi.rs",
     edition = "2024",
@@ -3807,7 +3807,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-acquisition_d3d11_ffi",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_d3d11_ffi",
     crate_root = "crates/jackstay/tests/acquisition_d3d11_ffi.rs",
     edition = "2024",
@@ -3866,7 +3866,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-acquisition_ffi",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_ffi",
     crate_root = "crates/jackstay/tests/acquisition_ffi.rs",
     edition = "2024",
@@ -3925,7 +3925,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-acquisition_producer_ffi",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_producer_ffi",
     crate_root = "crates/jackstay/tests/acquisition_producer_ffi.rs",
     edition = "2024",
@@ -3984,7 +3984,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-acquisition_reconfiguration",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_reconfiguration",
     crate_root = "crates/jackstay/tests/acquisition_reconfiguration.rs",
     edition = "2024",
@@ -4043,7 +4043,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-acquisition_release",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_release",
     crate_root = "crates/jackstay/tests/acquisition_release.rs",
     edition = "2024",
@@ -4102,7 +4102,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-acquisition_retirement",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_retirement",
     crate_root = "crates/jackstay/tests/acquisition_retirement.rs",
     edition = "2024",
@@ -4161,7 +4161,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-acquisition_session",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_session",
     crate_root = "crates/jackstay/tests/acquisition_session.rs",
     edition = "2024",
@@ -4220,7 +4220,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-acquisition_socket",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_socket",
     crate_root = "crates/jackstay/tests/acquisition_socket.rs",
     edition = "2024",
@@ -4279,7 +4279,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-acquisition_wait",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_wait",
     crate_root = "crates/jackstay/tests/acquisition_wait.rs",
     edition = "2024",
@@ -4338,7 +4338,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-acquisition_writer",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "acquisition_writer",
     crate_root = "crates/jackstay/tests/acquisition_writer.rs",
     edition = "2024",
@@ -4397,7 +4397,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-affordances_ffi",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "affordances_ffi",
     crate_root = "crates/jackstay/tests/affordances_ffi.rs",
     edition = "2024",
@@ -4456,7 +4456,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-handshake",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "handshake",
     crate_root = "crates/jackstay/tests/handshake.rs",
     edition = "2024",
@@ -4515,7 +4515,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-handshake_ffi",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "handshake_ffi",
     crate_root = "crates/jackstay/tests/handshake_ffi.rs",
     edition = "2024",
@@ -4574,7 +4574,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-input_ffi",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "input_ffi",
     crate_root = "crates/jackstay/tests/input_ffi.rs",
     edition = "2024",
@@ -4633,7 +4633,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-input_sessions",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "input_sessions",
     crate_root = "crates/jackstay/tests/input_sessions.rs",
     edition = "2024",
@@ -4692,7 +4692,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-input_transport",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "input_transport",
     crate_root = "crates/jackstay/tests/input_transport.rs",
     edition = "2024",
@@ -4751,7 +4751,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-local_ffi_process",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "local_ffi_process",
     crate_root = "crates/jackstay/tests/local_ffi_process.rs",
     edition = "2024",
@@ -4810,7 +4810,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-native_arena_macos",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "native_arena_macos",
     crate_root = "crates/jackstay/tests/native_arena_macos.rs",
     edition = "2024",
@@ -4869,7 +4869,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-native_arena_windows",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "native_arena_windows",
     crate_root = "crates/jackstay/tests/native_arena_windows.rs",
     edition = "2024",
@@ -4928,7 +4928,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-native_arena_windows_process",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "native_arena_windows_process",
     crate_root = "crates/jackstay/tests/native_arena_windows_process.rs",
     edition = "2024",
@@ -4987,7 +4987,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-native_arena_xpc",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "native_arena_xpc",
     crate_root = "crates/jackstay/tests/native_arena_xpc.rs",
     edition = "2024",
@@ -5046,7 +5046,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-native_arena_xpc_process",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "native_arena_xpc_process",
     crate_root = "crates/jackstay/tests/native_arena_xpc_process.rs",
     edition = "2024",
@@ -5105,7 +5105,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-playback",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "playback",
     crate_root = "crates/jackstay/tests/playback.rs",
     edition = "2024",
@@ -5164,7 +5164,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-playback_ffi",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "playback_ffi",
     crate_root = "crates/jackstay/tests/playback_ffi.rs",
     edition = "2024",
@@ -5223,7 +5223,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-recording",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "recording",
     crate_root = "crates/jackstay/tests/recording.rs",
     edition = "2024",
@@ -5282,7 +5282,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-scroll_metadata",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "scroll_metadata",
     crate_root = "crates/jackstay/tests/scroll_metadata.rs",
     edition = "2024",
@@ -5341,7 +5341,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-swift_bindings",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "swift_bindings",
     crate_root = "crates/jackstay/tests/swift_bindings.rs",
     edition = "2024",
@@ -5400,7 +5400,7 @@ rust_test(
 
 rust_test(
     name = "jackstay--no-backend-test-wgc_capture_windows",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "wgc_capture_windows",
     crate_root = "crates/jackstay/tests/wgc_capture_windows.rs",
     edition = "2024",
@@ -5459,7 +5459,7 @@ rust_test(
 
 rust_binary(
     name = "jackstay--no-backend-example-swift_writer_export",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
+    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     crate = "swift_writer_export",
     crate_root = "crates/jackstay/examples/swift_writer_export.rs",
     edition = "2024",

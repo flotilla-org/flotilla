@@ -17,10 +17,8 @@ if ! otool -D "$swift_smoke_dir/libjackstay.dylib" | grep -Fx '@rpath/libjacksta
   echo "Jackstay dylib must have install name @rpath/libjackstay.dylib" >&2
   exit 1
 fi
-# Absolute paths: under Buck's test runner swiftc did not find the relative
-# ones from this directory (#5004).
-swiftc "$jackstay_root/scripts/swift/writer.swift" \
-  -I "$jackstay_root/crates/jackstay/include" -L "$swift_smoke_dir" -ljackstay \
+swiftc scripts/swift/writer.swift \
+  -I crates/jackstay/include -L "$swift_smoke_dir" -ljackstay \
   -Xlinker -rpath -Xlinker @executable_path \
   -module-cache-path "$swift_smoke_dir/module-cache" \
   -o "$swift_smoke_dir/writer"
