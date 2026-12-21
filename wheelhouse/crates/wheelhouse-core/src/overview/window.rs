@@ -5,12 +5,15 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
+use binnacle_group::items::ItemId;
+
 use super::camera::{ease_out, Camera, CameraRig, FlightTiming};
 use super::items::{OverviewItems, Subject};
-use super::logical::{closed_layout, Cluster, GroupKey, LogicalLayout, OverviewEntry};
+use super::logical::{closed_layout, Cluster, GroupKey, LogicalLayout, OverviewEntry, Tile};
 use super::morph::{morph, MORPH_MS};
 use super::scene::{scene, GridPacking, Scene, SceneOptions, SceneRect, ViewMode, Zoom};
 use super::scroller::{Extent, Range, Scroller};
+use super::views::ItemView;
 use crate::{PlacementKey, WorkspaceId};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -27,8 +30,9 @@ pub enum OverviewMode {
 /// One window's budget for opened clusters (wheelhouse#960): how many
 /// clusters it reads the members of, how many workspaces those hold, and
 /// how wide a cluster's tiles must draw for it to open, in the region's
-/// units (0: any size). The biggest on screen open first; the cluster
-/// holding the current workspace always does.
+/// units (0: any size; by default the prototype's 44 points, below which a
+/// tile shows nothing a summary doesn't). The biggest on screen open
+/// first; the cluster holding the current workspace always does.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Budget {
     pub clusters: usize,
@@ -38,14 +42,13 @@ pub struct Budget {
 
 impl Default for Budget {
     fn default() -> Self {
-        // The native frame cannot show closed clusters until it carries summaries.
-        Budget { clusters: usize::MAX, items: usize::MAX, width: 0.0 }
+        Budget { clusters: 64, items: 240, width: 44.0 }
     }
 }
 
 /// An opened cluster is closed only below this share of the size it opens
 /// at, so one at the edge doesn't flicker.
-const KEEP_OPEN: f64 = 0.75;
+pub(super) const KEEP_OPEN: f64 = 0.75;
 
 #[derive(Debug, Clone)]
 pub struct OverviewWindow {
@@ -65,6 +68,11 @@ pub struct OverviewWindow {
     /// width it chose for.
     budget: Budget,
     opened: BTreeSet<(GroupKey, PlacementKey)>,
+    /// Each drawn item's view, by item id, so a view is kept a little
+    /// smaller than it needs.
+    views: BTreeMap<ItemId, ItemView>,
+    /// Bumped when what is drawn changes, not when the camera moves.
+    content_version: u64,
     chosen_for: (Option<Camera>, f64),
     slides: BTreeMap<GroupKey, f64>,
     collapsed: BTreeSet<PlacementKey>,
@@ -201,6 +209,8 @@ impl OverviewWindow {
             items: OverviewItems::default(),
             budget: Budget::default(),
             opened: BTreeSet::new(),
+            views: BTreeMap::new(),
+            content_version: 0,
             chosen_for: (None, 0.0),
             slides: BTreeMap::new(),
             collapsed: BTreeSet::new(),
@@ -642,6 +652,10 @@ impl OverviewWindow {
         for (g, c) in self.choose(&layout, &placed, camera) {
             layout.open(&self.items, g, c, self.current);
         }
+        self.choose_views(&mut layout, &placed, camera);
+        if layout != self.layout {
+            self.content_version += 1;
+        }
         self.opened = layout
             .clusters()
             .filter(|(_, _, cluster)| cluster.is_open())
@@ -1015,7 +1029,10 @@ impl OverviewWindow {
                 wanted.push((size, order, cell.group, cell.cluster));
             }
         }
-        wanted.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        // Equal cells differ by rounding: sizes count to a hundredth of a
+        // point, then sidebar order.
+        let rounded = |size: f64| (size * 100.0).round();
+        wanted.sort_by(|a, b| rounded(b.0).total_cmp(&rounded(a.0)).then(a.1.cmp(&b.1)));
         let open: Vec<&Cluster> = layout.clusters().map(|(_, _, c)| c).filter(|c| c.is_open()).collect();
         let (mut clusters, mut items) = (open.len(), open.iter().map(|c| c.count).sum::<usize>());
         let mut out = vec![];
@@ -1028,6 +1045,40 @@ impl OverviewWindow {
             }
         }
         out
+    }
+
+    /// Each opened item's view at `camera`, from its cell in `placed`. The
+    /// current workspace's is always its live preview: the camera flies
+    /// out of the open workspace into it and back, and it is built anyway.
+    fn choose_views(&mut self, layout: &mut LogicalLayout, placed: &Scene, camera: Option<Camera>) {
+        let scale = match camera {
+            Some(camera) if camera.w > 0.0 && self.region_width > 0.0 => Some(self.region_width / camera.w),
+            _ => None,
+        };
+        let mut views = BTreeMap::new();
+        for cell in &placed.clusters {
+            let Some(cluster) = layout.groups.get_mut(cell.group).and_then(|g| g.clusters.get_mut(cell.cluster)) else { continue };
+            for (tile, rect) in cluster.tiles.iter_mut().zip(&cell.cells) {
+                tile.view = match scale {
+                    _ if tile.current => ItemView::LivePreview,
+                    Some(scale) => ItemView::fitting(rect.width() * scale, rect.height() * scale, self.views.get(&tile.item).copied()),
+                    None => ItemView::LivePreview,
+                };
+                views.insert(tile.item, tile.view);
+            }
+        }
+        self.views = views;
+    }
+
+    /// The drawn item `item`, if its cluster is open.
+    pub fn item(&self, item: ItemId) -> Option<&Tile> {
+        self.layout.groups.iter().flat_map(|g| &g.clusters).flat_map(|c| &c.tiles).find(|t| t.item == item)
+    }
+
+    /// What is drawn has changed since this was last read: a new layout, new
+    /// text or new views, not a camera or a row that moved.
+    pub fn content_version(&self) -> u64 {
+        self.content_version
     }
 
     /// The camera or the region changed, so other clusters may be big
