@@ -185,6 +185,11 @@ jobs:
       - name: Install the pinned Rust toolchain
         run: rustc --version
       - run: buck2/fetch-tools.sh
+      # CI keeps no buck-out between runs, so rustc's incremental cache
+      # would only fill the disk.
+      - name: No incremental cache
+        shell: bash
+        run: printf '[flotilla]\nincremental = false\n' >> .buckconfig.local
       # `cargo clippy --all-targets -- -D warnings` over every target the
       # change can affect, feature variants included.
       - name: Clippy over the affected targets
@@ -218,6 +223,10 @@ jobs:
           # The merge base with main, or the commit a push follows, selects
           # the tests.
           fetch-depth: 0
+      # Every target's outputs outgrow the runner's free disk with the
+      # toolchains it carries that no step here uses.
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
       # jackstay's backend links PipeWire, SDL2 and libvpx found by pkg-config;
       # the SSH contract tests (drydock, rigging, tender) start a loopback sshd,
       # and Tender's SSH Cleat proof wants it the only one running;
@@ -233,6 +242,11 @@ jobs:
       - name: Install the pinned Rust toolchain
         run: rustc --version
       - run: buck2/fetch-tools.sh
+      # CI keeps no buck-out between runs, so rustc's incremental cache
+      # would only fill the disk.
+      - name: No incremental cache
+        shell: bash
+        run: printf '[flotilla]\nincremental = false\n' >> .buckconfig.local
       - name: Build every target
         id: build
         run: |
@@ -397,7 +411,7 @@ jobs:
     name: 'Buck2: Rust on macOS'
     needs: select
     if: needs.select.outputs.rust-macos == 'true'
-    runs-on: macos-15
+    runs-on: macos-latest
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -412,6 +426,11 @@ jobs:
       - name: Install the pinned Rust toolchain
         run: rustc --version
       - run: buck2/fetch-tools.sh
+      # CI keeps no buck-out between runs, so rustc's incremental cache
+      # would only fill the disk.
+      - name: No incremental cache
+        shell: bash
+        run: printf '[flotilla]\nincremental = false\n' >> .buckconfig.local
       - name: Clippy and tests
         env:
           BASE: ${{ needs.select.outputs.base }}
@@ -450,6 +469,11 @@ jobs:
         run: rustc --version
       - run: buck2/fetch-tools.sh
         shell: bash
+      # CI keeps no buck-out between runs, so rustc's incremental cache
+      # would only fill the disk.
+      - name: No incremental cache
+        shell: bash
+        run: printf '[flotilla]\nincremental = false\n' >> .buckconfig.local
       - name: Select what the change can affect
         id: selection
         shell: bash

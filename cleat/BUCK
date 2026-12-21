@@ -243,7 +243,12 @@ rust_binary(
         "@$(location :cleat-build-script-run[rustc_flags])",
         "--check-cfg=cfg(docsrs,test)",
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
-    ],
+    ] + select({
+        "prelude//os:windows": [
+            "-Clink-arg=/STACK:8388608",
+        ],
+        "DEFAULT": [],
+    }),
     deps = [
         "//cleat:terminal-screen",
         "//third-party:bitflags",
@@ -3897,7 +3902,12 @@ rust_binary(
         "@$(location :cleat--no-vt-build-script-run[rustc_flags])",
         "--check-cfg=cfg(docsrs,test)",
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
-    ],
+    ] + select({
+        "prelude//os:windows": [
+            "-Clink-arg=/STACK:8388608",
+        ],
+        "DEFAULT": [],
+    }),
     deps = [
         "//cleat:terminal-screen",
         "//third-party:bitflags",

@@ -38,3 +38,10 @@ python_bootstrap_binary(
     main = "rustfmt_check.py",
     visibility = ["PUBLIC"],
 )
+
+# The flotilla binaries' build id (buck2/gen_first_party.py's :flotilla-build-id).
+python_bootstrap_binary(
+    name = "build-id",
+    main = "build_id.py",
+    visibility = ["PUBLIC"],
+)

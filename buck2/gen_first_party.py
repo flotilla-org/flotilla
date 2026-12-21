@@ -99,6 +99,10 @@ VARIANTS = {
 }
 # Crates whose build script's link directives Buck replaces with EXTRA_DEPS.
 BUILDSCRIPT_LINKS_BY_BUCK = {"cleat"}
+# A binary's link arguments by platform, which its build script gives Cargo
+# (`cargo:rustc-link-arg-bin`, which the prelude does not read): Cleat's
+# daemon needs an 8 MiB main-thread stack on Windows (cleat's build.rs).
+BIN_LINK_ARGS = {("cleat", "cleat"): {"windows": ["-Clink-arg=/STACK:8388608"]}}
 
 # Files a build script reads beyond its own crate, tree-relative. Each is a
 # declared input of that script's run, so editing it reruns the script.
@@ -129,6 +133,10 @@ TEST_INPUTS = {
 # the variable is unset and the test falls back to Cargo's way.
 WORKSPACE_GRAPH = {"FLOTILLA_WORKSPACE_GRAPH": "$(location //buck2:workspace-graph.json)"}
 DRYDOCK_AGENT = {"DRYDOCK_TEST_AGENT_BIN": "$(location //drydock:drydock-agent-bin-drydock-agent)"}
+# Run-time variables left out on a platform whose build lacks the program
+# they name: drydock's agent is a Unix program, which Windows's drydock-host
+# tests never start.
+RUN_ENV_NOT_ON = {"DRYDOCK_TEST_AGENT_BIN": ["prelude//os:windows"]}
 TEST_RUN_ENV = {
     "binnacle-cli": WORKSPACE_GRAPH,
     "binnacle-described-http": WORKSPACE_GRAPH,
@@ -144,9 +152,11 @@ TEST_RUN_ENV = {
     },
     "flotilla-forge-github": {"RIGGING_PROCESS_SOURCE": "$(location //rigging:rigging-process-source)/crates/rigging-process/src/lib.rs"},
     "flotilla-schema": {"FLOTILLA_SCHEMA_UI_DIAGNOSTICS": "$(location :flotilla-schema-compile-fail)"},
+    # portholed's end-to-end test drives the CLI Cargo leaves beside portholed.
+    "portholed": {"PORTHOLE_TEST_CLI_BIN": "$(location //porthole:porthole-bin-porthole)"},
     "xtask": WORKSPACE_GRAPH,
     # A variant's own entry (`<package>--<variant>`) replaces its package's.
-    # The SSH proof drives the tree's Cleat, as rigging/ci/tender/build-cleat.sh built it.
+    # The SSH proof drives the tree's Cleat.
     "tender--ssh-cleat-proof": {"TENDER_TEST_CLEAT": "$(location //cleat:cleat-bin-cleat)"},
 }
 # Projects whose libraries' documentation CI builds (`[doc]`), with rustdoc's
@@ -572,8 +582,11 @@ for pid, variant in jobs:
             # and none the removed features did.
             wanted = optional_deps(p, features_by_plat[plat])
             optional = {d["name"] for d in p["dependencies"] if d["optional"]}
-            required = {d["name"] for d in p["dependencies"] if not d["optional"] and d["kind"] is None}
             for table, kind in ((normal, None), (build, "build")):
+                # A dependency this platform also declares non-optional stays
+                # (jackstay's build script needs cc on Windows whatever its features).
+                required = {d["name"] for d in p["dependencies"]
+                            if not d["optional"] and d["kind"] == kind and cfg_true(d["target"], plat)}
                 for dpid in list(table):
                     dname = pk[dpid]["name"] if dpid in pk else None
                     if dname in optional and dname not in wanted and dname not in required:
@@ -718,6 +731,13 @@ buildscript_run(
     bin_env = {f"CARGO_BIN_EXE_{t['name']}": f"$(location :{name}-bin-{t['name']})" for t in bins}
     lt = lib_target(p)
 
+    def link_args(tname, t):
+        by_plat = BIN_LINK_ARGS.get((pkg, t["name"]))
+        if not by_plat:
+            return ""
+        return (" + select({\n" + "".join(f"        {q(PLATFORMS[plat][1])}: {fmt_list(a, '        ')},\n" for plat, a in by_plat.items())
+                + '        "DEFAULT": [],\n    })')
+
     def target(rule, tname, t, deps, ndeps, srcs, tenv, extra="", flags=None):
         rules.append(f"""{rule}(
     name = {q(tname)},
@@ -727,7 +747,7 @@ buildscript_run(
     edition = {q(t['edition'])},
     features = {features},
     env = {fmt_dict(tenv)},
-    rustc_flags = {fmt_list(rustc_flags + pkg_flags + (flags or []))},
+    rustc_flags = {fmt_list(rustc_flags + pkg_flags + (flags or []))}{link_args(tname, t) if rule == "rust_binary" else ""},
     deps = {fmt_sel_list(deps)},
     named_deps = {fmt_sel_dict(ndeps)},{clippy_attr}{"" if "compatible_with" in extra else variant_compat}{extra}{test_run_env if rule == "rust_test" else ""}
     visibility = ["PUBLIC"],
@@ -753,6 +773,16 @@ buildscript_run(
             break
         probe = os.path.dirname(probe)
     test_run_env = "\n    run_env = " + fmt_dict(run_env) + ","
+    excluded = {}
+    for key in run_env:
+        for os_label in RUN_ENV_NOT_ON.get(key, []):
+            excluded.setdefault(os_label, set()).add(key)
+    if excluded:
+        branches = "".join(
+            f'        {q(os_label)}: {fmt_dict({k: v for k, v in run_env.items() if k not in keys}, "        ")},\n'
+            for os_label, keys in sorted(excluded.items()))
+        test_run_env = ("\n    run_env = select({\n" + branches
+                        + f'        "DEFAULT": {fmt_dict(run_env, "        ")},\n    }}),')
     if lt:
         summary["libraries"] += 1
         proc = "proc-macro" in lt["kind"]
@@ -908,7 +938,7 @@ out["flotilla"].append(f"""genrule(
     name = "flotilla-build-id",
     srcs = {fmt_list(inputs + ["//:Cargo.lock", "//:Cargo.toml"])},
     out = "build-id",
-    cmd = "(cd $SRCDIR && find . -type f -o -type l | LC_ALL=C sort | xargs sha256sum) | sha256sum | cut -c1-16 | sed 's/^/" + (read_config("flotilla", "tree_commit", "")[:12] or "buck") + "+/' > $OUT",
+    cmd = "$(exe //buck2:build-id) " + (read_config("flotilla", "tree_commit", "")[:12] or "buck"),
 )
 """)
 

@@ -28334,5 +28334,5 @@ genrule(
         "//:Cargo.toml",
     ],
     out = "build-id",
-    cmd = "(cd $SRCDIR && find . -type f -o -type l | LC_ALL=C sort | xargs sha256sum) | sha256sum | cut -c1-16 | sed 's/^/" + (read_config("flotilla", "tree_commit", "")[:12] or "buck") + "+/' > $OUT",
+    cmd = "$(exe //buck2:build-id) " + (read_config("flotilla", "tree_commit", "")[:12] or "buck"),
 )

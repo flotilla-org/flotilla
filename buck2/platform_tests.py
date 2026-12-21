@@ -48,9 +48,8 @@ PLATFORMS = {
             # jackstay with and without its backend, and with vp9.
             "//binnacle:", "//fearnought:", "//jackstay:", "//luchs:", "//porthole:", "//wheelhouse:",
             "drydock-agent",
-            # cleat with ghostty-vt, as the lab's Darwin runner tested it, and
-            # the transfer primitives without it.
-            "cleat", "terminal-screen",
+            # cleat's transfer primitives without ghostty-vt; the lab's Darwin
+            # runner tests cleat with it (.forgejo/workflows/cleat-ci.yml).
             ("//cleat:cleat--no-vt-test-fd_transfer", []),
             ("//cleat:cleat--no-vt-test-transfer_state", []),
             ("//cleat:cleat--no-vt-test-child_observation", []),
@@ -219,14 +218,19 @@ def main():
             status |= run([sys.executable, os.path.join(ROOT, "buck2", "lint.py"), "clippy", argfile("clippy", clippy)])
         if build:
             status |= run(["buck2", "build", "--keep-going", argfile("build", build)])
-        executor = ["--", "--timeout", "900"]
+        # As buck2.yml's Linux Test job: Buck runs a test binary per core, so
+        # two harness threads each keep the runner busy without starving the
+        # tests that time themselves.
+        executor = ["--", "--timeout", "900", "--env", "RUST_TEST_THREADS=2"]
         for name in PASS_ENV:
             if os.environ.get(name):
                 executor += ["--env", f"{name}={os.environ[name]}"]
         if tests:
             status |= run(["buck2", "test", "--keep-going", argfile("tests", tests), *executor])
         for target, filters in filtered:
-            status |= run(["buck2", "test", target, *executor, *[a for f in filters for a in ("--test-arg", f)]])
+            # One --test-arg takes every filter: it reads values up to the end,
+            # so a second --test-arg would reach libtest as one of them.
+            status |= run(["buck2", "test", target, *executor, "--test-arg", *filters])
     return 1 if status else 0
 
 

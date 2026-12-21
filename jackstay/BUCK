@@ -3370,7 +3370,13 @@ rust_binary(
         "--check-cfg=cfg(docsrs,test)",
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
-    deps = [],
+    deps = select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "//third-party:cc",
+        ],
+        "DEFAULT": [],
+    }),
     named_deps = {},
 )
 
