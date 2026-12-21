@@ -441,10 +441,11 @@ async fn resource_api(
 
 /// Why a host's request, stating its fleet in `headers`, is refused here: it names another fleet
 /// than this host's (#4980). Hosts of different fleets do not federate, even where their Tenders
-/// trust each other. A request that names no fleet, or a host that has none named, is not refused
-/// for it.
+/// trust each other. A host that has no fleet named refuses none for it.
 pub(in crate::server) fn fleet_refusal(daemon: Option<&InProcessDaemon>, headers: &axum::http::HeaderMap, caller: &str) -> Option<String> {
     let own = daemon?.fleet_name()?;
+    // Shim `fleetless-host-request`: a build before #4980 states no fleet, and is admitted as
+    // before.
     let stated = headers.get(flotilla_protocol::result_set::FLEET_HEADER)?;
     let stated = stated.to_str().unwrap_or("(unreadable)");
     if stated == own {
