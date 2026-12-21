@@ -342,7 +342,7 @@ mod tests {
         };
         for (value, printed) in [
             (CommandValue::ConvoyBriefDelivered { displaced: None }, "brief delivered now"),
-            (CommandValue::ConvoyBriefQueued { displaced: None }, "brief queued for turn end"),
+            (CommandValue::ConvoyBriefQueued { displaced: None, waiting: None }, "brief queued for turn end"),
         ] {
             let outcome = Outcome::done("convoy:fix".into(), Some(serde_json::to_value(&value).unwrap()));
             let answered = super::value(&resume, Invoked { invocation: "i".into(), outcomes: vec![outcome] });
