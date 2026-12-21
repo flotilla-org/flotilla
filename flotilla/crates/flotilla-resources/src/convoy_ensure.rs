@@ -146,16 +146,9 @@ fn config_changes(declared: &ConvoyEnsureSpec, admitted: Option<&ConvoyEnsureSpe
 }
 
 /// A ConvoyEnsure holds no status: a standing role's state is derived from its generations
-/// (#3108). Any status a document carries is read and dropped.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+/// (#3108). An older status object decodes, its fields dropped.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConvoyEnsureStatus {}
-
-impl<'de> Deserialize<'de> for ConvoyEnsureStatus {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        serde::de::IgnoredAny::deserialize(deserializer)?;
-        Ok(Self {})
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -164,10 +157,10 @@ mod tests {
 
     use super::*;
 
-    // Behaviour: an ensure has no status, so whatever status a document carries decodes to none.
+    // Behaviour: an ensure has no status, so an older status object decodes with its fields dropped.
     #[test]
-    fn any_status_decodes_to_the_empty_status() {
-        for value in [json!({ "strikes": 3, "hold_reason": "restart_limit" }), json!({}), json!(null)] {
+    fn an_older_status_decodes_to_the_empty_status() {
+        for value in [json!({ "strikes": 3, "hold_reason": "restart_limit" }), json!({})] {
             let status: ConvoyEnsureStatus = serde_json::from_value(value).expect("decode status");
             assert_eq!(status, ConvoyEnsureStatus {});
         }
