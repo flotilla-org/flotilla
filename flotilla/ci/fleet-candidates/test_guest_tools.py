@@ -207,6 +207,44 @@ class GuestToolsTests(unittest.TestCase):
                     else:
                         call()
 
+    def test_a_bundle_missing_a_declared_member_is_refused_before_packaging(self):
+        # Every member the layers declare is checked at once, and nothing is produced
+        # (the Buck-built candidate once lacked lib/libghostty-vt.so.0, #5004).
+        import tempfile
+        files = fixture()
+        sources = json.loads(files['manifest.json'])['sources']
+        layers = validation.load_guest_layers(DECLARATIONS)
+        for fault in ('none', 'library', 'library-and-table', 'terminfo-license', 'static-cleat'):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                for name, content in files.items():
+                    if name.startswith(validation.GUEST_TREE + '/'):
+                        path = root / name.removeprefix(validation.GUEST_TREE + '/')
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_bytes(content)
+                expected = []
+                if fault in ('library', 'library-and-table'):
+                    (root / 'lib/libghostty-vt.so.0').unlink()
+                    expected.append('cleat-library: lib/libghostty-vt.so.0 is missing')
+                if fault == 'library-and-table':
+                    (root / 'bin/flotilla-table').unlink()
+                    expected.append('table: bin/flotilla-table is missing')
+                if fault == 'terminfo-license':
+                    (root / 'share/terminfo/LICENSE').unlink()
+                    expected.append('terminfo: share/terminfo/LICENSE is missing')
+                if fault == 'static-cleat':
+                    path = root / 'bin/cleat'
+                    path.write_bytes(path.read_bytes().replace(b'$ORIGIN/../lib', b'/outside/libs/'))
+                    expected.append('cleat: ')
+                if fault == 'none':
+                    validation.check_guest_members(root, layers)
+                    continue
+                with self.assertRaises(validation.ValidationError) as raised:
+                    validation.produce_guest_tools(root, sources, '42', layers)
+                for problem in expected:
+                    self.assertIn(problem, str(raised.exception))
+                self.assertFalse((root / validation.GUEST_PREFIX).exists())
+
     def test_builder_and_same_run_repackaging_preserve_native_outputs(self):
         # Cohort repackaging is byte-preserving and deterministic, including aliases;
         # retrying promotion cannot produce a different immutable package digest.

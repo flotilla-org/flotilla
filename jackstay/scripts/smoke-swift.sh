@@ -51,7 +51,9 @@ echo "Swift dylib mutation: missing library rejected with a dyld diagnostic"
 
 # Mutation check: a broken transitive include must fail even with a warm cache
 # from the successful import above. Mutate only a disposable header copy.
-cp -R crates/jackstay/include "$swift_smoke_dir/broken-include"
+# Dereferenced and writable: Buck's test inputs are read-only symlinks.
+cp -RL crates/jackstay/include "$swift_smoke_dir/broken-include"
+chmod -R u+w "$swift_smoke_dir/broken-include"
 sed 's/"jackstay_input.h"/"jackstay_missing_header.h"/' \
   crates/jackstay/include/jackstay_handshake.h \
   > "$swift_smoke_dir/broken-include/jackstay_handshake.h"

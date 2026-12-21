@@ -3,6 +3,8 @@
 CONPTY_PACKAGE = "Microsoft.Windows.Console.ConPTY"
 CONPTY_VERSION = "1.24.260710001"
 CONPTY_SHA256 = "175640566a3b59c4b132070ee96c2c77e5ab7edd2e92732a5eb3610bbf63d90e"
+CONPTY_DLL = "runtimes/win-x64/native/conpty.dll"
+OPENCONSOLE_EXE = "build/native/runtimes/x64/OpenConsole.exe"
 
 def targets():
     # The C ABI Wheelhouse's native app links: the header beside the library.
@@ -22,7 +24,31 @@ def targets():
         urls = ["https://www.nuget.org/api/v2/package/{}/{}".format(CONPTY_PACKAGE, CONPTY_VERSION)],
         sha256 = CONPTY_SHA256,
         type = "zip",
+        sub_targets = [CONPTY_DLL, OPENCONSOLE_EXE],
         visibility = ["PUBLIC"],
+    )
+
+    # On Windows, conpty.dll and the OpenConsole.exe it starts from beside
+    # itself, as runtime files of every executable that links Cleat: Buck puts
+    # a dependency's shared libraries beside the executable, as Cargo's build
+    # script copied these (Cleat loads conpty.dll only from its executable's
+    # directory). Nothing links against them: with no import library, the
+    # prelude adds no link input on Windows. Only Cleat's Windows deps name
+    # them (PLATFORM_DEPS in buck2/gen_first_party.py, #5004).
+    native.prebuilt_cxx_library(
+        name = "conpty-runtime",
+        shared_lib = ":conpty[{}]".format(CONPTY_DLL),
+        soname = "conpty.dll",
+        preferred_linkage = "shared",
+        exported_deps = [":openconsole-runtime"],
+        visibility = ["PUBLIC"],
+    )
+
+    native.prebuilt_cxx_library(
+        name = "openconsole-runtime",
+        shared_lib = ":conpty[{}]".format(OPENCONSOLE_EXE),
+        soname = "OpenConsole.exe",
+        preferred_linkage = "shared",
     )
 
     native.export_file(
