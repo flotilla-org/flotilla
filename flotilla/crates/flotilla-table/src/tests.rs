@@ -57,6 +57,9 @@ fn names(text: &str) -> Vec<&str> {
     text.lines().skip(1).map(|line| line.split(['\t', ' ']).next().unwrap_or_default()).collect()
 }
 
+/// A budget no test run reaches: each drain stops when its events run out, never on the clock.
+const NO_BUDGET: Duration = Duration::from_secs(3600);
+
 const NEWEST_FIRST: [&str; 6] = ["convoy-5f6a", "convoy-4e5b", "convoy-3d4c", "convoy-2c3d", "convoy-1b2e", "convoy-0a1f"];
 
 #[test]
@@ -149,22 +152,22 @@ fn drain_feeds_messages_reports_retries_and_stops_at_a_refusal() {
     decoder.feed(&fixture("convoys.ndjson"));
     let mut reconnecting = None;
     let mut events = vec![Event::Retrying { attempt: 1, wait: Duration::from_millis(250), status: Some(503), body: b"busy".to_vec() }];
-    drain(&mut source, || events.pop(), |_| {}, &mut reconnecting).unwrap();
+    drain(&mut source, || events.pop(), |_| {}, &mut reconnecting, NO_BUDGET).unwrap();
     assert_eq!(reconnecting.as_deref(), Some("reconnecting (503 busy), retry 1 in 250 ms"));
     // The next message clears it.
     let mut messages = std::iter::from_fn(|| decoder.next()).map(|message| Event::Message(message.unwrap()));
-    drain(&mut source, || messages.next(), |_| {}, &mut reconnecting).unwrap();
+    drain(&mut source, || messages.next(), |_| {}, &mut reconnecting, NO_BUDGET).unwrap();
     assert!(source.status().synced && reconnecting.is_none());
     assert_eq!(source.row_count(), 6);
 
     let mut events = vec![Event::Failed { status: Some(404), body: br#"{"message":"unknown table"}"#.to_vec() }];
-    let refused = drain(&mut source, || events.pop(), |_| {}, &mut reconnecting).unwrap_err();
+    let refused = drain(&mut source, || events.pop(), |_| {}, &mut reconnecting, NO_BUDGET).unwrap_err();
     assert_eq!(refused, "404 unknown table");
 
     // A stream that ends asks for the watch again.
     let mut opened = Vec::new();
     let mut events = vec![Event::Ended];
-    drain(&mut source, || events.pop(), |request| opened.push(request), &mut reconnecting).unwrap();
+    drain(&mut source, || events.pop(), |request| opened.push(request), &mut reconnecting, NO_BUDGET).unwrap();
     assert_eq!(opened.len(), 1);
 }
 
