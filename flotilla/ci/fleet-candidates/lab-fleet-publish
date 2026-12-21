@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+"""Publish what a lab channel names to a flotilla.work release channel.
+
+Reads the lab channel (`dev` by default) from Forgejo, fetches each platform's generation
+manifest and archive from the lab package store and verifies them against the channel's pins,
+uploads both to the flotilla.work release store in content-addressed chunks, then moves the
+named flotilla.work channel to the same generations at the next sequence. The move is
+conditional on the sequence it replaces; every install that follows the channel is woken by it.
+
+It runs only when someone runs it. Running it again after a failure uploads only what is
+missing, and a move that already happened is sent again only to notify the followers.
+
+usage: lab-fleet-publish --relay-url URL --operator-token-file PATH --to CHANNEL [--from CHANNEL]
+                         [--channel-token-file PATH] [--reader-token-file PATH] [--api-url URL]
+                         [--package-url URL] [--package-owner OWNER] [--work-dir DIR]
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import sys
+import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+import generation_validation as validation
+
+CHUNK_BYTES = 32 * 1024 * 1024
+# Each request fails once a read waits this long; a chunk upload may take longer to send.
+REQUEST_SECONDS = 60
+UPLOAD_SECONDS = 300
+PACKAGE_NAME = "flotilla-fleet"
+PLATFORM_NAMES = {short: full for full, short in validation.CHANNEL_PLATFORMS.items()}
+
+
+class PublishError(RuntimeError):
+    pass
+
+
+def require_operator_url(url):
+    parts = urllib.parse.urlsplit(url)
+    local = parts.scheme == "http" and parts.hostname in ("127.0.0.1", "localhost")
+    if (parts.scheme != "https" and not local) or parts.path not in ("", "/") or parts.query:
+        raise PublishError(f"refusing to send the operator token to {url}: give the relay's https base URL")
+    return url.rstrip("/")
+
+
+class Relay:
+    """The flotilla.work release store's operator routes."""
+
+    def __init__(self, url, token):
+        self.url = require_operator_url(url)
+        self.token = token
+
+    def request(self, method, path, body=None, timeout=REQUEST_SECONDS):
+        headers = {"Authorization": f"Bearer {self.token}", "User-Agent": "lab-fleet-publish"}
+        if body is not None and path.startswith(("/admin/channels/", "/admin/store/generations/")):
+            headers["Content-Type"] = "application/json"
+        request = urllib.request.Request(f"{self.url}{path}", data=body, method=method, headers=headers)
+        try:
+            with validation.http_open(request, timeout) as response:
+                return response.status, response.read()
+        except urllib.error.HTTPError as error:
+            return error.code, error.read()
+        except (urllib.error.URLError, OSError) as error:
+            raise PublishError(f"{method} {path} failed: {error}") from error
+
+    def expect(self, method, path, statuses, body=None, timeout=REQUEST_SECONDS):
+        status, content = self.request(method, path, body, timeout)
+        if status == 401:
+            raise PublishError(f"the relay refused the operator token ({method} {path})")
+        if status not in statuses:
+            raise PublishError(f"{method} {path}: HTTP {status}: {content.decode(errors='replace').strip()[:300]}")
+        return status, content
+
+    def upload_file(self, path):
+        """Uploads the chunks the store does not hold yet; returns the file's index entry."""
+        whole = hashlib.sha256()
+        chunks = []
+        uploaded = 0
+        with open(path, "rb") as source:
+            while chunk := source.read(CHUNK_BYTES):
+                whole.update(chunk)
+                digest = hashlib.sha256(chunk).hexdigest()
+                chunks.append(digest)
+                status, _ = self.expect("HEAD", f"/admin/store/chunks/{digest}", (200, 404))
+                if status == 404:
+                    self.expect("PUT", f"/admin/store/chunks/{digest}", (200, 201), chunk, UPLOAD_SECONDS)
+                    uploaded += 1
+        if not chunks:
+            raise PublishError(f"{path} is empty")
+        return {"sha256": whole.hexdigest(), "size": os.path.getsize(path), "chunks": chunks}, uploaded
+
+    def channel(self, name):
+        status, content = self.expect("GET", f"/admin/channels/{name}", (200, 404))
+        return validation.validate_channel(json.loads(content), name) if status == 200 else None
+
+
+def package_get(url, token, destination):
+    request = urllib.request.Request(url, headers={"Authorization": f"token {token}", "User-Agent": "lab-fleet-publish"})
+    try:
+        with validation.http_open(request, REQUEST_SECONDS) as response, open(destination, "wb") as output:
+            while block := response.read(1024 * 1024):
+                output.write(block)
+    except urllib.error.HTTPError as error:
+        raise PublishError(f"the lab package store answered HTTP {error.code} for {url}") from error
+    except (urllib.error.URLError, OSError) as error:
+        raise PublishError(f"cannot fetch {url}: {error}") from error
+
+
+def sha256_of(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as source:
+        while block := source.read(1024 * 1024):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def run_number(generation):
+    return int(re.search(r"-r(\d+)-", generation).group(1))
+
+
+def fetch_generation(args, reader, generation, platforms, directory):
+    """Fetches the generation's manifest and each platform's archive, verified; returns {file: path}."""
+    package = f"{args.package_url.rstrip('/')}/{args.package_owner}/generic/{PACKAGE_NAME}/{generation}"
+    files = {}
+    manifest = directory / generation / "generation.json"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    package_get(f"{package}/generation.json", reader, manifest)
+    files["generation.json"] = manifest
+    document = json.loads(manifest.read_text())
+    for platform, pinned in platforms:
+        actual = sha256_of(manifest)
+        if actual != pinned:
+            raise PublishError(f"generation {generation} manifest has sha256 {actual}, not the {pinned} the channel pins for {platform}")
+        full = PLATFORM_NAMES[platform]
+        _, _, entry = validation.validate_generation(document, generation, full, require_installable=True)
+        artifact = entry.get("artifact")
+        if not isinstance(artifact, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", artifact):
+            raise PublishError(f"generation {generation} names no {full} archive")
+        archive = directory / generation / artifact
+        package_get(f"{package}/{artifact}", reader, archive)
+        if os.path.getsize(archive) != entry["size_bytes"] or sha256_of(archive) != entry["sha256"]:
+            raise PublishError(f"{artifact} of generation {generation} is not the archive its manifest pins")
+        files[artifact] = archive
+    return files
+
+
+def publish(args):
+    validation.require_channel_name(args.source)
+    validation.require_channel_name(args.to)
+    relay = Relay(args.relay_url, validation.read_secret(args.operator_token_file))
+    reader = validation.read_secret(args.reader_token_file)
+    lab_file = Path(args.work_dir) / "lab-channel.json"
+    url = validation.channel_url(args.api_url, {"channel_repository": args.channel_repository, "channel_ref": args.channel_ref}, args.source)
+    validation.fetch_channel(url, validation.read_secret(args.channel_token_file), lab_file)
+    lab = validation.validate_channel(json.loads(lab_file.read_text()), args.source)
+    print(f"lab channel {args.source} sequence {lab['sequence']} names "
+          + ", ".join(f"{platform} {entry['generation']}" for platform, entry in sorted(lab["generations"].items())))
+
+    by_generation = {}
+    for platform, entry in sorted(lab["generations"].items()):
+        by_generation.setdefault(entry["generation"], []).append((platform, entry["manifest_sha256"]))
+    for generation, platforms in sorted(by_generation.items()):
+        files = fetch_generation(args, reader, generation, platforms, Path(args.work_dir))
+        index = {}
+        for name, path in files.items():
+            index[name], uploaded = relay.upload_file(path)
+            print(f"{generation}/{name}: {len(index[name]['chunks'])} chunks, {uploaded} uploaded")
+        relay.expect("PUT", f"/admin/store/generations/{generation}", (200, 201), json.dumps({"files": index}).encode())
+
+    previous = relay.channel(args.to)
+    if previous is not None:
+        for platform, entry in previous["generations"].items():
+            incoming = lab["generations"].get(platform)
+            if incoming and run_number(entry["generation"]) > run_number(incoming["generation"]):
+                raise PublishError(f"channel {args.to} names {entry['generation']} for {platform}, from a later run than "
+                                   f"{incoming['generation']}; not moving it back")
+    if previous is not None and previous["generations"] == lab["generations"]:
+        document, replaces = previous, previous["sequence"]
+        print(f"channel {args.to} already names these generations at sequence {previous['sequence']}; notifying its followers again")
+    else:
+        replaces = 0 if previous is None else previous["sequence"]
+        document = {"schema": validation.CHANNEL_SCHEMA, "channel": args.to, "sequence": replaces + 1,
+                    "flotilla": lab["flotilla"], "generations": lab["generations"]}
+        validation.validate_channel(document, args.to)
+    status, content = relay.request("PUT", f"/admin/channels/{args.to}", json.dumps({"replaces": replaces, "channel": document}).encode())
+    if status == 412:
+        raise PublishError(f"channel {args.to} moved while publishing ({content.decode(errors='replace').strip()}); run again")
+    if status != 200:
+        raise PublishError(f"moving channel {args.to}: HTTP {status}: {content.decode(errors='replace').strip()[:300]}")
+    result = json.loads(content)
+    verb = "moved to" if result["moved"] else "stays at"
+    print(f"channel {args.to} {verb} sequence {result['sequence']}; notified: {', '.join(result['notified']) or 'no install'}")
+    for failure in result["failed"]:
+        print(f"could not notify install {failure['install']}: {failure['error']}", file=sys.stderr)
+    if result["failed"]:
+        raise PublishError("some followers were not notified; run again to notify them")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--relay-url", required=True, help="the flotilla.work relay, e.g. https://api.flotilla.work")
+    parser.add_argument("--operator-token-file", required=True)
+    parser.add_argument("--to", required=True, help="the flotilla.work channel to move")
+    parser.add_argument("--from", dest="source", default="dev", help="the lab channel whose generations to publish")
+    parser.add_argument("--channel-token-file", default=os.path.expanduser("~/.config/flotilla/fleet-channel-token"))
+    parser.add_argument("--reader-token-file", default=os.path.expanduser("~/.config/flotilla/fleet-reader-token"))
+    parser.add_argument("--api-url", default="https://forgejo.lab.flotilla.work/api/v1")
+    parser.add_argument("--package-url", default="https://forgejo.lab.flotilla.work/api/packages")
+    parser.add_argument("--package-owner", default="lab")
+    parser.add_argument("--channel-repository", default="lab/fleet-channels")
+    parser.add_argument("--channel-ref", default="main")
+    parser.add_argument("--work-dir", help="where downloads are kept while publishing (default: a new temporary directory)")
+    args = parser.parse_args()
+    try:
+        if args.work_dir:
+            Path(args.work_dir).mkdir(parents=True, exist_ok=True)
+            publish(args)
+        else:
+            with tempfile.TemporaryDirectory(prefix="lab-fleet-publish-") as directory:
+                args.work_dir = directory
+                publish(args)
+    except (PublishError, validation.ValidationError, OSError, ValueError, KeyError) as error:
+        print(f"lab-fleet-publish: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
