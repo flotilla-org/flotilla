@@ -74,6 +74,41 @@ pub struct Thumb {
 /// On each side, as a share of the viewport.
 pub const OVERSCAN: f64 = 0.5;
 
+/// How many times [`View::place`] measures the Window before it stops:
+/// each pass's heights can bring other entries into it.
+pub const PLACE_PASSES: usize = 8;
+
+/// A measured height within this of the one held is the same.
+const SAME_HEIGHT: f32 = 0.25;
+
+/// A line of a Block as the frontend laid it out: the byte it starts at,
+/// and its top from the Block's top.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Line {
+    pub start: u32,
+    pub top: f32,
+}
+
+/// What [`View::place`] asks the frontend, which lays the Blocks out.
+pub trait Measure {
+    /// The entry's height at the current width; a non-finite one (an
+    /// entry the frontend can't lay out) leaves the entry as it is.
+    fn height(&mut self, key: Key, part: Part) -> f32;
+    /// The Block's lines in order, and a stamp that changes whenever the
+    /// Block is laid out anew; `None` while it has none.
+    fn lines(&mut self, key: Key) -> Option<(u64, &[Line])>;
+}
+
+/// The last line in `lines` starting at or before `byte`, or the first.
+fn line_for_byte(lines: &[Line], byte: u32) -> Line {
+    lines.iter().rev().find(|l| l.start <= byte).copied().unwrap_or(lines[0])
+}
+
+/// The last line in `lines` whose top is at or above `depth`, or the first.
+fn line_at_depth(lines: &[Line], depth: f32) -> Line {
+    lines.iter().rev().find(|l| l.top <= depth).copied().unwrap_or(lines[0])
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Was {
     pub key: Key,
@@ -108,6 +143,11 @@ pub struct View {
     collapsed: HashSet<Key>,
     pub(crate) selection: Option<Selection>,
     pub(crate) find: Option<Find>,
+    /// The anchor's key and byte as the last [`View::place`] left it, and
+    /// the stamp of its Block's layout then: a new stamp for the same
+    /// anchor is the Block laid out anew.
+    held: Option<(Key, u32)>,
+    held_stamp: u64,
 }
 
 pub(crate) fn estimate(doc: &Tree, entry: Entry, metrics: &Metrics) -> f32 {
@@ -166,6 +206,8 @@ impl View {
             collapsed: HashSet::new(),
             selection: None,
             find: None,
+            held: None,
+            held_stamp: 0,
         };
         let rows: Vec<Row> = doc.entries().iter().map(|&e| Row::estimated(estimate(doc, e, &view.metrics), 0)).collect();
         view.heights.insert(0, &rows);
@@ -593,12 +635,19 @@ impl View {
     }
 
     pub fn window(&self, doc: &Tree) -> Window {
+        let mut window = Window { top: 0.0, viewport: 0.0, total: 0.0, at_end: false, new: 0, entries: vec![] };
+        self.window_into(doc, &mut window);
+        window
+    }
+
+    /// [`View::window`] into `out`, reusing its entries.
+    pub fn window_into(&self, doc: &Tree, out: &mut Window) {
         let top = self.top(doc);
         let total = self.heights.total();
         let overscan = self.viewport * OVERSCAN;
         let start = (top - overscan).max(0.0);
         let end = top + self.viewport + overscan;
-        let mut entries = vec![];
+        out.entries.clear();
         if let Some((first, _)) = self.heights.entry_at(start) {
             let mut at = self.heights.offset_of(first);
             for i in first..self.heights.len() {
@@ -608,7 +657,7 @@ impl View {
                 let row = self.heights.get(i);
                 if !row.hidden() {
                     let e = doc.entries()[i];
-                    entries.push(WindowEntry {
+                    out.entries.push(WindowEntry {
                         entry: i,
                         key: doc.key(e.node),
                         part: e.part,
@@ -620,7 +669,64 @@ impl View {
                 at += row.size();
             }
         }
-        Window { top, viewport: self.viewport, total, at_end: self.at_end, new: self.new_items(doc), entries }
+        out.top = top;
+        out.viewport = self.viewport;
+        out.total = total;
+        out.at_end = self.at_end;
+        out.new = self.new_items(doc);
+    }
+
+    /// Places the Window into `out` for a frontend `width` wide: measures
+    /// what it holds through `measure` until the heights agree with the
+    /// layouts (at most [`PLACE_PASSES`] times), then keeps the Scroll
+    /// Anchor on its line. `out` is the Window as of the last pass's start.
+    pub fn place(&mut self, doc: &Tree, width: f32, measure: &mut dyn Measure, out: &mut Window) -> Result<(), String> {
+        for _ in 0..PLACE_PASSES {
+            self.window_into(doc, out);
+            let mut changed = false;
+            for e in &out.entries {
+                let height = measure.height(e.key, e.part);
+                if !height.is_finite() {
+                    continue;
+                }
+                if !e.measured || (height - e.height).abs() > SAME_HEIGHT {
+                    self.set_height(doc, e.key, e.part, height, width)?;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        self.hold_anchor(out, measure);
+        Ok(())
+    }
+
+    /// The anchor holds its line: after its Block is laid out anew, the
+    /// line its byte starts stays where it was; otherwise the View learns
+    /// which line the viewport's top falls in.
+    fn hold_anchor(&mut self, window: &Window, measure: &mut dyn Measure) {
+        if let Some(Anchor { key, position: Position::Text { byte, line_offset }, viewport_offset, .. }) = self.anchor {
+            let entry = window.entries.iter().find(|e| e.key == key && e.part == Part::Block);
+            if let Some((entry, (stamp, lines))) = entry.and_then(|e| Some((e, measure.lines(key)?))) {
+                if !lines.is_empty() {
+                    if self.held == Some((key, byte)) && self.held_stamp != stamp {
+                        self.relayout_anchor(line_for_byte(lines, byte).top);
+                    } else {
+                        let depth = (window.top + viewport_offset - entry.top) as f32;
+                        let line = line_at_depth(lines, depth);
+                        if line.start != byte || ((depth - line_offset) - line.top).abs() > SAME_HEIGHT {
+                            self.set_anchor_text(line.start, line.top);
+                        }
+                    }
+                    self.held_stamp = stamp;
+                }
+            }
+        }
+        self.held = self.anchor.map(|a| match a.position {
+            Position::Text { byte, .. } => (a.key, byte),
+            Position::Fraction(_) => (a.key, 0),
+        });
     }
 
     /// `unloaded` items not in `doc` yet come before it, as many again as

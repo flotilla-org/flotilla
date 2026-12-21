@@ -2241,6 +2241,32 @@ typedef struct {
   size_t entry_count;
 } WheelhouseRichWindow;
 
+// A line of a Block as the host laid it out: the byte it starts at, and
+// its top from the Block's top.
+typedef struct {
+  uint32_t start;
+  float top;
+} WheelhouseRichLine;
+
+// The host's measures, which wheelhouse_rich_text_place calls during the
+// call only, with user.
+typedef struct {
+  void *user;
+  // The entry's (WHEELHOUSE_RICH_PART_*) height at the current width; a
+  // non-finite one, for an entry the host can't lay out, leaves it as
+  // it is.
+  float (*height)(void *user, uint64_t key, uint32_t part);
+  // The Block's lines in order into *lines and *count, borrowed until
+  // the next call to either, and a stamp in *stamp that changes whenever
+  // the Block is laid out anew: 1, or 0 while it has none. NULL for a
+  // host that keeps no lines.
+  uint32_t (*lines)(void *user,
+                    uint64_t key,
+                    const WheelhouseRichLine **lines,
+                    size_t *count,
+                    uint64_t *stamp);
+} WheelhouseRichMeasure;
+
 // Fractions of the document's height.
 typedef struct {
   double start;
@@ -4062,6 +4088,18 @@ uint32_t wheelhouse_rich_text_window(WheelhouseRichText *h,
                                      uint64_t subscription,
                                      WheelhouseRichWindow *out,
                                      char **error_out);
+
+// The View's Window placed for a host width wide, in one call a frame
+// (flotilla#5059): measures what the Window holds through measure until
+// the heights agree with the host's layouts, at most 8 times, then keeps
+// the Scroll Anchor on its line. out's entries are borrowed from the
+// handle until the next call on it.
+uint32_t wheelhouse_rich_text_place(WheelhouseRichText *h,
+                                    uint64_t subscription,
+                                    float width,
+                                    const WheelhouseRichMeasure *measure,
+                                    WheelhouseRichWindow *out,
+                                    char **error_out);
 
 uint32_t wheelhouse_rich_text_thumb(WheelhouseRichText *h,
                                     uint64_t subscription,
