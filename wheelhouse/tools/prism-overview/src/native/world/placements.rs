@@ -104,15 +104,16 @@ fn regrouping_matches_fresh_poses_and_keeps_only_surviving_platforms() {
                 let reference = clean.submission(&cold);
                 assert!(actual.vertices == reference.vertices && actual.indices == reference.indices);
                 assert!(actual.assemblies.iter().eq(reference.assemblies.iter()));
-                for b in shown.boxes.iter() {
-                    let p = b.pivot() + b.rotation * Vec3::Y * (b.max.y - b.min.y) * 0.5;
+                let mut landed = false;
+                for (i, b) in shown.boxes.iter().enumerate() {
+                    let p = b.pivot() + b.rotation * Vec3::Y * (b.max.y - b.min.y);
                     if let Some(xy) = view::project(&shown.camera, shown.aspect, p) {
-                        assert_eq!(
-                            view::pick(&shown.camera, shown.aspect, xy.truncate(), &shown.boxes),
-                            view::pick(&expected.camera, expected.aspect, xy.truncate(), &expected.boxes)
-                        );
+                        let hit = view::pick(&shown.camera, shown.aspect, xy.truncate(), &shown.boxes);
+                        landed |= b.item == 8 && b.group == 6 && b.cluster == 63 && hit == Some(i);
+                        assert_eq!(hit, view::pick(&expected.camera, expected.aspect, xy.truncate(), &expected.boxes));
                     }
                 }
+                assert!(landed, "target occurrence missed at step {step}, mode {mode}, gpu {gpu}");
                 if step == 0 {
                     held = Some((shown.boxes.to_vec(), shown));
                 }
