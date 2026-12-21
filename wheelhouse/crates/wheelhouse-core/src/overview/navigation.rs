@@ -26,11 +26,21 @@ pub struct Navigation {
     press: Option<Press>,
 }
 
+/// Occurrence seen at a pointer edge. A replacement worker can reuse all three IDs.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpatialPick {
+    pub generation: u64,
+    pub group: u64,
+    pub cluster: u64,
+    pub item: u64,
+}
+
 struct Press {
     yaw: f32,
     pitch: f32,
     dragged: bool,
-    selectable: bool,
+    target: Option<SpatialPick>,
 }
 
 impl Navigation {
@@ -152,8 +162,8 @@ impl Navigation {
         }
     }
 
-    pub fn press(&mut self, selectable: bool) {
-        self.press = Some(Press { yaw: self.pose.yaw, pitch: self.pose.pitch, dragged: false, selectable });
+    pub fn press(&mut self, target: Option<SpatialPick>) {
+        self.press = Some(Press { yaw: self.pose.yaw, pitch: self.pose.pitch, dragged: false, target });
     }
 
     pub fn drag(&mut self, delta: [f32; 2], size: [f32; 2]) -> bool {
@@ -170,10 +180,9 @@ impl Navigation {
         p.dragged
     }
 
-    // Re-pick at release, since camera motion can move the marker under a
-    // stationary pointer. A scope or source change cancels the press.
-    pub fn release(&mut self) -> bool {
-        self.press.take().is_some_and(|p| p.selectable && !p.dragged)
+    // A camera step can move a different occurrence under a stationary pointer.
+    pub fn release(&mut self, target: Option<SpatialPick>) -> bool {
+        self.press.take().is_some_and(|p| !p.dragged && p.target.is_some() && p.target == target)
     }
 }
 

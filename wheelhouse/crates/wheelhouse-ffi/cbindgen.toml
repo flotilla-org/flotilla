@@ -36,6 +36,7 @@ after_includes = """
 typedef struct BinnacleGrid BinnacleGrid;"""
 
 [export.rename]
+"SpatialPick" = "WheelhouseSpatialPick"
 "SpatialPose" = "WheelhouseSpatialPose"
 "Text" = "WheelhouseText"
 "Bytes" = "WheelhouseBytes"

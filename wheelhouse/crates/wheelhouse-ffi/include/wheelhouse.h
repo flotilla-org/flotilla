@@ -2122,6 +2122,14 @@ typedef struct {
   float blend;
 } WheelhouseSpatialPose;
 
+// Occurrence seen at a pointer edge. A replacement worker can reuse all three IDs.
+typedef struct {
+  uint64_t generation;
+  uint64_t group;
+  uint64_t cluster;
+  uint64_t item;
+} WheelhouseSpatialPick;
+
 // One rectangle in source coordinates and its transform for drawing and picking.
 typedef struct {
   float bounds[4];
@@ -3985,11 +3993,11 @@ uint32_t wheelhouse_spatial_reset(WheelhouseCore *h);
 
 uint32_t wheelhouse_spatial_zoom(WheelhouseCore *h, float factor);
 
-uint32_t wheelhouse_spatial_press(WheelhouseCore *h, uint32_t selectable);
+uint32_t wheelhouse_spatial_begin_pick(WheelhouseCore *h, WheelhouseSpatialPick pick);
 
 uint32_t wheelhouse_spatial_drag(WheelhouseCore *h, float x, float y, float width, float height);
 
-uint32_t wheelhouse_spatial_release(WheelhouseCore *h);
+uint32_t wheelhouse_spatial_finish_pick(WheelhouseCore *h, WheelhouseSpatialPick pick);
 
 #if defined(WH_PRISM)
 // Submit through the optional macOS Prism worker. The caller retains any

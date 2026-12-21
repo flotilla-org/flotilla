@@ -189,7 +189,28 @@ mod tests {
 #[cfg(test)]
 mod navigation_tests {
     use super::*;
-    use crate::overview::navigation::Navigation;
+    use crate::overview::navigation::{Navigation, SpatialPick};
+
+    const PICK: SpatialPick = SpatialPick { generation: 9, group: 1, cluster: 3, item: 42 };
+
+    #[test]
+    fn a_moving_camera_can_keep_a_press_but_cannot_transfer_it() {
+        let mut nav = Navigation::default();
+        let mut scene = tree();
+        scene.tiles.push(Tile { group: 1, cluster: 4, item: 42, ..Default::default() });
+        nav.advance(&scene, 7, 1, Some(1), 1., true);
+        for (i, target) in [Some(PICK), Some(SpatialPick { cluster: 4, ..PICK }), Some(SpatialPick { generation: 10, ..PICK }), None]
+            .into_iter()
+            .enumerate()
+        {
+            nav.press(Some(PICK));
+            nav.advance(&scene, 7, 1, Some(1), 20. * (i + 1) as f64, true);
+            assert_eq!(nav.release(target), target == Some(PICK));
+            assert!(!nav.release(Some(PICK)));
+        }
+        nav.press(None);
+        assert!(!nav.release(Some(PICK)));
+    }
 
     fn tree() -> SpatialInputs {
         let mut inputs = SpatialInputs { source: Some((7, true)), ..Default::default() };
@@ -212,7 +233,7 @@ mod navigation_tests {
             }
             assert!(nav.up());
             nav.advance(&scene, 7, 1, Some(1), 135., true);
-            nav.press(true);
+            nav.press(Some(PICK));
             assert!(nav.moving());
             if let Some(parent) = replacement_parent {
                 scene.branches.iter_mut().find(|b| b.id == 3).unwrap().parent = parent;
@@ -221,7 +242,7 @@ mod navigation_tests {
             }
             scene.source = Some((8, true));
             nav.advance(&scene, 8, 1, Some(1), 170., true);
-            assert!(!nav.release());
+            assert!(!nav.release(Some(PICK)));
             assert_eq!(nav.pose().branch, 2);
             let survives = replacement_parent == Some(2);
             assert_eq!(nav.moving(), survives);
@@ -243,22 +264,22 @@ mod navigation_tests {
         assert_eq!(a.activate(&scene, 1, 3, 42, false), Some(Destination::Branch(2)));
         a.advance(&scene, 7, 1, Some(1), 100., true);
         assert_eq!(a.activate(&scene, 1, 3, 42, false), Some(Destination::Branch(3)));
-        a.press(true);
+        a.press(Some(PICK));
         a.advance(&scene, 7, 2, Some(1), 150., true);
-        assert!(!a.release());
+        assert!(!a.release(Some(PICK)));
         assert!(a.moving());
         assert_eq!((a.pose().previous, a.pose().branch), (2, 3));
         assert!(a.pose().blend > 0. && a.pose().blend < 1.);
-        a.press(true);
+        a.press(Some(PICK));
         a.advance(&scene, 7, 2, Some(1), 200., true);
-        assert!(a.release());
+        assert!(a.release(Some(PICK)));
         assert_eq!(a.activate(&scene, 1, 3, 42, false), Some(Destination::Item(42)));
         assert_eq!(b.activate(&scene, 1, 3, 42, false), Some(Destination::Group(1)));
-        a.press(true);
+        a.press(Some(PICK));
         scene.branches.retain(|b| b.id != 3);
         scene.source = Some((8, true));
         a.advance(&scene, 8, 2, Some(1), 250., false);
-        assert!(!a.release());
+        assert!(!a.release(Some(PICK)));
         assert_eq!(a.pose().branch, 2);
         assert!(!a.moving());
         assert_eq!(a.activate(&scene, 1, 3, 42, false), None);
@@ -274,23 +295,23 @@ mod navigation_tests {
         let scene = tree();
         let mut nav = Navigation::default();
         nav.advance(&scene, 7, 1, None, 0., true);
-        nav.press(true);
+        nav.press(Some(PICK));
         assert!(!nav.drag([4., 0.], [100., 100.]));
         assert!(nav.drag([10., 100.], [100., 100.]));
         assert_eq!(nav.pose().pitch, 1.45);
         assert!(nav.drag([0., 0.], [100., 100.]));
-        assert!(!nav.release());
-        nav.press(false);
-        assert!(!nav.release());
-        nav.press(true);
+        assert!(!nav.release(Some(PICK)));
+        nav.press(None);
+        assert!(!nav.release(Some(PICK)));
+        nav.press(Some(PICK));
         nav.advance(&scene, 7, 1, Some(1), 50., true);
-        assert!(!nav.release());
+        assert!(!nav.release(Some(PICK)));
         nav.zoom(100.);
         assert_eq!(nav.pose().zoom, 4.);
         nav.zoom(0.01);
         assert_eq!(nav.pose().zoom, 0.45);
-        nav.press(true);
+        nav.press(Some(PICK));
         nav.reset();
-        assert!(!nav.release());
+        assert!(!nav.release(Some(PICK)));
     }
 }

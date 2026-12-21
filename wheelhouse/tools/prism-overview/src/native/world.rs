@@ -25,6 +25,8 @@ impl HitBox {
     }
 }
 pub(super) struct Snapshot {
+    target: u64,
+    branch: u64,
     source_revision: u64,
     extent: [u32; 2],
     pub mode: u32,
@@ -34,7 +36,11 @@ pub(super) struct Snapshot {
 }
 impl Snapshot {
     pub(super) fn compatible(&self, scene: &Scene) -> bool {
-        self.mode == scene.pose.mode && self.extent == [scene.width, scene.height] && self.source_revision == scene.source_revision
+        self.target == scene.pose.target
+            && self.branch == scene.pose.branch
+            && self.mode == scene.pose.mode
+            && self.extent == [scene.width, scene.height]
+            && self.source_revision == scene.source_revision
     }
 }
 #[derive(Default)]
@@ -240,7 +246,16 @@ impl Stage {
             camera.target = from.target.lerp(camera.target, pose.blend);
         }
         (
-            Snapshot { source_revision: s.source_revision, extent: [s.width, s.height], mode: self.mode, camera, aspect, boxes },
+            Snapshot {
+                target: pose.target,
+                branch: pose.branch,
+                source_revision: s.source_revision,
+                extent: [s.width, s.height],
+                mode: self.mode,
+                camera,
+                aspect,
+                boxes,
+            },
             changed || moved,
         )
     }
@@ -314,8 +329,12 @@ pub fn submit(
 }
 
 #[no_mangle]
-pub extern "C" fn wh_world_current(layer: &Layer, revision: u64, mode: u32) -> bool {
-    layer.displayed.as_ref().is_some_and(|s| s.mode == mode && s.source_revision == revision && s.compatible(&layer.scene))
+pub extern "C" fn wh_world_pick_generation(layer: &Layer, revision: u64, mode: u32) -> u64 {
+    if layer.displayed.as_ref().is_some_and(|s| s.mode == mode && s.source_revision == revision && s.compatible(&layer.scene)) {
+        layer.generation
+    } else {
+        0
+    }
 }
 
 #[repr(C)]
@@ -557,6 +576,12 @@ mod tests {
         let (shown, _) = Stage::default().draw(&mut Mesh::default(), &scene);
         scene.pose.yaw += 0.2;
         assert!(shown.compatible(&scene));
+        scene.pose.target = 35;
+        assert!(!shown.compatible(&scene));
+        scene.pose.target = 0;
+        scene.pose.branch = 7;
+        assert!(!shown.compatible(&scene));
+        scene.pose.branch = 0;
         scene.width = 600;
         assert!(!shown.compatible(&scene));
         scene.width = 1200;

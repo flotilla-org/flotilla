@@ -157,12 +157,13 @@ fn nested_presentation_reads_are_idle() {
         assert!(inputs.assume_init_ref().tile_count > 0);
         eprintln!("spatial projection allocations {load}");
         let mut pose = std::mem::MaybeUninit::uninit();
+        let pick = wheelhouse_core::overview::navigation::SpatialPick { generation: 1, group: 2, cluster: 3, item: 4 };
         let busy_camera = allocations(|| {
             for i in 0..1000 {
                 assert_ne!(wheelhouse_spatial_camera(h, 1, 0, i as f64, 1, pose.as_mut_ptr()), 0);
-                assert_eq!(wheelhouse_spatial_press(h, 1), 1);
+                assert_eq!(wheelhouse_spatial_begin_pick(h, pick), 1);
                 assert_eq!(wheelhouse_spatial_drag(h, 10., 5., 1200., 900.), 1);
-                assert_eq!(wheelhouse_spatial_release(h), 0);
+                assert_eq!(wheelhouse_spatial_finish_pick(h, pick), 0);
             }
         });
         eprintln!("1000 spatial gestures {busy_camera} allocations");

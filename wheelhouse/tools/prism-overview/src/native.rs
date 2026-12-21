@@ -77,6 +77,7 @@ enum Delivery {
     Retry(u64),
 }
 pub struct Layer {
+    generation: u64,
     scene: Scene,
     spare: [Tiles; 3],
     sent: u64,
@@ -89,7 +90,9 @@ pub struct Layer {
 
 impl Layer {
     fn new(jobs: SyncSender<Scene>, results: Receiver<Delivery>) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Self {
+            generation: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             scene: Scene::new(),
             spare: std::array::from_fn(|_| empty_tiles()),
             sent: 0,

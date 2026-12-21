@@ -16,7 +16,7 @@ pub(crate) mod fleet;
 use super::*;
 use binnacle_core::Key;
 use binnacle_group::items::ItemSource;
-use wheelhouse_core::overview::navigation::SpatialPose;
+use wheelhouse_core::overview::navigation::{SpatialPick, SpatialPose};
 use wheelhouse_core::overview::spatial::child_layout;
 use wheelhouse_core::overview::{entries, Camera, Facet, GridPacking, Grouping, ItemView, OverviewMode, SceneRect, Subject, ViewMode};
 use wheelhouse_core::subject_source::subject_kind;
@@ -1235,9 +1235,9 @@ pub unsafe extern "C" fn wheelhouse_spatial_zoom(h: *mut WheelhouseCore, factor:
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn wheelhouse_spatial_press(h: *mut WheelhouseCore, selectable: u32) -> u32 {
+pub unsafe extern "C" fn wheelhouse_spatial_begin_pick(h: *mut WheelhouseCore, pick: SpatialPick) -> u32 {
     run(h, std::ptr::null_mut(), |h| {
-        h.navigation.press(selectable != 0);
+        h.navigation.press((pick.generation != 0).then_some(pick));
         Ok(1)
     })
     .unwrap_or(0)
@@ -1249,8 +1249,8 @@ pub unsafe extern "C" fn wheelhouse_spatial_drag(h: *mut WheelhouseCore, x: f32,
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn wheelhouse_spatial_release(h: *mut WheelhouseCore) -> u32 {
-    run(h, std::ptr::null_mut(), |h| Ok(u32::from(h.navigation.release()))).unwrap_or(0)
+pub unsafe extern "C" fn wheelhouse_spatial_finish_pick(h: *mut WheelhouseCore, pick: SpatialPick) -> u32 {
+    run(h, std::ptr::null_mut(), |h| Ok(u32::from(h.navigation.release((pick.generation != 0).then_some(pick))))).unwrap_or(0)
 }
 
 /// Submit through the optional macOS Prism worker. The caller retains any

@@ -1,6 +1,6 @@
 // Spatial overview bridge. See tools/prism-overview/SPATIAL-COMPOSITION.md.
 typedef struct {U64 group,cluster,item; F32 x,y;} WH_WorldTarget;
-extern _Bool wh_world_current(void *,U64,U32);
+extern U64 wh_world_pick_generation(void *,U64,U32);
 extern _Bool wh_world_hit(void *,F32,F32,WH_WorldTarget *);
 extern _Bool wh_world_visible(void *,size_t);
 extern int wh_world_label(void *,size_t,WH_WorldTarget *);
@@ -111,8 +111,11 @@ wh_world_ui(RD_WindowState *ws,UIShell_Overview *o,UI_Box *scene,UIShell_Overvie
   Vec2F32 mouse=sub_2f32(ui_mouse(),o->region.p0);
   WH_WorldTarget hover={0};
   // The worker may still be displaying the previous membership or lens.
-  B32 current=wh_world_current(s->prism,inputs.revision,mode);
+  U64 generation=wh_world_pick_generation(s->prism,inputs.revision,mode);
+  B32 current=generation!=0;
   B32 hit=current && wh_world_hit(s->prism,mouse.x/dim.x,mouse.y/dim.y,&hover);
+  WH_WorldTarget pointer=hover;
+  B32 pointer_hit=hit;
   Rng2F32 *used=push_array(a,Rng2F32,total+n);
   UIShell_OverviewMarks nav=wh_marks(a,total+n);
   U64 labels=0;
@@ -148,8 +151,9 @@ wh_world_ui(RD_WindowState *ws,UIShell_Overview *o,UI_Box *scene,UIShell_Overvie
     UI_TextAlignment(UI_TextAlign_Center) UI_CornerRadius(5)
       label=ui_buttonf("%S###world_%I64u_%I64u_%I64u",text,t.group,t.cluster,t.item);
     wh_mark(&nav,dim,used[labels++],t.group,t.cluster,t.item,ws,label.box,text);
-    if(ui_pressed(label)){wheelhouse_spatial_press(s->core,current);}
-    if(ui_clicked(label) && wheelhouse_spatial_release(s->core))
+    WheelhouseSpatialPick pick={generation,t.group,t.cluster,t.item};
+    if(ui_pressed(label)){wheelhouse_spatial_begin_pick(s->core,pick);}
+    if(ui_clicked(label) && wheelhouse_spatial_finish_pick(s->core,pick))
     {
       if(s->prism_trace){fprintf(stderr,"World label group=%llu cluster=%llu item=%llu\n",t.group,t.cluster,t.item);}
       wh_world_activate(o,move,t);
@@ -200,7 +204,8 @@ wh_world_ui(RD_WindowState *ws,UIShell_Overview *o,UI_Box *scene,UIShell_Overvie
     if(evt->kind==UI_EventKind_Magnify && contains_2f32(o->region,evt->pos))
     {wheelhouse_spatial_zoom(s->core,uishell_overview_scale_from_event(evt));ui_eat_event(evt);rd_request_frame();}
   UI_Signal sig=ui_signal_from_box(scene);
-  if(ui_pressed(sig)){wheelhouse_spatial_press(s->core,current);}
+  WheelhouseSpatialPick pick={pointer_hit?generation:0,pointer.group,pointer.cluster,pointer.item};
+  if(ui_pressed(sig)){wheelhouse_spatial_begin_pick(s->core,pick);}
   if(ui_dragging(sig))
   {
     Vec2F32 delta=ui_drag_delta();
@@ -208,10 +213,10 @@ wh_world_ui(RD_WindowState *ws,UIShell_Overview *o,UI_Box *scene,UIShell_Overvie
   }
   F32 scroll=sig.scroll_px.y+sig.scroll.y*30.f;
   if(scroll!=0){wheelhouse_spatial_zoom(s->core,exp(-scroll*.004));rd_request_frame();}
-  if(ui_clicked(sig) && wheelhouse_spatial_release(s->core) && hit)
+  if(ui_clicked(sig) && wheelhouse_spatial_finish_pick(s->core,pick))
   {
-    if(s->prism_trace){fprintf(stderr,"World hit group=%llu cluster=%llu item=%llu\n",hover.group,hover.cluster,hover.item);}
-    wh_world_activate(o,move,hover);
+    if(s->prism_trace){fprintf(stderr,"World hit group=%llu cluster=%llu item=%llu\n",pointer.group,pointer.cluster,pointer.item);}
+    wh_world_activate(o,move,pointer);
   }
   return 1;
 }
