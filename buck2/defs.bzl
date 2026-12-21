@@ -53,3 +53,30 @@ def buildscript_run(env = {}, **kwargs):
         }),
         **kwargs
     )
+
+def _rustfmt_check_impl(ctx: AnalysisContext) -> list[Provider]:
+    stamp = ctx.actions.declare_output("rustfmt.ok")
+    cmd = cmd_args(ctx.attrs._checker[RunInfo], stamp.as_output())
+    if ctx.attrs.config:
+        cmd.add("--config", ctx.attrs.config)
+    for edition, roots in sorted(ctx.attrs.roots.items()):
+        cmd.add("--edition", edition, roots)
+    cmd.add(cmd_args(hidden = ctx.attrs.srcs))
+    ctx.actions.run(cmd, category = "rustfmt_check", local_only = False)
+    # The check is a sub-target, so `buck2 build //...` does not fail on
+    # formatting; `buck2/lint.py fmt` builds every `[check]`.
+    return [DefaultInfo(sub_targets = {"check": [DefaultInfo(default_output = stamp)]})]
+
+rustfmt_check = rule(
+    doc = """`cargo fmt --check` for one crate: `[check]` runs rustfmt over
+    the crate's target roots (`roots`, by edition), with the project's
+    rustfmt.toml (`config`), and fails if any file would change. `srcs` are
+    every file rustfmt may reach from the roots.""",
+    impl = _rustfmt_check_impl,
+    attrs = {
+        "config": attrs.option(attrs.source(), default = None),
+        "roots": attrs.dict(attrs.string(), attrs.list(attrs.source())),
+        "srcs": attrs.list(attrs.source()),
+        "_checker": attrs.default_only(attrs.exec_dep(default = "root//buck2:rustfmt-check")),
+    },
+)

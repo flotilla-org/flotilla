@@ -2,9 +2,10 @@
 //! Claude Agent SDK fed to Fearnought (`sdk`), on the account's OAuth credentials.
 
 use flotilla_agent_connector::{
-    Fork, FormatTraits, LaunchPlan, LaunchRequest, Launcher, LogFilePattern, LogRole, SessionLog, SessionLogs, SessionShape, ShapeId,
-    ThreadId, TUI_SHAPE,
+    push_turn, Fork, FormatTraits, LaunchPlan, LaunchRequest, Launcher, LogFilePattern, LogRole, SessionLog, SessionLogs, SessionShape,
+    ShapeId, Speaker, ThreadId, Turn, TUI_SHAPE,
 };
+use serde_json::Value;
 
 pub const HARNESS: &str = "claude-code";
 pub const SDK_SHAPE: &str = "sdk";
@@ -94,6 +95,10 @@ impl SessionLogs for ClaudeCode {
             _ => None,
         }
     }
+
+    fn latest(&self) -> &'static dyn SessionLog {
+        &Transcripts
+    }
 }
 
 /// Claude Code 2.1.337, recorded in `tests/fixtures/claude-code-2.1.337.json`, and 2.1.287 before
@@ -116,6 +121,38 @@ impl SessionLog for Transcripts {
     fn traits(&self) -> FormatTraits {
         FormatTraits { resume_appends: true, fork: Fork::Copies, compaction_appends: true, replacements: Vec::new() }
     }
+
+    /// A turn is a `user` or `assistant` line's text: its `message.content` when that is a
+    /// string, else its `text` blocks. Tool calls, tool results and thinking are not text, a
+    /// sidechain's lines are a sub-agent's, and a meta line is the harness's own; every other
+    /// line type is the harness's bookkeeping.
+    fn turns(&self, transcript: &[u8]) -> Vec<Turn> {
+        let mut turns = Vec::new();
+        for line in transcript.split(|byte| *byte == b'\n') {
+            let Ok(line) = serde_json::from_slice::<Value>(line) else { continue };
+            let speaker = match line["type"].as_str() {
+                Some("user") => Speaker::User,
+                Some("assistant") => Speaker::Assistant,
+                _ => continue,
+            };
+            if line["isSidechain"] == true || line["isMeta"] == true {
+                continue;
+            }
+            let content = &line["message"]["content"];
+            let text = match content {
+                Value::String(text) => text.clone(),
+                Value::Array(blocks) => blocks
+                    .iter()
+                    .filter(|block| block["type"] == "text")
+                    .filter_map(|block| block["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n\n"),
+                _ => continue,
+            };
+            push_turn(&mut turns, speaker, &text, line["timestamp"].as_str());
+        }
+        turns
+    }
 }
 
 #[cfg(test)]
@@ -135,6 +172,45 @@ mod tests {
             prompt: Some("Read your brief.".into()),
             ..LaunchRequest::default()
         }
+    }
+
+    // A prompt, the assistant's text around its tool calls, and the next prompt are three turns:
+    // tool results, thinking, sidechains, meta lines and bookkeeping are none, and an unfinished
+    // or unreadable line is passed over.
+    #[test]
+    fn a_transcripts_turns_are_its_prompts_and_the_assistants_text() {
+        let transcript = concat!(
+            r#"{"type":"mode","mode":"normal","sessionId":"s"}"#,
+            "\n",
+            r#"{"type":"user","message":{"role":"user","content":"Which branch?"},"timestamp":"2026-12-21T02:05:15.419Z"}"#,
+            "\n",
+            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"thinking","thinking":"hm"}]},"timestamp":"2026-12-21T02:05:16Z"}"#,
+            "\n",
+            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Looking."},{"type":"tool_use","id":"t","name":"Bash","input":{}}]},"timestamp":"2026-12-21T02:05:17Z"}"#,
+            "\n",
+            r#"{"type":"user","message":{"role":"user","content":[{"tool_use_id":"t","type":"tool_result","content":"main"}]},"timestamp":"2026-12-21T02:05:18Z"}"#,
+            "\n",
+            r#"{"type":"user","isMeta":true,"message":{"role":"user","content":"<system-reminder>x</system-reminder>"}}"#,
+            "\n",
+            r#"{"type":"assistant","isSidechain":true,"message":{"role":"assistant","content":[{"type":"text","text":"a sub-agent"}]}}"#,
+            "\n",
+            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"It is main."}]},"timestamp":"2026-12-21T02:05:19Z"}"#,
+            "\n",
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Land it."}]},"timestamp":"2026-12-21T02:06:00Z"}"#,
+            "\n",
+            r#"{"type":"assistant","message":{"role":"assist"#,
+        );
+        let turns = Transcripts.turns(transcript.as_bytes());
+        let read: Vec<(Speaker, &str, Option<&str>)> =
+            turns.iter().map(|turn| (turn.speaker, turn.text.as_str(), turn.at.as_deref())).collect();
+        assert_eq!(
+            read,
+            [
+                (Speaker::User, "Which branch?", Some("2026-12-21T02:05:15.419Z")),
+                (Speaker::Assistant, "Looking.\n\nIt is main.", Some("2026-12-21T02:05:17Z")),
+                (Speaker::User, "Land it.", Some("2026-12-21T02:06:00Z")),
+            ]
+        );
     }
 
     #[test]

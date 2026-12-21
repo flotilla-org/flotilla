@@ -32,9 +32,9 @@ The TUI is *factored, not frozen* — keep it maintained, but extract the surfac
 ```bash
 pkgs=($(python3 ci/affected/selection.py --all --project flotilla))  # flotilla's packages, as -p arguments
 cargo build                                    # build
-cargo fmt "${pkgs[@]}" --check  # CI format gate
-cargo clippy "${pkgs[@]}" --all-targets --locked -- -D warnings  # CI clippy gate (local gate: -p <affected>, see below)
-ci/affected/run.sh "${pkgs[*]}"                 # CI tests: nextest, then doctests of the packages that have them (local gate: -p <affected>, see below)
+../buck2/lint.py fmt                            # CI format gate (Buck2; after ../buck2/fetch-tools.sh)
+../buck2/lint.py clippy //flotilla:             # CI clippy gate (local gate: affected packages, see below)
+buck2 test //flotilla:                          # CI tests, doctests included (local gate: affected packages)
 python3 ci/build-graph/check.py                 # CI dependency/feature gate
 python3 -m unittest discover -s ci/build-graph -p test_check.py
 cargo fmt "${pkgs[@]}"     # apply pinned formatting
@@ -47,7 +47,7 @@ scripts/install-cargo-sweep-schedule.sh        # install/verify the daily per-ho
 
 Use the [Git boundary check recipe](docs/development.md#git-boundary-check) for the check and its tests. It uses `uv` without requiring Python's `venv`/`ensurepip` packages.
 
-Platform-specific code gets cfg-gated tests in its own crate; platform jobs pick them up through their fixed crate scope (the explicit list of crates each platform job tests; see [#2909](https://github.com/flotilla-org/flotilla/issues/2909)). Do not add lines to `ci/platform-tests/selectors.txt` (being retired, #2909). Add a CI job only for a new runner type or OS; otherwise use an existing job on the same runner.
+Platform-specific code gets cfg-gated tests in its own crate; the Buck2 macOS and Windows jobs pick them up through their fixed crate scope (`PLATFORMS` in `../buck2/platform_tests.py`; see [#2909](https://github.com/flotilla-org/flotilla/issues/2909)). Add a CI job only for a new runner type or OS; otherwise use an existing job on the same runner.
 
 Before pushing, run the local gate:
 - `cargo fmt "${pkgs[@]}" --check` (all of flotilla's packages; a bare `cargo fmt` covers only the root `flotilla` package).
@@ -56,7 +56,7 @@ Before pushing, run the local gate:
 - A change that maps to no package (`ci/`, the tree's root `Cargo.toml` or `rust-toolchain.toml`) runs the check that owns that file: the build-graph or Git check and their tests, or `cargo check --workspace --locked` for a toolchain or workspace-manifest change.
 - A change to a widely used package (protocol, resources, store, core) still runs only its own tests locally; CI covers its dependents.
 
-CI uses nextest plus doctests and `ci/affected/selection.py` for PR test selection: workspace-wide inputs select every package, crate files and the repository files crates read select those crates and their dependents, and other files (docs, specs, other workflows) select none. `python3 ci/affected/selection.py --explain` prints the derived read map. Main pushes, `ci:full`, and stack top layers test all of flotilla's packages. CI runs Clippy over all of flotilla's packages; don't repeat that run locally, and fix a red CI result with a follow-up push. A local `-p` run can resolve features differently from CI's run, so a local pass is not a CI guarantee.
+CI runs Clippy, tests and doctests under Buck2 over the targets that depend on a changed file (`../buck2/affected_tests.py`, #5004); a change to Buck's configuration or the toolchain selects every target, and pushes to main run the same selection against the previous commit. Fix a red CI result with a follow-up push. A local Cargo `-p` run can resolve features differently from CI's Buck build, so a local pass is not a CI guarantee. Coverage and benchmarks still run under Cargo (`coverage.yml`).
 
 Desk and crew vessel builds keep Cargo incrementals enabled. CI builds set `CARGO_INCREMENTAL=0`. Each fleet host runs an mtime-based `cargo-sweep --time 3` daily, while `scripts/prune-target.sh` remains a size-cap backstop. See [docs/development.md](docs/development.md) for installation, scope, logs, and thresholds.
 
@@ -178,7 +178,7 @@ User actions flow: **TableIntent/UI action → Command → daemon executor → p
 | `flotilla-engine-convoys-testkit` | Dev-only engine Convoy path for tests: `EngineConvoysHome` (a home's `Convoys` over a decided store, served through a read surface as its Convoy, and its `EngineConvoyPath`), `launch` (admits a convoy as admission does, returning the launch's name), `convoy`, `agent` and `single_agent` |
 | `flotilla-inbox-testkit` | Dev-only shared inbox scenarios, generated claim interleavings and Message race adapter, generic over backend factories |
 | `flotilla-log-testkit` | Dev-only scoped log capture whose dispatchers keep a second one registered, so a callsite another test's thread reached first still logs to the capture |
-| `flotilla-session-log-shipper` | The harness-neutral session-log shipper (#3796): one thread's transcript, read through a `ByteSource`, shipped as write-once chunks under its `StreamKey` with a hash chain, generations and a close marker; opens from the store after a restart; `read` checks a stream back whole. No resource types and no store |
+| `flotilla-session-log-shipper` | The harness-neutral session-log shipper (#3796): one thread's transcript, read through a `ByteSource`, shipped as write-once chunks under its `StreamKey` with a hash chain, generations and a close marker; opens from the store after a restart; `read` checks a stream back whole, `read_page` a page from a cursor, `list` and `summary` what a store holds. No resource types and no store |
 | `flotilla-session-log-testkit` | Dev-only session-log fixtures recorded against real harnesses (`REPLAY=record`) and the checks each connector's declared session log must pass against them |
 | `flotilla-quint-testkit` | Dev-only shared ITF parser, graph walker, trace/stream helpers, Message race mapping, and the vessel and Ensure conformance adaptors over any log, for engine, store and inbox adapters |
 | `flotilla-messaging` | Resource-backed inbox admission, delivery through the agent-connector `TransportRouter`, conditions and receiver/role routing, and the `EngineMessages` port onto the engine's Message path |
