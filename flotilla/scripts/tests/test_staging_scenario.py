@@ -31,7 +31,7 @@ class FakeDaemon:
 
 
 class FailedRun(unittest.TestCase):
-    def run_failing(self, steps):
+    def run_failing(self):
         here = FakeDaemon()
         with tempfile.TemporaryDirectory() as home, patch.object(scenario, 'LANE', Path(home)):
             lane = {"name": "b5", "peer": "b3"}
@@ -49,7 +49,7 @@ class FailedRun(unittest.TestCase):
         return passed, result, here
 
     def test_failed_step_abandons_convoy_and_records_explain(self):
-        passed, result, here = self.run_failing(None)
+        passed, result, here = self.run_failing()
         self.assertFalse(passed)
         self.assertEqual(here.live, set())
         self.assertIn("dummy stall evidence", result["diagnosis"]["explain"])
@@ -63,8 +63,12 @@ class FailedRun(unittest.TestCase):
             run = scenario.Scenario({"name": "b5", "peer": "b3"}, "g", 60)
             run.here = here
             noop = lambda: "ok"
+
+            def dispatch():
+                run.launch = "launch-1"
+                return "ok"
             with patch.object(run, 'daemon', noop), patch.object(run, 'replication', noop), patch.object(run, 'seed', noop), \
-                    patch.object(run, 'dispatch', noop), patch.object(run, 'lands', noop), patch.object(run, 'peer_replica', noop):
+                    patch.object(run, 'dispatch', dispatch), patch.object(run, 'lands', noop), patch.object(run, 'peer_replica', noop):
                 self.assertTrue(run.run())
         self.assertEqual(here.calls, [])
 

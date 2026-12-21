@@ -339,13 +339,12 @@ class Scenario:
         abandon the launch so it does not outlive its batch and fail the next one's install."""
         if not self.launch:
             return None
-        diagnosis = {"convoy": self.launch}
-        for key, args in (("explain", ("convoy", self.launch, "explain")),):
-            try:
-                code, out, err = self.here.run(*args)
-                diagnosis[key] = out if code == 0 else f"exit {code}: {(err or out).strip()[-2000:]}"
-            except (subprocess.TimeoutExpired, OSError) as error:
-                diagnosis[key] = f"not read: {error}"
+        diagnosis = {}
+        try:
+            code, out, err = self.here.run("convoy", self.launch, "explain")
+            diagnosis["explain"] = out if code == 0 else f"exit {code}: {(err or out).strip()[-2000:]}"
+        except (subprocess.TimeoutExpired, OSError) as error:
+            diagnosis["explain"] = f"not read: {error}"
         reason = f"staging lane batch {self.generation or 'unknown'} failed its smoke run on {self.lane['name']}"
         try:
             code, out, err = self.here.run("convoy", "abandon", self.launch, "--reason", reason)
