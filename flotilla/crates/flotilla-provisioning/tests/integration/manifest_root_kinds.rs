@@ -1,8 +1,6 @@
-//! ManifestRoot's stored shape (#3824 layer 2c): deterministic DDL and a readable view, checked in
-//! for the owner's schema look-over, the plans of its statements, and a run of every edge through
-//! the store's log, read back.
+//! ManifestRoot's stored shape (#3824 layer 2c): a run of every edge through the store's log, read
+//! back. Its DDL, view and statement plans are `stored_schemas`'.
 
-mod schema_support;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -15,45 +13,12 @@ use flotilla_provisioning::stored::manifest_root::{
     Unsuspend,
 };
 use flotilla_resources::CharterSource;
-use flotilla_schema::{render_view, Kind, Timestamp};
-use flotilla_schema_sqlite::{schema_ddl, DdlMode, Store, StoreHandle};
+use flotilla_schema::{Kind, Timestamp};
+use flotilla_schema_sqlite::{Store, StoreHandle};
 use flotilla_state_machines::{Home, Resource};
-use schema_support::{check, plan};
 
 fn open() -> Store {
     Store::open(rusqlite::Connection::open_in_memory().expect("memory"), "home", stored::registry().expect("registry")).expect("open")
-}
-
-// Behaviour (CLAUDE.md schema review): ManifestRoot renders deterministic DDL, checked in so the
-// owner's look-over and every later change show as a diff.
-#[test]
-fn manifest_root_ddl_matches_the_snapshot() {
-    check("manifest_root.sql", &schema_ddl(&stored::registry().expect("registry"), DdlMode::Create));
-}
-
-// Behaviour (CLAUDE.md schema review): the readable view of ManifestRoot's tables.
-#[test]
-fn manifest_root_schema_view_matches_the_snapshot() {
-    let view = format!(
-        "# ManifestRoot store schema view\n\nKind tables only; the shared tables are in `manifest_root.sql`.\n\n{}",
-        render_view(stored::registry().expect("registry").iter())
-    );
-    check("manifest_root_schema_view.md", &view);
-}
-
-// Behaviour (#3320 production shape, #3392 A1): every statement over ManifestRoot's tables searches
-// a key or a declared index, never a scan.
-#[test]
-fn manifest_root_statements_search_by_key() {
-    let store = open();
-    let statements = store.statements();
-    let conn = store.into_connection();
-    let failures: Vec<_> = statements
-        .iter()
-        .map(|(label, sql)| (label, plan(&conn, sql)))
-        .filter(|(label, rows)| schema_support::unkeyed(label, rows))
-        .collect();
-    assert!(failures.is_empty(), "{failures:#?}");
 }
 
 // Behaviour (ADR 0064 storage): every edge's writes reach the store. After each edge, the root the

@@ -108,8 +108,7 @@ def _quint_targets():
             "QUINT_TEST_CREW": "$(location :flotilla-engine-store-test-crew_conformance)",
             "QUINT_TEST_FOLLOWER": "$(location :flotilla-schema-sqlite-test-quint_replay)",
             "QUINT_TEST_INBOX": "$(location :flotilla-inbox-test-contract)",
-            "QUINT_TEST_LIFECYCLE": "$(location :flotilla-provisioning-test-lifecycle_conformance)",
-            "QUINT_TEST_MANIFEST_ROOT": "$(location :flotilla-provisioning-test-manifest_root_conformance)",
+            "QUINT_TEST_PROVISIONING": "$(location :flotilla-provisioning-test-integration)",
         },
         target_compatible_with = _QUINT_PLATFORM,
     )

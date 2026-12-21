@@ -1,8 +1,7 @@
-//! Host and HostObservation's stored shape and import: deterministic DDL and a readable view,
-//! checked in for the owner's schema look-over, the codes they hold, the plans of their
-//! statements, and the import of every Host the previous generation stored.
+//! Host and HostObservation's stored shape and import: the import of every Host the previous
+//! generation stored. Their DDL, view and statement plans are `stored_schemas`'; their codes are
+//! pinned in `stored_kinds`.
 
-mod schema_support;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -13,58 +12,12 @@ use flotilla_protocol::{
 };
 use flotilla_provisioning::{
     engine::host_observation::observation,
-    stored::{
-        self,
-        host::{self as host_kinds, Class, Readiness, Value},
-    },
+    stored::host::{self as host_kinds, Class, Readiness, Value},
 };
 use flotilla_resources::{ConditionValue, Host, HostCondition, HostConnection, HostSpec, HostStatus, ObjectMeta, ResourceObject};
-use flotilla_schema::{render_view, KindCode, Timestamp};
+use flotilla_schema::Timestamp;
 use flotilla_schema_sqlite::{schema_ddl, DdlMode, Store};
-use schema_support::{check, plan};
 use serde_json::json;
-
-// Behaviour (CLAUDE.md schema review): Host and HostObservation render deterministic DDL, checked
-// in so the owner's look-over and every later change show as a diff.
-#[test]
-fn host_ddl_matches_the_snapshot() {
-    check("host.sql", &schema_ddl(&host_kinds::registry().expect("registry"), DdlMode::Create));
-}
-
-// Behaviour (CLAUDE.md schema review): the readable view of their tables.
-#[test]
-fn host_schema_view_matches_the_snapshot() {
-    let view = format!(
-        "# Host store schema view\n\nKind tables only; the shared tables are in `host.sql`.\n\n{}",
-        render_view(host_kinds::registry().expect("registry").iter())
-    );
-    check("host_schema_view.md", &view);
-}
-
-// Behaviour (#3320 production shape): every statement over their tables searches a key or a
-// declared index, never a scan.
-#[test]
-fn host_statements_search_by_key() {
-    let store = Store::open(rusqlite::Connection::open_in_memory().expect("memory"), "home", host_kinds::registry().expect("registry"))
-        .expect("open");
-    let statements = store.statements();
-    let conn = store.into_connection();
-    let failures: Vec<_> = statements
-        .iter()
-        .map(|(label, sql)| (label, plan(&conn, sql)))
-        .filter(|(label, rows)| schema_support::unkeyed(label, rows))
-        .collect();
-    assert!(failures.is_empty(), "{failures:#?}");
-}
-
-// Behaviour (#3373 ruling 6): Host holds `ho` and HostObservation `ob` among the production kinds.
-#[test]
-fn host_kind_codes_are_pinned() {
-    let registry = stored::production_kinds().expect("no code is held twice");
-    let held = |kind: &str| registry.iter().find(|set| set.kind == kind).map(|set| set.code);
-    assert_eq!(held("Host"), Some(KindCode::new("ho")));
-    assert_eq!(held("HostObservation"), Some(KindCode::new("ob")));
-}
 
 fn object(name: &str, spec: HostSpec, status: Option<HostStatus>) -> ResourceObject<Host> {
     let metadata = ObjectMeta {
