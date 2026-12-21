@@ -35,6 +35,10 @@ pub enum ReadError {
         key: String,
         reason: String,
     },
+    /// The store holds nothing of the stream under `key`.
+    Missing {
+        key: String,
+    },
 }
 
 impl fmt::Display for ReadError {
@@ -42,6 +46,7 @@ impl fmt::Display for ReadError {
         match self {
             Self::Store(error) => write!(f, "object store: {error}"),
             Self::Malformed { key, reason } => write!(f, "{key}: {reason}"),
+            Self::Missing { key } => write!(f, "the store holds no session log under {key}"),
         }
     }
 }

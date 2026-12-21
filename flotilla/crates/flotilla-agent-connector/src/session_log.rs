@@ -195,10 +195,58 @@ pub trait HomeFiles {
     fn first_line(&self, path: &str) -> Option<Vec<u8>>;
 }
 
+/// Who spoke a turn of a conversation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Speaker {
+    /// What the harness was given: a person's prompt, a brief, a delivered message.
+    User,
+    /// What the model said back.
+    Assistant,
+}
+
+impl Speaker {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Assistant => "assistant",
+        }
+    }
+}
+
+/// One turn of a conversation as its transcript holds it: a run of one speaker's text, with tool
+/// calls, tool results and the harness's own bookkeeping left out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Turn {
+    pub speaker: Speaker,
+    pub text: String,
+    /// When the turn's first line was written, as the harness wrote it (RFC 3339), where it did.
+    pub at: Option<String>,
+}
+
+/// Appends one speaker's `text` to `turns`, joining it to the last turn when that is the same
+/// speaker's: what a harness writes as several lines is one turn to a reader.
+pub fn push_turn(turns: &mut Vec<Turn>, speaker: Speaker, text: &str, at: Option<&str>) {
+    let text = text.trim();
+    if text.is_empty() {
+        return;
+    }
+    match turns.last_mut() {
+        Some(last) if last.speaker == speaker => {
+            last.text.push_str("\n\n");
+            last.text.push_str(text);
+        }
+        _ => turns.push(Turn { speaker, text: text.to_owned(), at: at.map(str::to_owned) }),
+    }
+}
+
 /// One harness version's session log.
 pub trait SessionLog: Send + Sync {
     fn files(&self) -> &'static [LogFilePattern];
     fn traits(&self) -> FormatTraits;
+    /// The conversation's turns in `transcript`, the bytes of the thread's transcript (all of it,
+    /// or its finished lines from any line start), in order. A line this version's format does not
+    /// read as a turn is passed over.
+    fn turns(&self, transcript: &[u8]) -> Vec<Turn>;
     /// The files a resume of `thread` needs back under the harness home, by their names there.
     fn restore_set(&self, thread: &ThreadId, home: &dyn HomeFiles) -> BTreeSet<String> {
         log_set(self.files(), thread, &home.paths())

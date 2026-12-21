@@ -7,6 +7,7 @@ license = "Apache-2.0 OR MIT"
 
 [dependencies]
 flotilla-agent-connector = {workspace = true}
+serde_json = {workspace = true}
 
 [lints.rust.unexpected_cfgs]
 level = "warn"
@@ -25,4 +26,3 @@ flotilla-session-log-testkit = {workspace = true}
 # No test uses it: flotilla-resources brings tokio in, and the build graph wants its test
 # features selected the same in every dev build.
 tokio = {workspace = true, features = ["full", "test-util"]}
-serde_json = {workspace = true}
