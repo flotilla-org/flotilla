@@ -480,6 +480,29 @@ jobs:
         if: failure() && steps.selection.outputs.tender == 'true'
         shell: pwsh
         run: Get-Content (Join-Path $env:ProgramData 'ssh\logs\sshd.log') -Tail 300
+      # Loading the cdylib resolves its ghostty-vt.dll import and runs both
+      # DllMains, which catches import/link regressions the tests cannot see
+      # (cleat-ci.yml's check before #5004).
+      - name: Check cleat.dll loads against ghostty-vt.dll
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if (-not (Select-String -Quiet -Pattern '^(build|test|clippy) root//cleat:' (Join-Path $env:RUNNER_TEMP 'selection.txt'))) {
+            'The change cannot affect cleat.'; exit 0
+          }
+          $env:PATH = "$PWD\.tools\bin;$env:PATH"
+          $out = Join-Path $env:RUNNER_TEMP 'cleat-dll'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          buck2 build '//cleat:cleat[cdylib]' --out (Join-Path $out 'cleat.dll')
+          buck2 build '//cleat/ghostty:ghostty-vt-install[dll]' --out (Join-Path $out 'ghostty-vt.dll')
+          Add-Type -Namespace Win32 -Name Kernel32 -MemberDefinition '[DllImport("kernel32", SetLastError = true, CharSet = CharSet.Unicode)] public static extern IntPtr LoadLibraryExW(string path, IntPtr file, uint flags);'
+          $dll = Join-Path $out 'cleat.dll'
+          # LOAD_WITH_ALTERED_SEARCH_PATH: resolve imports beside cleat.dll.
+          if ([Win32.Kernel32]::LoadLibraryExW($dll, [IntPtr]::Zero, 8) -eq [IntPtr]::Zero) {
+            throw "LoadLibraryExW($dll) failed: Win32 error $([Runtime.InteropServices.Marshal]::GetLastWin32Error())"
+          }
       # Building is not enough: unoptimised clap frames once overflowed the
       # main thread before `main` did anything (#2588). Without a daemon
       # endpoint, `status` must fail cleanly rather than spawn one; the grep
