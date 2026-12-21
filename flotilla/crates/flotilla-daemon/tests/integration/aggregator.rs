@@ -57,6 +57,8 @@ fn convoy_meta(name: &str) -> InputMeta {
 
 fn convoy_spec(workflow_ref: &str) -> ConvoySpec {
     ConvoySpec {
+        started_by: None,
+        title: None,
         continuation: None,
         subjects: Vec::new(),
         role: String::new(),
@@ -632,7 +634,13 @@ async fn an_attention_raised_on_the_engine_marks_its_convoys_row() {
         .create(
             "flotilla",
             &convoy_meta(FLEET_DESIGNATION_NAME),
-            FleetDesignationSpec { fleet: Some("lab".into()), project: "fleet".into(), image_cache: None },
+            FleetDesignationSpec {
+                fleet: Some("lab".into()),
+                project: "fleet".into(),
+                image_cache: None,
+                homes: Vec::new(),
+                people: Vec::new(),
+            },
         )
         .await
         .expect("designation");

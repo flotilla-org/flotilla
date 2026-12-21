@@ -46,6 +46,12 @@ for flag in CARGO_ENV.get("LIBSQLITE3_FLAGS", "").split():
     flag = flag if flag.startswith(("-D", "-U")) else "-D" + flag
     if '"%s"' % flag not in open(SQLITE_FIXUP).read():
         sys.exit("%s: LIBSQLITE3_FLAGS in .cargo/config.toml has %s; add it to the fixup's preprocessor_flags" % (SQLITE_FIXUP, flag))
+# cleat/targets.bzl's ConPTY archive is the pin cleat/tools/conpty.toml makes.
+CONPTY_PIN = tomllib.load(open(os.path.join(ROOT, "cleat", "tools", "conpty.toml"), "rb"))["conpty"]
+_conpty_targets = open(os.path.join(ROOT, "cleat", "targets.bzl")).read()
+for _key, _name in (("package", "CONPTY_PACKAGE"), ("version", "CONPTY_VERSION"), ("sha256", "CONPTY_SHA256")):
+    if f'{_name} = "{CONPTY_PIN[_key]}"' not in _conpty_targets:
+        sys.exit(f"cleat/targets.bzl: {_name} must be cleat/tools/conpty.toml's {_key}, {CONPTY_PIN[_key]}")
 TEST_ENV = {name: value for name, value in CARGO_ENV.items() if isinstance(value, str) and name != "LIBSQLITE3_FLAGS"}
 meta = json.load(open(sys.argv[1]))
 renames = json.load(open(sys.argv[2]))
@@ -146,19 +152,58 @@ BUILD_ID_BINARIES = ["flotilla", "flotilla-tui", "flotilla-table"]
 # would otherwise take the whole project.
 ROOT_CRATE_SRCS = ["src/**", "assets/**", "build.rs", "Cargo.toml"]
 
-TRIPLE = "x86_64-unknown-linux-gnu"
+# The platforms the generated targets select between: each OS's dependencies
+# come from its own cfg(...) evaluation. Linux is the DEFAULT branch.
+PLATFORMS = {
+    "linux": ("x86_64-unknown-linux-gnu", "DEFAULT"),
+    "macos": ("aarch64-apple-darwin", "prelude//os:macos"),
+    "windows": ("x86_64-pc-windows-msvc", "prelude//os:windows"),
+}
 
-# --- cfg evaluation for the target ---------------------------------------------
-CFG = set()
-for line in subprocess.run(["rustc", "--print", "cfg", "--target", TRIPLE], capture_output=True, text=True, check=True).stdout.splitlines():
-    CFG.add(line.replace('"', ""))
+# --- cfg evaluation for each platform --------------------------------------------
+CFG = {}
+for _plat, (_triple, _) in PLATFORMS.items():
+    CFG[_plat] = {line.replace('"', "") for line in subprocess.run(
+        ["rustc", "--print", "cfg", "--target", _triple], capture_output=True, text=True, check=True).stdout.splitlines()}
 
 
-def cfg_true(expr):
+
+# --- features for each platform ----------------------------------------------------
+# `cargo metadata` unifies features across every target, even with
+# --filter-platform: jackstay would get backend-linux on Windows, from
+# portholed's `[target.'cfg(target_os = "linux")'.dependencies]` (#4993).
+# `cargo tree --target` resolves them as Cargo builds for that target. A
+# package used as both a normal and a build dependency is listed once for each;
+# it gets the union.
+def tree_features(triple):
+    by_package = collections.defaultdict(set)
+    lines = subprocess.run(
+        ["cargo", "tree", "--locked", "--workspace", "--target", triple, "--edges", "normal,build,dev",
+         "--prefix", "none", "--format", "{p}|{f}"],
+        cwd=ROOT, capture_output=True, text=True, check=True).stdout.splitlines()
+    for line in lines:
+        package, _, features = line.removesuffix(" (*)").partition("|")
+        by_package[package.replace(" (proc-macro)", "")].update(f for f in features.split(",") if f)
+    return by_package
+
+
+TREE_FEATURES = {plat: tree_features(triple) for plat, (triple, _) in PLATFORMS.items()}
+
+
+def platform_features(p):
+    """{plat: sorted features} for a workspace member."""
+    key = f"{p['name']} v{p['version']} ({os.path.dirname(p['manifest_path'])})"
+    for plat, features in TREE_FEATURES.items():
+        if key not in features:
+            sys.exit(f"gen_first_party: `cargo tree --target {PLATFORMS[plat][0]}` does not list {key}")
+    return {plat: sorted(features[key] | set(EXTRA_FEATURES.get(p["name"], []))) for plat, features in TREE_FEATURES.items()}
+
+def cfg_true(expr, plat="linux"):
     if expr is None:
         return True
     if not expr.startswith("cfg("):
-        return expr == TRIPLE
+        return expr == PLATFORMS[plat][0]
+    cfg = CFG[plat]
     toks = re.findall(r'[A-Za-z_][A-Za-z0-9_]*|"[^"]*"|[(),=]', expr[4:-1])
     pos = 0
 
@@ -179,8 +224,8 @@ def cfg_true(expr):
             pos += 1
             v = toks[pos].strip('"')
             pos += 1
-            return f"{t}={v}" in CFG
-        return t in CFG
+            return f"{t}={v}" in cfg
+        return t in cfg
 
     return parse()
 
@@ -299,6 +344,30 @@ def fmt_dict(d, indent="    ", raw=False):
     return "{\n" + "".join(f"{indent}    {q(k)}: {v if raw else q(v)},\n" for k, v in sorted(d.items())) + f"{indent}}}"
 
 
+def _select(by_plat, fmt):
+    branches = {PLATFORMS[plat][1]: fmt(v, "        ") for plat, v in by_plat.items() if plat != "linux"}
+    branches["DEFAULT"] = fmt(by_plat["linux"], "        ")
+    return "select({\n" + "".join(f"        {q(k)}: {v},\n" for k, v in branches.items()) + "    })"
+
+
+def fmt_sel_list(by_plat):
+    """A list attribute whose items may differ per platform: the items every
+    platform shares, plus a select of each platform's own."""
+    common = [i for i in by_plat["linux"] if all(i in v for v in by_plat.values())]
+    rest = {plat: [i for i in v if i not in common] for plat, v in by_plat.items()}
+    if not any(rest.values()):
+        return fmt_list(common)
+    return (fmt_list(common) + " + " if common else "") + _select(rest, fmt_list)
+
+
+def fmt_sel_dict(by_plat):
+    """A dict attribute that may differ per platform: a select of the whole dict."""
+    values = list(by_plat.values())
+    if all(v == values[0] for v in values):
+        return fmt_dict(values[0])
+    return _select(by_plat, fmt_dict)
+
+
 def glob_expr(includes, excludes):
     if not includes:
         return "[]"
@@ -317,22 +386,29 @@ for pid in sorted(ws, key=lambda i: pk[i]["name"]):
     cdir = os.path.relpath(crate_dir, proj_dir)
     prefix = "" if cdir == "." else cdir + "/"
     node = res[pid]
-    features = sorted(set(node["features"]) | set(EXTRA_FEATURES.get(name, [])))
+    features_by_plat = platform_features(p)
+    features = fmt_sel_list(features_by_plat)
+    # Every platform's, for the targets whose required features some platform has.
+    all_features = sorted(set().union(*features_by_plat.values()))
 
-    normal, build, dev = {}, {}, {}
-    for d in node["deps"]:
-        for k in d["dep_kinds"]:
-            if not cfg_true(k["target"]):
-                continue
-            {"normal": normal, "build": build, "dev": dev}[k["kind"] or "normal"][d["pkg"]] = d["name"]
-    for extra in EXTRA_FEATURES.get(name, []):
-        # Optional deps a feature enables that the default resolution left out.
-        for dep in p["dependencies"]:
-            if dep["optional"] and f"dep:{dep['name']}" in p["features"].get(extra, []):
-                want = dep["req"].lstrip("^=~ ")
-                for c in everything:
-                    if c["name"] == dep["name"] and c["id"] not in ws and c["version"].startswith(want):
-                        normal[c["id"]] = dep["name"].replace("-", "_")
+    # Each platform's dependencies, by kind: {plat: {kind: {pkg id: extern name}}}.
+    kinds = {}
+    for plat in PLATFORMS:
+        normal, build, dev = {}, {}, {}
+        for d in node["deps"]:
+            for k in d["dep_kinds"]:
+                if not cfg_true(k["target"], plat):
+                    continue
+                {"normal": normal, "build": build, "dev": dev}[k["kind"] or "normal"][d["pkg"]] = d["name"]
+        for extra in EXTRA_FEATURES.get(name, []):
+            # Optional deps a feature enables that the default resolution left out.
+            for dep in p["dependencies"]:
+                if dep["optional"] and f"dep:{dep['name']}" in p["features"].get(extra, []):
+                    want = dep["req"].lstrip("^=~ ")
+                    for c in everything:
+                        if c["name"] == dep["name"] and c["id"] not in ws and c["version"].startswith(want):
+                            normal[c["id"]] = dep["name"].replace("-", "_")
+        kinds[plat] = {"normal": normal, "build": build, "dev": dev}
 
     def dep_attrs(deps):
         plain, named = [], {}
@@ -383,7 +459,8 @@ for pid in sorted(ws, key=lambda i: pk[i]["name"]):
     rustc_flags = []
     if bs:
         summary["build scripts"] += 1
-        bplain, bnamed = dep_attrs(build)
+        bplain = {plat: dep_attrs(k["build"])[0] for plat, k in kinds.items()}
+        bnamed = {plat: dep_attrs(k["build"])[1] for plat, k in kinds.items()}
         inputs = BUILDSCRIPT_INPUTS.get(name, [])
         tree_prefix = rel(crate_dir) + "/"
         local_inputs = [i for i in inputs if i.startswith(proj + "/")]
@@ -402,10 +479,10 @@ for pid in sorted(ws, key=lambda i: pk[i]["name"]):
     crate = "build_script_build",
     crate_root = {q(os.path.relpath(bs['src_path'], proj_dir))},
     edition = {q(bs['edition'])},
-    features = {fmt_list(features)},
+    features = {features},
     env = {fmt_dict(env)},
-    deps = {fmt_list(bplain)},
-    named_deps = {fmt_dict(bnamed)},
+    deps = {fmt_sel_list(bplain)},
+    named_deps = {fmt_sel_dict(bnamed)},
 )
 
 # Runs the script in its crate's directory, within a tree of its declared
@@ -423,7 +500,7 @@ buildscript_run(
     package_name = {q(name)},
     buildscript_rule = {q(':' + name + '-build-script-in-crate')},
     manifest_files = {manifest},
-    features = {fmt_list(features)},
+    features = {features},
     env = {fmt_dict({k: q(v) for k, v in env.items() if k != 'CARGO_MANIFEST_DIR'} | BUILDSCRIPT_ENV.get(name, {}), raw=True)},
     version = {q(p['version'])},
     rustc_link_lib = {name not in BUILDSCRIPT_LINKS_BY_BUCK},
@@ -433,13 +510,19 @@ buildscript_run(
         env = dict(env, OUT_DIR=f"$(location :{name}-build-script-run[out_dir])")
         rustc_flags = [f"@$(location :{name}-build-script-run[rustc_flags])"]
 
-    plain, named = dep_attrs(normal)
-    plain += EXTRA_DEPS.get(name, [])
-    dplain, dnamed = dep_attrs({k: v for k, v in dev.items() if k not in normal})
-    tplain, tnamed = sorted(set(plain + dplain)), dict(named, **dnamed)
+    # Per platform: the crate's own deps (plain, named) and its tests' (tplain, tnamed).
+    plain, named, tplain, tnamed = {}, {}, {}, {}
+    for plat, k in kinds.items():
+        plain[plat], named[plat] = dep_attrs(k["normal"])
+        plain[plat] += EXTRA_DEPS.get(name, [])
+        dplain, dnamed = dep_attrs({i: v for i, v in k["dev"].items() if i not in k["normal"]})
+        tplain[plat], tnamed[plat] = sorted(set(plain[plat] + dplain)), dict(named[plat], **dnamed)
+
+    def with_own(deps, own):
+        return {plat: sorted(set(d + own)) for plat, d in deps.items()}
 
     def enabled(t):
-        return all(f in features for f in t.get("required-features") or [])
+        return all(f in all_features for f in t.get("required-features") or [])
 
     bins = [t for t in p["targets"] if "bin" in t["kind"] and enabled(t)]
     # Cargo gives integration tests and benches the package's binaries.
@@ -453,11 +536,11 @@ buildscript_run(
     crate = {q(t['name'].replace('-', '_'))},
     crate_root = {q(os.path.relpath(t['src_path'], proj_dir))},
     edition = {q(t['edition'])},
-    features = {fmt_list(features)},
+    features = {features},
     env = {fmt_dict(tenv)},
     rustc_flags = {fmt_list(rustc_flags + (flags or []))},
-    deps = {fmt_list(deps)},
-    named_deps = {fmt_dict(ndeps)},{extra}{test_run_env if rule == "rust_test" else ""}
+    deps = {fmt_sel_list(deps)},
+    named_deps = {fmt_sel_dict(ndeps)},{extra}{test_run_env if rule == "rust_test" else ""}
     visibility = ["PUBLIC"],
 )
 """)
@@ -495,10 +578,10 @@ buildscript_run(
     for t in bins:
         summary["binaries"] += 1
         benv = dict(env, CARGO_BIN_NAME=t["name"], CARGO_CRATE_NAME=t["name"].replace("-", "_"))
-        target("rust_binary", f"{name}-bin-{t['name']}", t, plain + own, named, lib_srcs, benv, incremental)
+        target("rust_binary", f"{name}-bin-{t['name']}", t, {plat: d + own for plat, d in plain.items()}, named, lib_srcs, benv, incremental)
         if t.get("test", True):
             summary["tests"] += 1
-            target("rust_test", f"{name}-bin-{t['name']}-unittest", t, sorted(set(tplain + own)), tnamed, test_srcs, dict(benv, **bin_env), incremental)
+            target("rust_test", f"{name}-bin-{t['name']}-unittest", t, with_own(tplain, own), tnamed, test_srcs, dict(benv, **bin_env), incremental)
     for t in p["targets"]:
         if "test" not in t["kind"] or not enabled(t):
             continue
@@ -506,13 +589,13 @@ buildscript_run(
         # Cargo's scratch directory for integration tests; any writable one will do.
         tenv = dict(env, CARGO_CRATE_NAME=t["name"].replace("-", "_"), CARGO_TARGET_TMPDIR="/tmp", **bin_env)
         framework = "" if t.get("harness", True) else "\n    framework = False,"
-        target("rust_test", f"{name}-test-{t['name']}", t, sorted(set(tplain + own)), tnamed, test_srcs, tenv, framework + incremental)
+        target("rust_test", f"{name}-test-{t['name']}", t, with_own(tplain, own), tnamed, test_srcs, tenv, framework + incremental)
     for t in p["targets"]:
         if "example" in t["kind"] and t["name"] in EXAMPLES.get(name, []):
             summary["binaries"] += 1
             # An example compiles with the dev-dependencies, as Cargo builds it.
             eenv = dict(env, CARGO_CRATE_NAME=t["name"].replace("-", "_"), **bin_env)
-            target("rust_binary", f"{name}-example-{t['name']}", t, sorted(set(tplain + own)), tnamed, test_srcs, eenv, incremental)
+            target("rust_binary", f"{name}-example-{t['name']}", t, with_own(tplain, own), tnamed, test_srcs, eenv, incremental)
     if name in COMPILE_FAIL:
         # Each case is a binary built with the package's library and
         # dev-dependencies, as trybuild builds it. It cannot build, so it is
@@ -528,8 +611,8 @@ buildscript_run(
     crate = {q(stem)},
     crate_root = {q(os.path.relpath(case, proj_dir))},
     edition = {q(lt['edition'])},
-    deps = {fmt_list(sorted(set(tplain + own)))},
-    named_deps = {fmt_dict(tnamed)},
+    deps = {fmt_sel_list(with_own(tplain, own))},
+    named_deps = {fmt_sel_dict(tnamed)},
     labels = ["compile-fail"],
     target_compatible_with = ["//buck2:compile-fail-case"],
 )
@@ -606,10 +689,18 @@ out["flotilla"].append(f"""genrule(
 """)
 
 HEADER = """# @generated by buck2/regenerate.sh from `cargo metadata` (#4884). Do not edit.
-load("@prelude//rust:cargo_buildscript.bzl", "buildscript_run")
-load("//buck2:defs.bzl", "compile_fail_diagnostics", "incremental")
+load("//buck2:defs.bzl", "buildscript_run", "compile_fail_diagnostics", "incremental")
+"""
+# A project's hand-written targets (native code, generators, bundles) live in
+# its targets.bzl, whose `targets()` the generated BUCK calls.
+HAND_WRITTEN = """load(":targets.bzl", "targets")
+
+# The project's hand-written targets (targets.bzl).
+targets()
 """
 for proj, rules in sorted(out.items()):
+    hand = os.path.isfile(os.path.join(ROOT, proj, "targets.bzl"))
     with open(os.path.join(ROOT, proj, "BUCK"), "w") as f:
-        f.write(HEADER + "\n" + "\n".join(rules))
+        f.write(HEADER + (HAND_WRITTEN.splitlines()[0] + "\n" if hand else "") + "\n" + "\n".join(rules)
+                + ("\n" + "\n".join(HAND_WRITTEN.splitlines()[1:]) + "\n" if hand else ""))
 print(json.dumps(dict(summary, projects=len(out))), file=sys.stderr)

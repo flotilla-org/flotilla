@@ -8586,6 +8586,7 @@ uishell_terminal_glyph_diagnostics(FNT_Tag primary_font, FNT_Tag main_fallback_f
 
       U32 fallback_candidates[] = {0x23CE, 0x2388, 0x25CC, 0x2300, 0x21AF};
       U32 fallback_cp = 0;
+      U32 fallback_codepoints[1] = {0};
       for EachElement(candidate_idx, fallback_candidates)
       {
         U32 codepoints[] = {fallback_candidates[candidate_idx]};
@@ -8604,7 +8605,7 @@ uishell_terminal_glyph_diagnostics(FNT_Tag primary_font, FNT_Tag main_fallback_f
       }
       else
       {
-        U32 fallback_codepoints[] = {fallback_cp};
+        fallback_codepoints[0] = fallback_cp;
         cells[9] = uishell_terminal_diagnostic_cell_from_codepoints(fallback_codepoints, ArrayCount(fallback_codepoints), 0, CLEAT_CELL_WIDTH_NARROW);
       }
 

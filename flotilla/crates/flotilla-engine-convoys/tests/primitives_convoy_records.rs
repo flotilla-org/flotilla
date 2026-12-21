@@ -85,6 +85,8 @@ fn document() -> AdmissionDocument {
 fn request() -> ConvoyRequest {
     let bytes = document().encode().expect("encode");
     ConvoyRequest {
+        started_by: None,
+        title: None,
         branches: Vec::new(),
         role: String::new(),
         launch_of: "fix-it".into(),
@@ -203,6 +205,8 @@ async fn a_launch_reads_its_seats_links_stalls_and_end() {
         record.seats["work"]["coder"],
         SeatRecord {
             failed: Some("it looped".into()),
+            // When its FailSeat was written (#4957).
+            failed_at: Some(time(4)),
             handed_back: false,
             // The stall's evidence, as its record carries it.
             stalled: Some(SeatStall {
@@ -210,7 +214,9 @@ async fn a_launch_reads_its_seats_links_stalls_and_end() {
                 reason: Some(flotilla_resources::StallReason::Infra),
                 proposed_disposition: Some(flotilla_resources::StallProposedDisposition::Resume),
             }),
-            kept_at: None
+            kept_at: None,
+            parent: None,
+            relaunches: 0,
         }
     );
     assert_eq!(record.subjects.len(), 1);
@@ -474,5 +480,8 @@ async fn a_handoff_reads_as_handed_back() {
     let record = records.get(&launch, None).expect("read").expect("held");
     assert!(record.seats["work"]["coder"].handed_back);
     assert!(!record.seats["work"]["reviewer"].handed_back);
+    // The added seat names the seat it was added under, which asked for it (#4959).
+    assert_eq!(record.seats["work"]["reviewer"].parent.as_ref().map(|(_, role)| role.as_str()), Some("coder"));
+    assert_eq!(record.seats["work"]["coder"].parent, None);
     assert_eq!(record.promises["work"].keys().collect::<Vec<_>>(), ["reviewer"]);
 }

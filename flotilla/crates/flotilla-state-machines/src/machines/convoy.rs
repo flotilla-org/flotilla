@@ -15,11 +15,12 @@
 //! (#3627). Records change only through edges: an effect writes them as
 //! [`ConvoyWrite`]s, which the home applies once the log takes the edge and a
 //! store log writes as the edge's rows. Promise ids and seat names stay
-//! reserved for the convoy's life. Nothing rolls over: each generation of a
-//! standing role is its own convoy. The workflow, project, priority, frozen
-//! promise kinds and admission document never change after admission. The
-//! admission document is opaque here ([`AdmissionBytes`]): the machine never
-//! reads it.
+//! reserved for the convoy's life. A standing role keeps one convoy: a roll or
+//! a failure relaunches its crew inside it ([`Relaunch`], #4957), and a roll
+//! replaces the workflow, frozen promise kinds and admission document in
+//! place, the log keeping each earlier one. The project and priority never
+//! change. The admission document is opaque here ([`AdmissionBytes`]): the
+//! machine never reads it.
 //!
 //! Subjects linked after admission (a change request a crew claims, one an
 //! operator links, one a relay links) are records: an unlink marks its row
@@ -44,10 +45,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use flotilla_address::Template;
 use flotilla_schema::{
-    Address, Described, Edge as StoredEdge, EdgeError, Frozen, Part, Position, Records, RecordsFull, RecordsOf, State, Stored, Text,
+    adapt::{Adapter, AsColumns, AsFrozen, AsInterned},
+    Address, ColumnOf, Described, Edge as StoredEdge, EdgeError, Frozen, Part, Position, Records, RecordsFull, RecordsOf, State, Stored,
+    Text,
 };
 use serde::{Deserialize, Serialize};
 
+use super::agent_session::StartedBy;
 use crate::{
     edges, states, Admission, EdgeDef, Ended, Handle, Kind, Machine, MachineDef, RecordWrite, Ref, Resource, Source, StoredWrite, Table,
     Version, WrongState,
@@ -399,9 +403,9 @@ impl ConvoySpec {
 /// order they arrived, so a row's position is fixed for the convoy's life.
 ///
 /// Each convoy is a launch named `<launch_of>#<n>` ([`Machine::launch`]): a
-/// finite convoy is the one launch of its name, and each generation of a
-/// standing role is the next launch of the role's name, so a generation is a
-/// convoy of its own and the newest launch is the current one.
+/// finite convoy is the one launch of its name, and a standing role's convoy
+/// is a launch of the role's name, admitted again only once a person ended
+/// the last or it delivered (#4957).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Stored)]
 #[store(
     kind = "Convoy",
@@ -456,6 +460,16 @@ pub struct ConvoySpec {
     #[store(child)]
     #[serde(default)]
     pub features: BTreeMap<Text, FeatureSource>,
+    /// What people call the convoy (#4959): set at start and changed in place by a rename; the
+    /// name and address never change. Readers show the name when it is absent. Additive: absent
+    /// on a launch an older build admitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<Text>,
+    /// The session and thread that started the convoy (#4959), fixed at admission: absent when a
+    /// person or an ensure started it, and on a launch an older build admitted.
+    #[store(flatten)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by: Option<StartedBy>,
 }
 
 states! {
@@ -598,6 +612,13 @@ pub struct ConvoyRequest {
     /// stored in a Message.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub features: BTreeMap<String, FeatureSource>,
+    /// What people call the convoy (#4959). Additive: absent in a request an older build stored in
+    /// a Message, and from one started without a title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The session and thread that started it (#4959): absent when a person or an ensure did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by: Option<StartedBy>,
 }
 
 /// The authority class a caller works out from seat relations, as the spec's
@@ -736,12 +757,71 @@ pub struct Unlink {
     pub authority: Ref<Authorisation>,
 }
 
+/// An authorised change of the convoy's title, in place (#4959): its name and address never
+/// change. An empty title removes it, and readers show the name again. Its writer submits none
+/// to the title the convoy has, so the rename verb is idempotent without a write.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rename {
+    pub title: String,
+    pub by: SeatName,
+    pub authority: Ref<Authorisation>,
+}
+
+impl Rename {
+    /// The title the convoy holds after the rename.
+    pub fn titled(&self) -> Option<Text> {
+        (!self.title.is_empty()).then(|| Text::from(self.title.as_str()))
+    }
+}
+
 /// Records permission for one replacement before the caller requests its vessel.
 /// Like the spec, this edge has no actor authority: only trusted engine callers may
 /// submit it. There is currently no external command or production caller for it;
 /// any future replacement command must authorise the caller before applying it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplaceSeat(pub SeatName);
+
+/// Why a standing convoy's crew is relaunched in place (#4957).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RelaunchCause {
+    /// An operator rolled the convoy onto its declared configuration.
+    Roll,
+    /// Its last launch failed, and the standing role's backoff has passed.
+    Failure,
+    /// A person released the role's hold, or forced it on.
+    Resume,
+}
+
+/// The configuration a roll applies in place: the workflow, admission document and promise kinds
+/// replace the admitted ones (the log keeps each earlier one), the seats a new crew member needs
+/// are created and those its configuration dropped retire, and the branches of repositories it
+/// added are held. A branch already held stays held.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Configuration {
+    pub workflow_ref: String,
+    pub admission: Frozen<AdmissionBytes>,
+    pub kinds: Frozen<PromiseKinds>,
+    /// New seats, parents before the seats under them.
+    pub seats: Vec<Seat>,
+    /// Seats the configuration no longer has: each is retired.
+    pub retire: Vec<SeatName>,
+    pub branches: Vec<HeldBranch>,
+}
+
+/// A standing convoy's crew relaunched inside the convoy (#4957): each seat's next vessel is
+/// requested in place of its current one (its `replacements` counts the relaunches), and a Fail
+/// verdict on it is cleared, since the next occupant has not failed. A roll carries the
+/// configuration it applies. Like [`ReplaceSeat`] it has no actor authority: the standing role's
+/// controller submits it, and its strike run, backoff and hold are the bound, so no replacement
+/// limit applies.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Relaunch {
+    pub seats: Vec<SeatName>,
+    pub cause: RelaunchCause,
+    /// What the relaunch answers: the roll's changes, or the failure's reason.
+    pub reason: String,
+    pub configuration: Option<Configuration>,
+}
 
 /// Nothing is Pending or Submitted and no lifetime duty holds. The
 /// disposition says how the work was delivered, such as `merged`.
@@ -805,11 +885,13 @@ edges! {
         RetireSeat(RetireSeat) = "sr",
         FailSeat(FailSeat) = "fs",
         ReplaceSeat(ReplaceSeat) = "rp",
+        Relaunch(Relaunch) = "rl",
         Link(Link) = "lk",
         Unlink(Unlink) = "ul",
         Deliver(Deliver) = "de",
         Abandon(Abandon) = "ab",
         Retire(Retire) = "re",
+        Rename(Rename) = "rn",
     }
 }
 
@@ -818,16 +900,52 @@ edges! {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConvoyWrite {
     Promise(Promise),
-    Submission { promise: Position, submission: Submission },
-    Progress { promise: Position, progress: State<Progress> },
-    Owner { promise: Position, owner: SeatName },
+    Submission {
+        promise: Position,
+        submission: Submission,
+    },
+    Progress {
+        promise: Position,
+        progress: State<Progress>,
+    },
+    Owner {
+        promise: Position,
+        owner: SeatName,
+    },
     Seat(Seat),
-    Supervisor { seat: Position, supervised_by: Address },
-    Retired { seat: Position },
-    Replaced { seat: Position, count: u32 },
-    Failed { seat: Position, reason: String },
+    Supervisor {
+        seat: Position,
+        supervised_by: Address,
+    },
+    Retired {
+        seat: Position,
+    },
+    Replaced {
+        seat: Position,
+        count: u32,
+    },
+    /// A relaunch: the seat's relaunch count, and its Fail verdict cleared.
+    Relaunched {
+        seat: Position,
+        count: u32,
+    },
+    Failed {
+        seat: Position,
+        reason: String,
+    },
+    /// A roll's configuration, replacing the admitted one.
+    Configured {
+        workflow_ref: Text,
+        admission: Frozen<AdmissionBytes>,
+        kinds: Frozen<PromiseKinds>,
+    },
+    Branch(HeldBranch),
     Subject(SubjectLink),
-    Unlinked { subject: Position },
+    Unlinked {
+        subject: Position,
+    },
+    /// The convoy's title, set in place (#4959).
+    Title(Option<Text>),
 }
 
 impl RecordWrite<ConvoySpec> for ConvoyWrite {
@@ -837,8 +955,12 @@ impl RecordWrite<ConvoySpec> for ConvoyWrite {
             | ConvoyWrite::Supervisor { .. }
             | ConvoyWrite::Retired { .. }
             | ConvoyWrite::Replaced { .. }
+            | ConvoyWrite::Relaunched { .. }
             | ConvoyWrite::Failed { .. } => "seats",
+            ConvoyWrite::Configured { .. } => "admission",
+            ConvoyWrite::Branch(_) => "branches",
             ConvoyWrite::Subject(_) | ConvoyWrite::Unlinked { .. } => "subjects",
+            ConvoyWrite::Title(_) => "title",
             _ => "promises",
         }
     }
@@ -857,12 +979,26 @@ impl RecordWrite<ConvoySpec> for ConvoyWrite {
                 }
                 Ok(())
             }
+            ConvoyWrite::Relaunched { seat, count } => {
+                if let Some(row) = spec.seats.get_mut(*seat) {
+                    row.replacements = *count;
+                    row.failed = None;
+                }
+                Ok(())
+            }
             ConvoyWrite::Failed { seat, reason } => {
                 if let Some(row) = spec.seats.get_mut(*seat) {
                     row.failed = Some(reason.as_str().into());
                 }
                 Ok(())
             }
+            ConvoyWrite::Configured { workflow_ref, admission, kinds } => {
+                spec.workflow_ref = workflow_ref.clone();
+                spec.admission = admission.clone();
+                spec.kinds = kinds.clone();
+                Ok(())
+            }
+            ConvoyWrite::Branch(branch) => spec.branches.append(version, branch.clone()).map(drop),
             ConvoyWrite::Subject(link) => spec.subjects.append(version, link.clone()).map(drop),
             ConvoyWrite::Unlinked { subject } => {
                 if let Some(row) = spec.subjects.get_mut(*subject) {
@@ -894,6 +1030,10 @@ impl RecordWrite<ConvoySpec> for ConvoyWrite {
                 }
                 Ok(())
             }
+            ConvoyWrite::Title(title) => {
+                spec.title = title.clone();
+                Ok(())
+            }
         }
     }
 }
@@ -902,13 +1042,37 @@ impl RecordWrite<ConvoySpec> for ConvoyWrite {
 const PROMISES: RecordsOf<Resource<Convoy>, Promise> = RecordsOf::new("promises");
 const SEATS: RecordsOf<Resource<Convoy>, Seat> = RecordsOf::new("seats");
 const SUBJECTS: RecordsOf<Resource<Convoy>, SubjectLink> = RecordsOf::new("subjects");
+/// The title, the one root column an edge sets (#4959).
+const TITLE: ColumnOf<Resource<Convoy>, Option<Text>> =
+    ColumnOf::new("title", <AsColumns as Adapter<Option<Text>>>::TABLES, <AsColumns as Adapter<Option<Text>>>::encode);
+const BRANCHES: RecordsOf<Resource<Convoy>, HeldBranch> = RecordsOf::new("branches");
+
+/// The spec fields a roll replaces in place (#4957), as a stored edge sets them. A spec's fields
+/// have no derived edge handles, since most change only by a spec edit; these three change only
+/// by [`Relaunch`], and each handle lays its field out as the spec's attribute does.
+const WORKFLOW_REF: ColumnOf<Resource<Convoy>, Text> =
+    ColumnOf::new("workflow_ref", <AsInterned as Adapter<Text>>::TABLES, <AsInterned as Adapter<Text>>::encode);
+const ADMISSION: ColumnOf<Resource<Convoy>, Frozen<AdmissionBytes>> = ColumnOf::new(
+    "admission",
+    <AsFrozen as Adapter<Frozen<AdmissionBytes>>>::TABLES,
+    <AsFrozen as Adapter<Frozen<AdmissionBytes>>>::encode,
+);
+const KINDS: ColumnOf<Resource<Convoy>, Frozen<PromiseKinds>> =
+    ColumnOf::new("kinds", <AsFrozen as Adapter<Frozen<PromiseKinds>>>::TABLES, <AsFrozen as Adapter<Frozen<PromiseKinds>>>::encode);
 
 impl StoredWrite<Resource<Convoy>> for ConvoyWrite {
     fn store(&self, edge: StoredEdge<Resource<Convoy>>) -> Result<StoredEdge<Resource<Convoy>>, EdgeError> {
         match self {
             ConvoyWrite::Retired { seat } => edge.set_in(SEATS, *seat, Seat::RETIRED, &true),
             ConvoyWrite::Replaced { seat, count } => edge.set_in(SEATS, *seat, Seat::REPLACEMENTS, count),
+            ConvoyWrite::Relaunched { seat, count } => {
+                edge.set_in(SEATS, *seat, Seat::REPLACEMENTS, count)?.set_in(SEATS, *seat, Seat::FAILED, &None)
+            }
             ConvoyWrite::Failed { seat, reason } => edge.set_in(SEATS, *seat, Seat::FAILED, &Some(reason.as_str().into())),
+            ConvoyWrite::Configured { workflow_ref, admission, kinds } => {
+                edge.set(WORKFLOW_REF, workflow_ref)?.set(ADMISSION, admission)?.set(KINDS, kinds)
+            }
+            ConvoyWrite::Branch(branch) => edge.append(BRANCHES, branch),
             ConvoyWrite::Subject(link) => edge.append(SUBJECTS, link),
             ConvoyWrite::Unlinked { subject } => edge.set_in(SUBJECTS, *subject, SubjectLink::UNLINKED, &true),
             ConvoyWrite::Promise(promise) => edge.append(PROMISES, promise),
@@ -917,6 +1081,7 @@ impl StoredWrite<Resource<Convoy>> for ConvoyWrite {
             ConvoyWrite::Progress { promise, progress } => edge.set_in(PROMISES, *promise, Promise::PROGRESS, progress),
             ConvoyWrite::Owner { promise, owner } => edge.set_in(PROMISES, *promise, Promise::OWNER, owner),
             ConvoyWrite::Supervisor { seat, supervised_by } => edge.set_in(SEATS, *seat, Seat::SUPERVISED_BY, supervised_by),
+            ConvoyWrite::Title(title) => edge.set(TITLE, title),
         }
     }
 }
@@ -1102,8 +1267,18 @@ pub struct Convoy;
 
 impl Machine for Convoy {
     const NAME: &'static str = "Convoy";
-    const DESCRIBED: &'static [Described] =
-        &[Described::Role { column: "launch_of", role: "caption" }, Described::Retired { column: "state", state: "Retired" }];
+    const DESCRIBED: &'static [Described] = &[
+        // What people call it (#4959): its title, else the name it is a launch of.
+        Described::Computed {
+            column: "named",
+            parts: &[Part::Otherwise { field: "title", parts: &[Part::Field { field: "launch_of", after: "", until: None }] }],
+        },
+        Described::Role { column: "named", role: "caption" },
+        // What started it (#4959): the starter's session row, so "what did this start" is a
+        // filter on the starter's address, derived on read.
+        Described::Parent { column: "started_by_session", table: "agent_session", key: "address" },
+        Described::Retired { column: "state", state: "Retired" },
+    ];
     // A subject link is a row under its convoy's subject row, named by its address. An unlinked
     // link is history, not a subject.
     const DESCRIBED_CHILDREN: &'static [(&'static str, &'static [Described])] = &[(
@@ -1246,6 +1421,14 @@ impl Machine for Convoy {
                     }),
             )
             .edge(
+                EdgeDef::<Self, Relaunch>::new()
+                    .from([Open])
+                    .to([Open])
+                    .writes(["seats", "admission", "branches"])
+                    .gate("live seats, and a configuration whose new seats are new and parented", gate_relaunch)
+                    .effect(relaunch),
+            )
+            .edge(
                 EdgeDef::<Self, FailSeat>::new()
                     .from([Open])
                     .to([Open])
@@ -1292,6 +1475,18 @@ impl Machine for Convoy {
                     .changes(["cause", "reason"])
                     .gate("an authorised decision with a reason", gate_abandon)
                     .effect(abandon),
+            )
+            // A title is what people call the convoy, so an ended one is renamed too.
+            .edge(
+                EdgeDef::<Self, Rename>::new()
+                    .from([Open, Delivered, Abandoned])
+                    .stays()
+                    .writes(["title"])
+                    .gate("an authorised change of title", gate_rename)
+                    .effect(|h, state, rename| {
+                        h.write(ConvoyWrite::Title(rename.titled()));
+                        state
+                    }),
             )
             .edge(
                 EdgeDef::<Self, Retire>::new()
@@ -1345,6 +1540,8 @@ impl Machine for Convoy {
             seats: Records::new(),
             promises: Records::new(),
             features: request.features.into_iter().map(|(name, source)| (name.into(), source)).collect(),
+            title: request.title.filter(|title| !title.is_empty()).map(Text::from),
+            started_by: request.started_by,
         };
         for branch in request.branches {
             spec.branches.append(0, branch).expect("a request holds fewer than 2^32 branches");
@@ -1598,6 +1795,13 @@ fn gate_unlink(h: &mut Handle<'_, Convoy>, unlink: &Unlink) -> Result<(), Convoy
     Ok(())
 }
 
+fn gate_rename(h: &mut Handle<'_, Convoy>, rename: &Rename) -> Result<(), ConvoyRefusal> {
+    if !authorised(h, &rename.authority) {
+        return Err(ConvoyRefusal::Unauthorised);
+    }
+    Ok(())
+}
+
 // Spec: an unauthorised decision and an empty reason both refuse `Unauthorised`.
 fn gate_abandon(h: &mut Handle<'_, Convoy>, abandon: &Abandon) -> Result<(), ConvoyRefusal> {
     if !authorised(h, &abandon.authority) || abandon.reason.is_empty() {
@@ -1773,4 +1977,69 @@ fn gate_replace_seat(h: &mut Handle<'_, Convoy>, replace: &ReplaceSeat) -> Resul
         return Err(ConvoyRefusal::ReplacementsExhausted);
     }
     Ok(())
+}
+
+fn gate_relaunch(h: &mut Handle<'_, Convoy>, relaunch: &Relaunch) -> Result<(), ConvoyRefusal> {
+    let retiring: BTreeSet<&SeatName> = relaunch.configuration.iter().flat_map(|configuration| &configuration.retire).collect();
+    let mut named = BTreeSet::new();
+    for name in &relaunch.seats {
+        if !named.insert(name.clone()) {
+            return Err(ConvoyRefusal::SeatExists);
+        }
+        let (_, seat) = h.spec().seat(name).ok_or(ConvoyRefusal::UnknownSeat)?;
+        if seat.retired || retiring.contains(name) {
+            return Err(ConvoyRefusal::SeatRetired);
+        }
+    }
+    let Some(configuration) = &relaunch.configuration else { return Ok(()) };
+    for name in &configuration.retire {
+        h.spec().seat(name).ok_or(ConvoyRefusal::UnknownSeat)?;
+    }
+    let live = h.spec().seats.iter().filter(|row| !row.record.retired && !retiring.contains(&row.record.name())).count();
+    if live + configuration.seats.len() > Limits::read(h.read(&Limits::reference())).seats {
+        return Err(ConvoyRefusal::SeatsFull);
+    }
+    let mut known: BTreeSet<SeatName> = h.spec().seats.iter().map(|row| row.record.name()).collect();
+    for seat in &configuration.seats {
+        if seat.parent.as_ref().is_some_and(|parent| !known.contains(parent) || retiring.contains(parent)) {
+            return Err(ConvoyRefusal::UnknownSeat);
+        }
+        if !known.insert(seat.name()) {
+            return Err(ConvoyRefusal::SeatExists);
+        }
+    }
+    Ok(())
+}
+
+fn relaunch(h: &mut Handle<'_, Convoy>, state: ConvoyState, relaunch: &Relaunch) -> ConvoyState {
+    if let Some(configuration) = &relaunch.configuration {
+        h.write(ConvoyWrite::Configured {
+            workflow_ref: configuration.workflow_ref.as_str().into(),
+            admission: configuration.admission.clone(),
+            kinds: configuration.kinds.clone(),
+        });
+        for name in &configuration.retire {
+            if let Some((seat, row)) = h.spec().seat(name) {
+                if !row.retired {
+                    h.write(ConvoyWrite::Retired { seat });
+                }
+            }
+        }
+        for seat in &configuration.seats {
+            h.write(ConvoyWrite::Seat(Seat { failed: None, retired: false, replacements: 0, ..seat.clone() }));
+        }
+        let held: BTreeSet<(Text, Text)> =
+            h.spec().branches.iter().map(|row| (row.record.repository.clone(), row.record.branch.clone())).collect();
+        for branch in &configuration.branches {
+            if !held.contains(&(branch.repository.clone(), branch.branch.clone())) {
+                h.write(ConvoyWrite::Branch(branch.clone()));
+            }
+        }
+    }
+    for name in &relaunch.seats {
+        if let Some((seat, row)) = h.spec().seat(name) {
+            h.write(ConvoyWrite::Relaunched { seat, count: row.replacements + 1 });
+        }
+    }
+    state
 }

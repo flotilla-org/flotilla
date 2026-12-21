@@ -1,17 +1,17 @@
 # libghostty-vt built by Zig under Buck.
 #
 # The pins are the ones cleat/tools/ghostty-toolchain.toml and
-# tools/prepare-ghostty-vt.sh use: the rjwittams/ghostty fork at 1d7fb7a, Zig
+# tools/prepare-ghostty-vt.sh use: the rjwittams/ghostty fork at 0c3337d, Zig
 # 0.16.0 (toolchains//:zig), and the build step's flags. Every Zig package the
 # configure phase asks for is a pinned http_file; the build runs offline (an
 # unreachable proxy) against a package cache filled by `zig fetch` from them.
 
-GHOSTTY_REF = "1d7fb7a15838b82244a067bdaf7c8e4ed8130127"
+GHOSTTY_REF = "0c3337d4b0fa7a9f3f79e1d97bfcb7ab0a3fcdd0"
 
 http_archive(
     name = "ghostty-src",
     urls = ["https://github.com/rjwittams/ghostty/archive/{}.tar.gz".format(GHOSTTY_REF)],
-    sha256 = "ae6be7f7b380b5d81c642dcf5a35ddd5f07cf55b5c98702b78ae1c4322295809",
+    sha256 = "34b85313d49d567f09f0b660ab72e4aceb9e359935356c54009afe5583a11485",
     strip_prefix = "ghostty-" + GHOSTTY_REF,
 )
 
@@ -38,54 +38,63 @@ ZIG_PACKAGES = [
     for (name, url, sha256) in ZIG_PACKAGES
 ]
 
+python_bootstrap_binary(
+    name = "build",
+    main = "build.py",
+)
+
+# Linux and macOS link the static library; Windows the DLL, which goes beside
+# the executable (//wheelhouse:wheelhouse-windows).
 genrule(
     name = "ghostty-vt-install",
     srcs = {
         "src": ":ghostty-src",
         "zig": "toolchains//:zig-dist",
     } | {"pkg/" + name + (".tgz" if url.endswith(".tgz") else ".tar.gz"): ":zigpkg-" + name for (name, url, _) in ZIG_PACKAGES},
-    out = "install",
+    outs = select({
+        "DEFAULT": {
+            "include": ["include"],
+            "static": ["lib/libghostty-vt.a"],
+        },
+        "prelude//os:windows": {
+            "dll": ["bin/ghostty-vt.dll"],
+            "implib": ["lib/ghostty-vt.lib"],
+            "include": ["include"],
+        },
+    }),
+    default_outs = ["."],
+    cmd = select({
+        "DEFAULT": "$(exe :build)",
+        "prelude//os:windows": "$(exe :build) --windows",
+    }),
     visibility = ["PUBLIC"],
-    bash = """
-set -euo pipefail
-srcdir="\\$(cd "$SRCDIR" && pwd)"
-mkdir -p "$OUT" && out="\\$(cd "$OUT" && pwd)"
-mkdir -p "$TMP" && tmp="\\$(cd "$TMP" && pwd)"
-zig="$srcdir/zig/zig"
-src="$tmp/ghostty"
-cp -RL "$srcdir/src/." "$src"
-chmod -R u+w "$src"
-export ZIG_GLOBAL_CACHE_DIR="$tmp/zig-global" ZIG_LOCAL_CACHE_DIR="$tmp/zig-local"
-for archive in "$srcdir"/pkg/*; do
-  (cd "$src" && "$zig" fetch "$archive" >/dev/null)
-done
-# Offline: a package missing from the list fails here instead of downloading.
-cd "$src"
-https_proxy=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 http_proxy=http://127.0.0.1:9 \
-  "$zig" build -Demit-lib-vt=true -Dsimd=true -Doptimize=ReleaseSafe -Dcpu=baseline \
-  -Dversion-string=1.3.2-dev+1d7fb7a --prefix "$out"
-rm -f "$out"/lib/libghostty-vt.so*
-""",
-)
-
-genrule(
-    name = "ghostty-vt-static",
-    out = "libghostty-vt.a",
-    cmd = "cp $(location :ghostty-vt-install)/lib/libghostty-vt.a $OUT",
-)
-
-genrule(
-    name = "ghostty-vt-headers",
-    out = "include",
-    cmd = "cp -R $(location :ghostty-vt-install)/include $OUT",
 )
 
 prebuilt_cxx_library(
     name = "ghostty-vt",
-    static_lib = ":ghostty-vt-static",
-    header_dirs = [":ghostty-vt-headers"],
-    preferred_linkage = "static",
-    # libghostty-vt's C++ parts (simdutf, highway) need the C++ runtime.
-    exported_linker_flags = ["-lstdc++"],
+    static_lib = select({
+        "DEFAULT": ":ghostty-vt-install[static]",
+        "prelude//os:windows": None,
+    }),
+    shared_lib = select({
+        "DEFAULT": None,
+        "prelude//os:windows": ":ghostty-vt-install[dll]",
+    }),
+    import_lib = select({
+        "DEFAULT": None,
+        "prelude//os:windows": ":ghostty-vt-install[implib]",
+    }),
+    header_dirs = [":ghostty-vt-install[include]"],
+    preferred_linkage = select({
+        "DEFAULT": "static",
+        "prelude//os:windows": "shared",
+    }),
+    # libghostty-vt's C++ parts (simdutf, highway) need the C++ runtime; the
+    # Windows DLL carries Zig's own.
+    exported_linker_flags = select({
+        "DEFAULT": ["-lstdc++"],
+        "prelude//os:macos": ["-lc++"],
+        "prelude//os:windows": [],
+    }),
     visibility = ["PUBLIC"],
 )

@@ -6,6 +6,14 @@ pub fn convoy_record_name() -> String {
     format!("convoy-{}", uuid::Uuid::new_v4().simple())
 }
 
+/// The launch record name a start keyed by the caller's `invocation` reserves under (#4968): the
+/// same for every repeat of the invocation in `project`, so a repeat finds the launch the first
+/// admitted. Shaped as [`convoy_record_name`]'s are.
+pub fn convoy_invocation_record_name(namespace: &str, project: &str, invocation: &str) -> String {
+    let digest = Sha256::digest(format!("{namespace}\0{project}\0{invocation}").as_bytes());
+    format!("convoy-{}", &format!("{digest:x}")[..32])
+}
+
 pub fn convoy_ensure_name(project: &str, role: &str) -> String {
     let digest = Sha256::digest(format!("{project}\0{role}").as_bytes());
     format!("ensure-{digest:x}")

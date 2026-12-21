@@ -31,6 +31,8 @@ use flotilla_daemon_api::action_events::ActionEvents;
 pub trait CrewActionPort: Send + Sync {
     async fn link_convoy_subject(&self, namespace: &str, convoy_name: &str, reference: &str) -> Result<(), String>;
     async fn unlink_convoy_subject(&self, namespace: &str, convoy_name: &str, reference: &str) -> Result<(), String>;
+    /// Renames the convoy in place on behalf of `principal` (#4959).
+    async fn rename_convoy(&self, namespace: &str, convoy_name: &str, title: &str, principal: &str) -> Result<(), String>;
 }
 
 pub struct CrewActions<'a> {
@@ -85,17 +87,29 @@ impl CrewActions<'_> {
             let intent = if *reopen { ResumeIntent::Reopen } else { ResumeIntent::Reminder };
             let mutation_action = if *reopen { "reopened" } else { "convoy_resume" };
             let namespace = namespace.clone().unwrap_or(self.crew.provisioning_namespace().await);
-            let result = match resolve_convoy_record(self.convoys, &namespace, name).await {
-                Ok(record_name) => {
+            // A crew sends as its own seat (#4967); anyone else as the principal dispatching.
+            let sender = match caller.as_ref().and_then(|caller| caller.crew.as_ref()) {
+                Some(crew) => match self.convoys.get_all(&crew.namespace, &crew.convoy).await {
+                    Ok(convoys) => match convoys.first() {
+                        Some(own) => Ok(crew_ops::MessageAttribution::seat(&own.object.spec.project_ref, &crew.convoy, &crew.role)),
+                        None => Err(format!("the sending crew's convoy `{}` is not read here", crew.convoy)),
+                    },
+                    Err(error) => Err(error.to_string()),
+                },
+                None => Ok(crew_ops::MessageAttribution::operator(dispatching_principal_ref.as_ref())),
+            };
+            let result = match sender {
+                Ok(sender) => resolve_convoy_record(self.convoys, &namespace, name).await.map(|record| (record, sender)),
+                Err(message) => Err(message),
+            };
+            let result = match result {
+                Ok((record_name, sender)) => {
                     match Box::pin(self.crew.convoy_resume_with_sender_internal(
                         &namespace,
                         &record_name,
                         prompt,
                         (vessel.as_deref(), role.as_deref()),
-                        crew_ops::MessageAttribution {
-                            invocation: invocation.clone(),
-                            ..crew_ops::MessageAttribution::operator(dispatching_principal_ref.as_ref())
-                        },
+                        crew_ops::MessageAttribution { invocation: invocation.clone(), ..sender },
                         intent,
                     ))
                     .await
@@ -110,9 +124,9 @@ impl CrewActions<'_> {
                             self.crew.record_lifecycle_mutation(&namespace, &record_name, mutation_action, caller.as_ref());
                             CommandValue::ConvoyBriefDelivered { displaced }
                         }
-                        Ok(ConvoyResumeOutcome::Queued { displaced }) => {
+                        Ok(ConvoyResumeOutcome::Queued { displaced, waiting }) => {
                             self.crew.record_lifecycle_mutation(&namespace, &record_name, mutation_action, caller.as_ref());
-                            CommandValue::ConvoyBriefQueued { displaced }
+                            CommandValue::ConvoyBriefQueued { displaced, waiting }
                         }
                         Err(message) => CommandValue::Error { message },
                     }
@@ -282,6 +296,26 @@ impl CrewActions<'_> {
             return Ok(id);
         }
         Err("ConvoyUnlink action selected the wrong handler".to_string())
+    }
+
+    /// Renames a convoy in place (#4959). The verb is idempotent: renaming to the title it has
+    /// answers as a rename that changed it does.
+    pub async fn execute_action_convoy_rename(&self, id: u64, command: &Command, caller: &Option<CommandCaller>) -> Result<u64, String> {
+        if let CommandAction::ConvoyRename { namespace, name, title } = &command.action {
+            let empty_identity = self.events.start(id, command.description().to_string());
+            let namespace = match namespace {
+                Some(namespace) => namespace.clone(),
+                None => self.crew.provisioning_namespace().await,
+            };
+            let principal = caller.as_ref().map_or_else(|| "operator".to_owned(), ToString::to_string);
+            let result = match resolve_convoy_record(self.convoys, &namespace, name).await {
+                Ok(record_name) => self.port.rename_convoy(&namespace, &record_name, title, &principal).await,
+                Err(error) => Err(error),
+            };
+            self.events.finish(id, empty_identity, result.map_or_else(|message| CommandValue::Error { message }, |()| CommandValue::Ok));
+            return Ok(id);
+        }
+        Err("ConvoyRename action selected the wrong handler".to_string())
     }
 
     pub async fn execute_action_convoy_abandon(

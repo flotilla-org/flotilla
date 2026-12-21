@@ -16,16 +16,42 @@ buck2 run //flotilla:flotilla-bin-flotillad -- --help
 
 Building needs what the Cargo build needs: rustup (the toolchain comes from
 `rust-toolchain.toml`), `gcc`/`g++` in `/usr/bin`, `python3`, and for `jackstay`'s Linux
-backend the PipeWire headers (`libpipewire-0.3-dev`). Buck fetches crates and Zig itself.
+backend the PipeWire headers (`libpipewire-0.3-dev`). Buck fetches crates, Zig, Slang and
+spirv-cross's source itself. Wheelhouse's native app also needs what `wheelhouse/native/build.sh`
+links: the X11, GL, EGL, FreeType and Wayland development packages (`libx11-dev libxext-dev
+libxrandr-dev libxrender-dev libgl1-mesa-dev libegl1-mesa-dev libwayland-dev wayland-protocols
+libfreetype6-dev` on Ubuntu). A host with those unpacked under a directory rather than installed
+names it with `-c wheelhouse.linux_sysroot=<dir>` (or in `.buckconfig.local`).
+
+On macOS the C toolchain is Xcode's clang through `/usr/bin`; on Windows it is MSVC, which the
+prelude finds with vswhere, and `buck2/fetch-tools.sh` runs from Git Bash. CI builds Wheelhouse
+on both (`buck2.yml`); `//...` there is Linux's. In Git Bash, set `MSYS_NO_PATHCONV=1` before
+running `buck2`: otherwise MSYS rewrites a target such as `//wheelhouse:wheelhouse` as a path
+(`/wheelhouse:wheelhouse`), and Buck refuses it. `cmd` and PowerShell need nothing.
+
+### Windows: symlinks
+
+Buck2 on Windows creates symbolic links (in `buck-out`, for its directory outputs), and has no
+setting that copies instead: its symlink call (`app/buck2_fs/src/symlink.rs`) has no fallback
+and, when Windows refuses for want of the privilege, fails the build within seconds with
+"Perhaps you need to turn on 'Developer Mode' in Windows to enable symlinks". A normal user can
+create symlinks only with **Developer Mode on** (Settings > System > For developers, Windows 10
+1703 or later), which is what we use; an administrator can create them without it, which is why
+GitHub's Windows runners, which run as administrator, never show the failure. Granting the
+user the "Create symbolic links" right (`SeCreateSymbolicLinkPrivilege`, in Local Security
+Policy) also works, but takes administrator rights to grant and a sign-out to take effect.
+Restart the Buck2 daemon (`buck2 kill`) after turning either on.
 
 ## Layout
 
 | Path | What |
 |---|---|
 | `.buckconfig`, `.buckroot`, `.buckversion` | Cells; the prelude pinned to the commit the Buck2 release ships |
-| `toolchains/` | Host C toolchain, rustup's rustc, python, and Zig 0.16.0 as a pinned download |
+| `toolchains/` | Host C toolchain per OS, rustup's rustc, python; Zig 0.16.0 and Slang 2026.21 as pinned downloads per host OS; spirv-cross built from its pinned source |
 | `reindeer.toml`, `third-party/` | Reindeer's output: one rule per third-party crate, fixups under `third-party/fixups/` |
 | `<project>/BUCK` | Generated first-party targets, one package per project |
+| `<project>/targets.bzl` | A project's hand-written targets, which its generated BUCK calls (Wheelhouse's native app, the C headers it links) |
+| `buck2/platforms/` | macOS and Windows platforms, for configuring those graphs from another host |
 | `cleat/ghostty/BUCK` | libghostty-vt built by pinned Zig against pinned package archives, offline |
 | `buck2/` | The generators, the build-script wrapper and the scripts below |
 
@@ -40,6 +66,63 @@ For a package `p` in project `proj`:
 
 Third-party crates are `//third-party:<crate>`; a crate the tree uses at two versions has the
 older ones renamed (`base64-0_22`).
+
+Each first-party target's dependencies are Linux's, macOS's and Windows's, from Cargo's
+`cfg(...)` for each, as a `select()` where they differ. So are its features, from
+`cargo tree --target <triple>`: `cargo metadata` unifies features across every target, which
+gave jackstay `backend-linux` on Windows (#4993).
+
+## Wheelhouse
+
+`wheelhouse/targets.bzl` builds the native app `wheelhouse/native/build.sh` and `build.bat`
+build, beside them (#4944):
+
+| Target | What |
+|---|---|
+| `//wheelhouse:wheelhouse` | the app, debug as the scripts build it, with the Rust crates linked in as libraries |
+| `//wheelhouse:Wheelhouse.app` | macOS: the unsigned bundle (`build.sh bundle`) |
+| `//wheelhouse:wheelhouse-windows` | Windows: `wheelhouse.exe` with Cleat's pinned ConPTY (`//cleat:conpty`, `cleat/tools/conpty.toml`) and `ghostty-vt.dll` beside it |
+| `//wheelhouse:metagen-out`, `:shaders`, `:generated` | metagen's and `tools/generate-shaders.py`'s outputs, and every generated source laid out as `native/src` |
+
+The app compiles the generated sources Buck makes, not the committed copies; CI compares the
+two on Windows, by copying `:generated` over `native/src` and running
+`tools/check-generated.py`. The shaders come from `toolchains//:slang` and
+`toolchains//:spirv-cross`, the versions `tools/generate-shaders.py` pins and checks.
+
+Put the app in `wheelhouse/build/`, where the scripts put theirs: the UI diagnostics run
+`build/wheelhouse` from `wheelhouse/`, and some find their fixtures from there (glyph_raster's
+fonts on Windows). The diagnostics that drive a Cleat daemon (`tools/test-remote-terminal.sh`,
+`tools/test-shared-terminals.sh`) take Cleat from `$WHEELHOUSE_CLEAT_TARGET_DIR/debug/cleat`.
+`buck2.yml` runs these on each OS:
+
+```sh
+# Linux
+buck2 build //wheelhouse:wheelhouse --out wheelhouse/build/wheelhouse
+buck2 build //cleat:cleat-bin-cleat --out /tmp/cleat-target/debug/cleat
+(cd wheelhouse && WHEELHOUSE_CLEAT_TARGET_DIR=/tmp/cleat-target python3 ci/run-ui-diagnostics.py --os linux)
+
+# macOS: as Linux, plus the bundle, signed as native/build.sh signs it
+buck2 build //wheelhouse:Wheelhouse.app --out wheelhouse/build/Wheelhouse.app
+(cd wheelhouse && python3 ci/run-ui-diagnostics.py --os macos)
+```
+
+On Windows, `:wheelhouse-windows` is a directory: `wheelhouse.exe` with `conpty.dll`,
+`OpenConsole.exe` and `ghostty-vt.dll` beside it. `--out` copies its contents into
+`wheelhouse\build\`, over a `native\build.bat` build if there is one:
+
+```bat
+buck2 build //wheelhouse:wheelhouse-windows --out wheelhouse\build
+cd wheelhouse
+python ci/run-windows-checks.py --only jackstay-geometry,ui-diagnostics,ui-diagnostics-preview,conpty-bundled,conpty-inbox
+```
+
+or `native\run_tests.bat` for the UI diagnostics alone. Run them from the console session: they
+open windows.
+
+`buck2/check_windows_graph.py` checks the Windows graph without building it (on Windows the
+host's; elsewhere through `//buck2/platforms`): it fails if a build script would run through an
+`sh_binary`, which the prelude writes as a batch file on Windows, or if jackstay has
+`backend-linux` there (#4993).
 
 ## After changing a Cargo.toml or Cargo.lock
 
@@ -61,7 +144,7 @@ Reindeer cannot place stops it, naming the fixup to add under
 ## Build scripts
 
 Third-party build scripts run as Reindeer's fixups say. First-party build scripts run
-hermetically: `buck2/in-crate.sh` runs each in its crate's directory inside a tree holding only
+hermetically: `buck2/in_crate.py` runs each in its crate's directory inside a tree holding only
 its declared inputs (its crate, plus `BUILDSCRIPT_INPUTS` in `buck2/gen_first_party.py`, such as
 `flotilla/stdlib/image-layers/**`), so `../../stdlib` resolves as under Cargo and an
 undeclared read fails rather than going stale.
@@ -77,9 +160,12 @@ What those scripts read from Git or Cargo under Cargo comes from Buck instead:
 A release built by Buck stamps the commit: `buck2 build -c flotilla.tree_commit=$(git rev-parse HEAD) ...`.
 Changing the stamp reruns only the scripts that read it.
 
-Under Buck no first-party build script runs Cargo or Git. `in-crate.sh` puts a refusing `cargo` and
+Under Buck no first-party build script runs Cargo or Git. `in_crate.py` puts a refusing `cargo` and
 `git` first on the script's `PATH` (and in `CARGO`), and fails the script's run if it called either,
-even when the script would have carried on without the answer. A script that needs another value
+even when the script would have carried on without the answer. On Windows Rust's `Command` finds
+only `.exe` files on `PATH`, so a batch refusal there would never run: Cargo is refused through
+`CARGO` alone, and `GIT_DIR` names no repository, so any Git command fails. It is Python, not a shell script, because on Windows the prelude runs an
+`sh_binary` as a batch file, and cmd.exe cannot read a shell script. A script that needs another value
 from Cargo or Git takes it as a declared input, as those above do.
 
 ## Tests

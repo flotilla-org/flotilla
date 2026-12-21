@@ -228,6 +228,9 @@ pub enum VesselStep {
     /// Its convoy no longer needs it. While the checkouts held for its convoy are live it is not
     /// written, and the launch reads as it did.
     Released,
+    /// Its standing convoy relaunched its crew in place (#4957): it is released at once, and the
+    /// checkouts held for the convoy stay for the work's next launch.
+    Replaced,
 }
 
 /// What changed among the vessels, at any home.

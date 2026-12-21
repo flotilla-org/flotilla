@@ -238,7 +238,7 @@ async fn a_reported_usage_limit_is_recorded_on_the_binding_and_stays_the_credent
     let sessions =
         Home::<AgentSession, flotilla_engine_store::StoreLog>::with_log("alpha", flotilla_engine_store::StoreLog::new(service.store()))
             .expect("sessions");
-    let request = AgentSessionRequest { convoy: Ref::new("convoy-a", "alpha"), role: "coder".into(), vessel: None };
+    let request = AgentSessionRequest { started_by: None, convoy: Ref::new("convoy-a", "alpha"), role: "coder".into(), vessel: None };
     sessions.create("coder-session", request, &MemoryAgentSessionWorld::default(), at(11)).expect("session");
     let observe = |stop: Option<ObservedStop>, now: i64| {
         let edge = Observe { activity: Activity::Idle, cause: "StopFailure".into(), stop };

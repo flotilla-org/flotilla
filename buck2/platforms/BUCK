@@ -1,0 +1,41 @@
+load("@prelude//platforms:defs.bzl", "execution_platform")
+
+# For configuring the macOS and Windows graphs from another host (analysis
+# only): `buck2 cquery --target-platforms //buck2/platforms:macos-arm64 ...`.
+# Builds on those hosts use the host platform.
+platform(
+    name = "macos-arm64",
+    constraint_values = [
+        "prelude//os/constraints:os[macos]",
+        "prelude//cpu/constraints:cpu[arm64]",
+    ],
+    visibility = ["PUBLIC"],
+)
+
+platform(
+    name = "windows-x86_64",
+    constraint_values = [
+        "prelude//os/constraints:os[windows]",
+        "prelude//cpu/constraints:cpu[x86_64]",
+    ],
+    visibility = ["PUBLIC"],
+)
+
+# A Windows execution platform, so that `buck2 cquery
+# -c build.execution_platforms=//buck2/platforms:windows-exec` can configure
+# the Windows graph from another host. Nothing executes on it.
+execution_platform(
+    name = "windows-exec",
+    cpu_configuration = "prelude//cpu:x86_64",
+    os_configuration = "prelude//os:windows",
+    use_windows_path_separators = True,
+    visibility = ["PUBLIC"],
+)
+
+execution_platform(
+    name = "macos-exec",
+    cpu_configuration = "prelude//cpu:arm64",
+    os_configuration = "prelude//os:macos",
+    use_windows_path_separators = False,
+    visibility = ["PUBLIC"],
+)

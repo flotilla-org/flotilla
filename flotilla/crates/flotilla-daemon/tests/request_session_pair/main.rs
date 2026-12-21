@@ -1046,15 +1046,23 @@ fn generated_convoy_admission_is_homed_at_its_projects_home(tc: hegel::TestCase)
             .execute(
                 Command::builder()
                     .action(CommandAction::ConvoyStart {
-                        intent: Box::new(
-                            ConvoyStartIntent::builder()
+                        // A client's own starter never survives (#4959), here or forwarded to
+                        // the home: the host it calls stamps its caller's, and a client has none.
+                        intent: Box::new(ConvoyStartIntent {
+                            started_by: Some(flotilla_protocol::StartedBy {
+                                harness: "claude-code".into(),
+                                thread: "forged".into(),
+                                call: None,
+                                session: "host:elsewhere/convoy:other/role:coder/session:forged".into(),
+                            }),
+                            ..ConvoyStartIntent::builder()
                                 .project_ref("flotilla".to_string())
                                 .name("generated-work".to_string())
                                 .branch("test/generated-work".to_string())
                                 .placement_policy(policy_name)
                                 .auto_attach(flotilla_protocol::ConvoyAutoAttach::Never)
-                                .build(),
-                        ),
+                                .build()
+                        }),
                     })
                     .build(),
             )
@@ -1071,6 +1079,8 @@ fn generated_convoy_admission_is_homed_at_its_projects_home(tc: hegel::TestCase)
             );
         }
         let convoy_name = convoy_record_name(&home.resource_reads(), "generated-work").await;
+        let started = home.resource_reads().keyed::<Convoy>().get("flotilla", &convoy_name).await.expect("the started convoy");
+        assert_eq!(started.spec.started_by, None, "home={home_index}, issuer={issuing_index}: a client's starter is cleared");
         for (index, host) in mesh.hosts.iter().enumerate() {
             if index != home_index {
                 apply_convoy_replica_feed(host, "flotilla", &convoy_name, home.host_name().clone()).await;
@@ -1644,6 +1654,7 @@ async fn in_memory_mutation_preserves_socket_caller_in_status_and_explain() {
                 .build(),
         ),
         host: None,
+        via: None,
     };
     let topology =
         spawn_in_memory_request_topology_stateful_with_caller(Arc::clone(&leader), follower, SurfaceDeclaration { principal_ref }, caller)
@@ -1765,6 +1776,7 @@ async fn artifact_requests_store_body_locally_and_route_envelope_to_convoy_home(
                 .build(),
         ),
         host: None,
+        via: None,
     };
     let state = tempfile::tempdir().expect("blob state");
     let store = Arc::new(TieredBlobStore::new(state.path(), vec![]));
@@ -2013,6 +2025,7 @@ async fn artifact_environment_reference_contract() {
                     .build(),
             ),
             host: None,
+            via: None,
         };
         let state = tempfile::tempdir().expect("blob state");
         let store = Arc::new(TieredBlobStore::new(state.path(), vec![]));
@@ -2096,7 +2109,13 @@ async fn artifact_environment_reference_contract() {
             leader.clone(),
             follower.clone(),
             SurfaceDeclaration::focal_for_namespace(namespace),
-            CommandCaller { principal_ref: PrincipalRef::implicit_for_namespace(namespace), process: None, crew: None, host: None },
+            CommandCaller {
+                principal_ref: PrincipalRef::implicit_for_namespace(namespace),
+                process: None,
+                crew: None,
+                host: None,
+                via: None,
+            },
             store.clone(),
         )
         .await
@@ -2893,6 +2912,7 @@ async fn governor_crew_caller_routes_admission_to_its_projects_home_over_peer_se
                 .build(),
         ),
         host: None,
+        via: None,
     };
     assert_convoy_start_routes_through_peer_session(Some(caller)).await;
 }

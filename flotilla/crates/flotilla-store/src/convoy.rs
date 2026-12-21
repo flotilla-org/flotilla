@@ -42,10 +42,10 @@ pub fn ended_convoys_query() -> crate::StoreQuery {
     }
 }
 
-/// Each named standing role's current generation: its newest live convoy, by the ConvoyEnsure name
-/// the convoy was ensured from. A role with no live generation is absent. Every host reads the same
-/// generations, so the answer needs no status of the ensure's own (#3108).
-pub async fn current_generations(
+/// Each named standing role's open convoy, by the ConvoyEnsure name the convoy was ensured from. A
+/// role with no open convoy is absent. Every host reads the same convoys, so the answer needs no
+/// status of the ensure's own (#3108).
+pub async fn standing_convoys(
     convoys: &dyn crate::kind_ports::KindQueried<flotilla_resources::Convoy>,
     namespace: &str,
     ensures: impl IntoIterator<Item = String>,
@@ -54,21 +54,22 @@ pub async fn current_generations(
     if names.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let rows = convoys.query(namespace, &generations_query(names)).await?;
-    Ok(newest_live_generations(rows.iter().map(|row| &row.object)).into_iter().map(|(ensure, convoy)| (ensure, convoy.clone())).collect())
+    let rows = convoys.query(namespace, &standing_convoys_query(names)).await?;
+    Ok(open_standing_convoys(rows.iter().map(|row| &row.object)).into_iter().map(|(ensure, convoy)| (ensure, convoy.clone())).collect())
 }
 
-/// The live convoys ensured from the named ConvoyEnsures: what [`current_generations`] reads, for
+/// The open convoys ensured from the named ConvoyEnsures: what [`standing_convoys`] reads, for
 /// a reader that folds it into a wider query.
-pub fn generations_query(ensures: Vec<String>) -> crate::StoreQuery {
+pub fn standing_convoys_query(ensures: Vec<String>) -> crate::StoreQuery {
     let mut query = live_convoys_query();
     query.field_values.insert(format!("metadata.annotations.\"{}\"", flotilla_resources::ENSURED_FROM_ANNOTATION), ensures);
     query
 }
 
-/// Each standing role's current generation among `convoys`: its newest live convoy, by the
-/// ConvoyEnsure name it was ensured from.
-pub fn newest_live_generations<'a>(
+/// Each standing role's open convoy among `convoys`, by the ConvoyEnsure name it was ensured from.
+/// A role keeps one convoy and relaunches its crew in it (#4957); where two homes each admitted one
+/// before either read the other's (#4861), the later launch answers until the earlier retires it.
+pub fn open_standing_convoys<'a>(
     convoys: impl IntoIterator<Item = &'a flotilla_resources::ResourceObject<flotilla_resources::Convoy>>,
 ) -> BTreeMap<String, &'a flotilla_resources::ResourceObject<flotilla_resources::Convoy>> {
     let mut current = BTreeMap::<String, &flotilla_resources::ResourceObject<flotilla_resources::Convoy>>::new();

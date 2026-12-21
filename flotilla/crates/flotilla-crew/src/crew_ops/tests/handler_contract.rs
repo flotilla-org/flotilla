@@ -15,6 +15,9 @@ impl CrewActionPort for UnusedSubjects {
     async fn unlink_convoy_subject(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
         panic!("lifecycle handlers must not resolve subject references")
     }
+    async fn rename_convoy(&self, _: &str, _: &str, _: &str, _: &str) -> Result<(), String> {
+        panic!("lifecycle handlers must not rename convoys")
+    }
 }
 
 /// The coder's context in the fixture convoy's vessel.
@@ -61,6 +64,7 @@ async fn direct_crew_contract_caller_refusal_and_lifecycle_result() {
         process: None,
         crew: None,
         host: None,
+        via: None,
     };
     let crew_caller = CommandCaller {
         principal_ref: operator.principal_ref.clone(),
@@ -75,6 +79,7 @@ async fn direct_crew_contract_caller_refusal_and_lifecycle_result() {
                 .build(),
         ),
         host: None,
+        via: None,
     };
     for (id, caller) in [(1, None), (2, Some(crew_caller))] {
         assert_eq!(actions.execute_action_crew_fail(id, &command, &caller).await.unwrap(), id);

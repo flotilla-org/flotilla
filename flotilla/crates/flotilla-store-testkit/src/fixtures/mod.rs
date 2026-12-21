@@ -243,6 +243,8 @@ pub fn object_meta(name: &str, namespace: &str, resource_version: &str) -> Objec
 
 pub fn valid_convoy_spec() -> RealConvoySpec {
     RealConvoySpec {
+        started_by: None,
+        title: None,
         continuation: None,
         subjects: Vec::new(),
         role: String::new(),

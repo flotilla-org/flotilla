@@ -1,5 +1,6 @@
 """Settings and rules the generated first-party BUCK files share."""
 
+load("@prelude//rust:cargo_buildscript.bzl", _prelude_buildscript_run = "buildscript_run")
 load("@prelude//rust:outputs.bzl", "RustcExtraOutputsInfo")
 
 def incremental():
@@ -40,3 +41,15 @@ compile_fail_diagnostics = rule(
     impl = _compile_fail_diagnostics_impl,
     attrs = {"cases": attrs.dict(attrs.string(), attrs.transition_dep(cfg = _compile_fail))},
 )
+
+def buildscript_run(env = {}, **kwargs):
+    """The prelude's buildscript_run, with cc-rs left to find MSVC itself on
+    Windows: the prelude's compiler shims fail there (msvc_tools' wrappers
+    name their paths from the project root, not the script's directory)."""
+    _prelude_buildscript_run(
+        env = select({
+            "DEFAULT": env,
+            "prelude//os:windows": env | {"AR": "", "CC": "", "CXX": ""},
+        }),
+        **kwargs
+    )

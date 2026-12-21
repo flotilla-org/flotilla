@@ -117,9 +117,28 @@ pub struct CommandCaller {
     /// crew named beside it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<CallerHost>,
+    /// The Tender instance a person of the fleet calls through, as the fleet's designation lists
+    /// it for them: the principal is that person (#4981).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<CallerHost>,
 }
 
-/// The calling host, as this host's Tender names the instance a connection came from.
+/// The thread and tool call that started a convoy or a session (#4959), as the resource API and
+/// commands carry it: the harness thread that asked (its `StreamKey`'s harness and thread id), the
+/// tool call within it when one asked, and the starter's AgentSession address. The engine stores
+/// the same shape on Convoy and AgentSession.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct StartedBy {
+    pub harness: String,
+    pub thread: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<String>,
+    /// The starter's AgentSession address.
+    pub session: String,
+}
+
+/// The calling host, or the instance a person calls through, as this host's Tender names the
+/// instance a connection came from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallerHost {
     /// The name this host's Trusted Group gives that instance.
@@ -150,10 +169,22 @@ pub struct CallerCrew {
     pub crew_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_session: Option<String>,
+    /// What this crew records as a starter (#4959), as the host the crew called read it from the
+    /// crew's AgentSession. Only a host forwarding a call on the crew's behalf carries it, since
+    /// the home it calls does not hold the crew's session. Any other caller's is never read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by: Option<crate::StartedBy>,
 }
 
 impl fmt::Display for CommandCaller {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(via) = &self.via {
+            write!(f, "{} via {}", self.principal_ref.name, via.name)?;
+            return match &self.host {
+                Some(host) => write!(f, " from host:{}", host.name),
+                None => Ok(()),
+            };
+        }
         if let Some(host) = &self.host {
             return write!(f, "host:{}", host.name);
         }
@@ -193,10 +224,10 @@ pub use commands::{
     CrewSupervisionAction, DispatchPromiseRequest, EvidenceFreshness, ExplainedAccessDelivery, ExplainedAccountBinding,
     ExplainedAccountProvision, ExplainedArtifact, ExplainedChangeRequest, ExplainedCheckout, ExplainedClone, ExplainedCondition,
     ExplainedCrewDelivery, ExplainedDecisionLedger, ExplainedDeliveredNeed, ExplainedDeliveryRetry, ExplainedFeature, ExplainedHold,
-    ExplainedLeafFiring, ExplainedSettlement, ExplainedSubscription, ExplainedTerminalCondition, ExplainedUnclaimedWork,
+    ExplainedLaunch, ExplainedLeafFiring, ExplainedSettlement, ExplainedSubscription, ExplainedTerminalCondition, ExplainedUnclaimedWork,
     ExplainedUnmetExpectation, IssueSelector, ManifestResolution, PromiseOwner, RepoSelector, ResourceCursor, ResourceJsonResponse,
-    ResourceReadEnvelope, ResourceReadRecord, ResourceRecordProvenance, ResourceRecordType, StallProposedDisposition, StallReason,
-    StepStatus, TurnDeliveryRung,
+    ResourceReadEnvelope, ResourceReadRecord, ResourceRecordProvenance, ResourceRecordType, SessionLogListing, SessionLogPage,
+    SessionLogPart, StallProposedDisposition, StallReason, StepStatus, TurnDeliveryRung,
 };
 pub use delta::{Branch, BranchStatus, Change, DeltaEntry, EntryOp};
 pub use provider_data::{
@@ -483,6 +514,12 @@ pub enum ResponseResult {
 /// Crew identity variables a client may claim in-band ([`Message::Hello`]).
 pub const CREW_CLAIM_VARIABLES: [&str; 6] =
     ["FLOTILLA_NAMESPACE", "FLOTILLA_CONVOY", "FLOTILLA_VESSEL", "FLOTILLA_CREW_ROLE", "FLOTILLA_CREW_ID", "FLOTILLA_TERMINAL_SESSION"];
+
+/// The HTTP header in which a crew's client states its claims in-band (#4967), as a framed
+/// client's Hello does: a JSON object of [`CREW_CLAIM_VARIABLES`] to values. On a forwarded
+/// environment socket the peer process is not the crew's, so these claims alone narrow the crews
+/// placed in the environment to the caller; on a mounted one they must agree with the peer's.
+pub const CREW_CLAIMS_HEADER: &str = "flotilla-crew-claims";
 
 /// The crew claims present in an environment, keeping only nonempty identity variables.
 pub fn crew_claims_from(lookup: impl Fn(&str) -> Option<String>) -> std::collections::BTreeMap<String, String> {

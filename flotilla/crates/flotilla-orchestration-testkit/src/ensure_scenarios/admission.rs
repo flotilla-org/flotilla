@@ -156,7 +156,7 @@ pub async fn ensure_reconciliation_recovers_a_roll_interrupted_after_retirement(
     assert_eq!(recovered.last_failure, None, "no drift: the recovered generation was admitted as declared");
 }
 
-pub async fn explicit_ensure_roll_readmits_current_config_and_retains_the_previous_generation(factory: &dyn EnsureScenarioController) {
+pub async fn explicit_ensure_roll_applies_current_config_in_place(factory: &dyn EnsureScenarioController) {
     let (daemon, reads, _clock, _temp) = standing_ensure_fixture(factory).await;
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("initial admission");
     let ensures = reads.listed::<ConvoyEnsure>();
@@ -165,23 +165,22 @@ pub async fn explicit_ensure_roll_readmits_current_config_and_retains_the_previo
     let mut next = old.spec.clone();
     next.presents_as = Some("project".into());
     ensures.apply("flotilla", ApplyMeta::of(&InputMeta::from(&old.metadata)), next.clone()).await.expect("desired configuration");
-    daemon.roll_convoy_ensure("flotilla", "quartermaster").await.expect("operator rolls drifted ensure");
-    let readmitted = quartermaster(&daemon).await;
-    let next_ref = readmitted.convoy_ref.expect("replacement convoy");
-    assert_ne!(next_ref, old_ref);
-    assert_eq!(readmitted.last_failure, None, "the replacement runs the declared configuration");
-    let previous = reads.listed::<ResourceConvoy>().get("flotilla", &old_ref).await.expect("retained history");
-    assert_eq!(previous.status.expect("terminal history").phase, ConvoyPhase::Abandoned);
-    let replacement = reads.listed::<ResourceConvoy>().get("flotilla", &next_ref).await.expect("replacement");
-    // A generation is its launch's number: ordered per role, not gapless (#3108).
-    assert!(replacement.spec.generation > previous.spec.generation, "the replacement is the newer generation");
-    assert_eq!(replacement.metadata.annotations.get(PRESENTS_AS_ANNOTATION).map(String::as_str), Some("project"));
+    let rolled = daemon.roll_convoy_ensure("flotilla", "quartermaster").await.expect("operator rolls drifted ensure");
+    // The roll relaunches the crew in the role's one convoy (#4957).
+    assert!(rolled.starts_with(&format!("ConvoyEnsure/quartermaster relaunched convoy {old_ref} in place as launch ")), "{rolled}");
+    let rolled_role = quartermaster(&daemon).await;
+    assert_eq!(rolled_role.convoy_ref.as_deref(), Some(old_ref.as_str()), "the role keeps its convoy");
+    assert_eq!(rolled_role.last_failure, None, "the convoy runs the declared configuration");
+    let convoy = reads.listed::<ResourceConvoy>().get("flotilla", &old_ref).await.expect("the rolled convoy");
+    assert!(!convoy.status.as_ref().expect("status").phase.is_terminal(), "the rolled convoy stays open");
+    assert_eq!(convoy.metadata.annotations.get(PRESENTS_AS_ANNOTATION).map(String::as_str), Some("project"));
     assert_eq!(
-        replacement.status.as_ref().and_then(|status| status.ensure_admission.as_ref()).map(|config| config.presents_as.as_deref()),
+        convoy.status.as_ref().and_then(|status| status.ensure_admission.as_ref()).map(|config| config.presents_as.as_deref()),
         Some(Some("project"))
     );
-    daemon.roll_convoy_ensure("flotilla", "quartermaster").await.expect("repeated roll is a no-op without drift");
-    assert_eq!(quartermaster(&daemon).await.convoy_ref.as_deref(), Some(next_ref.as_str()));
+    let again = daemon.roll_convoy_ensure("flotilla", "quartermaster").await.expect("repeated roll is a no-op without drift");
+    assert!(again.contains("no configuration drift"), "{again}");
+    assert_eq!(quartermaster(&daemon).await.convoy_ref.as_deref(), Some(old_ref.as_str()));
     assert!(open_attentions(&daemon).await.is_empty(), "attention cleared");
 }
 
@@ -549,7 +548,7 @@ pub async fn standing_presence_inherits_role_shape_and_delivers_charter_artifact
         .apply(
             "flotilla",
             ApplyMeta::of(&test_meta("fleet")),
-            FleetDesignationSpec { fleet: None, project: "fleet".into(), image_cache: None },
+            FleetDesignationSpec { fleet: None, project: "fleet".into(), image_cache: None, homes: Vec::new(), people: Vec::new() },
         )
         .await
         .expect("fleet designation");

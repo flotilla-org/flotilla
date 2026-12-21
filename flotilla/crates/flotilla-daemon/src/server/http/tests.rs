@@ -996,7 +996,13 @@ async fn designate_fleet(daemon: &Incarnation, fleet: &str) {
         .apply(
             "flotilla",
             flotilla_store::kind_ports::ApplyMeta::named(FLEET_DESIGNATION_NAME),
-            FleetDesignationSpec { fleet: Some(fleet.into()), project: "project-map".into(), image_cache: None },
+            FleetDesignationSpec {
+                fleet: Some(fleet.into()),
+                project: "project-map".into(),
+                image_cache: None,
+                homes: Vec::new(),
+                people: Vec::new(),
+            },
         )
         .await
         .expect("designation");

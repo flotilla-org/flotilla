@@ -65,6 +65,7 @@ pub trait ProjectionsActionPort: Send + Sync {
     async fn message_contacts_internal(
         &self,
         context: &flotilla_protocol::CrewCommandContext,
+        title: Option<&str>,
     ) -> Result<(String, serde_json::Value), String>;
     async fn crew_list_internal(
         &self,
@@ -241,10 +242,12 @@ impl ProjectionsActions<'_> {
                 Ok(card) => Ok(CommandValue::CrewCapabilities { card }),
                 Err(message) => Ok(CommandValue::Error { message }),
             },
-            CommandAction::QueryMessageContacts { context } => match self.port.message_contacts_internal(context).await {
-                Ok((text, book)) => Ok(CommandValue::MessageContacts { text, book }),
-                Err(message) => Ok(CommandValue::Error { message }),
-            },
+            CommandAction::QueryMessageContacts { context, title } => {
+                match self.port.message_contacts_internal(context, title.as_deref()).await {
+                    Ok((text, book)) => Ok(CommandValue::MessageContacts { text, book }),
+                    Err(message) => Ok(CommandValue::Error { message }),
+                }
+            }
             CommandAction::QueryCrewList { context } => match self.port.crew_list_internal(context).await {
                 Ok(v) => Ok(CommandValue::CrewList(Box::new(v))),
                 Err(message) => Ok(CommandValue::Error { message }),

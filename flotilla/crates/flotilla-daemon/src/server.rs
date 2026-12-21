@@ -3,7 +3,6 @@ pub mod change_stream;
 mod client_connection;
 mod environment_connection;
 pub mod environment_sockets;
-mod environment_supervision;
 mod http;
 pub mod remote_commands;
 mod request_dispatch;
@@ -12,7 +11,7 @@ mod tender_callers;
 mod verbs;
 
 pub use http::{HookEndpoint, HookLaunch};
-pub use tender_callers::{main_socket_caller, MainSocketCaller};
+pub use tender_callers::{main_socket_caller, CallerPerson, MainSocketCaller};
 
 use std::{
     os::unix::fs::{MetadataExt, PermissionsExt},
@@ -223,8 +222,11 @@ impl EnvironmentFrontDoor {
     ) -> Self {
         let router = build_remote_command_router(daemon);
         let logins = Arc::new(http::LoginStore::new(daemon.clock_for_scenarios()));
-        let http_router =
-            http::HttpRouter::for_daemon(Arc::clone(daemon), logins, http::ListenerOrigin::default()).with_hooks(hooks).into_router();
+        // Its crews call verbs as themselves (#4967), run through the daemon's command routing.
+        let http_router = http::HttpRouter::for_daemon(Arc::clone(daemon), logins, http::ListenerOrigin::default())
+            .with_hooks(hooks)
+            .with_verb_commands(router.clone())
+            .into_router();
         Self {
             daemon: Arc::clone(daemon),
             router,
@@ -593,12 +595,13 @@ impl DaemonServer {
 
                             let shutdown_request_tx = shutdown_request_tx.clone();
                             connection_tasks.spawn(async move {
-                                let host = match main_socket_caller(&stream, &tender_runtime).await {
-                                    Ok(MainSocketCaller::Local) => None,
-                                    Ok(MainSocketCaller::Host(host)) => Some(host),
+                                let members = crate::fleet_members::FleetMembers::new(Arc::clone(&daemon));
+                                let tender_caller = match main_socket_caller(&stream, &tender_runtime, &members).await {
+                                    Ok(tender_caller) => tender_caller,
                                     Err(reason) => return refuse_main_socket(stream, reason).await,
                                 };
-                                handle_client_with_caller(
+                                // Every span of a Tender caller's connection names who it is.
+                                tender_caller.clone().serving(handle_client_with_caller(
                                     stream,
                                     http_router,
                                     daemon,
@@ -609,8 +612,8 @@ impl DaemonServer {
                                     client_notify,
                                     agent_state_store,
                                     None,
-                                    host,
-                                )
+                                    tender_caller,
+                                ))
                                 .await;
                             });
                         }
@@ -761,7 +764,7 @@ async fn handle_client(
         client_notify,
         agent_state_store,
         environment_context,
-        None,
+        MainSocketCaller::Local,
     )
     .await;
 }
@@ -778,29 +781,34 @@ async fn handle_client_with_caller(
     client_notify: Arc<Notify>,
     agent_state_store: SharedAgentStateStore,
     environment_context: Option<EnvironmentId>,
-    host: Option<flotilla_protocol::CallerHost>,
+    tender_caller: MainSocketCaller,
 ) {
     let Some(first_byte) = read_preface(&mut stream).await else { return };
     if http::is_http_preface(first_byte) {
         // The main socket is a full-trust context (ADR 0065) for this machine's processes; a
-        // per-environment context binds the caller to that environment, and another host's
-        // flotillad arriving through the front door is that host.
-        let caller = move |peer| match (environment_context, host) {
+        // per-environment context binds the caller to that environment, another host's
+        // flotillad arriving through the front door is that host, and a person of the fleet
+        // arriving through it is that person.
+        let caller = move |peer| match (environment_context, tender_caller) {
             (Some(environment), _) => http::CallerAuth::Environment { environment, peer: Some(peer) },
-            (None, Some(host)) => http::CallerAuth::Host(host),
-            (None, None) => http::CallerAuth::Socket(Some(peer)),
+            (None, MainSocketCaller::Host(host)) => http::CallerAuth::Host(host),
+            (None, MainSocketCaller::Person(person)) => http::CallerAuth::Person(person),
+            (None, MainSocketCaller::Local) => http::CallerAuth::Socket(Some(peer)),
         };
         let serving = http::serve_sniffed(stream, first_byte, http_router, caller, shutdown_signal(shutdown_rx.clone()));
         serve_until_drained(serving, shutdown_rx, "main socket").await;
         return;
     }
-    let identity = match host {
-        Some(host) => {
+    let identity = match tender_caller {
+        MainSocketCaller::Host(host) => {
             let principal_ref = flotilla_protocol::PrincipalRef::implicit_for_namespace(daemon.provisioning_namespace().await);
-            let caller = flotilla_protocol::CommandCaller { principal_ref, process: None, crew: None, host: Some(host) };
+            let caller = flotilla_protocol::CommandCaller { principal_ref, process: None, crew: None, host: Some(host), via: None };
             CallerIdentity::Supplied(Some(Box::new(caller)))
         }
-        None => {
+        MainSocketCaller::Person(person) => {
+            CallerIdentity::Supplied(Some(Box::new(person_caller(daemon.provisioning_namespace().await, person))))
+        }
+        MainSocketCaller::Local => {
             let peer = caller::socket_peer_credential(&stream);
             let socket_path = stream.local_addr().ok().and_then(|address| address.as_pathname().map(Path::to_path_buf));
             CallerIdentity::UnixPeer { peer, socket_path }
@@ -930,17 +938,13 @@ impl MainHttp {
         Self(router)
     }
 
-    /// Serves one HTTP connection whose first byte, `first_byte`, has been read, to `host`'s
-    /// flotillad or, with none, to this machine's user.
-    pub async fn serve(
-        &self,
-        stream: tokio::net::UnixStream,
-        first_byte: u8,
-        host: Option<flotilla_protocol::CallerHost>,
-    ) -> std::io::Result<()> {
-        let caller = move |peer| match host {
-            Some(host) => http::CallerAuth::Host(host),
-            None => http::CallerAuth::Socket(Some(peer)),
+    /// Serves one HTTP connection whose first byte, `first_byte`, has been read, to `caller`: another
+    /// host's flotillad, a person of the fleet, or this machine's user.
+    pub async fn serve(&self, stream: tokio::net::UnixStream, first_byte: u8, caller: MainSocketCaller) -> std::io::Result<()> {
+        let caller = move |peer| match caller {
+            MainSocketCaller::Host(host) => http::CallerAuth::Host(host),
+            MainSocketCaller::Person(person) => http::CallerAuth::Person(person),
+            MainSocketCaller::Local => http::CallerAuth::Socket(Some(peer)),
         };
         http::serve_sniffed(stream, first_byte, self.0.clone(), caller, std::future::pending()).await
     }
@@ -974,12 +978,19 @@ pub async fn handle_client_session_with_caller(
     .await;
 }
 
+/// The command caller a person of the fleet is: that person of `namespace`, through their instance.
+pub fn person_caller(namespace: String, person: CallerPerson) -> flotilla_protocol::CommandCaller {
+    let principal_ref = flotilla_protocol::PrincipalRef { namespace, name: person.person };
+    flotilla_protocol::CommandCaller { principal_ref, process: None, crew: None, host: None, via: Some(person.via) }
+}
+
 fn bind_surface_principal(
     surface: &mut flotilla_protocol::SurfaceDeclaration,
     caller: &flotilla_protocol::CommandCaller,
     transport_bound: bool,
 ) {
-    if transport_bound {
+    // A person acts as themselves, whatever principal their client declares.
+    if transport_bound || caller.via.is_some() {
         surface.principal_ref = caller.principal_ref.clone();
     }
 }
@@ -1070,6 +1081,14 @@ async fn handle_client_session_with_identity(
                             Err(error) => Err(format!("CallerIdentityUnavailable: {error}")),
                         };
                         match resolved {
+                            // A contained crew calls verbs as itself (#4967): no framed client
+                            // session, and so no command, reaches the daemon from a crew's container.
+                            Ok(resolution) if resolution.transport_bound => {
+                                let refusal = http::CREW_COMMAND_REFUSAL;
+                                warn!(%refusal, "main socket crew refused");
+                                let _ = session.write(Message::error_response(0, refusal)).await;
+                                return;
+                            }
                             Ok(resolution) => (Some(resolution.caller), resolution.transport_bound),
                             Err(error) => {
                                 warn!(%error, "main socket caller refused");
@@ -1124,6 +1143,7 @@ async fn handle_client_session_with_identity(
                         process: None,
                         crew: None,
                         host: None,
+                        via: None,
                     });
                 ClientConnection::new(
                     daemon,

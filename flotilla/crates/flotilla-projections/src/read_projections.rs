@@ -1400,6 +1400,7 @@ impl ReadProjections<'_> {
         // With the engine holding the convoy, the promises explained are the engine's (#3587 layer 8),
         // with what its log records of them.
         let convoy = flotilla_resources::convoy::engine::recorded_read(self.convoy_engine, convoy_source)?;
+        let launches = standing_launches(self.convoy_engine, convoy_source, &convoy)?;
         // What holds the launch from retiring, read at its home where the engine holds it (#3108).
         let held_by = match convoy.status.as_ref().and_then(|status| status.engine_launch.as_ref()) {
             Some(launch) => {
@@ -1792,12 +1793,10 @@ impl ReadProjections<'_> {
             .cloned()
             .map(|source| ExplainedCrewDelivery {
                 terminal_condition: source.object.status.as_ref().and_then(crate::terminal_health::condition),
+                // #3460, #4795: what keeps a turn from being typed: the screen, or its refusals.
                 obstruction: source.object.status.as_ref().and_then(|status| {
                     let session = status.session_id.as_deref().unwrap_or(&source.object.metadata.name);
-                    status
-                        .attention_obstruction()
-                        .filter(|_| status.phase == flotilla_resources::TerminalSessionPhase::Running)
-                        .map(|obstruction| obstruction.describe(session))
+                    status.delivery_obstruction(session)
                 }),
                 session: source.object.metadata.name,
                 role: source.object.spec.role,
@@ -1938,7 +1937,7 @@ impl ReadProjections<'_> {
                     source: feature.source.as_str().to_owned(),
                 })
                 .collect(),
-
+            launches,
             messages,
             environment_observations: self.environment_observations(&convoy),
             skills: convoy
@@ -2192,7 +2191,7 @@ pub async fn convoy_receiver_evidence(
     // The standing role this convoy is the current generation of: its project's role address is
     // an alias. `convoys` holds the role's live generations.
     let current = convoy.metadata.annotations.get(flotilla_resources::ENSURED_FROM_ANNOTATION).and_then(|ensure| {
-        flotilla_store::newest_live_generations(convoys.iter().map(|source| &source.object))
+        flotilla_store::open_standing_convoys(convoys.iter().map(|source| &source.object))
             .remove(ensure)
             .filter(|generation| generation.metadata.name == convoy.metadata.name)
     });
@@ -2460,6 +2459,37 @@ pub async fn message_views(
         });
     }
     Ok(views)
+}
+
+/// A standing convoy's crew launches as `convoy explain` lists them (#4957): its admission's
+/// first launch of each work, then each relaunch in place its log records. None for a finite
+/// convoy's.
+fn standing_launches(
+    engine: &flotilla_resources::convoy::engine::EngineConvoyPath,
+    source: &ReadResourceObject<flotilla_resources::Convoy>,
+    convoy: &ResourceObject<flotilla_resources::Convoy>,
+) -> Result<Vec<flotilla_protocol::ExplainedLaunch>, String> {
+    if !flotilla_resources::convoy::reconcile::is_ensured(convoy) {
+        return Ok(Vec::new());
+    }
+    let home = match &source.provenance {
+        ResourceProvenance::Replica { origin_root, .. } => Some(origin_root.as_str()),
+        ResourceProvenance::Local => None,
+    };
+    let works = convoy.status.as_ref().and_then(|status| status.workflow_snapshot.as_ref()).map(|snapshot| &snapshot.vessels);
+    let admitted = flotilla_protocol::ExplainedLaunch {
+        launches: works.into_iter().flatten().map(|vessel| flotilla_resources::relaunches::launch_name(&vessel.name, 1)).collect(),
+        at: convoy.metadata.creation_timestamp,
+        why: "admitted".into(),
+        reason: None,
+    };
+    let relaunches = engine.relaunches(&source.object, home)?.into_iter().map(|relaunch| flotilla_protocol::ExplainedLaunch {
+        launches: relaunch.launches,
+        at: relaunch.at,
+        why: relaunch.cause.as_str().into(),
+        reason: Some(relaunch.reason).filter(|reason| !reason.is_empty()),
+    });
+    Ok(std::iter::once(admitted).chain(relaunches).collect())
 }
 
 /// The record name a change-request record's spec addresses, resolving a

@@ -186,7 +186,7 @@ impl TerminalControllerRuntime {
             (self.state.daemon.lifecycle_reads(), record.to_owned(), spec.role.clone(), spec.vessel_ref.map(str::to_owned));
         let now = flotilla_schema::Timestamp::from_datetime(&now);
         let observe = move || {
-            sessions.ensure_crew(&name, reads.vessels()?, vessel.as_deref(), &role, now)?;
+            sessions.ensure_crew(&name, reads.as_ref(), vessel.as_deref(), &role, now)?;
             sessions.observe_screen(&name, activity, now)
         };
         match tokio::task::spawn_blocking(flotilla_schema::reads::carry(observe)).await {
@@ -587,7 +587,7 @@ impl TerminalControllerRuntime {
                 credential_env.retain(|(key, _)| key != "FLOTILLA_CREW_ID");
                 credential_env.push(("FLOTILLA_CREW_ID".to_string(), crew_id));
                 // Its AgentSession is named as the launch, as its earlier launches' were.
-                let resume = super::earlier_thread(&self.state.daemon, &requirement.adapter, TUI_SHAPE, launch).await;
+                let resume = super::earlier_thread(&self.state.daemon, &requirement.adapter, TUI_SHAPE, launch, &context.vessel_ref).await;
                 let plan = adapter.launch(&AgentLaunchRequest {
                     role: spec.role.clone(),
                     model: requirement.model.clone(),

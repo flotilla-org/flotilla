@@ -78,7 +78,7 @@ pub(crate) async fn record_agent_session(
     }
     let now = flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now());
     tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
-        sessions.ensure_crew(&name, reads.vessels()?, launch.vessel.as_deref(), &launch.role, now)?;
+        sessions.ensure_crew(&name, reads.as_ref(), launch.vessel.as_deref(), &launch.role, now)?;
         if let Some((harness, thread)) = identify {
             sessions.identify(&name, &harness, &thread, now)?;
         }

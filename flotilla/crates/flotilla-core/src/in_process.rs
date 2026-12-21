@@ -678,6 +678,45 @@ pub trait HeldBlobs: Send + Sync {
     async fn held(&self, digest: &str) -> Result<Option<Vec<u8>>, String>;
 }
 
+/// The session logs shipped to the fleet's stores, and the turns of a seat's conversation (#4960,
+/// #4971): the runtime's, which holds the stores and follows the crews it runs.
+#[async_trait]
+pub trait SessionLogReads: Send + Sync {
+    /// The threads the stores hold; with `convoy`, only those its sessions ran.
+    async fn list(&self, convoy: Option<&str>) -> Result<Vec<flotilla_protocol::SessionLogListing>, String>;
+    /// A page of `harness`'s thread `thread` from cursor `from`; with `convoy`, only a thread its
+    /// sessions ran.
+    async fn read(
+        &self,
+        harness: &str,
+        thread: &str,
+        from: Option<&str>,
+        convoy: Option<&str>,
+    ) -> Result<flotilla_protocol::SessionLogPage, String>;
+    /// The last `count` turns of the conversation seat `role` of convoy `convoy` holds: its newest
+    /// identified session's thread, from the live thread while its crew runs here, else from the
+    /// shipped log. None when no session of the seat names a thread.
+    async fn recent_turns(&self, convoy: &str, role: &str, count: usize) -> Result<Option<RecentTurns>, String>;
+}
+
+/// The last turns of a seat's conversation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecentTurns {
+    pub harness: String,
+    pub thread: String,
+    /// Read from the live thread, not the shipped log.
+    pub live: bool,
+    pub turns: Vec<RecentTurn>,
+}
+
+/// One turn: who spoke (`user` or `assistant`), what they said, and when, as the harness wrote it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecentTurn {
+    pub speaker: String,
+    pub text: String,
+    pub at: Option<String>,
+}
+
 /// How long a convoy start waits for its project's home: to be reached, and once reached, to hear
 /// from the homes it links. A start whose home is not reached within it is refused, saying so.
 pub const START_HOME_WAIT: Duration = Duration::from_secs(300);
@@ -744,8 +783,12 @@ pub struct InProcessDaemon {
     owners: Arc<dyn flotilla_resources::ownership::Owners>,
     /// The way to another home, once the runtime installs it.
     owner_calls: std::sync::OnceLock<Arc<dyn crate::owner_calls::OwnerCalls>>,
+    /// The fleet `daemon.toml` names, once the runtime reads it (#4980).
+    fleet_name: std::sync::OnceLock<String>,
     /// The blobs this host holds, read for another host, once the runtime installs its store.
     held_blobs: std::sync::OnceLock<Arc<dyn HeldBlobs>>,
+    /// The shipped session logs and the seats' turns, once the runtime installs its reader.
+    session_logs: std::sync::OnceLock<Arc<dyn SessionLogReads>>,
     /// What admits a message at its receiver's home; the crew refers to it weakly.
     message_publisher: std::sync::OnceLock<Arc<dyn flotilla_crew::leaf_engine::ResourceIntentPublisher>>,
     /// The engine's provisioning readings (#3629 layer 4), installed with the decided store's
@@ -936,6 +979,40 @@ impl ConvoyEnsureAdmission for InProcessDaemon {
         annotations: BTreeMap<String, String>,
     ) -> Result<String, String> {
         self.admission.admit_ensured_convoy(namespace, ensure, admission, annotations).await
+    }
+    async fn roll(
+        &self,
+        namespace: &str,
+        ensure: &ResourceObject<ConvoyEnsure>,
+        convoy: &str,
+        admission: PreparedConvoyAdmission,
+        annotations: BTreeMap<String, String>,
+        changes: &str,
+    ) -> Result<Vec<String>, String> {
+        self.admission.roll_ensured_convoy(namespace, ensure, convoy, admission, annotations, changes).await
+    }
+    async fn relaunch(
+        &self,
+        convoy: &ResourceObject<ResourceConvoy>,
+        works: &[String],
+        cause: flotilla_resources::convoy::engine::RelaunchCause,
+        reason: &str,
+    ) -> Result<Vec<String>, String> {
+        let engine = flotilla_resources::convoy::engine::deciding(&self.convoy_engine_path, convoy)
+            .ok_or_else(|| format!("convoy `{}` is not held at this home", convoy.metadata.name))?;
+        engine.relaunch(convoy, works, cause, reason, None).await
+    }
+    async fn crew_launches(
+        &self,
+        convoy: &ResourceObject<ResourceConvoy>,
+    ) -> Result<Vec<flotilla_resources::relaunches::CrewLaunch>, String> {
+        let (reads, name) = (self.lifecycle_reads(), convoy.metadata.name.clone());
+        tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
+            flotilla_resources::relaunches::crew_launches(&*reads, &name, None)
+        }))
+        .await
+        .map_err(|error| error.to_string())?
+        .map(Option::unwrap_or_default)
     }
 }
 
@@ -1594,6 +1671,7 @@ impl InProcessDaemon {
                     repositories: resource_reads.keyed(),
                     forges: resource_reads.queried(),
                     change_requests: resource_reads.queried(),
+                    artifacts: resource_reads.queried(),
                     fulfilment_kinds: resource_reads.keyed(),
                     attentions: Arc::clone(&attentions) as Arc<dyn flotilla_resources::attentions::Attentions>,
                 })
@@ -1706,7 +1784,9 @@ impl InProcessDaemon {
             owners: Arc::clone(&engine.owners) as Arc<dyn flotilla_resources::ownership::Owners>,
             message_publisher: std::sync::OnceLock::new(),
             owner_calls: std::sync::OnceLock::new(),
+            fleet_name: std::sync::OnceLock::new(),
             held_blobs: std::sync::OnceLock::new(),
+            session_logs: std::sync::OnceLock::new(),
             change_stream_rounds: Default::default(),
             lifecycle_reads: Arc::clone(&lifecycle_reads),
             accounts,
@@ -2992,6 +3072,7 @@ impl InProcessDaemon {
         let (namespace, name) = match action {
             flotilla_protocol::CommandAction::ConvoyLink { namespace, name, .. }
             | flotilla_protocol::CommandAction::ConvoyUnlink { namespace, name, .. }
+            | flotilla_protocol::CommandAction::ConvoyRename { namespace, name, .. }
             | flotilla_protocol::CommandAction::ConvoyAbandon { namespace, name, .. }
             | flotilla_protocol::CommandAction::ConvoyRebind { namespace, name, .. }
             | flotilla_protocol::CommandAction::ConvoyResume { namespace, name, .. }
@@ -3011,7 +3092,7 @@ impl InProcessDaemon {
             | CommandAction::CrewFail { context, .. }
             | flotilla_protocol::CommandAction::CrewStall { context, .. }
             | flotilla_protocol::CommandAction::CrewHandoff { context, .. }
-            | flotilla_protocol::CommandAction::QueryMessageContacts { context }
+            | flotilla_protocol::CommandAction::QueryMessageContacts { context, .. }
             | flotilla_protocol::CommandAction::QueryCrewList { context } => {
                 let namespace = context.namespace.clone().unwrap_or(self.provisioning_namespace().await);
                 let name = context.convoy.as_deref().ok_or_else(|| "crew command was not resolved to a convoy".to_string())?;
@@ -3038,10 +3119,24 @@ impl InProcessDaemon {
         let typed = flotilla_store::ConvoyName::parse(name);
         let placed = typed.placed_among(&identities)?;
         let selected = flotilla_store::ConvoyName { project: placed.as_deref(), name: typed.name }.select_indices(&identities)?;
+        let homes_of = |selected: &[usize]| {
+            let mut hosts = selected.iter().filter_map(|index| candidates[*index].resource.host.clone()).collect::<Vec<_>>();
+            hosts.sort();
+            hosts.dedup();
+            hosts
+        };
+        // Two homes number their launches apart, so an ended launch at one may share its name with
+        // the open launch at another: a standing role keeps its convoy while a superseded namesake
+        // ended (#4861, #4957). The open one answers to the name.
+        let mut selected = selected;
+        if homes_of(&selected).len() > 1 {
+            let open: Vec<usize> = selected.iter().copied().filter(|index| !identities[*index].terminal).collect();
+            if homes_of(&open).len() == 1 {
+                selected = open;
+            }
+        }
         let record_name = selected.first().map(|index| candidates[*index].resource.name.clone()).unwrap_or_else(|| name.to_string());
-        let mut hosts = selected.into_iter().filter_map(|index| candidates[index].resource.host.clone()).collect::<Vec<_>>();
-        hosts.sort();
-        hosts.dedup();
+        let hosts = homes_of(&selected);
 
         let home = match hosts.as_slice() {
             [] => return Ok(None),
@@ -3061,12 +3156,14 @@ impl InProcessDaemon {
             }
         };
 
-        // The record's home is the origin of the replica this host holds.
-        let replica =
-            self.keyed::<ResourceConvoy>().get_read(&namespace, &record_name).await.ok().and_then(|source| match source.provenance {
+        // The record's home is the origin of the replica this host holds; this host may hold an
+        // ended namesake of its own beside it.
+        let replica = self.keyed::<ResourceConvoy>().get_all(&namespace, &record_name).await.ok().and_then(|sources| {
+            sources.into_iter().find_map(|source| match source.provenance {
                 flotilla_resources::ResourceProvenance::Replica { origin_root, last_synced_at } => Some((origin_root, last_synced_at)),
                 flotilla_resources::ResourceProvenance::Local => None,
-            });
+            })
+        });
         let Some((node_id, last_seen_at)) = replica else {
             return Err(convoy_home_unreachable_message(&namespace, &record_name, &home, None, "this host holds no replica of it"));
         };
@@ -3575,6 +3672,66 @@ impl InProcessDaemon {
         flotilla_resources::convoy::engine::deciding(&self.convoy_engine_path, &convoy)
             .ok_or_else(|| format!("convoy `{convoy_name}` is not held at this home"))?
             .unlink(&convoy, &subject, "operator")
+            .await
+    }
+
+    /// `command` with the convoy start's starter as its caller makes it (#4959): a crew's own
+    /// session and thread; cleared for anyone else, whose start records none. A host forwarding
+    /// the command is trusted: the intent's starter, which the router at the host the caller
+    /// called stamped before forwarding a command, else the starter that host read for the crew it
+    /// acts for ([`Self::on_behalf_of`]), as a forwarded verb carries it. A client's own
+    /// `started_by` never survives: the host it calls clears it.
+    pub async fn with_starter(&self, mut command: Command, caller: Option<&flotilla_protocol::CommandCaller>) -> Command {
+        let CommandAction::ConvoyStart { intent } = &mut command.action else { return command };
+        intent.started_by = match caller {
+            Some(caller) if caller.host.is_some() => {
+                intent.started_by.take().or_else(|| caller.crew.as_ref().and_then(|crew| crew.started_by.clone()))
+            }
+            Some(flotilla_protocol::CommandCaller { crew: Some(crew), .. }) => self.starter(&crew.crew_id).await,
+            _ => None,
+        };
+        command
+    }
+
+    /// `caller` as a call this host forwards on its behalf names it (#4959): a crew this host
+    /// authenticated carries the starter read from its session here, since the home called does
+    /// not hold it. A host's caller, forwarded on, keeps what that host read.
+    pub async fn on_behalf_of(&self, caller: &flotilla_protocol::CommandCaller) -> flotilla_protocol::CommandCaller {
+        let mut caller = caller.clone();
+        if caller.host.is_none() {
+            if let Some(crew) = caller.crew.as_mut() {
+                crew.started_by = self.starter(&crew.crew_id).await;
+            }
+        }
+        caller
+    }
+
+    /// What crew session `crew_id` records as a starter: none when it is not identified yet, or
+    /// its record does not read.
+    async fn starter(&self, crew_id: &str) -> Option<flotilla_protocol::StartedBy> {
+        let (sessions, name) = (Arc::clone(self.message_primitives().sessions()), crew_id.to_owned());
+        // A store read: off the async workers.
+        let read = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || sessions.as_starter(&name))).await;
+        match read {
+            Ok(Ok(starter)) => starter.as_ref().map(flotilla_engine_convoys::convoy_map::old_started_by),
+            Ok(Err(error)) => {
+                warn!(crew = %crew_id, %error, "the starting crew's session did not read; the convoy records no starter");
+                None
+            }
+            Err(error) => {
+                warn!(crew = %crew_id, %error, "reading the starting crew's session did not finish");
+                None
+            }
+        }
+    }
+
+    /// Renames convoy `convoy_name` in place, on behalf of `principal` (#4959): an empty `title`
+    /// removes its title. Renaming to the title it has changes nothing.
+    pub async fn rename_convoy(&self, namespace: &str, convoy_name: &str, title: &str, principal: &str) -> Result<(), String> {
+        let convoy = self.keyed::<ResourceConvoy>().get(namespace, convoy_name).await.map_err(|error| error.to_string())?;
+        flotilla_resources::convoy::engine::deciding(&self.convoy_engine_path, &convoy)
+            .ok_or_else(|| format!("convoy `{convoy_name}` is not held at this home"))?
+            .rename(&convoy, title, principal)
             .await
     }
 
@@ -5175,6 +5332,35 @@ impl InProcessDaemon {
         home.to_owned()
     }
 
+    /// Installs the session-log reader; the first install stands.
+    pub fn install_session_logs(&self, reads: Arc<dyn SessionLogReads>) {
+        let _ = self.session_logs.set(reads);
+    }
+
+    /// The session-log reader, once the runtime has installed it.
+    pub fn session_logs(&self) -> Result<&Arc<dyn SessionLogReads>, String> {
+        self.session_logs.get().ok_or_else(|| "session logs are not read on this host: its runtime is not running".to_owned())
+    }
+
+    /// A session-log query's answer; a refusal is its value's error.
+    async fn session_log_query(&self, action: &CommandAction) -> Option<CommandValue> {
+        let answered = match action {
+            CommandAction::QuerySessionLogs { convoy } => match self.session_logs() {
+                Ok(reads) => reads.list(convoy.as_deref()).await.map(|streams| CommandValue::SessionLogs { streams }),
+                Err(error) => Err(error),
+            },
+            CommandAction::QuerySessionLog { harness, thread, from, convoy } => match self.session_logs() {
+                Ok(reads) => reads
+                    .read(harness, thread, from.as_deref(), convoy.as_deref())
+                    .await
+                    .map(|page| CommandValue::SessionLog(Box::new(page))),
+                Err(error) => Err(error),
+            },
+            _ => return None,
+        };
+        Some(answered.unwrap_or_else(|message| CommandValue::Error { message }))
+    }
+
     /// Installs the blobs this host holds; the first install stands.
     pub fn install_held_blobs(&self, blobs: Arc<dyn HeldBlobs>) {
         let _ = self.held_blobs.set(blobs);
@@ -5190,6 +5376,17 @@ impl InProcessDaemon {
     pub fn install_owner_calls(&self, calls: Arc<dyn crate::owner_calls::OwnerCalls>) -> Result<(), String> {
         self.owner_calls.set(Arc::clone(&calls)).map_err(|_| "the way to other homes is already installed".to_owned())?;
         self.message_primitives().install_delivery(Arc::new(crate::owner_calls::CallDelivery(calls)))
+    }
+
+    /// Names the fleet this host belongs to, as `daemon.toml` does (#4980). It is named once.
+    pub fn set_fleet_name(&self, fleet: String) -> Result<(), String> {
+        self.fleet_name.set(fleet).map_err(|_| "this host's fleet is already named".to_owned())
+    }
+
+    /// The fleet this host belongs to, once named: what its calls to other hosts state, and what
+    /// it requires of theirs.
+    pub fn fleet_name(&self) -> Option<&str> {
+        self.fleet_name.get().map(String::as_str)
     }
 
     /// The way to other homes, once installed.
@@ -5475,7 +5672,7 @@ impl InProcessDaemon {
             ..flotilla_store::live_convoys_query()
         };
         let convoys = self.listed::<ResourceConvoy>().query(namespace, &query).await.map_err(|error| error.to_string())?;
-        let generations = flotilla_store::newest_live_generations(convoys.iter().map(|source| &source.object));
+        let generations = flotilla_store::open_standing_convoys(convoys.iter().map(|source| &source.object));
         let mut holders = generations.values();
         let Some(holder) = holders.next() else { return Ok(None) };
         if holders.next().is_some() {
@@ -5541,8 +5738,13 @@ impl InProcessDaemon {
     }
 
     pub async fn execute_for_principal(&self, command: Command, principal_ref: Option<PrincipalRef>) -> Result<u64, String> {
-        let caller =
-            principal_ref.map(|principal_ref| flotilla_protocol::CommandCaller { principal_ref, process: None, crew: None, host: None });
+        let caller = principal_ref.map(|principal_ref| flotilla_protocol::CommandCaller {
+            principal_ref,
+            process: None,
+            crew: None,
+            host: None,
+            via: None,
+        });
         self.execute_for_caller(command, caller).await
     }
 
@@ -5664,6 +5866,17 @@ impl InProcessDaemon {
         namespace: &str,
         document: serde_json::Value,
     ) -> Result<flotilla_read_surface::DynamicResourceObject, ResourceError> {
+        if document.get("kind").and_then(serde_json::Value::as_str) == Some("FleetDesignation") {
+            // A home of one fleet holds no designation of another, so none federates to its
+            // fleet's other hosts (#4980).
+            if let (Some(own), Some(named)) = (self.fleet_name(), document.pointer("/spec/fleet").and_then(serde_json::Value::as_str)) {
+                if named != own {
+                    return Err(ResourceError::invalid(format!(
+                        "this FleetDesignation names fleet `{named}`, and this host's fleet is `{own}`: a host holds only its own fleet's designation"
+                    )));
+                }
+            }
+        }
         if document.get("kind").and_then(serde_json::Value::as_str) != Some("Message") {
             flotilla_store::refuse_unknown_resource_fields(&document)?;
             return self.resource_reads.apply(namespace, document).await;
@@ -5761,6 +5974,7 @@ impl InProcessDaemon {
             }
             CommandAction::ConvoyLink { .. } => Box::pin(crew.execute_action_convoy_link(id, command)).await,
             CommandAction::ConvoyUnlink { .. } => Box::pin(crew.execute_action_convoy_unlink(id, command)).await,
+            CommandAction::ConvoyRename { .. } => Box::pin(crew.execute_action_convoy_rename(id, command, caller)).await,
             CommandAction::ConvoyAbandon { .. } => {
                 Box::pin(crew.execute_action_convoy_abandon(id, command, caller, dispatching_principal_ref)).await
             }
@@ -5886,11 +6100,13 @@ impl InProcessDaemon {
             | CommandAction::CrewSupervise { .. }
             | CommandAction::ConvoyLink { .. }
             | CommandAction::ConvoyUnlink { .. }
+            | CommandAction::ConvoyRename { .. }
             | CommandAction::ConvoyAbandon { .. }
             | CommandAction::ConvoyWorkForceComplete { .. }
             | CommandAction::ConvoyPromiseVerdict { .. } => return self.accept_crew_action(id, command, caller, dispatching_principal_ref),
             CommandAction::ConvoyStart { .. } => {
-                return boxed_action!(admission.execute_action_convoy_start(id, &command, &dispatching_principal_ref))
+                let command = self.with_starter(command, caller.as_ref()).await;
+                return boxed_action!(admission.execute_action_convoy_start(id, &command, &dispatching_principal_ref));
             }
             CommandAction::ConvoyRebind { .. } => return boxed_action!(admission.execute_action_convoy_rebind(id, &command)),
             CommandAction::ConvoyCreate { .. } => {
@@ -6080,6 +6296,9 @@ impl DaemonHandle for InProcessDaemon {
     }
 
     async fn execute_query(&self, command: Command, _session_id: uuid::Uuid) -> Result<CommandValue, String> {
+        if let Some(answer) = self.session_log_query(&command.action).await {
+            return Ok(answer);
+        }
         self.projections_actions().execute_query(command).await
     }
 
@@ -6192,6 +6411,10 @@ impl crew_actions::CrewActionPort for InProcessDaemon {
     async fn unlink_convoy_subject(&self, namespace: &str, convoy_name: &str, reference: &str) -> Result<(), String> {
         InProcessDaemon::unlink_convoy_subject(self, namespace, convoy_name, reference).await
     }
+
+    async fn rename_convoy(&self, namespace: &str, convoy_name: &str, title: &str, principal: &str) -> Result<(), String> {
+        InProcessDaemon::rename_convoy(self, namespace, convoy_name, title, principal).await
+    }
 }
 
 #[async_trait]
@@ -6205,8 +6428,9 @@ impl projections_actions::ProjectionsActionPort for InProcessDaemon {
     async fn message_contacts_internal(
         &self,
         context: &flotilla_protocol::CrewCommandContext,
+        title: Option<&str>,
     ) -> Result<(String, serde_json::Value), String> {
-        let book = self.crew.message_contacts_internal(context, &crew_catalog(&self.resource_reads)).await?;
+        let book = self.crew.message_contacts_internal(context, &crew_catalog(&self.resource_reads), title).await?;
         Ok((book.render(), serde_json::to_value(book).map_err(|error| error.to_string())?))
     }
     async fn crew_list_internal(

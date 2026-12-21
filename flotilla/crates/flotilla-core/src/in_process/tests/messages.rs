@@ -415,3 +415,76 @@ async fn engine_conditions_read_this_homes_observations_as_fresh() {
     assert_eq!(primitives.conditions().value("flotilla", &condition).await.expect("value"), ThreeValue::True);
     assert_eq!(primitives.observation_staleness(), daemon.crew.message_observation_staleness(), "the observers' windows");
 }
+
+/// A daemon over a fresh config directory, with its machine identity named `machine`.
+async fn named_daemon(temp: &tempfile::TempDir, machine: &str) -> Arc<InProcessDaemon> {
+    std::fs::write(temp.path().join("daemon.toml"), format!("machine_id = \"{machine}\"\n")).expect("machine identity");
+    InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), fake_discovery(false), HostName::new(machine)).await
+}
+
+/// A convoy start with no starter.
+fn start() -> flotilla_protocol::Command {
+    let intent = flotilla_protocol::ConvoyStartIntent::builder()
+        .project_ref("flotilla".into())
+        .name("child".into())
+        .branch("test/child".into())
+        .placement_policy("anywhere".into())
+        .build();
+    flotilla_protocol::Command::builder().action(CommandAction::ConvoyStart { intent: Box::new(intent) }).build()
+}
+
+fn started_by(command: &flotilla_protocol::Command) -> Option<flotilla_protocol::StartedBy> {
+    let CommandAction::ConvoyStart { intent } = &command.action else { panic!("a start: {command:?}") };
+    intent.started_by.clone()
+}
+
+// Behaviour (#4959): a start a crew asks for on one host and the host forwards whole to the
+// project's home, as the verb route forwards `convoy.start`, records the crew's session there,
+// though the home does not hold it. The calling host reads the crew's session into the caller
+// it forwards; the home takes that starter only from a host. A crew calling the home itself
+// cannot name its own, and a crew whose session the calling host does not hold records none.
+#[tokio::test(start_paused = true)]
+async fn a_forwarded_crew_caller_carries_the_starter_its_host_read() {
+    use flotilla_protocol::{CallerCrew, CallerHost, CommandCaller, PrincipalRef};
+    let (calling_dir, home_dir) = (tempfile::tempdir().expect("config"), tempfile::tempdir().expect("config"));
+    let (calling, home) = (named_daemon(&calling_dir, "calling").await, named_daemon(&home_dir, "home").await);
+    let primitives = calling.message_primitives();
+    let sessions = primitives.sessions();
+    let at = flotilla_schema::Timestamp(0);
+    sessions.ensure("governor#1", flotilla_engine_messages_testkit::agent_session_request(), at).expect("the crew's session");
+    sessions.identify("governor#1", "claude-code", "thread-1", at).expect("identified");
+    let crew = |crew_id: &str| CommandCaller {
+        principal_ref: PrincipalRef { namespace: "flotilla".into(), name: "crew".into() },
+        process: None,
+        crew: Some(
+            CallerCrew::builder()
+                .namespace("flotilla".into())
+                .convoy("governor".into())
+                .vessel("work".into())
+                .role("governor".into())
+                .crew_id(crew_id.into())
+                .build(),
+        ),
+        host: None,
+        via: None,
+    };
+    let forwarded = |caller: CommandCaller| CommandCaller {
+        host: Some(CallerHost { name: "calling".into(), instance: "calling-instance".into() }),
+        ..caller
+    };
+
+    let on_behalf_of = calling.on_behalf_of(&crew("governor#1")).await;
+    let read = on_behalf_of.crew.as_ref().and_then(|crew| crew.started_by.clone()).expect("the calling host read the crew's session");
+    assert_eq!((read.harness.as_str(), read.thread.as_str()), ("claude-code", "thread-1"));
+    let recorded = home.with_starter(start(), Some(&forwarded(on_behalf_of.clone()))).await;
+    assert_eq!(started_by(&recorded), Some(read.clone()), "the home records the starter the calling host read");
+
+    assert_eq!(started_by(&home.with_starter(start(), Some(&on_behalf_of)).await), None, "a crew's own claim is not taken");
+    let unheld = calling.on_behalf_of(&crew("unknown#1")).await;
+    assert_eq!(started_by(&home.with_starter(start(), Some(&forwarded(unheld))).await), None, "no session held, no starter");
+    // A host's caller, forwarded on, keeps what that host read: this host does not hold its session.
+    let mut relayed = forwarded(crew("unknown#1"));
+    relayed.crew.as_mut().expect("crew").started_by = Some(read.clone());
+    let relayed = calling.on_behalf_of(&relayed).await;
+    assert_eq!(relayed.crew.and_then(|crew| crew.started_by), Some(read), "a host's read is kept");
+}

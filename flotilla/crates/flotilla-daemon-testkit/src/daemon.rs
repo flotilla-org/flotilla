@@ -13,6 +13,7 @@
 //! - the environment vendor, through [`TestDaemon::vendor`];
 //! - real forges, when `.forges(..)` installs the GitHub and Forgejo
 //!   providers behind a test's transports;
+//! - ntfy, when `.http(..)` stands in for the service `[[notify.ntfy]]` pushes are published to;
 //! - the daemon process, through [`TestDaemon::restart`] over the same store,
 //!   while vendor backings and running crews survive;
 //! - another daemon, through [`TestDaemon::link`], each calling and following the other through
@@ -107,6 +108,7 @@ struct Composition {
     clock: Arc<dyn Clock>,
     resync: Duration,
     forges: Option<ForgeTransport>,
+    http: Option<Arc<dyn HttpClient>>,
     host_direct: bool,
     fearnought: bool,
     tender: Option<Arc<TestTender>>,
@@ -169,6 +171,8 @@ impl TestDaemon {
         /// as on a host with `gh` and forge credentials. The dummy fleet makes
         /// them read-only, as it does on such a host.
         forges: Option<ForgeTransport>,
+        /// The HTTP client `[[notify.ntfy]]` pushes are published through: a stand-in for ntfy.
+        http: Option<Arc<dyn HttpClient>>,
         /// Run the dummy fleet's terminal pool, agent and VCS on the host itself, so crews can be
         /// placed on its host-direct kind. Such a host has no container vendor.
         #[builder(default)]
@@ -201,6 +205,7 @@ impl TestDaemon {
             clock: Arc::new(SystemClock),
             resync,
             forges,
+            http,
             host_direct,
             fearnought,
             tender: match tender_of {
@@ -249,14 +254,15 @@ fn assert_virtual_time() {
     );
 }
 
-/// `daemon.toml`: `settings`, with the harness's host name unless it names
-/// one, then the dummy fleet's sections.
+/// `daemon.toml`: `settings`, with the harness's host name and the dummy fleet's
+/// `lab` fleet unless it names them, then the dummy fleet's sections.
 fn daemon_toml(settings: &str, agent: &str, environment: &str, change_request: &str, terminal: &str, vcs: &str) -> String {
     let table = |section: &str, lines: &str| -> toml::Table { lines.parse().unwrap_or_else(|error| panic!("{section}: {error}")) };
     let mut document = table("settings", settings);
     let host = document.get("host_name").and_then(toml::Value::as_str).unwrap_or("dummy-load").to_string();
     document.entry("host_name").or_insert_with(|| host.clone().into());
     document.entry("machine_id").or_insert_with(|| host.into());
+    document.entry("fleet").or_insert_with(|| "lab".into());
     let mut agent = table("agent", agent);
     agent.entry("long_runner_turns").or_insert_with(|| i64::from(LONG_RUNNER_TURNS).into());
     let mut dummy_fleet = toml::Table::new();
@@ -362,6 +368,7 @@ async fn compose(
             .session_logs
             .as_ref()
             .map(|store| vec![(SESSION_LOG_STORE.to_owned(), Arc::clone(store) as Arc<dyn object_store::ObjectStore>)]),
+        push_http: composition.http.clone().map(flotilla_daemon::runtime::PushHttp),
         ..harness_options(composition.resync)
     };
     // With Tender beside it, the daemon serves its main socket, which its front door publishes
@@ -427,6 +434,17 @@ impl TestDaemon {
         b.trust(&a_instance, a_name.as_str()).await;
         a.bound_to_front_door_of(&b_instance).await;
         b.bound_to_front_door_of(&a_instance).await;
+    }
+
+    /// The account's Tender, as an operator reaches it with `tender` on this host: its identity,
+    /// its Trusted Group and its Bindings. The daemon must have been started with one.
+    pub fn account_tender(&self) -> &TestTender {
+        self.composition.tender.as_ref().expect("a TestDaemon started with Tender")
+    }
+
+    /// The daemon's main socket, which its front door publishes.
+    pub fn main_socket(&self) -> std::path::PathBuf {
+        self.dir.path().join("flotilla.sock")
     }
 
     /// The home this daemon is: its node id, as another home names it.
@@ -971,7 +989,9 @@ impl TestDaemon {
         let host = self.list::<Host>().await.into_iter().next().expect("local host").metadata.name;
         let config = self.fleet.config();
         // The documents an operator applies to a real daemon (`dummy-fleet-catalog`).
-        let documents = catalog::documents(&config.forge_service_url, &host, config.agent.long_runner_turns).expect("dummy catalog");
+        let documents =
+            catalog::documents(&config.forge_service_url, &host, config.agent.long_runner_turns, self.daemon.fleet_name().unwrap_or("lab"))
+                .expect("dummy catalog");
         for catalog::CatalogDocument { kind, name, document } in documents {
             let applied = self.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document }).await;
             assert!(matches!(applied, CommandValue::ResourceObject(_)), "apply {kind} {name}: {applied:?}");

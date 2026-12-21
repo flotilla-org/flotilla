@@ -54,6 +54,8 @@ fn promise(role: &str, state: PromiseState) -> Promise {
 
 fn record(coder: PromiseState) -> ConvoyRecord {
     ConvoyRecord {
+        started_by: None,
+        title: None,
         name: "fix-it#7".into(),
         home: "home-a".into(),
         version: 12,

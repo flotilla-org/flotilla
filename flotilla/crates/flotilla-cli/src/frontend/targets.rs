@@ -220,6 +220,7 @@ pub fn complete_command_convoy(command: &mut Command) -> Result<(), String> {
         CommandAction::QueryExplainConvoy { name, .. }
         | CommandAction::ConvoyLink { name, .. }
         | CommandAction::ConvoyUnlink { name, .. }
+        | CommandAction::ConvoyRename { name, .. }
         | CommandAction::ConvoyAbandon { name, .. }
         | CommandAction::ConvoyRebind { name, .. }
         | CommandAction::ConvoyResume { name, .. }

@@ -45,14 +45,18 @@ fn standing(convoy: &ResourceObject<Convoy>) -> ConvoyStanding {
     }
 }
 
-/// The works of `convoy`, named `name` and homed at `convoy_home`, that run on a vessel now.
+/// The works of `convoy`, named `name` and homed at `convoy_home`, that run on a vessel now: a
+/// standing convoy's failed work among them, waiting on its relaunch in place (#4957).
 fn works(name: &str, convoy_home: &str, convoy: &ResourceObject<Convoy>) -> Vec<WorkNeedingVessel> {
     let Some(status) = convoy.status.as_ref().filter(|status| !status.phase.is_terminal()) else { return Vec::new() };
     let Some(snapshot) = status.workflow_snapshot.as_ref() else { return Vec::new() };
+    let standing = flotilla_resources::convoy::reconcile::is_ensured(convoy);
     snapshot
         .vessels
         .iter()
-        .filter(|requirement| status.work.get(&requirement.name).is_some_and(|work| needs_vessel(work.phase)))
+        .filter(|requirement| {
+            status.work.get(&requirement.name).is_some_and(|work| needs_vessel(work.phase) || (standing && work.phase == WorkPhase::Failed))
+        })
         .filter_map(|requirement| {
             let (host, kind) = placed_host(convoy, &requirement.name)?;
             Some(WorkNeedingVessel {
@@ -93,7 +97,17 @@ impl ConvoyWorks for EngineConvoyWorks {
     }
 
     async fn convoy(&self, convoy: &str, convoy_home: &str) -> Result<Option<ConvoyWorksRead>, String> {
-        Ok(self.read(convoy, convoy_home).await?.map(|object| ConvoyWorksRead {
+        let Some(object) = self.read(convoy, convoy_home).await? else { return Ok(None) };
+        // A standing convoy's relaunches, by work, from its record's seats.
+        let relaunches = if flotilla_resources::convoy::reconcile::is_ensured(&object) {
+            let (name, home) = (convoy.to_owned(), convoy_home.to_owned());
+            let record = self.blocking(move |reads, _| reads.convoys()?.get(&name, Some(&home))).await?;
+            record.map(|record| record.seats.keys().map(|work| (work.clone(), record.relaunches(work))).collect())
+        } else {
+            None
+        };
+        Ok(Some(ConvoyWorksRead {
+            relaunches,
             standing: standing(&object),
             works: object
                 .status

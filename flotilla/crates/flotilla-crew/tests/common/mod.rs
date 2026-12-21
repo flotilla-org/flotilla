@@ -56,6 +56,8 @@ pub async fn single_task_convoy(
         .await
         .expect("repository create should succeed");
     let spec = ConvoySpec {
+        started_by: None,
+        title: None,
         continuation: None,
         subjects: Vec::new(),
         role: String::new(),

@@ -6,10 +6,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use flotilla_schema::{Edge, Frozen, Records, State, Text, Timestamp};
 use flotilla_state_machines::{
     machines::convoy::{
-        Abandon, AbandonCause, AddSeat, AdmissionBytes, Authority, Convoy, ConvoySpec, ConvoyState, ConvoyWorld, Declare, Deliver, Duty,
-        DutyId, DutyScope, FailSeat, FeatureSource, HeldBranch, Keep, Link, LinkSource, MemoryConvoyWorld, Priority, Progress, Promise,
-        PromiseId, PromiseKind, PromiseKinds, PromiseSource, Reassign, Reject, ReplaceSeat, Resupervise, Retire, RetireDuty, RetireSeat,
-        Retract, Seat, SeatName, SubjectLink, Submission, Submit, Terms, Unlink,
+        Abandon, AbandonCause, AddSeat, AdmissionBytes, Authority, Configuration, Convoy, ConvoySpec, ConvoyState, ConvoyWorld, Declare,
+        Deliver, Duty, DutyId, DutyScope, FailSeat, FeatureSource, HeldBranch, Keep, Link, LinkSource, MemoryConvoyWorld, Priority,
+        Progress, Promise, PromiseId, PromiseKind, PromiseKinds, PromiseSource, Reassign, Reject, Relaunch, RelaunchCause, Rename,
+        ReplaceSeat, Resupervise, Retire, RetireDuty, RetireSeat, Retract, Seat, SeatName, SubjectLink, Submission, Submit, Terms, Unlink,
     },
     Ref, Resource,
 };
@@ -136,6 +136,8 @@ pub fn spec(tc: &TestCase, pick: Pick) -> ConvoySpec {
         features: map(tc, pick.nth(7), 2, |pick, n| {
             (Text::from(format!("{}{n}", name(tc))), code_enum(tc, pick, &[FeatureSource::Label, FeatureSource::Dispatcher]))
         }),
+        title: pick.nth(8).some(tc, SHAPES / 2).then(|| text(tc)).map(Text::from),
+        started_by: super::agent_session::started_by(tc, pick.nth(9)),
     }
 }
 
@@ -216,6 +218,8 @@ pub fn linking(subjects: impl IntoIterator<Item = flotilla_schema::Address>) -> 
         seats,
         promises,
         features: BTreeMap::new(),
+        title: None,
+        started_by: None,
     };
     let open = ConvoyState::Open { retired_duties: BTreeSet::new() };
     resource(spec, State::new(open, Timestamp(0)))
@@ -293,6 +297,18 @@ pub fn candidates(tc: &TestCase, pick: Pick, convoy: &Resource<Convoy>) -> Vec<C
             now,
         ));
         candidates.push((ReplaceSeat(parent.clone()).into(), yes(&authority), now));
+        // A standing convoy's relaunch in place (#4957): a roll carries the configuration it applies.
+        let configuration = Configuration {
+            workflow_ref: word.clone(),
+            admission: Frozen::new(AdmissionBytes::new(word.clone().into_bytes())).expect("freeze"),
+            kinds: Frozen::new(PromiseKinds::default()).expect("freeze"),
+            seats: Vec::new(),
+            retire: Vec::new(),
+            branches: Vec::new(),
+        };
+        let relaunch =
+            Relaunch { seats: vec![parent.clone()], cause: RelaunchCause::Roll, reason: prose.clone(), configuration: Some(configuration) };
+        candidates.push((relaunch.into(), yes(&authority), now));
         if spec.seat(parent).is_some_and(|(_, seat)| seat.failed.is_none()) {
             let fail = FailSeat { seat: parent.clone(), reason: prose.clone(), by: by.clone(), authority: Ref::new(authority.as_str()) };
             candidates.push((fail.into(), yes(&authority), now));
@@ -309,6 +325,9 @@ pub fn candidates(tc: &TestCase, pick: Pick, convoy: &Resource<Convoy>) -> Vec<C
     if let Some(duty) = spec.holding(convoy.state().retired()).into_iter().next() {
         candidates.push((RetireDuty { duty, by: by.clone(), authority: Ref::new(authority.as_str()) }.into(), yes(&authority), now));
     }
+    // A rename always changes the title: to `word`, or away when it already holds it.
+    let title = if spec.title.as_deref() == Some(word.as_str()) { String::new() } else { word.to_string() };
+    candidates.push((Rename { title, by: by.clone(), authority: Ref::new(authority.as_str()) }.into(), yes(&authority), now));
     candidates.push((Deliver { disposition: word.clone() }.into(), yes(&authority), now));
     let abandon = Abandon { by: by.clone(), cause: AbandonCause::Operator, reason: prose, authority: Ref::new(authority.as_str()) };
     candidates.push((abandon.into(), yes(&authority), now));
