@@ -48,7 +48,6 @@ use flotilla_protocol::versions::Interface;
 use futures::StreamExt;
 
 pub(in crate::server) use auth::CallerAuth;
-pub(in crate::server) use commands::CREW_COMMAND_REFUSAL;
 pub use hooks::{HookEndpoint, HookLaunch};
 pub(in crate::server) use login::LoginStore;
 use resource_api::Reply;
@@ -79,9 +78,6 @@ pub(in crate::server) struct HttpRouter {
     load_metrics: Option<Arc<metrics::LoadMetrics>>,
     #[builder(skip)]
     commands: Option<Arc<commands::Commands>>,
-    /// The command routing the convoy verbs run through, where no command route is served (an
-    /// environment's front door, whose crews call verbs, #4967).
-    verb_commands: Option<super::remote_commands::RemoteCommandRouter>,
     daemon: Option<Arc<InProcessDaemon>>,
     /// Where hook routes record agent state; without it they answer 503.
     agent_state_store: Option<flotilla_agent::SharedAgentStateStore>,
@@ -149,7 +145,6 @@ impl HttpRouter {
             load_metrics: None,
             agent_state_store: Some(Arc::clone(daemon.agent_state_store())),
             commands: None,
-            verb_commands: None,
             daemon: Some(daemon),
             table_store: None,
             logins,
@@ -206,17 +201,10 @@ impl HttpRouter {
         self
     }
 
-    /// Runs the convoy verbs through `router`, without serving the command route.
-    pub(in crate::server) fn with_verb_commands(mut self, router: super::remote_commands::RemoteCommandRouter) -> Self {
-        self.verb_commands = Some(router);
-        self
-    }
-
     pub(in crate::server) fn into_router(mut self) -> Router {
         let registry = self.registry.take().unwrap_or_else(|| {
-            let router = self.commands.as_ref().map(|commands| commands.router().clone()).or_else(|| self.verb_commands.clone());
-            let commands = self.daemon.as_ref().zip(router).map(|(daemon, router)| {
-                Arc::new(verbs::commands::RoutedCommands { router, daemon: Arc::clone(daemon) })
+            let commands = self.daemon.as_ref().zip(self.commands.as_ref()).map(|(daemon, commands)| {
+                Arc::new(verbs::commands::RoutedCommands { router: commands.router().clone(), daemon: Arc::clone(daemon) })
                     as Arc<dyn flotilla_crew::verbs::ConvoyCommands>
             });
             crate::runtime::verb_registry(self.daemon.clone(), commands).expect("each native verb and subject table is registered once")
@@ -233,14 +221,11 @@ impl HttpRouter {
                 assert!(self.daemon.is_none(), "subject tables the daemon cannot describe: {undescribed}");
                 tracing::info!(%undescribed, "subject tables these stores do not hold");
             }
-            let (homes, policy): (Arc<dyn verbs::Homes>, Arc<dyn verbs::Policy>) = match &self.daemon {
-                Some(daemon) => (
-                    Arc::new(verbs::commands::HomeCalls { daemon: Arc::clone(daemon) }),
-                    Arc::new(verbs::crew::CrewPolicy { daemon: Arc::clone(daemon) }),
-                ),
-                None => (Arc::new(verbs::commands::NoHomes), Arc::new(verbs::AllowAll)),
+            let homes: Arc<dyn verbs::Homes> = match &self.daemon {
+                Some(daemon) => Arc::new(verbs::commands::HomeCalls { daemon: Arc::clone(daemon) }),
+                None => Arc::new(verbs::commands::NoHomes),
             };
-            Arc::new(verbs::serve(registry, Arc::new(subjects), policy, homes))
+            Arc::new(verbs::serve(registry, Arc::new(subjects), homes))
         });
         self.derived = vec![Arc::new(verbs.tables())];
         // A call to this home may carry a verb for it to run.
@@ -253,7 +238,6 @@ impl HttpRouter {
             .route("/tables/{table}", get(table_api::describe))
             .route("/tables/{table}/rows", get(table_api::rows))
             .route(surface::PATH, get(surface::upgrade))
-            .route("/verbs", get(verb_api::list).layer(Extension(Arc::clone(&verbs))))
             .route("/verbs/{name}", post(verb_api::invoke).layer(Extension(verbs)))
             .route(answer::PATH, get(answer::show).post(answer::answer))
             .route(LOGIN_CODES_PATH, post(mint_login_code))
@@ -457,10 +441,11 @@ async fn resource_api(
 
 /// Why a host's request, stating its fleet in `headers`, is refused here: it names another fleet
 /// than this host's (#4980). Hosts of different fleets do not federate, even where their Tenders
-/// trust each other. A request that names no fleet, or a host that has none named, is not refused
-/// for it.
+/// trust each other. A host that has no fleet named refuses none for it.
 pub(in crate::server) fn fleet_refusal(daemon: Option<&InProcessDaemon>, headers: &axum::http::HeaderMap, caller: &str) -> Option<String> {
     let own = daemon?.fleet_name()?;
+    // Shim `fleetless-host-request`: a build before #4980 states no fleet, and is admitted as
+    // before.
     let stated = headers.get(flotilla_protocol::result_set::FLEET_HEADER)?;
     let stated = stated.to_str().unwrap_or("(unreadable)");
     if stated == own {
