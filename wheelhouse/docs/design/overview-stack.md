@@ -10,6 +10,15 @@ passing suite at one cut does not certify later cuts.
 ## Current base
 
 The combined trial is on `codex/overview-976-stack`. Reviews are local.
+Combined `b07d634` and reassembled `3e3ccab` have identical trees including
+main `7680b27`. The two upstream commits since `fd28fda` changed Flotilla
+outside Prism, Binnacle and Wheelhouse. [Mixed placement tests](../../../prism/README.md#mixed-placement-and-panel-receiver-measurements)
+cover the engine delta. All 93 release world library tests passed including
+Metal with performance, surface-map and compute-vertices enabled. Equipment
+Clippy passed with warnings denied. The full performance Clippy check still
+flags existing chunk loops, argument count and test ordering outside the
+receiver changes. The eleven individual cuts below retain their earlier base.
+
 The refresh through `323f20a` includes main `fd28fda`. Merge `86dfd17`
 kept both the incoming picker and the projection FFI tests and regenerated
 the shared header. Start both review lines with `39855b2`. Regeneration

@@ -63,3 +63,57 @@ cargo test --locked -p prism-world --lib --features performance,surface-map,comp
 ```
 
 The stationary test samples a slanted quad in two targets of different sizes. Both views must change on replacement and clearing, and reuse cached images on quiet frames. It also constructs the reconstruction pipeline to check the binding layout. It does not test mapping a video onto a reconstructed point cloud.
+
+## Mixed placement and panel receiver measurements
+
+The equipment renderer keeps each panel's contact data inline. The shader
+sees one dense table in draw order, starting with the scene at slot zero.
+[Receiver updates](crates/world/src/render/receivers.rs) retain the previous
+table on the renderer. They compare bytes, including signed zero and NaN
+payloads, then queue at most one span between the first and last change.
+Distant edits can therefore still cost a full upload. Shrinking forgets the
+removed suffix. Growing the GPU allocation writes the whole active prefix
+and refreshes the bindings. This assumes exclusive writes by the renderer.
+
+[Tests](crates/world/src/render/receiver_tests.rs) compare three CPU stores
+and exercise the real queue on Metal. From the Flotilla root on arm64 macOS:
+
+```sh
+cargo test --locked --release -p prism-world --lib --features equipment receiver_tests -- --include-ignored --nocapture --test-threads=1
+PRISM_REFERENCE_DIR=/absolute/path/to/orbit/tools/prism cargo test --locked --release -p prism-world --lib --features performance,surface-map,compute-vertices -- --include-ignored --test-threads=1
+```
+
+The second command includes the original Swift and Metal reference for
+Clay and Lattice. It also exercises the reverse depth pipeline with the
+display texture at binding 8. Both tests previously failed in that combination.
+
+For 1,024 placements at 2d1992c, seven launches measured nine batches of
+256 warm packs each. Below are medians of launch medians in microseconds.
+The storage trial uses a fixed order. Times exclude creation and deletion.
+
+| Populated panels | Inline (240 B) | Box (56 B) | Lifetime ID (48 B) |
+|---:|---:|---:|---:|
+| 16 | 4.272 | 6.055 | 11.750 |
+| 128 | 4.375 | 6.042 | 12.874 |
+| 1,024 | 4.483 | 6.609 | 21.739 |
+
+Sizes cover only the placement. Both alternatives also need 192 bytes per
+populated panel plus allocation or table overhead. The same test checks
+order changes, removal and name reuse for all three. Keep the inline ABI
+while measuring real scene density and total retained memory.
+
+The second trial alternates full packing and retained updates on the actual
+Assembly layout. It starts with 128 populated panels. The byte column is
+the changed span after warm-up, with the scene row unchanged.
+
+| Edited placements | Full CPU µs | Retained CPU µs | Retained write bytes |
+|---:|---:|---:|---:|
+| 0 | 4.439 | 5.199 | 0 |
+| 1 | 4.409 | 5.290 | 192 |
+| 1,024 | 4.310 | 4.838 | 196,608 |
+
+Full writes cost 196,800 bytes each. In a separate Metal check all active
+rows read back byte-identically to full reconstruction through growth,
+repeat, mutation, reorder, removal and remount. CPU measurements overlapped
+other tests and exclude submission. The overhead is real. Measure packaged
+Orbit draws before attributing any frame-rate benefit.
