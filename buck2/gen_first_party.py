@@ -187,9 +187,14 @@ COMPILE_FAIL = {"flotilla-schema": "tests/ui"}
 
 # What a build script reads from Git or Cargo under Cargo comes from Buck:
 # the tree commit is stamped with `-c flotilla.tree_commit=<sha>` (an unstamped
-# build names the all-zero commit), and the binaries' build id is a digest of
-# the sources they compile (`:flotilla-build-id`).
+# build names the all-zero commit) and whether its checkout had edits with
+# `-c flotilla.tree_dirty=true|false` (unstamped: unknown), and the binaries'
+# build id is a digest of the sources they compile (`:flotilla-build-id`).
 TREE_COMMIT = 'read_config("flotilla", "tree_commit", "") or "0000000000000000000000000000000000000000"'
+TREE_DIRTY = 'read_config("flotilla", "tree_dirty", "") or "unknown"'
+# Cargo gives every build script PROFILE and the prelude does not; only Cleat's
+# reads it. `release` under `-c flotilla.release=true` (toolchains/BUCK).
+PROFILE = '"release" if read_config("flotilla", "release", "") == "true" else "debug"'
 BUILD_ID_ENV = {
     "FLOTILLA_BUILD_ID_FILE": '"$(location :flotilla-build-id)"',
 }
@@ -197,7 +202,8 @@ BUILDSCRIPT_ENV = {
     "cleat": {
         "CLEAT_GHOSTTY_PREFIX": '"$(location //cleat/ghostty:ghostty-vt-install)"',
         "CLEAT_STAMP_GIT_SHA": TREE_COMMIT,
-        "CLEAT_STAMP_GIT_DIRTY": '"unknown"',
+        "CLEAT_STAMP_GIT_DIRTY": TREE_DIRTY,
+        "PROFILE": PROFILE,
     },
     "flotilla": BUILD_ID_ENV,
     "flotilla-tui": BUILD_ID_ENV,
