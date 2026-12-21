@@ -291,7 +291,14 @@ user units:
   current generation's identical companions.
 
 Both units are conditioned on drydock's configuration: a host without one runs no
-drydockd, and flotillad drives none unless `daemon.toml` names it under `[drydock]`.
+drydockd, and flotillad drives none unless `daemon.toml` names it under `[drydock]`. No
+configuration is made for a host that does not declare one. Such a host is stated as running
+without drydockd rather than skipped silently: the install prints `fleet-install: drydockd:
+none; this host runs without drydockd (it has no …/drydock.toml)`, `fleet-install status`
+prints the same line (or `drydockd: configured by …` on a host that has one), and the roll's
+components line records `drydockd-unconfigured` among what it skipped. Nothing starts
+drydockd's units there; they stay enabled, so a configuration added later runs at the next
+install.
 Neither unit binds flotillad's: an activation restarts flotillad (every build embeds its
 commit), then restarts drydockd only when its `drydockd` or `drydock-host` component
 changed, and otherwise only starts it. A drydockd that does not start is reported as

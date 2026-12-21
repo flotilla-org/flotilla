@@ -1803,6 +1803,42 @@ grep -Fxq -- '--user restart drydockd.service' "$drydock_home.systemctl.log" || 
 test "$(link_generation "$drydock_home/.local/opt/flotilla-fleet/current")" = "$generation_drydock_new" \
   || fail 'a drydockd that did not start rolled flotillad back'
 
+# A host that declares drydock's configuration of its own runs drydockd: the roll starts its socket
+# and service and confirms it serves. A host that declares none is stated as running without
+# drydockd: nothing starts it, the install and status say so, and the roll records the skip.
+declared_home="$(fresh_home drydock-declared-home)"
+mkdir -p "$declared_home/.config/drydock"
+cat >"$declared_home/.config/drydock/drydock.toml" <<'TOML'
+[providers.staging-b3-docker]
+module = "docker_engine"
+TOML
+run_in_home "$declared_home" "$generation_two" >"$test_root/drydock-declared.out" 2>&1 \
+  || { cat "$test_root/drydock-declared.out" >&2; fail 'drydock declared home: roll failed'; }
+grep -Fxq -- '--user start drydockd.socket' "$declared_home.systemctl.log" || fail "a declared host's drydockd.socket was not started"
+grep -Fxq -- '--user restart drydockd.service' "$declared_home.systemctl.log" || fail "a declared host's drydockd was not started"
+grep -Fq 'drydockd is serving' "$test_root/drydock-declared.out" || fail "a declared host's drydockd was not confirmed serving"
+run_in_home "$declared_home" status >"$test_root/drydock-declared-status.out" 2>&1 \
+  || { cat "$test_root/drydock-declared-status.out" >&2; fail 'drydock declared home: status failed'; }
+grep -Fxq "drydockd: configured by $declared_home/.config/drydock/drydock.toml" "$test_root/drydock-declared-status.out" \
+  || fail "status did not name a declared host's drydock configuration"
+
+undeclared_home="$(fresh_home drydock-undeclared-home)"
+run_in_home "$undeclared_home" "$generation_two" >"$test_root/drydock-undeclared.out" 2>&1 \
+  || { cat "$test_root/drydock-undeclared.out" >&2; fail 'drydock undeclared home: roll failed'; }
+grep -Fxq -- '--user enable drydockd.socket drydockd.service' "$undeclared_home.systemctl.log" \
+  || fail "an undeclared host's drydockd units were not enabled for a configuration it may declare later"
+if grep -Eq -- '^--user (start|restart) drydockd' "$undeclared_home.systemctl.log"; then
+  fail 'drydockd was started on a host that declares no drydock configuration'
+fi
+undeclared_statement="drydockd: none; this host runs without drydockd (it has no $undeclared_home/.config/drydock/drydock.toml)"
+grep -Fxq "fleet-install: $undeclared_statement" "$test_root/drydock-undeclared.out" || fail 'the install did not state the host runs without drydockd'
+test ! -e "$undeclared_home/.config/drydock" || fail 'the install made drydock configuration for a host that declares none'
+tail -n 1 "$undeclared_home/.config/flotilla/fleet-components.log" | grep -Eq $'\tskipped=(tender-restart,)?drydockd-unconfigured$' \
+  || fail 'the roll did not record that drydockd is not configured here'
+run_in_home "$undeclared_home" status >"$test_root/drydock-undeclared-status.out" 2>&1 \
+  || { cat "$test_root/drydock-undeclared-status.out" >&2; fail 'drydock undeclared home: status failed'; }
+grep -Fxq "$undeclared_statement" "$test_root/drydock-undeclared-status.out" || fail 'status did not state the host runs without drydockd'
+
 # Channel installs and the follower, against a stand-in Forgejo and ntfy.
 FLEET_TEST_INSTALLER="$installer" FLEET_TEST_ROOT="$test_root" FLEET_TEST_FAKE_BIN="$fake_bin" \
   FLEET_TEST_FIXTURE_ROOT="$fixture_root" FLEET_TEST_GENERATIONS="$generation_one $generation_two $generation_handoff_failure" \
