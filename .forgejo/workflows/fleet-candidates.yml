@@ -83,7 +83,8 @@ jobs:
             # A tree commit builds its own Cleat; build-candidate.sh refuses any other pin.
             cache_sources="$FLEET_CHECKOUT"
             restore_keys=fleet-linux-v4-
-            cache_paths="$FLEET_CHECKOUT/target"$'\n'"$FLEET_CHECKOUT/cleat/.tools/ghostty-src/.zig-cache"
+            # Buck's outputs for a commit Buck builds (#5004); Cargo's and Zig's for an older one.
+            cache_paths="$FLEET_CHECKOUT/buck-out"$'\n'"$FLEET_CHECKOUT/target"$'\n'"$FLEET_CHECKOUT/cleat/.tools/ghostty-src/.zig-cache"
           elif [[ "$FLEET_CHECKOUT" != sources/flotilla ]]; then
             echo "the tree's orchestration builds tree commits; $FLEET_FLOTILLA_SHA is not one" >&2
             exit 1

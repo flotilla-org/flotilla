@@ -113,6 +113,7 @@ pub fn crew_call(action: &CommandAction, seat: &Seat) -> Result<Option<CrewCall>
         CommandAction::ConvoyAbandon { name, reason, .. } => {
             CrewCall::new("convoy.abandon", convoy_address(name)?, json!({ "reason": reason }))
         }
+        CommandAction::ConvoyEnd { name, reason, .. } => CrewCall::new("convoy.end", convoy_address(name)?, json!({ "reason": reason })),
         CommandAction::ConvoyResume { name, prompt, vessel, role, reopen: false, .. } => {
             CrewCall::new("convoy.resume", convoy_address(name)?, json!({ "prompt": prompt, "vessel": vessel, "role": role }))
         }
@@ -423,6 +424,8 @@ mod tests {
         assert_eq!((call.verb, call.params["metadata"].clone()), ("convoy.submit", json!("a=1,b=2")));
         let abandon = CommandAction::ConvoyAbandon { namespace: None, name: "fix@other".into(), reason: "done".into() };
         assert_eq!(crew_call(&abandon, &seat()).unwrap().unwrap().subject, "project:other/convoy:fix");
+        let end = CommandAction::ConvoyEnd { namespace: None, name: "convoy-abc#1".into(), reason: None };
+        assert_eq!(crew_call(&end, &seat()).unwrap(), Some(CrewCall::new("convoy.end", own.clone(), json!({}))));
         let stalls = CommandAction::QueryCrewStalls { full: true };
         assert!(needs_project(&stalls));
         assert_eq!(crew_call(&stalls, &seat()).unwrap().unwrap().subject, "project:flotilla");

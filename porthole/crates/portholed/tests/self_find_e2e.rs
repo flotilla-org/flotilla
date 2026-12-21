@@ -73,9 +73,11 @@ async fn attach_containing_pid_self_finds_scripted_candidate() {
     }
     assert!(socket.exists(), "socket did not appear");
 
-    // The workspace builds the CLI alongside portholed in the active profile.
-    // Cargo supplies the daemon binary path to this integration test.
-    let cli = PathBuf::from(env!("CARGO_BIN_EXE_portholed")).with_file_name("porthole");
+    // Buck names the CLI in PORTHOLE_TEST_CLI_BIN; Cargo builds it beside
+    // portholed, whose path it gives this integration test.
+    let cli = std::env::var_os("PORTHOLE_TEST_CLI_BIN")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_portholed")).with_file_name("porthole"));
     let runtime_dir = tmp.path().to_path_buf();
     let output = tokio::task::spawn_blocking(move || {
         std::process::Command::new(cli)

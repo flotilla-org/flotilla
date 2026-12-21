@@ -1,5 +1,5 @@
-//! The convoy verbs whose effects this crate performs: `convoy.abandon`, `convoy.rename` and
-//! `convoy.resume`, each a thin wrapper over its crew operation, and `convoy.start` on a project,
+//! The convoy verbs whose effects this crate performs: `convoy.abandon`, `convoy.end`,
+//! `convoy.rename` and `convoy.resume`, each a thin wrapper over its crew operation, and `convoy.start` on a project,
 //! the start a convoy is admitted by, all presented by `verbs/convoy.yaml`. The verb route runs a
 //! verb at its subject's home, and each runs there as that subject's command. The operation
 //! decides: its refusal is the subject's `refused` outcome, with its reason.
@@ -79,6 +79,7 @@ impl From<ArtifactCall> for flotilla_protocol::Request {
 /// Registers this crate's verbs, each over `commands`, with their presentation.
 pub fn register_verbs(registry: &mut VerbRegistry, commands: Arc<dyn ConvoyCommands>) -> Result<(), Duplicate> {
     registry.register(AbandonConvoy { commands: Arc::clone(&commands) })?;
+    registry.register(EndConvoy { commands: Arc::clone(&commands) })?;
     registry.register(RenameConvoy { commands: Arc::clone(&commands) })?;
     registry.register(ResumeConvoy { commands: Arc::clone(&commands) })?;
     registry.register(StartConvoy { commands: Arc::clone(&commands) })?;
@@ -94,6 +95,33 @@ struct Abandon {
     /// Why the convoy is abandoned.
     #[param(text)]
     reason: String,
+}
+
+/// Ends the convoy as delivered: Landed with disposition `ended`, not Abandoned (#4958). An
+/// operator's end retracts the promises still open, each with the reason; the convoy's own crew
+/// ends it only once nothing it cannot retract is open. A repeat of the invocation, or ending an
+/// ended convoy, changes nothing.
+#[derive(Verb, serde::Deserialize)]
+#[verb(name = "convoy.end", subject = "convoy", effect = "destructive", invocation, idempotent, crew(own, supervised))]
+struct End {
+    /// Why the convoy ends; recorded on each promise the end retracts.
+    #[param(text)]
+    reason: Option<String>,
+}
+
+struct EndConvoy {
+    commands: Arc<dyn ConvoyCommands>,
+}
+
+#[async_trait]
+impl NativeVerb for EndConvoy {
+    type Params = End;
+
+    async fn run(&self, call: Call<'_>, params: &End) -> Result<Option<Value>, Failure> {
+        let (namespace, name) = convoy(&call)?;
+        let action = CommandAction::ConvoyEnd { namespace, name, reason: params.reason.clone() };
+        answer(self.commands.run(call.caller, action).await).map(|_| None)
+    }
 }
 
 /// Gives the convoy a title, or removes it with an empty one (#4959). Its name and address never
