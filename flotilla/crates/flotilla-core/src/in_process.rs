@@ -678,6 +678,45 @@ pub trait HeldBlobs: Send + Sync {
     async fn held(&self, digest: &str) -> Result<Option<Vec<u8>>, String>;
 }
 
+/// The session logs shipped to the fleet's stores, and the turns of a seat's conversation (#4960,
+/// #4971): the runtime's, which holds the stores and follows the crews it runs.
+#[async_trait]
+pub trait SessionLogReads: Send + Sync {
+    /// The threads the stores hold; with `convoy`, only those its sessions ran.
+    async fn list(&self, convoy: Option<&str>) -> Result<Vec<flotilla_protocol::SessionLogListing>, String>;
+    /// A page of `harness`'s thread `thread` from cursor `from`; with `convoy`, only a thread its
+    /// sessions ran.
+    async fn read(
+        &self,
+        harness: &str,
+        thread: &str,
+        from: Option<&str>,
+        convoy: Option<&str>,
+    ) -> Result<flotilla_protocol::SessionLogPage, String>;
+    /// The last `count` turns of the conversation seat `role` of convoy `convoy` holds: its newest
+    /// identified session's thread, from the live thread while its crew runs here, else from the
+    /// shipped log. None when no session of the seat names a thread.
+    async fn recent_turns(&self, convoy: &str, role: &str, count: usize) -> Result<Option<RecentTurns>, String>;
+}
+
+/// The last turns of a seat's conversation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecentTurns {
+    pub harness: String,
+    pub thread: String,
+    /// Read from the live thread, not the shipped log.
+    pub live: bool,
+    pub turns: Vec<RecentTurn>,
+}
+
+/// One turn: who spoke (`user` or `assistant`), what they said, and when, as the harness wrote it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecentTurn {
+    pub speaker: String,
+    pub text: String,
+    pub at: Option<String>,
+}
+
 /// How long a convoy start waits for its project's home: to be reached, and once reached, to hear
 /// from the homes it links. A start whose home is not reached within it is refused, saying so.
 pub const START_HOME_WAIT: Duration = Duration::from_secs(300);
@@ -744,8 +783,12 @@ pub struct InProcessDaemon {
     owners: Arc<dyn flotilla_resources::ownership::Owners>,
     /// The way to another home, once the runtime installs it.
     owner_calls: std::sync::OnceLock<Arc<dyn crate::owner_calls::OwnerCalls>>,
+    /// The fleet `daemon.toml` names, once the runtime reads it (#4980).
+    fleet_name: std::sync::OnceLock<String>,
     /// The blobs this host holds, read for another host, once the runtime installs its store.
     held_blobs: std::sync::OnceLock<Arc<dyn HeldBlobs>>,
+    /// The shipped session logs and the seats' turns, once the runtime installs its reader.
+    session_logs: std::sync::OnceLock<Arc<dyn SessionLogReads>>,
     /// What admits a message at its receiver's home; the crew refers to it weakly.
     message_publisher: std::sync::OnceLock<Arc<dyn flotilla_crew::leaf_engine::ResourceIntentPublisher>>,
     /// The engine's provisioning readings (#3629 layer 4), installed with the decided store's
@@ -1741,7 +1784,9 @@ impl InProcessDaemon {
             owners: Arc::clone(&engine.owners) as Arc<dyn flotilla_resources::ownership::Owners>,
             message_publisher: std::sync::OnceLock::new(),
             owner_calls: std::sync::OnceLock::new(),
+            fleet_name: std::sync::OnceLock::new(),
             held_blobs: std::sync::OnceLock::new(),
+            session_logs: std::sync::OnceLock::new(),
             change_stream_rounds: Default::default(),
             lifecycle_reads: Arc::clone(&lifecycle_reads),
             accounts,
@@ -5288,6 +5333,35 @@ impl InProcessDaemon {
         home.to_owned()
     }
 
+    /// Installs the session-log reader; the first install stands.
+    pub fn install_session_logs(&self, reads: Arc<dyn SessionLogReads>) {
+        let _ = self.session_logs.set(reads);
+    }
+
+    /// The session-log reader, once the runtime has installed it.
+    pub fn session_logs(&self) -> Result<&Arc<dyn SessionLogReads>, String> {
+        self.session_logs.get().ok_or_else(|| "session logs are not read on this host: its runtime is not running".to_owned())
+    }
+
+    /// A session-log query's answer; a refusal is its value's error.
+    async fn session_log_query(&self, action: &CommandAction) -> Option<CommandValue> {
+        let answered = match action {
+            CommandAction::QuerySessionLogs { convoy } => match self.session_logs() {
+                Ok(reads) => reads.list(convoy.as_deref()).await.map(|streams| CommandValue::SessionLogs { streams }),
+                Err(error) => Err(error),
+            },
+            CommandAction::QuerySessionLog { harness, thread, from, convoy } => match self.session_logs() {
+                Ok(reads) => reads
+                    .read(harness, thread, from.as_deref(), convoy.as_deref())
+                    .await
+                    .map(|page| CommandValue::SessionLog(Box::new(page))),
+                Err(error) => Err(error),
+            },
+            _ => return None,
+        };
+        Some(answered.unwrap_or_else(|message| CommandValue::Error { message }))
+    }
+
     /// Installs the blobs this host holds; the first install stands.
     pub fn install_held_blobs(&self, blobs: Arc<dyn HeldBlobs>) {
         let _ = self.held_blobs.set(blobs);
@@ -5303,6 +5377,17 @@ impl InProcessDaemon {
     pub fn install_owner_calls(&self, calls: Arc<dyn crate::owner_calls::OwnerCalls>) -> Result<(), String> {
         self.owner_calls.set(Arc::clone(&calls)).map_err(|_| "the way to other homes is already installed".to_owned())?;
         self.message_primitives().install_delivery(Arc::new(crate::owner_calls::CallDelivery(calls)))
+    }
+
+    /// Names the fleet this host belongs to, as `daemon.toml` does (#4980). It is named once.
+    pub fn set_fleet_name(&self, fleet: String) -> Result<(), String> {
+        self.fleet_name.set(fleet).map_err(|_| "this host's fleet is already named".to_owned())
+    }
+
+    /// The fleet this host belongs to, once named: what its calls to other hosts state, and what
+    /// it requires of theirs.
+    pub fn fleet_name(&self) -> Option<&str> {
+        self.fleet_name.get().map(String::as_str)
     }
 
     /// The way to other homes, once installed.
@@ -5654,8 +5739,13 @@ impl InProcessDaemon {
     }
 
     pub async fn execute_for_principal(&self, command: Command, principal_ref: Option<PrincipalRef>) -> Result<u64, String> {
-        let caller =
-            principal_ref.map(|principal_ref| flotilla_protocol::CommandCaller { principal_ref, process: None, crew: None, host: None });
+        let caller = principal_ref.map(|principal_ref| flotilla_protocol::CommandCaller {
+            principal_ref,
+            process: None,
+            crew: None,
+            host: None,
+            via: None,
+        });
         self.execute_for_caller(command, caller).await
     }
 
@@ -5777,6 +5867,17 @@ impl InProcessDaemon {
         namespace: &str,
         document: serde_json::Value,
     ) -> Result<flotilla_read_surface::DynamicResourceObject, ResourceError> {
+        if document.get("kind").and_then(serde_json::Value::as_str) == Some("FleetDesignation") {
+            // A home of one fleet holds no designation of another, so none federates to its
+            // fleet's other hosts (#4980).
+            if let (Some(own), Some(named)) = (self.fleet_name(), document.pointer("/spec/fleet").and_then(serde_json::Value::as_str)) {
+                if named != own {
+                    return Err(ResourceError::invalid(format!(
+                        "this FleetDesignation names fleet `{named}`, and this host's fleet is `{own}`: a host holds only its own fleet's designation"
+                    )));
+                }
+            }
+        }
         if document.get("kind").and_then(serde_json::Value::as_str) != Some("Message") {
             flotilla_store::refuse_unknown_resource_fields(&document)?;
             return self.resource_reads.apply(namespace, document).await;
@@ -6200,6 +6301,9 @@ impl DaemonHandle for InProcessDaemon {
     }
 
     async fn execute_query(&self, command: Command, _session_id: uuid::Uuid) -> Result<CommandValue, String> {
+        if let Some(answer) = self.session_log_query(&command.action).await {
+            return Ok(answer);
+        }
         self.projections_actions().execute_query(command).await
     }
 

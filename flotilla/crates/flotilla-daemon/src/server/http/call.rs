@@ -39,6 +39,9 @@ pub(super) async fn handle(state: &HttpRouter, authenticated: CallerAuth, reques
     if let Err(refusal) = Interface::Hosts.agree_header(stated, "this host", "the calling host") {
         return refuse(StatusCode::CONFLICT, &refusal);
     }
+    if let Some(refusal) = super::fleet_refusal(state.daemon.as_deref(), request.headers(), "the calling host") {
+        return refuse(StatusCode::FORBIDDEN, &refusal);
+    }
     let sequence = Encoding::negotiate_sequence(request.headers()).expect("a call accepts a sequence");
     let (Some(daemon), Some(commands)) = (state.daemon.as_ref(), state.commands.as_ref()) else {
         return refuse(StatusCode::SERVICE_UNAVAILABLE, "command service is unavailable");
@@ -49,16 +52,18 @@ pub(super) async fn handle(state: &HttpRouter, authenticated: CallerAuth, reques
         Err(refused) => return refuse(refused.status(), refused.message()),
     };
     let caller = match (&authenticated, call.on_behalf_of) {
-        (CallerAuth::Host(host), Some(on_behalf_of)) => {
-            CommandCaller { principal_ref: on_behalf_of.principal_ref, process: None, crew: on_behalf_of.crew, host: Some(host.clone()) }
-        }
+        (CallerAuth::Host(host), Some(on_behalf_of)) => CommandCaller {
+            principal_ref: on_behalf_of.principal_ref,
+            process: None,
+            crew: on_behalf_of.crew,
+            host: Some(host.clone()),
+            via: on_behalf_of.via,
+        },
         (_, Some(_)) => return refuse(StatusCode::FORBIDDEN, "only another host's flotillad names whom a call acts for"),
         (_, None) => {
             let namespace = daemon.provisioning_namespace().await;
             match command_caller(daemon, &namespace, Some(commands.socket_path()), &authenticated).await {
-                Ok(resolved) if resolved.transport_bound => {
-                    return refuse(StatusCode::FORBIDDEN, "a crew's environment runs commands through command records, not calls")
-                }
+                Ok(resolved) if resolved.transport_bound => return refuse(StatusCode::FORBIDDEN, super::commands::CREW_COMMAND_REFUSAL),
                 Ok(resolved) => resolved.caller,
                 Err((status, message)) => return refuse(status, &message),
             }

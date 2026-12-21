@@ -224,7 +224,8 @@ class Scenario:
         applied = []
         if seeding or own_kind:
             with tempfile.TemporaryDirectory(prefix="lane-catalog.") as directory:
-                result = subprocess.run([self.catalog_emitter(), "--host-ref", self.host, "--out-dir", directory],
+                result = subprocess.run([self.catalog_emitter(), "--host-ref", self.host, "--out-dir", directory,
+                                         "--fleet", "staging"],
                                         capture_output=True, text=True, timeout=60)
                 if result.returncode:
                     raise StepFailed(f"dummy-fleet-catalog failed: {result.stderr.strip()}")
@@ -334,15 +335,39 @@ class Scenario:
         self.there.wait(f"convoy/{self.launch} .status.phase == Landed", self.deadline, f"the replica of {self.launch} Landed")
         return f"{self.lane['peer']} holds {self.launch} Landed"
 
+    def abandon_failed(self):
+        """After a failed run: record `convoy explain` (it carries the crew's stall evidence), then
+        abandon the launch so it does not outlive its batch and fail the next one's install."""
+        if not self.launch:
+            return None
+        diagnosis = {}
+        try:
+            code, out, err = self.here.run("convoy", self.launch, "explain")
+            diagnosis["explain"] = out if code == 0 else f"exit {code}: {(err or out).strip()[-2000:]}"
+        except (subprocess.TimeoutExpired, OSError) as error:
+            diagnosis["explain"] = f"not read: {error}"
+        reason = f"staging lane batch {self.generation or 'unknown'} failed its smoke run on {self.lane['name']}"
+        try:
+            code, out, err = self.here.run("convoy", "abandon", self.launch, "--reason", reason)
+            diagnosis["abandoned"] = code == 0
+            if code:
+                diagnosis["abandon_error"] = (err or out).strip()[-400:]
+        except (subprocess.TimeoutExpired, OSError) as error:
+            diagnosis["abandoned"] = False
+            diagnosis["abandon_error"] = str(error)
+        print(f"scenario: abandoned {self.launch}: {diagnosis['abandoned']}", flush=True)
+        return diagnosis
+
     def run(self):
         passed = False
+        diagnosis = None
         try:
             for name, function in (("daemon", self.daemon), ("replication", self.replication), ("seed", self.seed),
                                    ("dispatch", self.dispatch), ("lands", self.lands), ("peer-replica", self.peer_replica)):
                 self.step(name, function)
             passed = True
         except StepFailed:
-            pass
+            diagnosis = self.abandon_failed()
         result = {
             "host": self.lane["name"],
             "peer": self.lane["peer"],
@@ -355,6 +380,7 @@ class Scenario:
             "convoy": getattr(self, "convoy", None),
             "launch": self.launch,
             "convoy_status": getattr(self, "convoy_record", None),
+            "diagnosis": diagnosis,
         }
         results = LANE / "results"
         results.mkdir(parents=True, exist_ok=True)

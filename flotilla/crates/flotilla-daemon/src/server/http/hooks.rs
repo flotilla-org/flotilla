@@ -354,7 +354,7 @@ async fn handle(
         }
         CallerAuth::Socket(_) | CallerAuth::Bearer => (None, HookIdentityPolicy::NativeSession),
         CallerAuth::Anonymous => return auth::unauthenticated(),
-        CallerAuth::Session(_) | CallerAuth::Host(_) => {
+        CallerAuth::Session(_) | CallerAuth::Host(_) | CallerAuth::Person(_) => {
             return auth::refusal(StatusCode::FORBIDDEN, "agent hooks are not accepted from this caller")
         }
     };

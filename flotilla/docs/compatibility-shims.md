@@ -91,6 +91,9 @@ An optional field that an older record omits is not a shim: absent stays absent.
 | Shim | Where | Accepts | Retires when |
 |---|---|---|---|
 | `explained-ledger-historical-fields` | `crates/flotilla-protocol/src/commands.rs`, `ExplainedDecisionLedger` | `projection_missing`, `projection_error` and `comment_url` kept for older clients | The client interface's oldest version next rises |
+| `retired-front-door-names` | `crates/flotilla-daemon/src/runtime/front_door_publication.rs`, `FrontDoorPublisher::pass` | The bare `flotilla/http` and `flotilla/http/<home>` publications of this instance's own door, withdrawn on sight | No Tender instance of the fleet holds either |
+| `undesignated-front-door` | `crates/flotilla-daemon/src/fleet_members.rs`, `FleetMembers::designation`; `crates/flotilla-daemon/src/server/tender_callers.rs`, `named_caller` | A host holding no FleetDesignation that lists homes publishes its door to the whole Trusted Group and admits every member as a host | No host's store holds a FleetDesignation without homes (#4981) |
+| `fleetless-host-request` | `crates/flotilla-daemon/src/server/http/mod.rs`, `fleet_refusal` | A host's replication read or command call that names no fleet (no `flotilla-fleet` header), from a build before #4980, admitted as before | Every host of the fleet sends `flotilla-fleet`: the lab has rolled past #4980 |
 | `observed-store-prefix` | `src/resource_validate.rs` | Older daemons advertising the `/observed` store | No host advertises it |
 | `ops-inventory-endpoint-absent` | `src/resource_validate.rs`, `ops_inventory_endpoint_absent` | Older daemons' message for an unregistered kind | Every host serves the ops inventory endpoint |
 | `store-busy-message-sniff` | `src/resource_validate.rs`, `store_busy` | A busy store refusal recognised by its message text | The hosts interface carries a typed busy refusal and its oldest version reaches it |

@@ -53,6 +53,8 @@ pub fn tui_actionable_action(action: &CommandAction) -> bool {
         | CommandAction::QueryMessageContacts { .. }
         | CommandAction::QueryCrewList { .. }
         | CommandAction::QueryDaemonLogs { .. }
+        | CommandAction::QuerySessionLogs { .. }
+        | CommandAction::QuerySessionLog { .. }
         | CommandAction::QueryExplainConvoy { .. }
         | CommandAction::QueryResourceList { .. }
         | CommandAction::QueryManifestRoots { .. }

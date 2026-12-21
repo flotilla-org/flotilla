@@ -13,6 +13,8 @@ mod engine_only;
 mod engine_state;
 mod environment_shell;
 mod fearnought;
+mod fleet_people;
+mod fleets;
 mod gone_homes;
 mod host_cap;
 mod message_delivery;

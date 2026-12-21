@@ -901,7 +901,13 @@ async fn ops_entries_materialization_scenario() {
         .create(
             NAMESPACE,
             &InputMeta::builder().name(flotilla_resources::FLEET_DESIGNATION_NAME.to_string()).build(),
-            flotilla_resources::FleetDesignationSpec { fleet: Some("lab".into()), project: "demo".into(), image_cache: None },
+            flotilla_resources::FleetDesignationSpec {
+                fleet: Some("lab".into()),
+                project: "demo".into(),
+                image_cache: None,
+                homes: Vec::new(),
+                people: Vec::new(),
+            },
         )
         .await
         .expect("designate the fleet");
@@ -2597,7 +2603,13 @@ async fn moved_project_scenario() {
         .create(
             NAMESPACE,
             &InputMeta::builder().name(flotilla_resources::FLEET_DESIGNATION_NAME.to_string()).build(),
-            flotilla_resources::FleetDesignationSpec { fleet: Some("lab".into()), project: "demo".into(), image_cache: None },
+            flotilla_resources::FleetDesignationSpec {
+                fleet: Some("lab".into()),
+                project: "demo".into(),
+                image_cache: None,
+                homes: Vec::new(),
+                people: Vec::new(),
+            },
         )
         .await
         .expect("designate the fleet");

@@ -235,11 +235,19 @@ impl CatalogDocument {
 /// Everything a host needs before it admits a dummy convoy, in apply order:
 /// the Fleet project and its designation, the dummy forge at
 /// `forge_service_url` and its repository, the dummy fulfilment kind on
-/// `host_ref` (the local Host's name), and one workflow per crew mix.
-pub fn documents(forge_service_url: &str, host_ref: &str, long_runner_turns: u32) -> Result<Vec<CatalogDocument>, String> {
+/// `host_ref` (the local Host's name), and one workflow per crew mix. The
+/// designation names `fleet`, the host's `daemon.toml` fleet, which a host
+/// requires of the designation it holds (#4980).
+pub fn documents(forge_service_url: &str, host_ref: &str, long_runner_turns: u32, fleet: &str) -> Result<Vec<CatalogDocument>, String> {
     // Fleet identity and charter Project are declared independently; the
     // engine path resolves fleet roles from the replicated fleet identity.
-    let designation = FleetDesignationSpec { fleet: Some("lab".into()), project: FLEET_PROJECT.into(), image_cache: None };
+    let designation = FleetDesignationSpec {
+        fleet: Some(fleet.into()),
+        project: FLEET_PROJECT.into(),
+        image_cache: None,
+        homes: Vec::new(),
+        people: Vec::new(),
+    };
     let forge = forge(forge_service_url);
     // A dispatched repository is tracked first; admission reads its resolved default branch.
     let repository = repository(&forge)?;
@@ -336,7 +344,7 @@ mod tests {
     #[test]
     fn written_documents_decode_as_their_typed_resources_in_apply_order() {
         let dir = tempfile::tempdir().expect("dir");
-        let documents = documents(DEFAULT_DUMMY_FORGE_SERVICE_URL, "host-a", 7).expect("catalog");
+        let documents = documents(DEFAULT_DUMMY_FORGE_SERVICE_URL, "host-a", 7, "lab").expect("catalog");
         let paths = write_documents(dir.path(), &documents).expect("write");
         let mut sorted = paths.clone();
         sorted.sort();

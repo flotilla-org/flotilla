@@ -743,6 +743,8 @@ pub trait AgentAdapter: Send + Sync {
 }
 
 const CLAUDE_PROJECT_DIR_NAME_ENV: &str = "CLAUDE_CODE_PROJECT_DIR_NAME";
+/// Claude Code's documented switch for its session quality survey (#4795).
+const CLAUDE_DISABLE_FEEDBACK_SURVEY_ENV: &str = "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY";
 
 /// The longest project directory name Claude Code takes from `CLAUDE_CODE_PROJECT_DIR_NAME`; it
 /// ignores a value longer than this, or with any character outside `[A-Za-z0-9_-]`.
@@ -1019,6 +1021,11 @@ impl AgentAdapter for CliAgentAdapter {
         if claude {
             env.retain(|(name, _)| name != "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION");
             env.push(("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION".to_string(), "false".to_string()));
+            // #4795: the "How is Claude doing this session?" survey redraws the frame under the
+            // composer, so the guarded send's composer selector stops matching until a person
+            // answers it. Documented off switch: https://code.claude.com/docs/en/env-vars
+            env.retain(|(name, _)| name != CLAUDE_DISABLE_FEEDBACK_SURVEY_ENV);
+            env.push((CLAUDE_DISABLE_FEEDBACK_SURVEY_ENV.to_string(), "1".to_string()));
             // The default transcript directory encodes the cwd, which differs between
             // vessels; the crew id is the same wherever the crew's transcript is restored. A
             // new thread is written under its launch's crew id; a resumed one is read where the
@@ -2803,6 +2810,7 @@ mod tests {
 
         let invocation_environment = vec![
             ("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION".to_string(), "true".to_string()),
+            ("CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY".to_string(), "0".to_string()),
             ("FLOTILLA_ENVIRONMENT_ID".to_string(), "contained-claude".to_string()),
             ("FLOTILLA_CREW_ID".to_string(), "crew-7".to_string()),
         ]
@@ -2843,6 +2851,12 @@ mod tests {
         assert_eq!(
             plan.env.iter().filter(|(name, _)| name == "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION").collect::<Vec<_>>(),
             vec![&("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION".to_string(), "false".to_string())]
+        );
+        // #4795: the launch environment turns the session quality survey off, over a conflicting
+        // supplied value, so it never covers the composer a turn is typed into.
+        assert_eq!(
+            plan.env.iter().filter(|(name, _)| name == "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY").collect::<Vec<_>>(),
+            vec![&("CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY".to_string(), "1".to_string())]
         );
         assert_eq!(settings["skipDangerousModePermissionPrompt"], true);
         assert_eq!(settings["cleanupPeriodDays"], 3650);

@@ -87,17 +87,29 @@ impl CrewActions<'_> {
             let intent = if *reopen { ResumeIntent::Reopen } else { ResumeIntent::Reminder };
             let mutation_action = if *reopen { "reopened" } else { "convoy_resume" };
             let namespace = namespace.clone().unwrap_or(self.crew.provisioning_namespace().await);
-            let result = match resolve_convoy_record(self.convoys, &namespace, name).await {
-                Ok(record_name) => {
+            // A crew sends as its own seat (#4967); anyone else as the principal dispatching.
+            let sender = match caller.as_ref().and_then(|caller| caller.crew.as_ref()) {
+                Some(crew) => match self.convoys.get_all(&crew.namespace, &crew.convoy).await {
+                    Ok(convoys) => match convoys.first() {
+                        Some(own) => Ok(crew_ops::MessageAttribution::seat(&own.object.spec.project_ref, &crew.convoy, &crew.role)),
+                        None => Err(format!("the sending crew's convoy `{}` is not read here", crew.convoy)),
+                    },
+                    Err(error) => Err(error.to_string()),
+                },
+                None => Ok(crew_ops::MessageAttribution::operator(dispatching_principal_ref.as_ref())),
+            };
+            let result = match sender {
+                Ok(sender) => resolve_convoy_record(self.convoys, &namespace, name).await.map(|record| (record, sender)),
+                Err(message) => Err(message),
+            };
+            let result = match result {
+                Ok((record_name, sender)) => {
                     match Box::pin(self.crew.convoy_resume_with_sender_internal(
                         &namespace,
                         &record_name,
                         prompt,
                         (vessel.as_deref(), role.as_deref()),
-                        crew_ops::MessageAttribution {
-                            invocation: invocation.clone(),
-                            ..crew_ops::MessageAttribution::operator(dispatching_principal_ref.as_ref())
-                        },
+                        crew_ops::MessageAttribution { invocation: invocation.clone(), ..sender },
                         intent,
                     ))
                     .await
@@ -112,9 +124,9 @@ impl CrewActions<'_> {
                             self.crew.record_lifecycle_mutation(&namespace, &record_name, mutation_action, caller.as_ref());
                             CommandValue::ConvoyBriefDelivered { displaced }
                         }
-                        Ok(ConvoyResumeOutcome::Queued { displaced }) => {
+                        Ok(ConvoyResumeOutcome::Queued { displaced, waiting }) => {
                             self.crew.record_lifecycle_mutation(&namespace, &record_name, mutation_action, caller.as_ref());
-                            CommandValue::ConvoyBriefQueued { displaced }
+                            CommandValue::ConvoyBriefQueued { displaced, waiting }
                         }
                         Err(message) => CommandValue::Error { message },
                     }
