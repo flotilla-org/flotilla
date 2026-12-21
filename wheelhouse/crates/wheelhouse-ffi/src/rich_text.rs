@@ -1416,8 +1416,7 @@ pub struct WheelhouseRichMeasure {
         Option<unsafe extern "C" fn(user: *mut c_void, entries: *const WheelhouseRichWindowEntry, count: usize, heights: *mut f32)>,
     /// The Block's lines in order into *lines and *count, borrowed until
     /// the next call to either, and a stamp in *stamp that changes whenever
-    /// the Block is laid out anew: 1, or 0 while it has none. NULL for a
-    /// host that keeps no lines.
+    /// the Block is laid out anew: 1, or 0 while it has none.
     pub lines: Option<
         unsafe extern "C" fn(user: *mut c_void, key: u64, lines: *mut *const WheelhouseRichLine, count: *mut usize, stamp: *mut u64) -> u32,
     >,
@@ -1426,6 +1425,7 @@ pub struct WheelhouseRichMeasure {
 struct HostMeasure<'a> {
     host: &'a WheelhouseRichMeasure,
     heights: unsafe extern "C" fn(*mut c_void, *const WheelhouseRichWindowEntry, usize, *mut f32),
+    lines_of: unsafe extern "C" fn(*mut c_void, u64, *mut *const WheelhouseRichLine, *mut usize, *mut u64) -> u32,
     /// The entries as the host reads them.
     entries: &'a mut Vec<WheelhouseRichWindowEntry>,
     lines: &'a mut Vec<Line>,
@@ -1440,10 +1440,9 @@ impl Measure for HostMeasure<'_> {
     }
 
     fn lines(&mut self, key: Key) -> Option<(u64, &[Line])> {
-        let lines = self.host.lines?;
         let (mut data, mut count, mut stamp) = (ptr::null(), 0, 0);
         // SAFETY: the caller of wheelhouse_rich_text_place's contract.
-        if unsafe { lines(self.host.user, key.0, &mut data, &mut count, &mut stamp) } == 0 {
+        if unsafe { (self.lines_of)(self.host.user, key.0, &mut data, &mut count, &mut stamp) } == 0 {
             return None;
         }
         // SAFETY: as the callback's contract says, until the next callback.
@@ -1472,10 +1471,11 @@ pub unsafe extern "C" fn wheelhouse_rich_text_place(
         let out = out.as_mut().ok_or("null output")?;
         let host = measure.as_ref().ok_or("null measure")?;
         let heights = host.heights.ok_or("no heights to measure with")?;
+        let lines_of = host.lines.ok_or("no lines to hold the anchor with")?;
         finite(&[width.into()])?;
         let WheelhouseRichText { rich, window, read, lines, .. } = h;
         let (doc, view) = rich.view_mut(SubscriptionId(subscription)).map_err(|e| e.to_string())?;
-        view.place(doc, width, &mut HostMeasure { host, heights, entries: window, lines }, read)?;
+        view.place(doc, width, &mut HostMeasure { host, heights, lines_of, entries: window, lines }, read)?;
         *out = window_out(window, read);
         Ok(())
     })

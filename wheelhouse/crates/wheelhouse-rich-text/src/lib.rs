@@ -42,7 +42,7 @@ pub use tree::{
     Alert, Align, Attr, Cell, Children, Color, Detail, Entry, InlineObject, Key, Kind, NodeContent, NodeId, Part, Pending, Role,
     RunSummary, SectionKind, Span, Table, ToolKind, ToolStatus, Tree, NO_STRING, TABLE_MEDIA_TYPE,
 };
-pub use view::{Anchor, Line, Measure, Metrics, Position, Thumb, View, Window, WindowEntry, OVERSCAN, PLACE_PASSES};
+pub use view::{Anchor, Line, Measure, Metrics, Position, Thumb, View, Window, WindowEntry, OVERSCAN};
 
 #[derive(Debug)]
 struct Subscriber {

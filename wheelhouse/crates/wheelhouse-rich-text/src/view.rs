@@ -76,7 +76,7 @@ pub const OVERSCAN: f64 = 0.5;
 
 /// How many times [`View::place`] measures the Window before it stops:
 /// each pass's heights can bring other entries into it.
-pub const PLACE_PASSES: usize = 8;
+const PLACE_PASSES: usize = 8;
 
 /// A measured height within this of the one held is the same.
 const SAME_HEIGHT: f32 = 0.25;
@@ -682,7 +682,7 @@ impl View {
 
     /// Places the Window into `out` for a frontend `width` wide: measures
     /// what it holds through `measure` until the heights agree with the
-    /// layouts (at most [`PLACE_PASSES`] times), then keeps the Scroll
+    /// layouts (at most 8 times), then keeps the Scroll
     /// Anchor on its line. `out` is the Window as of the last pass's start.
     pub fn place(&mut self, doc: &Tree, width: f32, measure: &mut dyn Measure, out: &mut Window) -> Result<(), String> {
         let mut heights = std::mem::take(&mut self.measured);

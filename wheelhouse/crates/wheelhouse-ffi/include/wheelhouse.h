@@ -2258,8 +2258,7 @@ typedef struct {
   void (*heights)(void *user, const WheelhouseRichWindowEntry *entries, size_t count, float *heights);
   // The Block's lines in order into *lines and *count, borrowed until
   // the next call to either, and a stamp in *stamp that changes whenever
-  // the Block is laid out anew: 1, or 0 while it has none. NULL for a
-  // host that keeps no lines.
+  // the Block is laid out anew: 1, or 0 while it has none.
   uint32_t (*lines)(void *user,
                     uint64_t key,
                     const WheelhouseRichLine **lines,
@@ -2663,9 +2662,6 @@ typedef struct {
   const WheelhouseText *col_headers;
   size_t rows_len;
   size_t cols_len;
-  // Moves each time the text is read anew; the same while the window
-  // returns what it returned before.
-  uint64_t fills;
 } WheelhouseTableWindow;
 
 // One item a host shows on an axis, as its binnacle Snapshot's strip has

@@ -81,9 +81,6 @@ pub struct WheelhouseTableWindow {
     pub col_headers: *const Text,
     pub rows_len: usize,
     pub cols_len: usize,
-    /// Moves each time the text is read anew; the same while the window
-    /// returns what it returned before.
-    pub fills: u64,
 }
 
 /// The block last asked for, its text read once per table revision: an
@@ -99,7 +96,6 @@ struct Window {
     spans: Vec<(usize, usize, Align)>,
     cells: Vec<WheelhouseTableCell>,
     headers: Vec<Text>,
-    fills: u64,
 }
 
 impl Window {
@@ -109,7 +105,6 @@ impl Window {
             return;
         }
         self.revision = Some(revision);
-        self.fills += 1;
         self.rows.clear();
         self.rows.extend_from_slice(rows);
         self.cols.clear();
@@ -159,7 +154,6 @@ impl Window {
             col_headers: nonnull(&self.headers[rows..]),
             rows_len: rows,
             cols_len: cols,
-            fills: self.fills,
         }
     }
 }
@@ -437,14 +431,7 @@ pub unsafe extern "C" fn wheelhouse_table_window(
     cols: *const WheelhouseTableItem,
     cols_len: usize,
 ) -> WheelhouseTableWindow {
-    let empty = WheelhouseTableWindow {
-        cells: ptr::null(),
-        row_headers: ptr::null(),
-        col_headers: ptr::null(),
-        rows_len: 0,
-        cols_len: 0,
-        fills: 0,
-    };
+    let empty = WheelhouseTableWindow { cells: ptr::null(), row_headers: ptr::null(), col_headers: ptr::null(), rows_len: 0, cols_len: 0 };
     // SAFETY: the caller's contract.
     let Some(t) = (unsafe { table.as_mut() }) else {
         return empty;
@@ -453,9 +440,6 @@ pub unsafe extern "C" fn wheelhouse_table_window(
     let (Ok(rows), Ok(cols)) = (unsafe { slice(rows, rows_len) }, unsafe { slice(cols, cols_len) }) else {
         return empty;
     };
-    if rows.len().checked_mul(cols.len()).is_none() {
-        return empty;
-    }
     t.window.fill(&t.table, rows, cols);
     t.window.view()
 }

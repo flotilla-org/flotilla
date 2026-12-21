@@ -113,6 +113,24 @@ unsafe fn read(t: Text) -> String {
     String::from_utf8(slice::from_raw_parts(t.data, t.len).to_vec()).unwrap()
 }
 
+/// The window's cell texts, row by row.
+unsafe fn texts(table: *mut WheelhouseTable, rows: &[WheelhouseTableItem], cols: &[WheelhouseTableItem]) -> Vec<String> {
+    let w = window(table, rows, cols);
+    slice::from_raw_parts(w.cells, w.rows_len * w.cols_len).iter().map(|c| read(c.text)).collect()
+}
+
+/// What each cell says alone, as texts has them.
+unsafe fn current(table: *mut WheelhouseTable, rows: &[WheelhouseTableItem], cols: &[WheelhouseTableItem]) -> Vec<String> {
+    let mut out = vec![];
+    for r in rows {
+        for c in cols {
+            let keyed = r.has_key != 0 && c.has_key != 0;
+            out.push(if keyed { read(wheelhouse_table_cell(table, r.key, c.key, std::ptr::null_mut())) } else { String::new() });
+        }
+    }
+    out
+}
+
 /// What one frame's text costs each way, idle and after a scroll.
 struct Costs {
     cells: usize,
@@ -153,11 +171,13 @@ unsafe fn costs(name: &str) -> Costs {
     let ((), scrolled_before) = allocations(|| {
         per_cell(table, &rows, &cols);
     });
-    let before = window(table, &rows, &cols).fills;
+    let before = texts(table, &rows, &cols);
     grid.action(Action::ScrollBy { axis: Axis::Rows, items: 7 });
     start(table, 0, &mut rows, &mut cols);
-    let (w, scrolled_after) = allocations(|| window(table, &rows, &cols));
-    assert_eq!(w.fills, before + 1, "a scroll reads the text anew");
+    let (_, scrolled_after) = allocations(|| window(table, &rows, &cols));
+    let after = texts(table, &rows, &cols);
+    assert_ne!(after, before, "a scroll shows other rows");
+    assert_eq!(after, current(table, &rows, &cols), "read anew");
     wheelhouse_table_free(table);
     Costs { cells, frame, snapshot, calls_before, idle_before, idle_after, scrolled_before, scrolled_after }
 }
@@ -181,8 +201,8 @@ fn a_frames_table_text_is_one_call_that_allocates_nothing_when_idle() {
     }
 }
 
-/// A frame where nothing changed returns the text it returned before,
-/// without reading it again; a live table's tick reads it anew.
+/// A frame where nothing changed returns the text it returned before; a
+/// live table's tick reads it anew, as each cell now says.
 #[test]
 fn the_window_is_read_again_only_when_the_table_changes() {
     unsafe {
@@ -190,14 +210,17 @@ fn the_window_is_read_again_only_when_the_table_changes() {
         let (mut rows, mut cols) = (vec![], vec![]);
         let mut now = 1_000_000;
         start(table, now, &mut rows, &mut cols);
-        let first = window(table, &rows, &cols).fills;
+        let first = texts(table, &rows, &cols);
         start(table, now, &mut rows, &mut cols);
-        assert_eq!(window(table, &rows, &cols).fills, first, "idle: the same text");
+        let (_, idle) = allocations(|| window(table, &rows, &cols));
+        assert_eq!((texts(table, &rows, &cols), idle), (first.clone(), 0), "idle: the same text");
         let wake = wheelhouse_table_frame(table, WIDTH, HEIGHT, now);
         assert_ne!(wake, WHEELHOUSE_TABLE_NEVER);
         now += wake;
         start(table, now, &mut rows, &mut cols);
-        assert_eq!(window(table, &rows, &cols).fills, first + 1, "a tick: read anew");
+        let ticked = texts(table, &rows, &cols);
+        assert_ne!(ticked, first, "a tick moves the prices");
+        assert_eq!(ticked, current(table, &rows, &cols), "a tick: read anew");
         wheelhouse_table_free(table);
     }
 }
