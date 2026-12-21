@@ -290,3 +290,31 @@ In the 1540 × 980 fixture all 48 pointer and camera captures matched and all th
 The cursor operates on currently visible tiles. It does not scroll to hidden ones. The separate worlds, summary controls, physical key translation, system accessibility delivery and a live personal workspace remain outside this replay.
 
 All six keyboard routes also passed with `workspace_animations: 0` in the fixture user file. The visible and selected counts matched the settled frame from the first open frame. Closing removed the overview targets by the next frame. All three outline comparisons matched the animated runs. This exercises the application preference. System Reduce Motion was left untouched.
+
+## P6 · Tide on the stacked Wheelhouse host
+
+From the monorepo root on the lab Mac, with the Cleat Ghostty prefix available and the pinned sources in both Git object stores, run
+
+```sh
+bash wheelhouse/tools/prism-overview/verify-tide.sh /path/to/djm-900nxs2
+```
+
+This is an optional cross-repository test. It requires trusted local fixture code. The script builds a detached copy of HEAD with just the publisher delta from Flotilla `2a103f7..8e233ba`. The launcher grants scripted local terminal views in disposable workspaces. Its private descriptors and C publisher stay in the test checkout. Jackstay’s v3 transport is unchanged. Tide from Orbit `c322284` applies its existing resident display patch to an isolated archive of Prism `9cb37f0`. The stack’s shared renderer sources still match that unpatched revision. Keep the normal and experimental hosts in separate target directories.
+
+The script prints an evidence directory. It leaves the detached host there for reruns. Set `TIDE_WHEELHOUSE` to its `host/wheelhouse` directory. The Tide archive lives under `orbit/orbit/tools/prism/tide`. Each Python test launches its own hosts. To repeat only the handoff from the monorepo root
+
+```sh
+export TIDE_WHEELHOUSE="$d/host/wheelhouse"
+python3 -Bu wheelhouse/tools/prism-overview/verify-tide-handoff.py \
+  "$d/orbit/orbit/tools/prism/tide/design/native" "$d/another-swap"
+```
+
+The handoff first records Petrel and Tern independently on the same monitor and panel at a fixed camera and time. It changes the outgoing terminal and waits for the receiver to write a different frame while the renderer is idle. It then cancels that grant and connects the other terminal to the same feed. The first rendered pair after the new receipt must match both reference JPEGs for the incoming terminal, with exactly one additional texture upload. A second pair must reuse that upload. Closing the broker must clear both images while Wheelhouse stays alive.
+
+This tests replacement between two different authorised slots. Changing the session behind the same slot remains a native identity diagnostic. The private control descriptor is a fixture authority. Production consent, integration into the ordinary Wheelhouse renderer and removal of the isolated Tide patch remain open.
+
+Signed run at `f0c0b61` on macOS
+
+* All 105 ingress tests and the preview identity diagnostic passed. Native capture and the PNG adapter agreed on five terminal states by RGBA checksum and on both final rendered views byte for byte. Denial, shell exit, host exit and receiver loss cleared the images. Quiet viewer disconnect ended the subscription.
+* Petrel and Tern switched rates independently. Cancelling one left the other active. Four additional attachments exercised worker reuse. The wide shot requested neither view, following the boat requested 1 fps, close-up requested 4 fps and the two-panel shot requested both at 4 fps. Looking away and idle expiry released both.
+* Two runs of six alternating replacements had identical upload counts and image hashes throughout. Each replacement needed one texture upload shared by both placements. No outgoing image appeared in the sampled replacement views. This does not establish a maximum clearing time. The separate single-view run took 142.4 ms from the revoke command until the script observed clearing, including receiver retirement and sampling.

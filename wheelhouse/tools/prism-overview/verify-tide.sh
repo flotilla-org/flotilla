@@ -1,0 +1,41 @@
+#!/bin/bash
+# Run a trusted local pair of fixture revisions. No changes to either checkout.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd -P)
+repo=$(cd "$here/../../.." && pwd -P)
+orbit=$(cd "${1:?pass the Orbit checkout containing the Tide experiment}" && pwd -P)
+base=2a103f7665226d0768b2a52355c393b959718f2f
+publisher=8e233ba49dcd6fb2f2d7916cc3cd0ba8d5360ea5
+consumer=c322284305f6f08fb3a9dcdf336166675c1be013
+git -C "$repo" cat-file -e "$publisher^{commit}"
+git -C "$orbit" cat-file -e "$consumer^{commit}"
+unset CLEAT_SESSION CLEAT_DAEMON CLEAT_OUTPUT_DAEMON CLEAT_RUNTIME_DIR CARGO_TARGET_DIR WHEELHOUSE_ANDAMENTO_TARGET_DIR
+unset TIDE_FIT_PREVIEW TIDE_AUX_SOCKET TIDE_RGBA_SOCKET TIDE_DEMAND_SOCKET PYTHONOPTIMIZE
+d=$(mktemp -d /tmp/wh-tide.XXXXXX)
+echo "Evidence in $d"
+git -C "$repo" worktree add --detach "$d/host" HEAD
+# Only the experiment delta. Merging its parent would restore old UI code.
+git -C "$repo" diff --binary "$base" "$publisher" | git -C "$d/host" apply -
+mkdir "$d/orbit"
+git -C "$orbit" archive "$consumer" orbit/tools/prism/{tide,core,world,flotilla.py} | tar -x -C "$d/orbit"
+export FLOTILLA="$d/host" TIDE_WHEELHOUSE="$d/host/wheelhouse"
+native="$d/orbit/orbit/tools/prism/tide/design/native"
+(
+  cd "$TIDE_WHEELHOUSE"
+  WHEELHOUSE_FLEET_BUILD=1 WHEELHOUSE_PRISM_BUILD=1 WHEELHOUSE_CFLAGS=-DWH_NATIVE_PREVIEW=1 \
+    bash native/build.sh wheelhouse release
+  codesign --verify build/wheelhouse
+  build/wheelhouse --preview_identity_diagnostics
+  cargo test --locked -p wheelhouse-ingress --lib --release --target "$(rustc -vV | sed -n 's/^host: //p')"
+)
+(
+  # Cargo's file URL patches use physical paths, including /private on macOS.
+  cd -P "$native/../.."
+  ./run build --offline --locked --release --bin voyage
+  ./transport/run --build-only
+)
+for trial in trial multiple camera; do
+  python3 -Bu "$native/$trial.py" 2>&1 | tee "$d/$trial.log"
+done
+python3 -Bu "$here/verify-tide-handoff.py" "$native" "$d/swap" 2>&1 | tee "$d/swap.log"
+echo "Disposable host retained for inspection. Remove with git worktree remove --force $d/host"
