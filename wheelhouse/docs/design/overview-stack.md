@@ -10,6 +10,37 @@ passing suite at one cut does not certify later cuts.
 ## Current base
 
 The combined trial is on `codex/overview-976-stack`. Reviews are local.
+
+Use the local `codex/r976-768-*` cuts for main `7680b27`. The base is
+`8776d43`. The reassembly at `286210e` has exactly the tree of `ffba2c3`,
+the engine revision consumed by Orbit. Its last commit collects later
+trials for verification. Split it by ownership before submitting those
+changes for review.
+
+| Review line | Local tips in order |
+|---|---|
+| Grouping, profiles, navigation | `07a9ab4`, `c27500d`, `e801bf7` |
+| Engine, display | `b6ec149`, `e3355b2` |
+| Adapter from navigation and engine, then host | `0a50244`, `2e753d9` |
+| Interaction and retained motion independently from host | `3c34509`, `9a8821d` |
+| Reconcile both with display, then assemble trials | `13d74ec`, `286210e` |
+
+The Binnacle library test target contains zero cases. Run
+`cargo test --locked -p binnacle-group` including the integration tests.
+All 67 passed at the combined tip with an identical Binnacle subtree.
+Profile and navigation cuts passed 55 and 62 filtered overview tests.
+The engine passed 27 default tests and a performance check, display
+checked with surface-map and compute-vertices, and the adapter passed 18
+tests. The combined build passed both Prism Buck unit targets, the
+Wheelhouse Prism feature script and the wasm32 checks for both cores.
+
+All twelve revisions including the base passed diff and Buck regeneration
+checks. Host, interaction, retained, combined and reassembled also passed
+the five filtered FFI tests and generated header checks. These are local
+checks. Hosted CI and review remain outstanding.
+
+### Previous refreshes
+
 Combined `b07d634` and reassembled `3e3ccab` have identical trees including
 main `7680b27`. The two upstream commits since `fd28fda` changed Flotilla
 outside Prism, Binnacle and Wheelhouse. [Mixed placement tests](../../../prism/README.md#mixed-placement-and-panel-receiver-measurements)
@@ -874,6 +905,22 @@ This trial used `9cb37f0` as its reference. The separate packaged intake follows
 The signed Wheelhouse build with Prism enabled and both new features off also matched all 48 panel captures and all six stale and visible workspace actions against the previous keyboard checkpoint.
 
 ### Orbit consumer checkpoint
+
+Orbit local branch `codex/intake-receivers` through `830619f` verified the
+engine at `ffba2c3`. The archived signed player, refreshed shared player
+and standalone build matched all 26 Lakeside viewports at identical source
+times. Every one of the 21 scripted jumps showed all four monitor refresh
+bits at the intended time. The normal live-interval comparison still
+reports 25 of 26. At wide the legacy 15 Hz detail monitor sampled 1.15 ms
+early. Only that monitor differed, by at most one RGB level. Keep both tests.
+
+The shared Studio client also matched ten deck regions and exercised
+synthetic controller mappings. Slang regeneration matched the committed
+WGSL. See Orbit's `docs/PRISM-CONVERGENCE.md` for exact package hashes,
+isolated replay commands and evidence IDs. This trial does not change
+Orbit main or establish panel performance in a working set.
+
+#### Earlier intake
 
 Orbit branch `codex/prism-intake` through `0d06fee` selects the Prism crates from `693697a`. The signed Studio build reported the shared core and world compiler artifacts for its player and the shared core for its rig replay helper. The local snapshot and normalised manifests matched. Orbit still supports a bundled build. An isolated Tide renderer now consumes both optional features directly. Its private renderer patch was deleted. Keep the earlier patch comparison here reproducible against the original reference.
 
