@@ -783,15 +783,6 @@ pub enum Taker {
     Crew { session: String },
 }
 
-/// What a crew session holds at this home ([`MessagePrimitives::crew_holding`]).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct CrewHolding {
-    /// The AgentSession its launch declares, whose record takes its receipts.
-    pub agent_session: Option<String>,
-    /// The inboxes it holds: its seat, and the standing role it holds.
-    pub inboxes: BTreeSet<Address>,
-}
-
 /// Why a held launch's AgentSession is not registered as a consumer
 /// ([`MessagePrimitives::register_held`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1499,15 +1490,11 @@ impl MessagePrimitives {
         }
     }
 
-    /// The inboxes crew session `session` (its launch's name, or its session's) holds at this home, as role
-    /// routing reads them, and the AgentSession its launch declares. A session that holds nothing
-    /// here holds no inbox.
-    pub async fn crew_holding(&self, namespace: &str, session: &str) -> Result<CrewHolding, String> {
-        Ok(self
-            .holder(namespace, session)
-            .await?
-            .map(|holder| CrewHolding { agent_session: holder.launch.agent_session().map(str::to_owned), inboxes: holder.inboxes })
-            .unwrap_or_default())
+    /// The inboxes crew session `session` (its launch's name, or its session's) holds at this
+    /// home, as role routing reads them: its seat, and the standing role it holds. A session that
+    /// holds nothing here holds no inbox.
+    pub async fn crew_inboxes(&self, namespace: &str, session: &str) -> Result<BTreeSet<Address>, String> {
+        Ok(self.holder(namespace, session).await?.map(|holder| holder.inboxes).unwrap_or_default())
     }
 
     /// Crew session `session` (its launch's name, or its session's) as role routing holds it at

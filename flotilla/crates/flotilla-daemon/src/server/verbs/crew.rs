@@ -115,8 +115,8 @@ impl Subjects<'_> {
             return Err("a crew reaches a message only in its own inbox".into());
         }
         let inbox = message.parent().ok_or("a message is under its inbox")?;
-        let holding = self.daemon.message_primitives().crew_holding(&self.crew.namespace, &self.crew.crew_id).await?;
-        if holding.inboxes.contains(&inbox) {
+        let inboxes = self.daemon.message_primitives().crew_inboxes(&self.crew.namespace, &self.crew.crew_id).await?;
+        if inboxes.contains(&inbox) {
             return Ok(());
         }
         Err("not addressed to this crew's seat or inbox".into())
