@@ -219,6 +219,13 @@ WH_VIEW_UI_FUNCTION_DEF(picker)
     v->initialized = 1;
     for EachElement(i, v->cursor) { v->cursor[i] = v->mark[i] = txt_pt(1, 1); }
     uishell_picker_choose(v, core, workspace, wheelhouse_picker_opening_entry(core, workspace, 0));
+    WheelhouseText project = {0};
+    if(wheelhouse_picker_project(core, workspace, &project, 0))
+    {
+      String8 name = uishell_sidebar_string(project);
+      v->project_size = Min(name.size, sizeof(v->project));
+      MemoryCopy(v->project, name.str, v->project_size);
+    }
     UIShell_PickerDraft *draft = uishell_picker_draft(window->id, 0);
     if(draft)
     {
@@ -231,9 +238,7 @@ WH_VIEW_UI_FUNCTION_DEF(picker)
   WheelhousePickerEntry entry = {0};
   wheelhouse_picker_entry(v->entry, &entry);
   B32 workflow = entry.kind == WHEELHOUSE_PICKER_WORKFLOW;
-  WheelhouseText project = {0};
-  String8 project_name = wheelhouse_picker_project(core, workspace, &project, 0) ?
-    push_str8_copy(scratch.arena, uishell_sidebar_string(project)) : str8_zero();
+  String8 project_name = str8(v->project, v->project_size);
   UI_Key menu = ui_key_from_stringf(ui_active_seed_key(), "picker_kinds");
   B32 start = 0;
   UI_WidthFill UI_HeightFill UI_Column UI_Padding(ui_em(2.f, 1.f)) UI_Focus(UI_FocusKind_Null) UI_PrefHeight(ui_em(2.f, 1.f))

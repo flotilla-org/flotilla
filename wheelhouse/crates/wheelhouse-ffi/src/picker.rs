@@ -206,12 +206,13 @@ pub unsafe extern "C" fn wheelhouse_picker_started_published(h: *mut WheelhouseC
 /// waits for it; 0 for none. Borrowed until the core next changes.
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_picker_started_convoy(h: *mut WheelhouseCore, workspace: WorkspaceIdView, out: *mut Text) -> u32 {
+    // Asked each frame a picker shows: none started allocates no error.
     run(h, ptr::null_mut(), |h| {
-        let address = h.sidebar.started_convoy(workspace.into()).ok_or("no start")?;
+        let Some(address) = h.sidebar.started_convoy(workspace.into()) else { return Ok(false) };
         if let Some(out) = out.as_mut() {
             *out = Text::borrowed(address);
         }
-        Ok(())
+        Ok(true)
     })
-    .is_some() as u32
+    .unwrap_or(false) as u32
 }

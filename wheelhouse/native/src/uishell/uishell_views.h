@@ -77,6 +77,8 @@ struct UIShell_PickerViewState
   TxtPt cursor[5], mark[5];
   U8 refusal[256];
   U64 refusal_size;
+  U8 project[256];                  // where a workflow starts, asked once: it allocates
+  U64 project_size;
 };
 
 #endif // UISHELL_VIEWS_H
