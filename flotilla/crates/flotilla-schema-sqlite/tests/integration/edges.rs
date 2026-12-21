@@ -32,10 +32,15 @@ fn by_key(snapshot: &Snapshot) -> Vec<BTreeMap<Vec<Value>, Vec<Value>>> {
     snapshot.rows.tables.iter().map(|rows| rows.iter().map(|Row { key, values }| (key.clone(), values.clone())).collect()).collect()
 }
 
-/// Rows of the shared `strings` and `resource_identity` tables, which writes add to when a value
-/// names a new string or resource.
+/// Rows of the shared `strings`, `resource_identity` and `objects` tables, which writes add to when a
+/// value names a new string or resource, or freezes new bytes (a roll's admission, #4957).
 fn interned(conn: &Connection) -> u64 {
-    conn.query_row("SELECT (SELECT count(*) FROM strings) + (SELECT count(*) FROM resource_identity)", [], |row| row.get(0)).expect("count")
+    conn.query_row(
+        "SELECT (SELECT count(*) FROM strings) + (SELECT count(*) FROM resource_identity) + (SELECT count(*) FROM objects)",
+        [],
+        |row| row.get(0),
+    )
+    .expect("count")
 }
 
 /// What one change of an effect addresses, in the kind's table numbering: the table, the row's full
