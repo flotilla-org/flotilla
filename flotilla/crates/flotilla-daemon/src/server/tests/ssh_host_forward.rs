@@ -26,7 +26,7 @@ use flotilla_transport::message::{unix_message_session, MessageSession};
 use tokio::{net::UnixListener, task::JoinHandle};
 
 use super::super::DaemonServer;
-use super::{launch_of, ok_response, place_crew, read_session_message, test_config_store, PlacedCrew};
+use super::{launch_of, ok_response, place_crew, place_crew_in, read_session_message, test_config_store, PlacedCrew};
 use crate::server::environment_sockets::EnvironmentSocketService;
 use crate::testkits::engine::current_launch;
 use flotilla_discovery_testkit::fake_discovery;
@@ -191,6 +191,7 @@ async fn promised(daemon: &flotilla_core::in_process::InProcessDaemon, of: &str,
 
 const OWN: PlacedCrew<'static> = PlacedCrew { convoy: "own", session: "own-session" };
 const SECOND: PlacedCrew<'static> = PlacedCrew { convoy: "second", session: "second-session" };
+const FOREIGN: PlacedCrew<'static> = PlacedCrew { convoy: "foreign", session: "foreign-session" };
 
 /// The scenario the mutation check targets: nothing outside the crew
 /// allowlist crosses the forwarded socket.
@@ -458,6 +459,89 @@ async fn an_mcp_client_in_a_vessel_calls_verbs_as_its_crew() {
     assert!(text.contains("(403 unauthorized)") && text.contains("not started by this crew"), "{text}");
     let convoy = fixture.daemon.resource_reads().keyed::<Convoy>().get("flotilla", &sibling).await.expect("sibling convoy");
     assert!(convoy.metadata.deletion_timestamp.is_none(), "the refused abandon did not run");
+    fixture.stop().await;
+}
+
+// #5011: a crew reads the artifacts of its project, read-only: another convoy's crew of the same
+// project lists an artifact and gets its bytes, its own put still lands in its own convoy, and a
+// crew of another project is refused, for the list and for the get.
+#[tokio::test]
+async fn a_crew_reads_its_projects_artifacts_and_no_other_projects() {
+    let fixture = Fixture::new(|_| Relay::AsRequested, &[OWN, SECOND]).await;
+    place_crew_in(&fixture.daemon, &fixture.environment, FOREIGN, "other").await;
+    for project in ["flotilla", "other"] {
+        fixture
+            .daemon
+            .resource_reads()
+            .keyed::<flotilla_resources::Project>()
+            .create(
+                "flotilla",
+                &flotilla_resources::InputMeta::builder().name(project.into()).build(),
+                serde_json::from_value(serde_json::json!({"display_name": project})).unwrap(),
+            )
+            .await
+            .expect("project");
+    }
+    let (own, second, foreign) = (
+        [("FLOTILLA_TERMINAL_SESSION", OWN.session)],
+        [("FLOTILLA_TERMINAL_SESSION", SECOND.session)],
+        [("FLOTILLA_TERMINAL_SESSION", FOREIGN.session)],
+    );
+    let seat = |of: &str, project: &str| Seat { convoy: current_launch(&fixture.daemon, of), project: Some(project.into()) };
+    let body = "# review\nExact bytes, \u{e9}\n";
+    let evidence = fixture._home.path().join("evidence.md");
+    std::fs::write(&evidence, body).expect("evidence");
+    let put = |seat: &Seat| crew_verbs::artifact_put(seat, "review-round", "round-1", &Default::default(), "text/markdown", &evidence);
+    let answer = |invoked| crew_verbs::response(invoked);
+    let Response::ArtifactPut { address, .. } =
+        answer(call(&fixture.guest, &own, &put(&seat(OWN.convoy, "flotilla")).unwrap()).await.unwrap()).unwrap()
+    else {
+        panic!("a put answers its address")
+    };
+
+    // The crew of another convoy of the project lists it, and gets identical bytes.
+    let second_seat = seat(SECOND.convoy, "flotilla");
+    let list = crew_verbs::project_artifacts(&second_seat, Some("flotilla"), None, Some("review-round"), None).unwrap();
+    let Response::ArtifactList { items } = answer(call(&fixture.guest, &second, &list).await.unwrap()).unwrap() else {
+        panic!("a listing")
+    };
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(format!("artifact/{}", items[0]["metadata"]["name"].as_str().unwrap()), address);
+    let fetched = fixture._home.path().join("fetched.md");
+    let get = crew_verbs::artifact_get(&second_seat, &address, &fetched).unwrap();
+    assert!(matches!(answer(call(&fixture.guest, &second, &get).await.unwrap()), Ok(Response::ArtifactGet { .. })));
+    assert_eq!(std::fs::read(&fetched).unwrap(), body.as_bytes());
+
+    // Its put still lands only in its own convoy.
+    let Response::ArtifactPut { address: second_address, .. } =
+        answer(call(&fixture.guest, &second, &put(&second_seat).unwrap()).await.unwrap()).unwrap()
+    else {
+        panic!("a put answers its address")
+    };
+    let artifacts = fixture.daemon.resource_reads().listed::<flotilla_resources::Artifact>().local("flotilla").await.expect("artifacts");
+    let convoy_of = |address: &str| {
+        let name = address.strip_prefix("artifact/").unwrap();
+        artifacts.iter().find(|artifact| artifact.metadata.name == name).expect("stored").spec.convoy.clone()
+    };
+    assert_eq!(convoy_of(&second_address), second_seat.convoy);
+    assert_eq!(convoy_of(&address), current_launch(&fixture.daemon, OWN.convoy));
+
+    // A crew of another project is refused: it lists its own project only, gets nothing of
+    // this one's, and cannot name this project.
+    let foreign_seat = seat(FOREIGN.convoy, "other");
+    let list = crew_verbs::project_artifacts(&foreign_seat, Some("other"), None, None, None).unwrap();
+    let Response::ArtifactList { items } = answer(call(&fixture.guest, &foreign, &list).await.unwrap()).unwrap() else {
+        panic!("a listing")
+    };
+    assert!(items.is_empty(), "{items:?}");
+    let named = crew_verbs::project_artifacts(&foreign_seat, Some("flotilla"), None, None, None).unwrap();
+    let refused = call(&fixture.guest, &foreign, &named).await.expect_err("another project's listing is refused");
+    assert!(refused.contains("(403 unauthorized)") && refused.contains("not this crew's project"), "{refused}");
+    let stolen = fixture._home.path().join("stolen.md");
+    let get = crew_verbs::artifact_get(&foreign_seat, &address, &stolen).unwrap();
+    let refused = answer(call(&fixture.guest, &foreign, &get).await.unwrap()).expect_err("another project's artifact is refused");
+    assert!(refused.contains("outside this crew's project"), "{refused}");
+    assert!(!stolen.exists());
     fixture.stop().await;
 }
 

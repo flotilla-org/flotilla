@@ -457,6 +457,9 @@ pub enum ArtifactSubCommand {
     List {
         #[arg(long)]
         convoy: Option<String>,
+        /// A crew's project, whose artifacts it lists
+        #[arg(long)]
+        project: Option<String>,
         #[arg(long)]
         kind: Option<String>,
         #[arg(long)]
