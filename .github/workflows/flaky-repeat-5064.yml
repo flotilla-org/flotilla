@@ -1,0 +1,89 @@
+name: 'Flaky repeat (#5064, temporary)'
+# Temporary: repeats the tests #5064 fixes before and after, on the platforms
+# their failures were seen on. Removed before the pull request is ready.
+
+on:
+  push:
+    branches: [four-flaky-tests-turn-unrelated-prs-red-ingress-record-bc028c2e]
+
+permissions:
+  contents: read
+
+jobs:
+  repeat:
+    name: 'Repeat ${{ matrix.target }} on ${{ matrix.os }}'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: //wheelhouse:wheelhouse-ingress-unittest
+            file: wheelhouse/crates/wheelhouse-ingress/src/recording.rs
+            runs: 300
+          - os: ubuntu-latest
+            target: //wheelhouse:wheelhouse-ingress-unittest
+            file: wheelhouse/crates/wheelhouse-ingress/src/recording.rs wheelhouse/crates/wheelhouse-ingress/src/sweep.rs
+            runs: 300
+          - os: macos-latest
+            target: //luchs:luchs-test-input_executor
+            file: luchs/crates/luchs/tests/input_executor.rs
+            runs: 300
+          - os: ubuntu-latest
+            target: //luchs:luchs-test-input_executor
+            file: luchs/crates/luchs/tests/input_executor.rs
+            runs: 300
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    env:
+      MSYS2_ARG_CONV_EXCL: "//"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out without line-ending conversion, with long paths
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - if: runner.os == 'macOS'
+        run: brew install libvpx pkg-config
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libpipewire-0.3-dev
+      - run: buck2/fetch-tools.sh
+      - run: printf '[flotilla]\nincremental = false\n' >> .buckconfig.local
+      - name: Build before (main's test) and after (this branch's)
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          mkdir -p "$RUNNER_TEMP/bin"
+          base=$(git merge-base origin/main HEAD)
+          git checkout "$base" -- ${{ matrix.file }}
+          out=$(buck2 build "${{ matrix.target }}" --show-output | tail -1 | awk '{print $2}')
+          cp "$out" "$RUNNER_TEMP/bin/before"
+          git checkout HEAD -- ${{ matrix.file }}
+          out=$(buck2 build "${{ matrix.target }}" --show-output | tail -1 | awk '{print $2}')
+          cp "$out" "$RUNNER_TEMP/bin/after"
+          buck2 kill
+      - name: Repeat each, every test of the target in one process, under load
+        run: |
+          burners=$(python -c 'import os; print(os.cpu_count())')
+          pids=()
+          for _ in $(seq "$burners"); do (while :; do :; done) & pids+=($!); done
+          status=0
+          for build in before after; do
+            fails=0
+            for i in $(seq ${{ matrix.runs }}); do
+              if ! "$RUNNER_TEMP/bin/$build" > "$RUNNER_TEMP/out.txt" 2>&1; then
+                fails=$((fails + 1))
+                grep -E 'FAILED|panicked|assertion|Error|Os \{' "$RUNNER_TEMP/out.txt" | head -20
+              fi
+            done
+            echo "$build: $fails of ${{ matrix.runs }} runs failed" | tee -a "$GITHUB_STEP_SUMMARY"
+            if [ "$build" = after ] && [ "$fails" != 0 ]; then status=1; fi
+          done
+          kill "${pids[@]}" || true
+          exit $status
