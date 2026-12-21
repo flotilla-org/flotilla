@@ -224,18 +224,17 @@ async fn facts_an_archived_launch_left_behind_ship_on_their_own() {
     assert!(archiver.candidates().next().is_none(), "nothing else waits: {:?}", archiver.candidates().collect::<Vec<_>>());
 }
 
-// Behaviour (#5055): a running archive finds the facts an older writer's delete left behind from
-// that delete's entry; the launch's expunge leaves them, still held, for their own shipping.
+// Behaviour (#5055): an archive started while an older build's delete of a launch awaits its
+// expunge finds the facts that delete left behind; the launch's expunge leaves them, still held,
+// for their own shipping.
 #[tokio::test]
-async fn a_running_archive_finds_facts_an_older_delete_left_behind() {
+async fn facts_an_older_delete_left_behind_outlast_their_launchs_expunge_and_ship() {
     let store = store();
     let staged = StagedFacts::default();
     let home = environments(&store, &staged);
     realise(&home, &staged, "env#1", true);
     let due = Timestamp(3 + ARCHIVE_AFTER_MICROS);
     let mut held = store.lock().expect("store");
-    let mut archiver = with_companions();
-    archiver.refresh(&mut held).expect("refresh");
     let mut older = without_companions();
     older.refresh(&mut held).expect("refresh");
     let Prepared::Ready { version, companions, .. } = older.prepare(&mut held, &launch("env#1")).expect("prepare") else {
@@ -244,6 +243,7 @@ async fn a_running_archive_finds_facts_an_older_delete_left_behind() {
     assert!(companions.is_empty());
     older.delete(&mut held, &launch("env#1"), version, due).expect("delete");
 
+    let mut archiver = with_companions();
     archiver.refresh(&mut held).expect("refresh");
     let mut due_now = archiver.due(due, 0);
     due_now.sort_by_key(|due| format!("{due:?}"));

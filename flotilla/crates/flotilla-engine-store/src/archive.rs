@@ -23,9 +23,9 @@
 //! A plain record that ends with a machine's resource, as a launch's facts end with the launch, is
 //! its [`Companion`]: bundled, deleted and expunged with it. A companion left behind by a resource
 //! the archive removed without it (a store written before the companion was declared) is an
-//! orphan, and the archive ships and removes it on its own once it finds it: its owner archived,
-//! as the owner's delete or expunge entry says. A companion whose owner this store has never held
-//! is not an orphan.
+//! orphan, and the archive ships and removes it on its own once its startup scan finds it: its
+//! owner archived, as the owner's delete or expunge entry says. A companion whose owner this store
+//! has never held is not an orphan.
 //!
 //! Bundles are named by the resource's identity ([`bundle_key`]), so a reader holding only the
 //! kind, name and home finds one. The [`Archiver`] keeps no state of its own that a restart would
@@ -264,7 +264,6 @@ impl ArchiveKinds {
         Resource<K::Owner>: Kind,
     {
         let kind = self.kinds.get_mut(&Resource::<K::Owner>::CODE).expect("a companion's machine archives");
-        assert!(kind.companions.iter().all(|held| held.code != K::CODE), "{} is a companion once", K::KIND);
         kind.companions.push(CompanionKind { code: K::CODE, delete: delete_kind::<K>, expunge: expunge_kind::<K> });
         self
     }
@@ -374,8 +373,6 @@ impl Archiver {
             }
         };
         let mut changes = BTreeMap::new();
-        // Owners the archive removed in the entries read: each may have left a companion behind.
-        let mut removed = BTreeSet::new();
         loop {
             let entries = read.changes_since(&self.home, cursor, MAX_PAGE)?;
             let Some(last) = entries.last() else { break };
@@ -386,40 +383,18 @@ impl Archiver {
                     std::collections::btree_map::Entry::Vacant(slot) => slot.insert(change_of(&mut read, entry)?),
                 };
                 self.follow(entry, change);
-                match &entry.cause {
-                    Cause::Delete if archived_delete(entry, change).is_some() => {
-                        removed.insert(entry.identity());
-                    }
-                    Cause::Expunge => removed.extend(entry.effect.expunged.clone()),
-                    _ => {}
-                }
             }
-        }
-        for owner in removed {
-            self.find_orphans(&mut read, &owner)?;
         }
         self.cursor = Some(cursor);
-        Ok(())
-    }
-
-    /// Takes in as candidates the companions `owner` left behind: records still held of a kind
-    /// that ends with it, now that the archive has removed it.
-    fn find_orphans(&mut self, read: &mut Read<'_>, owner: &Identity) -> Result<(), ArchiveError> {
-        let Ok(kind) = self.kinds.get(owner.kind) else { return Ok(()) };
-        let codes: Vec<KindCode> = kind.companions.iter().map(|companion| companion.code).collect();
-        for code in codes {
-            let held = Identity { kind: code, ..owner.clone() };
-            if let Some(id) = read.resolve(held.kind, &held.name, &held.home)? {
-                self.consider_companion(read, id, held, owner)?;
-            }
-        }
         Ok(())
     }
 
     /// Takes in companion record `id`, known as `identity`, as a candidate when it is an orphan:
     /// held while `owner` is archived, or deleted by the archive after `owner` was expunged (a
     /// companion deleted with a still-held owner is expunged with it). A companion whose owner
-    /// this store holds live, or has never held, stays.
+    /// this store holds live, or has never held, stays. Only the startup scan looks: this
+    /// archiver deletes and expunges companions in their owner's own change, so an orphan is left
+    /// only by an older build's delete, written before this process started.
     fn consider_companion(
         &mut self,
         read: &mut Read<'_>,
@@ -446,11 +421,7 @@ impl Archiver {
         // after that end at the soonest, so the record's own write stands in for the end: it is
         // due already.
         let Some(written) = read.last_change(id)? else { return Ok(()) };
-        let ended_at = match stage {
-            Stage::Ended => written.at,
-            Stage::Deleted { .. } => self.candidates.get(&identity).map_or(written.at, |candidate| candidate.ended_at),
-        };
-        self.candidates.insert(identity.clone(), Candidate { identity, ended_at, stage });
+        self.candidates.insert(identity.clone(), Candidate { identity, ended_at: written.at, stage });
         Ok(())
     }
 
