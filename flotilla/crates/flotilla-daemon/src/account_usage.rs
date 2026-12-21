@@ -35,19 +35,6 @@ pub(crate) async fn bound_credential(
         .map(|binding| binding.spec.credential.0.to_string()))
 }
 
-/// The AgentSession terminal session `session_name`'s current launch at this home is the terminal
-/// of, if it is an agent's.
-pub(crate) async fn terminal_agent_session(daemon: &InProcessDaemon, session_name: &str) -> Result<Option<String>, String> {
-    let (reads, session) = (daemon.lifecycle_reads(), session_name.to_owned());
-    let launch = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
-        let terminals = reads.terminals()?;
-        terminals.get(&session, Some(terminals.home()))
-    }))
-    .await
-    .map_err(|error| error.to_string())??;
-    Ok(launch.and_then(|launch| launch.crew_id().map(str::to_owned)))
-}
-
 /// Records what AgentSession `session`, running `item`, reported, against the credential its
 /// role is bound to; drops it when no binding names one.
 pub(crate) async fn record_session_usage(
@@ -75,9 +62,7 @@ pub(crate) async fn record_terminal_usage(
     item: &str,
     usage: &[UsageWindowReport],
 ) -> Result<(), String> {
-    if usage.is_empty() {
-        return Ok(());
-    }
-    let Some(session) = terminal_agent_session(daemon, session_name).await? else { return Ok(()) };
-    record_session_usage(daemon, namespace, &session, item, usage).await
+    let launch = crate::agent_attention::current_launch(daemon.lifecycle_reads(), session_name).await?;
+    let Some(session) = launch.as_ref().and_then(|launch| launch.crew_id()) else { return Ok(()) };
+    record_session_usage(daemon, namespace, session, item, usage).await
 }
