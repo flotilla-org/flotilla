@@ -439,10 +439,11 @@ $("#win").addEventListener("click",e=>{
 },true);
 $("#win").addEventListener("keydown",e=>{
  const open=!!document.querySelector(".menu");
- if(open){
+ if(open&&e.key==="Escape"){e.preventDefault();menu=false;render();$("#kindbtn").focus();return}
+ // The menu's keys are its own: ↵ in a field beside it still does that field's thing.
+ if(open&&e.target.closest(".menu")){
   const items=[...document.querySelectorAll(".mi")].filter(b=>!b.hidden);
   const i=items.indexOf(document.activeElement);
-  if(e.key==="Escape"){e.preventDefault();menu=false;render();$("#kindbtn").focus();return}
   if(e.key==="ArrowDown"||e.key==="ArrowUp"){e.preventDefault();
    const n=e.key==="ArrowDown"?(i<0?0:Math.min(i+1,items.length-1)):(i<=0?-1:i-1);
    n<0?focusMenu():items[n].focus();return}
