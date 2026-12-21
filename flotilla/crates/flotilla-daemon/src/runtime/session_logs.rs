@@ -82,7 +82,7 @@ pub(super) fn spawn_session_logs(
         now: || flotilla_resources::clock::now().into(),
         ..Settings::default()
     };
-    state.daemon.install_session_logs(Arc::new(SessionLogReader::new(Arc::clone(&state), stores.clone())));
+    state.daemon.install_session_logs(Arc::new(SessionLogReader::new(&state, stores.clone())));
     let logs = Shippers::new(state, stores, settings);
     if logs.stores.is_empty() {
         info!("no [[blob_stores]] to ship to: session logs stay in their vessels");
@@ -662,19 +662,24 @@ struct SeatThread {
 /// live thread or its shipped log (#4960, #4971). The answer page and the `session-log` queries
 /// read through it.
 pub(super) struct SessionLogReader {
-    state: Arc<ControllerRuntimeState>,
+    /// Weak: the daemon holds its reader, and the runtime's state holds the daemon.
+    state: std::sync::Weak<ControllerRuntimeState>,
     stores: Vec<(String, Arc<dyn ObjectStore>)>,
 }
 
 impl SessionLogReader {
-    pub(super) fn new(state: Arc<ControllerRuntimeState>, stores: Vec<(String, Arc<dyn ObjectStore>)>) -> Self {
-        Self { state, stores }
+    pub(super) fn new(state: &Arc<ControllerRuntimeState>, stores: Vec<(String, Arc<dyn ObjectStore>)>) -> Self {
+        Self { state: Arc::downgrade(state), stores }
+    }
+
+    fn state(&self) -> Result<Arc<ControllerRuntimeState>, String> {
+        self.state.upgrade().ok_or_else(|| "the daemon's runtime has stopped".to_owned())
     }
 
     /// Every identified AgentSession at every home this host holds, its seat named.
     async fn seat_threads(&self) -> Result<Vec<SeatThread>, String> {
         use flotilla_state_machines::{machines::agent_session::AgentSession, Resource};
-        let daemon = Arc::clone(&self.state.daemon);
+        let daemon = Arc::clone(&self.state()?.daemon);
         tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
             let read = daemon.views().read().map_err(|error| error.to_string())?;
             let mut seats = Vec::new();
@@ -839,7 +844,8 @@ impl SessionLogReader {
     /// The turns at the end of the seat's transcript, read through its vessel's agent while its
     /// crew runs on this host; none where it does not, or its vessel's agent cannot follow a file.
     async fn live_turns(&self, seat: &SeatThread) -> Result<Option<Vec<flotilla_agent_connector::Turn>>, String> {
-        let reads = self.state.daemon.lifecycle_reads();
+        let state = self.state()?;
+        let reads = state.daemon.lifecycle_reads();
         let session = seat.session.clone();
         let launch = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
             let mine = |agent_session: &Option<String>| agent_session.as_deref() == Some(session.as_str());
@@ -857,7 +863,7 @@ impl SessionLogReader {
         .await
         .map_err(|error| error.to_string())??;
         let Some(launch) = launch else { return Ok(None) };
-        let Some(source) = crew_source(&self.state, &launch).await? else { return Ok(None) };
+        let Some(source) = crew_source(&state, &launch).await? else { return Ok(None) };
         let follow = Follow::new(source.files, source.home, source.log.files(), ThreadId::new(seat.thread.as_str())?);
         let Some(file) = follow.transcript().await.map_err(|error| error.to_string())? else { return Ok(Some(Vec::new())) };
         let offset = file.len.saturating_sub(LIVE_TAIL_BYTES);
