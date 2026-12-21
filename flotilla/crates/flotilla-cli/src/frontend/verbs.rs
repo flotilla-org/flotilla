@@ -69,7 +69,7 @@ pub async fn listing(cli: &Cli) -> Result<Value, String> {
 
 /// `seat` with its convoy's project, as its own crew list reads it.
 #[cfg(unix)]
-async fn with_project(cli: &Cli, mut seat: Seat) -> Result<Seat, String> {
+pub(super) async fn with_project(cli: &Cli, mut seat: Seat) -> Result<Seat, String> {
     let action = CommandAction::QueryCrewList { context: Default::default() };
     let call = crew_verbs::crew_call(&action, &seat)?.expect("the crew list is a verb");
     match crew_verbs::value_of(&action, crew_invoke(cli, call.verb, &call.invocation()).await?) {
