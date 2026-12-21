@@ -38,6 +38,14 @@ refresh_authorized_keys
     done
 ) &
 
+# --- daemon.toml: every node is a host of one fleet (#4980); a test may write its own ---
+DAEMON_TOML="${FLOTILLA_HOME}/.config/flotilla/daemon.toml"
+if [ ! -f "${DAEMON_TOML}" ]; then
+    mkdir -p "$(dirname "${DAEMON_TOML}")"
+    printf 'fleet = "integration"\n' > "${DAEMON_TOML}"
+    chown -R "${FLOTILLA_USER}:${FLOTILLA_USER}" "${FLOTILLA_HOME}/.config"
+fi
+
 # --- Start sshd ---
 /usr/sbin/sshd
 

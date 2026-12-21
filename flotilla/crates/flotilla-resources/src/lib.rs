@@ -187,7 +187,7 @@ pub use environment::{
 };
 pub use error::{FinalizerWaitReason, ResourceError};
 pub use field_ownership::{FieldOwnershipViolation, WriterIdentity, WriterRole};
-pub use fleet_designation::{FleetDesignation, FleetDesignationSpec, FLEET_DESIGNATION_NAME};
+pub use fleet_designation::{FleetDesignation, FleetDesignationSpec, FleetMember, FleetPerson, FLEET_DESIGNATION_NAME};
 pub use flotilla_protocol::{provider::PublicationId, PrincipalRef, ResourceRef};
 pub use forge::{Forge, ForgeKind, ForgeSpec};
 pub use fulfilment_kind::{FulfilmentCostClass, FulfilmentGrant, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation};
@@ -251,9 +251,9 @@ pub use review_bundle::{
 pub use status_patch::{NoStatusPatch, StatusPatch};
 pub use terminal_session::{
     looks_like_terminal_reply, terminal_session_attach_target, terminal_session_attach_target_with_stale_status, CrewSessionStatus,
-    InnerCommandStatus, ScreenObstruction, TerminalAttention, TerminalAttentionSource, TerminalAttentionState, TerminalBrief,
-    TerminalCrewContext, TerminalOccupancy, TerminalSession, TerminalSessionAttachTarget, TerminalSessionIdentity, TerminalSessionPhase,
-    TerminalSessionSource, TerminalSessionSpec, TerminalSessionStatus, TerminalSessionTarget,
+    DeliveryRefusals, InnerCommandStatus, ScreenObstruction, TerminalAttention, TerminalAttentionSource, TerminalAttentionState,
+    TerminalBrief, TerminalCrewContext, TerminalOccupancy, TerminalSession, TerminalSessionAttachTarget, TerminalSessionIdentity,
+    TerminalSessionPhase, TerminalSessionSource, TerminalSessionSpec, TerminalSessionStatus, TerminalSessionTarget,
 };
 pub use vessel::{
     vessel_resource_name, Vessel, VesselImage, VesselPhase, VesselPower, VesselPowerState, VesselSpec, VesselStatus, VesselStorage,

@@ -12,6 +12,7 @@ mod dispatch_reconciler;
 pub mod dummy_fleet;
 mod environment_tools;
 mod event_relay;
+pub mod fleet_members;
 mod fulfilment_probe;
 mod image_build;
 mod kind_reads;

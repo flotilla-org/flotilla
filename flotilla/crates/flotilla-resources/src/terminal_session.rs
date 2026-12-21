@@ -243,6 +243,11 @@ pub struct TerminalSessionStatus {
     /// record confirms it or the hold runs out. Observed at the delivering home, in memory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery_unconfirmed_since: Option<DateTime<Utc>>,
+    /// The turns this home offered the session in a row that its terminal refused untyped
+    /// (#4795): nothing was sent, and each is offered again after a wait. Observed at the
+    /// delivering home, in memory; absent once a turn goes through.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_refusals: Option<DeliveryRefusals>,
     /// Why this session's crew cannot currently reach its controlling daemon,
     /// observed by the actuator (an SSH host's forward is down, #3618).
     /// The session itself keeps running. Remove the decoder default one fleet
@@ -330,7 +335,64 @@ impl ScreenObstruction {
     }
 }
 
+/// The turns offered a session in a row that its terminal refused untyped (#4795): a refusal sends
+/// nothing, so the turn waits and is offered again, and a screen that never lets one through would
+/// otherwise keep its messages waiting with nothing said.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeliveryRefusals {
+    /// When the first refusal in the row was seen.
+    pub since: DateTime<Utc>,
+    /// How many offers in the row were refused.
+    pub attempts: u32,
+    /// Why the last one was refused.
+    pub reason: String,
+}
+
+impl DeliveryRefusals {
+    /// Refusals in a row past which the crew needs a person: at the delivery's backoff (one second
+    /// doubling to thirty) this is about three minutes of offers.
+    pub const ATTENTION_AFTER: u32 = 10;
+
+    /// One more refusal at `at` for `reason`, after `previous`.
+    pub fn after(previous: Option<&Self>, at: DateTime<Utc>, reason: &str) -> Self {
+        Self {
+            since: previous.map_or(at, |previous| previous.since),
+            attempts: previous.map_or(0, |previous| previous.attempts).saturating_add(1),
+            reason: reason.to_owned(),
+        }
+    }
+
+    /// Whether so many offers were refused in a row that a person must look at the terminal.
+    pub fn need_attention(&self) -> bool {
+        self.attempts >= Self::ATTENTION_AFTER
+    }
+
+    /// Why the session's messages wait, and what a person can do about it.
+    pub fn describe(&self, session: &str) -> String {
+        format!(
+            "its terminal refused {} turn{} in a row since {}, sending nothing: {}; something on the screen keeps the composer \
+             from reading empty (a survey, a dialog or unsent text): attach with `cleat attach {session}` and clear it",
+            self.attempts,
+            if self.attempts == 1 { "" } else { "s" },
+            self.since.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            self.reason,
+        )
+    }
+}
+
 impl TerminalSessionStatus {
+    /// Why a turn cannot be typed into this running session now, for a person: the screen's
+    /// obstruction, else the refusals of the turns offered it (#4795). `session` is the name its
+    /// recovery commands use.
+    pub fn delivery_obstruction(&self, session: &str) -> Option<String> {
+        if self.phase != TerminalSessionPhase::Running {
+            return None;
+        }
+        self.attention_obstruction()
+            .map(|obstruction| obstruction.describe(session))
+            .or_else(|| self.delivery_refusals.as_ref().map(|refusals| refusals.describe(session)))
+    }
+
     /// The current screen obstruction that needs an operator, including input dialogs.
     pub fn attention_obstruction(&self) -> Option<&ScreenObstruction> {
         if self.attention.as_ref().is_some_and(|attention| {

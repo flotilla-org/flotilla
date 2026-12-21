@@ -14,7 +14,7 @@ use flotilla_core::in_process::InProcessDaemon;
 use flotilla_core::owner_calls::{Called, OwnerCalls};
 use flotilla_protocol::{
     call::{CallEvent, CommandCall},
-    result_set::front_door_home,
+    result_set::{front_door_home, FLEET_HEADER},
     versions::{Interface, HEADER},
 };
 use http_body_util::BodyExt;
@@ -61,7 +61,7 @@ impl OwnerCalls for FrontDoorCalls {
             Ok(door) => door,
             Err(reason) => return Called::Unreachable(reason),
         };
-        match run(&door, &call, progress).await {
+        match run(&door, &call, daemon.fleet_name(), progress).await {
             Ok(called) => called,
             Err(reason) => Called::Unreachable(format!("{}: {reason}", door_of(&named, home))),
         }
@@ -72,9 +72,10 @@ impl OwnerCalls for FrontDoorCalls {
     }
 }
 
-/// Makes `call` at the front door whose local endpoint is `door`, following its progress until
-/// its outcome. `Err` is a call that was never answered: the door could not be reached.
-async fn run(door: &Path, call: &CommandCall, progress: &mut (dyn FnMut(CallEvent) + Send)) -> Result<Called, String> {
+/// Makes `call` at the front door whose local endpoint is `door`, stating this host's `fleet`,
+/// following its progress until its outcome. `Err` is a call that was never answered: the door
+/// could not be reached.
+async fn run(door: &Path, call: &CommandCall, fleet: Option<&str>, progress: &mut (dyn FnMut(CallEvent) + Send)) -> Result<Called, String> {
     let body = Encoding::Cbor.encode(call)?;
     let stream = flotilla_transport::traffic::connect_unix(door).await.map_err(|error| error.to_string())?;
     let (mut sender, connection) =
@@ -85,6 +86,9 @@ async fn run(door: &Path, call: &CommandCall, progress: &mut (dyn FnMut(CallEven
     // The caller's trace continues at the home.
     for (name, value) in flotilla_tracing::inject() {
         request = request.header(name, value);
+    }
+    if let Some(fleet) = fleet {
+        request = request.header(FLEET_HEADER, fleet);
     }
     let request = request
         .header(hyper::header::HOST, "flotilla.local")
@@ -136,11 +140,13 @@ pub struct TenderDoors {
     daemon: Weak<InProcessDaemon>,
     /// This account's Tender runtime directory, or why there is none.
     tender: Result<PathBuf, String>,
+    /// This host's fleet: only its front doors are called (#4980).
+    fleet: String,
 }
 
 impl TenderDoors {
-    pub fn new(daemon: &Arc<InProcessDaemon>, tender: Result<PathBuf, String>) -> Self {
-        Self { daemon: Arc::downgrade(daemon), tender }
+    pub fn new(daemon: &Arc<InProcessDaemon>, tender: Result<PathBuf, String>, fleet: String) -> Self {
+        Self { daemon: Arc::downgrade(daemon), tender, fleet }
     }
 
     /// The name Tender's trusted group gives the member that publishes `home`'s front door.
@@ -149,7 +155,7 @@ impl TenderDoors {
         let bindings = control.bindings().await.ok()?;
         let owner = bindings
             .iter()
-            .find(|binding| front_door_home(&binding.publication.name) == Some(home))
+            .find(|binding| front_door_home(&self.fleet, &binding.publication.name) == Some(home))
             .and_then(|binding| binding.publication.scope.owner())?;
         let members = control.trusted().await.ok()?;
         members.into_iter().find(|member| member.fingerprint == owner).map(|member| member.instance.name)
@@ -170,10 +176,10 @@ impl FrontDoors for TenderDoors {
             .bindings()
             .await
             .map_err(|error| format!("this host's Tender instance did not list its Bindings: {error}"))?;
-        // The Binding whose publication names `home`; of several, an available one first.
+        // The Binding whose publication names `home` in this fleet; of several, an available one first.
         let binding = bindings
             .into_iter()
-            .filter(|binding: &BindingEntry| front_door_home(&binding.publication.name) == Some(home))
+            .filter(|binding: &BindingEntry| front_door_home(&self.fleet, &binding.publication.name) == Some(home))
             .min_by_key(|binding| !matches!(binding.state, BindingState::Available { .. }));
         match binding.map(|binding| (binding.state, binding.local_endpoint)) {
             Some((BindingState::Available { .. }, endpoint)) => Ok(endpoint),

@@ -886,7 +886,13 @@ pub(super) async fn designate_fleet(daemon: &InProcessDaemon) {
         .create(
             NAMESPACE,
             &InputMeta::builder().name(FLEET_DESIGNATION_NAME.into()).build(),
-            FleetDesignationSpec { fleet: Some("fleet".into()), project: "fleet".into(), image_cache: None },
+            FleetDesignationSpec {
+                fleet: Some("fleet".into()),
+                project: "fleet".into(),
+                image_cache: None,
+                homes: Vec::new(),
+                people: Vec::new(),
+            },
         )
         .await
         .expect("fleet designation");

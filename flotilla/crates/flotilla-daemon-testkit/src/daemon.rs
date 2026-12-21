@@ -254,14 +254,15 @@ fn assert_virtual_time() {
     );
 }
 
-/// `daemon.toml`: `settings`, with the harness's host name unless it names
-/// one, then the dummy fleet's sections.
+/// `daemon.toml`: `settings`, with the harness's host name and the dummy fleet's
+/// `lab` fleet unless it names them, then the dummy fleet's sections.
 fn daemon_toml(settings: &str, agent: &str, environment: &str, change_request: &str, terminal: &str, vcs: &str) -> String {
     let table = |section: &str, lines: &str| -> toml::Table { lines.parse().unwrap_or_else(|error| panic!("{section}: {error}")) };
     let mut document = table("settings", settings);
     let host = document.get("host_name").and_then(toml::Value::as_str).unwrap_or("dummy-load").to_string();
     document.entry("host_name").or_insert_with(|| host.clone().into());
     document.entry("machine_id").or_insert_with(|| host.into());
+    document.entry("fleet").or_insert_with(|| "lab".into());
     let mut agent = table("agent", agent);
     agent.entry("long_runner_turns").or_insert_with(|| i64::from(LONG_RUNNER_TURNS).into());
     let mut dummy_fleet = toml::Table::new();
@@ -433,6 +434,17 @@ impl TestDaemon {
         b.trust(&a_instance, a_name.as_str()).await;
         a.bound_to_front_door_of(&b_instance).await;
         b.bound_to_front_door_of(&a_instance).await;
+    }
+
+    /// The account's Tender, as an operator reaches it with `tender` on this host: its identity,
+    /// its Trusted Group and its Bindings. The daemon must have been started with one.
+    pub fn account_tender(&self) -> &TestTender {
+        self.composition.tender.as_ref().expect("a TestDaemon started with Tender")
+    }
+
+    /// The daemon's main socket, which its front door publishes.
+    pub fn main_socket(&self) -> std::path::PathBuf {
+        self.dir.path().join("flotilla.sock")
     }
 
     /// The home this daemon is: its node id, as another home names it.
@@ -977,7 +989,9 @@ impl TestDaemon {
         let host = self.list::<Host>().await.into_iter().next().expect("local host").metadata.name;
         let config = self.fleet.config();
         // The documents an operator applies to a real daemon (`dummy-fleet-catalog`).
-        let documents = catalog::documents(&config.forge_service_url, &host, config.agent.long_runner_turns).expect("dummy catalog");
+        let documents =
+            catalog::documents(&config.forge_service_url, &host, config.agent.long_runner_turns, self.daemon.fleet_name().unwrap_or("lab"))
+                .expect("dummy catalog");
         for catalog::CatalogDocument { kind, name, document } in documents {
             let applied = self.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document }).await;
             assert!(matches!(applied, CommandValue::ResourceObject(_)), "apply {kind} {name}: {applied:?}");
