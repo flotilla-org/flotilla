@@ -333,6 +333,8 @@ async fn drain(incoming: &IncomingBuild, targets: &[CleatTarget], errors: Vec<St
         // socket does not imply failure: older generations can retain sessions
         // after a roll, even when nothing has started the current generation.
         // Read-only discovery avoids rotating an already-draining generation.
+        // Such a target had nothing to hand over: it is information, not an
+        // attempt, so every recorded attempt that failed carries its error.
         if !success
             && stderr.starts_with("connect daemon:")
             && (stderr.contains("No such file or directory") || stderr.contains("Connection refused"))
@@ -350,13 +352,13 @@ async fn drain(incoming: &IncomingBuild, targets: &[CleatTarget], errors: Vec<St
                             && daemon["name"].as_str().and_then(|name| logical_name(name).ok()) == Some(target.name.as_str())
                     })
                     .collect();
-                error = None;
                 if live.is_empty() {
                     report.information.push(format!(
-                        "{} {}/{}: no running host cleat daemon",
+                        "{} {}/{}: no running host cleat daemon ({})",
                         target.label(),
                         target.runtime_root.display(),
-                        target.name
+                        target.name,
+                        stderr.trim()
                     ));
                 } else {
                     for daemon in live {
@@ -370,6 +372,7 @@ async fn drain(incoming: &IncomingBuild, targets: &[CleatTarget], errors: Vec<St
                         ));
                     }
                 }
+                continue;
             }
         }
         report.attempts.push(
