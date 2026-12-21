@@ -249,7 +249,11 @@ impl DaemonRuntime {
         )
         .await;
         // A started convoy's report is read from here for its starter's turn and `convoy.wait`.
-        daemon.set_artifact_bodies(Arc::new(crate::artifact::BlobArtifactBodies { blobs: Arc::clone(&blob_store) as Arc<dyn crate::blobs::BlobStore> })).await;
+        daemon
+            .set_artifact_bodies(Arc::new(crate::artifact::BlobArtifactBodies {
+                blobs: Arc::clone(&blob_store) as Arc<dyn crate::blobs::BlobStore>,
+            }))
+            .await;
 
         // Host binary identity is a composition-root fact. Resolve the real
         // companion of this running daemon, never a fleet shell launcher whose

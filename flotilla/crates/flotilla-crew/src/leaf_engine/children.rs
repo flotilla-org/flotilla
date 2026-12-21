@@ -127,7 +127,11 @@ impl ReconcilerWake {
         let brief = self.child_brief(namespace, &state, &news).await;
         let request = super::stalls::convoy_reference(child).map(|reference| {
             CrewTurnIntent::builder()
-                .receiver(Party::Seat { project: parent.spec.project_ref.clone(), convoy: parent.metadata.name.clone(), role: seat.role.clone() })
+                .receiver(Party::Seat {
+                    project: parent.spec.project_ref.clone(),
+                    convoy: parent.metadata.name.clone(),
+                    role: seat.role.clone(),
+                })
                 .namespace(namespace.to_owned())
                 .convoy(parent.metadata.name.clone())
                 .source(news.source.clone())
@@ -165,8 +169,9 @@ impl ReconcilerWake {
             }
             if let Some(report) = &state.report {
                 let bodies = self.subscriptions.inner.artifact_bodies.lock().await.clone();
-                let read = report_text(self.subscriptions.inner.reads.artifacts.as_ref(), bodies.as_ref(), namespace, report, REPORT_INLINE_LIMIT)
-                    .await;
+                let read =
+                    report_text(self.subscriptions.inner.reads.artifacts.as_ref(), bodies.as_ref(), namespace, report, REPORT_INLINE_LIMIT)
+                        .await;
                 match read {
                     Ok(report) => {
                         brief.push_str(&format!("Report: {}\n\n{}\n", report.artifact, report.text));

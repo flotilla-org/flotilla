@@ -62,7 +62,8 @@ impl Fleet {
     async fn told(&self, headline: &str) -> Vec<String> {
         let rows = self.fleet.rows("message", "").await;
         // A message's body is its text, as `{"tx": …}`.
-        let body = |row: &flotilla_protocol::table::Row| row.get("body").and_then(|body| body["tx"].as_str()).unwrap_or_default().to_owned();
+        let body =
+            |row: &flotilla_protocol::table::Row| row.get("body").and_then(|body| body["tx"].as_str()).unwrap_or_default().to_owned();
         rows.iter().map(body).filter(|body| body.starts_with(headline)).collect()
     }
 }

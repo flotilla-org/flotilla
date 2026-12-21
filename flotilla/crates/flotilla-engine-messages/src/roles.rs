@@ -239,7 +239,7 @@ mod tests {
     fn fleet_roles_are_roles_of_the_fleet() {
         let roles = FleetRoles::declared("fleet").expect("roles");
         let names: Vec<_> = roles.roles().map(|(name, _)| name).collect();
-        assert_eq!(names, ["capabilities", "fleet-store", "nudge", "stall-judge", "standing", "teardown", "turn-rules"]);
+        assert_eq!(names, ["capabilities", "fleet-store", "nudge", "stall-judge", "standing", "started-convoys", "teardown", "turn-rules"]);
         assert!(roles.roles().all(|(_, purpose)| !purpose.is_empty() && !purpose.contains('\n')));
         let turn_rules = roles.address("turn-rules").expect("declared");
         assert_eq!(turn_rules.as_str(), "fleet:fleet/role:turn-rules");

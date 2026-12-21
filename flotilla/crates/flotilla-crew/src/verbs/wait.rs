@@ -44,8 +44,7 @@ impl Wait {
     fn timeout(&self) -> Result<Duration, Failure> {
         let Some(text) = self.timeout.as_deref().map(str::trim).filter(|text| !text.is_empty()) else { return Ok(DEFAULT_WAIT) };
         let seconds = text.strip_suffix('s').unwrap_or(text);
-        let seconds: u64 =
-            seconds.parse().map_err(|_| Failure::Refused(format!("timeout: `{text}` is not a number of seconds")))?;
+        let seconds: u64 = seconds.parse().map_err(|_| Failure::Refused(format!("timeout: `{text}` is not a number of seconds")))?;
         Ok(Duration::from_secs(seconds).min(LONGEST_WAIT))
     }
 }
@@ -124,12 +123,10 @@ async fn answer(reads: &WaitReads, namespace: &str, watched: &Watched) -> Value 
         Err(error) => return json!({ "convoy": watched.address.to_string(), "error": error }),
     };
     let report = match &state.report {
-        Some(report) => {
-            match report_text(reads.artifacts.as_ref(), reads.bodies.as_ref(), namespace, report, REPORT_INLINE_LIMIT).await {
-                Ok(text) => serde_json::to_value(text).unwrap_or(Value::Null),
-                Err(error) => json!({ "artifact": format!("artifact/{}", report.artifact), "error": error }),
-            }
-        }
+        Some(report) => match report_text(reads.artifacts.as_ref(), reads.bodies.as_ref(), namespace, report, REPORT_INLINE_LIMIT).await {
+            Ok(text) => serde_json::to_value(text).unwrap_or(Value::Null),
+            Err(error) => json!({ "artifact": format!("artifact/{}", report.artifact), "error": error }),
+        },
         None => Value::Null,
     };
     let mut fields = BTreeMap::from([
