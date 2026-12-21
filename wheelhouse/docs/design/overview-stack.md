@@ -1512,6 +1512,12 @@ The same projected demand drives preview requests and workspace builds. The curr
 
 Recheck a saved pair with `python3 wheelhouse/tools/prism-overview/verify-preview-demand.py RUN_DIRECTORY --audit`. Real terminal freshness, grant loss and curved surfaces remain separate checks. The current Globe uses tangent panels.
 
+### Check requests against picking
+
+From Wheelhouse run `python3 -B tools/prism-overview/verify-preview-demand.py NEW_DIRECTORY --probes` with a signed optional host. Add `--audit` to recheck saved logs. Each eligible occurrence projects 25 interior points through its displayed panel and asks the native picker which panel owns each point. Any point that picks its original tile requires a live request. Sampling never decides demand. Run again in a separate directory without probes for timings.
+
+Signed host `9d754c2aec67` produced 4,753 Wall and 3,944 Globe tile frames per policy. Wall had 779 clipped but reachable occurrences and Globe had 997. No sampled reachable occurrence lost demand. Both policies agreed on all sampled hits and the 32 phase images matched across instrumented and ordinary runs. Clearing one reachable request in a copy of the Wall log failed the audit at frame 90. No point hit a different panel in this fleet. Full occlusion still needs a signed overlap fixture. Finite samples cannot establish visibility of every subpixel sliver.
+
 ## Held clicks during independent membership delivery
 
 From wheelhouse, build with `WHEELHOUSE_PRISM_BUILD=1 WHEELHOUSE_FLEET_BUILD=1 bash native/build.sh wheelhouse release`, then run `python3 -B tools/prism-overview/verify-held-pick.py NEW_DIRECTORY`. The signed binary 266f4cc4fdd0 linked de896bbfb983. The test uses 111 generated workspaces in Expedition. An external process watches the pointer trace and releases a queued batch on its own clock. Only this opt-in fleet fixture checks for the file.

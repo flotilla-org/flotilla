@@ -41,6 +41,9 @@ def compare(root, mode):
         ref = (before / name).read_bytes()
         if not ref.startswith(b'P6\n') or len(ref) < 100000 or ref != (after / name).read_bytes():
             raise ValueError(f'Image mismatch in {mode} at {name}')
+    if args.probes:
+        from preview_probes import compare_probes
+        compare_probes(before, after, old, new)
     for start, stop in [(135, 175), (390, 440)]:
         # The active workspace always builds. Previous demand also has a two-frame grace period.
         for i in range(start, stop):
@@ -50,6 +53,8 @@ def compare(root, mode):
         def p95(times):
             values = sorted(times[i] for i in range(start, stop))
             return values[(95 * len(values) - 1) // 100]
+        if args.probes:
+            continue  # The probe adds extra hit tests to the timed path.
         print(mode, start, 'requests/builds', old[start][1:], 'to', new[start][1:],
               'p95 build us', p95(old_time), p95(new_time))
 
@@ -57,6 +62,7 @@ def compare(root, mode):
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('root', type=Path)
 parser.add_argument('--audit', action='store_true')
+parser.add_argument('--probes', action='store_true', help='check per-tile visibility against picking instead of timing')
 args = parser.parse_args()
 if not args.audit:
     subprocess.run(['codesign', '--verify', 'build/wheelhouse'], check=True)
@@ -65,6 +71,10 @@ for mode in ('wall', 'globe'):
         for variant in ('ref', 'filtered'):
             env = dict(os.environ, WH_BENCH_PREVIEWS='1', WH_BENCH_PLACEMENT='1', WH_SPATIAL_INPUT=EVENTS)
             env.pop('WH_BENCH_ALL_PREVIEWS', None)
+            if args.probes:
+                env['WH_BENCH_PANEL_PROBES'] = '1'
+            else:
+                env.pop('WH_BENCH_PANEL_PROBES', None)
             if variant == 'ref':
                 env['WH_BENCH_ALL_PREVIEWS'] = '1'
             subprocess.run([sys.executable, Path(__file__).with_name('fleet.py'), args.root / variant, mode],

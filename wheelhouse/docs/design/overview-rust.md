@@ -137,8 +137,8 @@ start a remote process or grant terminal access.
 * **Flat, Wall and Globe.** Trace demand, hit testing, keyboard focus,
   clipping and occlusion against the same displayed placements. Include a
   hidden selection. [Clipping on Wall and Globe](overview-stack.md#repeated-workspaces-and-clipping)
-  clears keyboard focus until a fresh direction. Check demand for partially
-  visible tiles and occlusion by another panel.
+  clears keyboard focus until a fresh direction. [Signed picks](overview-stack.md#check-requests-against-picking) confirm
+  demand on partially visible tiles. Check occlusion by another panel.
 * **Index, Bubbles, Cost vs revenue, Scatter and Islands.** Check repeated
   occurrences, descent, Up, collapsed branches and removal. The
   [signed resize replay](overview-stack.md#holding-one-label-through-resize)

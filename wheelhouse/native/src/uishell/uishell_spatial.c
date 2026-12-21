@@ -255,6 +255,37 @@ wh_lens_switch(UIShell_Overview *o, F32 right)
   return s->lens_mode!=0;
 }
 
+// Signed replay only. Project interior points of a live tile, then ask the
+// pointer path which occurrence is in front. Never use samples for culling.
+internal void
+wh_probe_preview(WH_Spatial *d, U64 index, U64 tile, WheelhouseOverviewRect rect, B32 requested)
+{
+  WheelhousePanel *p=d->patches+index;
+  F32 *b=p->bounds, *m=p->clip;
+  U32 front=0,covered=0,outside=0,miss=0;
+  F32 steps[]={0.002f,0.25f,0.5f,0.75f,0.998f};
+  for(U32 y=0;y<ArrayCount(steps);y++) for(U32 x=0;x<ArrayCount(steps);x++)
+  {
+    F32 u=(F32)(rect.x0+steps[x]*(rect.x1-rect.x0));
+    F32 v=(F32)(rect.y0+steps[y]*(rect.y1-rect.y0));
+    F32 a=(u-b[0])/(b[2]-b[0])-0.5f;
+    F32 h=0.5f-(v-b[1])/(b[3]-b[1]);
+    if(a < -0.5f || a > 0.5f || h < -0.5f || h > 0.5f) {outside++; continue;}
+    F32 w=m[3]*a+m[7]*h+m[15];
+    F32 sx=(m[0]*a+m[4]*h+m[12])/w;
+    F32 sy=(m[1]*a+m[5]*h+m[13])/w;
+    if(w<=0 || sx < -1 || sx > 1 || sy < -1 || sy > 1) {outside++; continue;}
+    F32 hit[2];
+    U64 owner=wheelhouse_pick_panel(d->patches,d->count,sx,sy,hit);
+    if(owner>=d->count) {miss++;}
+    else if(owner!=index) {covered++;}
+    else if(contains_2f32(wh_patch_rect(rect),v2f32(hit[0],hit[1]))) {front++;}
+    else {miss++;}
+  }
+  fprintf(stderr,"Probe frame=%u panel=%llu tile=%llu request=%d front=%u covered=%u outside=%u miss=%u\n",
+          uishell_overview_benchmark.frame,index,tile,requested,front,covered,outside,miss);
+}
+
 internal void
 wh_spatial_ui(RD_WindowState *ws, UIShell_Overview *o, UI_Box *scene, UIShell_OverviewMove *move)
 {
@@ -326,6 +357,8 @@ wh_spatial_ui(RD_WindowState *ws, UIShell_Overview *o, UI_Box *scene, UIShell_Ov
   }
   U64 focus_index=targets ? uishell_overview_keyboard(ws,o,move,targets,0) : max_U64;
   U64 eligible=0,requested=0;
+  B32 probe=uishell_overview_benchmark.enabled && !uishell_overview_benchmark.live &&
+            !uishell_overview_benchmark.interactive && getenv("WH_BENCH_PANEL_PROBES")!=0;
   B32 has_item=0;
   U64 item=0;
   for(U64 i=0;i<f->tile_count;i++)
@@ -355,7 +388,9 @@ wh_spatial_ui(RD_WindowState *ws, UIShell_Overview *o, UI_Box *scene, UIShell_Ov
     if(id && t->view==WHEELHOUSE_ITEM_VIEW_LIVE_PREVIEW)
     {
       eligible++;
-      if(!o->panel_previews || o->panel_previews[i])
+      B32 demand=!o->panel_previews || o->panel_previews[i];
+      if(probe) {wh_probe_preview(d,index,i,t->rect,demand);}
+      if(demand)
       {
         rd_workspace_preview_demand_push(ws,id,Min(dim.x,dim_2f32(cell->rect).x));
         requested++;
