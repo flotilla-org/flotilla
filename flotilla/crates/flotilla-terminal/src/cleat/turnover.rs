@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use crate::environment::ControlledTerminalEnvironment;
 use crate::generation::{
-    BuildAssessment, DrainAttempt, DrainReport, GenerationTurnover, IncomingBuild, RollReport, Turnover, TurnoverEnvironment,
+    BuildAssessment, DrainAttempt, DrainReport, GenerationTurnover, IncomingBuild, RollReport, SettledTarget, Turnover, TurnoverEnvironment,
 };
 use flotilla_provider_runtime::ChannelLabel;
 use flotilla_provider_runtime::CommandOutput;
@@ -333,8 +333,9 @@ async fn drain(incoming: &IncomingBuild, targets: &[CleatTarget], errors: Vec<St
         // socket does not imply failure: older generations can retain sessions
         // after a roll, even when nothing has started the current generation.
         // Read-only discovery avoids rotating an already-draining generation.
-        // Such a target had nothing to hand over: it is information, not an
-        // attempt, so every recorded attempt that failed carries its error.
+        // Such a target had nothing to hand over: it is information and a
+        // settled target, not an attempt, so every recorded attempt that
+        // failed carries its error.
         if !success
             && stderr.starts_with("connect daemon:")
             && (stderr.contains("No such file or directory") || stderr.contains("Connection refused"))
@@ -372,6 +373,11 @@ async fn drain(incoming: &IncomingBuild, targets: &[CleatTarget], errors: Vec<St
                         ));
                     }
                 }
+                report.settled.push(SettledTarget {
+                    environment: target.environment.clone(),
+                    runtime_root: target.runtime_root.clone(),
+                    name: target.name.clone(),
+                });
                 continue;
             }
         }
