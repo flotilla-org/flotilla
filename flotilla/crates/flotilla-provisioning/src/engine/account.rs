@@ -21,7 +21,7 @@ use flotilla_engine_store::{
     StoreLog,
 };
 use flotilla_resources::account_access::{
-    binding_name, requester_parts, AccessName, AccountBindingSpec, AccountChange, AccountProvisionSpec, AccountRecords, BindingRecord,
+    requester_parts, AccessName, AccountBindingSpec, AccountChange, AccountProvisionSpec, AccountRecords, BindingRecord,
     BindingState as OldState, CredentialName, EpochEntry, GrantName, GrantScope, PendingBinding, ProvisionRecord, ProvisionWrite,
     UsageLimitEntry, ACCOUNT_BINDING_LABEL, ACCOUNT_CREDENTIAL_LABEL,
 };
@@ -622,11 +622,6 @@ fn rescanned(read: &ViewRead, home: &str) -> Vec<AccountChange> {
         changes.push(AccountChange::Provision { name: provision.name, binding: provision.value.binding.name.to_string(), convoy });
     }
     changes
-}
-
-/// The requester binding name ([`binding_name`]) an engine binding was opened for.
-pub fn requester_name(binding: &BindingSpec) -> Option<String> {
-    requester_parts(&binding.requester).map(|(convoy, role)| binding_name(&convoy, &role, &binding.requirement))
 }
 
 impl std::fmt::Debug for EngineAccounts {

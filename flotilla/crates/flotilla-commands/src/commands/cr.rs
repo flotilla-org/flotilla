@@ -88,43 +88,13 @@ impl CrNoun {
     }
 }
 
-impl std::fmt::Display for CrNoun {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "cr")?;
-        if let Some(subject) = &self.subject {
-            write!(f, " {subject}")?;
-        }
-        match &self.verb {
-            Some(CrVerb::Open) => write!(f, " open")?,
-            Some(CrVerb::Close) => write!(f, " close")?,
-            Some(CrVerb::Merge { yes }) => {
-                write!(f, " merge")?;
-                if *yes {
-                    write!(f, " --yes")?;
-                }
-            }
-            Some(CrVerb::LinkIssues { issue_ids }) => {
-                write!(f, " link-issues")?;
-                for id in issue_ids {
-                    write!(f, " {id}")?;
-                }
-            }
-            None => {}
-        }
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use clap::Parser;
     use flotilla_protocol::CommandAction;
 
     use super::CrNoun;
-    use crate::{
-        resolved::{HostResolution, RepoContext},
-        test_utils::assert_round_trip,
-    };
+    use crate::resolved::{HostResolution, RepoContext};
 
     fn parse(args: &[&str]) -> CrNoun {
         CrNoun::try_parse_from(args).expect("should parse")
@@ -205,26 +175,5 @@ mod tests {
             RepoContext::Inferred,
             HostResolution::ProviderHost,
         );
-    }
-
-    #[test]
-    fn round_trip_open() {
-        assert_round_trip::<CrNoun>(&["cr", "42", "open"]);
-    }
-
-    #[test]
-    fn round_trip_close() {
-        assert_round_trip::<CrNoun>(&["cr", "42", "close"]);
-    }
-
-    #[test]
-    fn round_trip_merge() {
-        assert_round_trip::<CrNoun>(&["cr", "42", "merge"]);
-        assert_round_trip::<CrNoun>(&["cr", "42", "merge", "--yes"]);
-    }
-
-    #[test]
-    fn round_trip_link_issues() {
-        assert_round_trip::<CrNoun>(&["cr", "42", "link-issues", "1", "5", "7"]);
     }
 }

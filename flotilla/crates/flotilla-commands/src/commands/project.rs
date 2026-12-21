@@ -4,7 +4,6 @@ use clap::{Parser, Subcommand};
 use flotilla_protocol::{Command, CommandAction};
 
 use crate::{
-    quote::quote_value,
     resolved::{HostResolution, RepoContext},
     Resolved,
 };
@@ -78,34 +77,6 @@ impl ProjectNoun {
     }
 }
 
-impl std::fmt::Display for ProjectNoun {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "project")?;
-        match &self.verb {
-            ProjectVerb::Explain { name } => write!(f, " explain {}", quote_value(name))?,
-            ProjectVerb::List => write!(f, " list")?,
-            ProjectVerb::Add { target, name, display_name, remote } => {
-                write!(f, " add {}", quote_value(target))?;
-                if let Some(name) = name {
-                    write!(f, " --name {}", quote_value(name))?;
-                }
-                if let Some(display_name) = display_name {
-                    write!(f, " --display-name {}", quote_value(display_name))?;
-                }
-                if let Some(remote) = remote {
-                    write!(f, " --remote {}", quote_value(remote))?;
-                }
-            }
-            ProjectVerb::Apply { name, file } => {
-                write!(f, " apply {} --file {}", quote_value(name), quote_value(&file.display().to_string()))?;
-            }
-            ProjectVerb::Register { target } => write!(f, " register {}", quote_value(target))?,
-            ProjectVerb::Refresh { name } => write!(f, " refresh {}", quote_value(name))?,
-        }
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use clap::Parser;
@@ -114,7 +85,6 @@ mod tests {
     use super::ProjectNoun;
     use crate::{
         resolved::{HostResolution, RepoContext},
-        test_utils::assert_round_trip,
         Resolved,
     };
 
@@ -163,7 +133,6 @@ mod tests {
     #[test]
     fn project_explain_resolves_to_a_local_query() {
         let noun = parse(&["project", "explain", "child"]);
-        assert_round_trip::<ProjectNoun>(&["project", "explain", "child"]);
         crate::test_utils::assert_needs_context(
             noun.resolve().expect("resolve"),
             CommandAction::QueryExplainProject { name: "child".into() },
@@ -186,25 +155,6 @@ mod tests {
                 ..
             } if name == "scratch" && spec_yaml == "display_name: Scratch\n"
         ));
-    }
-
-    #[test]
-    fn command_shapes_round_trip() {
-        assert_round_trip::<ProjectNoun>(&[
-            "project",
-            "add",
-            "flotilla",
-            "--name",
-            "core",
-            "--display-name",
-            "Flotilla",
-            "--remote",
-            "upstream",
-        ]);
-        assert_round_trip::<ProjectNoun>(&["project", "apply", "core", "--file", "/tmp/project.yaml"]);
-        assert_round_trip::<ProjectNoun>(&["project", "list"]);
-        assert_round_trip::<ProjectNoun>(&["project", "register", "/src/bootstrap"]);
-        assert_round_trip::<ProjectNoun>(&["project", "refresh", "core"]);
     }
 
     #[test]

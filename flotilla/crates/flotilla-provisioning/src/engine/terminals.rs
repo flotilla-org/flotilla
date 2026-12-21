@@ -98,20 +98,6 @@ pub fn holder_vessel(holder: &Holder) -> Option<&str> {
     holder.0.strip_prefix("vessel:")
 }
 
-/// The launch request `request` shows its readers.
-pub fn launch_request_of(request: &TerminalSessionRequest) -> TerminalLaunchRequest {
-    TerminalLaunchRequest {
-        session: request.launch_of.to_string(),
-        environment: request.environment.name.to_string(),
-        vessel: request.holder.as_ref().and_then(holder_vessel).map(str::to_owned),
-        role: request.role.to_string(),
-        pool: request.pool.to_string(),
-        cwd: request.cwd.to_string(),
-        env: request.env.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect(),
-        source: source_of(&request.source),
-    }
-}
-
 fn source_of(launch: &Launch) -> TerminalLaunchSource {
     match launch {
         Launch::Tool { command } => TerminalLaunchSource::Tool { command: command.to_string() },

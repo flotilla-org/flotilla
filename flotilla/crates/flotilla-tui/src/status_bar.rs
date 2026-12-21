@@ -2,7 +2,6 @@ use crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::layout::Rect;
 use unicode_width::UnicodeWidthStr;
 
-pub const CHEVRON_SEPARATOR: &str = "";
 pub const DEFAULT_STATUS_WIDTH_BUDGET: usize = 28;
 const MIN_STATUS_WIDTH: usize = 8;
 const MIN_TASK_WIDTH: usize = 12;
@@ -84,13 +83,6 @@ impl StatusSection {
 
     pub fn error(id: usize, text: &str) -> Self {
         Self::Error { id, text: text.to_string() }
-    }
-
-    pub fn dismiss_id(&self) -> Option<usize> {
-        match self {
-            Self::Error { id, .. } => Some(*id),
-            Self::Plain(_) => None,
-        }
     }
 
     fn render(&self) -> String {
