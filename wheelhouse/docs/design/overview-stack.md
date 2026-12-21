@@ -19,9 +19,34 @@ The combined trial is on `codex/overview-976-stack`. Review the portable stack i
 
 Retarget and recheck each dependent draft after its base lands. The grouping and profile changes can proceed before Prism. At `e6c1880` the 186 fourth-pass comparisons use the window's document compiler, with one shared catalogue encoding. Core passed 574 tests with seven skipped, and the separate overview run including the Node fixture passed all 55. The nested item profile regression also passed in the combined trial at `56f7a42` (65 overview tests). See the [signed leaf replay](#signed-leaf-replay) for the corresponding native check.
 
-Keep navigation `ee861af` with its first reader before landing. Its 62 overview tests and five allocation tests passed. The combined experiment still needs an explicit adapter for the narrower tile record, the native fallback controls that still call the facet and detail APIs, and the old saved presentation format. Move migration to the host, preserve user edits and replay persistence, independent windows and ordinary fallback before switching. Keep summary layouts with the hosts that use them. Do not replace the trial core wholesale.
+Keep navigation `ee861af` with its first reader before landing. Its 62 overview tests and five allocation tests passed. The combined experiment still needs an explicit adapter for the narrower tile record, the native fallback controls that still call the facet and detail APIs, and the remaining private and ancestry-based presentation formats. [Shared catalogue saves](#shared-catalogue-saves) now interoperate with the portable reader. Keep the older reader available for the other cases. Keep summary layouts with the hosts that use them. Do not replace the trial core wholesale.
 
 The combined branch includes main `3953619` at `d2f99af`. Rehearsing all three updated draft merges against that main changed only the same two Wheelhouse table test files. The leaf fix matches independent reassembly `5fb454f`. Earlier cuts below are local rehearsals.
+
+### Shared catalogue saves
+
+At `a7b2da2`, the signed fleet + Prism release binary SHA-256 was `ee6207f67ec3dd50e28cbc30006236bd7c5d9bb22b169b8e55622d6894613095`. The fixture starts with 111 subjects and six profiles, adds an unsupported profile definition, copies the first presentation and extends its hierarchy. The seventh presentation has four levels after Update. The combined host saved one catalogue for the entire book. A reader linked to the portable Wheelhouse core at `e6c1880` opened both Update and Revert outputs, re-saved and reloaded each. Both resulting JSON objects equalled their inputs. The original 24,339-byte JSON string became 5,020 UTF-8 bytes before escaping in the user file. These sizes describe this fixture only.
+
+Using the same build command as the leaf trial, from wheelhouse run
+
+```sh
+out=$(mktemp -d)
+v=tools/prism-overview
+python3 -B "$v/verify-persistence.py" "$out/saved"
+python3 -B "$v/verify-peers.py" "$out/peers"
+python3 -B "$v/verify-capability.py" "$out/restore" "$out/saved/update/user"
+python3 -B "$v/verify-recovery.py" "$out/recovery" "$out/saved/update/user"
+# old points at verify-persistence.py output on d372999
+python3 -B "$v/verify-migration.py" "$out/migration" "$old/update/user"
+```
+
+All five checks passed. Two native windows made independent and conflicting edits. Disabled and restored Prism matched eight plain and eight restored frames. A truncated book survived fallback untouched. Opening the old array left the original encoded data intact. Explicit Update converted it. All seven documents and all eight before/after frames matched, with Metal arriving at frame 97 in all three migration launches. The 65 core overview tests included a separate private-catalogue round trip. The ancestry and private variants still require the trial host.
+
+**Timing exception.** Comparing the first three saves against `d372999`, 23/24 full frames matched. During another build, Save copy phase 1 showed the fallback. The first Metal image arrived at frame 362 after 2,715,970 µs, beyond the capture at frame 179. The identical launch repeated alone received its first Metal image at frame 97 after 65,942 µs and matched all eight frames. This does not establish the cause or close the startup latency issue.
+
+### Refreshed Tide baseline
+
+On the disposable signed Mac host built from `d372999` with the existing test publisher overlay, `verify-tide.sh` passed 105 ingress tests. The pinned and shared renderers matched all 56 JPEGs and six display replacements. Both launch orders passed. `verify-camera.sh` confirmed all 205 camera-first and 157 host-first publications on stamped drawables. Three camera-first callbacks returned zero timestamps, but later presentations confirmed those versions. No callback was pending. Median publication to shown times were 48.040 and 48.187 ms. Terminal command to shown took 141.838 and 141.103 ms. The six visible clears ranged from 51.037 to 82.207 ms. The [camera procedure](../../tools/prism-overview/CAMERA.md) remains a synthetic local trial with a private launcher. These figures exclude an independent live performance clock and do not cover the later catalogue edit.
 
 ### Signed leaf replay
 
