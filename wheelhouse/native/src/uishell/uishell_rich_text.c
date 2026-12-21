@@ -1871,19 +1871,8 @@ struct UIShell_RichTextState
   U64 agent_version;
   U8 input[512];
   U64 input_size;
-  // The composer's draft.
-  U8 compose[4096];
-  U64 compose_size;
-  TxtPt compose_cursor;
-  TxtPt compose_mark;
-  // A press on the content leaves the composer, on the next build.
-  B32 compose_blur;
-  // The first line it shows, past 8; and the column Up and Down keep to,
-  // or -1.
-  U64 compose_first_line;
-  F32 compose_goal_x;
-  // When the cursor last moved: it stays lit a moment, then blinks.
-  U64 compose_moved_us;
+  // The composer's draft (uishell_composer.c).
+  UIShell_Composer compose;
   // Prompts sent and not yet in the conversation, oldest first.
   UIShell_RtPending pending[UISHELL_RT_PENDING_MAX];
   U64 pending_count;
@@ -2806,7 +2795,7 @@ uishell_rt_surface_act(UIShell_RichTextState *s, U64 key, U64 i)
       sf->cursor = sf->mark = txt_pt(1, 1 + sf->edit_size);
       s->edit_surface = key;
       // The composer lets go of the keys.
-      s->compose_blur = 1;
+      s->compose.blur = 1;
     } break;
   }
 }
@@ -5366,7 +5355,7 @@ uishell_rt_reset(UIShell_RichTextState *s)
   s->focus_stop = -1;
   s->match_current = WHEELHOUSE_NONE;
   s->columns = push_array(s->arena, UIShell_RtColumn, UISHELL_RT_COLUMN_SLOTS);
-  s->compose_goal_x = -1;
+  s->compose.goal_x = -1;
 }
 
 typedef struct UIShell_RtRange UIShell_RtRange;
@@ -5515,7 +5504,7 @@ uishell_rt_reopen(UIShell_RichTextState *s, String8 path, String8 thread)
   // Its file again (rewritten) keeps the composer's draft and its Up.
   Temp scratch = scratch_begin(0, 0);
   B32 same = str8_match(str8(s->path, s->path_size), path, 0);
-  String8 draft = same ? push_str8_copy(scratch.arena, str8(s->compose, s->compose_size)) : str8_zero();
+  String8 draft = same ? push_str8_copy(scratch.arena, uishell_composer_text(&s->compose)) : str8_zero();
   String8 last = same ? push_str8_copy(scratch.arena, str8(s->last_prompt, s->last_prompt_size)) : str8_zero();
   // Prompts on their way go on waiting in the new file; the reset lets go
   // of those another file has.
@@ -5526,9 +5515,9 @@ uishell_rt_reopen(UIShell_RichTextState *s, String8 path, String8 thread)
   uishell_rt_reset(s);
   MemoryCopy(s->pending, pending, sizeof(s->pending));
   s->pending_count = pending_count;
-  MemoryCopy(s->compose, draft.str, draft.size);
-  s->compose_size = draft.size;
-  s->compose_cursor = s->compose_mark = txt_pt(1, 1 + draft.size);
+  MemoryCopy(s->compose.text, draft.str, draft.size);
+  s->compose.size = draft.size;
+  s->compose.cursor = s->compose.mark = txt_pt(1, 1 + draft.size);
   MemoryCopy(s->last_prompt, last.str, last.size);
   s->last_prompt_size = last.size;
   scratch_end(scratch);
@@ -5561,7 +5550,7 @@ uishell_rt_agent_follow(UIShell_RichTextState *s, String8 transport, String8 hos
     // for the last one. The reopen keeps them only across a restart.
     for(U64 i = 0; i < s->pending_count; i += 1) { uishell_rt_pending_forget(&s->pending[i]); }
     s->pending_count = 0;
-    s->compose_size = 0;
+    s->compose.size = 0;
     s->last_prompt_size = 0;
     uishell_rt_reopen(s, str8_zero(), str8_zero());
     s->agent_endpoint_size = Min(endpoint.size, sizeof(s->agent_endpoint));
@@ -5789,16 +5778,16 @@ internal void
 uishell_rt_take_out(UIShell_RichTextState *s, U64 index)
 {
   UIShell_RtPending *p = &s->pending[index];
-  String8 gap = s->compose_size ? str8_lit("\n\n") : str8_zero();
-  U64 room = sizeof(s->compose) - s->compose_size;
+  String8 gap = s->compose.size ? str8_lit("\n\n") : str8_zero();
+  U64 room = sizeof(s->compose.text) - s->compose.size;
   U64 kept = room > gap.size ? Min(p->text_size, room - gap.size) : 0;
   while(kept > 0 && kept < p->text_size && (p->text[kept] & 0xC0) == 0x80) { kept -= 1; }
   if(kept)
   {
-    MemoryCopy(s->compose + s->compose_size, gap.str, gap.size);
-    MemoryCopy(s->compose + s->compose_size + gap.size, p->text, kept);
-    s->compose_size += gap.size + kept;
-    s->compose_cursor = s->compose_mark = txt_pt(1, 1 + s->compose_size);
+    MemoryCopy(s->compose.text + s->compose.size, gap.str, gap.size);
+    MemoryCopy(s->compose.text + s->compose.size + gap.size, p->text, kept);
+    s->compose.size += gap.size + kept;
+    s->compose.cursor = s->compose.mark = txt_pt(1, 1 + s->compose.size);
   }
   if(kept < p->text_size) { uishell_rt_set_notice(s, str8_lit("The draft is full: part of the prompt taken out is lost")); }
   char *error = 0;
@@ -5967,149 +5956,6 @@ uishell_rt_send_how(U32 offers, B32 running, B32 asked, B32 alt)
   return alt ? (UIShell_RtSend){str8_lit("queue"), WHEELHOUSE_RICH_PENDING_QUEUED} : (UIShell_RtSend){str8_lit("steer"), WHEELHOUSE_RICH_PENDING_STEERING};
 }
 
-// The composer's text as the lines it shows: wrapped at `width` and at its
-// newlines, each a byte range of the text without its newline.
-typedef struct UIShell_RtComposeLines UIShell_RtComposeLines;
-struct UIShell_RtComposeLines
-{
-  Rng1U64 *v;
-  U64 count;
-};
-
-internal UIShell_RtComposeLines
-uishell_rt_compose_lines(Arena *arena, String8 text, FNT_Tag font, F32 size, F32 width)
-{
-  // Each line but the last takes at least a byte, so there are at most
-  // one more than the text has.
-  UIShell_RtComposeLines lines = {push_array(arena, Rng1U64, text.size + 1), 0};
-  for(U64 start = 0; start <= text.size;)
-  {
-    U64 newline = str8_find_needle(text, start, str8_lit("\n"), 0);
-    U64 line_start = start, at = start;
-    F32 x = 0;
-    while(at < newline)
-    {
-      // A word and the spaces after it stay on this line if the word fits.
-      U64 word_end = at;
-      while(word_end < newline && text.str[word_end] != ' ') { word_end += 1; }
-      U64 end = word_end;
-      while(end < newline && text.str[end] == ' ') { end += 1; }
-      F32 word_w = fnt_dim_from_tag_size_string(font, size, 0, 0, str8_substr(text, r1u64(at, word_end))).x;
-      if(x > 0 && x + word_w > width)
-      {
-        lines.v[lines.count++] = r1u64(line_start, at);
-        line_start = at;
-        x = 0;
-        continue;
-      }
-      if(word_w > width)
-      {
-        // A word wider than the line breaks where it stops fitting.
-        U64 cut = at + utf8_decode(text.str + at, text.size - at).inc;
-        while(cut < word_end)
-        {
-          U64 next = cut + utf8_decode(text.str + cut, text.size - cut).inc;
-          if(fnt_dim_from_tag_size_string(font, size, 0, 0, str8_substr(text, r1u64(at, next))).x > width) { break; }
-          cut = next;
-        }
-        if(cut < word_end)
-        {
-          lines.v[lines.count++] = r1u64(line_start, cut);
-          line_start = at = cut;
-          continue;
-        }
-      }
-      x += fnt_dim_from_tag_size_string(font, size, 0, 0, str8_substr(text, r1u64(at, end))).x;
-      at = end;
-    }
-    lines.v[lines.count++] = r1u64(line_start, newline);
-    start = newline + 1;
-  }
-  return lines;
-}
-
-// The line a byte shows on: where a wrapped line ends, the next one.
-internal U64
-uishell_rt_compose_line_of(UIShell_RtComposeLines *lines, U64 byte)
-{
-  U64 i = 0;
-  while(i + 1 < lines->count && lines->v[i + 1].min <= byte) { i += 1; }
-  return i;
-}
-
-// The last place a cursor can be on a line: before the space a wrapped
-// line ends with, since after it is the next line's start.
-internal U64
-uishell_rt_compose_line_end(String8 text, Rng1U64 line)
-{
-  if(line.max == line.min || line.max >= text.size || text.str[line.max] == '\n') { return line.max; }
-  U64 end = line.max - 1;
-  while(end > line.min && (text.str[end] & 0xc0) == 0x80) { end -= 1; }
-  return end;
-}
-
-internal F32
-uishell_rt_compose_x(String8 text, Rng1U64 line, U64 byte, FNT_Tag font, F32 size)
-{
-  return fnt_dim_from_tag_size_string(font, size, 0, 0, str8_substr(text, r1u64(line.min, Clamp(line.min, byte, line.max)))).x;
-}
-
-// The place on a line nearest `x`.
-internal U64
-uishell_rt_compose_byte_at(String8 text, Rng1U64 line, F32 x, FNT_Tag font, F32 size)
-{
-  F32 left = 0;
-  U64 end = uishell_rt_compose_line_end(text, line);
-  for(U64 at = line.min; at < end;)
-  {
-    U64 next = at + utf8_decode(text.str + at, text.size - at).inc;
-    F32 right = fnt_dim_from_tag_size_string(font, size, 0, 0, str8_substr(text, r1u64(line.min, next))).x;
-    if(x < (left + right)/2) { return at; }
-    left = right;
-    at = next;
-  }
-  return end;
-}
-
-// The field's selection and cursor, in its box's coordinates.
-typedef struct UIShell_RtComposeDraw UIShell_RtComposeDraw;
-struct UIShell_RtComposeDraw
-{
-  Rng2F32 *selection;
-  U64 selection_count;
-  Rng2F32 cursor;
-  Vec4F32 cursor_color;
-};
-
-internal UI_BOX_CUSTOM_DRAW(uishell_rt_compose_draw)
-{
-  UIShell_RtComposeDraw *d = (UIShell_RtComposeDraw *)user_data;
-  Vec4F32 select_color = ui_color_from_tags_key_name(box->tags_key, str8_lit("selection"));
-  for(U64 i = 0; i < d->selection_count; i += 1)
-  {
-    dr_rect(shift_2f32(d->selection[i], box->rect.p0), select_color, 2.f, 0, 1.f);
-  }
-  if(d->cursor_color.w > 0)
-  {
-    dr_rect(shift_2f32(d->cursor, box->rect.p0), d->cursor_color, 0, 0, 0);
-  }
-}
-
-// Bytes [start, end) of the draft become `text`, cut to the room left, and
-// the cursor goes after it.
-internal void
-uishell_rt_compose_replace(UIShell_RichTextState *s, U64 start, U64 end, String8 text)
-{
-  end = Min(end, s->compose_size);
-  start = Min(start, end);
-  U64 tail = s->compose_size - end;
-  U64 size = Min(text.size, sizeof(s->compose) - start - tail);
-  MemoryCopy(s->compose + start + size, s->compose + end, tail);
-  MemoryCopy(s->compose + start, text.str, size);
-  s->compose_size = start + size + tail;
-  s->compose_cursor = s->compose_mark = txt_pt(1, 1 + start + size);
-}
-
 // The completion reads the draft again; `moved` after a key it took, whose
 // selection the draft doesn't show.
 internal void
@@ -6117,8 +5963,8 @@ uishell_rt_compose_complete(UIShell_RichTextState *s, B32 moved)
 {
   if(s->completion == 0) { return; }
   char *error = 0;
-  U32 changed = wheelhouse_composer_update(s->completion, s->doc, uishell_rt_wt(str8(s->compose, s->compose_size)),
-                                           (U64)(s->compose_cursor.column - 1), &error);
+  U32 changed = wheelhouse_composer_update(s->completion, s->doc, uishell_rt_wt(uishell_composer_text(&s->compose)),
+                                           (U64)(s->compose.cursor.column - 1), &error);
   uishell_rt_error(&error);
   if(changed || moved || s->popup == 0)
   {
@@ -6140,13 +5986,47 @@ uishell_rt_compose_complete_key(UIShell_RichTextState *s, U32 key)
   uishell_rt_error(&error);
   if(took == 2)
   {
-    uishell_rt_compose_replace(s, edit.start, edit.end, uishell_rt_s8(edit.text));
+    uishell_composer_replace(&s->compose, edit.start, edit.end, uishell_rt_s8(edit.text));
   }
   if(took) { uishell_rt_compose_complete(s, 1); }
   return took != 0;
 }
 
-#define UISHELL_RT_COMPOSE_LINES 8
+// The completion's keys come first, while it shows something to take
+// them: Up and Down, Tab or Enter, Esc.
+internal B32
+uishell_rt_compose_take_key(void *user, UIShell_Composer *c, UI_Event *evt, B32 *edited)
+{
+  UIShell_RichTextState *s = (UIShell_RichTextState *)user;
+  U32 complete_key = 0;
+  B32 plain_press = evt->kind == UI_EventKind_Press && !(evt->modifiers & (WM_Modifier_Shift|WM_Modifier_Ctrl|WM_Modifier_Alt));
+  if(evt->kind == UI_EventKind_Navigate && evt->delta_unit == UI_EventDeltaUnit_Char && evt->delta_2s32.x == 0 &&
+     evt->delta_2s32.y != 0 && !(evt->flags & UI_EventFlag_KeepMark))
+  {
+    complete_key = evt->delta_2s32.y < 0 ? WHEELHOUSE_COMPOSER_KEY_UP : WHEELHOUSE_COMPOSER_KEY_DOWN;
+  }
+  else if(plain_press && (evt->key == WM_Key_Tab || evt->key == WM_Key_Return || evt->slot == UI_EventActionSlot_Accept))
+  {
+    complete_key = WHEELHOUSE_COMPOSER_KEY_ACCEPT;
+  }
+  else if(evt->kind == UI_EventKind_Press && (evt->slot == UI_EventActionSlot_Cancel || evt->key == WM_Key_Esc))
+  {
+    complete_key = WHEELHOUSE_COMPOSER_KEY_ESCAPE;
+  }
+  else
+  {
+    return 0;
+  }
+  B32 took = uishell_rt_compose_complete_key(s, complete_key);
+  *edited = took;
+  return took;
+}
+
+internal void
+uishell_rt_compose_edited(void *user, UIShell_Composer *c)
+{
+  uishell_rt_compose_complete((UIShell_RichTextState *)user, 0);
+}
 
 // The composer, when the producer takes input: a card at the foot of the
 // reading column, its field growing to 8 lines and then scrolling, beside
@@ -6199,23 +6079,8 @@ uishell_rt_composer(UIShell_RichTextState *s, UI_Box *root, F32 bottom, F32 colu
   // Elapsed time, and "Sending" moving to "Waiting", redraw on their own.
   if(running || s->pending_count) { rd_request_frame_at(now + 250000); }
 
-  FNT_Tag font = ui_top_font();
-  F32 size = ui_top_font_size();
-  F32 line_h = floor_f32(size*1.6f), pad = floor_f32(px*0.5f), gap = floor_f32(px*0.6f);
-  F32 button_w = floor_f32(fnt_dim_from_tag_size_string(font, size, 0, 0, str8_lit("Send")).x + size*2.4f);
-  F32 button_h = floor_f32(size*2.1f);
-  F32 text_w = Max(column_w - 2*pad - button_w - pad, size*4);
-  UI_Key key = ui_key_from_string(ui_active_seed_key(), str8_lit("###rich_text_compose"));
-  // The card holds the field's focus, and isn't built yet: ask last frame's.
-  UI_Key card_key = ui_key_zero();
-  UI_Parent(root) { card_key = ui_key_from_string(ui_active_seed_key(), str8_lit("###rich_text_composer")); }
-  UI_Box *last_card = ui_box_from_key(card_key);
-  if(s->compose_blur && !ui_box_is_nil(last_card)) { last_card->default_nav_focus_next_active_key = ui_key_zero(); }
-  s->compose_blur = 0;
-  B32 active = (last_card->flags & UI_BoxFlag_FocusActive) && ui_key_match(last_card->default_nav_focus_active_key, key) &&
-               !ui_key_match(last_card->default_nav_focus_next_active_key, ui_key_zero()) && s->edit_surface == 0;
-
   //- A clicked row is the keys that would choose it.
+  UI_Key key = uishell_composer_field_key(str8_lit("rich_text"));
   if(s->completion_click && s->popup && s->popup->selected < s->popup->row_count)
   {
     U64 clicked = s->completion_click - 1, selected = s->popup->selected;
@@ -6223,146 +6088,48 @@ uishell_rt_composer(UIShell_RichTextState *s, UI_Box *root, F32 bottom, F32 colu
     U64 steps = clicked > selected ? clicked - selected : selected - clicked;
     for(U64 i = 0; i < steps; i += 1) { uishell_rt_compose_complete_key(s, step); }
     uishell_rt_compose_complete_key(s, WHEELHOUSE_COMPOSER_KEY_ACCEPT);
-    s->compose_moved_us = now;
+    s->compose.moved_us = now;
     uishell_cmd("focus_panel");
     ui_set_auto_focus_active_key(key);
   }
   s->completion_click = 0;
 
-  //- Keys, while the field has them.
-  B32 send = 0, stop = 0, queue = 0;
-  UIShell_RtComposeLines lines = uishell_rt_compose_lines(scratch, str8(s->compose, s->compose_size), font, size, text_w);
-  if(active)
-  {
-    for(UI_Event *evt = 0; ui_next_event(&evt);)
-    {
-      String8 text = str8(s->compose, s->compose_size);
-      U64 cursor = (U64)(s->compose_cursor.column - 1);
-      B32 taken = 1, vertical = 0, edited = 0;
-      // The completion's keys come first, while it shows something to take
-      // them: Up and Down, Tab or Enter, Esc.
-      U32 complete_key = 0;
-      B32 completes = 1;
-      B32 plain_press = evt->kind == UI_EventKind_Press && !(evt->modifiers & (WM_Modifier_Shift|WM_Modifier_Ctrl|WM_Modifier_Alt));
-      if(evt->kind == UI_EventKind_Navigate && evt->delta_unit == UI_EventDeltaUnit_Char && evt->delta_2s32.x == 0 &&
-         evt->delta_2s32.y != 0 && !(evt->flags & UI_EventFlag_KeepMark))
-      {
-        complete_key = evt->delta_2s32.y < 0 ? WHEELHOUSE_COMPOSER_KEY_UP : WHEELHOUSE_COMPOSER_KEY_DOWN;
-      }
-      else if(plain_press && (evt->key == WM_Key_Tab || evt->key == WM_Key_Return || evt->slot == UI_EventActionSlot_Accept))
-      {
-        complete_key = WHEELHOUSE_COMPOSER_KEY_ACCEPT;
-      }
-      else if(evt->kind == UI_EventKind_Press && (evt->slot == UI_EventActionSlot_Cancel || evt->key == WM_Key_Esc))
-      {
-        complete_key = WHEELHOUSE_COMPOSER_KEY_ESCAPE;
-      }
-      else
-      {
-        completes = 0;
-      }
-      B32 newline = evt->kind == UI_EventKind_Press &&
-                    ((evt->key == WM_Key_Return && (evt->modifiers & WM_Modifier_Shift)) ||
-                     (evt->key == WM_Key_J && evt->modifiers == WM_Modifier_Ctrl));
-      if(completes && uishell_rt_compose_complete_key(s, complete_key))
-      {
-        edited = 1;
-      }
-      else if(newline)
-      {
-        UI_Event insert = {.kind = UI_EventKind_Text, .string = str8_lit("\n")};
-        UI_TxtOp op = ui_single_line_txt_op_from_event(scratch, &insert, text, s->compose_cursor, s->compose_mark);
-        ui_apply_text_edit_op(scratch, op, s->compose, sizeof(s->compose), &s->compose_size, &s->compose_cursor, &s->compose_mark);
-        edited = 1;
-      }
-      else if(evt->kind == UI_EventKind_Press && (evt->slot == UI_EventActionSlot_Accept || evt->key == WM_Key_Return))
-      {
-        send = 1;
-        queue = (evt->modifiers & WM_Modifier_Alt) != 0;
-      }
-      else if(evt->kind == UI_EventKind_Press && (evt->slot == UI_EventActionSlot_Cancel || evt->key == WM_Key_Esc))
-      {
-        // Esc stops a running turn, and otherwise leaves the field.
-        if(running) { stop = 1; }
-        else if(!ui_box_is_nil(last_card)) { last_card->default_nav_focus_next_active_key = ui_key_zero(); }
-      }
-      else if(evt->kind == UI_EventKind_Navigate && evt->delta_2s32.y != 0)
-      {
-        vertical = 1;
-        if(evt->delta_2s32.y < 0 && s->compose_size == 0 && s->last_prompt_size)
-        {
-          // Up in an empty field brings back the last prompt.
-          MemoryCopy(s->compose, s->last_prompt, s->last_prompt_size);
-          s->compose_size = s->last_prompt_size;
-          s->compose_cursor = s->compose_mark = txt_pt(1, 1 + s->compose_size);
-          edited = 1;
-        }
-        else
-        {
-          // Up and Down keep to the column they started from.
-          U64 at = uishell_rt_compose_line_of(&lines, cursor);
-          if(s->compose_goal_x < 0) { s->compose_goal_x = uishell_rt_compose_x(text, lines.v[at], cursor, font, size); }
-          U64 target = 0;
-          if(evt->delta_2s32.y < 0) { target = at == 0 ? 0 : uishell_rt_compose_byte_at(text, lines.v[at - 1], s->compose_goal_x, font, size); }
-          else { target = at + 1 == lines.count ? text.size : uishell_rt_compose_byte_at(text, lines.v[at + 1], s->compose_goal_x, font, size); }
-          s->compose_cursor = txt_pt(1, 1 + target);
-          if(!(evt->flags & UI_EventFlag_KeepMark)) { s->compose_mark = s->compose_cursor; }
-        }
-      }
-      else if(evt->kind == UI_EventKind_Navigate && evt->delta_unit == UI_EventDeltaUnit_Line)
-      {
-        // Home and End go to the ends of the line the cursor shows on.
-        Rng1U64 line = lines.v[uishell_rt_compose_line_of(&lines, cursor)];
-        U64 target = evt->delta_2s32.x > 0 ? uishell_rt_compose_line_end(text, line) : line.min;
-        s->compose_cursor = txt_pt(1, 1 + target);
-        if(!(evt->flags & UI_EventFlag_KeepMark)) { s->compose_mark = s->compose_cursor; }
-      }
-      else if((evt->kind == UI_EventKind_Edit || evt->kind == UI_EventKind_Navigate || evt->kind == UI_EventKind_Text) && evt->delta_2s32.y == 0)
-      {
-        // The rest is as a line edit has it, over the whole text.
-        UI_TxtOp op = ui_single_line_txt_op_from_event(scratch, evt, text, s->compose_cursor, s->compose_mark);
-        ui_apply_text_edit_op(scratch, op, s->compose, sizeof(s->compose), &s->compose_size, &s->compose_cursor, &s->compose_mark);
-        edited = 1;
-      }
-      else
-      {
-        taken = 0;
-      }
-      if(taken)
-      {
-        ui_eat_event(evt);
-        s->compose_moved_us = now;
-        if(!vertical) { s->compose_goal_x = -1; }
-      }
-      if(edited)
-      {
-        uishell_rt_compose_complete(s, 0);
-        lines = uishell_rt_compose_lines(scratch, str8(s->compose, s->compose_size), font, size, text_w);
-      }
-    }
-    ui_register_text_edit_owner(key, s->compose_cursor, s->compose_mark);
-  }
+  //- The card: Stop while a run is open and there's nothing to send.
+  B32 stop_button = running && str8_skip_chop_whitespace(uishell_composer_text(&s->compose)).size == 0;
+  WheelhouseComposerPopup *popup = s->popup;
+  UIShell_ComposerParams params = {
+    .root = root, .bottom = bottom, .column_x = column_x, .column_w = column_w, .px = px,
+    .id = str8_lit("rich_text"),
+    .placeholder = str8_lit("Message the agent"),
+    .button = stop_button ? str8_lit("Stop") : str8_lit("Send"),
+    .inactive = s->edit_surface != 0,
+    .escape_keeps = running,
+    .recall = str8(s->last_prompt, s->last_prompt_size),
+    .has_hint = popup && popup->has_hint,
+    .hint_at = popup ? popup->hint_at : 0,
+    .hint = popup ? uishell_rt_s8(popup->hint) : str8_zero(),
+    .card_color = uishell_rt_bubble_color(&s->theme),
+    .text_color = s->theme.text,
+    .take_key = uishell_rt_compose_take_key,
+    .edited = uishell_rt_compose_edited,
+    .user = s,
+  };
+  UIShell_ComposerOut out = uishell_composer(&s->compose, &params, scratch);
+  if(out.pressed) { uishell_rt_surface_end_edit(s); }
   // File results arrive on their own, and the cursor moves without an edit.
   uishell_rt_compose_complete(s, 0);
-
-  //- Geometry: the card at the foot of the column, its status row above.
-  String8 text = str8(s->compose, s->compose_size);
-  U64 shown = Clamp(1, lines.count, UISHELL_RT_COMPOSE_LINES);
-  F32 card_h = Max(shown*line_h, button_h) + 2*pad;
+  B32 send = out.send || (out.button && !stop_button), stop = (out.escape && running) || (out.button && stop_button), queue = out.alt;
+  FNT_Tag font = ui_top_font();
+  F32 size = ui_top_font_size();
+  Rng2F32 card_rect = out.card;
   B32 status = running || s->pending_count || asked;
   F32 row_h = floor_f32(size*2.f);
-  Rng2F32 card_rect = r2f32p(column_x, bottom - gap - card_h, column_x + column_w, bottom - gap);
-  U64 cursor = (U64)(s->compose_cursor.column - 1), mark = (U64)(s->compose_mark.column - 1);
-  U64 cursor_line = uishell_rt_compose_line_of(&lines, cursor);
-  // Past 8 lines the field scrolls, keeping the cursor's line in sight.
-  if(cursor_line < s->compose_first_line) { s->compose_first_line = cursor_line; }
-  if(cursor_line >= s->compose_first_line + shown) { s->compose_first_line = cursor_line + 1 - shown; }
-  s->compose_first_line = Min(s->compose_first_line, lines.count - shown);
+  F32 pad = floor_f32(px*0.5f);
+  (void)font;
 
   //- The completion's popup, over the status row, as wide as the card
   // (#701 D5): built first so it draws over the content and takes its
   // presses.
-  WheelhouseComposerPopup *popup = s->popup;
   if(popup && popup->kind != WHEELHOUSE_COMPOSER_POPUP_NONE && popup->row_count)
   {
     F32 item_h = floor_f32(size*1.9f), inset = floor_f32(size*0.3f), divider = ClampBot(1.f, floor_f32(size/14.f));
@@ -6485,145 +6252,19 @@ uishell_rt_composer(UIShell_RichTextState *s, UI_Box *root, F32 bottom, F32 colu
     }
   }
 
-  //- The card. The field takes focus through the card's focus-nav box, as
-  // the web View's address bar does through that View's root.
-  UI_Box *card = &ui_nil_box;
-  UI_Parent(root) UI_Rect(card_rect) UI_Focus(UI_FocusKind_On) UI_CornerRadius(floor_f32(size*0.9f))
-    UI_BackgroundColor(uishell_rt_bubble_color(&s->theme))
-  {
-    card = ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawBackground|UI_BoxFlag_DefaultFocusNav|
-                                     UI_BoxFlag_DisableFocusOverlay|UI_BoxFlag_DisableFocusBorder, "###rich_text_composer");
-  }
-  UI_Parent(card) UI_Focus(UI_FocusKind_Null)
-  {
-    F32 field_h = shown*line_h;
-    UI_Box *field = &ui_nil_box;
-    UI_Rect(r2f32p(pad, pad + (card_h - 2*pad - field_h)/2, pad + text_w, pad + (card_h - 2*pad - field_h)/2 + field_h))
-    {
-      ui_set_next_hover_cursor(WM_Cursor_IBar);
-      // The cursor shows the field has the keys; no focus ring besides. It
-      // clips to its own rect, as a plain clip leaves out a pixel each side,
-      // and with it the cursor at the start of a line.
-      field = ui_build_box_from_key(UI_BoxFlag_Floating|UI_BoxFlag_Clip|UI_BoxFlag_ClipToRect|UI_BoxFlag_MouseClickable|
-                                    UI_BoxFlag_DisableFocusOverlay|UI_BoxFlag_DisableFocusBorder, key);
-    }
-    F32 scroll = s->compose_first_line*line_h;
-    UIShell_RtComposeDraw *d = push_array(ui_build_arena(), UIShell_RtComposeDraw, 1);
-    d->selection = push_array(ui_build_arena(), Rng2F32, lines.count);
-    U64 lo = Min(cursor, mark), hi = Max(cursor, mark);
-    UI_Parent(field) UI_TextPadding(0) UI_PrefHeight(ui_px(line_h, 1))
-    {
-      if(text.size == 0 && !active)
-      {
-        UI_Rect(r2f32p(0, 0, text_w, line_h)) UI_TagF("weak")
-        {
-          UI_Box *placeholder = ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawText, "###rt_compose_placeholder");
-          ui_box_equip_display_string(placeholder, str8_lit("Message the agent"));
-        }
-      }
-      for(U64 i = s->compose_first_line; i < s->compose_first_line + shown; i += 1)
-      {
-        Rng1U64 line = lines.v[i];
-        F32 y = i*line_h - scroll;
-        UI_Rect(r2f32p(0, y, text_w, y + line_h))
-        {
-          UI_Box *box = ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawText|UI_BoxFlag_DisableTextTrunc, "###rt_compose_line_%llu", (unsigned long long)i);
-          ui_box_equip_display_string(box, str8_substr(text, line));
-        }
-        // The selection over this line, with a sliver for a newline in it.
-        if(lo != hi && lo <= line.max && hi >= line.min && !(hi == line.min && i > 0 && lines.v[i - 1].max == line.min))
-        {
-          F32 x0 = uishell_rt_compose_x(text, line, lo, font, size);
-          F32 x1 = uishell_rt_compose_x(text, line, hi, font, size);
-          if(hi > line.max && line.max < text.size && text.str[line.max] == '\n') { x1 += floor_f32(size*0.4f); }
-          if(x1 > x0) { d->selection[d->selection_count++] = r2f32p(x0, y + line_h*0.1f, x1, y + line_h*0.9f); }
-        }
-      }
-      // An inserted command's hint, ghosted after it until the user types.
-      if(s->popup && s->popup->has_hint && s->popup->hint_at <= text.size)
-      {
-        U64 at = uishell_rt_compose_line_of(&lines, s->popup->hint_at);
-        if(at >= s->compose_first_line && at < s->compose_first_line + shown)
-        {
-          F32 x = uishell_rt_compose_x(text, lines.v[at], s->popup->hint_at, font, size);
-          F32 y = at*line_h - scroll;
-          UI_Rect(r2f32p(x, y, text_w, y + line_h)) UI_TagF("weak")
-          {
-            UI_Box *hint = ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawText, "###rt_compose_hint");
-            ui_box_equip_display_string(hint, uishell_rt_s8(s->popup->hint));
-          }
-        }
-      }
-    }
-    F32 cursor_x = uishell_rt_compose_x(text, lines.v[cursor_line], cursor, font, size);
-    F32 cursor_y = cursor_line*line_h - scroll;
-    d->cursor = r2f32p(cursor_x, cursor_y + line_h*0.15f, cursor_x + ClampBot(1.f, floor_f32(size/10.f)), cursor_y + line_h*0.85f);
-    // Lit for half a second after it moves, then on and off each half second.
-    if(active)
-    {
-      U64 since = now - s->compose_moved_us;
-      B32 lit = since < 500000 || ((since - 500000)/500000) % 2 == 1;
-      if(lit) { d->cursor_color = s->theme.text; }
-      rd_request_frame_at(now + 500000 - (since % 500000));
-    }
-    ui_box_equip_custom_draw(field, uishell_rt_compose_draw, d);
-
-    // A press puts the cursor under the mouse, and a drag selects.
-    UI_Signal sig = ui_signal_from_box(field);
-    if(ui_pressed(sig) || (active && ui_dragging(sig)))
-    {
-      Vec2F32 at = sub_2f32(ui_mouse(), field->rect.p0);
-      U64 i = (U64)Clamp(0, (S64)floor_f32((at.y + scroll)/line_h), (S64)lines.count - 1);
-      U64 byte = uishell_rt_compose_byte_at(text, lines.v[i], at.x, font, size);
-      s->compose_cursor = txt_pt(1, 1 + byte);
-      if(ui_pressed(sig))
-      {
-        uishell_rt_surface_end_edit(s);
-        s->compose_mark = s->compose_cursor;
-        s->compose_goal_x = -1;
-        s->compose_moved_us = now;
-        uishell_cmd("focus_panel");
-        if(!active)
-        {
-          ui_set_auto_focus_active_key(key);
-          ui_kill_action();
-          active = 1;
-        }
-      }
-    }
-    // As the shell's own fields do: keys bound to text (Space is "accept")
-    // type while the field is active.
-    if(active) { ui_take_text_field_focus(); rd_state->text_edit_mode = 1; }
-
-    // One button: Stop while a run is open and there's nothing to send.
-    B32 stop_button = running && str8_skip_chop_whitespace(text).size == 0;
-    F32 button_y = card_h - pad - button_h;
-    UI_Rect(r2f32p(column_w - pad - button_w, button_y, column_w - pad, button_y + button_h)) UI_CornerRadius(floor_f32(button_h/2))
-      UI_TextAlignment(UI_TextAlign_Center)
-    {
-      UI_Box *button = ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_Clickable|UI_BoxFlag_DrawBorder|UI_BoxFlag_DrawBackground|
-                                                 UI_BoxFlag_DrawText|UI_BoxFlag_DrawHotEffects|UI_BoxFlag_DrawActiveEffects|
-                                                 UI_BoxFlag_DisableFocusOverlay|UI_BoxFlag_DisableFocusBorder,
-                                                 "%s###rich_text_send", stop_button ? "Stop" : "Send");
-      if(ui_clicked(ui_signal_from_box(button))) { if(stop_button) { stop = 1; } else { send = 1; } }
-    }
-  }
-
   //- What the keys and the button asked for.
   if(stop) { wheelhouse_agent_input_forget(uishell_rt_input_post(s, str8_lit("/stop"), str8_lit("{}"))); }
-  String8 prompt = str8_skip_chop_whitespace(str8(s->compose, s->compose_size));
+  String8 prompt = str8_skip_chop_whitespace(uishell_composer_text(&s->compose));
   if(send && prompt.size)
   {
     UIShell_RtSend how = uishell_rt_send_how(offers, running, asked, queue);
     uishell_rt_send_prompt(s, prompt, how.mode, how.pending, scratch);
-    s->compose_size = 0;
-    s->compose_cursor = s->compose_mark = txt_pt(1, 1);
-    s->compose_first_line = 0;
+    uishell_composer_clear(&s->compose);
     // The conversation goes to its end, where the prompt now is.
     wheelhouse_rich_text_scroll_to_end(s->doc, s->sub, &error);
     uishell_rt_error(&error);
   }
-  return gap + card_h + gap + (status ? row_h : 0);
+  return out.height + (status ? row_h : 0);
 }
 
 
@@ -6920,7 +6561,7 @@ WH_VIEW_UI_FUNCTION_DEF(rich_text)
   {
     uishell_cmd("focus_panel");
     // A press on the content leaves the composer.
-    if(s->input_size) { s->compose_blur = 1; }
+    if(s->input_size) { s->compose.blur = 1; }
   }
   B32 focused = 0;
   // While the composer has the keyboard, the content's keys and edit
