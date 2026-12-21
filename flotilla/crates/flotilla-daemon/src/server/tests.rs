@@ -2268,30 +2268,22 @@ async fn environment_transport_refuses_other_convoy_and_host_commands() {
             other => panic!("unexpected response {other:?}"),
         }
     }
-    // Unknown JSON identity selectors cannot override the connection's crew.
-    // The real dispatcher chooses that crew's placed environment before reading
-    // a source file; this fixture deliberately has no runner at that boundary.
-    let mut artifact = serde_json::to_value(Request::ArtifactPut {
-        kind: "review-round".into(),
-        subject: "other-convoy".into(),
-        summary: Default::default(),
-        media_type: "text/plain".into(),
-        source_path: "/evidence.md".into(),
-    })
-    .unwrap();
-    artifact["params"]["caller_session"] = serde_json::json!("forged-session");
-    artifact["params"]["convoy"] = serde_json::json!("other-convoy");
-    client.write(Message::Request { id: 9, request: serde_json::from_value(artifact).unwrap() }).await.unwrap();
-    let Message::Response { response, .. } = read_session_message(&client).await else { panic!("artifact response") };
-    assert!(
-        matches!(response.as_ref(), ResponseResult::Err { message, .. } if message == "artifact environment placed-environment is unavailable")
-    );
-    // An admitted promise must reach the dispatcher, relay only its completion,
-    // and persist the promised work in the caller's convoy.
-    client
-        .write(Message::Request {
-            id: 10,
-            request: Request::Execute {
+    // A crew's own commands and artifacts are verbs now (#4967): the transport refuses them
+    // before any reaches the dispatcher, and the promise is not made.
+    for (id, request) in [
+        (
+            9,
+            Request::ArtifactPut {
+                kind: "review-round".into(),
+                subject: String::new(),
+                summary: Default::default(),
+                media_type: "text/plain".into(),
+                source_path: "/evidence.md".into(),
+            },
+        ),
+        (
+            10,
+            Request::Execute {
                 request_key: None,
                 command: Command::builder()
                     .action(CommandAction::CrewPromise {
@@ -2301,18 +2293,19 @@ async fn environment_transport_refuses_other_convoy_and_host_commands() {
                     .build(),
                 trace_context: Default::default(),
             },
-        })
-        .await
-        .expect("allowed request");
-    let Response::Execute { command_id } = ok_response(read_session_message(&client).await, 10) else {
-        panic!("expected dispatched command")
-    };
-    assert!(matches!(read_session_message(&client).await, Message::Event { event }
-        if matches!(event.as_ref(), DaemonEvent::CommandFinished { command_id: finished, result: CommandValue::Ok, .. } if *finished == command_id)));
-    let convoy = convoys.get("flotilla", &own).await.expect("updated convoy");
-    assert!(flotilla_resources::promises::owned(convoy.status.as_ref().expect("status"), "work", "coder")
+        ),
+    ] {
+        client.write(Message::Request { id, request }).await.expect("request");
+        let Message::Response { response, .. } = read_session_message(&client).await else { panic!("a response") };
+        assert!(
+            matches!(response.as_ref(), ResponseResult::Err { message, .. } if message.starts_with("EnvironmentCommandDenied:")),
+            "{response:?}"
+        );
+    }
+    let convoy = convoys.get("flotilla", &own).await.expect("convoy");
+    assert!(!convoy.status.as_ref().is_some_and(|status| flotilla_resources::promises::owned(status, "work", "coder")
         .iter()
-        .any(|promise| promise.id == "relay-proof"));
+        .any(|promise| promise.id == "relay-proof")));
     drop(client);
     task.await.expect("transport ended");
 }
@@ -2398,10 +2391,52 @@ pub(super) async fn supervisor_daemon() -> (tempfile::TempDir, Arc<InProcessDaem
     (_tmp, daemon)
 }
 
+use flotilla_address::Address;
+
+/// A verb a crew reaches through `grants`, on subjects of `subject`.
+fn crew_verb(name: &'static str, subject: flotilla_address::Kind, grants: &[flotilla_verbs::CrewGrant]) -> flotilla_verbs::VerbDeclaration {
+    flotilla_verbs::VerbDeclaration {
+        name,
+        subject,
+        effect: flotilla_verbs::VerbEffect::Write,
+        invocation: false,
+        idempotent: false,
+        set: false,
+        result: None,
+        crew: grants.to_vec(),
+        params: Vec::new(),
+    }
+}
+
+/// Whether `crew` may call `verb` on `subject`, as the verb route asks before running it.
+async fn crew_may(
+    daemon: &Arc<InProcessDaemon>,
+    crew: &flotilla_protocol::CallerCrew,
+    verb: &flotilla_verbs::VerbDeclaration,
+    subject: &Address,
+) -> Result<(), String> {
+    use super::verbs::Policy;
+    let caller = flotilla_protocol::CommandCaller {
+        principal_ref: flotilla_protocol::PrincipalRef::implicit_for_namespace(&crew.namespace),
+        process: None,
+        crew: Some(crew.clone()),
+        host: None,
+    };
+    super::verbs::crew::CrewPolicy { daemon: Arc::clone(daemon) }.allows(&caller, "flotilla", verb, subject).await
+}
+
+fn convoy_subject(name: &str) -> Address {
+    Address::root(flotilla_address::Kind::Convoy, name).expect("a convoy address")
+}
+
 // Supervision authority is where supervision is routed (here a current role holder's
-// subscription), not a caller's role spelling. Every extra command stays within that Project.
+// subscription), not a caller's role spelling: a verb a crew reaches as its project's
+// supervisor reaches that project's convoys and the project, and nothing else, and the binding
+// ends when the project no longer routes supervision to the role (#4967).
 #[tokio::test]
-async fn environment_supervisor_authority_is_project_bound_and_revocable() {
+async fn supervisor_authority_is_a_project_bound_revocable_subject_check() {
+    use flotilla_address::Kind;
+    use flotilla_verbs::CrewGrant::{Own, Project as InProject, Started, Supervised};
     let (_tmp, daemon) = supervisor_daemon().await;
     let reads = daemon.resource_reads();
     let crew =
@@ -2409,152 +2444,41 @@ async fn environment_supervisor_authority_is_project_bound_and_revocable() {
     let mut ordinary = crew.clone();
     ordinary.role = "governor".into(); // A name alone is never a binding.
     ordinary.terminal_session = None;
-    let request = |action| Request::Execute {
-        command: Command::builder().action(action).build(),
-        request_key: None,
-        trace_context: Default::default(),
-    };
+    let convoy_verbs = [
+        crew_verb("convoy.supervise", Kind::Convoy, &[Supervised]),
+        crew_verb("convoy.abandon", Kind::Convoy, &[Started, Supervised]),
+        crew_verb("convoy.resume", Kind::Convoy, &[Started, Supervised]),
+        crew_verb("convoy.explain", Kind::Convoy, &[Own, Started, Supervised]),
+        crew_verb("convoy.crew", Kind::Convoy, &[Own, Supervised]),
+    ];
     for (of, allowed) in [("target", true), ("foreign", false)] {
-        let convoy = current_launch(&daemon, of);
-        let convoy = convoy.as_str();
-        let context = CrewCommandContext {
-            convoy: Some(convoy.into()),
-            vessel_ref: Some(vessel_of(&daemon, of)),
-            role: Some("coder".into()),
-            ..Default::default()
-        };
-        for action in [
-            CommandAction::CrewSupervise {
-                namespace: None,
-                convoy: convoy.into(),
-                vessel: "work".into(),
-                role: "coder".into(),
-                operation: flotilla_protocol::CrewSupervisionAction::Resume,
-                message: "resume".into(),
-                actor_crew_id: None,
-            },
-            CommandAction::CrewFail { context: context.clone(), message: "failed".into(), force: false },
-            CommandAction::ConvoyAbandon { namespace: None, name: convoy.into(), reason: "done".into() },
-            CommandAction::ConvoyResume {
-                invocation: None,
-                namespace: None,
-                name: convoy.into(),
-                prompt: "resume".into(),
-                vessel: None,
-                role: None,
-                reopen: false,
-            },
-            CommandAction::QueryExplainConvoy { namespace: None, name: convoy.into() },
-            CommandAction::QueryCrewList { context },
-        ] {
-            assert_eq!(
-                super::environment_supervision::authorize(&daemon, &mut request(action.clone()), &crew).await.is_ok(),
-                allowed,
-                "{action:?}"
-            );
-            assert!(super::environment_supervision::authorize(&daemon, &mut request(action), &ordinary).await.is_err());
+        let subject = convoy_subject(&current_launch(&daemon, of));
+        for verb in &convoy_verbs {
+            assert_eq!(crew_may(&daemon, &crew, verb, &subject).await.is_ok(), allowed, "{} on {of}", verb.name);
+            assert!(crew_may(&daemon, &ordinary, verb, &subject).await.is_err(), "{} on {of}", verb.name);
         }
     }
-    for project in ["project-a", "project-b"] {
-        let allowed = project == "project-a";
-        for action in [
-            CommandAction::ConvoyStart {
-                intent: Box::new(flotilla_protocol::ConvoyStartIntent::builder().project_ref(project.into()).build()),
-            },
-            CommandAction::QueryExplainProject { name: project.into() },
-            CommandAction::QueryDispatchBoard { project: Some(project.into()) },
-            CommandAction::QueryDispatchQueue { project: Some(project.into()) },
-            CommandAction::QueryFleetList { project: Some(project.into()), crew_id: None, convoy: None },
-        ] {
-            assert_eq!(
-                super::environment_supervision::authorize(&daemon, &mut request(action.clone()), &crew).await.is_ok(),
-                allowed,
-                "{action:?}"
-            );
-            assert!(super::environment_supervision::authorize(&daemon, &mut request(action), &ordinary).await.is_err());
+    let project_verbs = [
+        crew_verb("convoy.start", Kind::Project, &[InProject, Supervised]),
+        crew_verb("project.explain", Kind::Project, &[Supervised]),
+        crew_verb("project.dispatch_board", Kind::Project, &[Supervised]),
+        crew_verb("project.stalls", Kind::Project, &[Supervised]),
+    ];
+    for (project, allowed) in [("project-a", true), ("project-b", false)] {
+        let subject = Address::project(project).unwrap();
+        for verb in &project_verbs {
+            assert_eq!(crew_may(&daemon, &crew, verb, &subject).await.is_ok(), allowed, "{} on {project}", verb.name);
         }
+        let refused = crew_may(&daemon, &ordinary, &project_verbs[1], &subject).await.unwrap_err();
+        assert_eq!(refused, "not the project's current supervisor");
     }
-    // Omitted project selectors are pinned before dispatch; an unknown crew ID
-    // cannot borrow an otherwise valid own-project convoy/vessel context.
-    for action in [
-        CommandAction::QueryDispatchBoard { project: None },
-        CommandAction::QueryDispatchQueue { project: None },
-        CommandAction::QueryFleetList { project: None, crew_id: None, convoy: None },
-    ] {
-        let mut scoped = request(action);
-        super::environment_supervision::authorize(&daemon, &mut scoped, &crew).await.unwrap();
-        let Request::Execute { command, .. } = scoped else { panic!("execute") };
-        let selected = match command.action {
-            CommandAction::QueryDispatchBoard { project }
-            | CommandAction::QueryDispatchQueue { project }
-            | CommandAction::QueryFleetList { project, .. } => project,
-            _ => panic!("project query"),
-        };
-        assert_eq!(selected.as_deref(), Some("project-a"));
-    }
-    let mut forged = request(CommandAction::CrewFail {
-        context: CrewCommandContext {
-            crew_id: Some("forged-crew-id".into()),
-            convoy: Some(current_launch(&daemon, "target")),
-            vessel_ref: Some(vessel_of(&daemon, "target")),
-            role: Some("coder".into()),
-            ..Default::default()
-        },
-        message: "failed".into(),
-        force: false,
-    });
-    assert!(super::environment_supervision::authorize(&daemon, &mut forged, &crew).await.is_err());
-    // An unsupported action and an absent role binding return a uniform denial,
-    // without exposing authority record lookup errors. Conflicting selectors
-    // cannot silently change the crew selected by a valid crew ID.
-    let mut absent = crew.clone();
-    absent.convoy = "missing-convoy".into();
-    for action in [CommandAction::QueryCrewStalls { full: false }, CommandAction::QueryExplainProject { name: "project-a".into() }] {
-        let error = super::environment_supervision::authorize(&daemon, &mut request(action), &absent).await.unwrap_err();
-        assert_eq!(error, "EnvironmentCommandDenied: no current supervisor binding");
-    }
-    for context in [
-        CrewCommandContext { crew_id: Some(crew.crew_id.clone()), role: Some("forged-role".into()), ..Default::default() },
-        CrewCommandContext { crew_id: Some(crew.crew_id.clone()), vessel_ref: Some(vessel_of(&daemon, "foreign")), ..Default::default() },
-    ] {
-        assert!(super::environment_supervision::authorize(
-            &daemon,
-            &mut request(CommandAction::CrewFail { context, message: "failed".into(), force: false }),
-            &crew
-        )
-        .await
-        .is_err());
-    }
-    // A valid own-project convoy cannot hide a foreign vessel or namespace.
-    for context in [
-        CrewCommandContext {
-            convoy: Some(current_launch(&daemon, "target")),
-            vessel_ref: Some(vessel_of(&daemon, "foreign")),
-            ..Default::default()
-        },
-        CrewCommandContext { namespace: Some("other".into()), convoy: Some(current_launch(&daemon, "target")), ..Default::default() },
-    ] {
-        assert!(super::environment_supervision::authorize(&daemon, &mut request(CommandAction::QueryCrewList { context }), &crew)
-            .await
-            .is_err());
-    }
-    let mut fail = request(CommandAction::CrewFail {
-        context: CrewCommandContext {
-            convoy: Some(current_launch(&daemon, "target")),
-            vessel_ref: Some(vessel_of(&daemon, "target")),
-            role: Some("coder".into()),
-            ..Default::default()
-        },
-        message: "failed".into(),
-        force: true,
-    });
-    super::environment_supervision::authorize(&daemon, &mut fail, &crew).await.unwrap();
-    assert!(
-        matches!(fail, Request::Execute { command, .. } if matches!(&command.action, CommandAction::CrewSupervise { actor_crew_id: Some(id), operation: flotilla_protocol::CrewSupervisionAction::Fail, .. } if id == &crew.crew_id))
-    );
-    let mut read = request(CommandAction::QueryCrewStalls { full: true });
-    assert!(super::environment_supervision::authorize(&daemon, &mut read, &crew).await.is_ok());
-    assert!(super::environment_supervision::authorize(&daemon, &mut read, &ordinary).await.is_err());
+    // A verb declaring no crew grant is the user's alone; a foreign namespace is refused first.
+    let user_only = crew_verb("convoy.delete", Kind::Convoy, &[]);
+    let target = convoy_subject(&current_launch(&daemon, "target"));
+    assert_eq!(crew_may(&daemon, &crew, &user_only, &target).await.unwrap_err(), "`convoy.delete` is not available to a crew");
+    let mut elsewhere = crew.clone();
+    elsewhere.namespace = "other".into();
+    assert_eq!(crew_may(&daemon, &elsewhere, &convoy_verbs[0], &target).await.unwrap_err(), "foreign namespace");
     // Authority follows supervision routing: once the Project no longer routes supervision to
     // the role, its holder is no longer the Project's supervisor.
     let projects = reads.keyed::<flotilla_resources::Project>();
@@ -2568,9 +2492,73 @@ async fn environment_supervisor_authority_is_project_bound_and_revocable() {
         .await
         .unwrap();
     assert!(
-        super::environment_supervision::authorize(&daemon, &mut read, &crew).await.is_err(),
+        crew_may(&daemon, &crew, &project_verbs[1], &Address::project("project-a").unwrap()).await.is_err(),
         "a role supervision no longer reaches loses authority"
     );
+    assert!(crew_may(&daemon, &crew, &convoy_verbs[0], &target).await.is_err());
+}
+
+// A crew reaches the convoys its seat started, and those started from them to any depth, and
+// no other: not a sibling another seat of its convoy started, not the convoy that started its
+// own, not its own; and it starts convoys only in its own project (#4967).
+#[tokio::test]
+async fn a_crew_reaches_what_its_seat_started_to_any_depth() {
+    use flotilla_address::Kind;
+    use flotilla_verbs::CrewGrant::{Own, Project as InProject, Started};
+    let (_tmp, daemon) = empty_daemon().await;
+    let host = daemon.local_host_id().expect("local host").to_string();
+    // The seat that started a convoy: a session of `role` in convoy `launch`.
+    let seat = |launch: &str, role: &str| flotilla_protocol::StartedBy {
+        harness: "claude-code".into(),
+        thread: format!("thread-{role}"),
+        call: None,
+        session: Address::root(Kind::Host, &host)
+            .and_then(|host| host.child(Kind::Convoy, launch))
+            .and_then(|convoy| convoy.child(Kind::Role, role))
+            .and_then(|role| role.child(Kind::Session, "s1"))
+            .expect("a session address")
+            .to_string(),
+    };
+    let admit = async |name: &str, project: &str, started_by: Option<flotilla_protocol::StartedBy>| {
+        let mut spec = ConvoySpec::builder().workflow_ref("single-agent".into()).project_ref(project.into()).build();
+        spec.started_by = started_by;
+        let convoy =
+            flotilla_engine_convoys_testkit::convoy("flotilla", name, spec, flotilla_engine_convoys_testkit::single_agent("coder"));
+        admit_convoy(&daemon, convoy).await
+    };
+    let parent = admit("parent", "project-a", None).await;
+    let own = admit("own", "project-a", Some(seat(&parent, "coder"))).await;
+    let child = admit("child", "project-a", Some(seat(&own, "coder"))).await;
+    let grandchild = admit("grandchild", "project-a", Some(seat(&child, "coder"))).await;
+    let sibling = admit("sibling", "project-a", Some(seat(&own, "reviewer"))).await;
+    let cousin = admit("cousin", "project-a", Some(seat(&parent, "coder"))).await;
+    let foreign = admit("foreign", "project-b", Some(seat(&own, "coder"))).await;
+    let crew = flotilla_protocol::CallerCrew {
+        namespace: "flotilla".into(),
+        convoy: own.clone(),
+        vessel: "work".into(),
+        role: "coder".into(),
+        crew_id: "crew-own".into(),
+        terminal_session: None,
+        started_by: None,
+    };
+    let abandon = crew_verb("convoy.abandon", Kind::Convoy, &[Started]);
+    for (launch, allowed) in
+        [(&child, true), (&grandchild, true), (&foreign, true), (&sibling, false), (&parent, false), (&cousin, false), (&own, false)]
+    {
+        let refused = crew_may(&daemon, &crew, &abandon, &convoy_subject(launch)).await;
+        match allowed {
+            true => assert!(refused.is_ok(), "{launch}: {refused:?}"),
+            false => assert_eq!(refused.unwrap_err(), "not started by this crew", "{launch}"),
+        }
+    }
+    let own_seat = crew_verb("convoy.stall", Kind::Convoy, &[Own]);
+    assert!(crew_may(&daemon, &crew, &own_seat, &convoy_subject(&own)).await.is_ok());
+    assert_eq!(crew_may(&daemon, &crew, &own_seat, &convoy_subject(&child)).await.unwrap_err(), "not this crew's convoy");
+    let start = crew_verb("convoy.start", Kind::Project, &[InProject]);
+    assert!(crew_may(&daemon, &crew, &start, &Address::project("project-a").unwrap()).await.is_ok());
+    assert_eq!(crew_may(&daemon, &crew, &start, &Address::project("project-b").unwrap()).await.unwrap_err(), "not this crew's project");
+    assert_eq!(crew_may(&daemon, &crew, &abandon, &convoy_subject("missing")).await.unwrap_err(), "no such convoy");
 }
 
 pub(super) fn caller_mountinfo(environment: &EnvironmentId, bound: bool) -> super::caller::PeerMounts {
@@ -2617,7 +2605,7 @@ async fn caller_can_stall_and_promise(daemon: &InProcessDaemon, caller: flotilla
         let stalling = matches!(action, CommandAction::CrewStall { .. });
         let completion = daemon.capture_completion();
         let id = daemon.execute_for_caller(Command::builder().action(action).build(), Some(caller.clone())).await.unwrap();
-        let event = super::environment_connection::command_completion(completion, id).await.unwrap();
+        let event = completion.finished(id).await.expect("the command finishes");
         assert!(matches!(&event, DaemonEvent::CommandFinished { result: CommandValue::Ok, .. }), "{event:?}");
         let status = convoys.get("flotilla", &own).await.unwrap().status.unwrap();
         // The crew's stall is the home's stall judgement, made by the coder; the seat reads

@@ -470,6 +470,11 @@ impl RemoteCommandRouter {
         if let Err(refused) = self.here(&mut command).await {
             return Ok(CommandValue::Error { message: refused.message });
         }
+        // A query answers at once, as the request route answers one; it records nothing of its
+        // caller, whom the verb route checked against its subject.
+        if command.action.is_query() {
+            return self.daemon.execute_query(command, uuid::Uuid::new_v4()).await;
+        }
         // Captured before dispatch: the command may finish before its id is known.
         let completion = self.daemon.capture_completion();
         let id = match self.daemon.execute_for_caller_typed(command, Some(caller)).await {

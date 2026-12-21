@@ -34,24 +34,21 @@ def refuse_cargo_and_git(env, refuse):
     Each stands refused here, and a script that ran either fails, even one
     that would carry on without its answer. Returns the shim for $CARGO."""
     ran = os.path.join(refuse, "ran")
+    if WINDOWS:
+        # Rust's Command finds only `.exe` files on PATH, so a batch refusal
+        # there would never run: refuse Cargo through $CARGO alone, and point
+        # Git at no repository, so that any Git command fails.
+        with open(os.path.join(refuse, "cargo.bat"), "w", newline="") as f:
+            f.write(f'@echo off\r\necho cargo %*>> "{ran}"\r\nexit /b 1\r\n')
+        env["GIT_DIR"] = os.path.join(refuse, "no-repository")
+        return os.path.join(refuse, "cargo.bat")
     for tool in ("cargo", "git"):
-        if WINDOWS:
-            path = os.path.join(refuse, tool + ".bat")
-            body = f'@echo off\r\necho {tool} %*>> "{ran}"\r\nexit /b 1\r\n'
-        else:
-            path = os.path.join(refuse, tool)
-            body = f'#!/bin/sh\necho "{tool} $*" >> "{ran}"\nexit 1\n'
-        with open(path, "w", newline="") as f:
-            f.write(body)
+        path = os.path.join(refuse, tool)
+        with open(path, "w") as f:
+            f.write(f'#!/bin/sh\necho "{tool} $*" >> "{ran}"\nexit 1\n')
         os.chmod(path, 0o755)
     env["PATH"] = refuse + os.pathsep + env.get("PATH", "")
-    if WINDOWS:
-        # Rust's Command finds only `.exe` files on PATH, so `git` would skip
-        # the batch shim and find Git's own: point Git at no repository
-        # instead, so that any Git command fails.
-        env["GIT_DIR"] = os.path.join(refuse, "no-repository")
-        env["GIT_CEILING_DIRECTORIES"] = refuse
-    return os.path.join(refuse, "cargo.bat" if WINDOWS else "cargo")
+    return os.path.join(refuse, "cargo")
 
 
 def main():
