@@ -49,14 +49,26 @@ def main(argv):
     if path:
         env["PATH"] = os.pathsep.join(path + [env.get("PATH", "")])
     if sys.platform == "win32":
-        # Buck starts each test in a new process group, which turns Ctrl+C
-        # off for it and every process it starts; turn it back on, as in a
-        # shell, for tests that interrupt their own console's processes.
-        import ctypes
+        _console_as_in_a_shell()
+    # The null device rather than whatever Buck left as standard input; the
+    # output stays on Buck's pipes (descriptors 1 and 2, which a console
+    # allocated above does not replace).
+    return subprocess.call(cmd, cwd=os.path.join(root, cwd), env=env, stdin=subprocess.DEVNULL, stdout=1, stderr=2)
 
-        ctypes.windll.kernel32.SetConsoleCtrlHandler(None, False)
-    # The null device rather than whatever Buck left as standard input.
-    return subprocess.call(cmd, cwd=os.path.join(root, cwd), env=env, stdin=subprocess.DEVNULL)
+
+def _console_as_in_a_shell():
+    """Buck's daemon runs a test with no console and in a new process group.
+    A shell step has a console, which the tests' console programs (PowerShell,
+    batch wrappers) share instead of each opening its own, and Ctrl+C on.
+    Give the test a hidden console of its own and turn Ctrl+C back on: a new
+    process group has it off, for every process the group starts."""
+    import ctypes
+
+    kernel = ctypes.windll.kernel32
+    user = ctypes.windll.user32
+    if not kernel.GetConsoleWindow() and kernel.AllocConsole():
+        user.ShowWindow(kernel.GetConsoleWindow(), 0)  # SW_HIDE
+    kernel.SetConsoleCtrlHandler(None, False)
 
 
 if __name__ == "__main__":
