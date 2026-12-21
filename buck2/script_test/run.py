@@ -7,7 +7,7 @@ Buck runs this from the tree's root and passes the artifacts the target's
 macros named as root-relative paths (buck-out/...); they are made absolute
 here, in CMD, in each --env value and in each --path directory (put first
 on PATH, in order), so the command may run in DIR. {python}
-in CMD becomes this interpreter and {root} the tree's root.
+in CMD becomes this interpreter.
 
 Python rather than a shell script: on Windows the prelude would run a shell
 script as a batch file (#4993).
@@ -43,7 +43,7 @@ def main(argv):
             path.append(absolute(value, root))
         else:
             sys.exit(f"run.py: unknown flag {flag}")
-    cmd = [absolute(arg, root).replace("{python}", sys.executable).replace("{root}", root) for arg in argv[1:]]
+    cmd = [absolute(arg, root).replace("{python}", sys.executable) for arg in argv[1:]]
     if not cmd:
         sys.exit(__doc__)
     if path:

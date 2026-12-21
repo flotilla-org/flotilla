@@ -16,20 +16,22 @@ load("//buck2/script_test:defs.bzl", "script_test")
 
 LINUX = ["prelude//os:linux"]
 
-# Linux-only as the daily-driver job ran them: (name, script, the tree files it
-# reads beside itself and the script).
+LINUX_AND_WINDOWS = ["prelude//os:linux", "prelude//os:windows"]
+
+# The daily-driver job's unit tests, on Linux, and on Windows where its
+# Windows unit group ran them: (name, script, the tree files it reads beside
+# itself and the script, OSes).
 PYTHON_TESTS = [
-    ("daily-driver", "tools/test-daily-driver.py", ["tools/daily-driver.py", "scripts/run-daily-driver.sh", "data/sidebar/fixture.kdl"]),
-    ("attach-audit", "tools/test-attach-audit.py", ["tools/attach-audit.py"]),
-    ("daily-driver-windows", "tools/test-daily-driver-windows.py", ["tools/daily-driver.py", "tools/daily-driver-windows.py"]),
-    ("build-failures", "tools/test-build-failures.py", ["native/build.sh"]),
-    ("terminal-input-readiness", "tools/test-windows-terminal-input-readiness.py", ["tools/test-windows-terminal-input.py"]),
-    ("embed-sidebar-fixture", "tools/test-embed-sidebar-fixture.py", ["tools/embed-sidebar-fixture.py", "native/src/uishell/generated/sidebar_fixture.h"]),
-    ("claude-to-events", "tools/test-claude-to-events.py", ["tools/claude-to-events.py"]),
-    ("shader-reflection", "tools/test-check-shader-reflection.py", ["tools/check-shader-reflection.py"]),
-    ("pins", "ci/test_pins.py", ["ci/pins.py", "ci/pins.toml"]),
-    ("ui-diagnostics-list", "ci/test_run_ui_diagnostics.py", ["ci/run-ui-diagnostics.py", "ci/ui-diagnostics.toml"]),
-    ("windows-checks-list", "ci/test_run_windows_checks.py", ["ci/run-windows-checks.py", "ci/windows-checks.toml", "checks.bzl"]),
+    ("daily-driver", "tools/test-daily-driver.py", ["tools/daily-driver.py", "scripts/run-daily-driver.sh", "data/sidebar/fixture.kdl"], LINUX_AND_WINDOWS),
+    ("attach-audit", "tools/test-attach-audit.py", ["tools/attach-audit.py"], LINUX),
+    ("daily-driver-windows", "tools/test-daily-driver-windows.py", ["tools/daily-driver.py", "tools/daily-driver-windows.py"], LINUX_AND_WINDOWS),
+    # A fake POSIX toolchain (symlinks to a #! script): Linux only.
+    ("build-failures", "tools/test-build-failures.py", ["native/build.sh"], LINUX),
+    ("terminal-input-readiness", "tools/test-windows-terminal-input-readiness.py", ["tools/test-windows-terminal-input.py"], LINUX_AND_WINDOWS),
+    ("embed-sidebar-fixture", "tools/test-embed-sidebar-fixture.py", ["tools/embed-sidebar-fixture.py", "native/src/uishell/generated/sidebar_fixture.h"], LINUX_AND_WINDOWS),
+    ("claude-to-events", "tools/test-claude-to-events.py", ["tools/claude-to-events.py"], LINUX),
+    ("shader-reflection", "tools/test-check-shader-reflection.py", ["tools/check-shader-reflection.py"], LINUX),
+    ("ui-diagnostics-list", "ci/test_run_ui_diagnostics.py", ["ci/run-ui-diagnostics.py", "ci/ui-diagnostics.toml"], LINUX_AND_WINDOWS),
 ]
 
 # Linux's C runtime libraries a Rust staticlib needs (`rustc --print native-static-libs`).
@@ -55,12 +57,13 @@ def _ffi_client(name, source, args, srcs):
 
 def checks():
     # --- wheelhouse-build.yml's daily-driver job ------------------------------
-    for name, script, reads in PYTHON_TESTS:
+    for name, script, reads, oses in PYTHON_TESTS:
         script_test(
             name = name,
             cmd = ["{python}", script],
             srcs = [script] + reads,
-            target_compatible_with = LINUX,
+            # Any of them (target_compatible_with would require all).
+            compatible_with = oses,
         )
 
     # The Codex bridge uses Node's own WebSocket client: Node 22 or later, the
@@ -78,18 +81,6 @@ def checks():
         cmd = ["bash", "-n", "scripts/run-daily-driver.sh"],
         srcs = ["scripts/run-daily-driver.sh"],
         target_compatible_with = LINUX,
-    )
-
-    # Windows runs ci/windows-checks.toml's "unit" group instead, which
-    # native\check_windows.bat runs locally too.
-    script_test(
-        name = "windows-unit",
-        cmd = ["{python}", "ci/run-windows-checks.py", "--group", "unit"],
-        srcs = native.glob(["ci/**", "tools/**", "scripts/**", "data/sidebar/**"]) + [
-            "native/src/uishell/generated/sidebar_fixture.h",
-            "checks.bzl",
-        ],
-        target_compatible_with = ["prelude//os:windows"],
     )
 
     # --- wheelhouse-core.yml ----------------------------------------------------

@@ -26,13 +26,12 @@ def wasm32(name, actual):
         platform = "toolchains//wasm32:wasm32",
     )
 
-def wasm_bindgen_package(name, crate, out_name, target = "web", visibility = None):
+def wasm_bindgen_package(name, crate, out_name):
     wasm32(name = name + "-wasm32", actual = crate)
     native.genrule(
         name = name,
         srcs = {"module.wasm": ":{}-wasm32[cdylib]".format(name)},
         out = "pkg",
-        cmd = "$(location {}) --target {} --out-dir $OUT --out-name {} $SRCDIR/module.wasm".format(_BINDGEN, target, out_name),
+        cmd = "$(location {}) --target web --out-dir $OUT --out-name {} $SRCDIR/module.wasm".format(_BINDGEN, out_name),
         target_compatible_with = ["prelude//os:linux", "prelude//cpu:x86_64"],
-        visibility = visibility,
     )

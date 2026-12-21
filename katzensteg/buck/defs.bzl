@@ -63,7 +63,6 @@ def zig_test(name, srcs, packages, sdl3, flags = []):
         name = name,
         cmd = _test_env(sdl3) + ["{python}", "buck/zig_build.py"] + _zig_flags(packages, sdl3) + flags + ["--", "test", "--summary", "all"],
         srcs = srcs,
-        labels = ["zig"],
         target_compatible_with = LINUX,
     )
 
@@ -85,7 +84,6 @@ def python_test(name, script, image, sdl3, env = {}):
         cmd = _test_env(sdl3) + ["{python}", "$(location {})/scripts/katzensteg/{}".format(image, script)],
         srcs = ["buck/test_env.py", "scripts/katzensteg/" + script],
         env = env,
-        labels = ["python"],
         target_compatible_with = LINUX,
     )
 

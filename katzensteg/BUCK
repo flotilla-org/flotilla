@@ -152,6 +152,5 @@ script_test(
     name = "claude-plugin",
     cmd = ["$(location toolchains//node:node)/bin/node", "--test", "tools/claude-code-plugin/hooks/*.test.ts"],
     srcs = glob(["tools/claude-code-plugin/**"]),
-    labels = ["node"],
     target_compatible_with = ["prelude//os:linux", "prelude//cpu:x86_64"],
 )

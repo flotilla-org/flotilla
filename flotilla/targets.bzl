@@ -47,7 +47,6 @@ def _quint_targets():
         cmd = ["ci/quint/tools.sh", "ci/quint/with-server.sh", "specs/primitives/check.sh", "--part", "scenarios"],
         srcs = spec_srcs,
         env = _QUINT_TOOLS,
-        labels = ["quint"],
         target_compatible_with = _QUINT_PLATFORM,
     )
 
@@ -57,7 +56,6 @@ def _quint_targets():
         cmd = ["ci/quint/tools.sh", "ci/quint/with-server.sh", "specs/primitives/check.sh", "--part", "mutants"],
         srcs = spec_srcs,
         env = _QUINT_TOOLS,
-        labels = ["quint"],
         target_compatible_with = _QUINT_PLATFORM,
     )
 
@@ -67,7 +65,6 @@ def _quint_targets():
         name = "quint-runner-contracts",
         cmd = ["{python}", "specs/primitives/runner-contract-test.py"],
         srcs = spec_srcs,
-        labels = ["quint"],
     )
 
     graphs = {
@@ -85,7 +82,6 @@ def _quint_targets():
             "QUINT_TEST_ENGINE_CONFORMANCE": "$(location :flotilla-state-machines-test-conformance)",
             "QUINT_TEST_ENGINE_REPLAY": "$(location :flotilla-state-machines-test-quint_replay)",
         },
-        labels = ["quint"],
         target_compatible_with = _QUINT_PLATFORM,
     )
 
@@ -101,7 +97,6 @@ def _quint_targets():
             "QUINT_TEST_LIFECYCLE": "$(location :flotilla-provisioning-test-lifecycle_conformance)",
             "QUINT_TEST_MANIFEST_ROOT": "$(location :flotilla-provisioning-test-manifest_root_conformance)",
         },
-        labels = ["quint"],
         target_compatible_with = _QUINT_PLATFORM,
     )
 

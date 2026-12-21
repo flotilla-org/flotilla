@@ -125,7 +125,7 @@ def _c_program(name, srcs, sdl = False, warnings = True, defines = [], raw_heade
         visibility = ["PUBLIC"],
     )
 
-def _check(name, cmd, timeout, env = {}, fail = False, expect = None, quiet = False, deps = [], srcs = [], compatible = UNIX, labels = []):
+def _check(name, cmd, timeout, env = {}, fail = False, expect = None, quiet = False, srcs = [], compatible = UNIX):
     """A test that runs `cmd` under scripts/check-command.py, on any of the
     `compatible` OSes."""
     flags = ["--timeout", str(timeout)]
@@ -141,8 +141,6 @@ def _check(name, cmd, timeout, env = {}, fail = False, expect = None, quiet = Fa
         name = name,
         cmd = ["{python}", "scripts/check-command.py"] + flags + SYSROOT_TEST_ENV + ["--"] + cmd,
         srcs = ["scripts/check-command.py"] + srcs,
-        deps = deps,
-        labels = labels,
         compatible_with = compatible,
     )
 

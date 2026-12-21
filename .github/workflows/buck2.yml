@@ -64,15 +64,19 @@ jobs:
             buck=true
           fi
           # jackstay's viewers, luchs's helper and porthole's helpers build and
-          # run on macOS and Windows alone.
-          native=false
-          if [ "$EVENT" = pull_request ] && git diff --name-only HEAD^1 HEAD | grep -qE '^(jackstay|luchs|porthole)/'; then
-            native=true
+          # run on macOS (all three) and Windows (jackstay's and porthole's)
+          # alone; documentation changes none of them.
+          changed=$(git diff --name-only HEAD^1 HEAD | grep -vE '\.md$|/docs/' || true)
+          native_macos=false
+          native_windows=false
+          if [ "$EVENT" = pull_request ]; then
+            if grep -qE '^(jackstay|luchs|porthole)/' <<< "$changed"; then native_macos=true; fi
+            if grep -qE '^(jackstay|porthole)/' <<< "$changed"; then native_windows=true; fi
           fi
           windows=false
-          if [ "$SELECTED" = true ] || [ "$buck" = true ] || [ "$native" = true ]; then windows=true; fi
+          if [ "$SELECTED" = true ] || [ "$buck" = true ] || [ "$native_windows" = true ]; then windows=true; fi
           macos=$MACOS
-          if [ "$native" = true ]; then macos=true; fi
+          if [ "$native_macos" = true ]; then macos=true; fi
           echo "windows=$windows" | tee -a "$GITHUB_OUTPUT"
           echo "macos=$macos" | tee -a "$GITHUB_OUTPUT"
       # The commit a change is measured from: a pull request's merge base
@@ -254,15 +258,10 @@ jobs:
           sudo mkdir -p /run/sshd
           sudo systemctl stop ssh.service ssh.socket || true
       # The system libraries the pinned Playwright browsers load (the web
-      # tests' browsers are Buck inputs, toolchains//node); Chromium always,
-      # Firefox and WebKit for the full browser run below.
+      # tests' browsers are Buck inputs, toolchains//node): Chromium. Firefox
+      # and WebKit run in binnacle-ci.yml.
       - name: Install the browsers' system libraries
-        env:
-          FULL: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-e2e') }}
-        run: |
-          browsers=chromium
-          if [ "$FULL" = true ]; then browsers="chromium firefox webkit"; fi
-          npx -y playwright@1.64.0 install-deps $browsers
+        run: npx -y playwright@1.64.0 install-deps chromium
       - name: Install the pinned Rust toolchain
         run: rustc --version
       - run: buck2/fetch-tools.sh
@@ -302,14 +301,6 @@ jobs:
           # jobs run them.
           buck2 test --skip-incompatible-targets @"$RUNNER_TEMP/tests.txt" -- --env RUST_TEST_THREADS=2 --env "CI=$CI" --timeout 900
           echo "Tests: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
-      # binnacle's end-to-end tests in Firefox and WebKit, as its workflow ran
-      # them: on pushes, and on pull requests labelled full-e2e. Pull requests
-      # otherwise run Chromium alone (binnacle/web.bzl).
-      - name: 'binnacle: Firefox and WebKit'
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-e2e')) }}
-        run: |
-          export PATH="$PWD/.tools/bin:$PATH"
-          buck2 test -c binnacle.all_browsers=true //binnacle:web-e2e-firefox //binnacle:web-e2e-webkit
 
   wheelhouse-macos:
     name: 'Buck2: macOS'
@@ -335,7 +326,8 @@ jobs:
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
           start=$(date +%s)
-          buck2 build //wheelhouse:Wheelhouse.app //porthole:PortholeHelper
+          # PortholeHelper has no test; the tests build the rest.
+          buck2 build //porthole:PortholeHelper
           # The script tests alone: the Rust tests' macOS job is Buck2's Rust one.
           tests=$(buck2 uquery 'kind(script_test, //wheelhouse: + //jackstay: + //luchs:)')
           buck2 test --skip-incompatible-targets $tests
@@ -385,9 +377,12 @@ jobs:
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
           start=$(date +%s)
-          buck2 build //porthole:windows-helper
           tests=$(buck2 uquery 'kind(script_test, //wheelhouse: + //jackstay: + //porthole:)')
-          buck2 test --skip-incompatible-targets $tests
+          buck2 build --skip-incompatible-targets $tests
+          # One at a time, as the workflows ran them: the UI tests drive the
+          # one desktop (foreground window, synthetic input) and wait on
+          # timeouts that a test per core misses.
+          buck2 test -j 1 --skip-incompatible-targets $tests
           echo "Build and test: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
 
   # The crates each project's macOS jobs checked (buck2/platform_tests.py):

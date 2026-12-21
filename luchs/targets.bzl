@@ -102,7 +102,6 @@ def _helper():
             "LUCHS_JACKSTAY_INCLUDE": "$(location //jackstay:c-headers)",
         },
         deps = [":luchs-webview-capture"],
-        labels = ["macos"],
         target_compatible_with = MACOS,
     )
 
@@ -120,7 +119,6 @@ def _cef():
         sha256 = CEF_SHA256,
         strip_prefix = CEF_ARCHIVE,
         type = "tar.bz2",
-        labels = ["cef"],
         target_compatible_with = CEF,
     )
 
@@ -129,7 +127,6 @@ def _cef():
         urls = ["https://github.com/Kitware/CMake/releases/download/v{0}/cmake-{0}-macos-universal.tar.gz".format(CMAKE_VERSION)],
         sha256 = CMAKE_SHA256,
         strip_prefix = "cmake-{}-macos-universal/CMake.app/Contents".format(CMAKE_VERSION),
-        labels = ["cef"],
         target_compatible_with = CEF,
     )
 
@@ -146,7 +143,6 @@ def _cef():
             "mkdir -p $OUT",
             "cp $BUCK_SCRATCH_PATH/wrapper/libcef_dll_wrapper/libcef_dll_wrapper.a $OUT/",
         ]),
-        labels = ["cef"],
         target_compatible_with = CEF,
     )
 
@@ -193,7 +189,6 @@ def _cef():
         rustc_flags = rustc_flags,
         deps = LUCHS_DEPS,
         incremental_enabled = incremental(),
-        labels = ["cef"],
         target_compatible_with = CEF,
     )
 
@@ -208,14 +203,12 @@ def _cef():
         rustc_flags = rustc_flags,
         deps = LUCHS_DEPS + [":luchs-cef"],
         incremental_enabled = incremental(),
-        labels = ["cef"],
         target_compatible_with = CEF,
     )
 
     native.python_bootstrap_binary(
         name = "build-cef",
         main = "scripts/build-cef.py",
-        labels = ["cef"],
     )
 
     native.genrule(
@@ -230,7 +223,6 @@ def _cef():
             "--helper-source native/cef/helper.mm",
             "--output $OUT",
         ]),
-        labels = ["cef", "manual"],
         target_compatible_with = CEF,
         visibility = ["PUBLIC"],
     )

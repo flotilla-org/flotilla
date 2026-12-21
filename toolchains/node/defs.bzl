@@ -27,7 +27,7 @@ asked, Playwright's pinned browsers; `pnpm_build` keeps declared outputs, and
 
 Linux x86_64 only for now: the jobs these replace ran on ubuntu-latest alone.
 A package pinned for another OS or CPU (an optional native binding) is
-downloaded only on a host it matches.
+left out.
 """
 
 load("@prelude//python_bootstrap:toolchain.bzl", "PythonBootstrapToolchainInfo")
@@ -37,60 +37,34 @@ _NODE = "toolchains//node:node"
 _DRIVER = "toolchains//node:node.py"
 _LINUX = ["prelude//os:linux", "prelude//cpu:x86_64"]
 
-# (pnpm os, pnpm cpu, pnpm libc, Buck os, Buck cpu) for each host the tree builds on.
-_HOSTS = [
-    ("linux", "x64", "glibc", "prelude//os:linux", "prelude//cpu:x86_64"),
-    ("darwin", "arm64", None, "prelude//os:macos", "prelude//cpu:arm64"),
-    ("win32", "x64", None, "prelude//os:windows", "prelude//cpu:x86_64"),
-]
-
 def _allows(values, value):
     """pnpm's os/cpu/libc lists: empty allows all; `!x` excludes x."""
-    if not values or value == None:
+    if not values:
         return True
     if values[0].startswith("!"):
         return "!" + value not in values
     return value in values
 
-def _hosts(os, cpu, libc):
-    return [h for h in _HOSTS if _allows(os, h[0]) and _allows(cpu, h[1]) and _allows(libc, h[2])]
-
-def _on_hosts(hosts, value, otherwise):
-    """`value` on the given hosts and `otherwise` elsewhere, as a select."""
-    if len(hosts) == len(_HOSTS):
-        return value
-    branches = {"DEFAULT": otherwise}
-    for h in hosts:
-        by_cpu = {"DEFAULT": otherwise}
-        for other in hosts:
-            if other[3] == h[3]:
-                by_cpu[other[4]] = value
-        branches[h[3]] = select(by_cpu)
-    return select(branches)
+def _on_linux_x64(os, cpu, libc):
+    """Whether a package is for the one host the store and install run on."""
+    return _allows(os, "linux") and _allows(cpu, "x64") and _allows(libc, "glibc")
 
 def pnpm_project(name, dir, packages, pnpm, workspace = []):
     """`dir`: the lockfile's directory, package-relative; `workspace`: its
     workspace members' directories, relative to `dir`; `pnpm`: the version
     that runs it (a toolchains//node:pnpm-<version> pin)."""
-    groups = {}
+    tarballs = []
     for (pkg, version, url, _integrity, sha256, os, cpu, libc) in packages:
+        if not _on_linux_x64(os, cpu, libc):
+            continue
         target = "{}-npm-{}-{}".format(name, pkg.replace("@", "").replace("/", "+"), version)
-        hosts = _hosts(os, cpu, libc)
         native.http_file(
             name = target,
             urls = [url],
             sha256 = sha256,
             out = "{}@{}.tgz".format(pkg.replace("/", "+"), version),
-            target_compatible_with = _on_hosts(hosts, [], ["prelude//:none"]),
         )
-        key = repr(hosts)
-        if key not in groups:
-            groups[key] = (hosts, [])
-        groups[key][1].append(":" + target)
-
-    tarballs = []
-    for hosts, targets in groups.values():
-        tarballs = tarballs + _on_hosts(hosts, targets, [])
+        tarballs.append(":" + target)
 
     manifests = ["package.json"] + [m + "/package.json" for m in workspace]
     files = [f for f in manifests + ["pnpm-lock.yaml", "pnpm-workspace.yaml", ".npmrc"] if native.glob([dir + "/" + f])]
@@ -238,10 +212,9 @@ def pnpm_build(name, project, srcs, cmd, cwd, outs, overlays = {}, visibility = 
         visibility = visibility,
     )
 
-def pnpm_test(name, project, srcs, cmd, cwd, overlays = {}, env = {}, browsers = None, labels = []):
+def pnpm_test(name, project, srcs, cmd, cwd, overlays = {}, env = {}, browsers = None):
     """A script_test that runs `cmd` as pnpm_build would and passes when it
-    exits 0. `env` values take Buck's macros; `{work}` in them and in `cmd`
-    is the working copy's root."""
+    exits 0. `env` values take Buck's macros."""
     _tree(name = name + "-tree", srcs = _tree_srcs(srcs), target_compatible_with = _LINUX)
     args = [
         "{python}",
@@ -271,6 +244,5 @@ def pnpm_test(name, project, srcs, cmd, cwd, overlays = {}, env = {}, browsers =
         cmd = args + ["--"] + cmd,
         # node.py's paths are the tree's root's.
         cwd = ".",
-        labels = labels,
         target_compatible_with = _LINUX,
     )

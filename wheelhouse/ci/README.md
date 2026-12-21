@@ -5,29 +5,15 @@ that adding a diagnostic needs no workflow edit.
 
 | File | What it is |
 | --- | --- |
-| `pins.toml` | Leftover Cleat and Jackstay commits; CI builds the tree's own (see Pins). |
-| `pins.py` | Reads `pins.toml`; `python ci/pins.py github-env >> "$GITHUB_ENV"` exports each pin. |
 | `ui-diagnostics.toml` | The UI diagnostics each OS runs, in order. |
 | `run-ui-diagnostics.py` | Runs the Linux or macOS list; prints the Windows names. |
 | `check-ui-diagnostics-migration.py` | One-off check that the list matches the workflow lines it replaced (#236). |
-| `windows-checks.toml` | The Windows unit checks `//wheelhouse:windows-unit` runs, in order. |
-| `run-windows-checks.py` | Runs them, keeping going after a failure; `native\check_windows.bat` calls it. |
-| `test_pins.py`, `test_run_ui_diagnostics.py`, `test_run_windows_checks.py` | Tests for the above (`python3 ci/test_pins.py`). |
+| `test_run_ui_diagnostics.py` | Tests for the above (`//wheelhouse:ui-diagnostics-list`). |
 
 The scripts use only the Python standard library and need Python 3.11 or
-later, for `tomllib`.
-
-## Pins
-
-Cleat, Jackstay and Binnacle are directories of this tree, and the build jobs build
-the `../cleat` and `../jackstay` beside `wheelhouse/`, so no revision needs bumping to
-move one: change the sibling directory in the same PR. `pins.toml` still names a Cleat
-and a Jackstay commit, and `pins.py` still exports them to `$GITHUB_ENV` as `CLEAT_REV`
-and `JACKSTAY_REV`, but no workflow step reads those variables, so they
-do not select what is built. Cargo takes `binnacle-core`, `binnacle-ffi` and
-`binnacle-memory` (with the `binnacle-described*`, `binnacle-format` and
-`binnacle-testkit` crates) from `binnacle/` as path dependencies. Tool versions (Zig,
-Python, Node) are in the workflows.
+later, for `tomllib`. Cleat, Jackstay and Binnacle are directories of this
+tree, and Buck builds the ones beside `wheelhouse/`, so no revision needs
+bumping to move one.
 
 ## UI diagnostics
 
@@ -77,33 +63,9 @@ macOS) are their own Buck tests in `native_checks.bzl`.
 
 ## Windows checks
 
-`windows-checks.toml` lists the Windows unit checks, which need no build,
-once, and both CI and local runs read it, so the two cannot drift apart:
+Windows runs `buck2 test //wheelhouse:`: the checks against the built app
+(generated sources, the UI diagnostics, ConPTY packaging, ingress, Jackstay
+and the other harnesses) are Buck tests in `native_checks.bzl`, against
+`//wheelhouse:wheelhouse-windows`, and the Python unit tests that run on
+Windows are `checks.bzl`'s, compatible with Linux and Windows.
 
-```bat
-native\check_windows                                 :: everything, locally
-python ci/run-windows-checks.py --group unit         :: what //wheelhouse:windows-unit runs
-```
-
-The checks against the built app (generated sources, the UI diagnostics,
-ConPTY packaging, ingress, Jackstay and the other harnesses) are Buck tests
-in `native_checks.bzl`, run against `//wheelhouse:wheelhouse-windows`
-(`buck2 test //wheelhouse:` on Windows). The runner keeps
-going after a failure, skips a check whose `needs` failed, prints a summary
-and exits 1 if anything failed. In GitHub Actions it folds each check's
-output into a log group and annotates failures. `--skip`, `--only` and
-`--list` choose and print checks.
-
-To add a Windows unit check, add an entry where it should run:
-
-```toml
-[[check]]
-name = "pins"
-group = "unit"
-run = ["python", "ci/test_pins.py"]
-```
-
-A check against the built app is a Buck test in `native_checks.bzl` instead.
-See the header of `windows-checks.toml` for the keys. `test_run_windows_checks.py`
-checks that each group runs once on Windows, from one Windows-only Buck target
-(`//wheelhouse:windows-unit` in `checks.bzl`).

@@ -2,6 +2,7 @@
 
     //wheelhouse:wheelhouse          the native app (Linux, macOS, Windows)
     //wheelhouse:wheelhouse-release  the same, its C optimised as native/build.sh's `release`
+                                     (with -c flotilla.release=true, its Rust too)
     //wheelhouse:Wheelhouse.app      the macOS bundle, unsigned
     //wheelhouse:wheelhouse-windows  wheelhouse.exe with the bundled ConPTY beside it
     //wheelhouse:metagen-out         metagen's generated sources
@@ -96,9 +97,9 @@ DEBUG_FLAGS = select({
     "prelude//os:windows": ["/Od", "/Ob1", "/DBUILD_DEBUG=1"],
 })
 
-# The scripts' `release`: their C optimised. The Rust libraries stay as Buck
-# builds them by default; PR 2's `-c flotilla.release=true` (#5009) is the
-# switch for the Rust release profile, and applies to this target as to any.
+# The scripts' `release`: their C optimised. Build it with
+# `-c flotilla.release=true` (toolchains/BUCK) for the Rust libraries' release
+# profile too, as native/build.sh's `release` builds them with `--release`.
 RELEASE_FLAGS = select({
     "DEFAULT": ["-O2", "-DBUILD_DEBUG=0"],
     "prelude//os:windows": ["/O2", "/DBUILD_DEBUG=0"],

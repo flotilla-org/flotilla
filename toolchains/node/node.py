@@ -30,8 +30,7 @@ install: `pnpm install --offline --frozen-lockfile` ("use only packages
 run: copies TREE (a Buck symlinked_dir of tree files) into a fresh directory,
   links each importer's node_modules into it, copies each overlay's contents
   over SUB, and runs CMD in SUB with the pinned node, pnpm and the project's
-  node_modules/.bin first on PATH. `{work}` in CMD and in --env values is the
-  directory; `{python}` is this interpreter. Playwright finds the pinned
+  node_modules/.bin first on PATH. Playwright finds the pinned
   browsers through PLAYWRIGHT_BROWSERS_PATH
   (https://playwright.dev/docs/browsers#managing-browser-binaries). Each
   --out copies SUB (relative to the working directory) to PATH afterwards.
@@ -243,12 +242,11 @@ def run(args):
         if args.browsers:
             env["PLAYWRIGHT_BROWSERS_PATH"] = os.path.abspath(args.browsers)
             env["PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD"] = "1"
-        sub = lambda s: s.replace("{work}", tree).replace("{python}", sys.executable)
         for setting in args.env:
             name, _, value = setting.partition("=")
             # An artifact Buck names root-relative, as an absolute path.
-            env[name] = os.path.abspath(value) if value.startswith("buck-out/") else sub(value)
-        result = subprocess.run([sub(a) for a in args.rest], cwd=cwd, env=env)
+            env[name] = os.path.abspath(value) if value.startswith("buck-out/") else value
+        result = subprocess.run(args.rest, cwd=cwd, env=env)
         if result.returncode:
             return result.returncode
         for out in args.out:

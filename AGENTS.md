@@ -102,8 +102,9 @@ empty. Each project workflow's first job runs `flotilla/ci/affected/select-proje
 which calls `flotilla/ci/affected/selection.py --gate`. On a pull request a project's jobs run
 when the change touches its inputs: its own files, the root workspace files, a project it
 depends on through Cargo, or a project it reads outside Cargo (`NON_RUST_READS` in
-`selection.py`: wheelhouse reads cleat, jackstay and binnacle; katzensteg reads cleat and
-jackstay). So a change in rigging or cleat also runs the projects that depend on it. Pushes
+`selection.py`: wheelhouse reads cleat, jackstay and binnacle; flotilla and rigging read
+cleat). So a change in rigging or cleat also runs the projects that depend on it. Buck targets
+are selected by `buck2/affected_tests.py` instead. Pushes
 to main run every project. To preview, pass a file of changed paths:
 `python3 flotilla/ci/affected/selection.py --gate <project> changed.txt`.
 

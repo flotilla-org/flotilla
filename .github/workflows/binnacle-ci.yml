@@ -1,0 +1,69 @@
+name: 'binnacle: CI'
+
+# The end-to-end tests of the web adapter under web/ in Firefox and WebKit
+# (binnacle/web.bzl): on main, nightly, by hand and on a PR labelled
+# `full-e2e`. Everything else of binnacle's, Chromium's end-to-end tests on
+# every PR included, is built and tested by Buck2 (buck2.yml, #5004).
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  push:
+    branches: [main, staging]
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: binnacle-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  select:
+    name: 'binnacle: select'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read  # the ci:macos label, read live
+    outputs:
+      selected: ${{ steps.gate.outputs.selected }}
+      macos: ${{ steps.gate.outputs.macos }}
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: gate
+        env:
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash flotilla/ci/affected/select-project.sh binnacle
+
+  # The end-to-end tests in Firefox and WebKit (binnacle/web.bzl), as the e2e
+  # job ran them: on pushes, nightly, and on pull requests labelled
+  # full-e2e. Chromium runs on every pull request in buck2.yml.
+  all-browsers:
+    name: 'binnacle: Firefox and WebKit'
+    needs: select
+    if: needs.select.outputs.selected == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-e2e'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the browsers' system libraries
+        run: npx -y playwright@1.64.0 install-deps firefox webkit
+      - name: Install the pinned Rust toolchain
+        run: rustc --version
+      - run: buck2/fetch-tools.sh
+      - name: Firefox and WebKit
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          buck2 test -c binnacle.all_browsers=true //binnacle:web-e2e-firefox //binnacle:web-e2e-webkit

@@ -11,8 +11,9 @@ binnacle-ci.yml's web and e2e jobs, which ran wasm-pack, pnpm and Playwright:
     //binnacle:wasm-test-web     `wasm-pack test --node` ran them
     //binnacle:web-e2e-chromium  e2e/ in Playwright's Chromium
 
-With `-c binnacle.all_browsers=true` (main pushes and the nightly run), also
-`web-e2e-firefox` and `web-e2e-webkit`, labelled `browser-full`; without it
+With `-c binnacle.all_browsers=true` (binnacle-ci.yml's all-browsers job: pushes,
+the nightly run and full-e2e pull requests), also `web-e2e-firefox` and
+`web-e2e-webkit`; without it
 they are not defined, so `//...` neither fetches those browsers nor runs them.
 Screenshot baselines are taken on macOS, so the runs pass --ignore-snapshots
 as CI did; pixel comparisons stay a local gate.
@@ -110,5 +111,4 @@ def web():
             cmd = ["playwright", "test", "--project", browser, "--ignore-snapshots"],
             env = {"BINNACLE_FAKE_TABLES_BIN": "$(location :binnacle-testkit-bin-fake-tables)"},
             browsers = "toolchains//node:playwright-1.64-" + browser,
-            labels = [] if browser == "chromium" else ["browser-full"],
         )

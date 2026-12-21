@@ -16,7 +16,7 @@ rather than as steps in a workflow (#5004, PR 1):
 `cmd` and `env` take Buck's macros (`$(location ...)`, `$(exe ...)`); the paths
 they expand to are made absolute before the command runs, so the command may
 run in any directory. `{python}` is the host's Python (python3, or python on
-Windows), `{root}` the tree's root. The command runs in `cwd`, tree-relative,
+Windows). The command runs in `cwd`, tree-relative,
 which defaults to the target's package (the project directory, as the
 project's workflows ran it).
 
@@ -51,7 +51,7 @@ def _script_test_impl(ctx: AnalysisContext) -> list[Provider]:
         ExternalRunnerTestInfo(
             type = "custom",
             command = [command],
-            labels = ctx.attrs.labels,
+            labels = [],
             contacts = [],
             run_from_project_root = True,
             use_project_relative_paths = True,
@@ -61,11 +61,10 @@ def _script_test_impl(ctx: AnalysisContext) -> list[Provider]:
 script_test = rule(
     impl = _script_test_impl,
     attrs = {
-        "cmd": attrs.list(attrs.arg(), doc = "The command; `{python}` and `{root}` are substituted."),
+        "cmd": attrs.list(attrs.arg(), doc = "The command; `{python}` is substituted."),
         "cwd": attrs.option(attrs.string(), default = None, doc = "Tree-relative directory to run in; the package by default."),
         "deps": attrs.list(attrs.dep(), default = [], doc = "Targets built before the test runs, beyond those `cmd` and `env` name."),
         "env": attrs.dict(attrs.string(), attrs.arg(), default = {}),
-        "labels": attrs.list(attrs.string(), default = []),
         "path": attrs.list(attrs.arg(), default = [], doc = "Directories put first on PATH, such as a pinned tool's bin (`$(location toolchains//node:node)/bin`)."),
         "srcs": attrs.list(attrs.source(), default = [], doc = "Tree files the command reads."),
         "_python_bootstrap": attrs.default_only(attrs.toolchain_dep(default = "toolchains//:python_bootstrap", providers = [PythonBootstrapToolchainInfo])),

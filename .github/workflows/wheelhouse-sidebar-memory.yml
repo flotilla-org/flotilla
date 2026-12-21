@@ -66,10 +66,12 @@ jobs:
         run: rustc --version
       - run: buck2/fetch-tools.sh
         working-directory: .
+      # native/build.sh's `release`: the C optimised (:wheelhouse-release) and
+      # the Rust libraries in Cargo's release profile (flotilla.release).
       - name: Build the release app
         run: |
           export PATH="$GITHUB_WORKSPACE/.tools/bin:$PATH"
-          buck2 build //wheelhouse:wheelhouse-release --out "$GITHUB_WORKSPACE/wheelhouse/build/wheelhouse-release"
+          buck2 build -c flotilla.release=true //wheelhouse:wheelhouse-release --out "$GITHUB_WORKSPACE/wheelhouse/build/wheelhouse-release"
       - name: Sidebar memory regression
         run: xvfb-run -a python3 tools/benchmark-sidebar.py --binary build/wheelhouse-release --sizes 100 300 1000 --output build/sidebar-benchmark
       - name: Retain complete and partial benchmark logs

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Decide whether the Windows client and Quint quick-tier CI jobs need to run.
+# Decide whether the Windows client CI job needs to run.
 # The macOS peer-identity job's decision is the select job's (ci/affected/
 # selection.py's macos(), shared with every project's macOS jobs).
 #
@@ -9,9 +9,10 @@
 #   changed-files  file listing changed paths, one per line
 #   diff           file holding the unified diff of those changes
 #
-# Prints `windows=<true|false>` and `quint=<true|false>`,
-# suitable for appending to $GITHUB_OUTPUT. Pull requests and merge groups run a
-# job only when its inputs changed; every other event, and ci:full, runs all.
+# Prints `windows=<true|false>`, suitable for appending to $GITHUB_OUTPUT. Pull
+# requests and merge groups run the job only when its inputs changed; every
+# other event, and ci:full, runs it. (The Quint quick tier is Buck targets,
+# //flotilla:quint-*, selected by buck2/affected_tests.py.)
 set -euo pipefail
 
 event=$1
@@ -23,7 +24,6 @@ diff=$4
 # (push to main, workflow_dispatch, schedule, ...) runs every job.
 if [[ ( "$event" != "pull_request" && "$event" != "merge_group" ) || "$full_label" == "true" ]]; then
   echo "windows=true"
-  echo "quint=true"
   exit 0
 fi
 
@@ -39,14 +39,6 @@ shared='^(Cargo\.(toml|lock)|crates/[^/]+/Cargo\.toml|rust-toolchain\.toml|\.git
 # platform-conditional code, matched in the diff.
 windows_paths="${shared}|^(src/|crates/flotilla-client/|crates/flotilla-cli/|crates/flotilla-commands/|crates/flotilla-transport/|crates/flotilla-manifest/src/sink|crates/flotilla-tui/src/(terminal|run))"
 windows_content='^[+-].*(cfg(_attr|!)?\(.*(windows|unix|target_os|target_family|target_vendor)|std::os::(unix|windows)|libc::|nix::|Unix(Stream|Listener|Datagram)|::unix::|pre_exec|setsid)'
-
-# The Quint quick tier (#3280) checks the typed machine specs, their full-graph
-# conformance and trace replay against the state-machine engine (#3319). It
-# reads only those trees, plus the compiler pin, the workflow and this classifier.
-# The provisioning lifecycle kinds run the lifecycle graph through their stored
-# kinds (#3629), so their declarations and that harness are Quint inputs too, as is
-# the crew kinds' run through the decided store.
-quint_paths='^(ci/quint/|specs/primitives/|crates/flotilla-state-machines/|crates/flotilla-provisioning/(src/stored/|tests/lifecycle_conformance\.rs)|crates/flotilla-engine-store/tests/crew_conformance\.rs|crates/flotilla-inbox(-testkit)?/|crates/flotilla-quint-testkit/|rust-toolchain\.toml|\.github/workflows/ci\.yml|ci/platform-changes/)'
 
 # An empty content pattern decides on paths alone.
 decide() {
@@ -64,4 +56,3 @@ decide() {
 }
 
 echo "windows=$(decide "$windows_paths" "$windows_content")"
-echo "quint=$(decide "$quint_paths")"
