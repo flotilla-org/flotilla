@@ -8,37 +8,53 @@ pub(super) struct Targets<T, const N: usize> {
     pub created: u64,
     pub reused: u64,
     pub busy: u64,
+    pub peak_pixels: u64,
+    pub keep_old_extents: bool,
 }
 
 impl<T, const N: usize> Default for Targets<T, N> {
     fn default() -> Self {
-        Self { slots: std::array::from_fn(|_| None), created: 0, reused: 0, busy: 0 }
+        Self { slots: std::array::from_fn(|_| None), created: 0, reused: 0, busy: 0, peak_pixels: 0, keep_old_extents: false }
     }
 }
 
 impl<T, const N: usize> Targets<T, N> {
+    pub fn pixels(&self) -> u64 {
+        self.slots.iter().flatten().map(|([w, h], _)| u64::from(*w) * u64::from(*h)).sum()
+    }
+
     pub fn acquire(&mut self, size: [u32; 2], make: impl FnOnce() -> T) -> Option<Arc<T>> {
         let mut vacant = None;
+        let mut reusable = None;
         for (index, slot) in self.slots.iter_mut().enumerate() {
             if let Some((extent, image)) = slot {
                 if Arc::get_mut(image).is_none() {
                     continue;
                 }
                 if *extent == size {
-                    self.reused += 1;
-                    return Some(image.clone());
+                    reusable.get_or_insert(index);
+                    continue;
+                }
+                // A completed read may have released an old extent since the
+                // previous draw. Trim it even when a matching slot comes first.
+                if !self.keep_old_extents {
+                    *slot = None;
                 }
             }
             vacant.get_or_insert(index);
+        }
+        if let Some(i) = reusable {
+            self.reused += 1;
+            return Some(self.slots[i].as_ref().unwrap().1.clone());
         }
         let Some(i) = vacant else {
             self.busy += 1;
             return None;
         };
-        // Release the old allocation before making its replacement.
         self.slots[i] = None;
         let image = Arc::new(make());
         self.slots[i] = Some((size, image.clone()));
+        self.peak_pixels = self.peak_pixels.max(self.pixels());
         self.created += 1;
         Some(image)
     }
@@ -47,6 +63,22 @@ impl<T, const N: usize> Targets<T, N> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn late_read_retirement_is_observed_even_on_a_cache_hit() {
+        let mut pool = Targets::<_, 3>::default();
+        let first = pool.acquire([2048, 2048], || 1).unwrap();
+        let held = pool.acquire([2048, 2048], || 2).unwrap();
+        drop(first);
+        let small = pool.acquire([128, 128], || 3).unwrap();
+        assert_eq!(pool.pixels(), 2048 * 2048 + 128 * 128);
+        assert_eq!(pool.peak_pixels, 2 * 2048 * 2048);
+        assert_eq!(*held, 2);
+        drop(held);
+        drop(small);
+        assert_eq!(*pool.acquire([128, 128], || panic!()).unwrap(), 3);
+        assert_eq!(pool.pixels(), 128 * 128);
+    }
+
     #[test]
     fn two_readers_resize_exhaustion_and_worker_replacement() {
         let mut pool = Targets::<_, 2>::default();

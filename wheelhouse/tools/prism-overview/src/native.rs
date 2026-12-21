@@ -155,6 +155,9 @@ fn worker(jobs: Receiver<Scene>, out: SyncSender<Delivery>, pooled: bool) -> Res
     // Three host retirement slots plus displayed, awaiting collection and drawing.
     let mut targets = Targets::<Texture, 6>::default();
     let stats = std::env::var_os("WH_WORLD_STATS").is_some();
+    targets.keep_old_extents = stats
+        && std::env::var_os("WH_POOL_REFERENCE").is_some()
+        && std::env::args_os().any(|a| a.to_string_lossy().starts_with("--overview_benchmark:"));
     // The replay control uses the previous full preparation policy in this same binary.
     stage.reference_updates = stats
         && std::env::var_os("WH_WORLD_REFERENCE").is_some()
@@ -186,7 +189,16 @@ fn worker(jobs: Receiver<Scene>, out: SyncSender<Delivery>, pooled: bool) -> Res
             if stats {
                 // C input traces share this descriptor. Emit the complete line in one write.
                 use std::io::Write;
-                let line = format!("Prism targets created={} reused={} busy={}\n", targets.created, targets.reused, targets.busy);
+                let line = format!(
+                    "Prism targets created={} reused={} busy={} rgba_bytes={} peak_rgba_bytes={} size={}x{}\n",
+                    targets.created,
+                    targets.reused,
+                    targets.busy,
+                    4 * targets.pixels(),
+                    4 * targets.peak_pixels,
+                    s.width,
+                    s.height
+                );
                 let _ = std::io::stderr().write_all(line.as_bytes());
             }
             image

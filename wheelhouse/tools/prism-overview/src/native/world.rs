@@ -398,6 +398,123 @@ mod tests {
     use super::*;
     use crate::native::tests::ALLOCS;
     #[test]
+    #[ignore = "needs two Metal workers and a local GPU"]
+    fn one_projection_survives_pressure_resize_and_held_input() {
+        use super::super::{wh_prism_new_pooled, MotionProvider};
+        use crate::{OverviewEntry, Presented, WorkspaceId};
+        use std::time::{Duration, Instant};
+        use wheelhouse_core::overview::{
+            navigation::{Navigation, SpatialPick},
+            OverviewWindow, ViewMode,
+        };
+
+        fn view() -> Box<Layer> {
+            let raw = wh_prism_new_pooled();
+            assert!(!raw.is_null());
+            let mut layer = unsafe { Box::from_raw(raw) };
+            assert!(layer.replace_motion(layer.requested_motion().0, MotionProvider::Cpu));
+            layer
+        }
+        fn present(layer: &mut Layer, source: &SpatialInputs, width: u32, yaw: f32) {
+            let start = Instant::now();
+            let pose = LensState { mode: 1, zoom: 1., pitch: 0.7, yaw, ..Default::default() };
+            loop {
+                match submit(layer, source, width, 160, &mut std::ptr::null(), pose, source.revision().unwrap()) {
+                    2 => return,
+                    1 if start.elapsed() < Duration::from_secs(10) => std::thread::sleep(Duration::from_millis(2)),
+                    other => panic!("failed presentation {other}"),
+                }
+            }
+        }
+        fn pick(layer: &Layer, source: &SpatialInputs) -> SpatialPick {
+            let generation = wh_world_pick_generation(layer, source.revision().unwrap(), 1);
+            assert_ne!(generation, 0);
+            let snapshot = layer.displayed.as_ref().unwrap();
+            let i = snapshot.boxes.iter().position(|b| b.item != 0).expect("workspace missing from hit map");
+            let mut t = Target::default();
+            assert_eq!(wh_world_label(layer, i, &mut t), 1);
+            SpatialPick { generation, group: t.group, cluster: t.cluster, item: t.item }
+        }
+
+        let mut window = OverviewWindow::default();
+        window.set_view_mode(ViewMode::Grid, 0.);
+        window.set_motion(false);
+        let doc = wheelhouse_core::overview::document::Document::parse(
+            r#"{
+            "name":"Two observers", "profiles":{"panel":"grid"},
+            "levels":[{"by":"project","profile":"panel"},{"by":"convoy","profile":"panel"}],
+            "members":"panel"
+        }"#,
+        )
+        .unwrap();
+        window.set_document(Some(doc), 0.);
+        let id = WorkspaceId::from_bytes([1; 16]);
+        let entries = vec![OverviewEntry {
+            section: "Cargo".into(),
+            path: vec![crate::step("project", "alpha"), crate::step("convoy", "mesh")],
+            unplaced: false,
+            workspace_id: id,
+            presented: Presented::default(),
+        }];
+        window.update(entries, Some(id), 1.6, 0.);
+        window.open(0.);
+        window.update_unchanged(Some(id), 1.6, 5000.);
+        let mut source = SpatialInputs::default();
+        assert!(source.refresh(&window, true));
+        let (mut a, mut b) = (view(), view());
+        let mut held = Vec::new();
+        for i in 0..6 {
+            present(&mut a, &source, 256, i as f32 * 0.01);
+            held.push(a.lease.clone().unwrap());
+        }
+        present(&mut b, &source, 256, 0.3);
+        let before = pick(&a, &source);
+        let peer = pick(&b, &source);
+        assert_eq!(before.item, peer.item);
+        assert_ne!(before.generation, peer.generation);
+        let mut nav = Navigation::default();
+        nav.press(Some(before));
+        let previous = a.shown;
+        assert!(a.replace_motion(before.generation, MotionProvider::Resident));
+        let pose = LensState { mode: 1, zoom: 1., pitch: 0.7, yaw: 0.05, ..Default::default() };
+        let revision = source.revision().unwrap();
+        let start = Instant::now();
+        // All six attachments have outstanding readers. Observe a real
+        // worker retry without withdrawing the previously shown frame.
+        loop {
+            assert_eq!(submit(&mut a, &source, 320, 160, &mut std::ptr::null(), pose, revision), 1);
+            if a.sent == previous {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(Arc::ptr_eq(a.lease.as_ref().unwrap(), &held[5]));
+        assert_eq!(wh_world_pick_generation(&a, revision, 1), 0);
+        assert_eq!(a.shown, previous);
+        present(&mut b, &source, 256, 0.45);
+        assert_eq!(pick(&b, &source), peer);
+        held.remove(0);
+        present(&mut a, &source, 320, 0.05);
+        let after = pick(&a, &source);
+        assert_eq!(after, SpatialPick { generation: after.generation, ..before });
+        assert_ne!(before.generation, after.generation);
+        assert!(!nav.release(Some(after)));
+        nav.press(Some(after));
+        assert!(nav.release(Some(after)));
+        assert!(!nav.release(Some(after)));
+        assert_eq!(a.displayed.as_ref().unwrap().boxes, b.displayed.as_ref().unwrap().boxes);
+        assert_ne!(a.displayed.as_ref().unwrap().camera.eye, b.displayed.as_ref().unwrap().camera.eye);
+        assert!(!source.refresh(&window, true));
+        drop(held);
+        for (i, width) in [32, 2048, 160, 512, 160].into_iter().enumerate() {
+            present(&mut a, &source, width, i as f32 * 0.05);
+            assert_eq!(pick(&a, &source), after);
+        }
+        assert_eq!(pick(&b, &source), peer);
+    }
+
+    #[test]
     fn replacement_rejects_late_results_even_after_switching_back() {
         use super::super::MotionProvider::{Cpu, Resident};
         use std::sync::mpsc::sync_channel;
