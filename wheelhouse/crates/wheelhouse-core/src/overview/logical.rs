@@ -7,9 +7,8 @@ use binnacle_core::{Key, Value};
 use binnacle_group::items::{answer, membership, Body, GroupKey as BGroupKey, ItemId, Query};
 use binnacle_group::Figure;
 
-use super::items::{Facet, Grouping, OverviewItems, Subject};
+use super::items::{default_structure, OverviewItems, Subject};
 use super::views::ItemView;
-use crate::subject_source::subject_id;
 
 use crate::presentation::{PlacementNode, PresentationState, Presented, SurfaceSnapshot, UNPLACED_WORKSPACES_SECTION};
 use crate::{EntityRef, PlacementKey, WorkspaceId};
@@ -198,27 +197,7 @@ pub(super) fn count(figure: Option<&Figure>) -> usize {
 /// sidebar. Groups and clusters keep sidebar order. A cluster in
 /// `collapsed` is collapsed unless it holds `current`.
 pub fn closed_layout(items: &OverviewItems, current: Option<WorkspaceId>, collapsed: &BTreeSet<PlacementKey>) -> LogicalLayout {
-    grouped_layout(items, current, collapsed, Grouping::default())
-}
-
-// A category is a presentation location. Only its leaf tiles are actionable subjects.
-fn category(facet: Facet, parent: u64, key: &BGroupKey) -> (EntityRef, String) {
-    let (value, label) = match key {
-        BGroupKey::Value(Value::Text(v)) => {
-            (format!("value/{v}"), if facet == Facet::Attention { "Needs attention".to_owned() } else { v.clone() })
-        }
-        _ => ("missing".to_owned(), if facet == Facet::Attention { "No alert".to_owned() } else { format!("No {}", facet.name()) }),
-    };
-    (EntityRef::new("overview-category", facet.name(), format!("{parent}/{value}")), label)
-}
-
-pub(super) fn grouped_layout(
-    items: &OverviewItems,
-    current: Option<WorkspaceId>,
-    collapsed: &BTreeSet<PlacementKey>,
-    grouping: Grouping,
-) -> LogicalLayout {
-    let structure = grouping.structure();
+    let structure = default_structure();
     let item_of = |key: &BGroupKey| match key {
         BGroupKey::Item(id) => items.get(*id),
         BGroupKey::Value(Value::Text(id)) => id.parse().ok().and_then(|id| items.get(Key(id))),
@@ -230,32 +209,22 @@ pub(super) fn grouped_layout(
     let mut layout = LogicalLayout::default();
     let Body::Groups(groups) = whole(items, &Query::new(structure)) else { return layout };
     for group in groups.groups {
-        let head = (grouping.outer == Facet::Hierarchy).then(|| item_of(&group.key)).flatten();
+        let head = item_of(&group.key);
         let (id, key, heading) = match (&group.key, head) {
             (BGroupKey::Item(_), Some(head)) => (head.id.0, GroupKey { head: Some(head.entity.clone()) }, head.label.clone()),
-            _ if grouping.outer != Facet::Hierarchy => {
-                let (entity, label) = category(grouping.outer, 0, &group.key);
-                (subject_id(&entity).0, GroupKey { head: Some(entity) }, label)
-            }
             _ => (OTHER_GROUP_ID, GroupKey { head: None }, OTHER_WORKSPACES.to_owned()),
         };
         let mut clusters = vec![];
         let Body::Groups(inner) = whole(items, &group.members) else { continue };
         for cluster in inner.groups {
-            let (cluster_id, placement, label, is_group_head) = if grouping.inner != Facet::Hierarchy && grouping.inner != grouping.outer {
-                let (entity, label) = category(grouping.inner, id, &cluster.key);
-                (subject_id(&entity), PlacementKey::Subject(entity), label, false)
-            } else {
-                let Some(item) = item_of(&cluster.key) else { continue };
-                (item.id, item.key.clone(), item.label.clone(), head.is_some_and(|head| head.id == item.id))
-            };
+            let Some(item) = item_of(&cluster.key) else { continue };
             let holds_current = focus.as_ref().is_some_and(|m| m.contains(&cluster.members.within));
             clusters.push(Cluster {
-                id: cluster_id,
-                collapsed: !holds_current && collapsed.contains(&placement),
-                key: placement,
-                is_group_head,
-                label,
+                id: item.id,
+                collapsed: !holds_current && collapsed.contains(&item.key),
+                key: item.key.clone(),
+                is_group_head: head.is_some_and(|head| head.id == item.id),
+                label: item.label.clone(),
                 count: cluster.count as usize,
                 attention: count(cluster.aggregates.get(1)),
                 current: holds_current,

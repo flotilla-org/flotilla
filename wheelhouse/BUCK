@@ -377,7 +377,7 @@ rustfmt_check(
 
 rust_library(
     name = "wheelhouse-core",
-    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs", "tools/prism-overview/presentations.json"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**", "crates/wheelhouse-core/tests/**", "crates/wheelhouse-core/benches/**"]),
+    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**", "crates/wheelhouse-core/tests/**", "crates/wheelhouse-core/benches/**"]),
     crate = "wheelhouse_core",
     crate_root = "crates/wheelhouse-core/src/lib.rs",
     edition = "2021",
@@ -420,7 +420,7 @@ rust_library(
 
 rust_test(
     name = "wheelhouse-core-unittest",
-    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs", "tools/prism-overview/presentations.json"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
+    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
     crate = "wheelhouse_core",
     crate_root = "crates/wheelhouse-core/src/lib.rs",
     edition = "2021",
@@ -472,7 +472,7 @@ rust_test(
 
 rust_binary(
     name = "wheelhouse-core-bin-wheelhouse-replay",
-    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs", "tools/prism-overview/presentations.json"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**", "crates/wheelhouse-core/tests/**", "crates/wheelhouse-core/benches/**"]),
+    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**", "crates/wheelhouse-core/tests/**", "crates/wheelhouse-core/benches/**"]),
     crate = "wheelhouse_replay",
     crate_root = "crates/wheelhouse-core/src/bin/wheelhouse-replay.rs",
     edition = "2021",
@@ -517,7 +517,7 @@ rust_binary(
 
 rust_test(
     name = "wheelhouse-core-bin-wheelhouse-replay-unittest",
-    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs", "tools/prism-overview/presentations.json"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
+    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
     crate = "wheelhouse_replay",
     crate_root = "crates/wheelhouse-core/src/bin/wheelhouse-replay.rs",
     edition = "2021",
@@ -572,7 +572,7 @@ rust_test(
 
 rust_test(
     name = "wheelhouse-core-test-allocations",
-    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs", "tools/prism-overview/presentations.json"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
+    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
     crate = "allocations",
     crate_root = "crates/wheelhouse-core/tests/allocations.rs",
     edition = "2021",
@@ -627,7 +627,7 @@ rust_test(
 
 rust_test(
     name = "wheelhouse-core-test-item_actions",
-    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs", "tools/prism-overview/presentations.json"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
+    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
     crate = "item_actions",
     crate_root = "crates/wheelhouse-core/tests/item_actions.rs",
     edition = "2021",
@@ -682,7 +682,7 @@ rust_test(
 
 rust_test(
     name = "wheelhouse-core-test-layouts",
-    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs", "tools/prism-overview/presentations.json"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
+    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
     crate = "layouts",
     crate_root = "crates/wheelhouse-core/tests/layouts.rs",
     edition = "2021",
@@ -737,7 +737,7 @@ rust_test(
 
 rust_test(
     name = "wheelhouse-core-test-memory",
-    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs", "tools/prism-overview/presentations.json"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
+    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
     crate = "memory",
     crate_root = "crates/wheelhouse-core/tests/memory.rs",
     edition = "2021",
@@ -792,7 +792,7 @@ rust_test(
 
 rust_test(
     name = "wheelhouse-core-test-overlay",
-    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs", "tools/prism-overview/presentations.json"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
+    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
     crate = "overlay",
     crate_root = "crates/wheelhouse-core/tests/overlay.rs",
     edition = "2021",
@@ -847,7 +847,7 @@ rust_test(
 
 rust_test(
     name = "wheelhouse-core-test-providers",
-    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs", "tools/prism-overview/presentations.json"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
+    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
     crate = "providers",
     crate_root = "crates/wheelhouse-core/tests/providers.rs",
     edition = "2021",
@@ -902,7 +902,7 @@ rust_test(
 
 rust_test(
     name = "wheelhouse-core-test-records",
-    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs", "tools/prism-overview/presentations.json"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
+    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
     crate = "records",
     crate_root = "crates/wheelhouse-core/tests/records.rs",
     edition = "2021",
@@ -957,7 +957,7 @@ rust_test(
 
 rust_test(
     name = "wheelhouse-core-test-replay",
-    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs", "tools/prism-overview/presentations.json"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
+    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
     crate = "replay",
     crate_root = "crates/wheelhouse-core/tests/replay.rs",
     edition = "2021",
@@ -1012,7 +1012,7 @@ rust_test(
 
 rust_test(
     name = "wheelhouse-core-test-sidebar",
-    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs", "tools/prism-overview/presentations.json"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
+    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
     crate = "sidebar",
     crate_root = "crates/wheelhouse-core/tests/sidebar.rs",
     edition = "2021",
@@ -1067,7 +1067,7 @@ rust_test(
 
 rust_test(
     name = "wheelhouse-core-test-sidebar_arrangement",
-    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs", "tools/prism-overview/presentations.json"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
+    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
     crate = "sidebar_arrangement",
     crate_root = "crates/wheelhouse-core/tests/sidebar_arrangement.rs",
     edition = "2021",
@@ -1122,7 +1122,7 @@ rust_test(
 
 rust_test(
     name = "wheelhouse-core-test-sidebar_roles",
-    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs", "tools/prism-overview/presentations.json"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
+    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
     crate = "sidebar_roles",
     crate_root = "crates/wheelhouse-core/tests/sidebar_roles.rs",
     edition = "2021",
@@ -1177,7 +1177,7 @@ rust_test(
 
 rust_test(
     name = "wheelhouse-core-test-sidebar_rules",
-    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs", "tools/prism-overview/presentations.json"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
+    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
     crate = "sidebar_rules",
     crate_root = "crates/wheelhouse-core/tests/sidebar_rules.rs",
     edition = "2021",
@@ -1232,7 +1232,7 @@ rust_test(
 
 rust_test(
     name = "wheelhouse-core-test-slots",
-    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs", "tools/prism-overview/presentations.json"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
+    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
     crate = "slots",
     crate_root = "crates/wheelhouse-core/tests/slots.rs",
     edition = "2021",
@@ -1287,7 +1287,7 @@ rust_test(
 
 rust_test(
     name = "wheelhouse-core-test-subject_source",
-    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs", "tools/prism-overview/presentations.json"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
+    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
     crate = "subject_source",
     crate_root = "crates/wheelhouse-core/tests/subject_source.rs",
     edition = "2021",
@@ -1342,7 +1342,7 @@ rust_test(
 
 rust_test(
     name = "wheelhouse-core-test-subject_workspace",
-    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs", "tools/prism-overview/presentations.json"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
+    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
     crate = "subject_workspace",
     crate_root = "crates/wheelhouse-core/tests/subject_workspace.rs",
     edition = "2021",
@@ -1397,7 +1397,7 @@ rust_test(
 
 rust_test(
     name = "wheelhouse-core-test-subjects",
-    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs", "tools/prism-overview/presentations.json"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
+    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
     crate = "subjects",
     crate_root = "crates/wheelhouse-core/tests/subjects.rs",
     edition = "2021",
@@ -1452,7 +1452,7 @@ rust_test(
 
 rust_test(
     name = "wheelhouse-core-test-suggested_layout",
-    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs", "tools/prism-overview/presentations.json"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
+    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
     crate = "suggested_layout",
     crate_root = "crates/wheelhouse-core/tests/suggested_layout.rs",
     edition = "2021",
@@ -1507,7 +1507,7 @@ rust_test(
 
 rust_test(
     name = "wheelhouse-core-test-tool_strip",
-    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs", "tools/prism-overview/presentations.json"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
+    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
     crate = "tool_strip",
     crate_root = "crates/wheelhouse-core/tests/tool_strip.rs",
     edition = "2021",
@@ -1562,7 +1562,7 @@ rust_test(
 
 rust_test(
     name = "wheelhouse-core-test-workspace_ids",
-    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs", "tools/prism-overview/presentations.json"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
+    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
     crate = "workspace_ids",
     crate_root = "crates/wheelhouse-core/tests/workspace_ids.rs",
     edition = "2021",
@@ -1617,7 +1617,7 @@ rust_test(
 
 rust_test(
     name = "wheelhouse-core-test-workspace_names",
-    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs", "tools/prism-overview/presentations.json"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
+    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
     crate = "workspace_names",
     crate_root = "crates/wheelhouse-core/tests/workspace_names.rs",
     edition = "2021",
@@ -1672,7 +1672,7 @@ rust_test(
 
 rust_binary(
     name = "wheelhouse-core-example-overview-structure",
-    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs", "tools/prism-overview/presentations.json"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
+    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
     crate = "overview_structure",
     crate_root = "crates/wheelhouse-core/examples/overview-structure.rs",
     edition = "2021",
@@ -1719,7 +1719,7 @@ rust_binary(
 
 rust_binary(
     name = "wheelhouse-core-example-snapshot-bench",
-    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs", "tools/prism-overview/presentations.json"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
+    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
     crate = "snapshot_bench",
     crate_root = "crates/wheelhouse-core/examples/snapshot-bench.rs",
     edition = "2021",
@@ -1766,7 +1766,7 @@ rust_binary(
 
 rustfmt_check(
     name = "wheelhouse-core-rustfmt",
-    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs", "tools/prism-overview/presentations.json"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
+    srcs = glob(["crates/wheelhouse-core/**", "crates/wheelhouse-testkit/src/arrangement.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "data/sidebar/fixture.kdl", "fixtures/**", "fixtures/standing-role.kdl", "fixtures/subject-entities.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/fourth.mjs"], exclude = ["crates/wheelhouse-core/target/**", "crates/wheelhouse-core/**/node_modules/**"]),
     roots = {
         "2021": ["crates/wheelhouse-core/examples/overview-structure.rs", "crates/wheelhouse-core/examples/snapshot-bench.rs", "crates/wheelhouse-core/src/bin/wheelhouse-replay.rs", "crates/wheelhouse-core/src/lib.rs", "crates/wheelhouse-core/tests/allocations.rs", "crates/wheelhouse-core/tests/item_actions.rs", "crates/wheelhouse-core/tests/layouts.rs", "crates/wheelhouse-core/tests/memory.rs", "crates/wheelhouse-core/tests/overlay.rs", "crates/wheelhouse-core/tests/providers.rs", "crates/wheelhouse-core/tests/records.rs", "crates/wheelhouse-core/tests/replay.rs", "crates/wheelhouse-core/tests/sidebar.rs", "crates/wheelhouse-core/tests/sidebar_arrangement.rs", "crates/wheelhouse-core/tests/sidebar_roles.rs", "crates/wheelhouse-core/tests/sidebar_rules.rs", "crates/wheelhouse-core/tests/slots.rs", "crates/wheelhouse-core/tests/subject_source.rs", "crates/wheelhouse-core/tests/subject_workspace.rs", "crates/wheelhouse-core/tests/subjects.rs", "crates/wheelhouse-core/tests/suggested_layout.rs", "crates/wheelhouse-core/tests/tool_strip.rs", "crates/wheelhouse-core/tests/workspace_ids.rs", "crates/wheelhouse-core/tests/workspace_names.rs"],
     },
