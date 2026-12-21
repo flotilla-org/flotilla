@@ -2086,12 +2086,12 @@ uishell_rich_text_diagnostics(RD_WindowState *ws)
       RichCheck(note && submit && !question->surface[submit].enabled, "Submit waits while the note is unanswered");
       d->now_us += 2000000;
       s = uishell_rt_diag_click(d, uishell_rt_diag_surface_point(key, note, ""), 0, 1);
-      U64 compose = s->compose_size;
+      U64 compose = s->compose.size;
       s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Text, .string = str8_lit("keep logs")});
       s = uishell_rt_diag_frames(d, 2);
       question = uishell_rt_node(&s->model, key);
       B32 typed = question && note < question->surface_count && str8_match(question->surface[note].text, str8_lit("keep logs"), 0);
-      RichCheck(typed && s->compose_size == compose, "typing goes to the field, not the composer");
+      RichCheck(typed && s->compose.size == compose, "typing goes to the field, not the composer");
       RichCheck(typed && question->surface[submit].enabled, "Submit is enabled once every field is answered");
       s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Press, .key = WM_Key_Esc});
       RichCheck(s->edit_surface == 0, "Esc stops typing in the field");
@@ -2300,7 +2300,7 @@ uishell_rich_text_diagnostics(RD_WindowState *ws)
     UI_Box *field = &ui_nil_box;
     for(UI_Box *b = ui_state->root; !ui_box_is_nil(b); b = ui_box_rec_df_pre(b, ui_state->root).next)
     {
-      if(b->custom_draw == uishell_rt_compose_draw) { field = b; }
+      if(b->custom_draw == uishell_composer_draw) { field = b; }
     }
     RichCheck(s && s->completion && !ui_box_is_nil(field), "the composer shows for a thread that takes input");
     if(s && s->completion && !ui_box_is_nil(field))
@@ -2321,33 +2321,33 @@ uishell_rich_text_diagnostics(RD_WindowState *ws)
       s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Navigate, .delta_unit = UI_EventDeltaUnit_Char, .delta_2s32 = v2s32(0, 1)});
       s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Press, .key = WM_Key_Tab});
       s = uishell_rt_diag_frames(d, 2);
-      String8 draft = str8(s->compose, s->compose_size);
-      RichCheck(str8_match(draft, str8_lit("/review "), 0) && s->compose_cursor.column == 1 + draft.size, "Down and Tab insert the second command");
+      String8 draft = uishell_composer_text(&s->compose);
+      RichCheck(str8_match(draft, str8_lit("/review "), 0) && s->compose.cursor.column == 1 + draft.size, "Down and Tab insert the second command");
       RichCheck(uishell_rt_diag_label_with(str8_lit("[instructions]")), "its hint is ghosted after it");
       RichCheck(!uishell_rt_diag_label_with(str8_lit("Review the changes")), "the popup closes on the insert");
       s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Text, .string = str8_lit("x")});
       s = uishell_rt_diag_frames(d, 2);
       RichCheck(!uishell_rt_diag_label_with(str8_lit("[instructions]")), "typing clears the hint");
 
-      s->compose_size = 0;
-      s->compose_cursor = s->compose_mark = txt_pt(1, 1);
+      s->compose.size = 0;
+      s->compose.cursor = s->compose.mark = txt_pt(1, 1);
       s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Text, .string = str8_lit("/")});
       s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Press, .key = WM_Key_Esc});
       s = uishell_rt_diag_frames(d, 2);
-      RichCheck(!uishell_rt_diag_label_with(str8_lit("Review the changes")) && str8_match(str8(s->compose, s->compose_size), str8_lit("/"), 0),
+      RichCheck(!uishell_rt_diag_label_with(str8_lit("Review the changes")) && str8_match(uishell_composer_text(&s->compose), str8_lit("/"), 0),
                 "Esc closes the popup and keeps the draft");
 
-      s->compose_size = 0;
-      s->compose_cursor = s->compose_mark = txt_pt(1, 1);
+      s->compose.size = 0;
+      s->compose.cursor = s->compose.mark = txt_pt(1, 1);
       s = uishell_rt_diag_frames(d, 1);
       s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Text, .string = str8_lit("/")});
       s = uishell_rt_diag_frames(d, 2);
       UI_Box *second = uishell_rt_diag_named(ui_state->root, str8_lit("Review the changes"))->parent;
       if(!ui_box_is_nil(second)) { s = uishell_rt_diag_click(d, center_2f32(second->rect), 0, 1); }
-      RichCheck(!ui_box_is_nil(second) && str8_match(str8(s->compose, s->compose_size), str8_lit("/review "), 0), "a click chooses its row");
+      RichCheck(!ui_box_is_nil(second) && str8_match(uishell_composer_text(&s->compose), str8_lit("/review "), 0), "a click chooses its row");
 
-      s->compose_size = 0;
-      s->compose_cursor = s->compose_mark = txt_pt(1, 1);
+      s->compose.size = 0;
+      s->compose.cursor = s->compose.mark = txt_pt(1, 1);
       s = uishell_rt_diag_frames(d, 1);
       s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Text, .string = str8_lit("@")});
       s = uishell_rt_diag_frames(d, 2);
@@ -2883,12 +2883,12 @@ uishell_rich_text_queue_diagnostics(RD_WindowState *ws)
         p->how = WHEELHOUSE_RICH_PENDING_QUEUED;
         uishell_rt_diag_pend(s, p->id, "Plot the buoys too.", p->how);
         String8 draft = str8_lit("Next:");
-        MemoryCopy(s->compose, draft.str, draft.size);
-        s->compose_size = draft.size;
+        MemoryCopy(s->compose.text, draft.str, draft.size);
+        s->compose.size = draft.size;
         U64 count = s->pending_count;
         uishell_rt_take_out(s, count - 1);
         s = uishell_rt_diag_frames(d, 2);
-        RichCheck(str8_match(str8(s->compose, s->compose_size), str8_lit("Next:\n\nPlot the buoys too."), 0) &&
+        RichCheck(str8_match(uishell_composer_text(&s->compose), str8_lit("Next:\n\nPlot the buoys too."), 0) &&
                   s->pending_count == count - 1 && uishell_rt_diag_turn(s, str8_lit("Plot the buoys"), &queued_at) == 0,
                   "a prompt taken out joins the draft after a blank line, and its Turn goes");
 
@@ -2899,15 +2899,15 @@ uishell_rich_text_queue_diagnostics(RD_WindowState *ws)
         String8 tail = str8_lit("a\xc3\xa9");
         MemoryCopy(p->text, tail.str, tail.size);
         p->text_size = tail.size;
-        U64 full = sizeof(s->compose) - 2 - 2;
-        MemorySet(s->compose, 'x', full);
-        s->compose_size = full;
+        U64 full = sizeof(s->compose.text) - 2 - 2;
+        MemorySet(s->compose.text, 'x', full);
+        s->compose.size = full;
         uishell_rt_take_out(s, s->pending_count - 1);
-        RichCheck(s->compose_size == full + 3 && str8_match(str8(s->compose + full, 3), str8_lit("\n\na"), 0) &&
+        RichCheck(s->compose.size == full + 3 && str8_match(str8(s->compose.text + full, 3), str8_lit("\n\na"), 0) &&
                   str8_match(str8(s->notice, s->notice_size), str8_lit("The draft is full: part of the prompt taken out is lost"), 0),
                   "a prompt taken out into a nearly full draft stops at a whole character, and says so");
-        s->compose_size = 0;
-        s->compose_cursor = s->compose_mark = txt_pt(1, 1);
+        s->compose.size = 0;
+        s->compose.cursor = s->compose.mark = txt_pt(1, 1);
       }
 
       //- Each arrives as the producer's message, the queued one once the
