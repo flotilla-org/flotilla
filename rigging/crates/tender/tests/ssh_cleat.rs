@@ -144,7 +144,8 @@ async fn cleat_survives_ssh_loss_and_fresh_client_recovers() {
     // may carry the revision it was built at in a provenance.txt beside it, which must match.
     assert!(version.contains("vt ghostty"), "proof requires a functional cleat built with Ghostty VT: {version}");
     if let Ok(provenance) = fs::read_to_string(Path::new(&cleat.binary).with_file_name("provenance.txt")) {
-        let revision = provenance.lines().find_map(|line| line.strip_prefix("cleat_revision=")).expect("provenance.txt records cleat_revision");
+        let revision =
+            provenance.lines().find_map(|line| line.strip_prefix("cleat_revision=")).expect("provenance.txt records cleat_revision");
         assert!(version.contains(&revision[..12]), "proof requires the cleat built at {revision}");
     }
     // Disable terminal echo: evidence must come from the service's response,
