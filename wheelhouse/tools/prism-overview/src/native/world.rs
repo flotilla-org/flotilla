@@ -52,6 +52,7 @@ pub(super) struct Stage {
     builds: u64,
     refreshed: u64,
     terrain_builds: u64,
+    coast: terrain::Coast,
     branches: Arc<[Branch]>,
     scratch: cast::Scratch,
     tiles: Vec<Tile>,
@@ -131,8 +132,7 @@ impl Stage {
                 base += group.len();
             }
             if pose.mode == 2 {
-                self.terrain_builds += 1;
-                terrain::build(mesh, &self.anchors);
+                self.terrain_builds += u64::from(self.coast.append(mesh, &self.anchors));
             } else {
                 chart(mesh);
             }
@@ -379,6 +379,6 @@ mod tests {
         assert_eq!((stage.builds, stage.terrain_builds, stage.refreshed), (2, 1, 4));
         scene.tiles[0].current = 1;
         assert!(stage.draw(&mut mesh, &scene).1);
-        assert_eq!(stage.terrain_builds, 2);
+        assert_eq!((stage.builds, stage.terrain_builds), (3, 1));
     }
 }

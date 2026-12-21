@@ -66,7 +66,31 @@ fn pine(mesh: &mut Mesh, base: Vec3, size: f32) {
     }
 }
 
-pub(super) fn build(mesh: &mut Mesh, anchors: &[Vec3]) {
+// One retained coast per window. Selection, membership and profile changes
+// can replace every deck without moving the island foundations.
+#[derive(Default)]
+pub(super) struct Coast {
+    anchors: Vec<Vec3>,
+    mesh: Box<Mesh>,
+}
+impl Coast {
+    pub fn append(&mut self, out: &mut Mesh, anchors: &[Vec3]) -> bool {
+        let regenerate = self.mesh.vertices.is_empty() || self.anchors != anchors;
+        if regenerate {
+            self.anchors.clear();
+            self.anchors.extend_from_slice(anchors);
+            self.mesh.vertices.clear();
+            self.mesh.indices.clear();
+            build(&mut self.mesh, anchors);
+        }
+        let base = out.vertices.len() as u32;
+        out.vertices.extend_from_slice(&self.mesh.vertices);
+        out.indices.extend(self.mesh.indices.iter().map(|&i| base + i));
+        regenerate
+    }
+}
+
+fn build(mesh: &mut Mesh, anchors: &[Vec3]) {
     let mut dist = [[4.; W]; H];
     for &anchor in anchors {
         shelf(&mut dist, anchor);
@@ -111,6 +135,22 @@ pub(super) fn build(mesh: &mut Mesh, anchors: &[Vec3]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retained_coast_matches_inline_generation_after_prefix_and_anchor_changes() {
+        let mut cache = Coast::default();
+        for (x, prefix, dirty) in [(0., 1, true), (0., 3, false), (2., 2, true)] {
+            let mut a = Mesh::default();
+            let mut b = Mesh::default();
+            for _ in 0..prefix {
+                pine(&mut a, Vec3::ZERO, 1.);
+                pine(&mut b, Vec3::ZERO, 1.);
+            }
+            let anchors = [v(x, 0., 0.)];
+            assert_eq!(cache.append(&mut a, &anchors), dirty);
+            build(&mut b, &anchors);
+            assert!(a == b);
+        }
+    }
     #[test]
     fn stable_coast_and_level_foundations() {
         let anchors = [v(-5., 0., -3.3), v(5., 0., 3.3), Vec3::ZERO, v(0.9, 0., 0.31)];
