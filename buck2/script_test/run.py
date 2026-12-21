@@ -48,6 +48,7 @@ def main(argv):
         sys.exit(__doc__)
     if path:
         env["PATH"] = os.pathsep.join(path + [env.get("PATH", "")])
+    options = {}
     if sys.platform == "win32":
         # Buck starts each test in a new process group, which turns Ctrl+C
         # off for it and every process it starts; turn it back on, as in a
@@ -55,8 +56,14 @@ def main(argv):
         import ctypes
 
         ctypes.windll.kernel32.SetConsoleCtrlHandler(None, False)
+        # A console without a window, as the Actions runner gives a step.
+        # Buck gives a test none, so each console program the command starts
+        # (powershell, cmd) would open a visible console window; its opening
+        # and closing reach the UI tests' windows as focus changes and mouse
+        # moves under a still pointer.
+        options["creationflags"] = subprocess.CREATE_NO_WINDOW
     # The null device rather than whatever Buck left as standard input.
-    return subprocess.call(cmd, cwd=os.path.join(root, cwd), env=env, stdin=subprocess.DEVNULL)
+    return subprocess.call(cmd, cwd=os.path.join(root, cwd), env=env, stdin=subprocess.DEVNULL, **options)
 
 
 if __name__ == "__main__":
