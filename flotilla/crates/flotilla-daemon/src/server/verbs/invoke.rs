@@ -1,19 +1,20 @@
 //! One invocation (#4182 rulings 6 and 7): check the request against the verb's declaration,
-//! then for each subject check that it exists, that the caller may run the verb on it, and that
-//! its `when` holds of its current row, and run the verb once per subject (`one`, `each`) or once
-//! with them all (`set`). A subject homed elsewhere is not checked here: the verb runs at its
+//! check that the caller may reach every subject, then for each subject check that it exists and
+//! that its `when` holds of its current row, and run the verb once per subject (`one`, `each`) or
+//! once with them all (`set`). A subject homed elsewhere is not read here: the verb runs at its
 //! home, called with the subjects held there, and the home's outcomes are theirs. The invocation
 //! id flows into the verb's effect; the route keeps no record of past invocations, so a repeat
 //! runs again and the effect does nothing new.
 use std::{collections::BTreeMap, sync::Arc};
 
+use async_trait::async_trait;
 use flotilla_address::Address;
 use flotilla_protocol::{
     table::Row,
     verbs::{Invocation, Invoked, Outcome},
     CommandCaller,
 };
-use flotilla_verbs::{Call, Failure, ParamType, Params, Picks, Subject};
+use flotilla_verbs::{Call, Failure, ParamType, Params, Picks, Subject, VerbDeclaration};
 use serde_json::{Map, Value};
 use tracing::Instrument;
 
@@ -29,6 +30,8 @@ pub(crate) enum Refusal {
     Invalid(String),
     /// The verb failed its load check.
     Conflict(String),
+    /// The caller may not run the verb on a subject (#4967): the subject and the reason.
+    Unauthorized { subject: String, reason: String },
 }
 
 impl std::fmt::Display for Refusal {
@@ -36,17 +39,27 @@ impl std::fmt::Display for Refusal {
         match self {
             Self::UnknownVerb(name) => write!(f, "no verb `{name}`"),
             Self::Invalid(message) | Self::Conflict(message) => f.write_str(message),
+            Self::Unauthorized { subject, reason } => write!(f, "{subject}: {reason}"),
         }
     }
 }
 
-/// Whether a caller may run a verb on a subject (#4182 ruling 6): `Err` carries the reason a
-/// `refused` outcome gives.
-pub(crate) type Policy = fn(caller: &CommandCaller, entry: &Entry, subject: &Address) -> Result<(), String>;
+/// Whether a caller may run a verb on a subject (#4182 ruling 6, #4967). The route asks before any
+/// subject runs, of every subject the request names, wherever it is held; one refusal refuses
+/// the invocation, naming that subject and the reason.
+#[async_trait]
+pub(crate) trait Policy: Send + Sync {
+    async fn allows(&self, caller: &CommandCaller, namespace: &str, verb: &VerbDeclaration, subject: &Address) -> Result<(), String>;
+}
 
-/// The policy until ruling 6 decides per caller: everything is allowed.
-pub(crate) fn allow_all(_caller: &CommandCaller, _entry: &Entry, _subject: &Address) -> Result<(), String> {
-    Ok(())
+/// Every caller reaches every subject: a router without a daemon to read subjects through.
+pub(crate) struct AllowAll;
+
+#[async_trait]
+impl Policy for AllowAll {
+    async fn allows(&self, _: &CommandCaller, _: &str, _: &VerbDeclaration, _: &Address) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// The most text a span field carries. Longer params or outcomes are cut and end in `…`, so a
@@ -91,7 +104,7 @@ pub(crate) enum Arrival {
 pub(crate) struct Verbs {
     pub catalog: Catalog,
     pub subjects: Arc<dyn Subjects>,
-    pub policy: Policy,
+    pub policy: Arc<dyn Policy>,
     pub homes: Arc<dyn Homes>,
 }
 
@@ -115,9 +128,12 @@ impl Verbs {
         let params = bounded(serde_json::to_string(&request.params).unwrap_or_default());
         let (name_field, id_field) = (bounded(name.to_owned()), bounded(request.invocation.clone()));
         let caller_field = caller.to_string();
+        let (caller_kind, caller_id) = caller_kind(caller);
         let span = tracing::info_span!(
             "verb.invocation",
             verb.caller = caller_field,
+            caller.kind = caller_kind,
+            caller.id = caller_id,
             verb.name = name_field,
             verb.invocation = id_field,
             verb.subjects = subjects,
@@ -156,6 +172,11 @@ impl Verbs {
         let addresses = self.addresses(entry, &request)?;
         let given = request.params.clone();
         let params = params(entry, request.params)?;
+        for address in &addresses {
+            if let Err(reason) = self.policy.allows(caller, namespace, &entry.declaration, address).await {
+                return Err(Refusal::Unauthorized { subject: address.to_string(), reason });
+            }
+        }
         let run = Run { arrival, caller, namespace, entry, params: &params, given: &given, invocation: &request.invocation };
         let outcomes = self.run(run, &addresses).await;
         Ok(Invoked { invocation: request.invocation, outcomes })
@@ -208,10 +229,24 @@ impl Verbs {
                 }
             };
             match held {
-                Held::Here(row) => match self.check(caller, entry, address, row) {
+                Held::Here(row) => match check(entry, address, row) {
                     Ok(subject) => ready.push(subject),
                     Err(outcome) => {
                         outcomes.insert(subject, *outcome);
+                    }
+                },
+                // A verb run where the caller connects (an artifact's, reading the crew's file and
+                // session here) is not passed to the subject's home: only the record it names is
+                // read from the subject, already checked against the caller.
+                Held::At(_) if arrival == Arrival::Client && entry.declaration.here => match named(namespace, address) {
+                    Some(row) => match check(entry, address, row) {
+                        Ok(subject) => ready.push(subject),
+                        Err(outcome) => {
+                            outcomes.insert(subject, *outcome);
+                        }
+                    },
+                    None => {
+                        outcomes.insert(subject.clone(), Outcome::failed(subject, format!("`{address}` names no record")));
                     }
                 },
                 Held::At(home) if arrival == Arrival::Client => away.entry(home).or_default().push(address.clone()),
@@ -289,15 +324,32 @@ impl Verbs {
             })
             .collect()
     }
+}
 
-    /// The subject held here with its current row, once policy allows the caller and `when` holds.
-    fn check(&self, caller: &CommandCaller, entry: &Entry, address: &Address, row: Row) -> Result<Subject, Box<Outcome>> {
-        let subject = address.to_string();
-        (self.policy)(caller, entry, address).map_err(|reason| Box::new(Outcome::refused(subject.clone(), reason)))?;
-        if let Some(failing) = entry.when.iter().find(|condition| !condition.holds(&row)) {
-            return Err(Box::new(Outcome::not_applicable(subject, failing.text.clone())));
-        }
-        Ok(Subject { address: address.clone(), row })
+/// The row of a subject held at another home, for a verb run here: the record it names and
+/// its namespace, which is all such a verb reads of it.
+fn named(namespace: &str, address: &Address) -> Option<Row> {
+    let record = flotilla_address::record_name(address)?;
+    Some(Row::from([
+        ("metadata.name".to_owned(), Value::String(record)),
+        ("metadata.namespace".to_owned(), Value::String(namespace.to_owned())),
+    ]))
+}
+
+/// The subject held here with its current row, once `when` holds of it.
+fn check(entry: &Entry, address: &Address, row: Row) -> Result<Subject, Box<Outcome>> {
+    if let Some(failing) = entry.when.iter().find(|condition| !condition.holds(&row)) {
+        return Err(Box::new(Outcome::not_applicable(address.to_string(), failing.text.clone())));
+    }
+    Ok(Subject { address: address.clone(), row })
+}
+
+/// Who the caller is, as the invocation's span names it (#4967): `crew` and the crew's id, or
+/// `user` and the principal acting.
+pub(crate) fn caller_kind(caller: &CommandCaller) -> (&'static str, String) {
+    match &caller.crew {
+        Some(crew) => ("crew", crew.crew_id.clone()),
+        None => ("user", format!("{}/{}", caller.principal_ref.namespace, caller.principal_ref.name)),
     }
 }
 
