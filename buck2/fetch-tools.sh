@@ -27,10 +27,12 @@ REINDEER_RELEASE=v2026.11.30.00
 # name release-url sha256-of-the-.zst, per triple.
 pins() {
   case "$triple" in
+    # The static musl builds: the GNU ones need glibc 2.39, and fleet
+    # candidates build where glibc is 2.36 (Debian 12).
     x86_64-unknown-linux-gnu)
-      echo "buck2 https://github.com/facebook/buck2/releases/download/$BUCK2_RELEASE/buck2-$triple.zst bee8117b790b6bf39f6c94ae2c4e3a1105db940c2fd4ede2e8624b34acb0d8e8"
-      echo "rust-project https://github.com/facebook/buck2/releases/download/$BUCK2_RELEASE/rust-project-$triple.zst e545508bb9d88f614b40784412e9aff98404869703bcbebd5caf7f2f2126e3c1"
-      echo "reindeer https://github.com/facebookincubator/reindeer/releases/download/$REINDEER_RELEASE/reindeer-$triple.zst 596027f8f390041f949ca1e882b53e54a9359459bafc3f3e0c369efe3205bdf0"
+      echo "buck2 https://github.com/facebook/buck2/releases/download/$BUCK2_RELEASE/buck2-x86_64-unknown-linux-musl.zst 77d187802fabc1b7bad1ffd7bb150ed4835b6ad8da326a90542ebb19651495e4"
+      echo "rust-project https://github.com/facebook/buck2/releases/download/$BUCK2_RELEASE/rust-project-x86_64-unknown-linux-musl.zst 88dc8b2b8374a6a68feca479327246fd06f685e14f608c598e940b96be0e8f63"
+      echo "reindeer https://github.com/facebookincubator/reindeer/releases/download/$REINDEER_RELEASE/reindeer-x86_64-unknown-linux-musl.zst ec3c126c5e40e6f781d77470796053c1e3021d2cbcba71a009cfbce0e930f20f"
       ;;
     aarch64-apple-darwin)
       echo "buck2 https://github.com/facebook/buck2/releases/download/$BUCK2_RELEASE/buck2-$triple.zst 4bc5ccbb9bb5362391b5009735e6afb30f59b3b22407ddaf5819b566d678f937"
