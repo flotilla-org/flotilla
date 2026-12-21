@@ -1,5 +1,5 @@
-//! Commands that are native verbs. An operator's `convoy abandon` and `convoy resume --prompt`
-//! invoke `convoy.abandon` and `convoy.resume` through `POST /verbs/{name}` on this host's
+//! Commands that are native verbs. An operator's `convoy abandon`, `convoy end` and `convoy resume
+//! --prompt` invoke `convoy.abandon`, `convoy.end` and `convoy.resume` through `POST /verbs/{name}` on this host's
 //! daemon, with a fresh invocation id; a daemon on another host keeps the command route, which it
 //! serves. A crew in its vessel calls every command it may run as a verb, as itself (#4967): its
 //! crew, convoy, project and artifact commands are each the verb [`crew_verbs`] names, posted
@@ -69,7 +69,7 @@ pub async fn listing(cli: &Cli) -> Result<Value, String> {
 
 /// `seat` with its convoy's project, as its own crew list reads it.
 #[cfg(unix)]
-async fn with_project(cli: &Cli, mut seat: Seat) -> Result<Seat, String> {
+pub(super) async fn with_project(cli: &Cli, mut seat: Seat) -> Result<Seat, String> {
     let action = CommandAction::QueryCrewList { context: Default::default() };
     let call = crew_verbs::crew_call(&action, &seat)?.expect("the crew list is a verb");
     match crew_verbs::value_of(&action, crew_invoke(cli, call.verb, &call.invocation()).await?) {
@@ -96,6 +96,7 @@ pub async fn crew_command(cli: &Cli, action: &CommandAction, seat: Seat) -> Resu
 pub fn verb_for(action: &CommandAction) -> Option<(&'static str, String, Map<String, Value>)> {
     let (verb, name, params) = match action {
         CommandAction::ConvoyAbandon { namespace: None, name, reason } => ("convoy.abandon", name, json!({ "reason": reason })),
+        CommandAction::ConvoyEnd { namespace: None, name, reason } => ("convoy.end", name, json!({ "reason": reason })),
         CommandAction::ConvoyResume { namespace: None, name, prompt, vessel, role, reopen: false, invocation: None } => {
             ("convoy.resume", name, json!({ "prompt": prompt, "vessel": vessel, "role": role }))
         }
@@ -295,16 +296,25 @@ mod tests {
         assert!(flags(&["--brief", "a", "--brief=b"]).is_err());
     }
 
-    // Behaviour: `convoy abandon` and `convoy resume --prompt` are the convoy verbs on the
-    // convoy the CLI names; `--reopen`, `--withdraw` and any other command keep the command route.
+    // Behaviour: `convoy abandon`, `convoy end` (#4958) and `convoy resume --prompt` are the convoy
+    // verbs on the convoy the CLI names; `--reopen`, `--withdraw` and any other command keep the
+    // command route.
     #[test]
-    fn convoy_abandon_and_resume_are_verbs() {
+    fn convoy_abandon_end_and_resume_are_verbs() {
         let abandon = CommandAction::ConvoyAbandon { namespace: None, name: "fix@flotilla".into(), reason: "done".into() };
         let (verb, subject, params) = verb_for(&abandon).expect("a verb");
         assert_eq!(
             (verb, subject.as_str(), Value::Object(params)),
             ("convoy.abandon", "project:flotilla/convoy:fix", json!({"reason": "done"}))
         );
+        for reason in [Some("talked out"), None] {
+            let end = CommandAction::ConvoyEnd { namespace: None, name: "grill@fleet".into(), reason: reason.map(str::to_owned) };
+            let (verb, subject, params) = verb_for(&end).expect("a verb");
+            assert_eq!(
+                (verb, subject.as_str(), Value::Object(params)),
+                ("convoy.end", "project:fleet/convoy:grill", json!({"reason": reason}))
+            );
+        }
         let resume = |reopen| CommandAction::ConvoyResume {
             namespace: None,
             name: "convoy-0123".into(),

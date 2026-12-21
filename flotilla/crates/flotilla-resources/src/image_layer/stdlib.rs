@@ -164,6 +164,7 @@ mod tests {
                 ("harness-claude-code", ImageLayerTier::AgentRuntime),
                 ("harness-codex", ImageLayerTier::AgentRuntime),
                 ("node", ImageLayerTier::Shared),
+                ("postgres", ImageLayerTier::Shared),
                 ("rust", ImageLayerTier::Shared),
                 ("zig", ImageLayerTier::Shared),
             ]
@@ -188,6 +189,9 @@ mod tests {
         let katzensteg = resolve_shipped(&catalogue, &["rust", "zig", "node"], &[]);
         assert_eq!(names(&katzensteg), image(&["node", "rust", "zig"]));
         assert_eq!(names(&resolve_shipped(&catalogue, &["rust"], &["display:x11"])), image(&["display-x11", "rust"]));
+
+        // A Node project selects Postgres beside it for tests that need a database.
+        assert_eq!(names(&resolve_shipped(&catalogue, &["node", "postgres"], &[])), image(&["node", "postgres"]));
 
         // formal-modelling requires toolchain:node, which pulls the node layer
         // in and orders it first.

@@ -10,6 +10,17 @@
     - .status.phase != Abandoned
     - .status.phase != Ended
   confirm: "Abandon {metadata.name}? Uncommitted work may be lost."
+- verb: convoy.end
+  label: End convoy
+  help: End the convoy as delivered; its open promises are retracted
+  key: E
+  picks: each
+  when:
+    - .status.phase != Landed
+    - .status.phase != Failed
+    - .status.phase != Abandoned
+    - .status.phase != Ended
+  confirm: "End {metadata.name}? Its open promises are retracted."
 - verb: convoy.rename
   label: Rename convoy
   help: Give the convoy a title; its name and address stay

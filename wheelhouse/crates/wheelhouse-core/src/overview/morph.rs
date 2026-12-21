@@ -6,7 +6,7 @@
 //! one that has gone is simply gone.
 use std::collections::BTreeMap;
 
-use super::scene::{Scene, SceneRect};
+use super::scene::{Scene, SceneCluster, SceneRect};
 use crate::WorkspaceId;
 
 /// How long a change of layout takes to draw.
@@ -66,6 +66,32 @@ pub fn morph(from: &Scene, to: &Scene, t: f64) -> Scene {
         tile.label = fit.apply(&tile.label);
         tile.rect = drawn;
         fits.entry((tile.group, tile.cluster)).or_default().push(fit);
+    }
+    // A cluster's cells move with its tiles; one with none (closed) moves
+    // from its cells' old place, found by its group's and its own key.
+    let key = |scene: &Scene, c: &SceneCluster| (scene.groups.get(c.group).map(|g| g.key.clone()), c.key.clone());
+    let cells_before: BTreeMap<_, Vec<SceneRect>> = from.clusters.iter().map(|c| (key(from, c), c.cells.clone())).collect();
+    for ci in 0..out.clusters.len() {
+        let id = key(&out, &out.clusters[ci]);
+        let cluster = &mut out.clusters[ci];
+        let moved: Vec<Fit> = match (fits.get(&(cluster.group, cluster.cluster)), cells_before.get(&id)) {
+            (Some(tiles), _) if tiles.len() == cluster.cells.len() => tiles.clone(),
+            (_, Some(was)) if was.len() == cluster.cells.len() => {
+                was.iter().zip(&cluster.cells).map(|(was, cell)| Fit { from: *cell, to: lerp(was, cell, t) }).collect()
+            }
+            (_, Some(was)) => {
+                let whole = Fit {
+                    from: hull(cluster.cells.iter().copied()),
+                    to: lerp(&hull(was.iter().copied()), &hull(cluster.cells.iter().copied()), t),
+                };
+                cluster.cells.iter().map(|cell| Fit { from: *cell, to: whole.apply(cell) }).collect()
+            }
+            (_, None) => cluster.cells.iter().map(|cell| Fit { from: *cell, to: grown(cell, t) }).collect(),
+        };
+        for (cell, fit) in cluster.cells.iter_mut().zip(&moved) {
+            *cell = fit.to;
+        }
+        fits.entry((cluster.group, cluster.cluster)).or_insert(moved);
     }
     for (gi, group) in out.groups.iter_mut().enumerate() {
         let drawn = match from.groups.iter().find(|g| g.key == group.key) {

@@ -2061,7 +2061,12 @@ pub(super) fn launch_of(daemon: &InProcessDaemon, session: &str) -> String {
 
 /// Places `placed`'s crew in `environment`, returning its convoy's launch.
 pub(super) async fn place_crew(daemon: &InProcessDaemon, environment: &str, placed: PlacedCrew<'_>) -> String {
-    let (convoy, spec) = crew_session(daemon, environment, placed.convoy).await;
+    place_crew_in(daemon, environment, placed, "flotilla").await
+}
+
+/// `place_crew` for a crew whose convoy works in `project`.
+pub(super) async fn place_crew_in(daemon: &InProcessDaemon, environment: &str, placed: PlacedCrew<'_>, project: &str) -> String {
+    let (convoy, spec) = crew_session_in(daemon, environment, placed.convoy, project).await;
     run_session(daemon, placed.session, &spec, &codex_crew_facts());
     convoy
 }
@@ -2069,6 +2074,10 @@ pub(super) async fn place_crew(daemon: &InProcessDaemon, environment: &str, plac
 /// An active single-agent convoy `convoy`'s launch, and its coder session placed in
 /// `environment`, not yet requested.
 pub(super) async fn crew_session(daemon: &InProcessDaemon, environment: &str, convoy: &str) -> (String, TerminalSessionSpec) {
+    crew_session_in(daemon, environment, convoy, "flotilla").await
+}
+
+async fn crew_session_in(daemon: &InProcessDaemon, environment: &str, convoy: &str, project: &str) -> (String, TerminalSessionSpec) {
     let mut vessels = flotilla_resources::single_agent_workflow_spec().vessels;
     // These identity scenarios have no PR deliverable.
     let coder = &mut vessels[0].crew[0];
@@ -2086,7 +2095,7 @@ pub(super) async fn crew_session(daemon: &InProcessDaemon, environment: &str, co
         }),
         ..Default::default()
     };
-    let spec = ConvoySpec::builder().workflow_ref("single-agent".into()).project_ref("flotilla".into()).build();
+    let spec = ConvoySpec::builder().workflow_ref("single-agent".into()).project_ref(project.into()).build();
     let convoy = admit_convoy(daemon, flotilla_engine_convoys_testkit::convoy("flotilla", convoy, spec, status)).await;
     let vessel = install_engine(daemon).vessels.request(&convoy, "work", daemon.local_host_id().expect("local host").as_str());
     let spec = TerminalSessionSpec {

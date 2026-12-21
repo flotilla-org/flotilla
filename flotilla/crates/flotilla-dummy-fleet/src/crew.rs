@@ -96,6 +96,12 @@ pub enum CrewScript {
         workflow: String,
         title: String,
     },
+    /// A conversation that ends itself (#4958): it ends its own convoy, as `flotilla convoy end`
+    /// does, then waits for its session to end.
+    Ender,
+    /// A conversation that keeps its decision-ledger promise (#4958): it submits and publishes
+    /// its ledger under `script-ledger-<role>`, as its last act.
+    Ledger,
 }
 
 impl CrewScript {
@@ -153,6 +159,8 @@ impl CrewScript {
             "supervisor" => Self::Supervisor,
             "reporter" => Self::Reporter { ask: take(&mut parameters, "ask") },
             "delegator" => Self::Delegator { ask: take(&mut parameters, "ask") },
+            "ender" => Self::Ender,
+            "ledger" => Self::Ledger,
             "starter" => Self::Starter {
                 name: take(&mut parameters, "name").ok_or("starter script needs name=<convoy>")?,
                 workflow: take(&mut parameters, "workflow").ok_or("starter script needs workflow=<workflow>")?,
@@ -189,6 +197,8 @@ impl CrewScript {
             Self::Reporter { ask: Some(ask) } => format!("reporter ask={ask}"),
             Self::Delegator { ask: None } => "delegator".into(),
             Self::Delegator { ask: Some(ask) } => format!("delegator ask={ask}"),
+            Self::Ender => "ender".into(),
+            Self::Ledger => "ledger".into(),
             Self::Starter { name, workflow, title } => format!("starter name={name} workflow={workflow} title={title}"),
         }
     }
@@ -462,6 +472,8 @@ impl Crew {
                 CrewScript::Reporter { ask } => self.report_findings(ask.as_deref()).await,
                 CrewScript::Delegator { ask } => self.delegate(ask).await,
                 CrewScript::Starter { name, workflow, title } => self.start_then_supervise(&name, &workflow, &title).await,
+                CrewScript::Ender => self.end_own_convoy().await,
+                CrewScript::Ledger => self.settle_promises().await,
             },
         };
         if matches!(ending, Some(Ending::Failed)) {
@@ -698,6 +710,19 @@ impl Crew {
         }
         self.persist(start).await?;
         self.supervise().await
+    }
+
+    /// Ends this crew's own convoy through its crew commands. Its end leaves nothing to report:
+    /// the crew waits for its session to end with the convoy.
+    async fn end_own_convoy(&mut self) -> Option<Ending> {
+        self.persist(CommandAction::ConvoyEnd {
+            namespace: Some(self.identity.namespace.clone()),
+            name: self.identity.convoy.clone(),
+            reason: Some("its purpose is met".into()),
+        })
+        .await?;
+        self.script_finished = true;
+        None
     }
 
     async fn govern(&mut self, aide: &str, turns: u32) -> Option<Ending> {
@@ -1142,6 +1167,8 @@ mod tests {
             CrewScript::Governor { aide: "aide".into(), turns: 7 },
             CrewScript::Supervisor,
             CrewScript::Starter { name: "child".into(), workflow: "dummy-coder".into(), title: "Child-review".into() },
+            CrewScript::Ender,
+            CrewScript::Ledger,
         ] {
             let brief = format!("# Brief\n\nSome prose.\n{SCRIPT_LINE_PREFIX} {}\n", script.render());
             assert_eq!(CrewScript::from_brief(&brief, 3), Ok(script));

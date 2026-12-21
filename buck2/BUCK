@@ -31,3 +31,17 @@ python_bootstrap_binary(
     main = "stage.py",
     visibility = ["PUBLIC"],
 )
+
+# `cargo fmt --check` for one crate (rustfmt_check in defs.bzl).
+python_bootstrap_binary(
+    name = "rustfmt-check",
+    main = "rustfmt_check.py",
+    visibility = ["PUBLIC"],
+)
+
+# The flotilla binaries' build id (buck2/gen_first_party.py's :flotilla-build-id).
+python_bootstrap_binary(
+    name = "build-id",
+    main = "build_id.py",
+    visibility = ["PUBLIC"],
+)

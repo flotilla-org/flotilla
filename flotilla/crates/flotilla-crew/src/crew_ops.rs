@@ -3,6 +3,7 @@ use flotilla_resources::attentions::{Sender, Subject};
 use tracing::Instrument;
 
 use flotilla_agent::brief_artifact::BriefArtifactWriter;
+use flotilla_resources::convoy::engine::ConvoyEnder;
 use flotilla_resources::convoy_address::convoy_address;
 use flotilla_resources::ResumeIntent;
 use flotilla_resources::{feeder_records::FeederLaunchRequest, lifecycle_reads::LifecycleReads, vessel_records::engine_vessel};
@@ -1587,6 +1588,27 @@ impl CrewService {
         // requester releases each live launch once its convoy is gone, and their controllers release
         // what was held for the engine Convoy and the launches once those have ended.
         Ok(())
+    }
+
+    /// Ends convoy `name` as delivered, with disposition `ended` (#4958): see
+    /// [`flotilla_resources::convoy::engine::EngineConvoys::end_delivered`].
+    pub async fn end(&self, namespace: &str, name: &str, ender: &ConvoyEnder, reason: &str) -> Result<(), String> {
+        let current = self.reads.convoys.get(namespace, name).await.map_err(|err| err.to_string())?;
+        let engine = flotilla_resources::convoy::engine::deciding(&self.convoy_engine, &current)
+            .ok_or_else(|| format!("convoy `{name}` is not held at this home"))?;
+        // A crew names the Vessel it runs in; its seat is that Vessel's workflow vessel.
+        let ender = match ender {
+            ConvoyEnder::Crew { vessel, role } => {
+                let resource = self.reads.vessels.get_read(namespace, vessel).await.map_err(|err| err.to_string())?;
+                if resource.object.spec.convoy_ref != name {
+                    return Err(format!("vessel `{vessel}` is not convoy `{name}`'s"));
+                }
+                ConvoyEnder::Crew { vessel: resource.object.spec.vessel_name.clone(), role: role.clone() }
+            }
+            operator => operator.clone(),
+        };
+        // Its checkouts' release follows its end, as a landing's does.
+        engine.end_delivered(&current, &ender, reason).await
     }
 
     pub async fn abandon(&self, namespace: &str, name: &str, reason: &str, principal_ref: Option<&PrincipalRef>) -> Result<(), String> {

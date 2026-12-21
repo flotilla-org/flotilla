@@ -195,9 +195,9 @@ pub use host::{
     acting_daemon_ref, canonical_host_id, remote_condition_type, CachedModelProbe, CredentialExpiry, FreeSpace, FulfilmentFacts,
     FulfilmentImage, HarnessFacts, Host, HostCondition, HostConnection, HostSpec, HostStatus, HostStatusPatch, ModelFact, ModelFactSource,
     ModelProbeState, SshVesselSlots, AGENT_ADAPTERS_CAPABILITY, AMBIENT_CLAUDE_CREDENTIAL_SCOPE, CODEX_CENTRAL_LOGIN_CAPABILITY,
-    CREDENTIAL_EXPIRY_CAPABILITY, ENVIRONMENT_PROVIDERS_CAPABILITY, HEARTBEAT_READY_TTL_SECS, HELD_CREDENTIALS_CAPABILITY,
-    OWNING_DAEMON_CAPABILITY, PLACEMENT_CAPABILITY, REMOTE_CONDITION_PREFIX, SLEEP_INHIBITION_CONDITION_TYPE, SSH_HOST_CAPABILITY,
-    TERMINAL_POOLS_CAPABILITY, TRANSPORT_CAPABILITY,
+    CREDENTIAL_EXPIRY_CAPABILITY, DRYDOCKD_CONDITION_PREFIX, ENVIRONMENT_PROVIDERS_CAPABILITY, HEARTBEAT_READY_TTL_SECS,
+    HELD_CREDENTIALS_CAPABILITY, OWNING_DAEMON_CAPABILITY, PLACEMENT_CAPABILITY, REMOTE_CONDITION_PREFIX, SLEEP_INHIBITION_CONDITION_TYPE,
+    SSH_HOST_CAPABILITY, TERMINAL_POOLS_CAPABILITY, TRANSPORT_CAPABILITY,
 };
 pub use issue::{Issue, IssueSpec, IssueStatus, IssueStatusPatch, ObservedIssueState};
 pub use labels::{
@@ -305,13 +305,13 @@ pub use message_inbox::{
     ROLE_ADDRESS_ANNOTATION,
 };
 pub use workflow_template::{
-    builtin_workflow_templates, current_builtin_workflow_name, implement_review_workflow_spec, interactive_single_workflow_spec,
-    leaf_operator, legacy_field_path, legacy_template_text, parse_leaf_template, single_agent_shepherd_workflow_spec,
-    single_agent_workflow_spec, task_workflow_spec, template_leaf, validate, AllocationDecision, ArtifactSubjectBinding, ClaimExit,
-    CompletionCondition, CrewCompletionExpectation, CrewSource, CrewSpec, ExitDeclaration, HoldAct, InputDefinition, InterpolationField,
-    InterpolationLocation, LegacyCompletionExpectation, RoleHandoff, Selector, StallNudgePolicy, Stance, SubjectVariable,
-    SupervisionTarget, TemplatePromise, TurnDeliveryRule, TurnDeliveryTarget, ValidationError, VesselRequirement, WorkflowTemplate,
-    WorkflowTemplateSpec, TASK_WORKFLOW,
+    builtin_workflow_templates, conversation_workflow_spec, current_builtin_workflow_name, implement_review_workflow_spec,
+    interactive_single_workflow_spec, leaf_operator, legacy_field_path, legacy_template_text, parse_leaf_template,
+    single_agent_shepherd_workflow_spec, single_agent_workflow_spec, task_workflow_spec, template_leaf, validate, AllocationDecision,
+    ArtifactSubjectBinding, ClaimExit, CompletionCondition, CrewCompletionExpectation, CrewSource, CrewSpec, ExitDeclaration, HoldAct,
+    InputDefinition, InterpolationField, InterpolationLocation, LegacyCompletionExpectation, RoleHandoff, Selector, StallNudgePolicy,
+    Stance, SubjectVariable, SupervisionTarget, TemplatePromise, TurnDeliveryRule, TurnDeliveryTarget, ValidationError, VesselRequirement,
+    WorkflowTemplate, WorkflowTemplateSpec, CONVERSATION_WORKFLOW, TASK_WORKFLOW,
 };
 
 pub mod role_cascade;

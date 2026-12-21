@@ -349,6 +349,42 @@ impl CrewActions<'_> {
         Err("ConvoyAbandon action selected the wrong handler".to_string())
     }
 
+    /// Ends a convoy as delivered (#4958). A crew calling on its own convoy ends it with its own
+    /// promise authority; anyone else this route admits (an operator, a bound supervisor) ends it
+    /// as an operator does. The verb is idempotent: ending an ended convoy answers as the end did.
+    pub async fn execute_action_convoy_end(
+        &self,
+        id: u64,
+        command: &Command,
+        caller: &Option<CommandCaller>,
+        dispatching_principal_ref: &Option<PrincipalRef>,
+    ) -> Result<u64, String> {
+        if let CommandAction::ConvoyEnd { namespace, name, reason } = &command.action {
+            let empty_identity = self.events.start(id, command.description().to_string());
+            let namespace = match namespace {
+                Some(namespace) => namespace.clone(),
+                None => self.crew.provisioning_namespace().await,
+            };
+            let result = match resolve_convoy_record(self.convoys, &namespace, name).await {
+                Ok(record_name) => {
+                    let ender = convoy_ender(caller.as_ref(), dispatching_principal_ref.as_ref(), &namespace, name, &record_name);
+                    let reason = reason.as_deref().map(str::trim).filter(|reason| !reason.is_empty()).unwrap_or("ended");
+                    match self.crew.end(&namespace, &record_name, &ender, reason).await {
+                        Ok(()) => {
+                            self.crew.record_lifecycle_mutation(&namespace, &record_name, "convoy_end", caller.as_ref());
+                            CommandValue::Ok
+                        }
+                        Err(message) => CommandValue::Error { message },
+                    }
+                }
+                Err(message) => CommandValue::Error { message },
+            };
+            self.events.finish(id, empty_identity, result);
+            return Ok(id);
+        }
+        Err("ConvoyEnd action selected the wrong handler".to_string())
+    }
+
     pub async fn execute_action_convoy_work_force_complete(
         &self,
         id: u64,
@@ -431,4 +467,27 @@ impl CrewActions<'_> {
         }
         Err("ConvoyPromiseVerdict action selected the wrong handler".to_string())
     }
+}
+
+/// Who ends convoy `record` (named `name` by the caller) in `namespace` (#4958): its own crew
+/// member, by its vessel and role, else whoever the command route admitted, as an operator.
+fn convoy_ender(
+    caller: Option<&CommandCaller>,
+    dispatching_principal_ref: Option<&PrincipalRef>,
+    namespace: &str,
+    name: &str,
+    record: &str,
+) -> flotilla_resources::convoy::engine::ConvoyEnder {
+    use flotilla_resources::convoy::engine::ConvoyEnder;
+    if let Some(crew) = caller.and_then(|caller| caller.crew.as_ref()) {
+        if crew.namespace == namespace && (crew.convoy == record || crew.convoy == name) {
+            return ConvoyEnder::Crew { vessel: crew.vessel.clone(), role: crew.role.clone() };
+        }
+    }
+    let principal = match (dispatching_principal_ref, caller) {
+        (Some(principal), _) => principal.name.clone(),
+        (None, Some(caller)) => caller.to_string(),
+        (None, None) => "operator".to_owned(),
+    };
+    ConvoyEnder::Operator { principal }
 }
