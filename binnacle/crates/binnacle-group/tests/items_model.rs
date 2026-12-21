@@ -114,7 +114,13 @@ fn single(tc: &TestCase) -> GroupBy {
         Several::First,
     ]));
     let missing = tc.draw(missing());
-    match tc.draw(gs::integers::<u8>().max_value(3)) {
+    match tc.draw(gs::integers::<u8>().max_value(4)) {
+        4 => GroupBy::OrderedField {
+            field: Key(100),
+            several,
+            missing,
+            order: [text("d"), text("b"), text("d")].into(),
+        },
         3 => GroupBy::Ancestor {
             relation: PARENT,
             depth: tc.draw(gs::integers::<usize>().max_value(3)),
@@ -437,9 +443,17 @@ fn check(store: &ItemStore, model: &Model<'_>, query: &Query, page: u64) {
         )
     };
     let tail = |k: &GroupKey| matches!(k, GroupKey::Mixed | GroupKey::Overflow);
+    let position = |key: &GroupKey| match (&model.structure.levels[at], key) {
+        (GroupBy::OrderedField { order, .. }, GroupKey::Value(value)) => {
+            order.iter().position(|v| v == value).unwrap_or(usize::MAX)
+        }
+        _ => usize::MAX,
+    };
     expected.sort_by(|a, b| {
         let primary = match order.by {
-            OrderBy::Key => a.0.cmp(&b.0),
+            OrderBy::Key => position(&a.0)
+                .cmp(&position(&b.0))
+                .then_with(|| a.0.cmp(&b.0)),
             OrderBy::Count => rank(&a.1).0.cmp(&rank(&b.1).0),
             OrderBy::Value(_) => rank(&a.1).1.cmp(&rank(&b.1).1),
         };
