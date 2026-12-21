@@ -214,8 +214,8 @@ pub use commands::{
     ExplainedCrewDelivery, ExplainedDecisionLedger, ExplainedDeliveredNeed, ExplainedDeliveryRetry, ExplainedFeature, ExplainedHold,
     ExplainedLaunch, ExplainedLeafFiring, ExplainedSettlement, ExplainedSubscription, ExplainedTerminalCondition, ExplainedUnclaimedWork,
     ExplainedUnmetExpectation, IssueSelector, ManifestResolution, PromiseOwner, RepoSelector, ResourceCursor, ResourceJsonResponse,
-    ResourceReadEnvelope, ResourceReadRecord, ResourceRecordProvenance, ResourceRecordType, StallProposedDisposition, StallReason,
-    StepStatus, TurnDeliveryRung,
+    ResourceReadEnvelope, ResourceReadRecord, ResourceRecordProvenance, ResourceRecordType, SessionLogListing, SessionLogPage,
+    SessionLogPart, StallProposedDisposition, StallReason, StepStatus, TurnDeliveryRung,
 };
 pub use delta::{Branch, BranchStatus, Change, DeltaEntry, EntryOp};
 pub use provider_data::{
@@ -502,12 +502,6 @@ pub enum ResponseResult {
 /// Crew identity variables a client may claim in-band ([`Message::Hello`]).
 pub const CREW_CLAIM_VARIABLES: [&str; 6] =
     ["FLOTILLA_NAMESPACE", "FLOTILLA_CONVOY", "FLOTILLA_VESSEL", "FLOTILLA_CREW_ROLE", "FLOTILLA_CREW_ID", "FLOTILLA_TERMINAL_SESSION"];
-
-/// The HTTP header in which a crew's client states its claims in-band (#4967), as a framed
-/// client's Hello does: a JSON object of [`CREW_CLAIM_VARIABLES`] to values. On a forwarded
-/// environment socket the peer process is not the crew's, so these claims alone narrow the crews
-/// placed in the environment to the caller; on a mounted one they must agree with the peer's.
-pub const CREW_CLAIMS_HEADER: &str = "flotilla-crew-claims";
 
 /// The crew claims present in an environment, keeping only nonempty identity variables.
 pub fn crew_claims_from(lookup: impl Fn(&str) -> Option<String>) -> std::collections::BTreeMap<String, String> {

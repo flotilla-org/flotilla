@@ -24,7 +24,7 @@ mod native;
 mod registry;
 mod subject;
 
-pub use declaration::{CrewGrant, Param, ParamDeclaration, ParamType, Verb, VerbDeclaration, VerbEffect};
+pub use declaration::{Param, ParamDeclaration, ParamType, Verb, VerbDeclaration, VerbEffect};
 pub use flotilla_address::Kind;
 pub use flotilla_presentation::{baked, presentations, BakedVerbs, ParamPresentation, Picks, Presentation};
 pub use flotilla_schema_derive::Verb;

@@ -9,6 +9,7 @@ license = "Apache-2.0 OR MIT"
 [dependencies]
 flotilla-agent-connector = {workspace = true}
 async-trait = {workspace = true}
+chrono = {workspace = true, features = ["clock", "serde"]}
 bytes = {workspace = true}
 futures = {workspace = true}
 # `aws` is not used here; ci/build-graph/check.py wants the workspace's feature set.

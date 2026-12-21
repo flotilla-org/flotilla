@@ -25,16 +25,19 @@ use async_trait::async_trait;
 use flotilla_address::{Address, Kind as AddressKind};
 use flotilla_agent_connector::{SessionLog, StreamKey, ThreadId};
 use flotilla_core::in_process::memory_tables::MemoryTable;
+use flotilla_core::in_process::{RecentTurn, RecentTurns, SessionLogReads};
 use flotilla_engine_messages::SessionObserved;
 use flotilla_environment::environment::{EntryKind, VesselAgent};
 use flotilla_protocol::table::Row;
+use flotilla_protocol::{SessionLogListing, SessionLogPage, SessionLogPart};
 use flotilla_resources::{
     feeder_records::{FeederChange, FeederRecord},
     terminal_records::{AgentLaunch, TerminalChange, TerminalRecord},
 };
 use flotilla_schema::{Describe, RowWriter, TableSet};
 use flotilla_session_log_shipper::{
-    spawn, Follow, Followed, Listed as Entry, ListedKind, Progress, Settings, Shipping, Stream, VesselFiles,
+    read_page, spawn, ByteSource, Cursor, Follow, Followed, Listed as Entry, ListedKind, Progress, ReadError, Settings, Shipping, Stream,
+    StreamSummary, VesselFiles,
 };
 use flotilla_state_machines::machines::agent_session::Activity;
 use futures::{future::join_all, StreamExt};
@@ -79,6 +82,7 @@ pub(super) fn spawn_session_logs(
         now: || flotilla_resources::clock::now().into(),
         ..Settings::default()
     };
+    state.daemon.install_session_logs(Arc::new(SessionLogReader::new(&state, stores.clone())));
     let logs = Shippers::new(state, stores, settings);
     if logs.stores.is_empty() {
         info!("no [[blob_stores]] to ship to: session logs stay in their vessels");
@@ -384,7 +388,7 @@ impl Shippers {
         if missing.is_empty() {
             return;
         }
-        let source = match self.source(&launch).await {
+        let source = match crew_source(&self.state, &launch).await {
             Ok(Some(source)) => source,
             Ok(None) => return,
             Err(error) => {
@@ -490,22 +494,21 @@ impl Shippers {
             .ok_or_else(|| format!("session {session} has no address"))?;
         Ok(Ok(Crew { session, address, harness: harness.to_owned(), thread: ThreadId::new(thread)? }))
     }
+}
 
-    /// Where `launch`'s transcript is read, or none where it is not shipped: a vessel whose agent
-    /// cannot follow a file.
-    async fn source(&self, launch: &CrewLaunch) -> Result<Option<Source>, String> {
-        let state = &self.state;
-        let access = match state.ssh_host.get(&launch.environment) {
-            Some(profile) => Some(state.vessel_access(profile, &launch.vessel).await?),
-            None => None,
-        };
-        let agent = state.vessel_agent(&launch.environment, access.as_deref()).await?;
-        if !agent.follows_files() {
-            debug!(launch = %launch.name, "session log: the vessel's agent cannot follow a file");
-            return Ok(None);
-        }
-        Ok(Some(Source { files: Arc::new(AgentFiles(agent)), home: launch.home.clone(), log: launch.log }))
+/// Where `launch`'s transcript is read, or none where it is not shipped: a vessel whose agent
+/// cannot follow a file.
+async fn crew_source(state: &Arc<ControllerRuntimeState>, launch: &CrewLaunch) -> Result<Option<Source>, String> {
+    let access = match state.ssh_host.get(&launch.environment) {
+        Some(profile) => Some(state.vessel_access(profile, &launch.vessel).await?),
+        None => None,
+    };
+    let agent = state.vessel_agent(&launch.environment, access.as_deref()).await?;
+    if !agent.follows_files() {
+        debug!(launch = %launch.name, "session log: the vessel's agent cannot follow a file");
+        return Ok(None);
     }
+    Ok(Some(Source { files: Arc::new(AgentFiles(agent)), home: launch.home.clone(), log: launch.log }))
 }
 
 /// A `session_logs` row: one stream this host ships, an agent session's log in one store.
@@ -636,5 +639,260 @@ impl VesselFiles for AgentFiles {
 
     async fn follow(&self, path: &Path, offset: u64) -> io::Result<Followed> {
         Ok(self.0.follow_file(path, offset).await.map_err(io::Error::other)?.boxed())
+    }
+}
+
+/// How much of a thread's shipped log one read returns.
+const PAGE_BYTES: usize = 1 << 20;
+/// How much of a live transcript's end the last turns are read from.
+const LIVE_TAIL_BYTES: u64 = 1 << 20;
+
+/// An identified AgentSession, by its seat: what a thread's log is found by.
+struct SeatThread {
+    session: String,
+    convoy: String,
+    role: String,
+    harness: String,
+    thread: String,
+    /// When the views first held the session: a seat's newest is its last.
+    arrival: u64,
+}
+
+/// Reads the session logs shipped to this host's fleet stores, and a seat's last turns from its
+/// live thread or its shipped log (#4960, #4971). The answer page and the `session-log` queries
+/// read through it.
+pub(super) struct SessionLogReader {
+    /// Weak: the daemon holds its reader, and the runtime's state holds the daemon.
+    state: std::sync::Weak<ControllerRuntimeState>,
+    stores: Vec<(String, Arc<dyn ObjectStore>)>,
+}
+
+impl SessionLogReader {
+    pub(super) fn new(state: &Arc<ControllerRuntimeState>, stores: Vec<(String, Arc<dyn ObjectStore>)>) -> Self {
+        Self { state: Arc::downgrade(state), stores }
+    }
+
+    fn state(&self) -> Result<Arc<ControllerRuntimeState>, String> {
+        self.state.upgrade().ok_or_else(|| "the daemon's runtime has stopped".to_owned())
+    }
+
+    /// Every identified AgentSession at every home this host holds, its seat named.
+    async fn seat_threads(&self) -> Result<Vec<SeatThread>, String> {
+        use flotilla_state_machines::{machines::agent_session::AgentSession, Resource};
+        let daemon = Arc::clone(&self.state()?.daemon);
+        tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
+            let read = daemon.views().read().map_err(|error| error.to_string())?;
+            let mut seats = Vec::new();
+            for home in read.homes() {
+                for session in read.every::<Resource<AgentSession>>(home) {
+                    let spec = session.value.spec();
+                    let (Some(convoy), Some(role)) = (&spec.convoy, &spec.role) else { continue };
+                    let Some((harness, thread)) = session.value.state().identity() else { continue };
+                    seats.push(SeatThread {
+                        session: session.name.clone(),
+                        convoy: convoy.name.to_string(),
+                        role: role.to_string(),
+                        harness: harness.to_owned(),
+                        thread: thread.to_owned(),
+                        arrival: session.arrival,
+                    });
+                }
+            }
+            Ok::<_, String>(seats)
+        }))
+        .await
+        .map_err(|error| error.to_string())?
+    }
+
+    fn no_store(&self) -> Result<(), String> {
+        match self.stores.is_empty() {
+            true => Err("this host ships no session logs: it has no [[blob_stores]]".to_owned()),
+            false => Ok(()),
+        }
+    }
+}
+
+fn stream_key(harness: &str, thread: &str) -> Result<StreamKey, String> {
+    StreamKey::new(harness, ThreadId::new(thread)?)
+}
+
+fn listing(summary: StreamSummary, seat: Option<&SeatThread>) -> SessionLogListing {
+    SessionLogListing {
+        harness: summary.key.harness().to_owned(),
+        thread: summary.key.thread().to_string(),
+        convoy: seat.map(|seat| seat.convoy.clone()),
+        role: seat.map(|seat| seat.role.clone()),
+        generations: summary.generations,
+        first: summary.first,
+        last: summary.last,
+        closed: summary.closed,
+    }
+}
+
+#[async_trait]
+impl SessionLogReads for SessionLogReader {
+    async fn list(&self, convoy: Option<&str>) -> Result<Vec<SessionLogListing>, String> {
+        self.no_store()?;
+        let seats = self.seat_threads().await?;
+        let seat_of = |key: &StreamKey| {
+            seats
+                .iter()
+                .filter(|seat| seat.harness == key.harness() && seat.thread == key.thread().as_str())
+                .max_by_key(|seat| seat.arrival)
+        };
+        // A stream each store holds, the first store's where several do.
+        let mut found: BTreeMap<StreamKey, StreamSummary> = BTreeMap::new();
+        match convoy {
+            Some(convoy) => {
+                let keys: BTreeSet<StreamKey> = seats
+                    .iter()
+                    .filter(|seat| seat.convoy == convoy)
+                    .filter_map(|seat| stream_key(&seat.harness, &seat.thread).ok())
+                    .collect();
+                for key in keys {
+                    for (_, store) in &self.stores {
+                        if let Some(summary) =
+                            flotilla_session_log_shipper::summary(store.as_ref(), &key).await.map_err(|error| error.to_string())?
+                        {
+                            found.insert(key, summary);
+                            break;
+                        }
+                    }
+                }
+            }
+            None => {
+                for (_, store) in &self.stores {
+                    for summary in flotilla_session_log_shipper::list(store.as_ref()).await.map_err(|error| error.to_string())? {
+                        found.entry(summary.key.clone()).or_insert(summary);
+                    }
+                }
+            }
+        }
+        Ok(found
+            .into_values()
+            .map(|summary| {
+                let seat = seat_of(&summary.key);
+                listing(summary, seat)
+            })
+            .collect())
+    }
+
+    async fn read(&self, harness: &str, thread: &str, from: Option<&str>, convoy: Option<&str>) -> Result<SessionLogPage, String> {
+        self.no_store()?;
+        let key = stream_key(harness, thread)?;
+        if let Some(convoy) = convoy {
+            let seats = self.seat_threads().await?;
+            if !seats.iter().any(|seat| seat.convoy == convoy && seat.harness == harness && seat.thread == thread) {
+                return Err(format!("{harness}:{thread} is not a thread of convoy {convoy}'s sessions"));
+            }
+        }
+        let from: Cursor = from.map(str::parse).transpose()?.unwrap_or_default();
+        for (_, store) in &self.stores {
+            match read_page(store.as_ref(), &key, from, PAGE_BYTES).await {
+                Ok(page) => {
+                    return Ok(SessionLogPage {
+                        harness: harness.to_owned(),
+                        thread: thread.to_owned(),
+                        from: from.to_string(),
+                        next: page.next.to_string(),
+                        more: page.more,
+                        parts: page
+                            .parts
+                            .into_iter()
+                            .map(|part| SessionLogPart {
+                                generation: part.generation,
+                                launch: part.launch,
+                                file: part.file,
+                                offset: part.offset,
+                                text: String::from_utf8_lossy(&part.bytes).into_owned(),
+                                closed: part.closed,
+                            })
+                            .collect(),
+                    })
+                }
+                Err(ReadError::Missing { .. }) => continue,
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        Err(format!("no fleet store holds a session log for {harness}:{thread}"))
+    }
+
+    async fn recent_turns(&self, convoy: &str, role: &str, count: usize) -> Result<Option<RecentTurns>, String> {
+        let seats = self.seat_threads().await?;
+        let Some(seat) = seats.into_iter().filter(|seat| seat.convoy == convoy && seat.role == role).max_by_key(|seat| seat.arrival) else {
+            return Ok(None);
+        };
+        let (turns, live) = match self.live_turns(&seat).await {
+            Ok(Some(turns)) => (turns, true),
+            Ok(None) => (self.shipped_turns(&seat).await?, false),
+            Err(error) => {
+                debug!(session = %seat.session, %error, "a live thread could not be read; reading its shipped log");
+                (self.shipped_turns(&seat).await?, false)
+            }
+        };
+        let skip = turns.len().saturating_sub(count);
+        let turns = turns
+            .into_iter()
+            .skip(skip)
+            .map(|turn| RecentTurn { speaker: turn.speaker.as_str().to_owned(), text: turn.text, at: turn.at })
+            .collect();
+        Ok(Some(RecentTurns { harness: seat.harness, thread: seat.thread, live, turns }))
+    }
+}
+
+impl SessionLogReader {
+    /// The turns at the end of the seat's transcript, read through its vessel's agent while its
+    /// crew runs on this host; none where it does not, or its vessel's agent cannot follow a file.
+    async fn live_turns(&self, seat: &SeatThread) -> Result<Option<Vec<flotilla_agent_connector::Turn>>, String> {
+        let state = self.state()?;
+        let reads = state.daemon.lifecycle_reads();
+        let session = seat.session.clone();
+        let launch = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
+            let mine = |agent_session: &Option<String>| agent_session.as_deref() == Some(session.as_str());
+            let feeder = reads.feeders()?.live()?.into_iter().find(|record| record.is_running() && mine(&record.agent_session));
+            if let Some(record) = feeder {
+                return Ok::<_, String>(CrewLaunch::feeder(&record).ok());
+            }
+            let terminal = reads
+                .terminals()?
+                .live()?
+                .into_iter()
+                .find(|record| record.is_running() && record.is_agent() && mine(&record.agent_session));
+            Ok(terminal.and_then(|record| CrewLaunch::terminal(&record).ok()))
+        }))
+        .await
+        .map_err(|error| error.to_string())??;
+        let Some(launch) = launch else { return Ok(None) };
+        let Some(source) = crew_source(&state, &launch).await? else { return Ok(None) };
+        let follow = Follow::new(source.files, source.home, source.log.files(), ThreadId::new(seat.thread.as_str())?);
+        let Some(file) = follow.transcript().await.map_err(|error| error.to_string())? else { return Ok(Some(Vec::new())) };
+        let offset = file.len.saturating_sub(LIVE_TAIL_BYTES);
+        let mut bytes = follow.read(&file, offset, (file.len - offset) as usize).await.map_err(|error| error.to_string())?;
+        if offset > 0 {
+            // Read from inside a line: its rest is not a line.
+            let cut = bytes.iter().position(|byte| *byte == b'\n').map_or(bytes.len(), |newline| newline + 1);
+            bytes.drain(..cut);
+        }
+        Ok(Some(source.log.turns(&bytes)))
+    }
+
+    /// The turns of the seat's thread as the first fleet store holding its log has it, read as
+    /// its harness's newest recorded version writes them.
+    async fn shipped_turns(&self, seat: &SeatThread) -> Result<Vec<flotilla_agent_connector::Turn>, String> {
+        let log = flotilla_protocol::agent_choice::session_logs(&seat.harness)
+            .map(|logs| logs.latest())
+            .ok_or_else(|| format!("harness {} declares no session log", seat.harness))?;
+        let key = stream_key(&seat.harness, &seat.thread)?;
+        for (_, store) in &self.stores {
+            match flotilla_session_log_shipper::read(store.as_ref(), &key).await {
+                Ok(generations) if generations.is_empty() => continue,
+                Ok(generations) => {
+                    let bytes: Vec<u8> = generations.into_iter().flat_map(|generation| generation.bytes).collect();
+                    return Ok(log.turns(&bytes));
+                }
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        Ok(Vec::new())
     }
 }

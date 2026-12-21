@@ -33,7 +33,8 @@ pub use declaration::{
 };
 pub use router::{Failover, OperationPolicy, Routed, RouterConfig, TransportRouter};
 pub use session_log::{
-    identify, log_set, Fork, FormatTraits, HomeFiles, LogFilePattern, LogRole, Replacement, SessionLog, SessionLogs, StreamKey, ThreadId,
+    identify, log_set, push_turn, Fork, FormatTraits, HomeFiles, LogFilePattern, LogRole, Replacement, SessionLog, SessionLogs, Speaker,
+    StreamKey, ThreadId, Turn,
 };
 pub use state::{arbitrate, AgentState, Confidence, StateReading, StateSignal, StateStream, DEFAULT_STATE_ORDER};
 pub use transport::{AgentTransport, Delivery, DeliveryTarget, SubmissionRef, TransportObservation, TransportOutcome};

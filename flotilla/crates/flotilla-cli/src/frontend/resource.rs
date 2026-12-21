@@ -30,27 +30,6 @@ pub async fn run_control_command(cli: &Cli, mut command: Command, format: Output
     if let Err(message) = complete_command_convoy(&mut command) {
         exit_command_error(message, format);
     }
-    // A crew in its vessel calls its commands as verbs, as itself (#4967).
-    #[cfg(unix)]
-    if let Some(seat) = super::verbs::crew_seat().filter(|_| command.node_id.is_none()) {
-        match super::verbs::crew_command(cli, &command.action, seat).await {
-            Ok(Some(result)) => {
-                match format {
-                    OutputFormat::Human => print!("{}", crate::cli::format_command_result(&result)),
-                    OutputFormat::Json => println!("{}", flotilla_protocol::output::json_pretty(&result)),
-                }
-                if let CommandValue::Error { message } = result {
-                    exit_command_error(message, format);
-                }
-                if let Some(code) = crate::cli::exit_status(&result) {
-                    std::process::exit(code);
-                }
-                return Ok(());
-            }
-            Ok(None) => {}
-            Err(message) => exit_command_error(message, format),
-        }
-    }
     let result = match crate::cli::run_command(&*daemon, command, format).await {
         Ok(result) => result,
         Err(message) => exit_command_error(message, format),

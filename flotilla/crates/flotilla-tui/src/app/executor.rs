@@ -201,6 +201,8 @@ pub fn handle_result(result: CommandValue, app: &mut App) {
         | CommandValue::CrewList(_)
         | CommandValue::PersonInbox(_)
         | CommandValue::DaemonLogs { .. }
+        | CommandValue::SessionLogs { .. }
+        | CommandValue::SessionLog(_)
         | CommandValue::ProjectExplanation(_)
         | CommandValue::ConvoyExplanation(_)
         | CommandValue::ResourceRead(_)

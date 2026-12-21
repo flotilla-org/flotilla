@@ -468,16 +468,6 @@ impl MessageAttribution {
         Self { sender: format!("principal:{name}"), party: Party::Person(name.to_owned()), in_reply_to: None, invocation: None }
     }
 
-    /// A crew member as sender (#4967): its role in its convoy, in `project`, sending as itself.
-    pub fn seat(project: &str, convoy: &str, role: &str) -> Self {
-        Self {
-            sender: format!("seat:{project}/{convoy}/{role}"),
-            party: Party::Seat { project: project.to_owned(), convoy: convoy.to_owned(), role: role.to_owned() },
-            in_reply_to: None,
-            invocation: None,
-        }
-    }
-
     /// The producer key a resume's message is named from.
     fn resume_key(&self) -> String {
         match &self.invocation {
