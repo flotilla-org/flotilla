@@ -1,6 +1,7 @@
 """Run two independent native benchmark processes against the same 48 scripted sources."""
 import csv
 import os
+import signal
 from pathlib import Path
 import re
 import subprocess
@@ -23,9 +24,25 @@ def replay(name, width, height, readable, phase_frames=240):
     cmd = [str(binary), f'--user:{run}/user', f'--project:{run}/project', f'--dashboard:{run}/dashboard',
            f'--overview_benchmark:{run}', '--overview_benchmark_count:48', f'--overview_benchmark_phase_frames:{phase_frames}']
     log = run / 'output.log'
+    env = dict(os.environ, WHEELHOUSE_PRISM='1', WHEELHOUSE_PRISM_TRACE='1')
     with log.open('w') as out:
-        subprocess.run(cmd, env=dict(os.environ, WHEELHOUSE_PRISM='1', WHEELHOUSE_PRISM_TRACE='1'),
-                       stdout=out, stderr=subprocess.STDOUT, check=True, timeout=60)
+        if os.environ.get('WH_MEASURE_FOOTPRINT') == '1':
+            # macOS process footprint includes the shell and providers. It
+            # cannot isolate the GPU's share of unified memory.
+            with subprocess.Popen(['/usr/bin/time', '-l', *cmd], env=env, stdout=out,
+                                  stderr=subprocess.STDOUT, start_new_session=True) as process:
+                try:
+                    result = process.wait(timeout=60)
+                except subprocess.TimeoutExpired:
+                    os.killpg(process.pid, signal.SIGKILL)
+                    raise
+                if result:
+                    raise subprocess.CalledProcessError(result, cmd)
+            peak = re.search(r'(\d+) +peak memory footprint', log.read_text())
+            assert peak, log
+            print(name, 'peak process footprint MiB', round(int(peak[1]) / (1 << 20), 2))
+        else:
+            subprocess.run(cmd, env=env, stdout=out, stderr=subprocess.STDOUT, check=True, timeout=60)
     with (run / 'frames.csv').open() as fp:
         frames = list(csv.DictReader(fp))
     observed = [dict((key, int(value)) for key, value in re.findall(r'(\w+)=(\d+)', line))
