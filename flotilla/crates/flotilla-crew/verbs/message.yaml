@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=../../../verbs/verbs.schema.json
+- verb: message.send
+  label: Send message
+  help: Send the convoy's crew member a message, as yourself
+  picks: one
+  params:
+    vessel:
+      pick_where: convoy == row.subject
+- verb: message.acknowledge
+  label: Acknowledge message
+  help: Take a message addressed to you; your receipt
+  picks: one
+- verb: message.answer
+  label: Answer message
+  help: Take a message addressed to you and reply to its sender
+  picks: one

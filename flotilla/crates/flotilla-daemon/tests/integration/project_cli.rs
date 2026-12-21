@@ -901,7 +901,13 @@ async fn ops_entries_materialization_scenario() {
         .create(
             NAMESPACE,
             &InputMeta::builder().name(flotilla_resources::FLEET_DESIGNATION_NAME.to_string()).build(),
-            flotilla_resources::FleetDesignationSpec { fleet: Some("lab".into()), project: "demo".into(), image_cache: None },
+            flotilla_resources::FleetDesignationSpec {
+                fleet: Some("lab".into()),
+                project: "demo".into(),
+                image_cache: None,
+                homes: Vec::new(),
+                people: Vec::new(),
+            },
         )
         .await
         .expect("designate the fleet");
@@ -2377,11 +2383,7 @@ async fn unresolved_replicated_project_refs_store_but_block_convoy_admission() {
 async fn project_apply_rejects_invalid_or_incomplete_definitions() {
     let (daemon, _backend, _config, _runtime, _tmp) = start_daemon().await;
     let mut rx = daemon.subscribe();
-    for spec_yaml in [
-        "this is: not {valid yaml structure for: a project",
-        "repositories:\n  - repo: a\n",
-        "display_name: Empty repos\ndefault_workflow_ref: wf\nrepositories: []\n",
-    ] {
+    for spec_yaml in ["this is: not {valid yaml structure for: a project", "repositories:\n  - repo: a\n"] {
         let id = daemon
             .execute(Command::builder().action(CommandAction::ProjectApply { name: "broken".into(), spec_yaml: spec_yaml.into() }).build())
             .await
@@ -2601,7 +2603,13 @@ async fn moved_project_scenario() {
         .create(
             NAMESPACE,
             &InputMeta::builder().name(flotilla_resources::FLEET_DESIGNATION_NAME.to_string()).build(),
-            flotilla_resources::FleetDesignationSpec { fleet: Some("lab".into()), project: "demo".into(), image_cache: None },
+            flotilla_resources::FleetDesignationSpec {
+                fleet: Some("lab".into()),
+                project: "demo".into(),
+                image_cache: None,
+                homes: Vec::new(),
+                people: Vec::new(),
+            },
         )
         .await
         .expect("designate the fleet");

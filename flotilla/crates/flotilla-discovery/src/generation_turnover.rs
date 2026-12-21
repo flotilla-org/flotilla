@@ -10,7 +10,7 @@ use std::{
 
 use flotilla_protocol::{result_set::CleatEndpoint, EnvironmentId};
 use flotilla_resources::{ConditionValue, HostCondition};
-use flotilla_terminal::generation::{BuildAssessment, GenerationTurnover, IncomingBuild, RollReport, TurnoverEnvironment};
+use flotilla_terminal::generation::{BuildAssessment, GenerationTurnover, IncomingBuild, RollReport, SettledTarget, TurnoverEnvironment};
 
 use crate::environment_manager::{EnvironmentManager, ManagedEnvironmentKind};
 
@@ -152,18 +152,21 @@ impl<'a> GenerationTurnovers<'a> {
         let incoming = IncomingBuild { generation: request.generation.to_string(), installed: request.incoming.to_path_buf(), guest };
         let mut report =
             RollReport::builder().host(request.host).generation(request.generation.to_string()).attempts(vec![]).errors(errors).build();
+        let mut settled = Vec::new();
         for (facility, environments) in plans {
             let turnover = facility.advance(&environments, &incoming).await;
             report.attempts.extend(turnover.attempts);
+            settled.extend(turnover.settled);
             report.errors.extend(turnover.errors);
             report.information.extend(turnover.information);
         }
         report.information.extend(self.skipped(request.sessions));
         // A registered environment can temporarily lose its runner. Retain its
-        // previous failed attempt until a retry actually addresses that target.
+        // previous failed attempt until a retry actually addresses that target,
+        // or finds nothing there to hand over.
         if let Some(previous) = request.previous {
             let registered = self.environments.managed_environments().into_iter().map(|(id, _)| id.to_string()).collect();
-            retain_unattempted_failures(previous, &mut report, &registered);
+            retain_unattempted_failures(previous, &mut report, &registered, &settled);
         }
         #[cfg(target_os = "linux")]
         if request.tools_root.exists() {
@@ -257,11 +260,12 @@ pub fn condition(assessment: BuildAssessment, condition_type: &str, observed_at:
     )
 }
 
-fn retain_unattempted_failures(previous: &RollReport, current: &mut RollReport, registered: &BTreeSet<String>) {
+fn retain_unattempted_failures(previous: &RollReport, current: &mut RollReport, registered: &BTreeSet<String>, settled: &[SettledTarget]) {
     for attempt in &previous.attempts {
         if attempt.error.is_some()
             && registered.contains(&attempt.environment)
             && !current.attempts.iter().any(|new| new.same_target(attempt))
+            && !settled.iter().any(|target| target.settles(attempt))
         {
             current.attempts.push(attempt.clone());
         }

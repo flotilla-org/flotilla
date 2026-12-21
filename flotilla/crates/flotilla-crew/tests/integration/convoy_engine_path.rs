@@ -96,6 +96,14 @@ impl EngineConvoys for Recording {
     async fn abandon(&self, _: &ResourceObject<Convoy>, _: &str, _: &str) -> Result<(), String> {
         Ok(())
     }
+    async fn end_delivered(
+        &self,
+        _: &ResourceObject<Convoy>,
+        _: &flotilla_resources::convoy::engine::ConvoyEnder,
+        _: &str,
+    ) -> Result<(), String> {
+        Ok(())
+    }
     async fn delete(&self, _: &ResourceObject<Convoy>, _: &str) -> Result<std::collections::BTreeSet<String>, String> {
         Ok(Default::default())
     }

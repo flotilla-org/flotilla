@@ -89,6 +89,7 @@ impl InProcessDaemon {
             | A::ConvoyUnlink { .. }
             | A::ConvoyRename { .. }
             | A::ConvoyAbandon { .. }
+            | A::ConvoyEnd { .. }
             | A::ConvoyRebind { .. }
             | A::ConvoyResume { .. }
             | A::ConvoyWithdrawPendingBrief { .. }
@@ -132,6 +133,8 @@ impl InProcessDaemon {
             | A::QueryCrewList { .. }
             | A::PersonInbox { .. }
             | A::QueryDaemonLogs { .. }
+            | A::QuerySessionLogs { .. }
+            | A::QuerySessionLog { .. }
             | A::QueryExplainConvoy { .. }
             | A::QueryResourceList { .. }
             | A::QueryManifestRoots { .. }

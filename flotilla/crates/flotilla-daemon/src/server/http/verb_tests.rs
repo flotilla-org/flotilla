@@ -56,7 +56,7 @@ use span_exporter::InMemorySpanExporter;
 /// subject once per invocation id, so a repeat runs again and changes nothing. It is declared and
 /// registered as a crate outside the daemon declares one, through `flotilla_verbs` alone.
 #[derive(Verb, Deserialize)]
-#[verb(name = "convoy.touch", subject = "convoy", effect = "write", invocation)]
+#[verb(name = "convoy.touch", subject = "convoy", effect = "write", invocation, crew(own))]
 struct Touch {
     #[param(text)]
     note: Option<String>,
@@ -146,7 +146,7 @@ async fn fixture() -> Fixture {
     registry.register(counted).unwrap();
     registry.register(Looked).unwrap();
     registry.present([presentation]).unwrap();
-    let verbs = verbs::serve(registry, subjects, Arc::new(verbs::commands::NoHomes));
+    let verbs = verbs::serve(registry, subjects, Arc::new(verbs::AllowAll), Arc::new(verbs::commands::NoHomes));
     let router = HttpRouter::builder()
         .reads(flotilla_read_surface::ResourceReads::new())
         .daemon(Arc::clone(&daemon))
@@ -206,6 +206,7 @@ fn crew_on_the_main_socket() -> (CallerAuth, Arc<PeerEvidence>) {
             process: Some(CallerProcess::builder().pid(42).uid(501).build()),
             crew: None,
             host: None,
+            via: None,
         },
         claims: claims.into_iter().map(|(name, value)| (name.to_owned(), value.to_owned())).collect(),
         mounts: None,
@@ -1003,4 +1004,89 @@ async fn a_bound_row_subject_picks_one_convoys_vessels() {
         }
     };
     assert_eq!((&changed["metadata.name"], &changed["convoy"]), (&json!(own), &json!(subject)), "not {other}");
+}
+
+// Behaviour (#4201): an MCP client lists tools generated from the verbs the route lists, and a
+// tool call runs through `POST /verbs/{name}` with the agent recorded as the caller: here a crew,
+// whose listing holds only the verbs a crew may call. Its partial subject address completes under
+// its context; a subject the verb does not apply to answers `isError` naming the failing
+// condition, without running the verb.
+#[tokio::test]
+async fn an_mcp_client_calls_verbs_as_the_agent() {
+    use flotilla_mcp::{
+        daemon::SocketVerbs,
+        server::{Caller, Server},
+        tools::Context,
+    };
+    let Fixture { router, runs, touched, callers, .. } = fixture().await;
+    let sockets = flotilla_test_support::TestSocketDir::new();
+    let socket = sockets.socket_path("verbs.sock");
+    // The socket's peer is the crew's own process, as on the main socket of a host-direct crew.
+    let (crew, evidence) = crew_on_the_main_socket();
+    let served = router.layer(axum::Extension(crew)).layer(axum::Extension(Arc::clone(&evidence)));
+    let listener = tokio::net::UnixListener::bind(&socket).expect("bind the verb socket");
+    let serving = tokio::spawn(async move { axum::serve(listener, served).await });
+    let verbs = SocketVerbs::new(socket, evidence.claims.clone().into_iter().collect());
+    let context = Context::new(Some("project:flotilla/convoy:convoy-1/role:coder".parse().unwrap()));
+    let mut server = Server::new(verbs, context, Caller::Crew { role: "coder".into(), convoy: "convoy-1".into() });
+    let mut id = 0;
+    let mut request = async |method: &str, params: Value| {
+        id += 1;
+        let line = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string();
+        server.answer(&line).await.expect("a request is answered")
+    };
+
+    let initialized = request("initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}})).await;
+    assert_eq!(initialized["result"]["protocolVersion"], "2025-06-18");
+    let instructions = initialized["result"]["instructions"].as_str().unwrap();
+    assert!(instructions.contains("crew `coder` of convoy `convoy-1`"), "{instructions}");
+
+    let listed = request("tools/list", json!({})).await;
+    let address = "convoy address, e.g. project:flotilla/convoy:convoy-1 (yours); a partial one completes under \
+                   project:flotilla/convoy:convoy-1/role:coder";
+    assert_eq!(
+        listed["result"]["tools"],
+        json!([{
+            "name": "convoy_touch",
+            "title": "Touch convoy",
+            "description": "Touch convoy.\nApplies when: .status.phase != Landed",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "subjects": {"type": "array", "minItems": 1, "items": {"type": "string", "description": address}},
+                    "note": {"type": "string", "description": "text; may span lines"},
+                    "invocation": {"type": "string", "description": "client id; a repeat with the same id changes nothing new"},
+                },
+                "required": ["subjects"],
+            },
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false},
+        }]),
+        "convoy.look grants a crew nothing, so it lists no tool"
+    );
+
+    let called = request(
+        "tools/call",
+        json!({"name": "convoy_touch", "arguments": {"subjects": ["convoy:running"], "note": "via mcp", "invocation": "mcp-1"}}),
+    )
+    .await;
+    let result = &called["result"];
+    assert_eq!(result["isError"], false, "{called}");
+    assert_eq!(result["content"][0]["text"], "{\n  \"note\": \"via mcp\",\n  \"subjects\": 1\n}");
+    assert_eq!(result["structuredContent"]["outcomes"][0]["subject"], RUNNING);
+    assert_eq!(*touched.lock().unwrap(), BTreeSet::from([(RUNNING.to_owned(), "mcp-1".to_owned())]));
+    let seen = callers.lock().unwrap()[0].clone();
+    assert_eq!(
+        seen.crew.as_ref().map(|crew| (crew.crew_id.as_str(), crew.role.as_str())),
+        Some(("crew-1", "coder")),
+        "the agent is the caller"
+    );
+
+    let landed = request("tools/call", json!({"name": "convoy_touch", "arguments": {"subjects": ["convoy:landed"]}})).await;
+    assert_eq!(landed["result"]["isError"], true, "{landed}");
+    assert_eq!(landed["result"]["content"][0]["text"], format!("{LANDED}: not applicable: `.status.phase != Landed` does not hold"));
+    assert_eq!(runs.load(Ordering::SeqCst), 1, "the inapplicable call ran nothing");
+
+    let unknown = request("tools/call", json!({"name": "convoy_look", "arguments": {"subjects": [RUNNING]}})).await;
+    assert_eq!(unknown["error"]["code"], -32602, "{unknown}");
+    serving.abort();
 }

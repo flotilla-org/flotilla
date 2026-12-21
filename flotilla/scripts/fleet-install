@@ -3,6 +3,8 @@ set -euo pipefail
 
 readonly FLEET_OWNER="${FLEET_INSTALL_OWNER:-lab}"
 readonly FLEET_PACKAGE="${FLEET_INSTALL_PACKAGE:-flotilla-fleet}"
+# The fleet a host belongs to, written to a daemon.toml that names none (#4980).
+readonly FLEET_NAME="${FLEET_INSTALL_FLEET:-lab}"
 readonly FLEET_API_URL="${FLEET_INSTALL_API_URL:-https://forgejo.lab.flotilla.work/api/v1}"
 readonly FLEET_PACKAGE_URL="${FLEET_INSTALL_PACKAGE_URL:-https://forgejo.lab.flotilla.work/api/packages}"
 readonly FLEET_ROOT="${FLEET_INSTALL_ROOT:-$HOME/.local/opt/flotilla-fleet}"
@@ -23,6 +25,12 @@ readonly ROLL_LOG="$DAEMON_CONFIG_DIR/fleet-rolls.log"
 # install skipped because it did not. Kept apart from ROLL_LOG, whose seven columns readers require.
 readonly COMPONENT_LOG="$DAEMON_CONFIG_DIR/fleet-components.log"
 readonly DAEMON_SOCKET="$DAEMON_CONFIG_DIR/run/flotilla.sock"
+# drydockd's own configuration and socket, where drydock looks for them by default. The
+# drydock.toml in flotilla's config directory is the one an older flotillad embeds a drydockd from.
+readonly DRYDOCK_CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/drydock"
+readonly DRYDOCK_CONFIG="$DRYDOCK_CONFIG_DIR/drydock.toml"
+readonly DRYDOCK_SOCKET="$DRYDOCK_CONFIG_DIR/run/drydock.sock"
+readonly LEGACY_DRYDOCK_CONFIG="$DAEMON_CONFIG_DIR/drydock.toml"
 readonly LAUNCH_LOG_DIR="$HOME/Library/Logs/flotilla"
 readonly RELEASES_DIR="$FLEET_ROOT/releases"
 readonly CURRENT_LINK="$FLEET_ROOT/current"
@@ -65,10 +73,14 @@ DAEMON_INSTALL_MARKER_HELD=0
 DAEMON_INSTALL_WINDOW_OPEN=0
 DAEMON_SERVICE_DISABLED=0
 TENDER_SERVICE_DISABLED=0
+DRYDOCKD_SERVICE_DISABLED=0
 FOLLOW_SERVICE_DISABLED=0
 FOLLOWED_CHANNEL=""
 # Set by the component comparison at activation: Tender's binary is the one running, so it is not restarted.
 TENDER_UNCHANGED=0
+# Likewise for drydockd: neither it nor the provider hosts it runs changed.
+DRYDOCKD_UNCHANGED=0
+DRYDOCKD_START_FAILED=0
 STREAM_PID=""
 # The sleeper a source-directory follower waits on until signalled.
 WAKE_PID=""
@@ -871,6 +883,67 @@ UNIT
   mv -f "$temporary" "$unit"
 }
 
+# drydockd runs as its own user service beside flotillad, started on demand by its socket, which
+# systemd holds across restarts: flotillad's connections wait for the next drydockd instead of
+# failing. Neither unit binds the other, so restarting one never restarts the other. Both are
+# conditioned on drydock's configuration, so a host without one runs no drydockd. Companions
+# are found through `current`, so a drydockd left running across rolls never reaches into a
+# pruned release.
+write_drydockd_systemd_units() {
+  [[ "$PLATFORM" == linux-* ]] || return 0
+  local temporary drydockd_path current_path fleet_bin_path config_path socket_path
+  drydockd_path="$(systemd_path "$FLEET_ROOT/current/bin/drydockd")"
+  current_path="$(systemd_path "$FLEET_ROOT/current")"
+  fleet_bin_path="$(systemd_path "$FLEET_BIN_DIR")"
+  config_path="$(systemd_path "$DRYDOCK_CONFIG")"
+  socket_path="$(systemd_path "$DRYDOCK_SOCKET")"
+  mkdir -p "$SYSTEMD_USER_DIR"
+  temporary="$(mktemp "$SYSTEMD_USER_DIR/.drydockd.socket.fleet-install.XXXXXX")"
+  cat >"$temporary" <<UNIT
+# managed by fleet-install
+[Unit]
+Description=Drydock provider API socket
+ConditionPathExists=$config_path
+
+[Socket]
+ListenStream=$socket_path
+SocketMode=0600
+DirectoryMode=0700
+
+[Install]
+WantedBy=sockets.target
+UNIT
+  chmod 0644 "$temporary"
+  mv -f "$temporary" "$SYSTEMD_USER_DIR/drydockd.socket"
+  temporary="$(mktemp "$SYSTEMD_USER_DIR/.drydockd.service.fleet-install.XXXXXX")"
+  cat >"$temporary" <<UNIT
+# managed by fleet-install
+[Unit]
+Description=Drydock daemon
+Requires=drydockd.socket
+After=drydockd.socket network-online.target
+Wants=network-online.target
+ConditionPathExists=$config_path
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart="$drydockd_path" "--config=$config_path" "--socket=$socket_path"
+ExecReload=/bin/kill -HUP \$MAINPID
+Environment="PATH=$fleet_bin_path:/usr/local/bin:/usr/bin:/bin"
+Environment="DRYDOCK_HOST_BIN=$current_path/bin/drydock-host"
+Environment="DRYDOCK_TYPESCRIPT_HOST_BIN=$current_path/bin/drydock-host-typescript"
+Environment="DRYDOCK_AGENT_BIN_LINUX_AMD64=$current_path/share/flotilla/guest-tools/linux-amd64/bin/drydock-agent"
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+UNIT
+  chmod 0644 "$temporary"
+  mv -f "$temporary" "$SYSTEMD_USER_DIR/drydockd.service"
+}
+
 # The follower runs the selected generation's installer, so it continues as the generation it
 # installs. It is written only on a host that installs from a channel.
 write_follow_systemd_unit() {
@@ -916,6 +989,24 @@ generation_ships_tender() {
   [[ -x "$CURRENT_LINK/bin/tender" ]]
 }
 
+# True when the selected generation ships drydockd: one built before it embeds drydock in flotillad.
+generation_ships_drydockd() {
+  [[ -x "$CURRENT_LINK/bin/drydockd" ]]
+}
+
+# A host runs drydockd only when it declares drydock's configuration; none is made for it.
+drydockd_configured() {
+  [[ -f "$DRYDOCK_CONFIG" ]]
+}
+
+drydockd_statement() {
+  if drydockd_configured; then
+    printf 'drydockd: configured by %s\n' "$DRYDOCK_CONFIG"
+  else
+    printf 'drydockd: none; this host runs without drydockd (it has no %s)\n' "$DRYDOCK_CONFIG"
+  fi
+}
+
 systemd_path() {
   python3 "$GENERATION_VALIDATOR" systemd-path -- "$1" "$HOME"
 }
@@ -934,12 +1025,17 @@ prepare_linux_daemon_service() {
     && [[ "$(systemctl --user is-enabled tender.service 2>/dev/null || true)" == disabled ]]; then
     TENDER_SERVICE_DISABLED=1
   fi
+  if [[ -f "$SYSTEMD_USER_DIR/drydockd.service" ]] \
+    && [[ "$(systemctl --user is-enabled drydockd.service 2>/dev/null || true)" == disabled ]]; then
+    DRYDOCKD_SERVICE_DISABLED=1
+  fi
   FOLLOWED_CHANNEL="$(followed_channel)" || die "cannot read $CHANNEL_STATE"
   if [[ -n "$FOLLOWED_CHANNEL" ]] && linux_follow_service_disabled; then
     FOLLOW_SERVICE_DISABLED=1
   fi
   write_systemd_user_unit
   write_tender_systemd_unit
+  write_drydockd_systemd_units
   write_follow_systemd_unit
   # Re-enabling linger can be denied by polkit outside a login session even
   # when linger is already on; only attempt the transition that is needed.
@@ -956,6 +1052,9 @@ prepare_linux_daemon_service() {
   fi
   if ((!TENDER_SERVICE_DISABLED)); then
     systemctl --user enable tender.service
+  fi
+  if ((!DRYDOCKD_SERVICE_DISABLED)); then
+    systemctl --user enable drydockd.socket drydockd.service
   fi
   if [[ -n "$FOLLOWED_CHANNEL" ]] && ((!FOLLOW_SERVICE_DISABLED)); then
     systemctl --user enable fleet-follow.service
@@ -977,11 +1076,34 @@ restart_linux_daemon_service() {
       systemctl --user restart tender.service
     fi
   fi
+  DRYDOCKD_START_FAILED=0
+  # Listening before flotillad starts, so flotillad's first connection queues on the socket
+  # instead of finding no socket at all.
+  if drydockd_runs_here; then
+    systemctl --user start drydockd.socket || DRYDOCKD_START_FAILED=1
+  fi
   if ((DAEMON_SERVICE_DISABLED)); then
     printf 'fleet-install: preserving flotillad dev mode; systemd user unit remains disabled\n'
-    return 0
+  else
+    systemctl --user restart flotillad.service
   fi
-  systemctl --user restart flotillad.service
+  restart_linux_drydockd_service
+}
+
+drydockd_runs_here() {
+  ((!DRYDOCKD_SERVICE_DISABLED)) && generation_ships_drydockd && drydockd_configured
+}
+
+# After flotillad, which never waits for it: flotillad's connections queue on the socket until
+# drydockd says it is ready. With Type=notify, a start returns once drydockd serves or has failed.
+# A failed start never takes flotillad's generation down with it: the health report says so.
+restart_linux_drydockd_service() {
+  drydockd_runs_here || return 0
+  if ((DRYDOCKD_UNCHANGED)); then
+    systemctl --user start drydockd.service || DRYDOCKD_START_FAILED=1
+  else
+    systemctl --user restart drydockd.service || DRYDOCKD_START_FAILED=1
+  fi
 }
 
 write_launchd_agent() {
@@ -1223,6 +1345,18 @@ confirm_tender_health() {
     fi
     sleep 1
   done
+}
+
+# drydockd is healthy when its last start reported ready. Only a host with drydock's
+# configuration runs one; it is not rolled back with flotillad, but reported and fixed forward.
+confirm_drydockd_health() {
+  [[ "$PLATFORM" == linux-* ]] && generation_ships_drydockd || return 0
+  drydockd_configured || { printf 'fleet-install: %s\n' "$(drydockd_statement)"; return 0; }
+  ((!DRYDOCKD_SERVICE_DISABLED)) || { printf 'fleet-install: drydockd health confirmation skipped while its service is disabled\n'; return 0; }
+  if ((DRYDOCKD_START_FAILED)) || ! systemctl --user is-active --quiet drydockd.service; then
+    return 1
+  fi
+  printf 'fleet-install: drydockd is serving\n'
 }
 
 probe_daemon_health() {
@@ -1515,11 +1649,56 @@ validate_stopped_store() {
   "$candidate" --config-dir "$DAEMON_CONFIG_DIR" --state-dir "$DAEMON_STATE_DIR" resource validate --from-store "$@" 9>&-
 }
 
-# The candidate reads this host's configuration as its start would (daemon.toml, drydock.toml and
-# the provider instances each drydockd lists), opening no store and binding no socket.
+# Names this host's fleet in daemon.toml when it names none, as a start requires (#4980): the
+# line goes first, above every table. A file that names a fleet is left as it is. An older
+# generation ignores the key, so a rollback still starts.
+ensure_daemon_fleet() {
+  local config="$DAEMON_CONFIG_DIR/daemon.toml"
+  if [[ -f "$config" ]] && awk '/^[[:space:]]*\[/ { exit 1 } /^[[:space:]]*fleet[[:space:]]*=/ { found = 1; exit 0 } END { exit !found }' "$config"; then
+    return 0
+  fi
+  mkdir -p "$DAEMON_CONFIG_DIR"
+  { printf 'fleet = "%s"\n' "$FLEET_NAME"; [[ ! -f "$config" ]] || cat "$config"; } >"$config.fleet-new"
+  mv -f "$config.fleet-new" "$config"
+  printf 'fleet-install: named this host'"'"'s fleet %s in %s\n' "$FLEET_NAME" "$config"
+}
+
+# The candidate reads this host's configuration as its start would (daemon.toml and the provider
+# instances each drydockd it names lists), opening no store and binding no socket.
 check_candidate_config() {
   local candidate="$1"
   "$candidate" --config-dir "$DAEMON_CONFIG_DIR" --state-dir "$DAEMON_STATE_DIR" --check-config 9>&-
+}
+
+# The candidate drydockd checks the configuration it will serve: drydockd's own, or the one moved
+# out of the drydock.toml an older flotillad embeds a drydockd from. Nothing on the host changes.
+check_candidate_drydock_config() {
+  local release="$1" split="$WORK_DIR/drydock-split" embedded=""
+  [[ -x "$release/bin/drydockd" ]] || return 0
+  if [[ -f "$LEGACY_DRYDOCK_CONFIG" ]]; then
+    embedded="$(python3 "$GENERATION_VALIDATOR" drydock-split -- "$LEGACY_DRYDOCK_CONFIG" "$DRYDOCK_SOCKET" "$split")" \
+      || die "cannot read $LEGACY_DRYDOCK_CONFIG to move it to drydockd's service; no generation switched"
+  fi
+  if [[ -n "$embedded" && "$PLATFORM" == darwin-* ]]; then
+    die "$LEGACY_DRYDOCK_CONFIG configures drydock providers, and drydockd runs as a service only on Linux so far; no generation switched"
+  fi
+  local config
+  for config in "$DRYDOCK_CONFIG" ${embedded:+"$split/drydock.toml"}; do
+    [[ -f "$config" ]] || continue
+    "$release/bin/drydockd" --config "$config" --check 9>&- \
+      || die "candidate generation's drydockd refused the drydock configuration moved from or kept in $config; no generation switched"
+  done
+}
+
+# Moves an embedded drydock configuration to drydockd's service (see drydock-migrate), once the
+# incoming generation ships drydockd. A refusal stops the activation before any switch.
+migrate_drydock_config() {
+  local release="$1"
+  [[ "$PLATFORM" == linux-* && -x "$release/bin/drydockd" && -f "$LEGACY_DRYDOCK_CONFIG" ]] || return 0
+  python3 "$GENERATION_VALIDATOR" drydock-migrate -- "$LEGACY_DRYDOCK_CONFIG" "$DAEMON_CONFIG_DIR/daemon.toml" \
+    "$DRYDOCK_CONFIG" "$DRYDOCK_SOCKET" "$DAEMON_STATE_DIR/drydock/keys" "$DRYDOCK_CONFIG_DIR/run/keys" \
+    | sed 's/^/fleet-install: /' \
+    || die "could not move $LEGACY_DRYDOCK_CONFIG to drydockd's service; no generation switched"
 }
 
 # Compares the replaced release's components with the incoming one's, says what changed and what
@@ -1529,6 +1708,7 @@ check_candidate_config() {
 compare_components() {
   local replaced="$1" generation="$2" diff changed unchanged skipped=""
   TENDER_UNCHANGED=0
+  DRYDOCKD_UNCHANGED=0
   [[ -n "$replaced" && "$replaced" != "$generation" && -f "$RELEASES_DIR/$replaced/manifest.json" ]] || return 0
   if ! diff="$(python3 "$GENERATION_VALIDATOR" component-diff -- "$RELEASES_DIR/$replaced" "$RELEASES_DIR/$generation")"; then
     printf 'fleet-install: could not compare components with %s; installing every component\n' "$replaced" >&2
@@ -1539,6 +1719,12 @@ compare_components() {
   if [[ "$PLATFORM" == linux-* && " $unchanged " == *" tender "* ]]; then
     TENDER_UNCHANGED=1
     skipped="tender-restart"
+  fi
+  if [[ "$PLATFORM" == linux-* && -x "$RELEASES_DIR/$generation/bin/drydockd" ]] && ! drydockd_configured; then
+    skipped="${skipped:+$skipped,}drydockd-unconfigured"
+  elif [[ "$PLATFORM" == linux-* && " $unchanged " == *" drydockd "* && " $changed " != *" drydock-host "* ]]; then
+    DRYDOCKD_UNCHANGED=1
+    skipped="${skipped:+$skipped,}drydockd-restart"
   fi
   printf 'fleet-install: components changed: %s; unchanged: %s; skipped: %s\n' "${changed:-none}" "${unchanged:-none}" "${skipped:-none}"
   record_components "$generation" "$replaced" activate "changed=${changed// /,}" "unchanged=${unchanged// /,}" "skipped=$skipped"
@@ -1575,6 +1761,7 @@ activate_staged_generation() {
   [[ -d "$release" ]] || die "staged generation is missing: $generation"
   [[ -f "$release/.generation.json" ]] || die "staged generation has no verified generation metadata: $generation"
   verify_installed_release "$release" "$release/.generation.json"
+  ensure_daemon_fleet
   if [[ -n "$(current_generation)" ]]; then
     local validation_args=(--skill-sources "$release/share/flotilla/skills" --skill-catalog "$release/share/flotilla/skills/.flotilla-skill-catalog.json")
     if [[ -n "$SKILL_PROBE_TOKENS" ]]; then
@@ -1593,6 +1780,7 @@ activate_staged_generation() {
     check_candidate_config "$release/bin/flotillad" \
       || die "candidate generation $generation refused this host's daemon configuration; no generation switched"
   fi
+  check_candidate_drydock_config "$release"
   # Verification is the only activation step that needs this process's work
   # directory. Release it before service mutation so interruption cannot leak
   # staging state while the detached health watchdog completes recovery.
@@ -1601,6 +1789,7 @@ activate_staged_generation() {
   host_preflight
   ensure_launchers_and_path
   prepare_linux_daemon_service
+  migrate_drydock_config "$release"
   prepare_darwin_daemon_service
   local replaced
   replaced="$(current_generation)"
@@ -1628,9 +1817,10 @@ activate_staged_generation() {
     await_confirmation_watchdog "$generation" "$rollback_generation" || unhealthy=$?
     ((unhealthy)) || prune_after_confirmation
   fi
-  local tender_unhealthy=0
+  local tender_unhealthy=0 drydockd_unhealthy=0
   if ((!unhealthy)); then
     confirm_tender_health || tender_unhealthy=1
+    confirm_drydockd_health || drydockd_unhealthy=1
   fi
   if [[ "$replaced" != "$generation" ]] && ! record_roll "$generation" "$replaced" "${FLEET_INSTALL_ROLLBACK_REASON:-}"; then
     printf 'fleet-install: could not record the roll in %s\n' "$ROLL_LOG" >&2
@@ -1640,6 +1830,9 @@ activate_staged_generation() {
   fi
   if ((tender_unhealthy)); then
     die "UNHEALTHY: generation $generation is installed and flotillad is healthy, but \`tender identity\` does not answer; nothing was rolled back; inspect tender.service (or $TENDER_LAUNCH_AGENT_LABEL) and its log"
+  fi
+  if ((drydockd_unhealthy)); then
+    die "UNHEALTHY: generation $generation is installed and flotillad is healthy, but drydockd did not start; nothing was rolled back; inspect drydockd.service and its log (journalctl --user -u drydockd)"
   fi
   # Always use the incoming generation: the previous CLI may not have this
   # post-install step. Cleat alias turnover is outside the health rollback.
@@ -1848,6 +2041,9 @@ show_status() {
     printf 'channel: %s sequence %s names %s (peer protocol %s)\n' "$channel" "$CHANNEL_SEQUENCE" "$CHANNEL_GENERATION" "$target_version"
   fi
   show_fleet_spread
+  if [[ "$PLATFORM" == linux-* ]] && generation_ships_drydockd; then
+    drydockd_statement
+  fi
   if [[ -n "$current_version" && -n "${target_version:-}" && "$current_version" != "$target_version" ]]; then
     printf 'warning: peer protocol changes from %s to %s; mixed generations may not peer\n' "$current_version" "$target_version"
   fi

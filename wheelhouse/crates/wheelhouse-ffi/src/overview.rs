@@ -12,8 +12,10 @@
 //! (x, y) of the scene is at region.x0 + (x - view.x0) / (view.x1 - view.x0)
 //! * region width across, and likewise down.
 use super::*;
+use binnacle_core::Key;
 use binnacle_group::items::ItemSource;
-use wheelhouse_core::overview::{entries, Camera, GridPacking, OverviewMode, SceneRect, Subject, ViewMode};
+use wheelhouse_core::overview::{entries, Camera, GridPacking, ItemView, OverviewMode, SceneRect, Subject, ViewMode};
+use wheelhouse_core::subject_source::subject_kind;
 
 /// The overview's mode: the current workspace is open.
 pub const WHEELHOUSE_OVERVIEW_WORKSPACE: u32 = 0;
@@ -26,6 +28,13 @@ pub const WHEELHOUSE_OVERVIEW_GROUP: u32 = 2;
 pub const WHEELHOUSE_OVERVIEW_ROWS: u32 = 0;
 /// A view mode: groups as blocks of a grid.
 pub const WHEELHOUSE_OVERVIEW_GRID: u32 = 1;
+
+/// An Item View: an icon and attention, at any size.
+pub const WHEELHOUSE_ITEM_VIEW_CHIP: u32 = 0;
+/// An Item View: a title, status and icon.
+pub const WHEELHOUSE_ITEM_VIEW_CARD: u32 = 1;
+/// An Item View: the item's live workspace, drawn small.
+pub const WHEELHOUSE_ITEM_VIEW_LIVE_PREVIEW: u32 = 2;
 
 /// A grid packing: one tile size everywhere, blocks on shelves.
 pub const WHEELHOUSE_OVERVIEW_SHELVES: u32 = 0;
@@ -47,9 +56,14 @@ impl From<SceneRect> for WheelhouseOverviewRect {
     }
 }
 
-/// A workspace's tile.
+/// An item of an open cluster, drawn as its Item View.
 #[repr(C)]
 pub struct WheelhouseOverviewTile {
+    /// Stable while its subject is: activate it with
+    /// wheelhouse_overview_activate.
+    pub item_id: u64,
+    /// WHEELHOUSE_ITEM_VIEW_*.
+    pub view: u32,
     pub workspace_id: WorkspaceIdView,
     /// Indexes into the frame's groups, and the group's clusters.
     pub group: usize,
@@ -78,8 +92,29 @@ pub struct WheelhouseOverviewRegion {
     pub rect: WheelhouseOverviewRect,
 }
 
+/// A cluster: a closed one is drawn from these alone, over `bounds`, and
+/// has no tiles; an open one's tiles are drawn in it.
+#[repr(C)]
+pub struct WheelhouseOverviewCluster {
+    /// The item it groups by: stable while its subject is.
+    pub cluster_id: u64,
+    pub group: usize,
+    pub cluster: usize,
+    /// Its slots: every workspace's place, or one when collapsed.
+    pub bounds: WheelhouseOverviewRect,
+    pub label: Text,
+    /// Its workspaces, and how many want attention.
+    pub count: usize,
+    pub attention: usize,
+    pub open: u32,
+    /// It holds the window's current workspace.
+    pub current: u32,
+}
+
 #[repr(C)]
 pub struct WheelhouseOverviewGroup {
+    /// Its head's item id, or max_U64 for the workspaces nothing places.
+    pub group_id: u64,
     pub heading: Text,
     /// Where the heading goes; clicking it fits the group.
     pub heading_rect: WheelhouseOverviewRect,
@@ -88,11 +123,18 @@ pub struct WheelhouseOverviewGroup {
     /// 0 when the row fits).
     pub slide: f64,
     pub slide_min: f64,
+    /// Its workspaces, and how many want attention.
+    pub count: usize,
+    pub attention: usize,
 }
 
 /// What the region shows at one moment.
 #[repr(C)]
 pub struct WheelhouseOverviewFrame {
+    /// Changes when what is drawn does (items, their text and views, the
+    /// layout), not when only the camera moves or a change of layout
+    /// animates.
+    pub content_version: u64,
     /// WHEELHOUSE_OVERVIEW_WORKSPACE, _OVERVIEW or _GROUP.
     pub mode: u32,
     /// The fitted group's index, for WHEELHOUSE_OVERVIEW_GROUP; else
@@ -120,6 +162,8 @@ pub struct WheelhouseOverviewFrame {
     pub group_count: usize,
     pub regions: *const WheelhouseOverviewRegion,
     pub region_count: usize,
+    pub clusters: *const WheelhouseOverviewCluster,
+    pub cluster_count: usize,
     /// A drag or glide past an end, already drawn into `view` (the whole
     /// overview) or into one row's tiles, labels, regions and bounds
     /// (`stretch_group`; WHEELHOUSE_NONE for the whole overview). In scene
@@ -134,7 +178,15 @@ pub struct WheelhouseOverviewFrame {
     pub zoomable: u32,
     pub fits_all: u32,
 }
-type FrameKeep = (Vec<WheelhouseOverviewTile>, Vec<WheelhouseOverviewGroup>, Vec<WheelhouseOverviewRegion>);
+type FrameKeep = (Vec<WheelhouseOverviewTile>, Vec<WheelhouseOverviewGroup>, Vec<WheelhouseOverviewRegion>, Vec<WheelhouseOverviewCluster>);
+
+fn item_view(view: ItemView) -> u32 {
+    match view {
+        ItemView::Chip => WHEELHOUSE_ITEM_VIEW_CHIP,
+        ItemView::Card => WHEELHOUSE_ITEM_VIEW_CARD,
+        ItemView::LivePreview => WHEELHOUSE_ITEM_VIEW_LIVE_PREVIEW,
+    }
+}
 
 fn current(id: WorkspaceIdView) -> Option<WorkspaceId> {
     (id.bytes != [0; 16]).then(|| id.into())
@@ -224,20 +276,28 @@ pub unsafe extern "C" fn wheelhouse_overview_zoom_group(
     .is_some() as u32
 }
 
-/// Open a tile's workspace: the camera flies into it. The host also makes it
-/// the window's current workspace, which the next update confirms.
+/// Open item `item_id` (a tile's) as its sidebar row does: its node's
+/// workspace when it has one, else its subject's primary Item Action,
+/// which may find or make one (wheelhouse#974). A tile with a workspace
+/// flies the camera into it. The effects are queued for
+/// wheelhouse_effects_take, as a dispatch's are. 0 when no drawn item has
+/// that id, and on an error.
 #[no_mangle]
-pub unsafe extern "C" fn wheelhouse_overview_pick(
+pub unsafe extern "C" fn wheelhouse_overview_activate(
     h: *mut WheelhouseCore,
-    workspace: WorkspaceIdView,
+    item_id: u64,
     now_ms: f64,
     error_out: *mut *mut c_char,
 ) -> u32 {
     run(h, error_out, |h| {
-        h.overview.pick(workspace.into(), now_ms);
-        Ok(())
+        let Some(tile) = h.overview.item(Key(item_id)) else { return Ok(false) };
+        let intent = Sidebar::placement_intent(&tile.key, &primary_action(subject_kind(&tile.entity)), &tile.entity);
+        let workspace = tile.workspace_id;
+        h.effects.extend(h.sidebar.dispatch(intent)?);
+        h.overview.pick(workspace, now_ms);
+        Ok(true)
     })
-    .is_some() as u32
+    .unwrap_or(false) as u32
 }
 
 /// Rows: slide group `group`'s row by `by` scene units (negative shows what
@@ -454,6 +514,8 @@ pub unsafe extern "C" fn wheelhouse_overview_frame(
                 debug_assert!(tile.is_some(), "scene tile {t:?} isn't in the layout it was placed from");
                 let tile = tile?;
                 Some(WheelhouseOverviewTile {
+                    item_id: tile.item.0,
+                    view: item_view(tile.view),
                     workspace_id: t.workspace_id.into(),
                     group: t.group,
                     cluster: t.cluster,
@@ -472,12 +534,43 @@ pub unsafe extern "C" fn wheelhouse_overview_frame(
             .groups
             .iter()
             .enumerate()
-            .map(|(i, g)| WheelhouseOverviewGroup {
-                heading: Text::borrowed(layout.groups.get(i).map_or("", |l| l.heading.as_str())),
-                heading_rect: g.heading.into(),
-                bounds: g.bounds.into(),
-                slide: g.slide,
-                slide_min: g.slide_min,
+            .map(|(i, g)| {
+                let logical = layout.groups.get(i);
+                let clusters = logical.map_or(&[][..], |l| &l.clusters[..]);
+                WheelhouseOverviewGroup {
+                    group_id: logical.map_or(u64::MAX, |l| l.id),
+                    heading: Text::borrowed(logical.map_or("", |l| l.heading.as_str())),
+                    heading_rect: g.heading.into(),
+                    bounds: g.bounds.into(),
+                    slide: g.slide,
+                    slide_min: g.slide_min,
+                    count: clusters.iter().map(|c| c.count).sum(),
+                    attention: clusters.iter().map(|c| c.attention).sum(),
+                }
+            })
+            .collect();
+        let clusters: Vec<WheelhouseOverviewCluster> = scene
+            .clusters
+            .iter()
+            .filter_map(|c| {
+                let cluster = layout.groups.get(c.group)?.clusters.get(c.cluster)?;
+                let bounds = c.cells.iter().copied().reduce(|a, b| SceneRect {
+                    x0: a.x0.min(b.x0),
+                    y0: a.y0.min(b.y0),
+                    x1: a.x1.max(b.x1),
+                    y1: a.y1.max(b.y1),
+                })?;
+                Some(WheelhouseOverviewCluster {
+                    cluster_id: cluster.id.0,
+                    group: c.group,
+                    cluster: c.cluster,
+                    bounds: bounds.into(),
+                    label: Text::borrowed(&cluster.label),
+                    count: cluster.count,
+                    attention: cluster.attention,
+                    open: cluster.is_open() as u32,
+                    current: cluster.current as u32,
+                })
             })
             .collect();
         let regions: Vec<WheelhouseOverviewRegion> = scene
@@ -499,6 +592,7 @@ pub unsafe extern "C" fn wheelhouse_overview_frame(
         let stretch = window.stretch();
         let view = camera.unwrap_or(Camera { cx: 0.0, cy: 0.0, w: 1.0 }).view(scene.options.aspect);
         let value = WheelhouseOverviewFrame {
+            content_version: window.content_version(),
             mode,
             group,
             view_mode: match scene.options.mode {
@@ -516,13 +610,15 @@ pub unsafe extern "C" fn wheelhouse_overview_frame(
             group_count: groups.len(),
             regions: regions.as_ptr(),
             region_count: regions.len(),
+            clusters: clusters.as_ptr(),
+            cluster_count: clusters.len(),
             stretch_group: stretch.and_then(|s| s.group).unwrap_or(NONE),
             stretch_x: stretch.map_or(0.0, |s| s.x),
             stretch_y: stretch.map_or(0.0, |s| s.y),
             zoomable: window.zoomable() as u32,
             fits_all: window.fits_all() as u32,
         };
-        Ok(give(value, (tiles, groups, regions)))
+        Ok(give(value, (tiles, groups, regions, clusters)))
     })
     .unwrap_or(ptr::null_mut())
 }

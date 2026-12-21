@@ -29,6 +29,7 @@ use std::{
 };
 
 use flotilla_agent::adapter::KEPT_PROMISES_HEADING;
+use flotilla_agent_connector::Speaker;
 use flotilla_config::dummy_fleet::DummyFleetConfig;
 use flotilla_environment::environment::dummy::dummy_draw;
 use flotilla_protocol::{
@@ -85,6 +86,12 @@ pub enum CrewScript {
         workflow: String,
         title: String,
     },
+    /// A conversation that ends itself (#4958): it ends its own convoy, as `flotilla convoy end`
+    /// does, then waits for its session to end.
+    Ender,
+    /// A conversation that keeps its decision-ledger promise (#4958): it submits and publishes
+    /// its ledger under `script-ledger-<role>`, as its last act.
+    Ledger,
 }
 
 impl CrewScript {
@@ -141,6 +148,8 @@ impl CrewScript {
             },
             "supervisor" => Self::Supervisor,
             "reporter" => Self::Reporter,
+            "ender" => Self::Ender,
+            "ledger" => Self::Ledger,
             "starter" => Self::Starter {
                 name: take(&mut parameters, "name").ok_or("starter script needs name=<convoy>")?,
                 workflow: take(&mut parameters, "workflow").ok_or("starter script needs workflow=<workflow>")?,
@@ -174,6 +183,8 @@ impl CrewScript {
             Self::Governor { aide, turns } => format!("governor aide={aide} turns={turns}"),
             Self::Supervisor => "supervisor".into(),
             Self::Reporter => "reporter".into(),
+            Self::Ender => "ender".into(),
+            Self::Ledger => "ledger".into(),
             Self::Starter { name, workflow, title } => format!("starter name={name} workflow={workflow} title={title}"),
         }
     }
@@ -385,6 +396,10 @@ impl Crew {
             };
         }
         self.replayed = false;
+        if let Some(said) = said(&act) {
+            // Claude Code writes what the model said before it runs the tool call.
+            self.transcribe_turn(Speaker::Assistant, &said).await;
+        }
         let result = self.send(act).await;
         self.acted(match &result {
             Ok(value) => Outcome::Done { value: Box::new(value.clone()) },
@@ -442,6 +457,8 @@ impl Crew {
                 CrewScript::Supervisor => self.supervise().await,
                 CrewScript::Reporter => self.report_findings().await,
                 CrewScript::Starter { name, workflow, title } => self.start_then_supervise(&name, &workflow, &title).await,
+                CrewScript::Ender => self.end_own_convoy().await,
+                CrewScript::Ledger => self.settle_promises().await,
             },
         };
         if matches!(ending, Some(Ending::Failed)) {
@@ -622,6 +639,19 @@ impl Crew {
         self.supervise().await
     }
 
+    /// Ends this crew's own convoy through its crew commands. Its end leaves nothing to report:
+    /// the crew waits for its session to end with the convoy.
+    async fn end_own_convoy(&mut self) -> Option<Ending> {
+        self.persist(CommandAction::ConvoyEnd {
+            namespace: Some(self.identity.namespace.clone()),
+            name: self.identity.convoy.clone(),
+            reason: Some("its purpose is met".into()),
+        })
+        .await?;
+        self.script_finished = true;
+        None
+    }
+
     async fn govern(&mut self, aide: &str, turns: u32) -> Option<Ending> {
         for task in 1..=turns {
             let last = if task == turns { LAST_TURN_MARKER } else { "" };
@@ -737,6 +767,7 @@ impl Crew {
         loop {
             self.mark(false).await;
             let turn = self.turns.recv().await?;
+            self.transcribe_turn(Speaker::User, &turn).await;
             self.mark(true).await;
             if is_peer_turn(&turn) {
                 self.held.push_back(turn);
@@ -804,7 +835,11 @@ impl Crew {
         self.mark(false).await;
         let turn = match self.held.pop_front() {
             Some(turn) => turn,
-            None => self.turns.recv().await?,
+            None => {
+                let turn = self.turns.recv().await?;
+                self.transcribe_turn(Speaker::User, &turn).await;
+                turn
+            }
         };
         self.mark(true).await;
         self.think().await;
@@ -889,6 +924,17 @@ impl Crew {
         Ending::Stopped
     }
 
+    /// Write a turn into the crew's transcript, as Claude Code does, unless it is resuming: the
+    /// turns it replays are already there.
+    async fn transcribe_turn(&self, speaker: Speaker, text: &str) {
+        if self.resuming() {
+            return;
+        }
+        if let Err(error) = self.link().transcribe_turn(speaker, text).await {
+            tracing::debug!(crew = %self.identity.subject(), %error, "dummy crew transcript not written");
+        }
+    }
+
     /// Deliver Claude Code's hook `event` for the crew's session. A refused or lost hook is
     /// logged and counted, as Claude Code goes on after a failed hook.
     async fn hook(&self, event: &str) {
@@ -899,6 +945,15 @@ impl Crew {
         if let Err(error) = self.fleet.hook(&self.link(), event).await {
             tracing::debug!(crew = %self.identity.subject(), event, %error, "dummy crew hook failed");
         }
+    }
+}
+
+/// What the crew says as it sends `act`, where the command carries words of its own.
+fn said(act: &Act) -> Option<String> {
+    match act {
+        Act::Command(CommandAction::CrewStall { message, .. }) => Some(format!("I am stalled: {message}")),
+        Act::Command(CommandAction::CrewHandoff { target, message, .. }) => Some(format!("Handing off to {target}: {message}")),
+        _ => None,
     }
 }
 
@@ -1031,6 +1086,8 @@ mod tests {
             CrewScript::Governor { aide: "aide".into(), turns: 7 },
             CrewScript::Supervisor,
             CrewScript::Starter { name: "child".into(), workflow: "dummy-coder".into(), title: "Child-review".into() },
+            CrewScript::Ender,
+            CrewScript::Ledger,
         ] {
             let brief = format!("# Brief\n\nSome prose.\n{SCRIPT_LINE_PREFIX} {}\n", script.render());
             assert_eq!(CrewScript::from_brief(&brief, 3), Ok(script));

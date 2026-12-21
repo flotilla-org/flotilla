@@ -9,7 +9,7 @@ use flotilla_config::{
     log_file::{rotating_log_writer, DAEMON_LOG_DIRECTORY, DAEMON_LOG_FILE},
     ConfigStore, DaemonConfig,
 };
-use flotilla_discovery::{DiscoveryRuntime, FactoryRegistry};
+use flotilla_discovery::DiscoveryRuntime;
 use flotilla_paths::path_context::DaemonHostPath;
 use flotilla_paths::path_policy::PathPolicy;
 use flotilla_tracing::TracerProvider as _;
@@ -43,6 +43,8 @@ impl Settings {
             Some(spec) => Some(HttpListenAddress::resolve(spec).await?),
             None => None,
         };
+        // A host names its fleet (#4980).
+        daemon_config.fleet()?;
         // Hardcoded directives are appended after RUST_LOG and take precedence,
         // so these noisy crates stay at INFO even if RUST_LOG sets them to DEBUG.
         let filter_builder =
@@ -62,18 +64,11 @@ impl Settings {
 }
 
 /// The rest of what a start refuses on in this host's configuration, read before the store is
-/// opened so that a refused start leaves the store as the previous generation wrote it: `hosts.toml`,
-/// the blob stores and `drydock.toml` with each drydockd's providers, whose instances may not be
-/// named like the environment providers `factories` registers. Its callers read observation roots.
-async fn preflight(config: &ConfigStore, daemon_config: &DaemonConfig, factories: &FactoryRegistry) -> Result<(), String> {
+/// opened so that a refused start leaves the store as the previous generation wrote it: `hosts.toml`
+/// and the blob stores. Its callers read observation roots.
+fn preflight(config: &ConfigStore, daemon_config: &DaemonConfig) -> Result<(), String> {
     config.load_hosts()?;
     TieredBlobStore::from_config(config.state_dir().as_path(), &daemon_config.blob_stores)?;
-    #[cfg(unix)]
-    if let Some(drydock) = crate::runtime::DrydockComposition::read(config).await? {
-        drydock.refuse_duplicates(factories.environment_providers.iter().map(|factory| factory.descriptor().implementation).collect())?;
-    }
-    #[cfg(not(unix))]
-    let _ = factories;
     Ok(())
 }
 
@@ -83,10 +78,7 @@ pub async fn check_config(config_dir: &Path, state_dir: &Path, http_listen: Opti
     let config = ConfigStore::new(DaemonHostPath::new(config_dir), DaemonHostPath::new(state_dir));
     let settings = Settings::read(&config, http_listen).await?;
     config.load_observation_roots()?;
-    let mut discovery = DiscoveryRuntime::for_process();
-    #[cfg(unix)]
-    discovery.factories.link_vessel_agents(flotilla_drydock::agent::link());
-    with_trace_shutdown(settings.trace_provider, preflight(&config, &settings.daemon_config, &discovery.factories)).await
+    with_trace_shutdown(settings.trace_provider, async { preflight(&config, &settings.daemon_config) }).await
 }
 
 /// `http_listen` overrides `daemon.toml`'s `[http] listen`.
@@ -122,7 +114,7 @@ pub async fn run(
         #[cfg(unix)]
         discovery.factories.link_vessel_agents(flotilla_drydock::agent::link());
         let dummy_fleet = crate::dummy_fleet::install_dummy_fleet(&daemon_config, state_dir, &mut discovery)?;
-        preflight(&config, &daemon_config, &discovery.factories).await?;
+        preflight(&config, &daemon_config)?;
         let repo_root_paths = repo_roots.into_iter().map(|p| p.into_path_buf()).collect();
         let server = DaemonServer::new_with_socket_discovery_path(
             repo_root_paths,

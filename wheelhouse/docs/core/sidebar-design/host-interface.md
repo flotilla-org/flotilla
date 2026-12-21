@@ -133,13 +133,13 @@ workspace region. Each core handle has one, as each window has one core.
 |---|---|
 | `wheelhouse_overview_update(h, current, aspect, now_ms, motion)` | Each frame: the current workspace (zeroes for none), the region's width over height, the time, and 0 for a cut instead of every flight (a setting, or the system's reduce motion). A new current workspace flies from wherever the camera is. The sidebar's workspaces are read again when the snapshot's revision moves. |
 | `wheelhouse_overview_open` / `_close` / `_back` | Show the overview; open the current workspace; go back one level (a group to the overview, the overview to the workspace; 0 when already open). |
-| `wheelhouse_overview_zoom_group` / `_pick` | Fit a group (a heading's click); fly into a tile's workspace, which the host also makes current. |
+| `wheelhouse_overview_zoom_group` / `_activate(h, item_id, now_ms)` / `_pick` | Fit a group (a heading's or a closed cluster's click); open a tile's item as its sidebar row does (its node's workspace, else its primary Item Action), flying into its tile and queueing the effects for `wheelhouse_effects_take`, 0 for an id the frame doesn't draw; fly into a workspace's tile, which the host also makes current. |
 | `wheelhouse_overview_set_grid(h, packing, readable_width, region_width, now_ms)` | Each frame, before reading it: the grid's packing (`WHEELHOUSE_OVERVIEW_SHELVES`, `_TREEMAP`), the smallest width a tile is readable at (0 always fits the whole grid) and the region's width, in the same units. A current tile narrower than that with the whole grid in view zooms the overview in on it. A new packing changes the layout as a new view mode does; a new readable width goes back to the current tile from wherever the overview was scrolled, and a resize keeps the scrolling. |
 | `wheelhouse_overview_slide` / `_pan(h, dx, dy)` | Cuts: slide a row, scroll the overview (rows only down; a grid both ways, when zoomed in). Either stops a glide. |
 | `wheelhouse_overview_grab(h, group, now_ms, caught_out)` / `_drag(h, dx, dy, now_ms)` / `_release(h, now_ms)` | A press on row `group` (`WHEELHOUSE_NONE` between rows), its move since the press as shares of the region's width and height, and its end. A press catches whatever glides or springs back, where it is drawn, and says so (it isn't then a click). The first drag picks what it moves: sideways a row too long for the region, else a grid wider than it; up or down an overview taller than it. Past an end it stretches; let go, it glides on or springs back, `flying` until it stops. The host decides when a press has moved far enough to drag. |
 | `wheelhouse_overview_zoom(h, factor, at_x, at_y)` / `_fit_all(h, now_ms)` | Zoom a grid by hand: in by `factor` (below 1 out) about a point given as shares of the region (a pinch, a Cmd+scroll at the pointer), from the whole grid in view to its narrowest tile filling the region, as a cut; or the Fit all toggle, a flight out to the whole grid or back to where it starts. The frame says whether a grid is open to zoom (`zoomable`) and all in view (`fits_all`). Zoom and pan go back to where the grid starts when the overview opens, the view mode or packing changes, or the readable width changes; they are kept across resizes and workspaces coming and going. |
 | `wheelhouse_overview_set_view_mode(h, view_mode, now_ms)` / `_toggle_cluster` | Change the layout: the view mode (`WHEELHOUSE_OVERVIEW_ROWS`, `_GRID`), or collapse a cluster. Each tile moves to its new place over a moment, and the camera flies to the same place in the new scene; without motion both cut. Workspaces coming and going move the same way. |
-| `wheelhouse_overview_frame(h, now_ms)` / `_free` | `WheelhouseOverviewFrame`: the mode, whether the camera is `flying` (draw again) or the workspace is `settled` (draw it as itself), the `view` (the part of the scene shown), and the tiles, groups and cluster regions in scene units, with any stretch past an end drawn in (and said: `stretch_group`, `stretch_x`, `stretch_y`). Its text is borrowed: free it before changing the overview. |
+| `wheelhouse_overview_frame(h, now_ms)` / `_free` | `WheelhouseOverviewFrame`: the resolved visible scene. The mode, whether the camera is `flying` (draw again) or the workspace is `settled` (draw it as itself), the `view` (the part of the scene shown), a `content_version` that moves when what is drawn does and not when only the camera does, and the tiles, clusters, groups and cluster regions in scene units, with any stretch past an end drawn in (and said: `stretch_group`, `stretch_x`, `stretch_y`). Tiles, clusters and groups carry ids that hold while their subjects do; a tile its Item View (`WHEELHOUSE_ITEM_VIEW_*`); a cluster its count and attention, and a closed one nothing else: it has no tiles, and is drawn as a summary over its `bounds`. Its text is borrowed: free it before changing the overview. |
 
 ## Arrangements
 
@@ -215,6 +215,17 @@ Address).
   `wheelhouse_dock_restore` repairs a window's documents and returns them
   with dirty marks and the sidebar sections it moved
   (`wheelhouse_dock_restore_free`).
+
+## From ABI 24
+
+ABI 25 makes the overview's frame the resolved visible scene
+(wheelhouse#976). Tiles gain `item_id` and `view` (`WHEELHOUSE_ITEM_VIEW_CHIP`,
+`_CARD`, `_LIVE_PREVIEW`); groups gain `group_id`, `count` and `attention`;
+the frame gains `content_version` and `clusters` (`WheelhouseOverviewCluster`:
+`cluster_id`, its place, label, count, attention, and whether it is open,
+collapsed or current). A closed cluster's members are not in the frame.
+`wheelhouse_overview_activate` opens a tile's item through its Item Action.
+A host built against ABI 24 must be rebuilt.
 
 ## From ABI 22
 

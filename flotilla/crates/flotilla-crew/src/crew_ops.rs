@@ -3,6 +3,7 @@ use flotilla_resources::attentions::{Sender, Subject};
 use tracing::Instrument;
 
 use flotilla_agent::brief_artifact::BriefArtifactWriter;
+use flotilla_resources::convoy::engine::ConvoyEnder;
 use flotilla_resources::convoy_address::convoy_address;
 use flotilla_resources::ResumeIntent;
 use flotilla_resources::{feeder_records::FeederLaunchRequest, lifecycle_reads::LifecycleReads, vessel_records::engine_vessel};
@@ -416,6 +417,13 @@ struct ResumeSession {
     queue_until_boundary: bool,
 }
 
+/// Why the crew's terminal `session` cannot take a turn now, as its view shows it (#4795).
+fn session_waiting(session: &Result<Option<flotilla_resources::ReadResourceObject<ResourceTerminalSession>>, String>) -> Option<String> {
+    let session = session.as_ref().ok()?.as_ref()?;
+    let status = session.object.status.as_ref()?;
+    status.delivery_obstruction(status.session_id.as_deref().unwrap_or(&session.object.metadata.name))
+}
+
 /// A resume whose crew work is reopened, ready to publish.
 struct ResumeDelivery {
     session: flotilla_resources::ReadResourceObject<ResourceTerminalSession>,
@@ -468,6 +476,16 @@ impl MessageAttribution {
         Self { sender: format!("principal:{name}"), party: Party::Person(name.to_owned()), in_reply_to: None, invocation: None }
     }
 
+    /// A crew member as sender (#4967): its role in its convoy, in `project`, sending as itself.
+    pub fn seat(project: &str, convoy: &str, role: &str) -> Self {
+        Self {
+            sender: format!("seat:{project}/{convoy}/{role}"),
+            party: Party::Seat { project: project.to_owned(), convoy: convoy.to_owned(), role: role.to_owned() },
+            in_reply_to: None,
+            invocation: None,
+        }
+    }
+
     /// The producer key a resume's message is named from.
     fn resume_key(&self) -> String {
         match &self.invocation {
@@ -487,6 +505,8 @@ pub enum ConvoyResumeOutcome {
     },
     Queued {
         displaced: Option<String>,
+        /// Why the crew's terminal cannot take a turn now, when the resume could see why (#4795).
+        waiting: Option<String>,
     },
 }
 
@@ -1562,6 +1582,27 @@ impl CrewService {
         Ok(())
     }
 
+    /// Ends convoy `name` as delivered, with disposition `ended` (#4958): see
+    /// [`flotilla_resources::convoy::engine::EngineConvoys::end_delivered`].
+    pub async fn end(&self, namespace: &str, name: &str, ender: &ConvoyEnder, reason: &str) -> Result<(), String> {
+        let current = self.reads.convoys.get(namespace, name).await.map_err(|err| err.to_string())?;
+        let engine = flotilla_resources::convoy::engine::deciding(&self.convoy_engine, &current)
+            .ok_or_else(|| format!("convoy `{name}` is not held at this home"))?;
+        // A crew names the Vessel it runs in; its seat is that Vessel's workflow vessel.
+        let ender = match ender {
+            ConvoyEnder::Crew { vessel, role } => {
+                let resource = self.reads.vessels.get_read(namespace, vessel).await.map_err(|err| err.to_string())?;
+                if resource.object.spec.convoy_ref != name {
+                    return Err(format!("vessel `{vessel}` is not convoy `{name}`'s"));
+                }
+                ConvoyEnder::Crew { vessel: resource.object.spec.vessel_name.clone(), role: role.clone() }
+            }
+            operator => operator.clone(),
+        };
+        // Its checkouts' release follows its end, as a landing's does.
+        engine.end_delivered(&current, &ender, reason).await
+    }
+
     pub async fn abandon(&self, namespace: &str, name: &str, reason: &str, principal_ref: Option<&PrincipalRef>) -> Result<(), String> {
         self.abandon_convoy_internal_with_hook(namespace, name, reason, principal_ref, || async {}).await
     }
@@ -2165,6 +2206,45 @@ impl CrewService {
         self.convoy_resume_with_sender_locked(namespace, name, prompt, target, attribution, intent).await
     }
 
+    /// Sends `text` to the crew member of convoy `name` that `target` selects, from
+    /// `attribution`'s sender, as a plain message to that member's seat (#5002): a crew sends from
+    /// its own seat, a person from the role they hold in the convoy's project. It reopens no work
+    /// and displaces nothing; the seat's holder receives it as its next turn. The message is named
+    /// from `attribution`'s invocation, which a send must carry, so a repeat of the invocation is
+    /// the message already sent. Expecting a reply records the sender's half, as any send
+    /// expecting one does. Its address.
+    pub async fn send_message(
+        &self,
+        namespace: &str,
+        name: &str,
+        text: &str,
+        target: (Option<&str>, Option<&str>),
+        attribution: MessageAttribution,
+        expects_reply: bool,
+    ) -> Result<flotilla_address::Address, String> {
+        if text.trim().is_empty() {
+            return Err("a message needs text".to_string());
+        }
+        let selected = off_frame(|| self.resume_selection(namespace, name, target)).await?;
+        let project = selected.project().to_owned();
+        let seat = Party::Seat { project: project.clone(), convoy: name.to_owned(), role: selected.role.clone() };
+        let receiver = self.party_inbox(namespace, &seat, &project).await?;
+        let sender = self.party_inbox(namespace, &attribution.party, &project).await?;
+        let relation = match attribution.party {
+            Party::Person(_) => flotilla_resources::MessageRelation::Supervisor,
+            _ => flotilla_resources::MessageRelation::Peer,
+        };
+        let mut intent = Intent::new(sender, receiver, relation, text.to_owned());
+        intent.principal = attribution.party.principal();
+        if expects_reply {
+            intent.expectation = flotilla_messaging::IntentExpectation::Reply;
+        }
+        let invocation = attribution.invocation.as_deref().ok_or("a message is named from the invocation that sends it")?;
+        let record = intent_record_name(&intent, &format!("send:invocation:{invocation}"));
+        self.publish_message_intent(namespace, &record, &intent).await?;
+        flotilla_address::Address::message(&intent.inbox, &record).map_err(|error| error.to_string())
+    }
+
     /// Resumes one crew member, the message lock held. Each step is its own function and runs from
     /// this small frame: a debug build's poll frame holds every local of its function, and the
     /// publication at the end of each path routes deep (#3108).
@@ -2187,11 +2267,18 @@ impl CrewService {
             return off_frame(|| self.publish_settled_reminder(namespace, name, &selected, prompt, attribution)).await;
         }
         let session = off_frame(|| self.resume_session(namespace, name, &selected, &attribution.sender)).await?;
-        if session.queue_until_boundary {
-            return off_frame(|| self.queue_resume_until_boundary(namespace, name, &selected, prompt, attribution)).await;
-        }
-        let delivery = off_frame(|| self.reopen_crew_work(namespace, name, &selected, prompt, attribution, intent, session)).await?;
-        off_frame(|| self.deliver_resume(namespace, name, &selected, intent, delivery)).await
+        let waiting = session_waiting(&session.session);
+        let outcome = if session.queue_until_boundary {
+            off_frame(|| self.queue_resume_until_boundary(namespace, name, &selected, prompt, attribution)).await?
+        } else {
+            let delivery = off_frame(|| self.reopen_crew_work(namespace, name, &selected, prompt, attribution, intent, session)).await?;
+            off_frame(|| self.deliver_resume(namespace, name, &selected, intent, delivery)).await?
+        };
+        // #4795: a brief that waits on a terminal that cannot take it says why.
+        Ok(match outcome {
+            ConvoyResumeOutcome::Queued { displaced, .. } => ConvoyResumeOutcome::Queued { displaced, waiting },
+            other => other,
+        })
     }
 
     /// The convoy and the one crew member a resume addresses, or why there is none.
@@ -2425,7 +2512,7 @@ impl CrewService {
             .await
             .map_err(|error| error.to_string())?;
         }
-        Ok(ConvoyResumeOutcome::Queued { displaced })
+        Ok(ConvoyResumeOutcome::Queued { displaced, waiting: None })
     }
 
     /// Reopens the selected crew member's work for a resume released now, superseding its pending
@@ -2513,7 +2600,7 @@ impl CrewService {
             if let Err(error) = self.publish_message_intent(namespace, &message_name, &resume_intent).await {
                 return Err(self.restore_crew_work_after_delivery_failure(name, status, error).await);
             }
-            return Ok(ConvoyResumeOutcome::Queued { displaced });
+            return Ok(ConvoyResumeOutcome::Queued { displaced, waiting: None });
         }
         let session = session.object;
         self.reconcile_or_restore_crew_work(namespace, &session.spec.env_ref, name, status.clone()).await?;
@@ -2528,7 +2615,7 @@ impl CrewService {
         if let Err(error) = delivery_result {
             return Err(self.restore_crew_work_after_delivery_failure(name, status, error).await);
         }
-        Ok(ConvoyResumeOutcome::Queued { displaced })
+        Ok(ConvoyResumeOutcome::Queued { displaced, waiting: None })
     }
 
     pub async fn withdraw_pending_brief(&self, namespace: &str, name: &str) -> Result<Option<String>, String> {

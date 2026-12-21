@@ -507,11 +507,27 @@ typedef struct BinnacleGrid BinnacleGrid;
 // A view mode: groups as blocks of a grid.
 #define WHEELHOUSE_OVERVIEW_GRID 1
 
+// An Item View: an icon and attention, at any size.
+#define WHEELHOUSE_ITEM_VIEW_CHIP 0
+
+// An Item View: a title, status and icon.
+#define WHEELHOUSE_ITEM_VIEW_CARD 1
+
+// An Item View: the item's live workspace, drawn small.
+#define WHEELHOUSE_ITEM_VIEW_LIVE_PREVIEW 2
+
 // A grid packing: one tile size everywhere, blocks on shelves.
 #define WHEELHOUSE_OVERVIEW_SHELVES 0
 
 // A grid packing: a treemap, a rectangle per group by its tile count.
 #define WHEELHOUSE_OVERVIEW_TREEMAP 1
+
+// An entry's kind: a local workspace, a terminal, or a workflow.
+#define WHEELHOUSE_PICKER_WORKSPACE 0
+
+#define WHEELHOUSE_PICKER_TERMINAL 1
+
+#define WHEELHOUSE_PICKER_WORKFLOW 2
 
 // A node's content, new or changed: read it with wheelhouse_rich_delta_node.
 #define WHEELHOUSE_RICH_OP_UPSERT 0
@@ -980,6 +996,8 @@ typedef struct BinnacleGrid BinnacleGrid;
 #define WHEELHOUSE_INTENT_SET_WORKSPACE_MOOD 11
 
 #define WHEELHOUSE_INTENT_DISMISS_CONVOY 12
+
+#define WHEELHOUSE_INTENT_ADOPT_STARTED_CONVOY 13
 
 // How a level menu item shows: a Show filter, on or off; one of the
 // level's orders, the chosen one checked; or Reset.
@@ -1875,8 +1893,13 @@ typedef struct {
   double y1;
 } WheelhouseOverviewRect;
 
-// A workspace's tile.
+// An item of an open cluster, drawn as its Item View.
 typedef struct {
+  // Stable while its subject is: activate it with
+  // wheelhouse_overview_activate.
+  uint64_t item_id;
+  // WHEELHOUSE_ITEM_VIEW_*.
+  uint32_t view;
   WheelhouseWorkspaceId workspace_id;
   // Indexes into the frame's groups, and the group's clusters.
   size_t group;
@@ -1897,6 +1920,8 @@ typedef struct {
 } WheelhouseOverviewTile;
 
 typedef struct {
+  // Its head's item id, or max_U64 for the workspaces nothing places.
+  uint64_t group_id;
   WheelhouseText heading;
   // Where the heading goes; clicking it fits the group.
   WheelhouseOverviewRect heading_rect;
@@ -1905,6 +1930,9 @@ typedef struct {
   // 0 when the row fits).
   double slide;
   double slide_min;
+  // Its workspaces, and how many want attention.
+  size_t count;
+  size_t attention;
 } WheelhouseOverviewGroup;
 
 // What a cluster (a convoy and its vessels, say) covers: one rectangle
@@ -1915,8 +1943,30 @@ typedef struct {
   WheelhouseOverviewRect rect;
 } WheelhouseOverviewRegion;
 
+// A cluster: a closed one is drawn from these alone, over `bounds`, and
+// has no tiles; an open one's tiles are drawn in it.
+typedef struct {
+  // The item it groups by: stable while its subject is.
+  uint64_t cluster_id;
+  size_t group;
+  size_t cluster;
+  // Its slots: every workspace's place, or one when collapsed.
+  WheelhouseOverviewRect bounds;
+  WheelhouseText label;
+  // Its workspaces, and how many want attention.
+  size_t count;
+  size_t attention;
+  uint32_t open;
+  // It holds the window's current workspace.
+  uint32_t current;
+} WheelhouseOverviewCluster;
+
 // What the region shows at one moment.
 typedef struct {
+  // Changes when what is drawn does (items, their text and views, the
+  // layout), not when only the camera moves or a change of layout
+  // animates.
+  uint64_t content_version;
   // WHEELHOUSE_OVERVIEW_WORKSPACE, _OVERVIEW or _GROUP.
   uint32_t mode;
   // The fitted group's index, for WHEELHOUSE_OVERVIEW_GROUP; else
@@ -1944,6 +1994,8 @@ typedef struct {
   size_t group_count;
   const WheelhouseOverviewRegion *regions;
   size_t region_count;
+  const WheelhouseOverviewCluster *clusters;
+  size_t cluster_count;
   // A drag or glide past an end, already drawn into `view` (the whole
   // overview) or into one row's tiles, labels, regions and bounds
   // (`stretch_group`; WHEELHOUSE_NONE for the whole overview). In scene
@@ -1958,6 +2010,37 @@ typedef struct {
   uint32_t zoomable;
   uint32_t fits_all;
 } WheelhouseOverviewFrame;
+
+// One entry of the picker's dropdown.
+typedef struct {
+  // WHEELHOUSE_PICKER_*.
+  uint32_t kind;
+  WheelhouseText label;
+  WheelhouseText detail;
+} WheelhousePickerEntry;
+
+// A workflow start's choices; an empty text leaves one to the project's
+// dispatch.
+typedef struct {
+  WheelhouseText agent;
+  WheelhouseText placement;
+  WheelhouseText surface;
+} WheelhousePickerChoices;
+
+// A workflow's Start from the picker in `workspace_id`.
+typedef struct {
+  WheelhouseWorkspaceId workspace_id;
+  // A workflow entry.
+  size_t entry;
+  // The first message, the crew's brief.
+  WheelhouseText brief;
+  // Empty: flotilla takes the brief cut short.
+  WheelhouseText title;
+  WheelhousePickerChoices choices;
+  // Called (if not NULL) from another thread when flotilla refuses the
+  // start, so the host asks again.
+  void (*wake)(void);
+} WheelhousePickerStart;
 
 // A node's Container role, kind and status, and a Tool Run's summary, as a
 // delta's node has them.
@@ -2492,7 +2575,8 @@ typedef struct {
 // `project` (its home; empty: none); CLOSE_WORKSPACE `workspace_id` and
 // `keep`; SET_WORKSPACE_HOME `workspace_id` and either `group` when
 // `has_group` (it lives there, with no project) or `project` (empty: none,
-// leaving its group). RENAME_WORKSPACE and SET_WORKSPACE_MOOD read
+// leaving its group). ADOPT_STARTED_CONVOY reads `workspace_id`, a
+// picker's that started a convoy. RENAME_WORKSPACE and SET_WORKSPACE_MOOD read
 // `workspace_id`, and `value`, the name or the mood's theme code name,
 // when `has_value` (none drops the user's).
 typedef struct {
@@ -3601,12 +3685,16 @@ uint32_t wheelhouse_overview_zoom_group(WheelhouseCore *h,
                                         double now_ms,
                                         char **error_out);
 
-// Open a tile's workspace: the camera flies into it. The host also makes it
-// the window's current workspace, which the next update confirms.
-uint32_t wheelhouse_overview_pick(WheelhouseCore *h,
-                                  WheelhouseWorkspaceId workspace,
-                                  double now_ms,
-                                  char **error_out);
+// Open item `item_id` (a tile's) as its sidebar row does: its node's
+// workspace when it has one, else its subject's primary Item Action,
+// which may find or make one (wheelhouse#974). A tile with a workspace
+// flies the camera into it. The effects are queued for
+// wheelhouse_effects_take, as a dispatch's are. 0 when no drawn item has
+// that id, and on an error.
+uint32_t wheelhouse_overview_activate(WheelhouseCore *h,
+                                      uint64_t item_id,
+                                      double now_ms,
+                                      char **error_out);
 
 // Rows: slide group `group`'s row by `by` scene units (negative shows what
 // is further right), within its range.
@@ -3701,6 +3789,66 @@ WheelhouseOverviewFrame *wheelhouse_overview_frame(WheelhouseCore *h,
                                                    char **error_out);
 
 void wheelhouse_overview_frame_free(WheelhouseOverviewFrame *frame);
+
+// How many entries the dropdown has.
+size_t wheelhouse_picker_entry_count(void);
+
+// Entry `index`, its texts static; 0 past the last.
+uint32_t wheelhouse_picker_entry(size_t index, WheelhousePickerEntry *out);
+
+// The entry the picker in `workspace` opens on: the kind last started
+// from its home, else its home's first-time kind. 0 on error.
+size_t wheelhouse_picker_opening_entry(WheelhouseCore *h,
+                                       WheelhouseWorkspaceId workspace,
+                                       char **error_out);
+
+// The project a start from the picker in `workspace` goes to: its home's,
+// else `fleet`. Borrowed until the next picker call.
+uint32_t wheelhouse_picker_project(WheelhouseCore *h,
+                                   WheelhouseWorkspaceId workspace,
+                                   WheelhouseText *out,
+                                   char **error_out);
+
+// The choices workflow entry `entry` opens with in the picker in
+// `workspace`: its last ones in that project. Borrowed until the next
+// picker call.
+uint32_t wheelhouse_picker_choices(WheelhouseCore *h,
+                                   WheelhouseWorkspaceId workspace,
+                                   size_t entry,
+                                   WheelhousePickerChoices *out,
+                                   char **error_out);
+
+// Remembers that the picker in `workspace` started local entry `entry`.
+uint32_t wheelhouse_picker_started_local(WheelhouseCore *h,
+                                         WheelhouseWorkspaceId workspace,
+                                         size_t entry,
+                                         char **error_out);
+
+// Start a convoy from the picker (Intent::StartConvoy), running `flotilla
+// convoy start`: WHEELHOUSE_INTENT_ACCEPTED, _REFUSED (no message, or not
+// a picker's workspace) or _INVALID.
+uint32_t wheelhouse_picker_start_convoy(WheelhouseCore *h,
+                                        const WheelhousePickerStart *start,
+                                        uint64_t *request_out,
+                                        char **error_out);
+
+// 1 once flotilla publishes the convoy the picker in `workspace` started,
+// so WHEELHOUSE_INTENT_ADOPT_STARTED_CONVOY would hand the workspace on.
+// Cheap enough to ask each frame the picker waits.
+uint32_t wheelhouse_picker_started_published(WheelhouseCore *h, WheelhouseWorkspaceId workspace);
+
+// The address of the convoy the picker in `workspace` started, while it
+// waits for it; 0 for none. Borrowed until the core next changes.
+uint32_t wheelhouse_picker_started_convoy(WheelhouseCore *h,
+                                          WheelhouseWorkspaceId workspace,
+                                          WheelhouseText *out);
+
+// Why flotilla refused the last start the picker in `workspace` made,
+// borrowed until the next call; 0 if it didn't. Asked each frame a picker
+// shows: it allocates nothing.
+uint32_t wheelhouse_picker_start_refusal(WheelhouseCore *h,
+                                         WheelhouseWorkspaceId workspace,
+                                         WheelhouseText *out);
 
 // Open UTF-8 markdown under 4 GiB; free it with wheelhouse_rich_text_free.
 // NULL with an error on invalid input (a NULL pointer with a length, or 4

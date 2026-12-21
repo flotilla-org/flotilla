@@ -18,7 +18,7 @@ fn project(parent: Option<&str>) -> ProjectSpec {
 }
 
 fn designation(project: &str) -> FleetDesignationSpec {
-    FleetDesignationSpec { fleet: None, project: project.into(), image_cache: None }
+    FleetDesignationSpec { fleet: None, project: project.into(), image_cache: None, homes: Vec::new(), people: Vec::new() }
 }
 
 fn sources(engine: &EngineReads) -> CascadeCatalog {

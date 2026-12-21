@@ -82,7 +82,11 @@ mod tests {
         projects.apply(NS, ApplyMeta::named("fleet"), fleet).await.expect("fleet");
         engine
             .keyed::<FleetDesignation>()
-            .apply(NS, ApplyMeta::named("fleet"), FleetDesignationSpec { fleet: None, project: "fleet".into(), image_cache: None })
+            .apply(
+                NS,
+                ApplyMeta::named("fleet"),
+                FleetDesignationSpec { fleet: None, project: "fleet".into(), image_cache: None, homes: Vec::new(), people: Vec::new() },
+            )
             .await
             .expect("designation");
         let mut child = ProjectSpec::builder().display_name("Child".into()).build();

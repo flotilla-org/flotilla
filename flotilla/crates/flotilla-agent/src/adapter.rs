@@ -33,6 +33,7 @@ const BUILTIN_INTERACTIVE_SESSION_BRIEF_TEMPLATE: &str = include_str!("adapter/t
 const BUILTIN_DIFF_REVIEW_BRIEF_TEMPLATE: &str = include_str!("adapter/templates/diff-review.md");
 const BUILTIN_SHEPHERD_BRIEF_TEMPLATE: &str = include_str!("adapter/templates/shepherd.md");
 const BUILTIN_TASK_BRIEF_TEMPLATE: &str = include_str!("adapter/templates/task.md");
+const BUILTIN_CONVERSATION_BRIEF_TEMPLATE: &str = include_str!("adapter/templates/conversation.md");
 const BUILTIN_FORK_STANCE_BRIEF_LAYER: &str = include_str!("adapter/templates/fork-stance.md");
 const BRIEF_TEMPLATE_DIR: &str = "brief-templates";
 
@@ -133,6 +134,7 @@ impl CrewBriefTemplateResolver {
             "diff-review" => "diff-review.md",
             "shepherd" => "shepherd.md",
             "task" => "task.md",
+            "conversation" => "conversation.md",
             other => other,
         };
         let mut overrides = Vec::new();
@@ -329,6 +331,8 @@ fn render_crew_brief_template(options: &CrewBriefRenderOptions, context: &CrewBr
         .map_err(|err| format!("load built-in shepherd brief template: {err}"))?;
     env.add_template(BUILTIN_TASK_BRIEF_TEMPLATE_NAME, BUILTIN_TASK_BRIEF_TEMPLATE)
         .map_err(|err| format!("load built-in task brief template: {err}"))?;
+    env.add_template(BUILTIN_CONVERSATION_BRIEF_TEMPLATE_NAME, BUILTIN_CONVERSATION_BRIEF_TEMPLATE)
+        .map_err(|err| format!("load built-in conversation brief template: {err}"))?;
     let mut skip_overrides = 0;
     let mut current_template = match options.template.as_str() {
         DEFAULT_CREW_BRIEF_TEMPLATE => BUILTIN_CREW_BRIEF_TEMPLATE_NAME.to_string(),
@@ -336,6 +340,7 @@ fn render_crew_brief_template(options: &CrewBriefRenderOptions, context: &CrewBr
         "diff-review" | "diff-review.md" => BUILTIN_DIFF_REVIEW_BRIEF_TEMPLATE_NAME.to_string(),
         "shepherd" | "shepherd.md" => BUILTIN_SHEPHERD_BRIEF_TEMPLATE_NAME.to_string(),
         "task" | "task.md" => BUILTIN_TASK_BRIEF_TEMPLATE_NAME.to_string(),
+        "conversation" | "conversation.md" => BUILTIN_CONVERSATION_BRIEF_TEMPLATE_NAME.to_string(),
         custom if !options.overrides.is_empty() => {
             let first = &options.overrides[0];
             if is_block_only_override(&first.source) {
@@ -379,6 +384,7 @@ const BUILTIN_INTERACTIVE_SESSION_BRIEF_TEMPLATE_NAME: &str = "builtin/interacti
 const BUILTIN_DIFF_REVIEW_BRIEF_TEMPLATE_NAME: &str = "builtin/diff-review.md";
 const BUILTIN_SHEPHERD_BRIEF_TEMPLATE_NAME: &str = "builtin/shepherd.md";
 const BUILTIN_TASK_BRIEF_TEMPLATE_NAME: &str = "builtin/task.md";
+const BUILTIN_CONVERSATION_BRIEF_TEMPLATE_NAME: &str = "builtin/conversation.md";
 
 fn layered_override_source(parent: &str, source: &str) -> String {
     if !is_block_only_override(source) {
@@ -737,6 +743,8 @@ pub trait AgentAdapter: Send + Sync {
 }
 
 const CLAUDE_PROJECT_DIR_NAME_ENV: &str = "CLAUDE_CODE_PROJECT_DIR_NAME";
+/// Claude Code's documented switch for its session quality survey (#4795).
+const CLAUDE_DISABLE_FEEDBACK_SURVEY_ENV: &str = "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY";
 
 /// The longest project directory name Claude Code takes from `CLAUDE_CODE_PROJECT_DIR_NAME`; it
 /// ignores a value longer than this, or with any character outside `[A-Za-z0-9_-]`.
@@ -1013,6 +1021,11 @@ impl AgentAdapter for CliAgentAdapter {
         if claude {
             env.retain(|(name, _)| name != "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION");
             env.push(("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION".to_string(), "false".to_string()));
+            // #4795: the "How is Claude doing this session?" survey redraws the frame under the
+            // composer, so the guarded send's composer selector stops matching until a person
+            // answers it. Documented off switch: https://code.claude.com/docs/en/env-vars
+            env.retain(|(name, _)| name != CLAUDE_DISABLE_FEEDBACK_SURVEY_ENV);
+            env.push((CLAUDE_DISABLE_FEEDBACK_SURVEY_ENV.to_string(), "1".to_string()));
             // The default transcript directory encodes the cwd, which differs between
             // vessels; the crew id is the same wherever the crew's transcript is restored. A
             // new thread is written under its launch's crew id; a resumed one is read where the
@@ -2797,6 +2810,7 @@ mod tests {
 
         let invocation_environment = vec![
             ("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION".to_string(), "true".to_string()),
+            ("CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY".to_string(), "0".to_string()),
             ("FLOTILLA_ENVIRONMENT_ID".to_string(), "contained-claude".to_string()),
             ("FLOTILLA_CREW_ID".to_string(), "crew-7".to_string()),
         ]
@@ -2837,6 +2851,12 @@ mod tests {
         assert_eq!(
             plan.env.iter().filter(|(name, _)| name == "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION").collect::<Vec<_>>(),
             vec![&("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION".to_string(), "false".to_string())]
+        );
+        // #4795: the launch environment turns the session quality survey off, over a conflicting
+        // supplied value, so it never covers the composer a turn is typed into.
+        assert_eq!(
+            plan.env.iter().filter(|(name, _)| name == "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY").collect::<Vec<_>>(),
+            vec![&("CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY".to_string(), "1".to_string())]
         );
         assert_eq!(settings["skipDangerousModePermissionPrompt"], true);
         assert_eq!(settings["cleanupPeriodDays"], 3650);

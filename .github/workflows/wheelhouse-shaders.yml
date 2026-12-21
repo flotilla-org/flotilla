@@ -42,7 +42,6 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       selected: ${{ steps.gate.outputs.selected }}
-      packages: ${{ steps.gate.outputs.packages }}
     defaults:
       run:
         working-directory: .

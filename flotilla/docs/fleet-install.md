@@ -125,7 +125,7 @@ Each platform's `manifest.json` and its `generation.json` platform entry record
 `path, sha256, size` lines, and the number of files. The components are
 `flotilla` (flotilla, flotillad, flotilla-vessel, flotilla-tui and
 flotilla-table, which must match), `tender`, `cleat` (with libghostty-vt and its
-terminfo), `drydock-agent`, `drydock-host` (with the TypeScript host's tree),
+terminfo), `drydock-agent`, `drydockd`, `drydock-host` (with the TypeScript host's tree),
 `skills`, `codex-home`, `guest-tools`, `installer` (install.sh, the validator and
 the canary) and `other`. A validator refuses a release whose recorded components
 disagree with its files; one without them (any generation built before the
@@ -137,7 +137,8 @@ An install compares the incoming release's components with the current one's:
   release's, after each is hashed again and its mode matches; nothing is
   extracted twice into the store;
 - at activation on Linux, an unchanged `tender` is left running
-  (`systemctl --user start tender.service` instead of a restart);
+  (`systemctl --user start tender.service` instead of a restart), and so is
+  drydockd when neither `drydockd` nor `drydock-host` changed;
 - the activation prints `fleet-install: components changed: ...; unchanged: ...;
   skipped: ...` and both steps append a line to
   `~/.config/flotilla/fleet-components.log` (time, `stage` or `activate`, the two
@@ -200,7 +201,7 @@ allowlisted sibling whose crate has landed:
 | Sibling | `flotilla` command | Status |
 | --- | --- | --- |
 | `flotilla-table` | `flotilla table` | shipped |
-| `flotilla-mcp` | `flotilla mcp` | joins the allowlist with #4201 |
+| `flotilla-mcp` | `flotilla mcp` | shipped on hosts; vessels follow (#5022) |
 | `flotilla-tui` | `flotilla` with no subcommand, `flotilla view` (and the hidden `flotilla tui` the checks below run) | shipped |
 
 The candidate build reads the allowlist from that file, builds the siblings with
@@ -262,13 +263,72 @@ sessions in no vessel is published under that instance's own scope, `tender/<fin
 plus `cleat/<home>/<daemon>`, where the home is the node id of the daemon running them. The
 `terminal_session` table names each session's publication: a vessel's scope and name, or for
 a session in no vessel the name alone, whose scope a viewer reads from the home's front door
-(`flotilla/http/<home>`) Binding, which that same instance publishes. A viewer reaches the daemon at that Binding's path
+(`flotilla/http/<fleet>/<home>`) Binding, which that same instance publishes. A viewer reaches the daemon at that Binding's path
 (`tender path <scope> <name>`). Only Trusted Group members are admitted, so pair the
 flotillad account's instance with the person's machines once, as above, running
 `tender trust pair` as the account flotillad runs as (for a service account, for example
 `sudo -u <account> tender trust pair …`). While flotillad finds no Tender instance it
 publishes nothing, the host reports a `Tender` condition saying why, and vessels still open
 with `flotilla attach`.
+
+## drydock daemon
+
+drydockd runs as its own service beside flotillad, under the same account, on every
+Linux host; flotillad drives it as a client over drydock's API. The candidate carries
+`bin/drydockd`, built from this tree's `drydock/crates/drydock`; candidate production
+refuses a bundle without it, while a generation built before it shipped (whose flotillad
+embeds drydock) still validates as a rollback target. `fleet-install` writes two systemd
+user units:
+
+- `drydockd.socket` holds drydock's API socket, `~/.config/drydock/run/drydock.sock`.
+  systemd keeps it across drydockd restarts, so flotillad's connections wait for the next
+  drydockd instead of failing.
+- `drydockd.service` runs `current/bin/drydockd` on `~/.config/drydock/drydock.toml`. It is
+  `Type=notify`: a start returns once drydockd serves. `systemctl --user reload
+  drydockd.service` makes drydockd read its configuration again; a configuration it
+  refuses leaves the old one serving. Its provider hosts and the agent it pushes into
+  vessels are found through `current`, so a drydockd left running across rolls spawns the
+  current generation's identical companions.
+
+Both units are conditioned on drydock's configuration: a host without one runs no
+drydockd, and flotillad drives none unless `daemon.toml` names it under `[drydock]`. No
+configuration is made for a host that does not declare one. Such a host is stated as running
+without drydockd rather than skipped silently: the install prints `fleet-install: drydockd:
+none; this host runs without drydockd (it has no …/drydock.toml)`, `fleet-install status`
+prints the same line (or `drydockd: configured by …` on a host that has one), and the roll's
+components line records `drydockd-unconfigured` among what it skipped. Nothing starts
+drydockd's units there; they stay enabled, so a configuration added later runs at the next
+install.
+Neither unit binds flotillad's: an activation restarts flotillad (every build embeds its
+commit), then restarts drydockd only when its `drydockd` or `drydock-host` component
+changed, and otherwise only starts it. A drydockd that does not start is reported as
+`UNHEALTHY` and never rolls flotillad's generation back. Before any switch, the candidate's
+`drydockd --config … --check` reads the configuration drydockd will serve, and the install
+stops if it refuses it. macOS hosts carry `bin/drydockd` but run no drydockd service yet.
+
+A host whose flotillad embedded drydock keeps that configuration in
+`~/.config/flotilla/drydock.toml`. The first activation of a generation with drydockd moves
+it:
+
+- drydock's part (everything but `[flotilla]`, with `[provider.*]` spelt `[providers.*]`)
+  becomes `~/.config/drydock/drydock.toml`, unless that file exists; one that differs
+  stops the install;
+- `daemon.toml` gains a `[drydock]` table naming the standalone drydockd's socket with the
+  old `[flotilla] publication`, the other drydockds it named and the instances' `lab_reach`
+  and `capture`, unless it already has one;
+- the embedded drydockd's keys and exposure records, under
+  `~/.local/state/flotilla/drydock/keys`, are copied to `~/.config/drydock/run/keys`;
+- the original is kept as `drydock.toml.before-drydockd`, and `drydock.toml` is rewritten to
+  configure no providers and to name the standalone drydockd by its socket and publication.
+
+Each step is skipped once done, so rolling forward again moves nothing. Rolling back to a
+generation built before drydockd leaves drydockd's units and process alone: the older
+flotillad reads the rewritten `drydock.toml`, embeds no drydockd, and drives the standalone
+one through its socket, so the two never contend for the socket or the keys. An older
+flotillad needs a publication to name a drydockd; where the embedded configuration had none,
+after such a rollback it drives no drydockd until the host rolls forward again. If drydockd
+stops while an older generation is current, its unit cannot start it again until a
+generation with `bin/drydockd` is current.
 
 ## Stable Darwin executables
 
@@ -324,7 +384,7 @@ space, then retry the installer.
 Beside the store validation, and while the old daemon still runs, the
 candidate reads this host's configuration as its start would:
 `flotillad --config-dir … --state-dir … --check-config` loads `daemon.toml`,
-`hosts.toml`, the blob stores and `drydock.toml`, and asks each drydockd it names
+`hosts.toml` and the blob stores, and asks each drydockd `daemon.toml` names
 for its providers, without opening the store or binding a socket. It exits 1 with
 the error the start would print (a drydock instance named like a built-in
 environment provider, `docker` or `host-direct`, say), and the install stops

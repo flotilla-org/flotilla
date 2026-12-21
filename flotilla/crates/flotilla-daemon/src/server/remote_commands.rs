@@ -28,6 +28,7 @@ fn command_action_name(command: &Command) -> &'static str {
         CommandAction::ConvoyUnlink { .. } => "convoy_unlink",
         CommandAction::ConvoyRename { .. } => "convoy_rename",
         CommandAction::ConvoyAbandon { .. } => "convoy_abandon",
+        CommandAction::ConvoyEnd { .. } => "convoy_end",
         CommandAction::ConvoyRebind { .. } => "convoy_rebind",
         CommandAction::ConvoyResume { .. } => "convoy_resume",
         CommandAction::CrewPromise { .. } => "crew_promise",
@@ -49,6 +50,7 @@ fn command_subject(action: &CommandAction) -> String {
         | CommandAction::ConvoyUnlink { namespace, name, .. }
         | CommandAction::ConvoyRename { namespace, name, .. }
         | CommandAction::ConvoyAbandon { namespace, name, .. }
+        | CommandAction::ConvoyEnd { namespace, name, .. }
         | CommandAction::ConvoyRebind { namespace, name, .. }
         | CommandAction::ConvoyResume { namespace, name, .. } => {
             format!("convoy:{}/{}", namespace.as_deref().unwrap_or("default"), name)
@@ -469,6 +471,11 @@ impl RemoteCommandRouter {
     pub(super) async fn run_here(&self, mut command: Command, caller: CommandCaller) -> Result<CommandValue, String> {
         if let Err(refused) = self.here(&mut command).await {
             return Ok(CommandValue::Error { message: refused.message });
+        }
+        // A query answers at once, as the request route answers one; it records nothing of its
+        // caller, whom the verb route checked against its subject.
+        if command.action.is_query() {
+            return self.daemon.execute_query(command, uuid::Uuid::new_v4()).await;
         }
         // Captured before dispatch: the command may finish before its id is known.
         let completion = self.daemon.capture_completion();

@@ -42,12 +42,12 @@ use flotilla_engine_messages::{
     ports::HeldLaunch,
     sweep::{held_turns_superseded, OpenMessages, TurnHolds},
     view::turn_header,
-    MessagePrimitives,
+    MessagePrimitives, Unregistered,
 };
 use flotilla_inbox::{InboxBackend, Rules};
 use flotilla_messaging::TurnHeader;
 use flotilla_protocol::LifecycleReading;
-use flotilla_resources::{lifecycle_reads::ChangeCursor, VESSEL_REF_LABEL};
+use flotilla_resources::lifecycle_reads::ChangeCursor;
 use flotilla_schema::Timestamp;
 use flotilla_state_machines::{
     machines::{
@@ -95,6 +95,8 @@ struct Holder {
 struct Deferral {
     attempts: u32,
     until: Option<tokio::time::Instant>,
+    /// The launch whose observation shows the refusals (#4795), once one was refused untyped.
+    refused: Option<String>,
 }
 
 /// What collecting finished turns found.
@@ -462,11 +464,50 @@ impl MessageDelivery {
 
     /// Defers session `key`'s next turn: its turn was refused untyped, or failed.
     fn defer(&mut self, key: &str, why: &str) {
-        let deferral = self.deferred.entry(key.to_owned()).or_insert(Deferral { attempts: 0, until: None });
+        let deferral = self.deferred.entry(key.to_owned()).or_insert(Deferral { attempts: 0, until: None, refused: None });
         deferral.attempts = deferral.attempts.saturating_add(1);
         let wait = REFUSED.delay(deferral.attempts);
         deferral.until = Some(tokio::time::Instant::now() + wait);
         debug!(session = %key, attempts = deferral.attempts, ?wait, %why, "a session's turn was not typed; it is offered again after a wait");
+    }
+
+    /// Session `key`'s turn was refused untyped (#4795): deferred as any refusal is, and shown on
+    /// launch `launch`'s observation, so explain, the resume's answer and the crew's attention say
+    /// why its messages wait. A row of refusals long enough to need a person is logged once.
+    fn refuse(&mut self, key: &str, launch: &str, why: &str) {
+        self.defer(key, why);
+        if let Some(deferral) = self.deferred.get_mut(key) {
+            deferral.refused = Some(launch.to_owned());
+        }
+        let reads = self.state.daemon.lifecycle_reads();
+        let terminals = match reads.terminals() {
+            Ok(terminals) => terminals,
+            Err(error) => {
+                debug!(%error, "a refused turn cannot be shown without the terminal sessions");
+                return;
+            }
+        };
+        let now = self.state.daemon.clock().now();
+        let mut refusals = None;
+        terminals.observations().update(launch, |observation| {
+            let next = flotilla_resources::DeliveryRefusals::after(observation.delivery_refusals.as_ref(), now, why);
+            refusals = Some(next.clone());
+            observation.delivery_refusals = Some(next);
+        });
+        if let Some(refusals) = refusals.filter(|refusals| refusals.attempts == flotilla_resources::DeliveryRefusals::ATTENTION_AFTER) {
+            warn!(
+                session = %key, %launch, attempts = refusals.attempts, since = %refusals.since, reason = %refusals.reason,
+                "every turn offered this session is refused untyped; its crew needs a person to clear the screen"
+            );
+        }
+    }
+
+    /// Launch `launch` took a turn, or no longer holds one to take: its refusals are no longer shown.
+    fn clear_refusals(&self, launch: &str) {
+        let reads = self.state.daemon.lifecycle_reads();
+        if let Ok(terminals) = reads.terminals() {
+            terminals.observations().amend(launch, |observation| observation.delivery_refusals = None);
+        }
     }
 
     /// The steps `causes` and a passed deadline (`timed`) give work to.
@@ -620,48 +661,27 @@ impl MessageDelivery {
             }
             let Some(holder) = self.routing.holders().get(name) else { continue };
             // One AgentSession per agent's launch, the one it declares (#3108, #4438).
-            let Some(agent_session) = holder.launch.agent_session() else {
-                debug!(session = %holder.launch.session(), "a live session's launch declares no agent session");
-                continue;
-            };
-            let consumer = if self.primitives.registered(agent_session) {
-                self.primitives.consumer(agent_session)
-            } else {
-                let reads = self.state.daemon.lifecycle_reads();
-                let (vessel, role) = match &holder.launch {
-                    HeldLaunch::Terminal { terminal, .. } => {
-                        (terminal.metadata.labels.get(VESSEL_REF_LABEL).cloned(), terminal.spec.role.clone())
+            let consumer =
+                match self.primitives.register_held(&holder.launch, now).instrument(info_span!("message_delivery.register")).await {
+                    Ok(consumer) => consumer,
+                    Err(Unregistered::NoAgentSession) => {
+                        debug!(session = %holder.launch.session(), "a live session's launch declares no agent session");
+                        continue;
                     }
-                    HeldLaunch::Feeder(launch) => (Some(launch.vessel.clone()), launch.role().unwrap_or_default().to_owned()),
-                };
-                // A store read: off the async workers.
-                let sessions = Arc::clone(self.primitives.sessions());
-                let request = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
-                    sessions.crew_request(reads.as_ref(), vessel.as_deref(), &role)
-                }))
-                .await
-                .map_err(|error| error.to_string())
-                .and_then(|request| request);
-                let request = match request {
-                    Ok(request) => request,
-                    Err(error) => {
+                    Err(Unregistered::NotYet(error)) => {
                         // Only this holder waits for its vessel; it is routed again at the next refresh.
-                        warn!(session = %agent_session, %error, "a held launch's AgentSession cannot be created yet");
+                        warn!(session = %holder.launch.session(), %error, "a held launch's AgentSession cannot be created yet");
                         self.routing.retry(name);
                         continue;
                     }
-                };
-                match self.primitives.register(agent_session, request, now).instrument(info_span!("message_delivery.register")).await {
-                    Ok(consumer) => consumer,
-                    Err(error) => {
+                    Err(Unregistered::Failed(error)) => {
                         // These are routed again at the next refresh, which registers them then.
                         for name in &changed[index..] {
                             self.routing.retry(name);
                         }
                         return Err(error);
                     }
-                }
-            };
+                };
             for inbox in &holder.inboxes {
                 self.inbox_holders.entry(inbox.clone()).or_default().insert(name.clone());
             }
@@ -785,10 +805,12 @@ impl MessageDelivery {
             };
             collected.unheld |= !self.holders.values().any(|holder| holder.consumer.id == turn.consumer.id);
             match &outcome {
-                Ok(TerminalDeliveryOutcome::Deferred(why)) => self.defer(&session, why),
+                Ok(TerminalDeliveryOutcome::Deferred(why)) => self.refuse(&session, &turn.consumer.id, why),
                 Err(error) => self.defer(&session, error),
                 Ok(_) => {
-                    self.deferred.remove(&session);
+                    if let Some(launch) = self.deferred.remove(&session).and_then(|deferral| deferral.refused) {
+                        self.clear_refusals(&launch);
+                    }
                     collected.settled = true;
                 }
             }
@@ -849,7 +871,15 @@ impl MessageDelivery {
         self.state.daemon.reached().at_least(&self.written.tokens()).await;
         // A session no longer held has no turn to retry.
         let held: BTreeSet<&str> = self.holders.values().map(|holder| holder.launch.delivery_key()).collect();
-        self.deferred.retain(|key, _| held.contains(key.as_str()));
+        let mut released = Vec::new();
+        self.deferred.retain(|key, deferral| {
+            let keep = held.contains(key.as_str());
+            if !keep {
+                released.extend(deferral.refused.take());
+            }
+            keep
+        });
+        released.iter().for_each(|launch| self.clear_refusals(launch));
         async {
             let due: BTreeSet<&String> = self.open.pending_inboxes().filter_map(|inbox| self.inbox_holders.get(inbox)).flatten().collect();
             let due: Vec<&Holder> = due

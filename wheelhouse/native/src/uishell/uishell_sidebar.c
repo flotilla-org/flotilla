@@ -2083,10 +2083,10 @@ uishell_sidebar_init(RD_WindowState *ws)
     state->initialized = 1;
     char *error = 0;
     // A host requires exactly the ABI it was built against.
-    if(wheelhouse_abi_version() != 24)
+    if(wheelhouse_abi_version() != 25)
     {
       Temp scratch = scratch_begin(0, 0);
-      uishell_sidebar_set_error(state, push_str8f(scratch.arena, "Core ABI 24 is required; this library has ABI %u",
+      uishell_sidebar_set_error(state, push_str8f(scratch.arena, "Core ABI 25 is required; this library has ABI %u",
         (U32)wheelhouse_abi_version()));
       scratch_end(scratch);
       return state;
@@ -5350,17 +5350,18 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
               ui_signal_from_box(chip_area);
             }
             // A group header's + follows it, shown while hovered (as the
-            // Claude app's groups do), and names a new workspace in the
-            // group's footer.
+            // Claude app's groups do), and opens the picker in the group.
             B32 local_header = project && str8_match(kind, str8_lit(".group"), 0);
             B32 project_header = project && str8_match(kind, str8_lit("project"), 0);
             if((local_header || project_header) && contains_2f32(r.row->rect, ui_mouse()) && !rd_drag_is_active() && !r.renaming)
             {
               UI_Signal add = uishell_sidebar_header_button(str8_lit("+"), push_str8f(scratch.arena, "header_add_%S", node_key), 0, 1,
-                str8_lit("New workspace"), project_header ? str8_lit("In this project") : str8_lit("In this group"));
+                str8_lit("New…"), project_header ? str8_lit("In this project") : str8_lit("In this group"));
               if(ui_clicked(add))
               {
-                uishell_sidebar_make_begin(state, push_str8f(scratch.arena, "workspace_%S", node_key), 0);
+                String8 home = uishell_sidebar_string(node.entity.id);
+                UIShell_LocalGroup *group = local_header ? uishell_sidebar_local_group(split->owner_cfg, home) : 0;
+                uishell_picker_open(split->owner_cfg, group ? group->id : str8_zero(), project_header ? home : str8_zero());
                 if(node.collapsed) { action = uishell_sidebar_toggle_intent(node); }
               }
             }

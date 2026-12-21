@@ -1950,7 +1950,10 @@ wm_get_events(Arena *arena, B32 wait)
   B32 bounded = wait && timeout_us != max_U64;
   U64 wait_until_us = bounded ? now_time_us() + timeout_us : 0;
   // A wait that only dropped still moves goes back to waiting, with what is
-  // left of its bound: returning would build a frame.
+  // left of its bound: returning would build a frame. So does a timed wait
+  // that ends before its bound with nothing dispatched: Windows can end one
+  // early (by up to 1.4 ms on CI runners), and returning then builds the frame
+  // due at the deadline before it, and again at it (#5016).
   for(B32 waiting = 1; waiting;)
   {
     U64 dispatched = 0;
@@ -1978,7 +1981,8 @@ wm_get_events(Arena *arena, B32 wait)
         }
       }
     }
-    waiting = wait && dispatched != 0 && dispatched == w32_wm_still_moves && w32_wm_event_list.count == 0;
+    B32 early = bounded && dispatched == 0 && now_time_us() < wait_until_us;
+    waiting = wait && (dispatched != 0 || early) && dispatched == w32_wm_still_moves && w32_wm_event_list.count == 0;
   }
   return w32_wm_event_list;
 }

@@ -169,8 +169,8 @@ async fn a_reap_ends_a_convoy_whose_checkout_is_live() {
 }
 
 #[tokio::test]
-async fn foreign_statusless_generation_at_ensure_address_blocks_admission_without_labels() {
-    ensure_scenarios::foreign_statusless_generation_at_ensure_address_blocks_admission_without_labels(&Controller).await;
+async fn foreign_generation_at_ensure_address_is_adopted() {
+    ensure_scenarios::foreign_generation_at_ensure_address_is_adopted(&Controller).await;
 }
 
 #[tokio::test]

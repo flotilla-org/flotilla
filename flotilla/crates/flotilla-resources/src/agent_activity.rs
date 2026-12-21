@@ -308,6 +308,11 @@ pub fn crew_attention(status: Option<&TerminalSessionStatus>, agent: Option<&Age
     if status.delivery_unconfirmed_since.is_some() {
         return Some(CrewAttention::DeliveryUnconfirmed);
     }
+    // #4795: a terminal that keeps refusing every turn offered it needs a person to clear its
+    // screen, as an input prompt does.
+    if status.delivery_refusals.as_ref().is_some_and(crate::DeliveryRefusals::need_attention) {
+        return Some(CrewAttention::NeedsInput);
+    }
     match status.idle_obstruction() {
         Some(ScreenObstruction::ComposerText { .. }) => return Some(CrewAttention::IdleComposerText),
         Some(ScreenObstruction::ScrolledBack) => return Some(CrewAttention::IdleScrolledBack),

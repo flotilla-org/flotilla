@@ -4993,6 +4993,27 @@ impl ControllerState {
         )
     }
 
+    /// The command that renames a convoy at its home (`convoy.rename`,
+    /// flotilla#4959); an empty title removes its title. None for any other
+    /// subject, or one whose home isn't known.
+    pub fn convoy_rename(&self, subject: &EntityRef, title: &str) -> Option<Vec<String>> {
+        if subject.kind != "convoy" {
+            return None;
+        }
+        let facts = self.metadata.resolved(&EntityId::Entity(subject.clone()), self.now());
+        let text = |key| metadata_entry_text(&facts, key).filter(|text| !text.is_empty());
+        let (home, name, project) = (text(KEY_CONVOY_HOME)?, text(KEY_CONVOY_NAME)?, text(KEY_CONVOY_PROJECT_REF)?);
+        Some(["flotilla", "host", home, "convoy", "rename", &format!("{name}@{project}"), title].map(str::to_owned).to_vec())
+    }
+
+    /// The entity some provider publishes as `kind` `id`.
+    pub fn published_entity(&self, kind: &str, id: &str) -> Option<EntityRef> {
+        self.metadata.targets().find_map(|target| match target {
+            EntityId::Entity(entity) if entity.kind == kind && entity.id == id => Some(entity.clone()),
+            _ => None,
+        })
+    }
+
     /// Where opening `item` goes: a workspace that can focus it, found by
     /// walking up its facet address, else its kind's home (wheelhouse#974).
     pub fn best_workspace(&self, item: &EntityRef) -> Best {

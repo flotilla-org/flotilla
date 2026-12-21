@@ -11,13 +11,15 @@ use std::{
 /// The variable a handoff sets to the parent's build id; the sibling refuses a different build.
 pub const PARENT_BUILD_ENV: &str = "FLOTILLA_PARENT_BUILD";
 
-/// The siblings `flotilla` hands commands to; adding one is a code change. `mcp` (#4201) joins
-/// as it lands. This is the allowlist the release ships too: the candidate
+/// The siblings `flotilla` hands commands to; adding one is a code change. This is the allowlist
+/// the release ships too: the candidate
 /// build reads the `Sibling::<Name> => "<command>"` arms of [`Sibling::command`] from this file
 /// (`generation_validation.py siblings`), so keep each arm on one line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sibling {
     Table,
+    /// The MCP server harnesses launch: the daemon's verbs as tools (#4201).
+    Mcp,
     /// The old dashboard: `flotilla` with no subcommand, and `flotilla view` (#4263).
     Tui,
 }
@@ -27,6 +29,7 @@ impl Sibling {
     pub fn command(self) -> &'static str {
         match self {
             Sibling::Table => "table",
+            Sibling::Mcp => "mcp",
             Sibling::Tui => "tui",
         }
     }
@@ -36,6 +39,7 @@ impl Sibling {
     fn entry(self) -> &'static str {
         match self {
             Self::Table => "`flotilla table`",
+            Self::Mcp => "`flotilla mcp`",
             Self::Tui => "the flotilla dashboard (`flotilla` with no subcommand, or `flotilla view`)",
         }
     }
@@ -107,7 +111,9 @@ mod tests {
 
     #[test]
     fn a_sibling_is_found_beside_the_binary_and_a_missing_one_names_the_fix() {
-        for (sibling, entry) in [(Sibling::Table, "`flotilla table`"), (Sibling::Tui, "`flotilla` with no subcommand")] {
+        for (sibling, entry) in
+            [(Sibling::Table, "`flotilla table`"), (Sibling::Mcp, "`flotilla mcp`"), (Sibling::Tui, "`flotilla` with no subcommand")]
+        {
             let dir = tempfile::tempdir().expect("tempdir");
             let binary = dir.path().join("flotilla");
             let missing = locate(sibling, &binary).unwrap_err();
@@ -133,7 +139,7 @@ mod tests {
             .collect();
         // `command` matches exhaustively, so a new variant has an arm here and fails this until
         // it is listed too, which checks that the packaging parse reads its arm.
-        let commands: Vec<&str> = [Sibling::Table, Sibling::Tui].iter().map(|sibling| sibling.command()).collect();
+        let commands: Vec<&str> = [Sibling::Table, Sibling::Mcp, Sibling::Tui].iter().map(|sibling| sibling.command()).collect();
         assert_eq!(arms, commands);
     }
 

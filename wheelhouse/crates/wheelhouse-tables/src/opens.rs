@@ -8,7 +8,7 @@
 //! `cleat-session` route the primary's direct Cleat endpoint, between which
 //! the core chooses by the Direct Cleat Attach setting.
 //!
-//! A subject's members (a convoy's sessions) follow as slots of their own,
+//! A subject's members (a convoy's seats, each its current session) follow as slots of their own,
 //! each showing its member's primary, which the core resolves from the
 //! member as opening it directly would.
 
@@ -18,7 +18,7 @@ use wheelhouse_core::suggested_layout::{
 };
 use wheelhouse_core::MetadataValue;
 
-use crate::subjects::{text, Facts, Subject};
+use crate::subjects::{seat, text, Facts, Subject};
 
 const KEY_RECIPE: &str = "action.primary.recipe";
 const KEY_PRIMARY_LABEL: &str = "action.primary.label";
@@ -151,15 +151,17 @@ pub(crate) fn publish_opens<'a>(subject: &Subject, facets: impl IntoIterator<Ite
     }
 }
 
-/// A member's slot key, from its address: its letters and digits, the
-/// rest dashes, and a long one cut short with a hash of the whole.
+/// A member's slot key, from its seat's address: its letters and digits,
+/// the rest dashes, and a long one cut short with a hash of the whole. A
+/// relaunch fills the same seat, so its slot stays and shows the new launch.
 fn member_key(member: &Subject) -> String {
-    let slug: String = member.address.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
+    let seat = seat(&member.address);
+    let slug: String = seat.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
     let slug = slug.trim_start_matches('-');
     if slug.len() <= 64 && !slug.is_empty() {
         return slug.to_owned();
     }
-    let hash = member.address.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    let hash = seat.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
     format!("{}-{hash:016x}", &slug[..slug.len().min(47)])
 }
 

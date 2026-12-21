@@ -38,10 +38,19 @@ ignore = .git, target, .tools, buck-out
 
 # Values Buck passes to build scripts that read Git or Cargo under Cargo
 # (buck2/gen_first_party.py). Stamp a release build with
-#   -c flotilla.tree_commit=$(git rev-parse HEAD)
-# An unstamped build names the all-zero tree commit. The binaries' build id is
-# always digested from their sources. `incremental = false` turns off rustc's
-# incremental cache, whose actions cannot run or cache remotely.
+#   -c flotilla.tree_commit=$(git rev-parse HEAD) -c flotilla.tree_dirty=false
+# (`tree_dirty = true` when the checkout has edits). An unstamped build names
+# the all-zero tree commit and an unknown dirty state. The binaries' build id is
+# digested from their sources, led by the stamped commit (`buck` unstamped).
+# `release = true` builds Cargo's release profile (toolchains/BUCK);
+# `ghostty_zig_target` fixes libghostty-vt's Zig target and `ghostty_shared = true`
+# links Cleat to its shared library (cleat/ghostty/BUCK).
+# `incremental = false` turns off rustc's incremental cache, whose actions
+# cannot run or cache remotely.
 [flotilla]
 tree_commit =
+tree_dirty =
+release =
+ghostty_zig_target =
+ghostty_shared =
 incremental = true

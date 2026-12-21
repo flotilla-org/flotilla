@@ -1,20 +1,20 @@
 //! A verb's command, and the way to a subject's home. The verb route runs a verb at the home
-//! holding its subject, so a verb's command runs here, authorized for a crew as the command route
-//! authorizes one, and answers with the value it came to. A verb about a subject homed elsewhere
+//! holding its subject, so a verb's command runs here as the caller, whom the route checked
+//! against the subject (#4967), and answers with the value it came to. A verb about a subject homed elsewhere
 //! is called at that home through its front door, as a command is.
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use flotilla_core::{in_process::InProcessDaemon, owner_calls::Called};
-use flotilla_crew::verbs::ConvoyCommands;
+use flotilla_crew::verbs::{ConvoyCommands, MessageCall};
 use flotilla_protocol::{
     call::CommandCall,
     verbs::{Invocation, Invoked},
-    Command, CommandAction, CommandCaller, CommandValue, Request,
+    Command, CommandAction, CommandCaller, CommandValue, Message, Request, Response, ResponseResult,
 };
 
 use super::invoke::{Homes, NotRun};
-use crate::server::{environment_supervision, remote_commands::RemoteCommandRouter};
+use crate::server::{remote_commands::RemoteCommandRouter, request_dispatch::RequestDispatcher};
 
 /// Convoy commands run here, where the verb route runs the verb: a command whose record is
 /// homed elsewhere is refused naming that home, not passed on.
@@ -27,19 +27,48 @@ pub(crate) struct RoutedCommands {
 impl ConvoyCommands for RoutedCommands {
     async fn run(&self, caller: &CommandCaller, action: CommandAction) -> Result<CommandValue, String> {
         let command = Command { node_id: None, provisioning_target: None, context_repo: None, action };
-        let command = match &caller.crew {
-            // A crew may act only within its supervision, as on the command route.
-            Some(crew) => {
-                let mut request = Request::Execute { command, request_key: None, trace_context: flotilla_tracing::inject() };
-                if let Err(message) = environment_supervision::authorize(&self.daemon, &mut request, crew).await {
-                    return Ok(CommandValue::Error { message });
-                }
-                let Request::Execute { command, .. } = request else { unreachable!("authorization keeps the request an Execute") };
-                command
-            }
-            None => command,
-        };
         self.router.run_here(command, caller.clone()).await
+    }
+
+    /// An artifact's put or listing, served as the request route serves a client's: a crew's
+    /// file is read where the crew runs.
+    async fn artifact(&self, caller: &CommandCaller, call: flotilla_crew::verbs::ArtifactCall) -> Result<Response, String> {
+        let request = Request::from(call);
+        let dispatcher = RequestDispatcher::new_with_caller(
+            &self.daemon,
+            &self.router,
+            self.daemon.agent_state_store(),
+            uuid::Uuid::new_v4(),
+            Default::default(),
+            caller.clone(),
+        );
+        match dispatcher.dispatch(0, request).await {
+            Message::Response { response, .. } => match *response {
+                ResponseResult::Ok { response } => Ok(*response),
+                ResponseResult::Err { message, .. } => Err(message),
+            },
+            _ => Err("the request answered with no response".into()),
+        }
+    }
+
+    /// A message verb, run here as the caller (#5002).
+    async fn message(&self, caller: &CommandCaller, call: MessageCall) -> Result<serde_json::Value, String> {
+        match call {
+            MessageCall::Send(send) => {
+                let namespace = match &send.namespace {
+                    Some(namespace) => namespace.clone(),
+                    None => self.daemon.provisioning_namespace().await,
+                };
+                let message = self.daemon.message_send(caller, &namespace, &send).await?;
+                Ok(flotilla_crew::verbs::sent(&message))
+            }
+            MessageCall::Acknowledge { message } => {
+                self.daemon.message_acknowledge(caller, &message).await.map(|()| serde_json::Value::Null)
+            }
+            MessageCall::Answer { message, text } => {
+                self.daemon.message_answer(caller, &message, &text).await.map(|reply| flotilla_crew::verbs::answered(&reply))
+            }
+        }
     }
 }
 

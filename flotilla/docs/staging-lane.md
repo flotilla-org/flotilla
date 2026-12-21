@@ -16,7 +16,8 @@ forge; its pass or fail is the lane's health signal. The scripts are in
 | `setup-driver` | the build host, once | installs the driver's scripts and its `systemctl --user` timer |
 | `publish` | a machine that reaches every step's host (below) | refreshes the lane's scripts, uploads the generation to the package store, then commits `channels/staging.json` (or, with a local channel, copies the generation to each host and moves each host's channel file) |
 | `upload-generation` | (run by `publish` where the package write token is) | fetches the generation from the relay host, checks it against its `generation.json`, and uploads it |
-| `setup-host` | each lane host, once | writes `daemon.toml` (a `[dummy_fleet]` and its shared forge, no real credential), `fleet-follow.json` (`after_install`) and `~/staging-lane/lane.json` |
+| `setup-host` | each lane host, once | writes `daemon.toml` (`fleet = "staging"`, so a lane host never follows a lab host its Tender trusts, a `[dummy_fleet]` and its shared forge, no real credential), `fleet-follow.json` (`after_install`) and `~/staging-lane/lane.json` |
+| `setup-drydock` | each lane host, run by `setup-host` and by `publish` before each install | declares this user's rootless Docker Engine to drydockd: it reads the engine's `/info` and refuses unless it is rootless and uses the systemd cgroup driver (drydock's `docker_engine` refuses a sized launch on an engine that does not enforce memory and CPU limits), then writes `~/.config/drydock/drydock.toml` (one `docker_engine` instance, `<name>-docker`) and names drydockd's socket under `daemon.toml`'s `[drydock]` |
 | `scenario` | each lane host | the health check, below |
 | `after-install` | (the follower's `after_install`) | waits (up to 10 minutes, following the peer's follower journal) for the peer to report the same generation installed, since one channel commit wakes both hosts, then runs `scenario` for it |
 
@@ -40,7 +41,9 @@ scripts/staging-lane/publish --config ~/.config/flotilla/staging-lane-publish.js
 script's help):
 
 1. it refreshes `~/staging-lane/bin` on each lane host from the checkout it runs in,
-   and copies the generation's `dummy-fleet-catalog` to `~/staging-lane/catalog/<generation>/`;
+   runs `setup-drydock` there, so the install that follows starts drydockd on the host's
+   Docker Engine, and copies the generation's `dummy-fleet-catalog` to
+   `~/staging-lane/catalog/<generation>/`;
 2. it copies the generation from the build host to the relay host (`upload.relay`,
    b3), into `~/staging-lane/upload/`;
 3. it waits for raclette to upload it (`upload.via` "pull"). Raclette's
@@ -187,7 +190,10 @@ a reload.
 ssh. It does not poll: it waits with `flotilla wait`, or lists a kind and watches
 it. Each step has a deadline (the whole run defaults to 15 minutes):
 
-1. the daemon answers and names its local Host;
+1. the daemon answers and names its local Host, and drydockd answers on its socket: a
+   vessel is launched through drydockd's API with a `docker_engine` instance's launch
+   defaults, then destroyed (the result records its id and provider). A lane host without
+   drydockd fails here;
 2. the peer's Host is replicated here, and this one there;
 3. the seed host (b3) applies the dummy catalog once (the `fleet` Project, the
    dummy forge and repository, the workflows; not its standing governor); each

@@ -1,0 +1,45 @@
+[package]
+name = "flotilla-mcp"
+description = "flotilla's MCP server over stdio: the daemon's verbs as tools, called as the agent (#4201)"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0 OR MIT"
+
+[[bin]]
+name = "flotilla-mcp"
+path = "src/main.rs"
+
+[dependencies]
+flotilla-address = {workspace = true}
+flotilla-client = {workspace = true}
+flotilla-daemon-api = {workspace = true}
+flotilla-protocol = {workspace = true}
+async-trait = {workspace = true}
+clap = {workspace = true, features = ["derive", "string"]}
+color-eyre = {workspace = true}
+serde_json = {workspace = true}
+tokio = {workspace = true, features = ["full"]}
+uuid = {workspace = true, features = ["v4"]}
+
+[dev-dependencies]
+hegeltest = {workspace = true}
+tokio = {workspace = true, features = ["full", "test-util"]}
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+flotilla-build-features = {workspace = true}
+flotilla-build-features-async = {workspace = true}
+flotilla-build-features-base = {workspace = true}
+flotilla-build-features-hmac = {workspace = true}
+flotilla-build-features-http = {workspace = true}
+flotilla-build-features-logging = {workspace = true}
+flotilla-build-features-os = {workspace = true}
+flotilla-build-features-time = {workspace = true}
+flotilla-build-features-tracing = {workspace = true}
+flotilla-build-features-types = {workspace = true}
