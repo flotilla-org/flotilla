@@ -185,6 +185,69 @@ python3 tools/prism-overview/verify-resize.py "$(mktemp -d)"
 cargo test --locked -p prism-overview --lib one_projection -- --ignored
 ```
 
+### Worker loss during a press
+
+The [signed worker replay](../../tools/prism-overview/verify-worker.py)
+uses the two real overview windows, scripted input and pooled Metal targets.
+Run it from `wheelhouse` on macOS after building with both fleet and Prism
+enabled. Pass the settings from the persistence run above. Add `--audit`
+to check existing captures without launching the client.
+
+```sh
+WH_MEASURE_FOOTPRINT=1 python3 -B tools/prism-overview/verify-worker.py "$out/workers" "$out/saved/revert/user"
+```
+
+1. Hold the primary window's group at (1056, 349) from frame 112 to 165.
+   Zoom while pressed. The benchmark asks the worker receiving this pose
+   to exit after an earlier submission. Rotate the other window while
+   the replacement starts. Reverse the zoom before releasing.
+2. The UI saw the disconnect at frame 119. It retired the image and pick,
+   preserved the core's camera and profile, and requested a new worker.
+   The release hit the same group, cluster and item under a fresh generation.
+   It did nothing. A fresh click at frames 402–404 opened the target once.
+   Both windows matched all eight captures from a run without the press
+   or failure. An earlier trial released over another cluster and changed
+   two pixels in phase 1. The same-target trial replaces that weaker check.
+3. Independently interrupt the flat worker on a membership change and
+   the scatter worker during startup. Check the settled results against
+   the same views without failure. Also force each successor to exit.
+   Only a disconnected channel returns -3. The window retries after 100
+   and 400 ms. A third failure leaves the ordinary path running. A worker
+   that has held a result for ten seconds restores the retry budget on loss.
+   A full queue or exhausted target pool keeps its existing worker.
+
+With signed release `84e36b4b4c7f`, all 40 paired captures matched across
+the two windows, early preparation, flat and spatial recovery. The flat
+control and rotating scatter control each matched their eight earlier
+references. The saved book survived the permanent failure case. Adapter
+tests including the three Metal cases passed (30 total). The pool test
+now consumes retries through the host API. A separate receive could miss
+a retry consumed in the submitting call and time out.
+
+`WH_PRISM_PREPARE=1` starts the optional worker when the window core is
+created. It requires `WHEELHOUSE_PRISM=1`. Default creation remains lazy
+because each prepared window creates a device. With
+`WHEELHOUSE_PRISM_TRACE=1`, the worker times startup, adapter and device
+creation, renderer construction, waiting for the first request, encoding
+and the first GPU fence. The native wait starts with a pending request.
+One unmetered comparison saw 59.36 ms lazy and 28.88 ms prepared. The
+prepared worker had 1.02 seconds of idle time before demand. This small
+sample does not explain the previous 2.71 second stall.
+
+A second run with macOS process footprint collection matched all 40
+comparisons again. The two windows together peaked at 615.92 MiB for
+the control and 594.32 MiB with one replacement. Flat demand started
+at 53.00 ms (325.71 MiB peak) and prepared at 28.15 ms (327.60 MiB).
+The corresponding flat recovery, permanent fallback, scatter and scatter
+recovery peaks were 327.41, 324.43, 315.07 and 319.59 MiB. These are
+whole-process peaks including providers. They cannot establish a saving,
+isolate GPU usage or demonstrate that memory returns to baseline.
+
+These runs cover worker channel disconnection and scheduled presentation
+checkpoints. A physical GPU reset, an indefinitely blocked worker, OS
+suspend, a press spanning resize, and every intermediate presented frame
+remain unverified. The two windows still have independent extractions.
+
 ### Tide startup and display ownership
 
 The [session trial](../../tools/prism-overview/verify-session.py) runs both
