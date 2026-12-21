@@ -529,6 +529,9 @@ unsafe fn step(layer: &mut Layer, tiles: &[Tile], width: u32, height: u32, textu
     }
     match ready.map_or_else(|| layer.results.try_recv(), Ok) {
         Ok(Delivery::Retry(rev)) => {
+            if layer.linked {
+                eprintln!("Prism retry peer={} rev={} shown={}", layer.scene.peer, rev, layer.shown);
+            }
             if layer.sent == rev {
                 layer.sent = layer.shown;
             }
@@ -545,6 +548,9 @@ unsafe fn step(layer: &mut Layer, tiles: &[Tile], width: u32, height: u32, textu
                 eprintln!("Prism committed {:?} generation={} frame={rev}", layer.scene.provider, layer.scene.generation);
             }
             layer.displayed = snapshot;
+            if layer.linked && !layer.scene.peer {
+                source::hold(&t);
+            }
             layer.lease = Some(t);
             layer.shown = rev;
             if rev == layer.scene.rev {

@@ -13,7 +13,10 @@ parser.add_argument('root', type=Path)
 parser.add_argument('--audit', action='store_true')
 parser.add_argument('--source-hz', type=int, choices=(10,15,20,30,60))
 parser.add_argument('--primary-hz', type=int, choices=(20,30,60), default=60)
+parser.add_argument('--pressure', action='store_true')
 args = parser.parse_args()
+if args.pressure and (args.primary_hz, args.source_hz) != (60, 15):
+    parser.error('the pressure replay requires --source-hz 15 at the default primary rate')
 if args.primary_hz != 60 and (not args.source_hz or args.source_hz >= args.primary_hz):
     parser.error('select a slower --source-hz for the peer')
 folder = Path(__file__).parent
@@ -57,12 +60,35 @@ def check_source(log, moving):
           'ticks without observers', unseen)
 
 
+def check_pressure(log):
+    full = re.search(r'Prism hold tick=(\d+) leases=6', log)
+    release = re.search(r'Prism release tick=178 leases=6', log)
+    if not full or not release or int(full[1]) >= 167:
+        raise ValueError('could not exhaust the six reader slots before replacement')
+    blocked = log[full.end():release.start()]
+    retries = re.findall(r'Prism retry peer=(\w+) rev=(\d+) shown=(\d+)', blocked)
+    if not retries or any(peer != 'false' for peer, _, _ in retries) or len({shown for _, _, shown in retries}) != 1:
+        raise ValueError(f'unstable prior presentation or blocked peer {retries}')
+    if 'Prism linked peer=false' in blocked:
+        raise ValueError('primary drew into a leased slot')
+    peer = re.findall(r'Prism linked peer=true .*?branch=' + convoy + r' blend=([\d.]+)', blocked)
+    if len(set(peer)) < 2 or blocked.count('Prism committed Resident') != 1:
+        raise ValueError('peer did not adopt the replacement and keep moving')
+    resumed = re.search(r'Prism linked peer=false .*?branch=' + convoy + r' blend=([\d.]+)', log[release.end():])
+    if not resumed or float(resumed[1]) <= max(map(float,peer)):
+        raise ValueError('primary replayed an old pose after release')
+    print(len(retries), 'retries while held, peer phases',peer,'resumed at',resumed[1])
+
+
 def check(linked):
     root = args.root / ('linked' if linked else 'independent')
     if not args.audit:
         env = dict(os.environ, WH_SPATIAL_INPUT=hold, WH_PRISM_LINK=str(int(linked)),
                    WH_PRISM_POOL='1', WH_WORLD_LIFT='swap', WH_PRISM_WORKER_EXIT='')
+        env.pop('WH_PRISM_HOLD', None)
         env.pop('WH_PRISM_SOURCE', None)
+        if linked and args.pressure:
+            env['WH_PRISM_HOLD'] = '158:178'
         if linked and args.source_hz:
             env['WH_PRISM_SOURCE'] = f'{args.primary_hz}:{args.source_hz}'
         subprocess.run([sys.executable, folder/'demo.py', root, '--check-reference',
@@ -103,6 +129,8 @@ def check(linked):
         print(len(moving), 'moving poses, both observers saw', sum(len(views) == 2 for _, views in moving))
         if args.source_hz:
             check_source(log, moving)
+        if args.pressure:
+            check_pressure(log)
         shared = [views for (branch, blend), views in steps.values()
                   if branch == kind and 0 < float(blend) < 1 and len(views) == 2
                   and views['false'][0] != views['true'][0] and views['false'][1] != views['true'][1]]

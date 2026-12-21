@@ -1,7 +1,8 @@
 //! Source-driven branch motion for the paired replay in overview-stack.md.
 use super::LensState;
 use prism_core::schedule::Schedule;
-use std::cell::RefCell;
+use std::{cell::RefCell, sync::Arc};
+use wgpu::Texture;
 use wheelhouse_core::overview::navigation::BranchMotion;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -18,11 +19,20 @@ struct Source {
     pending: Option<Move>,
     active: Option<Move>,
     motion: BranchMotion,
+    pressure: Option<Pressure>,
 }
 
 impl Source {
     fn new(rates: [u32; 2]) -> Self {
-        Self { schedule: Schedule::new(rates), tick: None, due: [false; 2], pending: None, active: None, motion: BranchMotion::default() }
+        Self {
+            schedule: Schedule::new(rates),
+            tick: None,
+            due: [false; 2],
+            pending: None,
+            active: None,
+            motion: BranchMotion::default(),
+            pressure: None,
+        }
     }
 
     fn advance(&mut self, tick: u32) {
@@ -35,6 +45,12 @@ impl Source {
             self.schedule.reset();
         }
         let elapsed = tick.saturating_sub(self.tick.unwrap_or(tick));
+        if let Some(pressure) = &mut self.pressure {
+            if (tick >= pressure.release || tick < pressure.start) && !pressure.held.is_empty() {
+                eprintln!("Prism release tick={tick} leases={}", pressure.held.len());
+                pressure.held.clear();
+            }
+        }
         self.tick = Some(tick);
         self.due = self.schedule.due(u64::from(tick) * 1_000_000 / 60, [true; 2]);
         // Both observers can issue the same command in one UI frame.
@@ -68,7 +84,12 @@ pub extern "C" fn wh_prism_source_tick(frame: u32) {
         let source = slot.get_or_insert_with(|| {
             let rates = std::env::var("WH_PRISM_SOURCE").unwrap_or_default();
             let (first, second) = rates.split_once(':').unwrap_or(("60", &rates));
-            Source::new([first, second].map(|s| s.parse().ok().filter(|n| (1..=60).contains(n)).unwrap_or(60)))
+            let mut source = Source::new([first, second].map(|s| s.parse().ok().filter(|n| (1..=60).contains(n)).unwrap_or(60)));
+            source.pressure = std::env::var("WH_PRISM_HOLD").ok().and_then(|s| {
+                let (start, end) = s.split_once(':')?;
+                Some(Pressure { start: start.parse().ok()?, release: end.parse().ok()?, held: Vec::with_capacity(6) })
+            });
+            source
         });
         source.advance(frame);
         if let Some(command) = source.active {
@@ -94,6 +115,24 @@ pub extern "C" fn wh_prism_source_move(target: u64, previous: u64, branch: u64) 
 }
 pub(super) fn sample(peer: bool, pose: &mut LensState) -> bool {
     SOURCE.with_borrow(|s| s.as_ref().is_none_or(|source| source.sample(peer, pose)))
+}
+
+// Keep additional readers alive on exactly one replay observer. The
+// allocator and its busy path remain the ones used by ordinary frames.
+struct Pressure {
+    start: u32,
+    release: u32,
+    held: Vec<Arc<Texture>>,
+}
+pub(super) fn hold(image: &Arc<Texture>) {
+    SOURCE.with_borrow_mut(|slot| {
+        if let Some(Source { tick: Some(tick), pressure: Some(p), .. }) = slot {
+            if (p.start..p.release).contains(tick) && p.held.len() < 6 {
+                p.held.push(image.clone());
+                eprintln!("Prism hold tick={tick} leases={}", p.held.len());
+            }
+        }
+    });
 }
 
 #[cfg(test)]
