@@ -261,3 +261,53 @@ async fn a_push_is_titled_with_its_conversations_title() {
     let pushes = ntfy.wait_for(2).await;
     assert_eq!(pushes[1]["title"], "Land the parser", "{}", pushes[1]);
 }
+
+// Behaviour (#5002): the user answers a message waiting for them through `message.answer` on the
+// main socket, as `message answer` does: from the role it was addressed to, back to the crew's
+// seat, which receives it; a repeat is the answer already sent. The user's `message.send` to the
+// crew's convoy is from a person's role and reaches the crew's seat. A message in no person role's
+// inbox is refused to the user.
+#[tokio::test(start_paused = true)]
+async fn the_user_answers_and_sends_through_the_message_verbs_as_the_person() {
+    let fleet = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
+    let name = crate::dummy_fleet::stalling_convoy_in(&fleet, "unheld", &[], "verbs-to-the-person").await;
+    let question = waiting_with(&fleet, "the coder's stall", "Escalated from coder@").await;
+    let sockets = tempfile::Builder::new().prefix("pv-").tempdir_in("/tmp").expect("socket directory");
+    let socket = sockets.path().join("main.sock");
+    let _serving = fleet.serve_socket(&socket);
+    let turns = fleet.counts().turns_received;
+
+    let answer = serde_json::json!({ "text": "Carry on with main." });
+    let answered = verb(&socket, "message.answer", &address(&question), answer.clone()).await;
+    let reply = done(&answered)["reply"].as_str().expect("the reply's address").to_owned();
+    assert!(reply.starts_with(&format!("{}/message:", question.sender)), "back to the crew's seat: {reply}");
+    assert!(person_inbox(&fleet).await.iter().all(|left| left.message != question.message), "the answered question waits no more");
+    fleet.wait("the answer delivered to the crew", |_: &ResourceObject<Message>| fleet.counts().turns_received > turns).await;
+    let again = verb(&socket, "message.answer", &address(&question), answer).await;
+    assert_eq!(done(&again)["reply"], reply.as_str(), "one answer per message");
+
+    let convoy = flotilla_address::Address::root(flotilla_address::Kind::Convoy, &name).expect("a convoy address").to_string();
+    let sent = verb(&socket, "message.send", &convoy, serde_json::json!({ "text": "One more thing." })).await;
+    let message = done(&sent)["message"].as_str().expect("the message's address").to_owned();
+    assert!(message.starts_with(&format!("{}/message:", question.sender)), "to the crew's seat: {message}");
+    let held = fleet.wait("the user's message", |message: &ResourceObject<Message>| message.spec.body == "One more thing.").await;
+    assert!(!held.spec.sender.contains("convoy:"), "from a person's role, not a seat: {}", held.spec.sender);
+
+    let refused = verb(&socket, "message.acknowledge", &message, serde_json::json!({})).await;
+    assert_eq!(refused["outcomes"][0]["status"], "refused", "{refused}");
+    let reason = refused["outcomes"][0]["reason"].as_str().unwrap_or_default();
+    assert!(reason.contains("in no person role's inbox"), "{refused}");
+}
+
+/// `verb` on `subject` with `params`, invoked on the main socket at `socket` as the CLI invokes it.
+async fn verb(socket: &std::path::Path, verb: &str, subject: &str, params: Value) -> Value {
+    let (status, answer) = flotilla_daemon_testkit::front_door::invoke_verb(socket, verb, subject, params).await;
+    assert_eq!(status, 200, "{verb}: {answer}");
+    answer
+}
+
+/// The result of an invocation's one outcome, which is done.
+fn done(invoked: &Value) -> Value {
+    assert_eq!(invoked["outcomes"][0]["status"], "done", "{invoked}");
+    invoked["outcomes"][0]["result"].clone()
+}

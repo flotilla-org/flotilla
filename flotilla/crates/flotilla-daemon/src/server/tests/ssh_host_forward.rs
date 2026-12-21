@@ -391,6 +391,127 @@ async fn a_crew_runs_its_former_allowlist_as_verbs() {
     fixture.stop().await;
 }
 
+/// The fleet's designation and the crews' project, which message routing reads.
+async fn designate_fleet(daemon: &flotilla_core::in_process::InProcessDaemon) {
+    use flotilla_resources::{FleetDesignation, FleetDesignationSpec, InputMeta, Project, ProjectSpec, FLEET_DESIGNATION_NAME};
+    let reads = daemon.resource_reads();
+    for (name, display) in [("fleet", "Fleet"), ("flotilla", "Flotilla")] {
+        reads
+            .keyed::<Project>()
+            .create(
+                "flotilla",
+                &InputMeta::builder().name(name.into()).build(),
+                ProjectSpec::builder().display_name(display.into()).build(),
+            )
+            .await
+            .expect("project");
+    }
+    let designation = FleetDesignationSpec {
+        fleet: Some("fleet".into()),
+        project: "fleet".into(),
+        image_cache: None,
+        homes: Vec::new(),
+        people: Vec::new(),
+    };
+    reads
+        .keyed::<FleetDesignation>()
+        .create("flotilla", &InputMeta::builder().name(FLEET_DESIGNATION_NAME.into()).build(), designation)
+        .await
+        .expect("fleet designation");
+}
+
+/// A verb call of `verb` on `subject` with `params`.
+fn verb_call(verb: &'static str, subject: String, params: serde_json::Value) -> crew_verbs::CrewCall {
+    let serde_json::Value::Object(params) = params else { panic!("parameters are an object") };
+    crew_verbs::CrewCall { verb, subject, params }
+}
+
+/// The one outcome's result of a done invocation.
+fn result(invoked: flotilla_protocol::verbs::Invoked) -> serde_json::Value {
+    let [outcome] = invoked.outcomes.as_slice() else { panic!("one outcome: {invoked:?}") };
+    assert_eq!(outcome.status, flotilla_protocol::verbs::Status::Done, "{outcome:?}");
+    outcome.result.clone().unwrap_or_default()
+}
+
+// #5002: through the forward to a real daemon, a crew sends, acknowledges and answers messages
+// through the verbs, recorded as itself: its answer goes from its own seat back to the person who
+// asked, and its send is from its seat, not the operator. A message to another crew's seat, and a
+// send to a convoy it did not start, are refused before anything runs.
+#[tokio::test]
+async fn a_crew_sends_acknowledges_and_answers_messages_as_itself() {
+    use flotilla_address::{Address, Kind};
+    let fixture = Fixture::new(|_| Relay::AsRequested, &[OWN, SECOND]).await;
+    designate_fleet(&fixture.daemon).await;
+    let (own_convoy, sibling) = (current_launch(&fixture.daemon, OWN.convoy), current_launch(&fixture.daemon, SECOND.convoy));
+    let own_crew = launch_of(&fixture.daemon, OWN.session);
+    let claims = [("FLOTILLA_CREW_ID", own_crew.as_str())];
+    let convoy = |launch: &str| crew_verbs::convoy_address(launch).expect("a convoy address");
+    let primitives = fixture.daemon.message_primitives();
+    let read = async |address: &Address| primitives.message(address.as_str()).await.expect("read").expect("the message is held here");
+    let address = |value: &serde_json::Value, field: &str| value[field].as_str().expect("an address").parse::<Address>().expect("parses");
+
+    // The operator asks each crew a question (the user's route to these verbs is `person_push`'s).
+    let operator = flotilla_protocol::CommandCaller {
+        principal_ref: flotilla_protocol::PrincipalRef::implicit_for_namespace("flotilla"),
+        process: None,
+        crew: None,
+        host: None,
+        via: None,
+    };
+    let ask = async |launch: &str, invocation: &str| {
+        fixture
+            .daemon
+            .message_send(
+                &operator,
+                "flotilla",
+                &flotilla_crew::verbs::MessageSend {
+                    namespace: None,
+                    convoy: launch.to_owned(),
+                    text: "status?".into(),
+                    vessel: None,
+                    role: None,
+                    expects_reply: true,
+                    invocation: invocation.to_owned(),
+                },
+            )
+            .await
+            .expect("the operator sends")
+    };
+    let (to_own, to_sibling) = (ask(&own_convoy, "ask-own").await, ask(&sibling, "ask-sibling").await);
+    let asked = read(&to_own).await;
+    let own_seat = to_own.parent().expect("an inbox");
+    assert_eq!(asked.spec().inbox, own_seat);
+    assert_eq!(own_seat.get(Kind::Role), Some("coder"));
+    assert!(asked.spec().sender.get(Kind::Convoy).is_none(), "the user sends from a person's role: {}", asked.spec().sender);
+
+    // The crew acknowledges and answers its own, as itself.
+    let acknowledge = |message: &Address| verb_call("message.acknowledge", message.to_string(), serde_json::json!({}));
+    call(&fixture.guest, &claims, &acknowledge(&to_own)).await.expect("the crew acknowledges its message");
+    let answer = |message: &Address| verb_call("message.answer", message.to_string(), serde_json::json!({"text": "green"}));
+    let reply = address(&result(call(&fixture.guest, &claims, &answer(&to_own)).await.expect("the crew answers")), "reply");
+    let replied = read(&reply).await;
+    assert_eq!(replied.spec().sender, own_seat, "the answer is from the crew's own seat");
+    assert_eq!(replied.spec().inbox, asked.spec().sender, "back to the person who asked");
+    assert!(replied.spec().in_reply_to.is_some(), "it answers the question");
+    let again = address(&result(call(&fixture.guest, &claims, &answer(&to_own)).await.expect("a repeat")), "reply");
+    assert_eq!(again, reply, "one answer per message");
+
+    // Another crew's message is refused before anything runs.
+    for refused in [acknowledge(&to_sibling), answer(&to_sibling)] {
+        let refusal = call(&fixture.guest, &claims, &refused).await.expect_err("another crew's message is refused");
+        assert!(refusal.contains("(403 unauthorized)"), "{refusal}");
+        assert!(refusal.contains(&format!("{to_sibling}: not addressed to this crew's seat or inbox")), "{refusal}");
+    }
+
+    // A crew's send is from its own seat; a convoy it did not start is refused.
+    let tell = |launch: &str| verb_call("message.send", convoy(launch), serde_json::json!({"text": "note to self"}));
+    let sent = address(&result(call(&fixture.guest, &claims, &tell(&own_convoy)).await.expect("the crew sends")), "message");
+    assert_eq!(read(&sent).await.spec().sender, own_seat, "the crew sends as itself, not the operator");
+    let refusal = call(&fixture.guest, &claims, &tell(&sibling)).await.expect_err("a sibling's convoy is refused");
+    assert!(refusal.contains("(403 unauthorized)") && refusal.contains("not started by this crew"), "{refusal}");
+    fixture.stop().await;
+}
+
 // #4201: through the forward to a real daemon, an MCP client lists as tools the verbs a crew may
 // call, and its calls run as the crew its claims header names: its partial address of its own
 // convoy completes under its context and its stall lands there; another crew's convoy is refused
@@ -439,6 +560,10 @@ async fn an_mcp_client_in_a_vessel_calls_verbs_as_its_crew() {
     assert_eq!(tool("convoy_explain").expect("explain")["annotations"]["readOnlyHint"], true);
     assert!(tool("convoy_stall").is_some());
     assert!(tool("fleet_weigh").is_none(), "a verb only the user runs lists no tool for a crew");
+    // The message verbs list from the catalog as any verb does (#5002).
+    for name in ["message_send", "message_acknowledge", "message_answer"] {
+        assert!(tool(name).is_some(), "{name} is a crew's tool");
+    }
 
     let stalled = request(
         "tools/call",
