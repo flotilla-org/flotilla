@@ -262,8 +262,14 @@ impl Renderer {
         ) || changed;
         #[cfg(feature = "equipment")]
         let changed = {
-            super::receivers::update(d, q, &mut self.receivers, &mut self.contacts, mesh).0
-                || changed
+            let (grew, bytes) =
+                super::receivers::update(d, q, &mut self.receivers, &mut self.contacts, mesh);
+            self.contact_traffic.updates += 1;
+            self.contact_traffic.writes += u64::from(bytes != 0);
+            self.contact_traffic.queued_bytes += bytes as u64;
+            self.contact_traffic.dense_bytes +=
+                std::mem::size_of_val(self.contacts.as_slice()) as u64;
+            grew || changed
         };
         if !self.resize_facing(d, !mesh.pairs.is_empty()) && !changed {
             return;

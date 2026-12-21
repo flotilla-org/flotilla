@@ -18,6 +18,17 @@ pub struct PanelContacts {
     pub pad_extent: [f32; 4],   // half extents per bank
 }
 
+/// Per-renderer panel traffic since creation. Counts queue writes, not physical bus transfers.
+#[cfg(feature = "equipment")]
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContactTraffic {
+    pub updates: u64,
+    pub writes: u64,
+    pub queued_bytes: u64,
+    /// Bytes a full rewrite of the same active slots would enqueue.
+    pub dense_bytes: u64,
+}
+
 /// Horizontal rectangular emitters extracted with the geometry. Centre and
 /// half extents are in metres. Radiance is linear RGB.
 #[repr(C)]

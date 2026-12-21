@@ -448,6 +448,8 @@ pub struct Renderer {
     receivers: Buffer,
     #[cfg(feature = "equipment")]
     contacts: Vec<crate::PanelContacts>,
+    #[cfg(feature = "equipment")]
+    contact_traffic: crate::ContactTraffic,
     placements: Vec<Vec3>,
     rig_bounds: Option<Bounds>,
     adaptive: Option<adaptive::Adaptive>,
@@ -1126,6 +1128,8 @@ impl Renderer {
             receivers: receivers.clone(),
             #[cfg(feature = "equipment")]
             contacts: Vec::new(),
+            #[cfg(feature = "equipment")]
+            contact_traffic: crate::ContactTraffic::default(),
             placements: Vec::new(),
             rig_bounds: None,
             adaptive: None,
@@ -1376,6 +1380,11 @@ impl Renderer {
 
     pub fn prepare_count(&self) -> u64 {
         self.prepare_count
+    }
+
+    #[cfg(feature = "equipment")]
+    pub fn contact_traffic(&self) -> crate::ContactTraffic {
+        self.contact_traffic
     }
 
     /// Cumulative dynamic vertex, index, glazing, sheet and spray uploads.
