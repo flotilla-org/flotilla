@@ -110,6 +110,52 @@ median CPU pack cost was 4.061, 5.430 and 5.979 microseconds respectively.
 The dense upload remained 196,800 bytes for each. This experiment has no
 production renderer or Orbit pin changes on the combined branch.
 
+### Two observers under pressure
+
+The [signed resize replay](../../tools/prism-overview/verify-resize.py)
+compares two policies in the same optional release. The reference keeps
+idle images until it needs their slot. The candidate drops unused images
+at other extents even on a cache hit. An outstanding reader always wins.
+Pooling still requires `WH_PRISM_POOL=1`. The reference switch requires
+the benchmark and statistics flags.
+
+| Scene | Last RGBA bytes before → after | Peak RGBA bytes before → after | Allocations before → after |
+|---|---:|---:|---:|
+| Wide | 3,723,788 → 3,723,788 | 8,696,812 → 8,696,812 | 6 → 5 |
+| Picked | 16,635,344 → 3,723,788 | 21,608,368 → 25,912,220 | 9 → 13 |
+| Picked islands | 20,939,196 → 3,723,788 | 25,912,220 → 25,912,220 | 10 → 13 |
+| Swap | 20,939,196 → 3,723,788 | 25,912,220 → 21,608,368 | 10 → 12 |
+| Changing | 4,889,304 → 4,889,304 | 8,696,812 → 8,696,812 | 7 → 7 |
+
+All 40 captures and 175 atlas submissions matched. Post-start host p95
+was 10.879 → 11.043 ms in one pair. Last means the last successful
+acquisition. Counts include each pool slot once at four bytes per pixel.
+Actual GPU residency, allocator overhead, other attachments and process
+memory are unmeasured. Timing of reader retirement affects peak and reuse.
+
+A separate Metal test passes one retained OverviewWindow projection to
+two workers. It holds six reads, begins a press, switches CPU to resident
+posing during resize, observes a worker retry and moves the other camera.
+Releasing one read admits the pending frame. The previous image survives
+pressure, the stale press cancels and a fresh click dispatches once at the
+controller. Both cameras see the same world bounds. Removing the profile
+also exposed a missing edge from ordinary clusters to their group. The
+adapter now uses the original logical parent and label for these edges.
+
+The adapter also rejects a stale revision or invalid extent before
+changing the scene. Its queue test covers 511, 512 and 513 tiles. The
+Metal fixture checks 32 and 2048 pixel widths plus rejection at 31 and
+2049. These checks don't exercise system input or simultaneous native
+window suspension. One projection shared by two workers still involves
+two scene extractions. A moving simulation with independent observers
+remains a separate proof.
+
+```sh
+# From wheelhouse
+python3 tools/prism-overview/verify-resize.py "$(mktemp -d)"
+cargo test --locked -p prism-overview --lib one_projection -- --ignored
+```
+
 ## Work order
 
 | When | Independent work | Evidence needed to move on |
