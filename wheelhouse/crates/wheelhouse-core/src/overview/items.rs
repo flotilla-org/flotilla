@@ -284,7 +284,6 @@ pub fn default_structure() -> Structure {
 #[derive(Clone, Debug, PartialEq, serde::Deserialize)]
 pub struct Facts {
     pub id: String,
-    pub title: String,
     pub kind: String,
     pub status: String,
     pub project: Option<String>,
@@ -293,7 +292,6 @@ pub struct Facts {
     pub spend: u32,
     pub prs: u32,
     pub revenue: Option<u32>,
-    pub age: f64,
 }
 impl OverviewItems {
     pub(super) fn enrich(&mut self, facts: &BTreeMap<String, Facts>) {

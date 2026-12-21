@@ -1877,14 +1877,10 @@ fn documents_preserve_placements_through_nested_layouts(tc: TestCase) {
 }
 
 #[test]
-#[ignore = "Runs the fourth-pass HTML generator through Node"]
 fn fourth_pass_placements() {
     use super::document::{Book, Tree};
-    use std::process::Command;
-    let output = Command::new("node").arg("../../tools/prism-overview/fourth.mjs").output().unwrap();
-    assert!(output.status.success());
-    let js: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    let mut book = Book::read(&js["book"].to_string()).unwrap();
+    let js: serde_json::Value = serde_json::from_str(include_str!("fourth-reference.json")).unwrap();
+    let mut book = Book::read(include_str!("../../examples/fourth.json")).unwrap();
     let facts: Vec<Facts> = serde_json::from_value(js["facts"].clone()).unwrap();
     let entries: Vec<_> = facts
         .iter()
@@ -2023,7 +2019,6 @@ fn shared_book_resolves_sidebar_routes_and_refreshes_independent_facts() {
     assert_eq!(headings(&win), ["N/A"]);
     win.set_facts(vec![Facts {
         id: "same".into(),
-        title: "Same".into(),
         kind: "agent".into(),
         status: "working".into(),
         project: None,
@@ -2032,7 +2027,6 @@ fn shared_book_resolves_sidebar_routes_and_refreshes_independent_facts() {
         spend: 0,
         prs: 0,
         revenue: None,
-        age: 0.,
     }]);
     win.update_unchanged(None, 1.6, 3.);
     assert_eq!(headings(&win), ["local", "feta"]);
