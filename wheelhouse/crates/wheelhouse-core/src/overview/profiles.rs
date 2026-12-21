@@ -39,16 +39,16 @@ impl Resolution {
     }
 }
 impl Catalog {
-    pub(super) fn group_by(&self, name: &str, field: Key, many: &Multiplicity, none: &Absence) -> GroupBy {
+    pub(super) fn group_by<F>(&self, level: &Level<F>, (name, field): (&str, Key)) -> GroupBy {
         GroupBy::OrderedField {
             field,
             order: self.order.get(name).into_iter().flatten().cloned().map(Fact::Text).collect(),
-            several: match many {
+            several: match level.many {
                 Multiplicity::Each => Several::Each,
                 Multiplicity::First => Several::First,
                 Multiplicity::Mixed => Several::Mixed,
             },
-            missing: match none {
+            missing: match level.none {
                 Absence::Overflow => Missing::Overflow,
                 Absence::Hide => Missing::Hide,
             },
@@ -129,8 +129,8 @@ pub enum Absence {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Level {
-    pub by: String,
+pub struct Level<F = String> {
+    pub by: F,
     pub profile: String,
     #[serde(default)]
     pub many: Multiplicity,
@@ -150,9 +150,9 @@ pub struct Presentation {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Book {
+pub struct Book<P = Presentation> {
     pub selected: usize,
-    pub presentations: Vec<Presentation>,
+    pub presentations: Vec<P>,
     pub catalog: Catalog,
 }
 
@@ -189,7 +189,7 @@ impl Book {
         let mut levels = Vec::new();
         for (i, level) in doc.levels.iter().enumerate() {
             levels.push(style(if i == 0 { "groups" } else { "members" }, &level.profile)?);
-            structure.levels.push(self.catalog.group_by(&level.by, field(&level.by)?, &level.many, &level.none));
+            structure.levels.push(self.catalog.group_by(level, (&level.by, field(&level.by)?)));
         }
         structure.sort.push(SortColumn { key: order, direction: SortDirection::Ascending });
         Ok(Resolved { structure, levels, members: style("members", &doc.members)? })

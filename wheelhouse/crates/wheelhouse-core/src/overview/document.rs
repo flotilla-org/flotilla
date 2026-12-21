@@ -2,7 +2,7 @@
 use super::items::{default_structure, OverviewItems, ITEM_ATTENTION, KIND, STATUS};
 use super::items::{CONVOY, COST, HOST, PROJECT, PRS, REVENUE, SPEND};
 use super::logical::{count, whole, Cluster, Group, GroupKey, LogicalLayout};
-use super::profiles::{Absence, Catalog, Multiplicity, Setting};
+use super::profiles::{self, Catalog, Setting};
 use super::scene::{Scene, SceneCluster, SceneGroup, SceneOptions, SceneRect, SceneTile, ViewMode};
 use crate::subject_source::subject_id;
 use crate::{EntityRef, PlacementKey, WorkspaceId};
@@ -35,16 +35,22 @@ pub enum Arrangement {
     Scatter,
     Table,
 }
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Level {
-    pub by: Field,
-    #[serde(default)]
-    pub many: Multiplicity,
-    #[serde(default)]
-    pub none: Absence,
-    pub profile: String,
+pub type Level = profiles::Level<Field>;
+
+impl Field {
+    fn binding(self) -> (&'static str, binnacle_core::Key) {
+        match self {
+            Field::Project => ("project", PROJECT),
+            Field::Convoy => ("convoy", CONVOY),
+            Field::Host => ("host", HOST),
+            Field::Spend => ("spend", SPEND),
+            Field::Status => ("status", STATUS),
+            Field::Kind => ("kind", KIND),
+            Field::Attention => ("attention", ITEM_ATTENTION),
+        }
+    }
 }
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Document {
@@ -147,20 +153,6 @@ impl Tree {
         collapsed: &BTreeSet<PlacementKey>,
     ) -> (LogicalLayout, Self) {
         let mut structure = default_structure();
-        let hierarchy = structure.levels.clone();
-        structure.levels = doc
-            .levels
-            .iter()
-            .map(|l| match l.by {
-                Field::Host => GroupBy::field(HOST),
-                Field::Spend => GroupBy::field(SPEND),
-                Field::Project => hierarchy[0].clone(),
-                Field::Convoy => hierarchy[1].clone(),
-                Field::Kind => GroupBy::field(KIND),
-                Field::Status => GroupBy::field(STATUS),
-                Field::Attention => GroupBy::field(ITEM_ATTENTION),
-            })
-            .collect();
         if let Some(cat) = &doc.catalog {
             structure.order = Default::default();
             structure.values.extend([
@@ -171,18 +163,19 @@ impl Tree {
             if !doc.kinds.is_empty() {
                 structure.slicers.push(Condition::one_of(KIND, doc.kinds.iter().cloned().map(Value::Text).collect()));
             }
-            for (level, rule) in doc.levels.iter().zip(&mut structure.levels) {
-                let (key, field) = match level.by {
-                    Field::Project => ("project", PROJECT),
-                    Field::Convoy => ("convoy", CONVOY),
-                    Field::Host => ("host", HOST),
-                    Field::Spend => ("spend", SPEND),
-                    Field::Status => ("status", STATUS),
-                    Field::Kind => ("kind", KIND),
-                    Field::Attention => ("attention", ITEM_ATTENTION),
-                };
-                *rule = cat.group_by(key, field, &level.many, &level.none);
-            }
+            structure.levels = doc.levels.iter().map(|level| cat.group_by(level, level.by.binding())).collect();
+        } else {
+            // Legacy workspace documents use ancestry for the first two facets.
+            let hierarchy = structure.levels;
+            structure.levels = doc
+                .levels
+                .iter()
+                .map(|level| match level.by {
+                    Field::Project => hierarchy[0].clone(),
+                    Field::Convoy => hierarchy[1].clone(),
+                    field => GroupBy::field(field.binding().1),
+                })
+                .collect();
         }
         let focus = current.and_then(|w| items.open_in(w)).map(|id| membership(&items.description, &items.read, &structure, id));
         let mut layout = LogicalLayout::default();
@@ -393,14 +386,7 @@ impl Book {
     pub fn read(json: &str) -> Result<Self, String> {
         // Built-in books share a catalogue. Edited books can also carry per-document overrides.
         let (index, saved): (usize, Vec<Document>) = if json.trim_start().starts_with('{') {
-            #[derive(Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct Shared {
-                selected: usize,
-                presentations: Vec<Document>,
-                catalog: Catalog,
-            }
-            let mut shared: Shared = serde_json::from_str(json).map_err(|e| e.to_string())?;
+            let mut shared: profiles::Book<Document> = serde_json::from_str(json).map_err(|e| e.to_string())?;
             for doc in &mut shared.presentations {
                 if doc.catalog.is_some() {
                     return Err("Conflicting catalogues".into());

@@ -62,7 +62,7 @@ python3 tools/prism-overview/verify-targets.py local/targets
 cargo test --locked -p prism-overview --lib held_frames_survive -- --ignored --nocapture
 ```
 
-Five world trials created 41 targets cumulatively across sizes and workers and reused them 244 times, without exhaustion. All 40 images matched the unpooled path. The separate Metal test held six frames, exercised retry, resize and worker replacement and retained a second worker's frame. Native window trials used independent processes. The larger comparison matched 192 images. One input trace split a worker statistics line. The raw log contained the expected hit. `4965ea3` writes each statistics record together.
+Five world trials created 41 targets cumulatively across sizes and workers and reused them 244 times, without exhaustion. All 40 images matched the unpooled path. The separate Metal test held six frames, exercised retry, resize and worker replacement and retained a second worker's frame. Native window trials used independent processes. The larger comparison matched 192 images. One input trace split a worker statistics line. The raw log contained the expected hit. `4965ea3` writes each statistics record together. A fresh six-case tree suite then passed the unmodified comparator alongside the earlier world and fourth suites, including all 24 action traces.
 
 ## Live terminal demand
 
