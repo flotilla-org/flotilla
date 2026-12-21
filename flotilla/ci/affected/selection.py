@@ -94,7 +94,9 @@ MACOS_PATHS = {
                         r"|tests/(?:fd_transfer|transfer_state|child_observation|transfer|lifecycle)\.rs$)"),
     "jackstay": re.compile(r"^jackstay/(?:tools/|scripts/smoke-viewer\.sh$)"),
     "luchs": re.compile(r"^luchs/(?:native/|scripts/(?:build|test)-helper\.sh$)"),
-    "wheelhouse": re.compile(r"^(?:wheelhouse/(?:native/|ci/run-ui-diagnostics\.py$)|cleat/tools/prepare-ghostty-vt\.sh$)"),
+    "wheelhouse": re.compile(r"^(?:wheelhouse/(?:native/|ci/run-ui-diagnostics\.py$|ci/check-prism\.sh$"
+                             r"|tools/prism-overview/|crates/wheelhouse-(?:ffi|core)/src/overview(?:\.rs$|/))"
+                             r"|prism/crates/|cleat/tools/prepare-ghostty-vt\.sh$)"),
 }
 MACOS_NARROW = {"flotilla"}
 

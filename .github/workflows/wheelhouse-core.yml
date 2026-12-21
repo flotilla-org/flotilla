@@ -120,6 +120,9 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-test-
       - run: cargo test ${{ needs.select.outputs.packages }} --locked
+      - name: Check Prism feature boundaries and optional Metal bridge
+        if: runner.os == 'macOS'
+        run: bash ci/check-prism.sh
 
   wasm:
     name: 'wheelhouse: Core on wasm'
