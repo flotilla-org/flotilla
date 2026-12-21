@@ -787,7 +787,8 @@ fn cockpit(m: &mut Model, side: usize, trim: Finish) {
                 BLACK,
             );
         }
-        m.block(v(x, h - 0.159, -0.318), v(0.088, 0.014, 0.01), stitch);
+        const STITCH_Z: f32 = -318.0 / 1000.0;
+        m.block(v(x, h - 0.159, STITCH_Z), v(0.088, 0.014, 0.01), stitch);
         m.blade(
             v(0.55 * s, 0.825, -1.12),
             v(0.52 * s, h - 0.043, -0.448),
