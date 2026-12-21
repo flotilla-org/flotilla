@@ -109,6 +109,14 @@ pub(super) fn authorize(request: &mut Request, crew: &CallerCrew) -> Result<(), 
                 {
                     Ok(())
                 }
+                // A crew reads its own convoy's session logs (#4960): named or not, the read is
+                // pinned to it.
+                CommandAction::QuerySessionLogs { convoy } | CommandAction::QuerySessionLog { convoy, .. }
+                    if convoy.as_ref().is_none_or(|value| value == &crew.convoy) =>
+                {
+                    *convoy = Some(crew.convoy.clone());
+                    Ok(())
+                }
                 // A crew may retitle its own convoy (#4959).
                 CommandAction::ConvoyRename { namespace, name, .. }
                     if name == &crew.convoy && namespace.as_ref().is_none_or(|value| value == &crew.namespace) =>
@@ -386,6 +394,25 @@ mod tests {
             Request::Execute {
                 request_key: None,
                 command: flotilla_protocol::Command::builder()
+                    .action(CommandAction::QuerySessionLogs { convoy: Some("other-convoy".into()) })
+                    .build(),
+                trace_context: Default::default(),
+            },
+            Request::Execute {
+                request_key: None,
+                command: flotilla_protocol::Command::builder()
+                    .action(CommandAction::QuerySessionLog {
+                        harness: "claude-code".into(),
+                        thread: "t".into(),
+                        from: None,
+                        convoy: Some("other-convoy".into()),
+                    })
+                    .build(),
+                trace_context: Default::default(),
+            },
+            Request::Execute {
+                request_key: None,
+                command: flotilla_protocol::Command::builder()
                     .action(CommandAction::QueryExplainConvoy { namespace: None, name: "other-convoy".into() })
                     .build(),
                 trace_context: Default::default(),
@@ -430,6 +457,30 @@ mod tests {
         let mut request = Request::ArtifactList { convoy: None, kind: None, subject: None };
         authorize(&mut request, &placed).expect("own artifact list");
         assert!(matches!(request, Request::ArtifactList { convoy: Some(convoy), .. } if convoy == "own-convoy"));
+        // A crew's session-log reads are its own convoy's, whether it names it or not.
+        for action in [
+            CommandAction::QuerySessionLogs { convoy: None },
+            CommandAction::QuerySessionLog { harness: "claude-code".into(), thread: "t".into(), from: None, convoy: None },
+            CommandAction::QuerySessionLog {
+                harness: "claude-code".into(),
+                thread: "t".into(),
+                from: None,
+                convoy: Some("own-convoy".into()),
+            },
+        ] {
+            let mut request = Request::Execute {
+                request_key: None,
+                command: flotilla_protocol::Command::builder().action(action).build(),
+                trace_context: Default::default(),
+            };
+            authorize(&mut request, &placed).expect("own session logs");
+            let Request::Execute { command, .. } = request else { unreachable!("an execute") };
+            assert!(matches!(
+                command.action,
+                CommandAction::QuerySessionLogs { convoy: Some(convoy) } | CommandAction::QuerySessionLog { convoy: Some(convoy), .. }
+                    if convoy == "own-convoy"
+            ));
+        }
     }
 
     // The relay waits on its own command's completion, not the daemon-wide

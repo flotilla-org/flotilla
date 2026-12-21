@@ -138,3 +138,62 @@ async fn a_feeder_on_a_dummy_vessel_ships_its_transcript() {
     assert_eq!(entries[0]["type"], "session-start", "{transcript}");
     assert!(entries.iter().any(|line| line["type"] == "user"), "the brief's run: {transcript}");
 }
+
+// An operator lists the session logs the fleet's stores hold, a convoy's alone or all of them,
+// each named by its thread and the seat whose session ran it, and reads one a page at a time:
+// each page carries on from the cursor the last named, and a read past the end names it again. A
+// read scoped to another convoy, as a crew's is to its own, is refused.
+#[tokio::test(start_paused = true)]
+async fn an_operator_lists_and_reads_a_convoys_shipped_session_log() {
+    let daemon = TestDaemon::builder().agent("stall_rate = 1.0").session_log_store(true).start().await;
+    let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    let identified = daemon
+        .wait_row("the crew's hooks name its thread", "agent_session", "", |row| {
+            text(row, "convoy") == convoy && !text(row, "thread_id").is_empty()
+        })
+        .await;
+    let thread = text(&identified, "thread_id").to_owned();
+    // The stall is said in its turn, which a turn's end ships.
+    for _ in 0..600 {
+        if shipped(&daemon, "claude-code", &thread).await.contains("I am stalled") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+
+    let list = |convoy: Option<String>| daemon.execute(CommandAction::QuerySessionLogs { convoy });
+    let CommandValue::SessionLogs { streams } = list(Some(convoy.clone())).await else { panic!("a listing") };
+    let [stream] = streams.as_slice() else { panic!("the convoy's one thread: {streams:?}") };
+    assert_eq!(
+        (stream.harness.as_str(), stream.thread.as_str(), stream.convoy.as_deref(), stream.role.as_deref(), stream.generations),
+        ("claude-code", thread.as_str(), Some(convoy.as_str()), Some("coder"), 1)
+    );
+    assert!(!stream.closed, "its crew still runs");
+    let CommandValue::SessionLogs { streams: every } = list(None).await else { panic!("a listing") };
+    assert!(every.iter().any(|listed| listed == stream), "every stream includes the convoy's: {every:?}");
+    let CommandValue::SessionLogs { streams: none } = list(Some("no-such-convoy".into())).await else { panic!("a listing") };
+    assert!(none.is_empty(), "{none:?}");
+
+    let read = |from: Option<String>, convoy: Option<String>| {
+        daemon.execute(CommandAction::QuerySessionLog { harness: "claude-code".into(), thread: thread.clone(), from, convoy })
+    };
+    let CommandValue::SessionLog(page) = read(None, Some(convoy.clone())).await else { panic!("a page") };
+    assert_eq!((page.from.as_str(), page.more), ("0.0", false), "{page:?}");
+    let text: String = page.parts.iter().map(|part| part.text.as_str()).collect();
+    let first: serde_json::Value = serde_json::from_str(text.lines().next().expect("a line")).expect("a JSON line");
+    assert_eq!(first["type"], "session-start", "the transcript from its start: {text}");
+    assert!(text.contains("I am stalled: dummy crew stalled at its configured rate"), "{text}");
+    assert!(shipped(&daemon, "claude-code", &thread).await.starts_with(&text), "the page is the shipped transcript");
+    // From where it ended, the next read has only what was shipped since, and past the end none.
+    let CommandValue::SessionLog(after) = read(Some(page.next.clone()), None).await else { panic!("a page") };
+    let rest: String = after.parts.iter().map(|part| part.text.as_str()).collect();
+    assert_eq!(shipped(&daemon, "claude-code", &thread).await, format!("{text}{rest}"));
+    let CommandValue::SessionLog(end) = read(Some(after.next.clone()), None).await else { panic!("a page") };
+    assert!(end.parts.is_empty() && end.next == after.next, "{end:?}");
+
+    let refused = read(None, Some("another-convoy".into())).await;
+    assert!(
+        matches!(&refused, CommandValue::Error { message } if message.contains("is not a thread of convoy another-convoy")),
+        "{refused:?}"
+    );
+}
