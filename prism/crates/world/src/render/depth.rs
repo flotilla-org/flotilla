@@ -84,7 +84,7 @@ pub(super) fn pipelines(
                         0 => buffer(BufferBindingType::Uniform),
                         1 => texture(TextureSampleType::Depth),
                         2 => BindingType::Sampler(SamplerBindingType::Comparison),
-                        3 => image,
+                        3 | 8 => image,
                         4 => filter,
                         5..=7 => storage,
                         _ => unreachable!(),

@@ -6,8 +6,13 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 use wgpu::*;
 fn reference(name: &str) -> std::io::Result<Vec<u8>> {
+    let reference = std::env::var_os("PRISM_REFERENCE_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(".."));
     let mut child = Command::new("swift")
-        .args(["../Worlds.swift", "../Worlds.metal", name, "576"])
+        .arg(reference.join("Worlds.swift"))
+        .arg(reference.join("Worlds.metal"))
+        .args([name, "576"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
@@ -19,7 +24,7 @@ fn reference(name: &str) -> std::io::Result<Vec<u8>> {
     }
     drop(input);
     let out = child.wait_with_output()?;
-    assert!(out.status.success());
+    assert!(out.status.success(), "Swift reference failed in {reference:?}. Set PRISM_REFERENCE_DIR to the Orbit tools/prism directory.");
     assert_eq!(out.stdout.len(), 9 * 576 * 1024 * 4);
     Ok(out.stdout)
 }
