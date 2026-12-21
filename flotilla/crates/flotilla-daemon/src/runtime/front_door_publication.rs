@@ -16,20 +16,14 @@ use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
 use flotilla_protocol::result_set::{front_door_publication_name, FRONT_DOOR_PUBLICATION_LABEL, FRONT_DOOR_PUBLICATION_NAME};
 use flotilla_store::load_metrics::{attributed, caller};
 use futures::StreamExt;
-use tender_types::{
-    api::{PublicationList, PublishEndpoint},
-    Availability, Fingerprint, Label, PublicationId,
-};
+use tender_types::{api::PublishEndpoint, Availability, Fingerprint, Label, PublicationId};
 use tokio::{
     sync::{mpsc, Mutex},
     task::JoinHandle,
 };
 use tracing::{info, warn};
 
-use super::{
-    tender_link::{TenderControl, TenderLink},
-    ProcessComponent,
-};
+use super::{tender_link::TenderLink, ProcessComponent};
 use crate::fleet_members::FleetMembers;
 
 pub(super) struct FrontDoorPublisher {
@@ -42,20 +36,38 @@ pub(super) struct FrontDoorPublisher {
     home: String,
     /// The fleet's members, whom the door is published to.
     members: FleetMembers,
-    /// Set by a clean stop, which withdraws the door; held across a pass, so none publishes after.
-    stopped: Mutex<bool>,
+    /// Held across a pass, so passes and the stop take turns.
+    state: Mutex<PassState>,
+}
+
+#[derive(Default)]
+struct PassState {
+    /// Set by a clean stop, which withdraws the door, so no pass publishes after.
+    stopped: bool,
+    /// The door as this publisher last published it. Tender lists only the audience it narrowed a
+    /// request to, and narrows the request again at each change to the Trusted Group: what was
+    /// requested is known to its writer alone.
+    published: Option<Published>,
+}
+
+/// One publication of the door: Tender's run (its epoch) and the publication's generation name
+/// it, and `audience` is what was requested.
+struct Published {
+    epoch: String,
+    generation: u64,
+    audience: Option<BTreeSet<Fingerprint>>,
 }
 
 impl FrontDoorPublisher {
     pub(super) fn new(tender: TenderLink, socket: PathBuf, fleet: String, home: String, members: FleetMembers) -> Self {
-        Self { tender, socket, fleet, home, members, stopped: Mutex::new(false) }
+        Self { tender, socket, fleet, home, members, state: Mutex::new(PassState::default()) }
     }
 
     /// Publish the socket to the fleet's members unless this instance already publishes exactly
     /// that.
     pub(super) async fn pass(&self) {
-        let stopped = self.stopped.lock().await;
-        if *stopped {
+        let mut state = self.state.lock().await;
+        if state.stopped {
             return;
         }
         let (control, instance, listing) = match self.tender.listing().await {
@@ -87,16 +99,23 @@ impl FrontDoorPublisher {
             Ok(audience) => audience,
             Err(reason) => return warn!(publication = %id, %reason, "the HTTP front door's audience is unknown; retrying when it changes"),
         };
-        // Tender narrows a requested audience to the Trusted Group: the door is published as it
-        // should be when what it holds is that narrowing. Whether Tender counts this instance, which
-        // a home's designation lists, is its own affair: the comparison leaves it out.
-        let own = instance.owner();
-        let (held, reaches) = match self.held_and_reaching(&control, &id, listing, own.as_ref(), audience.as_ref()).await {
-            Ok(found) => found,
-            Err(error) => return warn!(publication = %id, %error, "listing the Trusted Group failed; retrying when Tender changes"),
+        // The door is current when it is this publisher's own publication, in this run of Tender,
+        // requested to the members as they now are. One it cannot account for, left by an earlier
+        // run of this daemon, is published again.
+        let epoch = listing.epoch;
+        let held = listing
+            .publications
+            .into_iter()
+            .find(|entry| entry.publication.id == id && entry.publication.availability != Availability::Withdrawn)
+            .and_then(|entry| Some((entry.endpoint?, entry.publication.generation)));
+        let current = |generation: u64| {
+            state
+                .published
+                .as_ref()
+                .is_some_and(|published| published.epoch == epoch && published.generation == generation && published.audience == audience)
         };
         match held {
-            Some((published, held)) if published == self.socket && reaches.as_ref().is_none_or(|reaches| *reaches == held) => return,
+            Some((published, generation)) if published == self.socket && current(generation) => return,
             // Tender keeps a live publication's audience: a new one replaces it by withdrawal.
             Some((published, _)) if published == self.socket => match control.withdraw(&id).await {
                 Ok(()) => info!(publication = %id, "withdrew the front door to publish it to the fleet's members as they now are"),
@@ -118,64 +137,21 @@ impl FrontDoorPublisher {
             label: Label(FRONT_DOOR_PUBLICATION_LABEL.to_owned()),
             display: "flotillad HTTP front door".to_owned(),
             endpoint: self.socket.clone(),
-            audience,
+            audience: audience.clone(),
         };
         match control.publish(&request).await {
             Ok(publication) => {
                 info!(publication = %publication.id, availability = ?publication.availability, "published the HTTP front door");
+                state.published = Some(Published { epoch, generation: publication.generation, audience });
             }
             Err(error) => warn!(publication = %id, %error, "publishing the HTTP front door failed; retrying when Tender changes"),
         }
     }
 
-    /// The door as `listing` holds it (its socket and audience, this instance left out), and whom
-    /// `requested` reaches in the Trusted Group. A member trusted or untrusted while the listing is
-    /// read moves both: the Trusted Group is read on both sides of the listing, and the listing again
-    /// until the two agree, so the pair is of one moment.
-    async fn held_and_reaching(
-        &self,
-        control: &TenderControl,
-        id: &PublicationId,
-        mut listing: PublicationList,
-        own: Option<&Fingerprint>,
-        requested: Option<&BTreeSet<Fingerprint>>,
-    ) -> Result<(Option<(PathBuf, BTreeSet<Fingerprint>)>, Option<BTreeSet<Fingerprint>>), String> {
-        let trusted = || async {
-            let members = control.trusted().await.map_err(|error| error.to_string())?;
-            Ok::<_, String>(
-                members.into_iter().map(|member| member.fingerprint).filter(|member| Some(member) != own).collect::<BTreeSet<_>>(),
-            )
-        };
-        let mut reaching = None;
-        if requested.is_some() {
-            for _ in 0..3 {
-                let before = trusted().await?;
-                listing = control.publications().await.map_err(|error| error.to_string())?;
-                let after = trusted().await?;
-                let stable = before == after;
-                reaching = Some(after);
-                if stable {
-                    break;
-                }
-            }
-        }
-        let held = listing
-            .publications
-            .into_iter()
-            .find(|entry| entry.publication.id == *id && entry.publication.availability != Availability::Withdrawn)
-            .and_then(|entry| {
-                let held = entry.publication.audience.into_iter().filter(|member| Some(member) != own).collect::<BTreeSet<_>>();
-                Some((entry.endpoint?, held))
-            });
-        let reaches =
-            requested.zip(reaching).map(|(requested, trusted)| trusted.into_iter().filter(|member| requested.contains(member)).collect());
-        Ok((held, reaches))
-    }
-
     /// Withdraw the door, if this instance publishes this daemon's socket as it, and publish it no more.
     async fn withdraw(&self) {
-        let mut stopped = self.stopped.lock().await;
-        *stopped = true;
+        let mut state = self.state.lock().await;
+        state.stopped = true;
         let (control, instance, listing) = match self.tender.listing().await {
             Ok(found) => found,
             Err(reason) => return warn!(%reason, "the HTTP front door is not withdrawn: no Tender instance answers"),
