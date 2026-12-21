@@ -989,7 +989,9 @@ impl TestDaemon {
         let host = self.list::<Host>().await.into_iter().next().expect("local host").metadata.name;
         let config = self.fleet.config();
         // The documents an operator applies to a real daemon (`dummy-fleet-catalog`).
-        let documents = catalog::documents(&config.forge_service_url, &host, config.agent.long_runner_turns).expect("dummy catalog");
+        let documents =
+            catalog::documents(&config.forge_service_url, &host, config.agent.long_runner_turns, self.daemon.fleet_name().unwrap_or("lab"))
+                .expect("dummy catalog");
         for catalog::CatalogDocument { kind, name, document } in documents {
             let applied = self.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document }).await;
             assert!(matches!(applied, CommandValue::ResourceObject(_)), "apply {kind} {name}: {applied:?}");

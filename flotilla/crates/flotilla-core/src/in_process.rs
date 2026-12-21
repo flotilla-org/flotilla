@@ -5795,6 +5795,17 @@ impl InProcessDaemon {
         namespace: &str,
         document: serde_json::Value,
     ) -> Result<flotilla_read_surface::DynamicResourceObject, ResourceError> {
+        if document.get("kind").and_then(serde_json::Value::as_str) == Some("FleetDesignation") {
+            // A home of one fleet holds no designation of another, so none federates to its
+            // fleet's other hosts (#4980).
+            if let (Some(own), Some(named)) = (self.fleet_name(), document.pointer("/spec/fleet").and_then(serde_json::Value::as_str)) {
+                if named != own {
+                    return Err(ResourceError::invalid(format!(
+                        "this FleetDesignation names fleet `{named}`, and this host's fleet is `{own}`: a host holds only its own fleet's designation"
+                    )));
+                }
+            }
+        }
         if document.get("kind").and_then(serde_json::Value::as_str) != Some("Message") {
             flotilla_store::refuse_unknown_resource_fields(&document)?;
             return self.resource_reads.apply(namespace, document).await;

@@ -4,11 +4,14 @@
 use std::{collections::BTreeSet, path::Path};
 
 use flotilla_daemon_testkit::daemon::TestDaemon;
+use flotilla_daemon_testkit::daemon::NAMESPACE;
+use flotilla_dummy_fleet::catalog::CrewMix;
 use flotilla_protocol::{
     result_set::{front_door_publication_name, FLEET_HEADER},
     versions::{self, Interface},
 };
-use flotilla_resources::Host;
+use flotilla_protocol::{CommandAction, CommandValue};
+use flotilla_resources::{FleetDesignation, Host, ResourceObject, WorkflowTemplate, FLEET_DESIGNATION_NAME};
 use http_body_util::BodyExt;
 use tender_types::{paths::binding_path, PublicationId, Scope};
 
@@ -49,7 +52,8 @@ async fn hosts(daemon: &TestDaemon) -> BTreeSet<String> {
 // door: two of fleet `a` and one of fleet `b`. Each of fleet `a` follows the other, and none
 // follows a host of the other fleet, which ignores the Binding of its door, naming that fleet.
 // Reaching a door of fleet `a` through that Binding all the same, fleet `b`'s host is refused both
-// replication and a command call, naming both fleets.
+// replication and a command call, naming both fleets; and a designation of fleet `b` is refused
+// at a home of fleet `a`, so its fleet's other host never holds one.
 #[tokio::test(start_paused = true)]
 async fn hosts_whose_tenders_trust_each_other_follow_only_their_own_fleets_doors() {
     let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::DEBUG);
@@ -86,4 +90,27 @@ async fn hosts_whose_tenders_trust_each_other_follow_only_their_own_fleets_doors
         assert!(refusal.contains("this host is of fleet `a`") && refusal.contains("names fleet `b`"), "{target}: {refusal}");
     }
     logged(&logs, &["refusing a host of another fleet", "fleet=b", "own=a"]).await;
+
+    // A designation of fleet `b` applied at a home of fleet `a` is refused there, naming both, so
+    // none reaches the fleet's other host.
+    let designation = serde_json::json!({
+        "apiVersion": "flotilla.work/v1",
+        "kind": "FleetDesignation",
+        "metadata": { "name": FLEET_DESIGNATION_NAME, "namespace": NAMESPACE },
+        "spec": { "fleet": "b", "project": "fleet" },
+    });
+    let refused = also.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document: designation }).await;
+    let CommandValue::Error { message } = refused else { panic!("another fleet's designation applied: {refused:?}") };
+    assert!(message.contains("names fleet `b`") && message.contains("this host's fleet is `a`"), "{message}");
+    // Written after the refused apply, at the same home: once alpha holds it, it would hold the
+    // refused designation too, had it been written.
+    also.apply::<WorkflowTemplate>("after-the-refusal", CrewMix::Coder.workflow(0)).await;
+    alpha
+        .wait("also's later write followed", |template: &ResourceObject<WorkflowTemplate>| template.metadata.name == "after-the-refusal")
+        .await;
+    let held = alpha.every::<FleetDesignation>().await;
+    assert!(
+        held.iter().all(|designation| designation.spec.fleet.as_deref() == Some("a")),
+        "another fleet's designation replicated: {held:?}"
+    );
 }

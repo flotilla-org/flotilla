@@ -18,7 +18,9 @@ fleets: Tender says who may connect, and the fleet is flotilla's boundary on top
 another fleet's door is ignored, with one `debug` line naming that fleet. Each host names its
 fleet on the requests it makes of another host's door (the `flotilla-fleet` header), and a home
 refuses replication and command calls from a host that names another fleet, naming both, so a
-door reached another way does not federate two fleets either. A charter whose
+door reached another way does not federate two fleets either. `flotilla resource apply` of a
+`FleetDesignation` naming another fleet than the host's is refused, so no home holds one for its
+fleet's other hosts to replicate. A charter whose
 `FleetDesignation` names another fleet, or none, is refused whole before anything is applied:
 its ManifestRoot names both fleets as its source failure, which the host reports among its
 degraded conditions until a revision names this host's fleet. A charter whose designation names
