@@ -54,6 +54,11 @@ def replay(name, mode, packing, collapsed, *, surface=None, events=None, interac
         (run / 'user').write_bytes(restore.read_bytes())
     cmd = ['build/wheelhouse', f'--user:{run}/user', f'--project:{run}/project', f'--dashboard:{run}/dashboard',
            f'--overview_benchmark:{run}', '--overview_benchmark_count:32', '--overview_benchmark_phase_frames:90']
+    if '--phase-frames' in sys.argv:
+        length = int(sys.argv[sys.argv.index('--phase-frames')+1])
+        if not 30 <= length <= 600:
+            raise ValueError('Expected 30 to 600 frames per phase')
+        cmd[-1] = f'--overview_benchmark_phase_frames:{length}'
     log = run / 'output.log'
     env = dict(os.environ, WHEELHOUSE_PRISM='1', WHEELHOUSE_PRISM_TRACE='1', WH_PROTOTYPE_FLEET=json.dumps(rows))
     env.pop('WH_SPATIAL_INPUT', None)

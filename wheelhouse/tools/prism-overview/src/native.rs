@@ -176,7 +176,8 @@ fn worker(
     // ordinary workers independent of the replay and its timing.
     let mut delay_resize = std::env::var_os("WH_PRISM_HOLD_RESIZE").is_some()
         && std::env::args_os().any(|a| a.to_string_lossy().starts_with("--overview_benchmark:"));
-    let mut previous_width = 0;
+    let hold_flat = delay_resize && std::env::var("WH_PRISM_HOLD_RESIZE").as_deref() == Ok("flat");
+    let mut previous_size = None;
     let entered = start.elapsed();
     let adapter = pollster::block_on(Instance::default().request_adapter(&Default::default()))?;
     let adapter_ready = start.elapsed();
@@ -259,7 +260,9 @@ fn worker(
         if !first && exit.as_deref().is_some_and(|policy| replay_exit(policy, &s)) {
             return Err("replay disconnected the worker".into());
         }
-        if delay_resize && s.pose.branch != 0 && s.width < previous_width {
+        let last = previous_size.replace([s.width, s.height]);
+        let flat_resize = hold_flat && s.pose.mode == 0 && last.is_some_and(|size| size != [s.width, s.height]);
+        if flat_resize || (delay_resize && s.pose.branch != 0 && last.is_some_and(|size| s.width < size[0])) {
             delay_resize = false;
             let held = Instant::now();
             eprintln!("Prism holding resize rev={}", s.rev);
@@ -267,12 +270,12 @@ fn worker(
                 Ok("park") => loop {
                     thread::park();
                 },
+                Ok("flat") => thread::sleep(std::time::Duration::from_millis(1250)),
                 Ok("slow") => thread::sleep(std::time::Duration::from_millis(1600)),
                 _ => thread::sleep(std::time::Duration::from_millis(300)),
             }
             eprintln!("Prism released resize rev={} elapsed_us={}", s.rev, held.elapsed().as_micros());
         }
-        previous_width = s.width;
         let received = first.then(|| start.elapsed());
         let size = Extent3d { width: s.width, height: s.height, depth_or_array_layers: 1 };
         let make = || {
@@ -288,6 +291,9 @@ fn worker(
             })
         };
         let texture = if pooled {
+            if stats && targets.retired() != 0 {
+                eprintln!("Prism retired before acquisition count={} remaining_bytes={}", targets.retired(), 4 * targets.pixels());
+            }
             let Some(image) = targets.acquire([s.width, s.height], make) else {
                 if out.send(Delivery::Retry(s.rev)).is_err() && secondary.is_none() {
                     break;

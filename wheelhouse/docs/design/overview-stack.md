@@ -1465,3 +1465,11 @@ Build as for [held clicks](#held-clicks-during-independent-membership-delivery),
 * All 37 ordinary and five explicitly selected Prism overview library tests passed, including Metal target exhaustion, replacement, retained leases and five observers.
 
 The one-second deadline and 250 ms retry interval are provisional host policy. Only the renderer's own frame requests back off. Other UI activity can still drive polling. The host keeps one worker and its leases during a stall. A permanently stuck driver can still retain resources until process exit. The trial exercises a parked thread, not a removed GPU, sleep, or a blocked main thread. Flat underlay shares the wait policy and still needs a dedicated long-hold trial. The native fallback uses the existing flat layout, where some labels overlap at this size.
+
+## Flat recovery and idle target retirement
+
+Build as for [held clicks](#held-clicks-during-independent-membership-delivery). Run `python3 tools/prism-overview/verify-flat-stall.py NEW_DIRECTORY` and `python3 tools/prism-overview/verify-stall.py ANOTHER_NEW_DIRECTORY` from wheelhouse. Host 9948a824051f, linked library 37d79bc7a030. The optional six-slot pool reserves a slot for obsolete textures until their readers finish. Only the readers retain the old texture. The final reader can release it even if the next frame never comes. Returning to a still-leased size restores residency.
+
+Two height-only changes at width 1536 held the worker for 1.256 and 1.253 seconds. Both arrow keys arrived after the native fallback deadline and before the worker resumed. The final Return opened item 8020051496654679493 once. All eight phase captures, 1440 placements and four key records matched the uninterrupted run. Across both runs the first and second old textures expired before a subsequent acquisition, leaving 7,864,320 and 7,587,840 bytes of live target payload respectively. Peak target payload stayed at 15,452,160 bytes. These figures exclude driver caches, other GPU resources and system memory.
+
+The four 3D Scatter final frames also matched the preceding build. All 43 library tests passed including the explicit Metal cases. The 64-cycle six-slot exhaustion test uses synthetic readers. The host runs use synthetic workspace and key input with real Metal targets. System suspend and physical GPU loss remain open.
