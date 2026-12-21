@@ -268,7 +268,7 @@ fn a_relaunch_moves_its_seats_slot_to_the_new_launch_in_the_same_workspace() {
     fleet.upsert("process", json!(["feta", "p2"]), feeder("p2", "w2#1", "Realised"));
 
     let keys: Vec<String> = fleet.sidebar.slots(workspace).unwrap().into_iter().map(|slot| slot.key).collect();
-    assert_eq!(keys, [coder.clone()], "one slot for the seat, none for the ended launch");
+    assert_eq!(keys, std::slice::from_ref(&coder), "one slot for the seat, none for the ended launch");
     assert_eq!(opens(&mut fleet, workspace, &coder), conversing(), "the seat shows the new launch's Agent View");
     let effects = fleet.sidebar.dispatch(Action::Activate { entity: convoy.clone() }).unwrap();
     assert!(!effects.iter().any(|effect| matches!(effect, HostEffect::Materialize { .. })), "no second workspace: {effects:?}");

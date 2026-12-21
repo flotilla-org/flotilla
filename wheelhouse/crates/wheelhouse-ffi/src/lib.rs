@@ -37,6 +37,7 @@ pub mod dock;
 pub mod documents;
 pub mod lifecycle;
 pub mod overview;
+pub mod picker;
 pub mod rich_text;
 pub mod slots;
 pub mod stream;
@@ -158,6 +159,9 @@ pub struct WheelhouseCore {
     /// sidebar revision it was read at: an open menu asks every frame.
     level_menu: Vec<wheelhouse_core::sidebar::LevelMenuItem>,
     level_menu_at: Option<(String, u64)>,
+    /// What the last picker call lent out.
+    picker_project: String,
+    picker_choices: wheelhouse_core::picker::Choices,
 }
 impl Handle for WheelhouseCore {
     const NAME: &'static str = "sidebar";
@@ -291,6 +295,8 @@ pub unsafe extern "C" fn wheelhouse_create(config_kdl: *const u8, len: usize, er
             overview_subjects: None,
             level_menu: vec![],
             level_menu_at: None,
+            picker_project: String::new(),
+            picker_choices: Default::default(),
         })),
         Err(message) => {
             if !error_out.is_null() {
