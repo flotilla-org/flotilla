@@ -21,6 +21,7 @@
 //! assert_eq!(declaration.effect, VerbEffect::Destructive);
 //! assert!(declaration.invocation && !declaration.idempotent && !declaration.set);
 //! assert_eq!(declaration.result, None);
+//! assert!(declaration.crew.is_empty());
 //! assert_eq!(declaration.params[0].ty, ParamType::Text);
 //! assert!(declaration.params[0].required);
 //! assert_eq!(declaration.params[1].ty, ParamType::Enum);
@@ -53,6 +54,36 @@ impl VerbEffect {
     }
 }
 
+/// A way a crew caller may reach a verb's subject (#4967). A user's caller reaches every
+/// subject; a crew reaches one only through a grant its verb declares, checked by the route
+/// against the subject before the verb runs. A verb declaring none is the user's alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum CrewGrant {
+    /// The crew's own convoy.
+    Own,
+    /// A convoy the crew started, or one started from a convoy it started, to any depth,
+    /// followed down `started_by` (#4959).
+    Started,
+    /// The project the crew's convoy works in.
+    Project,
+    /// A convoy or project of the project the crew currently supervises: stall supervision of
+    /// that project is routed to the crew's seat.
+    Supervised,
+}
+
+impl CrewGrant {
+    pub const ALL: [CrewGrant; 4] = [CrewGrant::Own, CrewGrant::Started, CrewGrant::Project, CrewGrant::Supervised];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CrewGrant::Own => "own",
+            CrewGrant::Started => "started",
+            CrewGrant::Project => "project",
+            CrewGrant::Supervised => "supervised",
+        }
+    }
+}
+
 /// A parameter's type (#4182 ruling 8): a flat scalar, an enum of listed options, or the address
 /// of a subject of a kind, filled by picking a row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -67,6 +98,10 @@ pub enum ParamType {
     Bool,
     /// One of the declared options.
     Enum,
+    /// A structured value, as JSON (#4967): a request whose shape flat parameters do not say,
+    /// such as a convoy start's issues and inputs. A form offers no picker for it; a client
+    /// that builds the structure sends it whole.
+    Json,
     /// A subject of this ADR 0066 kind, as its address or a lenient name. The route checks only
     /// that an address names this kind; the verb resolves the text and answers when it names no
     /// such subject.
@@ -83,6 +118,7 @@ impl ParamType {
             ParamType::Number => "number",
             ParamType::Bool => "bool",
             ParamType::Enum => "enum",
+            ParamType::Json => "json",
             ParamType::Subject(kind) => kind.as_str(),
         }
     }
@@ -120,6 +156,8 @@ pub struct VerbDeclaration {
     pub set: bool,
     /// The address kind of the subject the verb creates, for a create verb on a parent.
     pub result: Option<Kind>,
+    /// The ways a crew caller may reach the verb's subjects; empty for a verb only the user runs.
+    pub crew: Vec<CrewGrant>,
     pub params: Vec<ParamDeclaration>,
 }
 
@@ -131,7 +169,7 @@ pub trait Verb {
 /// A type a verb parameter may have, and the parameter type it declares.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a verb parameter type",
-    note = "parameters are String, bool, integers, floats, or an Address with #[param(subject = \"kind\")], each optionally in an Option"
+    note = "parameters are String, bool, integers, floats, a serde_json::Value, or an Address with #[param(subject = \"kind\")], each optionally in an Option"
 )]
 pub trait Param {
     const TYPE: ParamType;
@@ -147,6 +185,7 @@ params!(
     i8 => ParamType::Integer, i16 => ParamType::Integer, i32 => ParamType::Integer, i64 => ParamType::Integer,
     u8 => ParamType::Integer, u16 => ParamType::Integer, u32 => ParamType::Integer, u64 => ParamType::Integer,
     f32 => ParamType::Number, f64 => ParamType::Number,
+    serde_json::Value => ParamType::Json,
 );
 
 impl<T: Param> Param for Option<T> {

@@ -4,7 +4,8 @@
 // appended to FAKE_SDK_RECORD as JSON lines.
 //
 // A prompt is echoed back, except `ask`, which asks to run a command;
-// `task`, `task big` and `task empty`, which each run a background task to
+// `subagent`, which runs one to its end, its messages tagged with the call
+// that started it; `task`, `task big` and `task empty`, which each run a background task to
 // its end, with an output of that size; `hang`, which waits to be
 // interrupted; and `hold`, which waits up to five seconds for
 // FAKE_SDK_RECORD's `.release` file, and removes it.
@@ -78,6 +79,22 @@ export function query({ prompt, options }) {
       out.push({ type: 'system', subtype: 'task_started', task_id: id, task_type: 'local_bash', description: 'make serve', tool_use_id: `toolu_${n}`,
         is_backgrounded: true });
       out.push({ type: 'system', subtype: 'task_notification', task_id: id, status: 'completed', output_file: output });
+    } else if (said === 'subagent') {
+      const call = 'toolu_agent';
+      stream({ type: 'message_start', message: { id: `msg_${n}` } });
+      stream({ type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: call, name: 'Agent' } });
+      stream({ type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"description":"Look around"}' } });
+      stream({ type: 'content_block_stop', index: 0 });
+      out.push({ type: 'system', subtype: 'task_started', task_id: 'a1', task_type: 'local_agent', description: 'Look around', tool_use_id: call });
+      const inner = (event) => out.push({ type: 'stream_event', event, parent_tool_use_id: call });
+      out.push({ type: 'user', message: { role: 'user', content: 'Find the entry point' }, parent_tool_use_id: call });
+      inner({ type: 'message_start', message: { id: 'sub_1' } });
+      inner({ type: 'content_block_start', index: 0, content_block: { type: 'text' } });
+      inner({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'main.rs it is' } });
+      inner({ type: 'content_block_stop', index: 0 });
+      out.push({ type: 'assistant', message: { id: 'sub_1', content: [{ type: 'text', text: 'main.rs it is' }] }, parent_tool_use_id: call });
+      out.push({ type: 'system', subtype: 'task_notification', task_id: 'a1', status: 'completed' });
+      out.push({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: call, content: 'main.rs it is' }] }, tool_use_result: {} });
     } else if (said === 'hang') {
       await new Promise((resolve) => { interrupted = resolve; });
       out.push({ type: 'result', subtype: 'error_during_execution' });

@@ -3,7 +3,6 @@ pub mod change_stream;
 mod client_connection;
 mod environment_connection;
 pub mod environment_sockets;
-mod environment_supervision;
 mod http;
 pub mod remote_commands;
 mod request_dispatch;
@@ -223,8 +222,11 @@ impl EnvironmentFrontDoor {
     ) -> Self {
         let router = build_remote_command_router(daemon);
         let logins = Arc::new(http::LoginStore::new(daemon.clock_for_scenarios()));
-        let http_router =
-            http::HttpRouter::for_daemon(Arc::clone(daemon), logins, http::ListenerOrigin::default()).with_hooks(hooks).into_router();
+        // Its crews call verbs as themselves (#4967), run through the daemon's command routing.
+        let http_router = http::HttpRouter::for_daemon(Arc::clone(daemon), logins, http::ListenerOrigin::default())
+            .with_hooks(hooks)
+            .with_verb_commands(router.clone())
+            .into_router();
         Self {
             daemon: Arc::clone(daemon),
             router,
@@ -1070,6 +1072,14 @@ async fn handle_client_session_with_identity(
                             Err(error) => Err(format!("CallerIdentityUnavailable: {error}")),
                         };
                         match resolved {
+                            // A contained crew calls verbs as itself (#4967): no framed client
+                            // session, and so no command, reaches the daemon from a crew's container.
+                            Ok(resolution) if resolution.transport_bound => {
+                                let refusal = http::CREW_COMMAND_REFUSAL;
+                                warn!(%refusal, "main socket crew refused");
+                                let _ = session.write(Message::error_response(0, refusal)).await;
+                                return;
+                            }
                             Ok(resolution) => (Some(resolution.caller), resolution.transport_bound),
                             Err(error) => {
                                 warn!(%error, "main socket caller refused");
