@@ -238,6 +238,8 @@ def targets():
                 "prelude//os:linux": SYSROOT_LIB_FLAGS,
             }),
             deps = [":jackstay", ":jackstay-producer"],
+            # wheelhouse's Jackstay acceptance test drives the navigation one.
+            visibility = ["PUBLIC"],
         )
 
     # --- the viewer's tests (CMakeLists.txt's CTest cases) ---------------------
