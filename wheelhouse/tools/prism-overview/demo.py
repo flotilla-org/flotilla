@@ -13,6 +13,9 @@ root.mkdir(exist_ok=True, parents=True)
 (root / 'presentation/benchmark.wheelhouse').write_text('window:\n{\n size: 1540 980\n}\n')
 (root / 'project').write_text('')
 (root / 'user').write_text('overview_view_mode: grid\noverview_grid_packing: shelves\noverview_readable_tile_width: 0\n')
+if '--restore-user' in sys.argv:
+    # Seed a fresh sandbox without changing the previous run's settings.
+    (root / 'user').write_bytes(Path(sys.argv[sys.argv.index('--restore-user')+1]).read_bytes())
 folder = Path(__file__).parent
 data = json.loads(subprocess.check_output(['node',folder / 'fourth.mjs']))
 def assemble(spec):

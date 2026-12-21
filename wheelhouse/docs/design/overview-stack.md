@@ -125,6 +125,10 @@ The 111-source summaries compared against `d54284b` matched 40/48 captures in tw
 
 Run `bash wheelhouse/ci/check-prism.sh` on macOS. This checks the ordinary C bridge dependency graph, the minimal world's empty feature set, engine library tests, the performance build and the optional Mac bridge tests in separate Cargo invocations. Locally 27 engine tests passed, five hardware cases were ignored and five overview bridge tests passed. The affected selector now reaches the existing macOS matrix for changes to Prism crates, the overview adapter and overview Rust sources. All 31 selector tests passed. This does not exercise hosted CI or replace signed replay.
 
+## Saved grouping documents
+
+From wheelhouse run `python3 tools/prism-overview/verify-persistence.py "$(mktemp -d)"` with the signed fleet build. Three separate launches with 111 synthetic sources passed at `30c3c3a`. Save copy added a seventh presentation with three levels. The second launch read the first user file and updated that copy to four levels. The third added a fifth level, reverted, then saved. The final document matched the four-level version and the other six presentations were unchanged. Each launch copied its predecessor's settings into a fresh sandbox. This does not establish concurrent-window behaviour.
+
 ## Open work
 
-Confirm profile persistence and removal during motion with two native windows. Check accessibility, keyboard navigation and live previews on each route. Review detail thresholds across a resize cycle. Keep provider extraction, grant-scoped attachment and runtime replacement separate from this evidence. Orbit remains pinned. No production Tide publisher or presentation scheduling experiment is included.
+Confirm independent profile editing and removal during motion with two native windows in one process. Check accessibility, keyboard navigation and live previews on each route. Review detail thresholds across a resize cycle. Keep provider extraction, grant-scoped attachment and runtime replacement separate from this evidence. Orbit remains pinned. No production Tide publisher or presentation scheduling experiment is included.

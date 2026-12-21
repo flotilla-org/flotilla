@@ -1,0 +1,48 @@
+"""Exercise the native presentation toolbar across isolated signed launches."""
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+root = Path(sys.argv[1]).resolve()
+subprocess.run(['codesign', '--verify', 'build/wheelhouse'], check=True)
+adjust = (1150, 58)
+add = (1468, 160)
+copy = (1268, 58)
+update = (1356, 58)
+revert = (1432, 58)
+
+
+def replay(name, seed, clicks, operations):
+    run = root / name
+    args = [sys.executable, Path(__file__).with_name('demo.py'), run, '--check-reference']
+    if seed:
+        args.extend(['--restore-user', root / seed / 'user'])
+    events = ';'.join(f'{105 + i * 15 + delta} {kind} {x} {y} 0'
+                      for i, (x, y) in enumerate(clicks)
+                      for delta, kind in [(0, 'p'), (2, 'r')])
+    subprocess.run(args, env=dict(os.environ, WH_SPATIAL_INPUT=events), check=True)
+    log = (run / 'output.log').read_text()
+    ops = re.findall(r'^Presentation op=(\d+) row=0 applied=1$', log, re.M)
+    if list(map(int, ops)) != operations or 'panicked' in log:
+        raise ValueError(f'{name} unexpected actions {ops}')
+    saved, = [line.split(': ', 1)[1] for line in (run / 'user').read_text().splitlines()
+              if line.startswith('overview_documents: ')]
+    selected, docs = json.loads(json.loads(saved))
+    if selected != 6 or len(docs) != 7 or docs[selected]['name'] != 'Presentation 7':
+        raise ValueError(f'{name} unexpected presentation selection {selected}')
+    return docs
+
+
+first = replay('copy', None, [adjust, add, copy], [7, 6])
+if len(first[0]['levels']) != 2 or len(first[6]['levels']) != 3:
+    raise ValueError('Copy did not preserve the original grouping')
+second = replay('update', 'copy', [adjust, add, update], [7, 5])
+if first[:6] != second[:6] or second[6]['levels'][:-1] != first[6]['levels']:
+    raise ValueError('Update did not extend just the selected presentation')
+third = replay('revert', 'update', [adjust, add, revert, update], [7, 4, 5])
+if third != second:
+    raise ValueError('Saving after Revert changed a presentation')
+print('Verified Save copy, reload, Update and Revert across three launches')
