@@ -347,17 +347,18 @@ uishell_overview_shows(UIShell_Overview *o, CFG_Node *current, CFG_ID cfg_id)
   if(f == 0 || !o->through_scene) { return 0; }
   for(U64 i = 0; i < f->tile_count; i++)
   {
-    if(uishell_workspace_cfg_id_from_id(uishell_workspace_id_from_core(f->tiles[i].workspace_id)) == cfg_id)
-    {
-      if(f->tiles[i].view != WHEELHOUSE_ITEM_VIEW_LIVE_PREVIEW) { return 0; }
+    // Demand belongs to a workspace. Any visible occurrence can request it.
+    const WheelhouseOverviewTile *tile = &f->tiles[i];
+    if(tile->view != WHEELHOUSE_ITEM_VIEW_LIVE_PREVIEW ||
+       uishell_workspace_cfg_id_from_id(uishell_workspace_id_from_core(tile->workspace_id)) != cfg_id) { continue; }
 #if WH_PRISM
-      if(o->state->lens_mode && f->mode == WHEELHOUSE_OVERVIEW_OVERVIEW)
-      {
-        return wh_spatial_visible(o, &f->tiles[i]);
-      }
-#endif
-      return uishell_overview_tile_in_view(o, &f->tiles[i]);
+    if(o->state->lens_mode && f->mode == WHEELHOUSE_OVERVIEW_OVERVIEW)
+    {
+      if(wh_spatial_visible(o, tile)) { return 1; }
+      continue;
     }
+#endif
+    if(uishell_overview_tile_in_view(o, tile)) { return 1; }
   }
   return 0;
 }
