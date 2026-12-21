@@ -1,7 +1,7 @@
 mod common;
 use jackstay::input::*;
 use luchs::{
-    helper::Helper,
+    helper::{CommandOutcome, Helper},
     input::{Executor, ScrollRemainder},
 };
 use std::time::Duration;
@@ -33,6 +33,12 @@ fn position() -> Position {
         x: 12.125,
         y: 13.875,
     }
+}
+fn fake_with_state(
+    script: &str,
+    state: impl FnMut(serde_json::Map<String, serde_json::Value>) + Send + 'static,
+) -> Helper {
+    Helper::spawn_with_state(&mut common::python(script), state).unwrap()
 }
 fn executor(helper: &Helper) -> Executor {
     let mut executor = Executor::new(600.0).with_timeout(Duration::from_secs(3));
@@ -146,7 +152,11 @@ fn pump(target: &Target, e: &mut Executor) {
 }
 #[test]
 fn replacement_waits_for_helper_cleanup_ack_and_geometry_cleans_only_pointer() {
-    let mut helper = fake(
+    // The helper holds the cleanup ack until the test releases it, so the
+    // replacement is observed while the cleanup is still running, whatever the
+    // scheduling.
+    let (started_send, started) = std::sync::mpsc::channel();
+    let mut helper = fake_with_state(
         r#"
 cmd=command(); assert cmd['type']=='mouse_down'; ack(cmd)
 cmd=command(); assert cmd['type']=='key_down'; ack(cmd)
@@ -154,9 +164,14 @@ cmd=command(); assert cmd['type']=='cleanup' and cmd['scope']=='pointer'; ack(cm
 cmd=command(); assert cmd['type']=='key_up' and cmd['key_code']==0 and cmd['press']==42; ack(cmd)
 cmd=command(); assert cmd['type']=='cleanup' and cmd['scope']=='all'
 control(3,{'cleanup_started':True})
-time.sleep(0.15)
-ack(cmd)
+release=command(); assert release['type']=='release'
+ack(cmd); ack(release)
 "#,
+        move |state| {
+            if state.contains_key("cleanup_started") {
+                started_send.send(()).unwrap();
+            }
+        },
     );
     let target = Target::new(Config {
         modes: 7,
@@ -206,10 +221,17 @@ ack(cmd)
     let id = w.id;
     let handle = std::thread::spawn(move || e.execute(w));
     assert_eq!(target.admit(Mode::Cooperative).err(), Some(Error::Busy));
-    std::thread::sleep(Duration::from_millis(50));
+    started.recv().unwrap();
     assert!(!handle.is_finished());
     assert_eq!(target.admit(Mode::Cooperative).err(), Some(Error::Busy));
+    let release = helper
+        .send_json_command(
+            serde_json::json!({"type": "release"}),
+            Duration::from_secs(3),
+        )
+        .unwrap();
     assert_eq!(handle.join().unwrap(), Outcome::Executed);
+    assert_eq!(release.wait(), CommandOutcome::Executed);
     // Ack alone is not the library barrier: completion must also be recorded.
     assert_eq!(target.admit(Mode::Cooperative).err(), Some(Error::Busy));
     target.complete(id, Outcome::Executed).unwrap();
