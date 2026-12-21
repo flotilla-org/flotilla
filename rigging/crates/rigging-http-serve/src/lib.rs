@@ -109,6 +109,8 @@ struct SocketGuard {
     dev: u64,
     ino: u64,
     _lock: File,
+    /// Left in place: another process serves the socket after this one.
+    kept: bool,
 }
 #[cfg(unix)]
 impl SocketGuard {
@@ -119,7 +121,7 @@ impl SocketGuard {
 #[cfg(unix)]
 impl Drop for SocketGuard {
     fn drop(&mut self) {
-        if self.matches() {
+        if !self.kept && self.matches() {
             let _ = fs::remove_file(&self.path);
         }
     }
@@ -129,7 +131,7 @@ impl Drop for SocketGuard {
 #[cfg(unix)]
 pub struct UnixServer {
     listener: UnixListener,
-    guard: SocketGuard,
+    guard: Option<SocketGuard>,
 }
 #[cfg(unix)]
 impl UnixServer {
@@ -169,9 +171,27 @@ impl UnixServer {
         }
         let listener = UnixListener::bind(path)?;
         let meta = fs::symlink_metadata(path)?;
-        let guard = SocketGuard { path: path.to_owned(), dev: meta.dev(), ino: meta.ino(), _lock: lock };
+        let guard = SocketGuard { path: path.to_owned(), dev: meta.dev(), ino: meta.ino(), _lock: lock, kept: false };
         fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
-        Ok(Self { listener, guard })
+        Ok(Self { listener, guard: Some(guard) })
+    }
+
+    /// A listener this process was handed already bound, by systemd's socket activation or by
+    /// the process that exec'd it. Its path is someone else's: serving never removes it.
+    pub fn inherited(listener: std::os::unix::net::UnixListener) -> io::Result<Self> {
+        listener.set_nonblocking(true)?;
+        Ok(Self { listener: UnixListener::from_std(listener)?, guard: None })
+    }
+
+    /// The bound listener, to hand on to a process that serves it after this one. The socket
+    /// stays where it is; its lock is released, so the next server's bind reclaims it once no
+    /// process holds the listener.
+    pub fn into_std(self) -> io::Result<std::os::unix::net::UnixListener> {
+        let Self { listener, guard } = self;
+        if let Some(mut guard) = guard {
+            guard.kept = true;
+        }
+        listener.into_std()
     }
 
     /// The next connection, for a server that is not an axum router.

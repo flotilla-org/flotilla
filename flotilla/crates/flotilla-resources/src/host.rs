@@ -50,6 +50,12 @@ pub const SLEEP_INHIBITION_CONDITION_TYPE: &str = "SleepInhibition";
 /// reachability probe records it True again; a clone of that remote waits while it is False.
 pub const REMOTE_CONDITION_PREFIX: &str = "Remote/";
 
+/// The prefix of a host's conditions on the drydockds its daemon drives: `Drydockd/Unreachable`
+/// when one it names did not answer as it started, `Drydockd/InstanceNames` when an instance's name
+/// was another provider's. They block nothing, and are kept, saying why that drydockd's instances
+/// are not served here.
+pub const DRYDOCKD_CONDITION_PREFIX: &str = "Drydockd/";
+
 /// The condition type of whether this host reaches remote Git host `remote`.
 pub fn remote_condition_type(remote: &str) -> String {
     format!("{REMOTE_CONDITION_PREFIX}{remote}")
