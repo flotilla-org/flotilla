@@ -16,14 +16,20 @@ use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
 use flotilla_protocol::result_set::{front_door_publication_name, FRONT_DOOR_PUBLICATION_LABEL, FRONT_DOOR_PUBLICATION_NAME};
 use flotilla_store::load_metrics::{attributed, caller};
 use futures::StreamExt;
-use tender_types::{api::PublishEndpoint, Availability, Label, PublicationId};
+use tender_types::{
+    api::{PublicationList, PublishEndpoint},
+    Availability, Fingerprint, Label, PublicationId,
+};
 use tokio::{
     sync::{mpsc, Mutex},
     task::JoinHandle,
 };
 use tracing::{info, warn};
 
-use super::{tender_link::TenderLink, ProcessComponent};
+use super::{
+    tender_link::{TenderControl, TenderLink},
+    ProcessComponent,
+};
 use crate::fleet_members::FleetMembers;
 
 pub(super) struct FrontDoorPublisher {
@@ -85,27 +91,10 @@ impl FrontDoorPublisher {
         // should be when what it holds is that narrowing. Whether Tender counts this instance, which
         // a home's designation lists, is its own affair: the comparison leaves it out.
         let own = instance.owner();
-        let reaches = match &audience {
-            None => None,
-            Some(requested) => match control.trusted().await {
-                Ok(trusted) => Some(
-                    trusted
-                        .into_iter()
-                        .map(|member| member.fingerprint)
-                        .filter(|member| requested.contains(member) && Some(member) != own.as_ref())
-                        .collect::<BTreeSet<_>>(),
-                ),
-                Err(error) => return warn!(publication = %id, %error, "listing the Trusted Group failed; retrying when Tender changes"),
-            },
+        let (held, reaches) = match self.held_and_reaching(&control, &id, listing, own.as_ref(), audience.as_ref()).await {
+            Ok(found) => found,
+            Err(error) => return warn!(publication = %id, %error, "listing the Trusted Group failed; retrying when Tender changes"),
         };
-        let held = listing
-            .publications
-            .into_iter()
-            .find(|entry| entry.publication.id == id && entry.publication.availability != Availability::Withdrawn)
-            .and_then(|entry| {
-                let held = entry.publication.audience.into_iter().filter(|member| Some(member) != own.as_ref()).collect::<BTreeSet<_>>();
-                Some((entry.endpoint?, held))
-            });
         match held {
             Some((published, held)) if published == self.socket && reaches.as_ref().is_none_or(|reaches| *reaches == held) => return,
             // Tender keeps a live publication's audience: a new one replaces it by withdrawal.
@@ -137,6 +126,50 @@ impl FrontDoorPublisher {
             }
             Err(error) => warn!(publication = %id, %error, "publishing the HTTP front door failed; retrying when Tender changes"),
         }
+    }
+
+    /// The door as `listing` holds it (its socket and audience, this instance left out), and whom
+    /// `requested` reaches in the Trusted Group. A member trusted or untrusted while the listing is
+    /// read moves both: the Trusted Group is read on both sides of the listing, and the listing again
+    /// until the two agree, so the pair is of one moment.
+    async fn held_and_reaching(
+        &self,
+        control: &TenderControl,
+        id: &PublicationId,
+        mut listing: PublicationList,
+        own: Option<&Fingerprint>,
+        requested: Option<&BTreeSet<Fingerprint>>,
+    ) -> Result<(Option<(PathBuf, BTreeSet<Fingerprint>)>, Option<BTreeSet<Fingerprint>>), String> {
+        let trusted = || async {
+            let members = control.trusted().await.map_err(|error| error.to_string())?;
+            Ok::<_, String>(
+                members.into_iter().map(|member| member.fingerprint).filter(|member| Some(member) != own).collect::<BTreeSet<_>>(),
+            )
+        };
+        let mut reaching = None;
+        if requested.is_some() {
+            for _ in 0..3 {
+                let before = trusted().await?;
+                listing = control.publications().await.map_err(|error| error.to_string())?;
+                let after = trusted().await?;
+                let stable = before == after;
+                reaching = Some(after);
+                if stable {
+                    break;
+                }
+            }
+        }
+        let held = listing
+            .publications
+            .into_iter()
+            .find(|entry| entry.publication.id == *id && entry.publication.availability != Availability::Withdrawn)
+            .and_then(|entry| {
+                let held = entry.publication.audience.into_iter().filter(|member| Some(member) != own).collect::<BTreeSet<_>>();
+                Some((entry.endpoint?, held))
+            });
+        let reaches =
+            requested.zip(reaching).map(|(requested, trusted)| trusted.into_iter().filter(|member| requested.contains(member)).collect());
+        Ok((held, reaches))
     }
 
     /// Withdraw the door, if this instance publishes this daemon's socket as it, and publish it no more.
