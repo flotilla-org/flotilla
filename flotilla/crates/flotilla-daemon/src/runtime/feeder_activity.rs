@@ -1,7 +1,8 @@
 //! What each running feeder's agent is doing, read from its thread's `status` document as its
 //! vessel's Fearnought server serves it, and recorded on its AgentSession: running is Working, an
 //! answer awaited is NeedsInput, idle is Idle, and idle after a cancelled run is Interrupted.
-//! Feeders run no hooks; this is their only activity.
+//! Feeders run no hooks; this is their only activity. A feeder's thread also serves what its
+//! harness reports of the account's usage windows (#5045), which is recorded as telemetry.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -25,9 +26,26 @@ use super::{fearnought::server_socket, state::ControllerRuntimeState};
 /// The cause an activity read from a feeder's thread is recorded with.
 pub(super) const FEARNOUGHT_CAUSE: &str = "fearnought";
 
-/// One running feeder's watch: its AgentSession, and whether its last run was cancelled.
+/// The state document a feeder publishes its harness's account usage report in, as the harness
+/// wrote it: the Codex feeder's `account/rateLimits/read` result or `account/rateLimits/updated`
+/// params (#5045).
+pub(super) const RATE_LIMITS: &str = "rate-limits";
+
+/// The usage windows `event` reports, if it is the rate-limits document of a feeder for `harness`.
+fn usage(event: &Event, harness: &str) -> Option<Vec<flotilla_protocol::UsageWindowReport>> {
+    match event {
+        Event::StateSnapshot(StateSnapshot { key: Some(key), snapshot, .. }) if key == RATE_LIMITS && harness == "codex" => {
+            Some(flotilla_agent::usage::codex_app_server_usage(snapshot))
+        }
+        _ => None,
+    }
+}
+
+/// One running feeder's watch: its AgentSession and harness, and whether its last run was
+/// cancelled.
 struct Watched {
     session: String,
+    harness: String,
     watch: Watch,
     cancelled: bool,
 }
@@ -132,17 +150,24 @@ async fn follow(state: &Arc<ControllerRuntimeState>, watched: &mut BTreeMap<Stri
         };
         let (wake, name) = (woken.clone(), record.name.clone());
         let watch = endpoint.watch(&thread, Arc::new(move || drop(wake.send(name.clone()))));
-        watched.insert(record.name.clone(), Watched { session, watch, cancelled: false });
+        watched.insert(record.name.clone(), Watched { session, harness: record.harness.clone(), watch, cancelled: false });
     }
 }
 
 /// Records on the feeder's AgentSession the activity its newest updates show.
 async fn observe(state: &Arc<ControllerRuntimeState>, watched: &mut Watched) {
     let mut newest = None;
+    let mut reported = Vec::new();
     for update in watched.watch.take() {
         if let Update::Event(event) = update {
             newest = activity(&event, &mut watched.cancelled).or(newest);
+            reported.extend(usage(&event, &watched.harness).unwrap_or_default());
         }
+    }
+    let recorded =
+        crate::account_usage::record_session_usage(&state.daemon, &state.namespace, &watched.session, &watched.harness, &reported);
+    if let Err(error) = recorded.await {
+        debug!(session = %watched.session, %error, "a feeder's reported usage could not be recorded");
     }
     let Some(activity) = newest else { return };
     let sessions = Arc::clone(state.daemon.message_primitives().sessions());
@@ -154,5 +179,32 @@ async fn observe(state: &Arc<ControllerRuntimeState>, watched: &mut Watched) {
         Ok(Ok(_)) => {}
         Ok(Err(error)) => warn!(session = %watched.session, %error, "a feeder's activity could not be recorded"),
         Err(error) => warn!(session = %watched.session, %error, "a feeder's activity could not be recorded"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Behaviour (#5045): the Codex feeder's `rate-limits` document, as the feeder writes it with
+    // the app-server's read result, is read for the windows it reports; another document, or the
+    // same key from a feeder of another harness, reports none.
+    #[test]
+    fn a_codex_feeders_rate_limits_document_reports_its_windows() {
+        let read: serde_json::Value =
+            serde_json::from_str(include_str!("../../../flotilla-agent/tests/fixtures/codex-published/app-server-rate-limits-read.json"))
+                .expect("JSON");
+        let written = |key: &str| -> Event {
+            // A line as the feeder writes it to its server.
+            serde_json::from_value(serde_json::json!({
+                "type": "StateSnapshot", "threadId": "th-main", "key": key, "mediaType": "application/json", "snapshot": read["result"],
+            }))
+            .expect("a contract event")
+        };
+        let reported = usage(&written(RATE_LIMITS), "codex").expect("a usage report");
+        assert_eq!(reported, flotilla_agent::usage::codex_app_server_usage(&read["result"]));
+        assert!(!reported.is_empty());
+        assert_eq!(usage(&written(RATE_LIMITS), "claude-sdk"), None);
+        assert_eq!(usage(&written(STATUS), "codex"), None);
     }
 }

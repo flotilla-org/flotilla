@@ -5,6 +5,7 @@ pub mod attachable;
 pub mod hooks;
 pub mod process;
 pub mod store;
+pub mod usage;
 
 pub use hooks::{
     claude_code_hook_entries, claude_code_hook_entries_over, claude_code_hook_settings, claude_code_hook_settings_over,
