@@ -55,6 +55,20 @@ struct FluidPasses {
 }
 
 mod grit;
+// Both direct and reconstructed shading must use the same light bindings.
+macro_rules! world_shader {
+    ($prefix:literal) => {{
+        #[cfg(all(feature = "equipment", feature = "surface-map"))]
+        let source = include_str!(concat!($prefix, "display-world.wgsl"));
+        #[cfg(all(not(feature = "equipment"), feature = "surface-map"))]
+        let source = include_str!(concat!($prefix, "display-plain.wgsl"));
+        #[cfg(all(feature = "equipment", not(feature = "surface-map")))]
+        let source = include_str!(concat!($prefix, "world.wgsl"));
+        #[cfg(not(any(feature = "equipment", feature = "surface-map")))]
+        let source = include_str!(concat!($prefix, "plain.wgsl"));
+        source
+    }};
+}
 mod surfel;
 mod shadows;
 mod plan;
@@ -371,6 +385,14 @@ impl Resolve {
     }
 }
 
+// Shared by the primary, alternate shadow, facing and reconstruction passes.
+struct Sampling {
+    shadow: Sampler,
+    linear: Sampler,
+    #[cfg(feature = "surface-map")]
+    display: TextureView,
+}
+
 pub struct Renderer {
     depth: depth::Policy,
     trace_depth: [bool; 2],
@@ -413,8 +435,7 @@ pub struct Renderer {
     rig_bounds: Option<Bounds>,
     adaptive: Option<adaptive::Adaptive>,
     shadows: shadows::Shadows,
-    sampler: Sampler,
-    facing_filter: Sampler,
+    sampling: Sampling,
     shadow_layouts: Vec<(BindGroupLayout, usize)>,
     resolved_reuses: u64,
     #[cfg(test)]
@@ -688,8 +709,8 @@ impl Renderer {
     /// expects discs. Visibility buffers still wait for a real lens and extent.
     pub fn warm_discs(&mut self, d: &Device) {
         if self.surfels.is_none() {
-            let lights = bindings(&self.frame, &self.map, &self.sampler, &self.facing_color,
-                &self.facing_filter, &self.strips, &self.road_vehicles,
+            let lights = bindings(&self.frame, &self.map, &self.sampling, &self.facing_color,
+                &self.strips, &self.road_vehicles,
                 #[cfg(feature = "equipment")] &self.receivers);
             self.surfels = Some(surfel::Resolver::new(d, &lights, self.depth != depth::Policy::Forward));
         }
@@ -700,12 +721,29 @@ impl Renderer {
     }
 
     fn with_depth(device: &Device, format: TextureFormat, depth: depth::Policy) -> Self {
+        Self::build_with_display(device, format, depth, None)
+    }
+
+    /// Bind a filterable 2D colour texture to all display vertices. The host owns
+    /// content, upload ordering and clearing on revocation. Retain the same view
+    /// and call [Self::display_changed] after writing or clearing it.
+    #[cfg(feature = "surface-map")]
+    pub fn with_display(device: &Device, format: TextureFormat, view: TextureView) -> Self {
+        Self::build_with_display(device, format, depth::Policy::configured(), Some(view))
+    }
+
+    /// Call once after a surface upload (including revocation), before the
+    /// next observer draws. Appearance changes invalidate held HDR images
+    /// across all views. Geometry and shadow depth remain valid.
+    #[cfg(feature = "surface-map")]
+    pub fn display_changed(&mut self) {
+        self.invalidate_resolves();
+    }
+
+    fn build_with_display(device: &Device, format: TextureFormat, depth: depth::Policy, display: Option<TextureView>) -> Self {
         let module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("Prism world"),
-            #[cfg(feature = "equipment")]
-            source: ShaderSource::Wgsl(include_str!("world.wgsl").into()),
-            #[cfg(not(feature = "equipment"))]
-            source: ShaderSource::Wgsl(include_str!("plain.wgsl").into()),
+            source: ShaderSource::Wgsl(world_shader!("").into()),
         });
         #[cfg(feature = "water")]
         let spray_module = device.create_shader_module(ShaderModuleDescriptor {
@@ -730,6 +768,10 @@ impl Renderer {
         });
         // A valid sampled placeholder keeps the bare host free of atlas attachments.
         let facing_color = texture(device, 1, 1, HDR);
+        #[cfg(not(feature = "surface-map"))]
+        let _ = display;
+        #[cfg(feature = "surface-map")]
+        let display = display.unwrap_or_else(|| facing_color.clone());
         let facing_filter = device.create_sampler(&SamplerDescriptor {
             mag_filter: FilterMode::Linear,
             min_filter: FilterMode::Linear,
@@ -739,7 +781,13 @@ impl Renderer {
         let receivers = buffer(device, size_of::<crate::PanelContacts>() as u64, BufferUsages::STORAGE);
         let strips = buffer(device, 8 * size_of::<crate::StripLight>() as u64, BufferUsages::STORAGE);
         let road_vehicles = buffer(device, 2 * size_of::<crate::RoadVehicle>() as u64, BufferUsages::STORAGE);
-        let bindings = bindings(&frame, &map, &sampler, &facing_color, &facing_filter, &strips, &road_vehicles,
+        let sampling = Sampling {
+            shadow: sampler,
+            linear: facing_filter,
+            #[cfg(feature = "surface-map")]
+            display,
+        };
+        let bindings = bindings(&frame, &map, &sampling, &facing_color, &strips, &road_vehicles,
             #[cfg(feature = "equipment")]
             &receivers,
         );
@@ -961,8 +1009,7 @@ impl Renderer {
             rig_bounds: None,
             adaptive: None,
             shadows: Default::default(),
-            sampler,
-            facing_filter,
+            sampling,
             shadow_layouts,
             resolved_reuses: 0,
             #[cfg(test)]
@@ -977,7 +1024,11 @@ impl Renderer {
             capture_environment: false,
             facing_color,
             facing_depth: None,
-            vertices: buffer(device, 4, BufferUsages::VERTEX),
+            vertices: buffer(device, 4, if cfg!(feature = "compute-vertices") {
+                BufferUsages::VERTEX | BufferUsages::STORAGE
+            } else {
+                BufferUsages::VERTEX
+            }),
             indices: buffer(device, 4, BufferUsages::INDEX),
             study_coverage_alpha: false,
             srgb: format.is_srgb(),
@@ -1301,6 +1352,23 @@ impl Renderer {
         self.invalidate_resolves();
         self.shadows.invalidate();
         self.prepared = Some(frame);
+        self.first_lens_pending = true;
+    }
+
+    /// Encode in-place deformation before any lens is submitted. Use the same
+    /// command encoder for the compute pass and subsequent draws. Rebuild any
+    /// cached binding after a new preparation can resize the vertex buffer.
+    /// Fixed topology, material classes and conservative shadow bounds only.
+    #[cfg(feature = "compute-vertices")]
+    pub fn deform_prepared(&mut self, seconds: f32, encode: impl FnOnce(&Buffer)) {
+        let frame = self.prepared.as_mut().expect("prepare before deformation");
+        assert!(seconds.is_finite() && frame.instances == 0 && self.assemblies.is_empty()
+            && frame.study.is_none() && self.parts.empty());
+        encode(&self.vertices);
+        frame.sun.time = seconds;
+        self.invalidate_resolves();
+        self.shadows.invalidate();
+        self.lens_offset = 0;
         self.first_lens_pending = true;
     }
 
@@ -1991,3 +2059,6 @@ impl FluidPasses {
         }
     }
 }
+
+#[cfg(all(test, feature = "surface-map"))]
+mod display_tests;

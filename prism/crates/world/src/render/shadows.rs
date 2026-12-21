@@ -93,9 +93,8 @@ impl Renderer {
             let entries = bindings(
                 &self.frame,
                 &map,
-                &self.sampler,
+                &self.sampling,
                 &self.facing_color,
-                &self.facing_filter,
                 &self.strips,
                 &self.road_vehicles,
                 #[cfg(feature = "equipment")]
@@ -121,13 +120,12 @@ impl Renderer {
 pub(super) fn bindings<'a>(
     frame: &'a Buffer,
     map: &'a TextureView,
-    sampler: &'a Sampler,
+    sampling: &'a Sampling,
     facing_color: &'a TextureView,
-    facing_filter: &'a Sampler,
     strips: &'a Buffer,
     vehicles: &'a Buffer,
     #[cfg(feature = "equipment")] receivers: &'a Buffer,
-) -> [BindGroupEntry<'a>; 7 + cfg!(feature = "equipment") as usize] {
+) -> [BindGroupEntry<'a>; 7 + cfg!(feature = "equipment") as usize + cfg!(feature = "surface-map") as usize] {
     [
         BindGroupEntry {
             binding: 0,
@@ -139,7 +137,7 @@ pub(super) fn bindings<'a>(
         },
         BindGroupEntry {
             binding: 2,
-            resource: BindingResource::Sampler(sampler),
+            resource: BindingResource::Sampler(&sampling.shadow),
         },
         BindGroupEntry {
             binding: 6,
@@ -160,7 +158,12 @@ pub(super) fn bindings<'a>(
         },
         BindGroupEntry {
             binding: 4,
-            resource: BindingResource::Sampler(facing_filter),
+            resource: BindingResource::Sampler(&sampling.linear),
+        },
+        #[cfg(feature = "surface-map")]
+        BindGroupEntry {
+            binding: 8,
+            resource: BindingResource::TextureView(&sampling.display),
         },
     ]
 }
@@ -279,9 +282,8 @@ impl Renderer {
         let entries = bindings(
             &self.frame,
             &self.map,
-            &self.sampler,
+            &self.sampling,
             &self.facing_color,
-            &self.facing_filter,
             &self.strips,
             &self.road_vehicles,
             #[cfg(feature = "equipment")]

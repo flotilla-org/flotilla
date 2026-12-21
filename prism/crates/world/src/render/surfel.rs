@@ -37,10 +37,10 @@ impl Resolver {
                 cache: None,
             })
         });
-        #[cfg(feature = "equipment")]
-        let shader = device.create_shader_module(include_wgsl!("../surfel-world.wgsl"));
-        #[cfg(not(feature = "equipment"))]
-        let shader = device.create_shader_module(include_wgsl!("../surfel-plain.wgsl"));
+        let shader = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("Prism reconstructed surface"),
+            source: ShaderSource::Wgsl(world_shader!("../surfel-").into()),
+        });
         let (shade, reverse) = depth::pipelines(device, &RenderPipelineDescriptor {
             label: Some("Prism reconstructed surface"),
             layout: None,

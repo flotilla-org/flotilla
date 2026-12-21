@@ -295,6 +295,13 @@ impl Mesh {
             .extend(part.source.indices.iter().map(|i| base + i));
     }
 
+    /// Sample the renderer's shared 2D surface. UVs run from the top left.
+    /// Set the same material at every vertex of a display triangle.
+    #[cfg(feature = "surface-map")]
+    pub fn display_vertex(&mut self, position: Vec3, normal: Vec3, uv: [f32; 2]) -> u32 {
+        self.vertex(position, normal, Vec3::new(uv[0], uv[1], 0.), 0.5, 0., 30.)
+    }
+
     pub fn vertex(
         &mut self,
         p: Vec3,

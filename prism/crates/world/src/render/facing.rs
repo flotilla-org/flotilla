@@ -153,9 +153,8 @@ impl Renderer {
                 let entries = bindings(
                     &slot.frame,
                     map,
-                    &self.sampler,
+                    &self.sampling,
                     &slot.color,
-                    &self.facing_filter,
                     &self.strips,
                     &self.road_vehicles,
                     #[cfg(feature = "equipment")]

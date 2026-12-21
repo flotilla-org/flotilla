@@ -4,7 +4,7 @@
 
 Follow the [native macOS instructions](../wheelhouse/tools/prism-overview/README.md) for the optional Wheelhouse renderer. The [stack log](../wheelhouse/docs/design/overview-stack.md) tracks the signed comparisons, remaining differences and [#976](https://github.com/flotilla-org/wheelhouse/issues/976). The default Wheelhouse build stays independent of wgpu.
 
-The crates here match Orbit's Flotilla pin. Check with `git diff --exit-code 9cb37f0 -- prism/crates`. Keep engine changes separate from host work. Advance the Orbit pin with a matched packaged replay when the shared implementation changes.
+Orbit's original pin matches the stack at `e019ad3`. Check with `git diff --exit-code 9cb37f0 e019ad3 -- prism/crates`. Inspect the new engine delta with `git diff e019ad3 -- prism/crates`. Advance the Orbit pin with a matched packaged replay when the shared implementation changes.
 
 ## Run the offline probe
 
@@ -46,3 +46,20 @@ See the [engine plan](../wheelhouse/docs/design/prism-engine.md) and [ownership 
 - A short native capture with the same session and camera using the existing path and Prism. Show a workspace gaining attention, camera flight, a mid-flight pick, resize, removal and return to the settled workspace.
 - A test comparing projected corners and picked IDs across rows, grid, portrait, landscape and a monitor scale change. Include a close while a preview is in flight. No stale picks, surviving GPU resources or hidden background work.
 - Record hardware, drawable size, tile count, CPU/GPU frame times at p50 and p95, prepares, bytes uploaded, preview age and idle allocations against the existing path. Camera-only motion should not rebuild static geometry. Record unsupported paths and visual differences explicitly.
+
+## Live display material and compute deformation
+
+Two optional `prism-world` features support independent update rates. Neither changes Wheelhouse's default dependencies. See the [Tide comparison](../wheelhouse/docs/design/overview-stack.md#p6--tide-on-the-stacked-wheelhouse-host) for the separate host and transport experiment.
+
+* `surface-map` enables one shared filterable 2D texture per renderer. Create it with `Renderer::with_display` and author triangles using `Mesh::display_vertex`. UVs start at the top left. Use an sRGB view for sRGB pixels. The host owns authorisation, texture contents and revocation. Write or clear the texture, call `display_changed()` once, then render all observers. Stationary observers can otherwise reuse an outdated image. When an image changes without a geometry change, keep the prepared vertices and shadow depths.
+* `compute-vertices` enables storage writes to the prepared dynamic vertex buffer. Prepare the mesh, then encode deformation before any lens draws for that tick. Keep topology, material classes and shadow bounds valid. A new preparation can replace the buffer and requires checking any retained bind group. This path is for direct geometry. It rejects studies, assemblies and posed parts.
+
+The display binding participates in direct, reflected and reconstructed shading. The default shaders still omit it. Regenerate from Slang with `SLANGC=/path/to/slangc bash prism/crates/world/compile.sh`. Use the ordinary engine checks, then exercise the GPU cases on a Metal host.
+
+```sh
+bash wheelhouse/ci/check-prism.sh
+cargo test --locked -p prism-world --lib --features surface-map -- stationary_observers --ignored
+cargo test --locked -p prism-world --lib --features performance,surface-map,compute-vertices -- stationary_observers five_lenses_match --ignored
+```
+
+The stationary test samples a slanted quad in two targets of different sizes. Both views must change on replacement and clearing, and reuse cached images on quiet frames. It also constructs the reconstruction pipeline to check the binding layout. It does not test mapping a video onto a reconstructed point cloud.

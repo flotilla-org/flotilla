@@ -1,3 +1,6 @@
+#ifndef PRISM_DISPLAY
+#define PRISM_DISPLAY 0
+#endif
 // Keep the two captures independently clamped at their shared seam.
 float4 captured(float2 uv,float offset) {
     uv.y=clamp(uv.y,.5/640.,1.-.5/640.)*.5+offset;
@@ -126,7 +129,14 @@ float4 wakeBounce(float3 p,float3 ray,float rough) {
     return float4(lerp(color,float3(.64,.89,1.),saturate(water.w*1.42)),mask);
 }
 
+#if PRISM_DISPLAY
+[[vk::binding(8,0)]] Texture2D<float4> displayMap;
+#endif
 float3 solid(Surface s,float3 eye) {
+#if PRISM_DISPLAY
+    if(abs(s.point.w-30.)<.5)
+        return displayMap.SampleLevel(facingFilter,s.paint.xy,0.).rgb;
+#endif
     if(frame.lateral.w<0. && (abs(s.point.w-3.)<.5 || (s.point.w>19.5 && s.point.w<21.5))) {
         let ray=reflect(normalize(s.point.xyz-eye),normalize(s.normal.xyz));
         float4 bounce=wakeBounce(s.point.xyz,ray,s.normal.w);
