@@ -1,6 +1,7 @@
 mod daemon;
 mod fleet;
 mod image;
+mod mcp;
 mod resource;
 mod sibling;
 mod table;
@@ -15,6 +16,7 @@ pub(crate) use flotilla_cli::frontend::hooks::{run_complete, run_completions, ru
 pub(crate) use flotilla_cli::frontend::logs::{run_logs, run_status, run_wait, run_watch};
 pub(crate) use flotilla_cli::frontend::manifest::{run_ensure_command, run_manifest_command};
 pub(crate) use image::run_image_command;
+pub(crate) use mcp::run_mcp_command;
 pub(crate) use resource::{dispatch, run_artifact_command, run_control_command, run_resource_command};
 pub(crate) use sibling::handoff_exit_status;
 pub(crate) use table::run_table_command;
