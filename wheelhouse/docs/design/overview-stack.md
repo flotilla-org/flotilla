@@ -13,7 +13,7 @@ The combined trial is on `codex/overview-976-stack`. Reviews are local.
 
 Use the local `codex/r976-768-*` cuts for main `7680b27`. The base is
 `8776d43`. The reassembly at `286210e` has exactly the tree of `ffba2c3`,
-the engine revision consumed by Orbit. Its last commit collects later
+the previous Orbit intake. The [placement follow-up](#regrouping-and-terrain-lifetime) updates both consumers. Its last commit collects later
 trials for verification. Split it by ownership before submitting those
 changes for review.
 
@@ -38,6 +38,74 @@ All twelve revisions including the base passed diff and Buck regeneration
 checks. Host, interaction, retained, combined and reassembled also passed
 the five filtered FFI tests and generated header checks. These are local
 checks. Hosted CI and review remain outstanding.
+
+### Regrouping and terrain lifetime
+
+Combined `1a325f2` and reassembly `0824687` have equal trees. Keep the
+engine change `7ce39a4` ahead of the terrain split `9ea35a1`. An object
+whose triangles all move has no stationary index buffer to bind. The
+five-camera Metal trial previously stopped on an empty buffer slice.
+
+**Fixture evidence.** The [placement tests](../../tools/prism-overview/src/native/world/placements.rs)
+compare a retained scene with fresh construction over eight edits, two
+spatial layouts and both motion providers. The same item occurs in three
+places. Reparenting, insertion, removal, return and reordering preserve
+surviving platform handles. Retired handles stay invalid. Picking the
+focused occurrence at its projected tip works at each step. A held frame
+keeps its old bounds. The 48 camera iterations after each sequence allocate
+nothing on the measured Rust thread. A direct first member of a shared
+platform used to inherit an empty motion span and panic on a status change.
+The 24 repeated status updates now allocate nothing in the CPU fixture.
+
+After first displacement the resident provider keeps an independent
+terrain source across status changes, including at rest. The pose test
+checks pointer identity, one terrain build and equality with the CPU
+triangles. Foreground edits still replace the moving mesh. A structural
+edit can rebuild the cast, and changes to anchors regenerate the coast.
+The first frame, chart background and CPU fallback retain their old paths.
+Immutable GPU traffic is not included in the dynamic byte counter.
+
+**Signed Wheelhouse replay.** Compare two fresh output roots with the
+same arm64 executable `ed99bd8b0c0d` and bridges `6fe09a8b732b` then
+`782a7cb16d7f`. Run the first command on each build, from Wheelhouse.
+
+```sh
+python3 -B tools/prism-overview/verify-motion.py "$out"
+for arm in pair-1 pair-gpu; do
+  python3 -B tools/prism-overview/compare-replays.py --tree "$before/$arm" "$after/$arm"
+done
+python3 -B tools/prism-overview/verify-linked.py "$out/pressure" --pressure --source-hz 15
+```
+
+All 48 captures matched between builds in each arm and between arms
+on the candidate. After phase zero the CPU and resident frame p95s
+were 10.93 and 10.89 ms before, 10.68 and 10.34 ms after. These are
+single loaded runs of the scripted host, without display timing.
+
+The first pressure run failed. Both pipeline setups took 2.044 s and
+the first startup report came after flat frame 240. No spatial press
+landed. The verifier now identifies that case and still fails it.
+A warm repeat at 47 ms setup matched 16 captures. During 14 blocked
+retries the peer advanced three times. The primary resumed at blend
+0.684. Both observers detected worker loss and opened one target once.
+Preserve the cold run when measuring startup. The warm run proves
+recovery only after the view is available.
+
+**Second consumer.** Local Orbit `80e0b71` pins engine `7ce39a4`.
+Committed tree checks and three source selection tests passed. The
+signed shared Studio build passed rig replay. Matter and the Lakeside
+keyframe journey matched 10 deck regions and 26 full images from
+`matter.RvFF093U` and `cadence.In9WoGrx`. Four monitors refreshed
+together at all 21 advances. These are synthetic inputs with a
+replacement device adapter. The bundled build was last exercised at
+the previous pin. Live hardware, current bundled runtime and displayed
+cadence remain unverified at this pin.
+
+The combined gates passed 38 overview and 93 performance world tests
+including Metal, focused Clippy, both Buck targets, the feature script
+and both wasm32 core checks. The wider Wheelhouse run passed 1,135
+tests with 15 ignored and the previously observed rich-text failure
+`a_view_follows_a_growing_conversation`.
 
 ### Previous refreshes
 
