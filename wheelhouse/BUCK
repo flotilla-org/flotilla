@@ -2349,7 +2349,7 @@ rust_test(
 
 rust_test(
     name = "wheelhouse-ffi-test-picker_allocations",
-    srcs = glob(["crates/wheelhouse-ffi/**", "crates/wheelhouse-core/tests/fixtures/abbreviation.kdl", "crates/wheelhouse-core/tests/fixtures/sidebar.kdl", "crates/wheelhouse-text/benches/common/**", "crates/wheelhouse-text/benches/common/mod.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "fixtures/subject-entities.jsonl", "fixtures/typed-detail.jsonl", "templates/flotilla-default.kdl"], exclude = ["crates/wheelhouse-ffi/target/**", "crates/wheelhouse-ffi/**/node_modules/**"]),
+    srcs = glob(["crates/wheelhouse-ffi/**", "crates/wheelhouse-core/tests/fixtures/abbreviation.kdl", "crates/wheelhouse-core/tests/fixtures/sidebar.kdl", "crates/wheelhouse-text/benches/common/**", "crates/wheelhouse-text/benches/common/mod.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "fixtures/subject-entities.jsonl", "fixtures/typed-detail.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/presentations.json"], exclude = ["crates/wheelhouse-ffi/target/**", "crates/wheelhouse-ffi/**/node_modules/**"]),
     crate = "picker_allocations",
     crate_root = "crates/wheelhouse-ffi/tests/picker_allocations.rs",
     edition = "2021",
@@ -2374,7 +2374,10 @@ rust_test(
         "CARGO_PKG_VERSION_PRE": "",
         "CARGO_TARGET_TMPDIR": "/tmp",
     },
-    rustc_flags = [],
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"overview-fleet\",\"prism\"))",
+    ],
     deps = [
         "//binnacle:binnacle-core",
         "//binnacle:binnacle-ffi",
@@ -2402,6 +2405,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -2649,7 +2653,7 @@ rustfmt_check(
     name = "wheelhouse-ffi-rustfmt",
     srcs = glob(["crates/wheelhouse-ffi/**", "crates/wheelhouse-core/tests/fixtures/abbreviation.kdl", "crates/wheelhouse-core/tests/fixtures/sidebar.kdl", "crates/wheelhouse-text/benches/common/**", "crates/wheelhouse-text/benches/common/mod.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "fixtures/subject-entities.jsonl", "fixtures/typed-detail.jsonl", "templates/flotilla-default.kdl", "tools/prism-overview/presentations.json"], exclude = ["crates/wheelhouse-ffi/target/**", "crates/wheelhouse-ffi/**/node_modules/**"]),
     roots = {
-        "2021": ["crates/wheelhouse-ffi/benches/text.rs", "crates/wheelhouse-ffi/examples/snapshot-profile.rs", "crates/wheelhouse-ffi/src/lib.rs", "crates/wheelhouse-ffi/tests/agent_publication.rs", "crates/wheelhouse-ffi/tests/level_menu_allocations.rs", "crates/wheelhouse-ffi/tests/overview_allocations.rs", "crates/wheelhouse-ffi/tests/rich_text_allocations.rs", "crates/wheelhouse-ffi/tests/typed_detail.rs"],
+        "2021": ["crates/wheelhouse-ffi/benches/text.rs", "crates/wheelhouse-ffi/examples/snapshot-profile.rs", "crates/wheelhouse-ffi/src/lib.rs", "crates/wheelhouse-ffi/tests/agent_publication.rs", "crates/wheelhouse-ffi/tests/level_menu_allocations.rs", "crates/wheelhouse-ffi/tests/overview_allocations.rs", "crates/wheelhouse-ffi/tests/picker_allocations.rs", "crates/wheelhouse-ffi/tests/rich_text_allocations.rs", "crates/wheelhouse-ffi/tests/typed_detail.rs"],
     },
     config = "rustfmt.toml",
 )
@@ -4710,7 +4714,10 @@ rust_test(
         "CARGO_PKG_VERSION_PRE": "",
         "CARGO_TARGET_TMPDIR": "/tmp",
     },
-    rustc_flags = [],
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
     deps = [
         "//binnacle:binnacle-core",
         "//binnacle:binnacle-described",
@@ -4738,6 +4745,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -4765,7 +4773,10 @@ rust_test(
         "CARGO_PKG_VERSION_PRE": "",
         "CARGO_TARGET_TMPDIR": "/tmp",
     },
-    rustc_flags = [],
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
     deps = [
         "//binnacle:binnacle-core",
         "//binnacle:binnacle-described",
@@ -4793,6 +4804,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -4918,7 +4930,7 @@ rustfmt_check(
     name = "wheelhouse-tables-rustfmt",
     srcs = glob(["crates/wheelhouse-tables/**", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl"], exclude = ["crates/wheelhouse-tables/target/**", "crates/wheelhouse-tables/**/node_modules/**"]),
     roots = {
-        "2021": ["crates/wheelhouse-tables/src/lib.rs", "crates/wheelhouse-tables/tests/action_allocations.rs", "crates/wheelhouse-tables/tests/actions.rs", "crates/wheelhouse-tables/tests/binding.rs", "crates/wheelhouse-tables/tests/copy.rs", "crates/wheelhouse-tables/tests/described.rs", "crates/wheelhouse-tables/tests/dismiss.rs", "crates/wheelhouse-tables/tests/filter.rs", "crates/wheelhouse-tables/tests/find.rs", "crates/wheelhouse-tables/tests/fixture.rs", "crates/wheelhouse-tables/tests/item_actions.rs", "crates/wheelhouse-tables/tests/items.rs", "crates/wheelhouse-tables/tests/menu.rs", "crates/wheelhouse-tables/tests/opens.rs", "crates/wheelhouse-tables/tests/subjects.rs", "crates/wheelhouse-tables/tests/tables.rs"],
+        "2021": ["crates/wheelhouse-tables/src/lib.rs", "crates/wheelhouse-tables/tests/action_allocations.rs", "crates/wheelhouse-tables/tests/actions.rs", "crates/wheelhouse-tables/tests/binding.rs", "crates/wheelhouse-tables/tests/copy.rs", "crates/wheelhouse-tables/tests/described.rs", "crates/wheelhouse-tables/tests/dismiss.rs", "crates/wheelhouse-tables/tests/filter.rs", "crates/wheelhouse-tables/tests/find.rs", "crates/wheelhouse-tables/tests/fixture.rs", "crates/wheelhouse-tables/tests/item_actions.rs", "crates/wheelhouse-tables/tests/items.rs", "crates/wheelhouse-tables/tests/menu.rs", "crates/wheelhouse-tables/tests/opens.rs", "crates/wheelhouse-tables/tests/picker.rs", "crates/wheelhouse-tables/tests/picker_allocations.rs", "crates/wheelhouse-tables/tests/subjects.rs", "crates/wheelhouse-tables/tests/tables.rs"],
     },
     config = "rustfmt.toml",
 )
