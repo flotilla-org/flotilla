@@ -11,18 +11,36 @@ passing suite at one cut does not certify later cuts.
 
 The combined trial is on `codex/overview-976-stack`. Reviews are local.
 
-Use the local `codex/r976-768-*` cuts for main `7680b27`. The base is
-`8776d43`. The reassembly at `286210e` has exactly the tree of `ffba2c3`,
-the previous Orbit intake. Use the [separate follow-ups](#reviewing-the-follow-ups)
-from `13d74ec` in place of the single trial commit `286210e`.
+Use the local `codex/r976-ba2-*` branches on main `ba2b880`. The base
+is main itself. Its generated Wheelhouse BUCK file already matches the
+old base fix `8776d43`. The refresh kept the review dependency graph.
+For each of 23 commits, the only changes from the earlier tree are
+under `flotilla/crates`, which match main exactly.
 
 | Review line | Local tips in order |
 |---|---|
-| Grouping, profiles, navigation | `07a9ab4`, `c27500d`, `e801bf7` |
-| Engine, display | `b6ec149`, `e3355b2` |
-| Adapter from navigation and engine, then host | `0a50244`, `2e753d9` |
-| Interaction and retained motion independently from host | `3c34509`, `9a8821d` |
-| Reconcile both with display, then assemble trials | `13d74ec`, `286210e` |
+| Grouping, profiles, navigation | `a406bca`, `6b08b7f`, `bd8abe8` |
+| Engine, display | `f688ecf`, `d19ac22` |
+| Adapter from navigation and engine, then host | `55b750a`, `caa8d49` |
+| Interaction and retained motion independently from host | `480c0af`, `0da245c` |
+| Reconcile both with display, then take the follow-ups | `4ca6175` |
+
+Buck regeneration passed on base, grouping, profiles, navigation,
+engine, adapter, host, interaction, retained, display, combined,
+receivers, lifecycle and copies. The combined branch passed the Prism
+feature script, independent core check, wasm32 core check and Clippy.
+No hosted checks or independent application runs on the refreshed
+intermediate cuts are implied.
+
+During refresh the broad Wheelhouse suite had one failing target.
+The generated rich-text case `a_view_follows_a_growing_conversation`
+moved a reader from block byte 4 to footer byte 0. A random standalone
+run passed on main. Replaying the exact Hegel failure against `ba2b880`
+in a separate worktree reproduced the same two keys and positions.
+The rich-text crate is unchanged by this series. Keep the full suite
+marked failing until that issue is resolved.
+
+### Earlier checks on 7680b27
 
 The Binnacle library test target contains zero cases. Run
 `cargo test --locked -p binnacle-group` including the integration tests.
@@ -40,21 +58,30 @@ checks. Hosted CI and review remain outstanding.
 
 ### Reviewing the follow-ups
 
-These local branches use the prefix `codex/r976-768-`. Each builds on
-the preceding row, starting from `combined` at `13d74ec`.
+These local branches use the prefix `codex/r976-ba2-`. Each builds on
+the preceding row, starting from `combined` at `4ca6175`.
 
 | Suffix | Tip | Review surface |
 |---|---|---|
-| receivers | `3a45c1e` | Shared Prism changes, including the fully moving assembly fix |
-| lifecycle | `a4f4028` | Window and worker ownership, generation checks through the C bridge, linked motion, retained terrain |
-| focus | `74e78ec` | Selected world label and stale input during resize |
-| demand | `4f41950` | Live terminal size and idle probes |
-| return | `30f87a9` | Local session and two separate Jackstay grants |
-| camera | `185e295` | Continuous return stream, handoff and recovery experiments |
-| evidence | `11954a9` | Plan and comparison notes through the camera trial |
-| footer | `06d6550` | Independent width for the world readout and camera control |
-| limit | `d702826` | Worker hold and capacity checks, same tree as `7036727` |
-| startup | `16accbf` | Early label interaction through first GPU image |
+| receivers | `a4e0d57` | Shared Prism changes, including the fully moving assembly fix |
+| lifecycle | `3bd268c` | Window and worker ownership, generation checks through the C bridge, linked motion, retained terrain |
+| focus | `b4c121c` | Selected world label and stale input during resize |
+| demand | `ee0f3b4` | Live terminal size and idle probes |
+| return | `5355a99` | Local session and two separate Jackstay grants |
+| camera | `f9cf70f` | Continuous return stream, handoff and recovery experiments |
+| evidence | `8a7ded8` | Plan and comparison notes through the camera trial |
+| footer | `0affa6c` | Independent width for the world readout and camera control |
+| limit | `74b6b47` | Worker hold and capacity checks |
+| startup | `f263b33` | Early label interaction through first GPU image |
+| copies | `14cf9d7` | Reject a sibling group’s cluster, exercise repeated placements and clipping |
+
+The copies cut and integrated `9972725` have identical trees. Compare
+with `git diff --exit-code 14cf9d7 9972725`. The copies cut passed
+header generation, 63 overview core tests (one ignored), 40 adapter
+tests including Metal, six overview bridge tests and seven allocation
+checks. See [Repeated workspaces and clipping](#repeated-workspaces-and-clipping).
+
+### Earlier follow-up checks on 7680b27
 
 The evidence tree equals the integrated `0182ef7` tree. Check with
 `git diff --exit-code 11954a9 0182ef7`. The receiver cut passed
@@ -77,6 +104,44 @@ spent 34 ms building pipelines and all eight Scatter frames matched.
 Keep that failure when comparing the two builds. The
 [startup follow-up](#navigation-during-pipeline-compilation) tests navigation
 through the same interval with an injected delay.
+
+### Repeated workspaces and clipping
+
+The host already excluded other groups when drawing nested panels.
+The Rust bridge used the local cluster number alone when calculating
+keyboard rectangles. A second group can have the same cluster number.
+A bridge regression test gives the two tiles overlapping panel bounds.
+It exposed a hidden target before the fix. Checking the projected
+cluster’s owner now rejects that tile in both directions. A separate
+allocation test measures zero allocations over 1,000 idle projections
+and 1,000 moving projections with nested panels.
+
+Run from `wheelhouse/` with a fresh output directory.
+
+```sh
+python3 -B tools/prism-overview/verify-copies.py "$out/copies"
+python3 -B tools/prism-overview/verify-clipping.py "$out/clipped"
+```
+
+Signed Mac host `562049f78ad3` and bridge `c2760e28a8eb` used synthetic
+inputs. In Scatter and Islands each of 111 workspaces appeared under
+two hosts. The test intersects actual visible keys before and after
+changing groups and narrowing the window. An AccessKit request for the
+other parent did nothing. Focus stayed on the same occurrence whenever
+marks were available. The current parent’s key opened the workspace once.
+In the nested Wall case, the second group kept 111 visible placements
+and one focus through resize. Directions reached tile indices 112 and
+124. Return activated 124.
+
+On the 32-workspace fleet, visible counts went from 21 to 2 to 25 on
+Wall and 14 to 6 to 14 on Globe. Zooming the focus out of view cleared
+it. Return did nothing while clipped or after zooming back. A fresh
+arrow and Return opened a different workspace. On Globe, the current
+workspace regained its selection indicator independently of keyboard
+focus. All 16 Wall and Globe checkpoints matched the pre-fix bridge.
+The deliberately overlapping bounds were exercised at the bridge,
+not reproduced by those camera paths. This does not exercise physical
+keys, VoiceOver delivery or complete occlusion by another surface.
 
 ### Navigation during pipeline compilation
 

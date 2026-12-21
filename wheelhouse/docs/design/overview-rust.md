@@ -124,7 +124,7 @@ start a remote process or grant terminal access.
 | W1 · Binnacle cut tested | 67 grouping tests and [186 fixture comparisons](overview-acceptance.md#run-the-grouping-comparison) passed. | Check downstream exhaustive enum matches. Verify live project and host facts, missing values, repeated copies and closed-group focus lookup. |
 | W2 · Documents working | Six profiles, nested edits, copy, update, revert, restart, conflicting same-process saves and preservation of unfamiliar layouts passed scoped trials. | A [truncated store](overview-stack.md#saved-profiles-and-changing-membership-on-the-refreshed-host) survived fallback and explicit repair. Exercise two windows with different capabilities. Show inherited values and local overrides without changing siblings. Cross-process editing and idle-window updates remain separate. |
 | W3 · Direct spatial path working | Rust supplies the worker snapshot. Shared payloads replaced the inline tile array. Panel demand and drawing share a projection. | Trace remaining caption lookups and native copies. Check occurrence IDs, ordering, measurements and allocations across ordinary and optional builds before deleting any translation. |
-| W4 · Controller working, timing open | Per-window camera, branch removal and reparenting, drag cancellation and reduced motion have coverage. | The [signed crossing check](overview-stack.md#moving-targets-and-linked-replacement) passed. [A press spanning worker replacement](overview-stack.md#worker-loss-during-a-press) was cancelled with the original target under the pointer. Check duplicate targets, resize and independent clocks. |
+| W4 · Controller working, timing open | Per-window camera, branch removal and reparenting, drag cancellation and reduced motion have coverage. | The [signed crossing check](overview-stack.md#moving-targets-and-linked-replacement) passed. [A press spanning worker replacement](overview-stack.md#worker-loss-during-a-press) was cancelled with the original target under the pointer. The [sibling activation and resize replay](overview-stack.md#repeated-workspaces-and-clipping) passed. Check a held press during a simultaneous membership change under independent clocks. |
 | W5 · Optional host tested | The signed host cut matched the complete stack in [40 spatial frames](overview-stack.md#spatial-parity-at-the-host-cut). Expedition and Orrery exercise nested layouts. | Feature checks restored on 095454d. All three suites passed on the linked trial with matching inputs. [Disabling and restoring Prism across launches](overview-stack.md#interrupted-access-to-prism) preserved the document and 16 frames. [Worker replacement](overview-stack.md#worker-loss-during-a-press) passed in an open window. Test real device loss and sleep. |
 | W6 · Route migration partial | Panel projection, summary marks, world navigation, keyboard and AccessKit actions have signed fixture coverage. | Close the route checklist below before retiring each old path. |
 
@@ -137,7 +137,9 @@ start a remote process or grant terminal access.
   placements and denial. Preserve the 50 ms active-frame budget.
 * **Flat, Wall and Globe.** Trace demand, hit testing, keyboard focus,
   clipping and occlusion against the same displayed placements. Include a
-  hidden selection. Decide whether to reveal or move focus explicitly.
+  hidden selection. [Clipping on Wall and Globe](overview-stack.md#repeated-workspaces-and-clipping)
+  clears keyboard focus until a fresh direction. Check demand for partially
+  visible tiles and occlusion by another panel.
 * **Index, Bubbles, Cost vs revenue, Scatter and Islands.** Check repeated
   occurrences, descent, Up, collapsed branches and removal. The
   [signed resize replay](overview-stack.md#holding-one-label-through-resize)
