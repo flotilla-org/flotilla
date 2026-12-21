@@ -60,7 +60,23 @@ done
 
 The signed baseline `352f26926c45` loaded FFI `64db7348a667`. The signed candidate `200164427cbc` loaded FFI `d494e124cc3b`. Both used generated fleet data. All 482 flat atlas submissions and 104 phase captures matched across builds. Flat frame p95 was 11.85 → 11.99 ms, CPU lift 10.88 → 10.20 ms and resident lift 10.98 → 10.11 ms. These are single runs with concurrent compilation. They establish parity on the sampled frames, not a throughput improvement.
 
-A separate baseline run without early preparation produced 47 of 48 identical CPU versus GPU images. The second Up transition differed at `return/phase-1` despite matching actions. The cause remains open. The comparator now reports asynchronous label readiness separately from label activations. A changed activation ID in a copied trace still failed comparison.
+A separate baseline run without early preparation produced 47 of 48 identical CPU versus GPU images. The second Up transition differed at `return/phase-1` despite matching actions. The [return replay](#two-up-actions-and-layer-receipts) reproduced both captures. The comparator now reports asynchronous label readiness separately from label activations. A changed activation ID in a copied trace still failed comparison.
+
+### Two Up actions and layer receipts
+
+Run `python3 -B tools/prism-overview/verify-return.py NEW_DIRECTORY` from Wheelhouse with a signed fleet and Prism build. Use `--audit` on existing output. The ten launches replay Expedition with 111 generated subjects. This diagnostic keeps the existing action and pixel comparison strict. It records the request revision, last sent job and layer image the host retained, with its actual camera eye and aim. This measures the texture chosen for composition. It cannot establish when the display scanned it out.
+
+In the first six runs the second Up took effect at frame 176. At 179 the host requested revision 74 at blend 0.11212. The signed host `8da304728d4c` and FFI `c6265a9c92e9` produced the following results in both CPU and resident mode.
+
+| Worker | Retained revision | Visible transition | Capture SHA-256 prefix |
+| --- | --- | --- | --- |
+| Lazy | 72 | Return at 0.03029 | `9c101ad194d3` |
+| Prepared | 73 | Return at 0.06561 | `c061d9582715` |
+| Prepared with 65 ms hold | 69 | Prior branch still visible | `9db10bdee7e6` |
+
+The first two hashes match the two different images in the original baseline. Both providers can produce both images. The original run had no receipt, so its precise scheduling remains unknown. Repeating the sequence with the capture 28 frames after the second Up gave revision 90 and identical pixels (`6dc91e8d8e33`) in all four prepared and delayed cases. The previous branch stayed visible for eight frames under the hold versus one without it. Changing the recorded branch or retained revision in a copied log failed the audit.
+
+The replay deliberately delays only the worker under `WH_PRISM_HOLD_RETURN` in benchmark mode. No default pacing or queue change. Use matching retained poses to diagnose visual differences and keep wrong-time images visible in the frame-index comparison. Measure any future queue policy against the stale interval, input safety, linked observers and recovery.
 
 ### Shared catalogue saves
 

@@ -462,6 +462,23 @@ impl Layer {
     }
 }
 
+/// Record the texture retained by the signed replay host. This receipt
+/// identifies a layer image, not a desktop presentation timestamp.
+#[no_mangle]
+pub extern "C" fn wh_world_receipt(layer: &Layer, frame: u32, result: i32) {
+    let s = &layer.scene;
+    let p = s.pose;
+    let (shown, branch, eye, target) = match &layer.displayed {
+        Some(view) => (layer.shown, view.branch, view.camera.eye, view.camera.target),
+        None => (0, 0, Vec3::ZERO, Vec3::ZERO),
+    };
+    eprintln!(
+        "World receipt frame={frame} generation={} request={} sent={} shown={shown} result={result} branch={} previous={} blend={:08x} image={branch} eye={:08x},{:08x},{:08x} aim={:08x},{:08x},{:08x}",
+        s.generation, s.rev, layer.sent, p.branch, p.previous, p.blend.to_bits(),
+        eye.x.to_bits(), eye.y.to_bits(), eye.z.to_bits(), target.x.to_bits(), target.y.to_bits(), target.z.to_bits(),
+    );
+}
+
 // Resize can also change the layout revision. Retain only an exact
 // occurrence while waiting for the new projection. No hit rights transfer.
 #[no_mangle]

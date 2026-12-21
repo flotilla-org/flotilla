@@ -189,6 +189,8 @@ fn worker(
         .filter(|_| std::env::args_os().any(|a| a.to_string_lossy().starts_with("--overview_benchmark:")));
     // The benchmark may hold its first shrinking branch frame in flight. Keep
     // ordinary workers independent of the replay and its timing.
+    let mut delay_return = std::env::var_os("WH_PRISM_HOLD_RETURN").is_some()
+        && std::env::args_os().any(|a| a.to_string_lossy().starts_with("--overview_benchmark:"));
     let mut delay_resize = std::env::var_os("WH_PRISM_HOLD_RESIZE").is_some()
         && std::env::args_os().any(|a| a.to_string_lossy().starts_with("--overview_benchmark:"));
     let hold_flat = delay_resize && std::env::var("WH_PRISM_HOLD_RESIZE").as_deref() == Ok("flat");
@@ -274,6 +276,11 @@ fn worker(
         let (out, targets) = if s.peer { (secondary.as_ref().unwrap(), &mut peer_targets) } else { (&primary, &mut targets) };
         if !first && exit.as_deref().is_some_and(|policy| replay_exit(policy, &s)) {
             return Err("replay disconnected the worker".into());
+        }
+        if delay_return && s.pose.mode != 0 && s.pose.previous != 0 && s.pose.branch == 0 && s.pose.blend < 1. {
+            delay_return = false;
+            eprintln!("Prism holding return rev={}", s.rev);
+            thread::sleep(std::time::Duration::from_millis(65));
         }
         let last = previous_size.replace([s.width, s.height]);
         let flat_resize = hold_flat && s.pose.mode == 0 && last.is_some_and(|size| size != [s.width, s.height]);

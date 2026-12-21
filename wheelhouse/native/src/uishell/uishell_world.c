@@ -1,5 +1,6 @@
 // Spatial overview bridge. See tools/prism-overview/SPATIAL-COMPOSITION.md.
 typedef struct {U64 group,cluster,item; F32 x,y;} WH_WorldTarget;
+extern void wh_world_receipt(void *,U32,int);
 extern _Bool wh_world_pending_focus(void *,U64,U64,U64);
 extern U64 wh_world_pick_generation(void *,U64,U32);
 extern _Bool wh_world_hit(void *,F32,F32,WH_WorldTarget *);
@@ -110,6 +111,10 @@ wh_world_ui(RD_WindowState *ws,UIShell_Overview *o,UI_Box *scene,UIShell_Overvie
     s->world_image_mode=mode;
     if(!s->prism_ready_since){s->prism_ready_since=now_time_us();}
     if(s->prism_trace){fprintf(stderr,"World mode=%u placements=%llu focus=%.3f yaw=%.3f zoom=%.3f result=%d\n",mode,n,pose.focus,pose.yaw,pose.zoom,result);}
+  }
+  if(s->prism_trace && uishell_overview_benchmark.enabled && getenv("WH_WORLD_RECEIPTS"))
+  {
+    wh_world_receipt(s->prism,uishell_overview_benchmark.frame,result);
   }
   if(s->world_image_mode)
   {
