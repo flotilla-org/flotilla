@@ -24,6 +24,8 @@ pub(super) fn register(registry: &mut VerbRegistry, commands: Arc<dyn ConvoyComm
     registry.register(Seat::<Handoff>(run(), std::marker::PhantomData))?;
     registry.register(Seat::<PutArtifact>(run(), std::marker::PhantomData))?;
     registry.register(Seat::<Artifacts>(run(), std::marker::PhantomData))?;
+    registry.register(ProjectArtifacts::<ListProjectArtifacts>(run(), std::marker::PhantomData))?;
+    registry.register(ProjectArtifacts::<GetArtifact>(run(), std::marker::PhantomData))?;
     registry.register(Read::<CrewList>(run(), std::marker::PhantomData))?;
     registry.register(Read::<Capabilities>(run(), std::marker::PhantomData))?;
     registry.register(Read::<Contacts>(run(), std::marker::PhantomData))?;
@@ -47,6 +49,28 @@ struct Seat<P>(Commands, std::marker::PhantomData<fn() -> P>);
 /// A verb whose command is built from its subject and parameters, for any caller the route lets
 /// reach the subject.
 struct Read<P>(Commands, std::marker::PhantomData<fn() -> P>);
+
+/// A verb reading the artifacts of the project that is its subject, which the route has checked
+/// is the calling crew's own. The daemon limits what it serves to that project again, so a verb
+/// here cannot be pointed at another's by its parameters.
+struct ProjectArtifacts<P>(Commands, std::marker::PhantomData<fn() -> P>);
+
+trait ProjectArtifactCall: Verb + serde::de::DeserializeOwned + Send + Sync + 'static {
+    fn call(&self) -> ArtifactCall;
+}
+
+#[async_trait]
+impl<P: ProjectArtifactCall> NativeVerb for ProjectArtifacts<P> {
+    type Params = P;
+
+    async fn run(&self, call: Call<'_>, params: &P) -> Result<Option<Value>, Failure> {
+        if call.caller.crew.is_none() {
+            return Err(Failure::Refused(format!("`{}` reads for a calling crew", P::declaration().name)));
+        }
+        let response = self.0 .0.artifact(call.caller, params.call()).await.map_err(Failure::Refused)?;
+        serde_json::to_value(response).map(Some).map_err(|error| Failure::Failed(error.to_string()))
+    }
+}
 
 /// A seat verb's command, from the caller's own crew context.
 trait SeatCommand: Verb + serde::de::DeserializeOwned + Send + Sync + 'static {
@@ -273,6 +297,39 @@ struct Artifacts {
 impl SeatCommand for Artifacts {
     fn action(&self, _: CrewCommandContext, crew: &CallerCrew) -> Result<Seated, Failure> {
         Ok(Seated::Artifact(ArtifactCall::List { convoy: crew.convoy.clone(), kind: self.kind.clone(), subject: self.about.clone() }))
+    }
+}
+
+/// The artifacts of the calling crew's project, of one of its convoys when named. Read-only: a
+/// put stays in the crew's own convoy.
+#[derive(Verb, serde::Deserialize)]
+#[verb(name = "project.artifacts", subject = "project", effect = "read", idempotent, crew(project), here)]
+struct ListProjectArtifacts {
+    /// Only this convoy's, by its record name.
+    convoy: Option<String>,
+    kind: Option<String>,
+    about: Option<String>,
+}
+
+impl ProjectArtifactCall for ListProjectArtifacts {
+    fn call(&self) -> ArtifactCall {
+        ArtifactCall::ListProject { convoy: self.convoy.clone(), kind: self.kind.clone(), subject: self.about.clone() }
+    }
+}
+
+/// Writes an artifact of the calling crew's project to a path where the crew runs.
+#[derive(Verb, serde::Deserialize)]
+#[verb(name = "project.artifact", subject = "project", effect = "read", idempotent, crew(project), here)]
+struct GetArtifact {
+    /// The artifact, as `artifact/<name>` or its name.
+    reference: String,
+    /// Where the crew runs, the file to write.
+    path: String,
+}
+
+impl ProjectArtifactCall for GetArtifact {
+    fn call(&self) -> ArtifactCall {
+        ArtifactCall::Get { reference: self.reference.clone(), destination: self.path.clone().into() }
     }
 }
 

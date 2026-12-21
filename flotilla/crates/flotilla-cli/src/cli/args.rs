@@ -120,6 +120,12 @@ pub enum SubCommand {
     /// With no name, lists the tables the daemon describes.
     #[command(disable_help_flag = true)]
     Table(TableArgs),
+    /// Serve flotilla's verbs as MCP tools over stdio, for an agent harness to launch
+    ///
+    /// Runs the flotilla-mcp binary beside this one; `flotilla mcp --help` shows its flags. Each
+    /// tool call runs its verb as the agent that launched it.
+    #[command(disable_help_flag = true)]
+    Mcp(McpArgs),
     /// Inspect raw daemon resources
     Resource {
         #[command(subcommand)]
@@ -229,6 +235,15 @@ pub struct LsArgs {
 pub struct TableArgs {
     /// A table name (omit to list the tables), then flotilla-table's flags: --view, --where,
     /// --format, --columns, --sort, --namespace and the rest
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    pub args: Vec<std::ffi::OsString>,
+}
+
+/// `flotilla mcp`'s arguments, handed to the flotilla-mcp sibling as they are (#4201). Its flags
+/// live there, so this crate carries no MCP code.
+#[derive(clap::Args, Debug, Default, PartialEq, Eq)]
+pub struct McpArgs {
+    /// flotilla-mcp's flags: --context and the rest
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     pub args: Vec<std::ffi::OsString>,
 }
@@ -442,6 +457,9 @@ pub enum ArtifactSubCommand {
     List {
         #[arg(long)]
         convoy: Option<String>,
+        /// A crew's project, whose artifacts it lists
+        #[arg(long)]
+        project: Option<String>,
         #[arg(long)]
         kind: Option<String>,
         #[arg(long)]

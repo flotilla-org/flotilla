@@ -10,6 +10,7 @@ pub use lazy_http::LazyHttpClient;
 pub mod ssh_runner;
 pub use rigging_http_client::http_execute;
 pub use rigging_http_client::{HttpClient, ReqwestHttpClient};
+pub use rigging_process::busy;
 pub use rigging_process::run;
 pub use rigging_process::{
     available_space, command_channel_label, command_channel_label_with, command_timeout_message, default_channel_label, http_channel_label,

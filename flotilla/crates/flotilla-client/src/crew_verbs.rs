@@ -199,6 +199,28 @@ pub fn artifact_list(seat: &Seat, kind: Option<&str>, about: Option<&str>) -> Re
     Ok(CrewCall::new("convoy.artifacts", convoy_address(&seat.convoy)?, json!({ "kind": kind, "about": about })))
 }
 
+/// `artifact list` over the crew's project, of one of its convoys when named (`project` is the
+/// crew's own, [`Seat::project`] when `None`).
+pub fn project_artifacts(
+    seat: &Seat,
+    project: Option<&str>,
+    convoy: Option<&str>,
+    kind: Option<&str>,
+    about: Option<&str>,
+) -> Result<CrewCall, String> {
+    Ok(CrewCall::new("project.artifacts", project_address(seat, project)?, json!({ "convoy": convoy, "kind": kind, "about": about })))
+}
+
+/// `artifact get` of an artifact of the crew's project, written to `path` where the crew runs.
+pub fn artifact_get(seat: &Seat, reference: &str, path: &std::path::Path) -> Result<CrewCall, String> {
+    Ok(CrewCall::new("project.artifact", project_address(seat, None)?, json!({ "reference": reference, "path": path.to_string_lossy() })))
+}
+
+fn project_address(seat: &Seat, named: Option<&str>) -> Result<String, String> {
+    let name = named.or(seat.project.as_deref()).ok_or("the crew's project is not known; name it with --project")?;
+    Address::project(name).map(|address| address.to_string()).map_err(|error| error.to_string())
+}
+
 /// The response a verb answering with one (an artifact's) answered.
 pub fn response(invoked: Invoked) -> Result<Response, String> {
     let result = done(invoked)?.ok_or("the daemon answered with no response")?;

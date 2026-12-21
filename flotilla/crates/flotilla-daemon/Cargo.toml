@@ -101,7 +101,6 @@ subtle = {workspace = true}
 
 [target.'cfg(unix)'.dependencies]
 drydock.workspace = true
-drydock-protocol.workspace = true
 flotilla-drydock = {workspace = true}
 
 libc = {workspace = true, features = ["extra_traits"]}
@@ -138,6 +137,7 @@ axum = {workspace = true, features = ["http1", "tokio", "json"]}
 tower = {workspace = true, features = ["util"]}
 bytes = {workspace = true}
 flotilla-core = {workspace = true}
+flotilla-mcp = {workspace = true}
 flotilla-protocol = {workspace = true}
 flotilla-resources = {workspace = true}
 flotilla-test-support = {workspace = true}
@@ -154,6 +154,7 @@ rigging-process = {workspace = true}
 
 [target.'cfg(unix)'.dev-dependencies]
 drydock-host.workspace = true
+drydock-protocol.workspace = true
 tender.workspace = true
 purser.workspace = true
 

@@ -92,10 +92,10 @@ build_typescript_host() {
   )
 }
 
-# drydock finds `drydock-host-typescript` beside flotillad and runs it directly;
+# drydockd finds `drydock-host-typescript` beside itself and runs it directly;
 # the wrapper locates the installed tree relative to itself, so a copy of the
 # bin/ and share/ pair (the Darwin stable root) keeps working. It must be invoked
-# in place, not through a symlink elsewhere: drydock finds it beside flotillad.
+# in place, not through a symlink elsewhere: drydockd finds it beside itself.
 write_typescript_host_wrapper() {
   cat >"$1" <<'WRAPPER'
 #!/bin/sh
@@ -311,8 +311,9 @@ if [[ "$source_layout" == tree ]]; then
   for sibling in ${siblings[@]+"${siblings[@]}"}; do
     cargo build --locked --release -p "flotilla-$sibling" --bin "flotilla-$sibling"
   done
-  # flotillad embeds the drydock daemon, which finds provider hosts beside itself.
-  # drydock-host and tender are workspace members of the tree, built from this commit.
+  # drydockd runs as its own service and finds provider hosts beside itself.
+  # drydock and tender are workspace members of the tree, built from this commit.
+  cargo build --locked --release -p drydock --bin drydockd
   cargo build --locked --release -p drydock-host --bin drydock-host
   cargo build --locked --release -p tender --bin tender
   # The TypeScript host comes from the same tree commit.
@@ -322,6 +323,7 @@ if [[ "$source_layout" == tree ]]; then
     cargo build --locked --release -p drydock-agent --bin drydock-agent
   fi
 )
+drydockd_binary="$target_dir/release/drydockd"
 drydock_host_binary="$target_dir/release/drydock-host"
 tender_binary="$target_dir/release/tender"
 else
@@ -333,13 +335,15 @@ else
   for sibling in ${siblings[@]+"${siblings[@]}"}; do
     cargo build --locked --release -p "flotilla-$sibling" --bin "flotilla-$sibling"
   done
-  # flotillad embeds the drydock daemon, which finds provider hosts beside itself.
+  # drydockd runs as its own service and finds provider hosts beside itself.
   # drydock-host is only a dev-dependency here, which cargo cannot build as a package.
   # Cargo.toml declares drydock by branch; the lockfile holds the one commit.
   drydock_rev="$(awk '$0 == "name = \"drydock-host\"" { found = 1 } found && /^source = / { sub(/.*#/, ""); sub(/"$/, ""); print; exit }' Cargo.lock)"
   [[ "$drydock_rev" =~ ^[0-9a-f]{40}$ ]]
   cargo install --locked --force --git https://github.com/flotilla-org/drydock --rev "$drydock_rev" \
     --root "$flotilla_root/target/drydock-host-install" --bin drydock-host drydock-host
+  cargo install --locked --force --git https://github.com/flotilla-org/drydock --rev "$drydock_rev" \
+    --root "$flotilla_root/target/drydockd-install" --bin drydockd drydock
   # Tender is built from the rigging revision this flotilla builds against, the one Cargo.lock
   # holds for every rigging crate; its own lockfile pins the rest.
   rigging_rev="$(awk '$0 == "name = \"rigging-tls\"" { found = 1 } found && /^source = / { sub(/.*#/, ""); sub(/"$/, ""); print; exit }' Cargo.lock)"
@@ -354,6 +358,7 @@ else
     cargo build --locked --release -p drydock-agent --bin drydock-agent
   fi
 )
+drydockd_binary="$flotilla_root/target/drydockd-install/bin/drydockd"
 drydock_host_binary="$flotilla_root/target/drydock-host-install/bin/drydock-host"
 tender_binary="$flotilla_root/target/tender-install/bin/tender"
 fi
@@ -406,6 +411,7 @@ else
 fi
 install -m 0755 "$target_dir/release/flotilla" "$bundle/bin/flotilla"
 install -m 0755 "$target_dir/release/flotillad" "$bundle/bin/flotillad"
+install -m 0755 "$drydockd_binary" "$bundle/bin/drydockd"
 install -m 0755 "$drydock_host_binary" "$bundle/bin/drydock-host"
 install -m 0755 "$tender_binary" "$bundle/bin/tender"
 mkdir -p "$bundle/share/flotilla"
