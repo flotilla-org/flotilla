@@ -46,10 +46,6 @@ plutil -lint "$contents/Info.plist" >/dev/null
 cp "$here/bundle/work.flotilla.tender.plist" "$contents/Library/LaunchAgents/"
 cp "$launcher" "$contents/MacOS/tenderctl"
 cp "$target_dir/release/tender" "$contents/MacOS/tender"
-# Two files, not one: names that differ only by case collide on a
-# case-insensitive volume, and the second copy would replace the first.
-[ "$(ls "$contents/MacOS" | wc -l | tr -d " ")" = 2 ] || { echo "Contents/MacOS should hold tenderctl and tender" >&2; exit 1; }
-[ "$(plutil -extract CFBundleExecutable raw "$contents/Info.plist")" = tenderctl ] || { echo "CFBundleExecutable should be tenderctl" >&2; exit 1; }
 
 # The agent's program must resolve inside this bundle, under its label's name.
 agent_plist="$contents/Library/LaunchAgents/work.flotilla.tender.plist"

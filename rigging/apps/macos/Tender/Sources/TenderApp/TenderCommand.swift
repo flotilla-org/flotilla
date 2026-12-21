@@ -23,9 +23,8 @@ public enum TenderCommand: Equatable, Sendable {
 
     /// Anything unknown is a usage error.
     public static func parse(_ arguments: [String]) -> TenderCommand? {
-        let words = arguments
-        guard let verb = words.first else { return .register(adopt: false, replace: false) }
-        let flags = Set(words.dropFirst())
+        guard let verb = arguments.first else { return .register(adopt: false, replace: false) }
+        let flags = Set(arguments.dropFirst())
         switch verb {
         case "register":
             guard flags.isSubset(of: ["--adopt", "--replace"]) else { return nil }
@@ -52,6 +51,7 @@ public struct TenderRunner: Sendable {
     public var agent: AgentService
     public var legacy: LegacyAgent
     public var tool: CommandLineTool
+
     public init(agent: AgentService, legacy: LegacyAgent, tool: CommandLineTool) {
         self.agent = agent
         self.legacy = legacy

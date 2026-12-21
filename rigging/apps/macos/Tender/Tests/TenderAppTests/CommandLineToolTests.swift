@@ -26,7 +26,7 @@ final class CommandLineToolTests: XCTestCase {
         let tool = CommandLineTool.tender(home: home, bundle: bundle)
         XCTAssertEqual(try tool.install(), .linked)
         XCTAssertEqual(try destination(tool), tool.target.path(percentEncoded: false))
-        XCTAssertEqual(try tool.install(), .alreadyLinked(tool.link))
+        XCTAssertEqual(try tool.install(), .alreadyLinked)
     }
 
     func testRepointsALinkToAnotherCopy() throws {
