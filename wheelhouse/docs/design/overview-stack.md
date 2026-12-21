@@ -17,11 +17,24 @@ The combined trial is on `codex/overview-976-stack`. Review the portable stack i
 | [#5051](https://github.com/flotilla-org/flotilla/pull/5051) | #5043 | Documents and nested grouping |
 | [#5053](https://github.com/flotilla-org/flotilla/pull/5053) | #5051 | Hold for adapter. Per-window navigation and safe clicks |
 
-Retarget and recheck each dependent draft after its base lands. The grouping and profile changes can proceed before Prism. At `e6c1880` the 186 fourth-pass comparisons use the window's document compiler, with one shared catalogue encoding. Core passed 574 tests with seven skipped, and the separate overview run including the Node fixture passed all 55. The nested item profile regression also passed in the combined trial at `56f7a42` (65 overview tests). These are Rust and fixture checks. The native application has not been replayed at this revision.
+Retarget and recheck each dependent draft after its base lands. The grouping and profile changes can proceed before Prism. At `e6c1880` the 186 fourth-pass comparisons use the window's document compiler, with one shared catalogue encoding. Core passed 574 tests with seven skipped, and the separate overview run including the Node fixture passed all 55. The nested item profile regression also passed in the combined trial at `56f7a42` (65 overview tests). See the [signed leaf replay](#signed-leaf-replay) for the corresponding native check.
 
 Keep navigation `ee861af` with its first reader before landing. Its 62 overview tests and five allocation tests passed. The combined experiment still needs an explicit adapter for the narrower tile record, the native fallback controls that still call the facet and detail APIs, and the old saved presentation format. Move migration to the host, preserve user edits and replay persistence, independent windows and ordinary fallback before switching. Keep summary layouts with the hosts that use them. Do not replace the trial core wholesale.
 
 The combined branch includes main `3953619` at `d2f99af`. Rehearsing all three updated draft merges against that main changed only the same two Wheelhouse table test files. The leaf fix matches independent reassembly `5fb454f`. Earlier cuts below are local rehearsals.
+
+### Signed leaf replay
+
+The combined fleet and Prism release build at `b3edd40` passed codesign verification (SHA-256 `6272e11310940a6a6515cc4d8e6c02068df6f86a3aea3bf7043e53901191f4a0`). Four fresh launches used the same 111 synthetic subjects, flat view and Strip placement at 1540 × 980. A member profile with labels disabled was applied to neither level, just the intermediate level, just the leaf or both. Both comparisons changing only the intermediate level matched byte for byte across all eight full PPM frames. Changing the leaf affected phases 1, 4, 5, 6 and 7. Phase 0, the open workspace, matched. This checks document interpretation with a fixed fixture, not a live agent feed. The single-branch override and sibling isolation have Rust coverage only. Three additional launches preserved an unknown profile through Save copy, reload, Update and Revert.
+
+From wheelhouse with the fleet build prerequisites installed, run
+
+```sh
+WHEELHOUSE_PRISM_BUILD=1 WHEELHOUSE_FLEET_BUILD=1 bash native/build.sh wheelhouse release
+out=$(mktemp -d)
+python3 -B tools/prism-overview/verify-leaf.py "$out/leaf"
+python3 -B tools/prism-overview/verify-persistence.py "$out/saved"
+```
 
 ### Earlier rehearsal
 
