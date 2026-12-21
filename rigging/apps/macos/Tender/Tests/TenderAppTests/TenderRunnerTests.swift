@@ -10,7 +10,6 @@ final class World: @unchecked Sendable {
     var registerError: Error?
     var legacyPresent = false
     var calls: [String] = []
-    var output: [String] = []
 
     func locked<T>(_ body: () throws -> T) rethrows -> T {
         lock.lock()
@@ -54,8 +53,7 @@ final class World: @unchecked Sendable {
         TenderRunner(
             agent: agent,
             legacy: legacy,
-            tool: CommandLineTool(link: URL(fileURLWithPath: "/tmp/unused"), target: URL(fileURLWithPath: "/tmp/unused")),
-            print: { line in self.locked { self.output.append(line) } }
+            tool: CommandLineTool(link: URL(fileURLWithPath: "/tmp/unused"), target: URL(fileURLWithPath: "/tmp/unused"))
         )
     }
 }
@@ -65,7 +63,6 @@ struct Refused: Error {}
 final class TenderRunnerTests: XCTestCase {
     func testParsesTheVerbsAndDefaultsToRegister() {
         XCTAssertEqual(TenderCommand.parse([]), .register(adopt: false, replace: false))
-        XCTAssertEqual(TenderCommand.parse(["-psn_0_12345"]), .register(adopt: false, replace: false))
         XCTAssertEqual(TenderCommand.parse(["register", "--replace", "--adopt"]), .register(adopt: true, replace: true))
         XCTAssertEqual(TenderCommand.parse(["status"]), .status)
         XCTAssertEqual(TenderCommand.parse(["install-command-line-tools"]), .installCommandLineTools)

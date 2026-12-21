@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds Tender.app: the `tender` daemon as an SMAppService LaunchAgent, and
-# the small Tender program that registers it. See README.md.
+# tenderctl, the small program that registers it. See README.md.
 #
 #   build.sh [--out DIR] [--bundle-version N] [--identity NAME | --adhoc]
 #
@@ -34,7 +34,7 @@ short_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$tender_crate/Cargo.toml"
 
 cargo build --release --locked -p tender --manifest-path "$tender_crate/Cargo.toml"
 swift build -c release --package-path "$here"
-launcher="$(swift build -c release --package-path "$here" --show-bin-path)/Tender"
+launcher="$(swift build -c release --package-path "$here" --show-bin-path)/tenderctl"
 
 app="$out/Tender.app"
 contents="$app/Contents"
@@ -44,8 +44,12 @@ sed -e "s/@SHORT_VERSION@/$short_version/" -e "s/@BUNDLE_VERSION@/$bundle_versio
 plutil -lint "$contents/Info.plist" >/dev/null
 # Copied before signing: SMAppService checks the plist against the app's seal.
 cp "$here/bundle/work.flotilla.tender.plist" "$contents/Library/LaunchAgents/"
-cp "$launcher" "$contents/MacOS/Tender"
+cp "$launcher" "$contents/MacOS/tenderctl"
 cp "$target_dir/release/tender" "$contents/MacOS/tender"
+# Two files, not one: names that differ only by case collide on a
+# case-insensitive volume, and the second copy would replace the first.
+[ "$(ls "$contents/MacOS" | wc -l | tr -d " ")" = 2 ] || { echo "Contents/MacOS should hold tenderctl and tender" >&2; exit 1; }
+[ "$(plutil -extract CFBundleExecutable raw "$contents/Info.plist")" = tenderctl ] || { echo "CFBundleExecutable should be tenderctl" >&2; exit 1; }
 
 # The agent's program must resolve inside this bundle, under its label's name.
 agent_plist="$contents/Library/LaunchAgents/work.flotilla.tender.plist"

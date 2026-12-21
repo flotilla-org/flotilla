@@ -1,6 +1,6 @@
 import Foundation
 
-/// What `Tender.app/Contents/MacOS/Tender` does: Wheelhouse and Porthole run it
+/// What `Tender.app/Contents/MacOS/tenderctl` does: Wheelhouse and Porthole run it
 /// to install Tender, and a person opening Tender.app from Finder gets `register`.
 public enum TenderCommand: Equatable, Sendable {
     /// Register the agent. `adopt` first retires fleet-install's plist;
@@ -12,7 +12,7 @@ public enum TenderCommand: Equatable, Sendable {
     case installCommandLineTools
 
     public static let usage = """
-        usage: Tender [register [--adopt] [--replace] | unregister | status | install-command-line-tools]
+        usage: tenderctl [register [--adopt] [--replace] | unregister | status | install-command-line-tools]
           register                     register Tender's LaunchAgent (the default)
             --adopt                    first retire fleet-install's work.flotilla.tender agent
             --replace                  unregister and register again, after an update
@@ -21,9 +21,9 @@ public enum TenderCommand: Equatable, Sendable {
           install-command-line-tools   link ~/.local/bin/tender into this bundle
         """
 
-    /// Finder passes `-psn_…` on older systems; anything else unknown is a usage error.
+    /// Anything unknown is a usage error.
     public static func parse(_ arguments: [String]) -> TenderCommand? {
-        let words = arguments.filter { !$0.hasPrefix("-psn_") }
+        let words = arguments
         guard let verb = words.first else { return .register(adopt: false, replace: false) }
         let flags = Set(words.dropFirst())
         switch verb {
@@ -52,13 +52,10 @@ public struct TenderRunner: Sendable {
     public var agent: AgentService
     public var legacy: LegacyAgent
     public var tool: CommandLineTool
-    public var print: @Sendable (String) -> Void
-
-    public init(agent: AgentService, legacy: LegacyAgent, tool: CommandLineTool, print: @escaping @Sendable (String) -> Void) {
+    public init(agent: AgentService, legacy: LegacyAgent, tool: CommandLineTool) {
         self.agent = agent
         self.legacy = legacy
         self.tool = tool
-        self.print = print
     }
 
     public func run(_ command: TenderCommand) async -> TenderExit {
@@ -74,7 +71,7 @@ public struct TenderRunner: Sendable {
         if legacy.isPresent {
             guard adopt else {
                 print("fleet-install's Tender agent is installed (\(legacy.plist.path(percentEncoded: false))); it holds the label \(AgentService.label).")
-                print("Run `Tender register --adopt` to retire it and run Tender from this app instead.")
+                print("Run `tenderctl register --adopt` to retire it and run Tender from this app instead.")
                 return .legacyAgentPresent
             }
             do {
@@ -158,13 +155,13 @@ public struct TenderRunner: Sendable {
     private func installTool() -> TenderExit {
         do {
             switch try tool.install() {
-            case let .linked(link):
-                print("linked \(link.path(percentEncoded: false)) -> \(tool.target.path(percentEncoded: false))")
+            case .linked:
+                print("linked \(tool.link.path(percentEncoded: false)) -> \(tool.target.path(percentEncoded: false))")
                 return .ok
-            case let .alreadyLinked(link):
-                print("\(link.path(percentEncoded: false)) already links here")
+            case .alreadyLinked:
+                print("\(tool.link.path(percentEncoded: false)) already links here")
                 return .ok
-            case let .refused(_, reason):
+            case let .refused(reason):
                 print(reason)
                 return .failed
             }

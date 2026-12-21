@@ -9,16 +9,19 @@ Tender.app follows its own channel.
 ```text
 Tender.app/Contents/
 ├── Info.plist                    work.flotilla.tender, LSUIElement
-├── MacOS/Tender                  registers the agent (Sources/)
+├── MacOS/tenderctl               registers the agent (Sources/)
 ├── MacOS/tender                  the daemon, signed as work.flotilla.tender.daemon
 └── Library/LaunchAgents/
     └── work.flotilla.tender.plist   BundleProgram Contents/MacOS/tender, `serve`
 ```
 
+The launcher is `tenderctl`, not `Tender`: `MacOS/Tender` and `MacOS/tender`
+would be one file on a case-insensitive volume, which is a Mac's default.
+
 Login Items lists the agent under Tender. Opening Tender.app from Finder registers
 the agent. Wheelhouse and Porthole run the same program with a verb:
 
-| `Contents/MacOS/Tender …` | Does | Exit |
+| `Contents/MacOS/tenderctl …` | Does | Exit |
 | --- | --- | --- |
 | `register` (the default) | Registers the agent. If the person still has to approve it, opens Login Items. | 0 enabled, 2 waiting for approval, 3 fleet-install's agent present |
 | `register --adopt` | First retires fleet-install's `~/Library/LaunchAgents/work.flotilla.tender.plist`, which holds the same label | as above |
@@ -57,7 +60,7 @@ Usage errors exit 64.
 rigging/apps/macos/Tender/build.sh [--out DIR] [--bundle-version N] [--identity NAME | --adhoc]
 ```
 
-The script builds `tender` with Cargo (`--release --locked`) and `Tender` with
+The script builds `tender` with Cargo (`--release --locked`) and `tenderctl` with
 SwiftPM, assembles `Tender.app` (by default under the tree's `target/release/`),
 and signs it inside out with hardened runtime and a timestamp. Without a signing
 option the bundle is left unsigned, for central signing. `--adhoc` exists only
@@ -92,6 +95,6 @@ On a Mac, the end-to-end check is:
 
 ```sh
 open Tender.app              # approve the Login Items prompt
-Tender.app/Contents/MacOS/Tender install-command-line-tools
+Tender.app/Contents/MacOS/tenderctl install-command-line-tools
 tender identity
 ```

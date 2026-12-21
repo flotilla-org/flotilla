@@ -5,53 +5,19 @@ import Foundation
 /// does and no copy can drift from it.
 public struct CommandLineTool: Sendable {
     public enum Outcome: Equatable, Sendable {
-        case linked(URL)
-        case alreadyLinked(URL)
+        case linked
+        case alreadyLinked
         /// A file that is not a symlink sits there, such as fleet-install's
         /// launcher. It is left alone and named, never overwritten.
-        case refused(URL, String)
+        case refused(String)
     }
 
     public var link: URL
     public var target: URL
-    public var fileSystem: FileSystem
 
-    public struct FileSystem: Sendable {
-        /// The symlink's destination, nil when `link` is no symlink; throws when nothing is there.
-        public var symlinkDestination: @Sendable (URL) throws -> String?
-        public var createDirectory: @Sendable (URL) throws -> Void
-        public var removeItem: @Sendable (URL) throws -> Void
-        public var createSymlink: @Sendable (URL, String) throws -> Void
-
-        public init(
-            symlinkDestination: @escaping @Sendable (URL) throws -> String?,
-            createDirectory: @escaping @Sendable (URL) throws -> Void,
-            removeItem: @escaping @Sendable (URL) throws -> Void,
-            createSymlink: @escaping @Sendable (URL, String) throws -> Void
-        ) {
-            self.symlinkDestination = symlinkDestination
-            self.createDirectory = createDirectory
-            self.removeItem = removeItem
-            self.createSymlink = createSymlink
-        }
-
-        public static let live = FileSystem(
-            symlinkDestination: { url in
-                let path = url.path(percentEncoded: false)
-                let attributes = try FileManager.default.attributesOfItem(atPath: path)
-                guard attributes[.type] as? FileAttributeType == .typeSymbolicLink else { return nil }
-                return try FileManager.default.destinationOfSymbolicLink(atPath: path)
-            },
-            createDirectory: { try FileManager.default.createDirectory(at: $0, withIntermediateDirectories: true) },
-            removeItem: { try FileManager.default.removeItem(at: $0) },
-            createSymlink: { try FileManager.default.createSymbolicLink(atPath: $0.path(percentEncoded: false), withDestinationPath: $1) }
-        )
-    }
-
-    public init(link: URL, target: URL, fileSystem: FileSystem = .live) {
+    public init(link: URL, target: URL) {
         self.link = link
         self.target = target
-        self.fileSystem = fileSystem
     }
 
     public static func tender(home: URL, bundle: URL) -> CommandLineTool {
@@ -65,23 +31,34 @@ public struct CommandLineTool: Sendable {
         let destination = target.path(percentEncoded: false)
         let current: String?
         do {
-            current = try fileSystem.symlinkDestination(link)
+            current = try symlinkDestination()
         } catch {
             // Nothing there yet.
-            try fileSystem.createDirectory(link.deletingLastPathComponent())
-            try fileSystem.createSymlink(link, destination)
-            return .linked(link)
+            try files.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try files.createSymbolicLink(atPath: linkPath, withDestinationPath: destination)
+            return .linked
         }
         guard let current else {
-            return .refused(link, "\(link.path(percentEncoded: false)) is a file, not a link; move it aside to link Tender's")
+            return .refused("\(link.path(percentEncoded: false)) is a file, not a link; move it aside to link Tender's")
         }
         if current == destination {
-            return .alreadyLinked(link)
+            return .alreadyLinked
         }
         // A link to another copy of tender (an older Tender.app, a build
         // directory) is ours to repoint.
-        try fileSystem.removeItem(link)
-        try fileSystem.createSymlink(link, destination)
-        return .linked(link)
+        try files.removeItem(at: link)
+        try files.createSymbolicLink(atPath: linkPath, withDestinationPath: destination)
+        return .linked
+    }
+
+    private var files: FileManager { .default }
+    private var linkPath: String { link.path(percentEncoded: false) }
+
+    /// The link's destination, nil when a file that is no symlink is there;
+    /// throws when nothing is there.
+    private func symlinkDestination() throws -> String? {
+        let attributes = try files.attributesOfItem(atPath: linkPath)
+        guard attributes[.type] as? FileAttributeType == .typeSymbolicLink else { return nil }
+        return try files.destinationOfSymbolicLink(atPath: linkPath)
     }
 }

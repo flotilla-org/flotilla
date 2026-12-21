@@ -32,8 +32,9 @@ public struct AgentService: Sendable {
         self.openLoginItemsSettings = openLoginItemsSettings
     }
 
-    public static func live(plistName: String = AgentService.plistName) -> AgentService {
-        AgentService(
+    public static func live() -> AgentService {
+        let plistName = AgentService.plistName
+        return         AgentService(
             status: { AgentStatus(SMAppService.agent(plistName: plistName).status) },
             register: { try SMAppService.agent(plistName: plistName).register() },
             // The async form returns once launchd has stopped the job, which is

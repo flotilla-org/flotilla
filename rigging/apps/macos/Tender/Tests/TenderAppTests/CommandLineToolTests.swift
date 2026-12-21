@@ -24,7 +24,7 @@ final class CommandLineToolTests: XCTestCase {
 
     func testLinksIntoTheBundleCreatingTheDirectory() throws {
         let tool = CommandLineTool.tender(home: home, bundle: bundle)
-        XCTAssertEqual(try tool.install(), .linked(tool.link))
+        XCTAssertEqual(try tool.install(), .linked)
         XCTAssertEqual(try destination(tool), tool.target.path(percentEncoded: false))
         XCTAssertEqual(try tool.install(), .alreadyLinked(tool.link))
     }
@@ -33,7 +33,7 @@ final class CommandLineToolTests: XCTestCase {
         let tool = CommandLineTool.tender(home: home, bundle: bundle)
         try FileManager.default.createDirectory(at: tool.link.deletingLastPathComponent(), withIntermediateDirectories: true)
         try FileManager.default.createSymbolicLink(atPath: tool.link.path(percentEncoded: false), withDestinationPath: "/nowhere/tender")
-        XCTAssertEqual(try tool.install(), .linked(tool.link))
+        XCTAssertEqual(try tool.install(), .linked)
         XCTAssertEqual(try destination(tool), tool.target.path(percentEncoded: false))
     }
 

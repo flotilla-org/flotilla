@@ -9,7 +9,7 @@
     <key>CFBundleDisplayName</key>
     <string>Tender</string>
     <key>CFBundleExecutable</key>
-    <string>Tender</string>
+    <string>tenderctl</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <!-- build.sh fills both versions; Wheelhouse and Porthole compare

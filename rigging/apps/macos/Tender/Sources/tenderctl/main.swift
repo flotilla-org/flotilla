@@ -9,7 +9,6 @@ let home = FileManager.default.homeDirectoryForCurrentUser
 let runner = TenderRunner(
     agent: .live(),
     legacy: .live(home: home),
-    tool: .tender(home: home, bundle: Bundle.main.bundleURL),
-    print: { Swift.print($0) }
+    tool: .tender(home: home, bundle: Bundle.main.bundleURL)
 )
 exit(await runner.run(command).rawValue)

@@ -24,7 +24,7 @@ public struct LegacyAgent: Sendable {
         self.remove = remove
     }
 
-    public static func live(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> LegacyAgent {
+    public static func live(home: URL) -> LegacyAgent {
         LegacyAgent(
             plist: home.appending(path: "Library/LaunchAgents/\(AgentService.label).plist"),
             exists: { FileManager.default.fileExists(atPath: $0.path(percentEncoded: false)) },
