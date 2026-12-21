@@ -448,7 +448,7 @@ jobs:
     name: 'Buck2: Rust on Windows'
     needs: select
     if: needs.select.outputs.rust-windows == 'true'
-    runs-on: windows-2022
+    runs-on: windows-latest
     timeout-minutes: 120
     env:
       # As wheelhouse-windows: keep Git Bash from rewriting `//target` as a path.

@@ -99,6 +99,10 @@ VARIANTS = {
 }
 # Crates whose build script's link directives Buck replaces with EXTRA_DEPS.
 BUILDSCRIPT_LINKS_BY_BUCK = {"cleat"}
+# Executables get the shared C libraries they link beside them, as Cargo's
+# build scripts stage them on Windows (ghostty-vt.dll, conpty.dll): the
+# prelude does so for a statically linked Rust executable only when asked.
+RUNTIME_SHARED_LIBS = '\n    runtime_dependency_handling = "symlink",'
 # A binary's link arguments by platform, which its build script gives Cargo
 # (`cargo:rustc-link-arg-bin`, which the prelude does not read): Cleat's
 # daemon needs an 8 MiB main-thread stack on Windows (cleat's build.rs).
@@ -749,7 +753,7 @@ buildscript_run(
     env = {fmt_dict(tenv)},
     rustc_flags = {fmt_list(rustc_flags + pkg_flags + (flags or []))}{link_args(tname, t) if rule == "rust_binary" else ""},
     deps = {fmt_sel_list(deps)},
-    named_deps = {fmt_sel_dict(ndeps)},{clippy_attr}{"" if "compatible_with" in extra else variant_compat}{extra}{test_run_env if rule == "rust_test" else ""}
+    named_deps = {fmt_sel_dict(ndeps)},{clippy_attr}{"" if "compatible_with" in extra else variant_compat}{extra}{test_run_env if rule == "rust_test" else ""}{RUNTIME_SHARED_LIBS if rule in ("rust_binary", "rust_test") else ""}
     visibility = ["PUBLIC"],
 )
 """)

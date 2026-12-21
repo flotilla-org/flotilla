@@ -158,6 +158,7 @@ rust_binary(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -264,6 +265,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -347,6 +349,7 @@ rust_binary(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -453,6 +456,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -559,6 +563,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -665,6 +670,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -787,6 +793,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -1057,6 +1064,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -1165,6 +1173,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -1307,6 +1316,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -1374,6 +1384,7 @@ rust_binary(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -1482,6 +1493,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -1538,6 +1550,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -1594,6 +1607,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -1650,6 +1664,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -1788,6 +1803,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -1969,6 +1985,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -2074,6 +2091,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -2211,6 +2229,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -2318,6 +2337,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -2495,6 +2515,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -2656,6 +2677,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -2779,6 +2801,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -2904,6 +2927,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -3035,6 +3059,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -3136,6 +3161,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -3243,6 +3269,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -3346,6 +3373,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -3461,6 +3489,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -3566,6 +3595,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -3691,6 +3721,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -3829,6 +3860,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -4049,6 +4081,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -4148,6 +4181,7 @@ rust_binary(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -4264,6 +4298,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -4380,6 +4415,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -4496,6 +4532,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -4633,6 +4670,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -4777,6 +4815,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -4895,6 +4934,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -5026,6 +5066,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -5130,6 +5171,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -5184,6 +5226,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -5289,6 +5332,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -5343,6 +5387,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -5446,6 +5491,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -5717,6 +5763,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -5862,6 +5909,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -6007,6 +6055,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -6152,6 +6201,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -6297,6 +6347,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -6442,6 +6493,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -6587,6 +6639,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -6732,6 +6785,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -6877,6 +6931,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -7014,6 +7069,7 @@ rust_binary(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -7151,6 +7207,7 @@ rust_binary(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -7334,6 +7391,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -7429,6 +7487,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -7696,6 +7755,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -7805,6 +7865,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -8168,6 +8229,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -8372,6 +8434,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -8576,6 +8639,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -8780,6 +8844,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -8984,6 +9049,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -9188,6 +9254,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -9392,6 +9459,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -9505,6 +9573,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -9678,6 +9747,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -9839,6 +9909,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -9923,6 +9994,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -10048,6 +10120,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -10192,6 +10265,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -10371,6 +10445,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -10539,6 +10614,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -10614,6 +10690,7 @@ rust_binary(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -10702,6 +10779,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -10851,6 +10929,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -10929,6 +11008,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -11007,6 +11087,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -11085,6 +11166,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -11163,6 +11245,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -11241,6 +11324,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -11364,6 +11448,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -11426,6 +11511,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -11564,6 +11650,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -11637,6 +11724,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -11710,6 +11798,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -11783,6 +11872,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -11856,6 +11946,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -11929,6 +12020,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -12002,6 +12094,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -12075,6 +12168,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -12148,6 +12242,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -12221,6 +12316,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -12294,6 +12390,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -12367,6 +12464,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -12440,6 +12538,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -12513,6 +12612,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -12586,6 +12686,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -12712,6 +12813,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -12847,6 +12949,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -12917,6 +13020,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -12987,6 +13091,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -13057,6 +13162,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -13127,6 +13233,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -13197,6 +13304,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -13267,6 +13375,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -13337,6 +13446,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -13407,6 +13517,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -13477,6 +13588,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -13547,6 +13659,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -13740,6 +13853,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -13910,6 +14024,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -14072,6 +14187,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -14144,6 +14260,7 @@ rust_binary(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -14229,6 +14346,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -14314,6 +14432,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -14399,6 +14518,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -14484,6 +14604,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -14621,6 +14742,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -14760,6 +14882,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -14833,6 +14956,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -14906,6 +15030,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -15051,6 +15176,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -15196,6 +15322,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -15318,6 +15445,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -15381,6 +15509,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -15444,6 +15573,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -15507,6 +15637,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -15570,6 +15701,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -15683,6 +15815,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -15808,6 +15941,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -15917,6 +16051,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -15972,6 +16107,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -16094,6 +16230,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -16193,6 +16330,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -16325,6 +16463,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -16464,6 +16603,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -16535,6 +16675,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -16697,6 +16838,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -16854,6 +16996,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -16964,6 +17107,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -17069,6 +17213,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -17184,6 +17329,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -17441,6 +17587,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -17589,6 +17736,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -17665,6 +17813,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -17765,6 +17914,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -17925,6 +18075,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -18008,6 +18159,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -18184,6 +18336,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -18281,6 +18434,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -18378,6 +18532,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -18475,6 +18630,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -18572,6 +18728,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -18669,6 +18826,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -18766,6 +18924,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -18863,6 +19022,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -18960,6 +19120,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -19057,6 +19218,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -19154,6 +19316,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -19251,6 +19414,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -19348,6 +19512,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -19445,6 +19610,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -19542,6 +19708,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -19639,6 +19806,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -19736,6 +19904,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -19833,6 +20002,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -19930,6 +20100,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -20027,6 +20198,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -20124,6 +20296,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -20221,6 +20394,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -20318,6 +20492,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -20415,6 +20590,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -20512,6 +20688,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -20609,6 +20786,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -20706,6 +20884,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -20803,6 +20982,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -20900,6 +21080,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -20997,6 +21178,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -21094,6 +21276,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -21191,6 +21374,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -21288,6 +21472,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -21385,6 +21570,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -21482,6 +21668,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -21579,6 +21766,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -21676,6 +21864,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -21773,6 +21962,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -21870,6 +22060,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -21967,6 +22158,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -22064,6 +22256,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -22199,6 +22392,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -22300,6 +22494,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -22429,6 +22624,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -22573,6 +22769,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -22798,6 +22995,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -22876,6 +23074,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -22954,6 +23153,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -23024,6 +23224,7 @@ rust_binary(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -23094,6 +23295,7 @@ rust_binary(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -23204,6 +23406,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -23261,6 +23464,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -23383,6 +23587,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -23447,6 +23652,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -23711,6 +23917,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -23842,6 +24049,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -23913,6 +24121,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -23984,6 +24193,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -24055,6 +24265,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -24118,6 +24329,7 @@ rust_binary(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -24243,6 +24455,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -24377,6 +24590,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -24448,6 +24662,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -24519,6 +24734,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -24582,6 +24798,7 @@ rust_binary(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -24692,6 +24909,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -24799,6 +25017,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -24856,6 +25075,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -24913,6 +25133,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -24970,6 +25191,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -25027,6 +25249,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -25170,6 +25393,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -25296,6 +25520,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -25364,6 +25589,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -25432,6 +25658,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -25655,6 +25882,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -25723,6 +25951,7 @@ rust_binary(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -25801,6 +26030,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -25942,6 +26172,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -26043,6 +26274,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -26166,6 +26398,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -26278,6 +26511,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -26335,6 +26569,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -26392,6 +26627,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -26687,6 +26923,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -26785,6 +27022,7 @@ rust_binary(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -26907,6 +27145,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -27029,6 +27268,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -27151,6 +27391,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -27273,6 +27514,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -27386,6 +27628,7 @@ rust_binary(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -27523,6 +27766,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -27645,6 +27889,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
@@ -27751,6 +27996,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
 
