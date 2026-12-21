@@ -1842,39 +1842,6 @@ fn summaries_account_for_workspaces_beyond_the_default_budget() {
         assert_eq!(window.scene().tiles.len() + closed, (clusters * members) as usize);
     }
 }
-#[hegel::test(test_cases = 60)]
-fn regrouping_preserves_the_workspace_and_focus(tc: TestCase) {
-    let mut entries = draw_entries(&tc);
-    for (i, row) in entries.iter_mut().enumerate() {
-        row.presented.status = [None, Some("0"), Some("done"), Some("No status")][i % 4].map(String::from);
-        row.presented.attention = i % 3 == 0;
-    }
-    let items = OverviewItems::from_entries(&entries, &[]);
-    let expected: BTreeSet<_> = entries.iter().map(|e| e.workspace_id).collect();
-    let current = entries.first().map(|e| e.workspace_id);
-    let facets = [Facet::Hierarchy, Facet::Kind, Facet::Status, Facet::Attention];
-    for outer in facets {
-        for inner in facets {
-            let mut layout = logical::grouped_layout(&items, current, &BTreeSet::new(), Grouping { outer, inner });
-            for g in 0..layout.groups.len() {
-                for c in 0..layout.groups[g].clusters.len() {
-                    layout.open(&items, g, c, current);
-                }
-            }
-            let actual = shown(&layout);
-            assert_eq!(actual.len(), expected.len(), "{outer:?} {inner:?}");
-            assert_eq!(actual.into_iter().collect::<BTreeSet<_>>(), expected);
-            let mut groups = BTreeSet::new();
-            for g in &layout.groups {
-                assert!(groups.insert(g.id));
-                for c in &g.clusters {
-                    assert_eq!(c.current, c.tiles.iter().any(|t| Some(t.workspace_id) == current));
-                }
-            }
-        }
-    }
-}
-
 #[hegel::test(test_cases = 45)]
 fn documents_preserve_placements_through_nested_layouts(tc: TestCase) {
     use super::document::{Book, Tree};
@@ -1882,7 +1849,7 @@ fn documents_preserve_placements_through_nested_layouts(tc: TestCase) {
     let current = entries.first().map(|e| e.workspace_id);
     let items = OverviewItems::from_entries(&entries, &[]);
     let expected: BTreeSet<_> = entries.iter().map(|e| e.workspace_id).collect();
-    let mut b = Book::read(include_str!("../../../../tools/prism-overview/presentations.json")).unwrap();
+    let mut b = Book::read(include_str!("../../examples/fourth.json")).unwrap();
     for i in 0..7 {
         let (mut layout, mut tree) = Tree::resolve(b.draft(), &items, current, &BTreeSet::new());
         for g in 0..layout.groups.len() {
@@ -2010,7 +1977,7 @@ fn fourth_pass_placements() {
     assert_eq!(book.draft(), &saved);
 
     use super::profiles::Setting;
-    let cat = book.draft().catalog.as_ref().unwrap();
+    let cat = &book.draft().catalog;
     let area = Setting { profile: Some("Detailed".into()), ..Default::default() };
     let local = Setting { profile: Some("Compact".into()), edits: BTreeMap::from([("labels".into(), true.into())]) };
     let item = cat.resolve("item", "agent", &area, &local);
@@ -2221,5 +2188,58 @@ fn unavailable_layouts_cannot_poison_a_saved_book() {
     book.save(true);
     let restored = Book::read(book.encoded()).unwrap();
     assert_eq!(restored.draft(), book.draft());
-    assert_eq!(restored.draft().catalog.as_ref().unwrap().defs["groups"]["user"]["Future"]["layout"], "future-layout");
+    assert_eq!(restored.draft().catalog.defs["groups"]["user"]["Future"]["layout"], "future-layout");
+}
+
+#[test]
+fn tile_profiles_follow_the_arrangement_of_the_containing_leaf() {
+    use super::document::Book;
+    let mut fixture: serde_json::Value = serde_json::from_str(include_str!("../../examples/fourth.json")).unwrap();
+    // Make the item profile observable at any zoom.
+    for table in fixture["catalog"]["defs"]["item"].as_object_mut().unwrap().values_mut() {
+        table["user"]["Detailed"] = serde_json::json!({"labels":false});
+    }
+    let mut book = Book::read(&fixture.to_string()).unwrap();
+    let mut win = OverviewWindow::default();
+    win.set_motion(false);
+    win.set_view_mode(ViewMode::Grid, 0.);
+    win.set_document(Some(book.draft().clone()), 0.);
+    win.update(
+        ["one", "two"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, name)| {
+                entry(
+                    "fleet",
+                    vec![
+                        segment("projects", entity("project", "shared")),
+                        segment("convoys", entity("convoy", name)),
+                        segment("agents", entity("agent", name)),
+                    ],
+                    i as u64 + 1,
+                )
+            })
+            .collect(),
+        None,
+        1.6,
+        1.,
+    );
+    let parent = win.layout().groups[0].id;
+    let leaf = win.layout().groups[0].clusters[0].id.0;
+    let labels = |w: &OverviewWindow| w.layout().groups[0].clusters.iter().map(|c| c.tiles[0].show_label).collect::<Vec<_>>();
+    assert_eq!(labels(&win), [true, true]);
+    book.choose_local(parent, "Review").unwrap();
+    win.set_document(Some(book.draft().clone()), 2.);
+    assert_eq!(labels(&win), [true, true]);
+    book.choose_local(leaf, "Review").unwrap();
+    win.set_document(Some(book.draft().clone()), 3.);
+    assert_eq!(labels(&win), [false, true]);
+    book.inherit(leaf);
+    book.inherit(parent);
+    book.choose_profile(2, "Review").unwrap();
+    win.set_document(Some(book.draft().clone()), 4.);
+    assert_eq!(labels(&win), [false, false]);
+    book.revert();
+    win.set_document(Some(book.draft().clone()), 5.);
+    assert_eq!(labels(&win), [true, true]);
 }

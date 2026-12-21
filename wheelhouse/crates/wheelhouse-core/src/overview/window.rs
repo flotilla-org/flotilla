@@ -9,8 +9,8 @@ use binnacle_group::items::ItemId;
 
 use super::camera::{ease_out, Camera, CameraRig, FlightTiming};
 use super::document::{Caption, Document, Metrics, Tree};
-use super::items::{Facts, Grouping, OverviewItems, Subject};
-use super::logical::{grouped_layout, Cluster, GroupKey, LogicalLayout, OverviewEntry, Tile};
+use super::items::{Facts, OverviewItems, Subject};
+use super::logical::{closed_layout, Cluster, GroupKey, LogicalLayout, OverviewEntry, Tile};
 use super::morph::{morph, MORPH_MS};
 use super::profiles::Setting;
 use super::scene::{scene, GridPacking, Scene, SceneOptions, SceneRect, ViewMode, Zoom};
@@ -69,9 +69,7 @@ pub struct OverviewWindow {
     document: Option<Document>,
     captions: Vec<Caption>,
     metrics: Vec<Metrics>,
-    grouping: Grouping,
-    detail: ItemView,
-    local_detail: BTreeMap<u64, ItemView>,
+
     /// How much of the window's overview is opened, and the clusters it
     /// opened last, by group and cluster key, with the camera and region
     /// width it chose for.
@@ -221,9 +219,7 @@ impl OverviewWindow {
             document: None,
             captions: vec![],
             metrics: vec![],
-            grouping: Grouping::default(),
-            detail: ItemView::LivePreview,
-            local_detail: BTreeMap::new(),
+
             budget: Budget::default(),
             opened: BTreeSet::new(),
             views: BTreeMap::new(),
@@ -679,30 +675,6 @@ impl OverviewWindow {
         }
     }
 
-    pub fn present(&mut self, grouping: Grouping, detail: ItemView, now_ms: f64) {
-        if self.grouping != grouping || self.detail != detail {
-            self.grouping = grouping;
-            self.detail = detail;
-            self.relayout(now_ms);
-        }
-    }
-
-    pub fn detail_override(&self, group: u64) -> Option<ItemView> {
-        self.local_detail.get(&group).copied()
-    }
-
-    pub fn override_detail(&mut self, group: u64, detail: Option<ItemView>, now_ms: f64) {
-        if self.detail_override(group) == detail || !self.layout.groups.iter().any(|g| g.id == group) {
-            return;
-        }
-        if let Some(value) = detail {
-            self.local_detail.insert(group, value);
-        } else {
-            self.local_detail.remove(&group);
-        }
-        self.relayout(now_ms);
-    }
-
     pub fn set_document(&mut self, document: Option<Document>, now_ms: f64) {
         if self.document != document {
             self.document = document;
@@ -732,7 +704,7 @@ impl OverviewWindow {
             let (layout, tree) = Tree::resolve(doc, &self.items, self.current, &self.collapsed);
             (layout, Some(tree))
         } else {
-            (grouped_layout(&self.items, self.current, &self.collapsed, self.grouping), None)
+            (closed_layout(&self.items, self.current, &self.collapsed), None)
         };
         let metrics = tree.as_mut().map(|t| std::mem::take(&mut t.metrics)).unwrap_or_default();
         // Opening moves nothing, so the scene with the current cluster open
@@ -1160,14 +1132,12 @@ impl OverviewWindow {
         };
         let mut views = BTreeMap::new();
         for cell in &placed.clusters {
-            let group = layout.groups[cell.group].id;
-            let cap = self.detail_override(group).unwrap_or(self.detail);
-            let document = self.document.as_ref().filter(|d| d.catalog.is_some() && self.options.mode == ViewMode::Grid);
+            let Some(cluster) = layout.groups.get_mut(cell.group).and_then(|g| g.clusters.get_mut(cell.cluster)) else { continue };
+            let document = self.document.as_ref().filter(|_| self.options.mode == ViewMode::Grid);
             let area = Setting {
-                profile: document.and_then(|d| d.resolution(1, Some(group)).text("itemProfile").map(str::to_owned)),
+                profile: document.and_then(|d| d.resolution(d.levels.len(), Some(cluster.id.0)).text("itemProfile").map(str::to_owned)),
                 ..Default::default()
             };
-            let Some(cluster) = layout.groups.get_mut(cell.group).and_then(|g| g.clusters.get_mut(cell.cluster)) else { continue };
             for (tile, rect) in cluster.tiles.iter_mut().zip(&cell.cells) {
                 tile.view = match scale {
                     _ if tile.current => ItemView::LivePreview,
@@ -1175,9 +1145,8 @@ impl OverviewWindow {
                     None => ItemView::LivePreview,
                 };
                 if !tile.current {
-                    tile.view = std::cmp::min(tile.view, cap);
                     if let Some(d) = document {
-                        let item = d.catalog.as_ref().unwrap().resolve(
+                        let item = d.catalog.resolve(
                             "item",
                             &tile.kind,
                             &area,

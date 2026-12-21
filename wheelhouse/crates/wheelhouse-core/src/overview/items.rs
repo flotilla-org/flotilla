@@ -281,58 +281,6 @@ pub fn default_structure() -> Structure {
     }
 }
 
-/// Native overview choices over the facts available on every sidebar snapshot.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Facet {
-    #[default]
-    Hierarchy,
-    Kind,
-    Status,
-    Attention,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Grouping {
-    pub outer: Facet,
-    pub inner: Facet,
-}
-
-impl Facet {
-    fn field(self) -> Option<Key> {
-        match self {
-            Self::Hierarchy => None,
-            Self::Kind => Some(KIND),
-            Self::Status => Some(STATUS),
-            Self::Attention => Some(ITEM_ATTENTION),
-        }
-    }
-
-    pub(super) fn name(self) -> &'static str {
-        match self {
-            Self::Hierarchy => "hierarchy",
-            Self::Kind => "kind",
-            Self::Status => "status",
-            Self::Attention => "attention",
-        }
-    }
-}
-
-impl Grouping {
-    pub fn structure(self) -> Structure {
-        let mut s = default_structure();
-        if let Some(field) = self.outer.field() {
-            s.levels[0] = GroupBy::field(field);
-            s.levels[1] = GroupBy::field(ITEM_ID);
-        }
-        if self.inner != self.outer {
-            if let Some(field) = self.inner.field() {
-                s.levels[1] = GroupBy::field(field);
-            }
-        }
-        s
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, serde::Deserialize)]
 pub struct Facts {
     pub id: String,
