@@ -2260,15 +2260,9 @@ async fn a_crew_of_a_project_bound_at_a_subpath_starts_at_the_checkout_root_and_
     );
 }
 
-// Behaviour (#4795): an operator's brief to a crew idle at its prompt, whose screen never lets the
-// composer read empty, waits, but not in silence. The dummy terminal refuses every guarded send
-// `not-matched`, as cleat refused each turn while Claude Code's feedback survey sat under an idle
-// crew's composer. Nothing is typed. Explain says why delivery to the crew is blocked. Once the
-// bounded row of refusals has passed, the crew's vessel row needs a person and names the refusals.
-// A further resume answers why its brief waits.
-#[tokio::test(start_paused = true)]
-async fn a_brief_to_an_idle_crew_whose_screen_refuses_every_turn_says_why_it_waits() {
-    let fleet = TestDaemon::builder().change_request("merge_after_ms = 86400000\n").terminal("refusal_rate = 1.0").start().await;
+/// Admits a coder that submits its PR, then waits idle at its prompt for one more turn, as a crew
+/// shepherding its PR does; returns its convoy's name once the PR is open.
+async fn idle_coder(fleet: &TestDaemon) -> String {
     let mut workflow = CrewMix::Coder.workflow(LONG_RUNNER_TURNS);
     // The coder submits its PR, then waits idle at its prompt for one more turn: shepherding.
     for crew in &mut workflow.roles {
@@ -2282,18 +2276,56 @@ async fn a_brief_to_an_idle_crew_whose_screen_refuses_every_turn_says_why_it_wai
     let ladder = flotilla_resources::StallNudgePolicy::builder().max_per_episode(1).idle_grace_seconds(86400).build();
     workflow.stall_nudges.insert("coder/coder".into(), ladder);
     fleet.apply::<WorkflowTemplate>("idle-coder", workflow).await;
-    let name = create_through_admission(&fleet, "idle-coder-0", "idle-coder").await;
+    let name = create_through_admission(fleet, "idle-coder-0", "idle-coder").await;
     fleet.wait("the coder's PR", |_: &ResourceObject<Convoy>| fleet.counts().change_requests_opened == 1).await;
-    let turns = fleet.counts().turns_received;
-    let resume = |prompt: &str| CommandAction::ConvoyResume {
+    name
+}
+
+/// An operator's resume of convoy `name` with `prompt`.
+fn resume_with(name: &str, prompt: &str) -> CommandAction {
+    CommandAction::ConvoyResume {
         invocation: None,
         namespace: Some(NAMESPACE.into()),
-        name: name.clone(),
+        name: name.into(),
         prompt: prompt.into(),
         vessel: None,
         role: None,
         reopen: false,
-    };
+    }
+}
+
+// Behaviour (#4795): an operator's brief to a crew idle at its prompt, long past its last turn,
+// starts its turn: the brief is typed into the crew once, and its message settles received.
+#[tokio::test(start_paused = true)]
+async fn a_brief_to_a_crew_idle_at_its_prompt_starts_its_turn() {
+    let fleet = TestDaemon::builder().change_request("merge_after_ms = 86400000\n").start().await;
+    let name = idle_coder(&fleet).await;
+    // Idle for an hour: its idle reading is long stale, as on feta.
+    tokio::time::sleep(Duration::from_secs(3600)).await;
+    let turns = fleet.counts().turns_received;
+    let sent = fleet.execute(resume_with(&name, "Operator note: carry on.")).await;
+    assert!(!matches!(sent, CommandValue::Error { .. }), "{sent:?}");
+    fleet.wait("the brief typed into the crew", |_: &ResourceObject<Convoy>| fleet.counts().turns_received > turns).await;
+    let message = fleet.wait_row("the brief received", "message", "", |row| {
+        row.get("body").map(serde_json::Value::to_string).is_some_and(|body| body.contains("carry on"))
+            && row.get("state").and_then(serde_json::Value::as_str) == Some("Settled")
+    });
+    message.await;
+    assert_eq!(fleet.counts().turns_received, turns + 1, "the brief was typed once: {:?}", fleet.counts());
+}
+
+// Behaviour (#4795): an operator's brief to a crew idle at its prompt, whose screen never lets the
+// composer read empty, waits, but not in silence. The dummy terminal refuses every guarded send
+// `not-matched`, as cleat refused each turn while Claude Code's feedback survey sat under an idle
+// crew's composer. Nothing is typed. Explain says why delivery to the crew is blocked. Once the
+// bounded row of refusals has passed, the crew's vessel row needs a person and names the refusals.
+// A further resume answers why its brief waits.
+#[tokio::test(start_paused = true)]
+async fn a_brief_to_an_idle_crew_whose_screen_refuses_every_turn_says_why_it_waits() {
+    let fleet = TestDaemon::builder().change_request("merge_after_ms = 86400000\n").terminal("refusal_rate = 1.0").start().await;
+    let name = idle_coder(&fleet).await;
+    let turns = fleet.counts().turns_received;
+    let resume = |prompt: &str| resume_with(&name, prompt);
     let first = fleet.execute(resume("Operator note: carry on.")).await;
     assert!(matches!(first, CommandValue::ConvoyBriefQueued { .. }), "{first:?}");
 
