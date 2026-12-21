@@ -141,7 +141,6 @@ impl<T> Panel<T> {
     }
 }
 
-/// The tab rules (#441 step 4). `hidden` is [`apply`]'s: the tabs a
 /// Of `tabs`, the one that takes over when `tab` goes: the next one shown,
 /// else the nearest shown before it. The one rule every close follows, a
 /// sidebar's container drop included.
@@ -151,6 +150,7 @@ pub fn successor<'a, T: PartialEq>(tabs: &'a [T], tab: &T, hidden: &dyn Fn(&T) -
     tabs[i + 1..].iter().find(shown).or_else(|| tabs[..i].iter().rev().find(shown))
 }
 
+/// The tab rules (#441 step 4). `hidden` is [`apply`]'s: the tabs a
 /// frontend doesn't show, which no rule chooses.
 impl<T: PartialEq> Panel<T> {
     /// The tab that takes over when `tab` goes: the next one shown, else
