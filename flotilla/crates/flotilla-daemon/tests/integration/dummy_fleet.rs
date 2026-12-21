@@ -728,8 +728,8 @@ async fn a_repeated_resume_invocation_delivers_one_message() {
     assert_eq!(fleet.counts().turns_received, turns + 1, "the invocation's one turn reached the crew");
 }
 
-// A standing Ensure binds an admitted convoy. Abandoning that convoy must let
-// the same Ensure admit a fresh generation.
+// Behaviour (#4957): a standing role keeps its one convoy until a person abandons it; then the
+// role admits a new convoy under a new name, and the abandoned one stays ended.
 #[tokio::test(start_paused = true)]
 async fn a_standing_ensure_readmits_after_abandon() {
     use flotilla_resources::ConvoyEnsure;
@@ -791,14 +791,17 @@ async fn a_standing_ensure_readmits_after_abandon() {
         .metadata
         .name;
     fleet.wait("the next generation admitted", convoy(&second, open)).await;
+    let ended = fleet.get::<Convoy>(&first).await.expect("the abandoned convoy");
+    assert_eq!(ended.status.map(|status| status.phase), Some(ConvoyPhase::Abandoned), "the abandoned convoy stays ended");
+    assert_eq!(generations_of(&fleet, "engine-standing").await.len(), 2, "one new admission, beside the abandoned convoy");
 }
 
-// Behaviour (#4851 O6): rolling a standing role admits its next generation on the same branch
-// while the old generation's worktree of it is still being removed. Git keeps one worktree per
-// branch (as the dummy VCS does), so the new checkout waits for the old one's removal: no
-// generation fails, and the next one runs.
+// Behaviour (#4851 O6, #4957): rolling a standing role relaunches its crew in the same convoy on
+// the same branch. The convoy keeps its checkout of the branch (Git keeps one worktree per branch,
+// as the dummy VCS does), so the relaunched vessel is served by it: nothing fails, no second convoy
+// is admitted, and the crew's next launch runs.
 #[tokio::test(start_paused = true)]
-async fn rolling_a_standing_role_waits_for_the_old_generations_worktree_and_fails_no_generation() {
+async fn rolling_a_standing_role_relaunches_its_crew_in_the_same_convoy() {
     use flotilla_resources::{ConvoyEnsure, Project, ProjectRepositorySpec};
 
     let fleet = TestDaemon::builder().start().await;
@@ -837,39 +840,41 @@ async fn rolling_a_standing_role_waits_for_the_old_generations_worktree_and_fail
         }
     };
     declare("rolled-workflow").await;
-    let first = fleet.wait("the first generation", |convoy: &ResourceObject<Convoy>| ensured_from(convoy, "rolled-governor")).await;
+    let first = fleet.wait("the role's convoy", |convoy: &ResourceObject<Convoy>| ensured_from(convoy, "rolled-governor")).await;
     let first = first.metadata.name;
-    fleet.wait("the first generation Active", in_phase(&first, ConvoyPhase::Active)).await;
+    fleet.wait("the convoy Active", in_phase(&first, ConvoyPhase::Active)).await;
+    let ready = |vessel: &ResourceObject<flotilla_resources::Vessel>| {
+        vessel.spec.convoy_ref == first
+            && vessel.status.as_ref().is_some_and(|status| status.phase == flotilla_resources::VesselPhase::Ready)
+    };
+    let launched = fleet.wait("the crew's vessel ready", ready).await.metadata.name;
 
     declare("rolled-workflow-next").await;
     let rolled = fleet.execute(CommandAction::ConvoyEnsureRoll { namespace: NAMESPACE.into(), name: "rolled-governor".into() }).await;
-    assert!(!matches!(rolled, CommandValue::Error { .. }), "{rolled:?}");
-    let second = fleet
-        .wait("the rolled generation", |next: &ResourceObject<Convoy>| ensured_from(next, "rolled-governor") && next.metadata.name != first)
-        .await
-        .metadata
-        .name;
-    fleet.wait("the rolled generation Active", in_phase(&second, ConvoyPhase::Active)).await;
-    let generation = second.split_once('#').map_or(second.as_str(), |(_, n)| n).to_owned();
+    let CommandValue::ResourceReconciled { message, .. } = &rolled else { panic!("a roll: {rolled:?}") };
+    assert!(message.starts_with(&format!("ConvoyEnsure/rolled-governor relaunched convoy {first} in place as launch ")), "{message}");
+    assert!(message.contains("#2: "), "the crew's second launch, with what changed: {message}");
+    finish_roll(&fleet, &first, &launched).await;
+}
+
+/// Waits for standing convoy `first`'s rolled crew to run in it on a vessel launched in place of
+/// `launched`, and checks no other convoy was admitted and nothing failed.
+async fn finish_roll(fleet: &TestDaemon, first: &str, launched: &str) {
+    let explain = CommandAction::QueryExplainConvoy { namespace: Some(NAMESPACE.into()), name: first.to_owned() };
+    let CommandValue::ConvoyExplanation(explained) = fleet.execute(explain).await else { panic!("an explanation") };
+    let why: Vec<&str> = explained.launches.iter().map(|launch| launch.why.as_str()).collect();
+    assert_eq!(why, ["admitted", "roll"], "{:?}", explained.launches);
     fleet
-        .wait("the rolled generation's checkout settled", |checkout: &ResourceObject<flotilla_resources::Checkout>| {
-            checkout.metadata.name.contains(&format!("#{generation}-"))
-                && checkout.status.as_ref().is_some_and(|status| status.phase != flotilla_resources::CheckoutPhase::Pending)
+        .wait("the rolled crew's vessel ready", |vessel: &ResourceObject<flotilla_resources::Vessel>| {
+            vessel.spec.convoy_ref == first
+                && vessel.metadata.name != launched
+                && vessel.status.as_ref().is_some_and(|status| status.phase == flotilla_resources::VesselPhase::Ready)
         })
         .await;
-    let generations = generations_of(&fleet, "rolled-governor").await;
-    let failed = generations
-        .iter()
-        .filter(|convoy| convoy.status.as_ref().is_some_and(|status| status.phase == ConvoyPhase::Failed))
-        .map(|convoy| (convoy.metadata.name.clone(), convoy.status.as_ref().and_then(|status| status.message.clone())))
-        .collect::<Vec<_>>();
-    assert!(failed.is_empty(), "no generation fails on its checkout: {failed:?}");
-    assert_eq!(
-        generations.len(),
-        2,
-        "the roll admits one generation: {:?}",
-        generations.iter().map(|g| &g.metadata.name).collect::<Vec<_>>()
-    );
+    let convoys = generations_of(fleet, "rolled-governor").await;
+    assert_eq!(convoys.iter().map(|convoy| convoy.metadata.name.as_str()).collect::<Vec<_>>(), [first], "the roll keeps the one convoy");
+    let status = convoys[0].status.as_ref().expect("status");
+    assert_eq!(status.phase, ConvoyPhase::Active, "{:?}", status.message);
 }
 
 // Behaviour (#4818): a role is unique only within its project, while a repository may be a member
@@ -1543,12 +1548,13 @@ async fn acted_on_each_turn_once(fleet: &TestDaemon, name: &str) {
     assert_eq!(kept.len(), 1, "one change-request promise: {kept:?}");
 }
 
-// Behaviour (#3824 layer 8b): a standing convoy whose
-// generation fails three times is held, and the hold is an attention from the standing
-// role in its project's operator inbox. The person sees it in `message inbox`;
-// acknowledging it releases the hold, and the next generation is admitted.
+// Behaviour (#3824 layer 8b, #4957): a standing role keeps its one convoy. A crew launch whose
+// vessel fails is a strike; once its backoff passes the crew is relaunched in the same convoy, and
+// at the third strike the role is held, its convoy open with no crew running. The hold is an
+// attention from the standing role in its project's operator inbox; the person sees it in
+// `message inbox`, and acknowledging it resumes the crew in the same convoy.
 #[tokio::test(start_paused = true)]
-async fn acknowledging_a_standing_convoys_hold_admits_its_next_generation() {
+async fn a_failing_standing_crew_relaunches_in_its_convoy_until_held_and_resumes_on_acknowledgement() {
     use flotilla_charter::ops_entry::{
         MATERIALIZED_PROJECT_ANNOTATION, SOURCE_COMMIT_ANNOTATION, SOURCE_ENTRY_PATH_ANNOTATION, SOURCE_REPOSITORY_ANNOTATION,
     };
@@ -1594,13 +1600,15 @@ async fn acknowledging_a_standing_convoys_hold_admits_its_next_generation() {
         presents_as: None,
         agent_overrides: Vec::new(),
     };
-    // Each generation fails before provisioning, as the vendor refuses it: a strike. An operator's
-    // abandon would not be one (decision 78(3)).
+    // Each crew launch fails before provisioning, as the vendor refuses its vessel: a strike. An
+    // operator's abandon would not be one (decision 78(3)).
     fleet.vendor().refuse_provisioning(true);
     apply_annotated::<ConvoyEnsure>(&fleet, "quartermaster", &annotations, ensure).await;
 
-    let generations = || generations_of(&fleet, "quartermaster");
-    // Each ended generation waits out its backoff.
+    let convoys = || generations_of(&fleet, "quartermaster");
+    let convoy = fleet.wait("the role's convoy", |convoy: &ResourceObject<Convoy>| ensured_from(convoy, "quartermaster")).await;
+    let convoy = convoy.metadata.name;
+    // Each failed launch waits out its backoff, then relaunches in the convoy.
     let held = |set: &flotilla_protocol::ResultSet| {
         set.rows
             .as_standing_roles()
@@ -1608,8 +1616,16 @@ async fn acknowledging_a_standing_convoys_hold_admits_its_next_generation() {
             .flatten()
             .any(|row| row.resource.name == "quartermaster" && row.hold == Some(StandingRoleHold::RestartLimit))
     };
-    fleet.wait_query(flotilla_protocol::QueryId::StandingRoles { scope: None }, held).await;
-    assert_eq!(generations().await.len(), 3, "three failed generations, then the hold");
+    let set = fleet.wait_query(flotilla_protocol::QueryId::StandingRoles { scope: None }, held).await;
+    let role = set.rows.as_standing_roles().into_iter().flatten().find(|row| row.resource.name == "quartermaster").expect("the role");
+    assert_eq!((role.strikes, role.convoy_ref.as_deref()), (3, Some(convoy.as_str())), "three failed launches hold the role on its convoy");
+    let held_convoys = convoys().await;
+    assert_eq!(held_convoys.len(), 1, "the role keeps one convoy");
+    assert!(held_convoys[0].status.as_ref().is_some_and(|status| !status.phase.is_terminal()), "the held convoy stays open");
+    let explain = CommandAction::QueryExplainConvoy { namespace: Some(NAMESPACE.into()), name: convoy.clone() };
+    let CommandValue::ConvoyExplanation(explained) = fleet.execute(explain.clone()).await else { panic!("an explanation") };
+    let why: Vec<&str> = explained.launches.iter().map(|launch| launch.why.as_str()).collect();
+    assert_eq!(why, ["admitted", "failure", "failure"], "each failure before the hold relaunched the crew: {:?}", explained.launches);
 
     let inbox = CommandAction::PersonInbox { namespace: Some(NAMESPACE.into()) };
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
@@ -1627,18 +1643,34 @@ async fn acknowledging_a_standing_convoys_hold_admits_its_next_generation() {
     // The charter declares no role the person holds, so the hold is in their own inbox (#4720).
     assert_eq!(item.inbox, "fleet:lab/role:operator");
     assert_eq!(item.expects, "nothing");
-    // Past the backoff the next generation would have waited.
+    // Past the backoff the next launch would have waited.
     tokio::time::sleep(Duration::from_secs(10 * 60)).await;
-    assert_eq!(generations().await.len(), 3, "the hold holds until a person acknowledges it");
+    let CommandValue::ConvoyExplanation(explained) = fleet.execute(explain.clone()).await else { panic!("an explanation") };
+    assert_eq!(explained.launches.len(), 3, "the hold holds until a person acknowledges it");
 
     fleet.vendor().refuse_provisioning(false);
     let acknowledged =
         fleet.execute(CommandAction::PersonAcknowledge { namespace: Some(NAMESPACE.into()), message: item.message.clone() }).await;
     assert_eq!(acknowledged, CommandValue::Ok);
-    // Released, the role restarts after its ordinary backoff.
+    // Released, the crew relaunches in the same convoy and runs.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10 * 60);
+    loop {
+        let CommandValue::ConvoyExplanation(explained) = fleet.execute(explain.clone()).await else { panic!("an explanation") };
+        if explained.launches.last().is_some_and(|launch| launch.why == "relaunch") {
+            let resumed = &explained.launches.last().expect("the resume").launches;
+            assert!(resumed.len() == 1 && resumed[0].ends_with("#4"), "the crew's fourth launch: {resumed:?}");
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "the acknowledged hold never resumed the crew: {:?}", explained.launches);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
     fleet
-        .wait("the next generation", |next: &ResourceObject<Convoy>| ensured_from(next, "quartermaster") && next.spec.generation > 3)
+        .wait("the resumed crew running", |convoy: &ResourceObject<Convoy>| {
+            convoy.metadata.name == held_convoys[0].metadata.name
+                && convoy.status.as_ref().is_some_and(|status| status.phase == ConvoyPhase::Active)
+        })
         .await;
+    assert_eq!(convoys().await.len(), 1, "resumed, the role still keeps one convoy");
     let CommandValue::PersonInbox(listing) = fleet.execute(inbox).await else { panic!("a person inbox") };
     assert!(listing.items.iter().all(|left| left.message != item.message), "an acknowledged hold waits no more");
 }

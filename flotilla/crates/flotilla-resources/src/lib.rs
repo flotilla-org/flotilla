@@ -106,6 +106,7 @@ pub mod provider_placement;
 mod provisioning_identity;
 pub mod reached;
 pub mod realisation_settings;
+pub mod relaunches;
 mod replica;
 #[doc(hidden)]
 pub mod repository;

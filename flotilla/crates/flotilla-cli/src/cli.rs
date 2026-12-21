@@ -796,6 +796,13 @@ pub(crate) fn format_convoy_explanation_human(explanation: &flotilla_protocol::C
         let features: Vec<String> = explanation.features.iter().map(|feature| format!("{} ({})", feature.name, feature.source)).collect();
         let _ = writeln!(output, "Features: {}", features.join(", "));
     }
+    if !explanation.launches.is_empty() {
+        let _ = writeln!(output, "Launches:");
+        for launch in &explanation.launches {
+            let reason = launch.reason.as_deref().map(|reason| format!(": {reason}")).unwrap_or_default();
+            let _ = writeln!(output, "  {} at {} ({}){reason}", launch.launches.join(", "), launch.at.to_rfc3339(), launch.why);
+        }
+    }
     for line in drawn_settings(explanation.cascade.as_ref()) {
         let _ = writeln!(output, "{line}");
     }

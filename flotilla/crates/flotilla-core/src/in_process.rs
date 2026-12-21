@@ -937,6 +937,40 @@ impl ConvoyEnsureAdmission for InProcessDaemon {
     ) -> Result<String, String> {
         self.admission.admit_ensured_convoy(namespace, ensure, admission, annotations).await
     }
+    async fn roll(
+        &self,
+        namespace: &str,
+        ensure: &ResourceObject<ConvoyEnsure>,
+        convoy: &str,
+        admission: PreparedConvoyAdmission,
+        annotations: BTreeMap<String, String>,
+        changes: &str,
+    ) -> Result<Vec<String>, String> {
+        self.admission.roll_ensured_convoy(namespace, ensure, convoy, admission, annotations, changes).await
+    }
+    async fn relaunch(
+        &self,
+        convoy: &ResourceObject<ResourceConvoy>,
+        works: &[String],
+        cause: flotilla_resources::convoy::engine::RelaunchCause,
+        reason: &str,
+    ) -> Result<Vec<String>, String> {
+        let engine = flotilla_resources::convoy::engine::deciding(&self.convoy_engine_path, convoy)
+            .ok_or_else(|| format!("convoy `{}` is not held at this home", convoy.metadata.name))?;
+        engine.relaunch(convoy, works, cause, reason, None).await
+    }
+    async fn crew_launches(
+        &self,
+        convoy: &ResourceObject<ResourceConvoy>,
+    ) -> Result<Vec<flotilla_resources::relaunches::CrewLaunch>, String> {
+        let (reads, name) = (self.lifecycle_reads(), convoy.metadata.name.clone());
+        tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
+            flotilla_resources::relaunches::crew_launches(&*reads, &name, None)
+        }))
+        .await
+        .map_err(|error| error.to_string())?
+        .map(Option::unwrap_or_default)
+    }
 }
 
 /// Runtime-owned reconciliation entry points which need collaborators that do
@@ -3040,10 +3074,24 @@ impl InProcessDaemon {
         let typed = flotilla_store::ConvoyName::parse(name);
         let placed = typed.placed_among(&identities)?;
         let selected = flotilla_store::ConvoyName { project: placed.as_deref(), name: typed.name }.select_indices(&identities)?;
+        let homes_of = |selected: &[usize]| {
+            let mut hosts = selected.iter().filter_map(|index| candidates[*index].resource.host.clone()).collect::<Vec<_>>();
+            hosts.sort();
+            hosts.dedup();
+            hosts
+        };
+        // Two homes number their launches apart, so an ended launch at one may share its name with
+        // the open launch at another: a standing role keeps its convoy while a superseded namesake
+        // ended (#4861, #4957). The open one answers to the name.
+        let mut selected = selected;
+        if homes_of(&selected).len() > 1 {
+            let open: Vec<usize> = selected.iter().copied().filter(|index| !identities[*index].terminal).collect();
+            if homes_of(&open).len() == 1 {
+                selected = open;
+            }
+        }
         let record_name = selected.first().map(|index| candidates[*index].resource.name.clone()).unwrap_or_else(|| name.to_string());
-        let mut hosts = selected.into_iter().filter_map(|index| candidates[index].resource.host.clone()).collect::<Vec<_>>();
-        hosts.sort();
-        hosts.dedup();
+        let hosts = homes_of(&selected);
 
         let home = match hosts.as_slice() {
             [] => return Ok(None),
@@ -3063,12 +3111,14 @@ impl InProcessDaemon {
             }
         };
 
-        // The record's home is the origin of the replica this host holds.
-        let replica =
-            self.keyed::<ResourceConvoy>().get_read(&namespace, &record_name).await.ok().and_then(|source| match source.provenance {
+        // The record's home is the origin of the replica this host holds; this host may hold an
+        // ended namesake of its own beside it.
+        let replica = self.keyed::<ResourceConvoy>().get_all(&namespace, &record_name).await.ok().and_then(|sources| {
+            sources.into_iter().find_map(|source| match source.provenance {
                 flotilla_resources::ResourceProvenance::Replica { origin_root, last_synced_at } => Some((origin_root, last_synced_at)),
                 flotilla_resources::ResourceProvenance::Local => None,
-            });
+            })
+        });
         let Some((node_id, last_seen_at)) = replica else {
             return Err(convoy_home_unreachable_message(&namespace, &record_name, &home, None, "this host holds no replica of it"));
         };
@@ -5537,7 +5587,7 @@ impl InProcessDaemon {
             ..flotilla_store::live_convoys_query()
         };
         let convoys = self.listed::<ResourceConvoy>().query(namespace, &query).await.map_err(|error| error.to_string())?;
-        let generations = flotilla_store::newest_live_generations(convoys.iter().map(|source| &source.object));
+        let generations = flotilla_store::open_standing_convoys(convoys.iter().map(|source| &source.object));
         let mut holders = generations.values();
         let Some(holder) = holders.next() else { return Ok(None) };
         if holders.next().is_some() {

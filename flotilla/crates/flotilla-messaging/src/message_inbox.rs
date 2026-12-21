@@ -38,7 +38,7 @@ fn standing_generations<'a>(
     convoys: impl IntoIterator<Item = &'a crate::ResourceObject<Convoy>>,
 ) -> BTreeMap<(String, String), Vec<String>> {
     let mut standing = BTreeMap::<_, Vec<String>>::new();
-    for convoy in crate::newest_live_generations(convoys).into_values() {
+    for convoy in crate::open_standing_convoys(convoys).into_values() {
         standing.entry((convoy.spec.project_ref.clone(), convoy.spec.role.clone())).or_default().push(convoy.metadata.name.clone());
     }
     standing

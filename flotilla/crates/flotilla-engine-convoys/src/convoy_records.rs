@@ -19,13 +19,17 @@ use flotilla_engine_store::{
 use flotilla_protocol::Relationship;
 use flotilla_resources::{
     address::subject_for,
-    convoy::{admission::AdmissionDocument, engine::seat_address},
+    convoy::{
+        admission::AdmissionDocument,
+        engine::{seat_address, CrewRelaunch, RelaunchCause as OldCause},
+    },
     convoy_records::{
         several_projects, ConvoyChange, ConvoyEnd, ConvoyListing, ConvoyMemory, ConvoyRecord, ConvoyRecords, Ending, LaunchHolds,
         SeatRecord, UnreadableLaunch,
     },
     lifecycle_reads::{ChangeCursor, CursorSince},
     promises::SubmissionVerdict,
+    relaunches::launch_name,
     ConvoyStatus, DiscoveredSubject, SubjectDiscovery, SubjectDiscoverySource,
 };
 use flotilla_schema::{Code, CodeEnum, CreatedAt, Event, Identity, IndexQuery, Kind, KindCode, Timestamp};
@@ -35,7 +39,7 @@ use flotilla_state_machines::{
         awaiting_reply::{AwaitingReply, AwaitingReplySpec},
         convoy::{
             AbandonCause, Convoy, ConvoyEdge, ConvoyEdgeKind, ConvoyLabel, ConvoySpec, ConvoyState, Keep, LinkSource, Progress, PromiseId,
-            PromiseSource,
+            PromiseSource, RelaunchCause, SeatName,
         },
     },
     Resource,
@@ -423,6 +427,26 @@ fn written_at(log: &mut dyn ResourceLog, version: u64) -> Result<Option<Timestam
     Ok(log.change(event.change)?.map(|change| change.at))
 }
 
+/// When `seat`'s newest Fail verdict was written, as launch's own `log` holds it: its last FailSeat
+/// entry naming the seat. None where the log holds none (a replica restored from a later
+/// snapshot).
+fn failed_at(log: &mut dyn ResourceLog, seat: &SeatName) -> Result<Option<Timestamp>, StoreError> {
+    let mut at = None;
+    let mut from = 0;
+    loop {
+        let page = log.entries(from, 64)?;
+        let Some(last) = page.last() else { break };
+        from = last.home_seq;
+        for entry in page {
+            let Some(ConvoyEdge::FailSeat(fail)) = entry.arguments::<ConvoyEdge>().transpose()? else { continue };
+            if fail.seat == *seat {
+                at = log.change(entry.change)?.map(|change| change.at).or(at);
+            }
+        }
+    }
+    Ok(at)
+}
+
 /// What launch `convoy`'s own `log` records of its promises beyond its record: each submission's
 /// write time, the Reject, Keep or Retract that settled a submission, and each Retract's reason.
 /// Entries the log does not hold (a replica restored from a later snapshot) leave their values
@@ -487,6 +511,45 @@ pub(crate) fn promise_history(log: &mut dyn ResourceLog, convoy: &Resource<Convo
         }
     }
     Ok(history)
+}
+
+/// The relaunches of a standing convoy's crew its own `log` records (#4957), oldest first: when,
+/// why, and the crew launch each relaunched work started, its seats told by `crews`. A seat's
+/// launch is one more than the relaunches naming it so far.
+pub(crate) fn relaunch_history(log: &mut dyn ResourceLog, crews: &map::Crews) -> Result<Vec<CrewRelaunch>, StoreError> {
+    let mut entries = Vec::new();
+    loop {
+        let page = log.entries(entries.last().map_or(0, |entry: &Event| entry.home_seq), 64)?;
+        if page.is_empty() {
+            break;
+        }
+        entries.extend(page);
+    }
+    let mut counts: BTreeMap<SeatName, u32> = BTreeMap::new();
+    let mut relaunches = Vec::new();
+    for entry in entries {
+        let Some(ConvoyEdge::Relaunch(relaunch)) = entry.arguments::<ConvoyEdge>().transpose()? else { continue };
+        let Some(change) = log.change(entry.change)? else { continue };
+        let mut launched: BTreeMap<String, u32> = BTreeMap::new();
+        for seat in &relaunch.seats {
+            let count = counts.entry(seat.clone()).or_default();
+            *count += 1;
+            let work = crews.crew(seat).map_or_else(|| seat.role.to_string(), |(vessel, _)| vessel.to_owned());
+            let at = launched.entry(work).or_default();
+            *at = (*at).max(*count);
+        }
+        relaunches.push(CrewRelaunch {
+            at: time(change.at),
+            cause: match relaunch.cause {
+                RelaunchCause::Roll => OldCause::Roll,
+                RelaunchCause::Failure => OldCause::Failure,
+                RelaunchCause::Resume => OldCause::Resume,
+            },
+            reason: relaunch.reason,
+            launches: launched.into_iter().map(|(work, count)| launch_name(&work, count + 1)).collect(),
+        });
+    }
+    Ok(relaunches)
 }
 
 /// How an abandoned launch ended, by its cause.
@@ -614,12 +677,19 @@ fn entry(
             .filter(|promise| promise.owner == name && promise.progress.value == Progress::Kept)
             .map(|promise| time(promise.progress.since))
             .max();
+        // When its Fail verdict was written, read from the log only for a failed seat.
+        let failed_at = match seat.failed {
+            Some(_) => views.history(&identity, |log| failed_at(log, &name))?.map(time),
+            None => None,
+        };
         let record = SeatRecord {
             failed: seat.failed.as_deref().map(String::from),
+            failed_at,
             handed_back,
             stalled: stalls.stall(&subject)?,
             kept_at,
             parent: seat.parent.as_ref().map(crew_of),
+            relaunches: seat.replacements,
         };
         seats.entry(work).or_default().insert(role, record);
     }

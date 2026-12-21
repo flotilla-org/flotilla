@@ -1249,7 +1249,7 @@ impl ProjectService<'_> {
             ensure.metadata.annotations.get(MATERIALIZED_PROJECT_ANNOTATION).map(String::as_str) == Some(project_name)
                 && !ensures.contains_key(&ensure.metadata.name)
         }) {
-            let current = flotilla_store::current_generations(&*self.kinds.convoys, &namespace, [stale.metadata.name.clone()])
+            let current = flotilla_store::standing_convoys(&*self.kinds.convoys, &namespace, [stale.metadata.name.clone()])
                 .await
                 .map_err(|error| error.to_string())?;
             if let Some(convoy) = current.get(&stale.metadata.name) {

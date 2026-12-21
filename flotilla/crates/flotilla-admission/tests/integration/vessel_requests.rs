@@ -171,7 +171,12 @@ impl ConvoyWorks for HeldWorks {
         let standing = self.standing(convoy, convoy_home).await?;
         let works = self.works.lock().expect("works");
         let needing = works.iter().filter(|work| work.convoy == convoy && work.convoy_home == convoy_home).cloned().collect();
-        Ok((standing != ConvoyStanding::Unread).then(|| ConvoyWorksRead { standing, works: vec!["work".into()], needing }))
+        Ok((standing != ConvoyStanding::Unread).then(|| ConvoyWorksRead {
+            standing,
+            works: vec!["work".into()],
+            needing,
+            relaunches: None,
+        }))
     }
 
     async fn standing(&self, convoy: &str, convoy_home: &str) -> Result<ConvoyStanding, String> {

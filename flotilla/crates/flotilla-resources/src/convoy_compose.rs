@@ -16,6 +16,7 @@ use crate::{
     convoy_records::{ConvoyJoins, ConvoyListing, ConvoyNotes, ConvoyRecord, Ending, UnreadableLaunch, WorkFacts},
     feeder_records::FeederRecord,
     lifecycle_reads::LifecycleReads,
+    relaunches::{launch_name, WorkLaunches},
     terminal_records::{newest_launches, TerminalRecord},
     vessel_records::{interrupted_message, newest_feeder_launches, VesselRecord},
     Convoy, ReadResourceObject, ResourceObject, ResourceProvenance,
@@ -79,6 +80,9 @@ pub fn compose_listing(reads: &dyn LifecycleReads, namespace: &str, listing: Con
             .flat_map(|home| works.iter().map(|work| (home.to_string(), crate::vessel_resource_name(crate::convoy::launch_of(name), work))))
             .collect();
         let launches = vessels.newest_of_each(name, &wanted)?;
+        // A standing convoy's works are relaunched in place (#4957): which crew launch a work's
+        // newest vessel launch serves is read from every launch of it.
+        let every = if records.iter().any(|record| record.standing()) { vessels.of_convoy(name)? } else { Vec::new() };
         let mut joined_vessels = BTreeSet::new();
         for record in &records {
             for work in &record.admission.workflow_snapshot.vessels {
@@ -108,7 +112,7 @@ pub fn compose_listing(reads: &dyn LifecycleReads, namespace: &str, listing: Con
         }
         composed.extend(records.into_iter().map(|record| {
             let notes = (record.home == here).then(|| convoys.memory().get(&record.name));
-            let joined = join(record, notes.as_ref(), &launches, |vessel| sessions.get(vessel).cloned().unwrap_or_default());
+            let joined = join(record, notes.as_ref(), &launches, &every, |vessel| sessions.get(vessel).cloned().unwrap_or_default());
             Composed {
                 home: record.home.clone(),
                 view: view_of(namespace, &here, record, notes.as_ref(), &joined),
@@ -136,10 +140,29 @@ struct Joined {
 }
 
 /// What `record` is joined with: its convoy's Vessel `launches` and each launch's seats from
-/// `seats_of`, its home's `notes` telling which crew agents are wanted running.
-fn join(record: &ConvoyRecord, notes: Option<&ConvoyNotes>, launches: &[VesselRecord], seats_of: impl Fn(&str) -> Seats) -> Joined {
+/// `seats_of`, its home's `notes` telling which crew agents are wanted running. A standing
+/// convoy's work whose newest launch serves an earlier crew launch than the one its relaunches
+/// call for, among `every` launch of the convoy, reads as gone: its next launch replaces it.
+fn join(
+    record: &ConvoyRecord,
+    notes: Option<&ConvoyNotes>,
+    launches: &[VesselRecord],
+    every: &[VesselRecord],
+    seats_of: impl Fn(&str) -> Seats,
+) -> Joined {
     let mut joined = Joined::default();
     for requirement in &record.admission.workflow_snapshot.vessels {
+        if record.standing() {
+            let own: Vec<VesselRecord> = every.iter().filter(|vessel| vessel.convoy_home == record.home).cloned().collect();
+            let work = WorkLaunches::of(&requirement.name, &own, record.relaunches(&requirement.name));
+            if work.stale() {
+                let message = format!("relaunching as {}", launch_name(&requirement.name, work.current()));
+                let facts =
+                    WorkFacts { reading: VesselReading::Gone, ready_at: None, started_at: None, finished_at: None, message: Some(message) };
+                joined.works.insert(requirement.name.clone(), facts);
+                continue;
+            }
+        }
         // A work replaced at another home has a launch at each: the newest requested serves it.
         let Some(vessel) = launches
             .iter()

@@ -74,6 +74,39 @@ pub enum Delivery {
     Moved(String),
 }
 
+/// Why a standing convoy's crew was relaunched in place (#4957).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RelaunchCause {
+    /// `flotilla ensure roll` applied a changed configuration.
+    Roll,
+    /// Its current launch failed, and its backoff passed.
+    Failure,
+    /// A person resumed a role held at its strike limit: acknowledged its hold, or reconciled now.
+    Resume,
+}
+
+impl RelaunchCause {
+    /// How `convoy explain` names it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Roll => "roll",
+            Self::Failure => "failure",
+            Self::Resume => "relaunch",
+        }
+    }
+}
+
+/// One relaunch of a standing convoy's crew, as its log records it (#4957).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CrewRelaunch {
+    pub at: chrono::DateTime<chrono::Utc>,
+    pub cause: RelaunchCause,
+    /// What changed for a roll; the failure for a failure's.
+    pub reason: String,
+    /// The crew launches it started: `<work>#<n>`.
+    pub launches: Vec<String>,
+}
+
 /// The engine-first Convoy writer, in the old shape.
 #[async_trait]
 pub trait EngineConvoys: Send + Sync {
@@ -192,6 +225,32 @@ pub trait EngineConvoys: Send + Sync {
     /// listings. An engine that keeps no log gives the record's promises.
     fn recorded_promises(&self, convoy: &ResourceObject<Convoy>, home: Option<&str>) -> Result<Option<OldPromises>, String> {
         self.promises(convoy, home)
+    }
+
+    /// Relaunches standing convoy `convoy`'s crew in place (#4957): each live seat of `works` (its
+    /// vessels' names) counts one more launch, its verdict cleared, and the vessel requester
+    /// replaces the works' vessel launches. A roll passes `configured`, the convoy as admission
+    /// froze it again under its own name: its workflow, kinds and admission replace the convoy's,
+    /// its new seats are added fresh and the seats it no longer names retire, and the works it
+    /// continues relaunch. Returns each relaunched work's crew launch now (`<work>#<n>`).
+    async fn relaunch(
+        &self,
+        convoy: &ResourceObject<Convoy>,
+        works: &[String],
+        cause: RelaunchCause,
+        reason: &str,
+        configured: Option<&ResourceObject<Convoy>>,
+    ) -> Result<Vec<String>, String> {
+        let _ = (works, cause, reason, configured);
+        Err(format!("convoy `{}`: this engine relaunches no crew in place", convoy.metadata.name))
+    }
+
+    /// The relaunches of `convoy`'s crew its log records, oldest first, at `home` (`None` for this
+    /// one): keyed reads of one convoy (explain), never listings. An engine that keeps no log has
+    /// none.
+    fn relaunches(&self, convoy: &ResourceObject<Convoy>, home: Option<&str>) -> Result<Vec<CrewRelaunch>, String> {
+        let _ = (convoy, home);
+        Ok(Vec::new())
     }
 
     /// The names of this home's convoys as their engine records change. No

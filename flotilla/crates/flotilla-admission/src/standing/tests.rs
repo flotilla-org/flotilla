@@ -1,7 +1,7 @@
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use flotilla_resources::standing_roles::RunningValues;
 
-use super::{acknowledge, derive, fold, Decision, Ending, GenerationEnd, HoldAttention, StandingReading};
+use super::{acknowledge, derive, fold, Decision, Ending, HoldAttention, LaunchEnd, StandingReading};
 
 const DECLARED: &str = "declared";
 
@@ -9,10 +9,11 @@ fn at(seconds: i64) -> DateTime<Utc> {
     Utc.timestamp_opt(1_800_000_000, 0).single().expect("a valid instant") + Duration::seconds(seconds)
 }
 
-/// A generation admitted at `admitted` under the declared configuration that ended `ran` later.
-fn ended(admitted: i64, ran: i64, ending: Ending) -> GenerationEnd {
-    GenerationEnd {
-        launch: u64::try_from(admitted + 10_000).expect("launches follow admission"),
+/// A launch requested at `admitted` under the declared configuration that ended `ran` later.
+fn ended(admitted: i64, ran: i64, ending: Ending) -> LaunchEnd {
+    LaunchEnd {
+        launch: format!("vessel#{admitted}@home"),
+        number: None,
         config: DECLARED.into(),
         admitted_at: at(admitted),
         ending,
@@ -21,12 +22,12 @@ fn ended(admitted: i64, ran: i64, ending: Ending) -> GenerationEnd {
     }
 }
 
-fn failed(admitted: i64, ran: i64) -> GenerationEnd {
+fn failed(admitted: i64, ran: i64) -> LaunchEnd {
     ended(admitted, ran, Ending::Failed)
 }
 
 /// The values after folding `ends`, oldest first.
-fn folded(ends: &[GenerationEnd]) -> RunningValues {
+fn folded(ends: &[LaunchEnd]) -> RunningValues {
     ends.iter().fold(RunningValues::default(), |values, end| fold(&values, end))
 }
 
@@ -35,7 +36,7 @@ fn no_attention() -> HoldAttention {
 }
 
 /// The role's reading after `ends`, oldest first, with none live.
-fn read(ends: &[GenerationEnd], attention: HoldAttention, now: DateTime<Utc>, forced: bool) -> StandingReading {
+fn read(ends: &[LaunchEnd], attention: HoldAttention, now: DateTime<Utc>, forced: bool) -> StandingReading {
     derive(&folded(ends), false, DECLARED, attention, now, forced)
 }
 
@@ -58,7 +59,7 @@ fn consecutive_failed_generations_count() {
 
 #[test]
 fn a_different_admitted_config_breaks_the_run() {
-    let older = GenerationEnd { config: "older".into(), ..failed(0, 10) };
+    let older = LaunchEnd { config: "older".into(), ..failed(0, 10) };
     let reading = read(&[older, failed(100, 10), failed(200, 10)], no_attention(), at(210), false);
     assert_eq!(reading.strikes, 2, "the failure under the old config is not a strike");
 
@@ -97,7 +98,25 @@ fn a_delivered_generation_ends_the_run() {
 fn an_end_folds_once() {
     let once = folded(&[failed(100, 10)]);
     assert_eq!(fold(&once, &failed(100, 10)), once, "a counted end is not a second strike");
-    assert_eq!(fold(&once, &failed(0, 10)), once, "an end older than the last counted changes nothing");
+    assert_eq!(fold(&once, &failed(0, 10)), once, "an end before the last counted changes nothing");
+
+    // Launches at two homes number apart: a second launch ending at the same time still counts.
+    let twin = LaunchEnd { launch: "vessel#100@other".into(), ..failed(100, 10) };
+    assert_eq!(fold(&once, &twin).strikes, 2);
+}
+
+// Behaviour (#4957): a role folded per convoy before launches were counted keeps what it
+// counted: an ended convoy at or below its counted launch number is not folded again, and the
+// next end it folds is counted by time from then on.
+#[test]
+fn a_role_folded_per_convoy_counts_on_by_time() {
+    let legacy = RunningValues { strikes: 1, strike_config: Some(DECLARED.into()), counted: Some(4), ..RunningValues::default() };
+    let convoy =
+        |number: u64, admitted: i64| LaunchEnd { launch: format!("convoy#{number}"), number: Some(number), ..failed(admitted, 10) };
+    assert_eq!(fold(&legacy, &convoy(4, 100)), legacy, "the counted convoy is not counted again");
+    let next = fold(&legacy, &failed(200, 10));
+    assert_eq!((next.strikes, next.counted, next.counted_through), (2, Some(4), Some(at(210))));
+    assert_eq!(fold(&next, &convoy(5, 100)), next, "an end before the last counted, by time");
 }
 
 #[test]

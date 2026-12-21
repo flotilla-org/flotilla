@@ -419,21 +419,36 @@ impl Sessions {
     /// session prefixes with a lower number. A launch that never named its thread is passed over
     /// for the one before it; a crew with none starts afresh.
     pub fn earlier_thread(&self, launch: &str, harness: &str) -> Result<Option<EarlierThread>, String> {
+        let Some((session, _)) = launch.rsplit_once('#') else { return Ok(None) };
+        self.earlier_thread_in(&[session.to_owned()], launch, harness)
+    }
+
+    /// [`Self::earlier_thread`] over the crew's sessions `lineage`, oldest first and ending with
+    /// `launch`'s own: a crew relaunched on a new vessel launch in its convoy (#4957) runs a new
+    /// session, named for that vessel launch, whose earlier ones are those of the work's earlier
+    /// vessel launches. Every launch of an earlier session is earlier than `launch`.
+    pub fn earlier_thread_in(&self, lineage: &[String], launch: &str, harness: &str) -> Result<Option<EarlierThread>, String> {
         let Some((session, number)) = launch.rsplit_once('#').and_then(|(session, n)| Some((session, n.parse::<u64>().ok()?))) else {
             return Ok(None);
         };
-        let prefix = format!("{session}#");
-        let earlier = self.home.log().prefixed::<AgentSession>(&prefix).map_err(|error| format!("AgentSession {prefix}*: {error}"))?;
-        let identified: Vec<(u64, &str, String)> = earlier
+        let mut sessions = Vec::new();
+        for (order, of) in lineage.iter().enumerate() {
+            let prefix = format!("{of}#");
+            let records = self.home.log().prefixed::<AgentSession>(&prefix).map_err(|error| format!("AgentSession {prefix}*: {error}"))?;
+            sessions.push((order, of.as_str() == session, prefix, records));
+        }
+        let identified: Vec<((usize, u64), &str, String)> = sessions
             .iter()
-            .filter_map(|record| {
-                let n = record.name().strip_prefix(&prefix)?.parse::<u64>().ok().filter(|n| *n < number)?;
-                let (recorded, thread) = record.state().identity()?;
-                (recorded == harness).then(|| (n, record.name(), thread.to_owned()))
+            .flat_map(|(order, own, prefix, records)| {
+                records.iter().filter_map(move |record| {
+                    let n = record.name().strip_prefix(prefix.as_str())?.parse::<u64>().ok().filter(|n| !*own || *n < number)?;
+                    let (recorded, thread) = record.state().identity()?;
+                    (recorded == harness).then(|| ((*order, n), record.name(), thread.to_owned()))
+                })
             })
             .collect();
-        let Some((_, _, thread)) = identified.iter().max_by_key(|(n, _, _)| *n) else { return Ok(None) };
-        let started_by = identified.iter().filter(|(_, _, other)| other == thread).min_by_key(|(n, _, _)| *n);
+        let Some((_, _, thread)) = identified.iter().max_by_key(|(at, _, _)| *at) else { return Ok(None) };
+        let started_by = identified.iter().filter(|(_, _, other)| other == thread).min_by_key(|(at, _, _)| *at);
         Ok(started_by.map(|(_, name, _)| EarlierThread { thread: thread.clone(), started_by: (*name).to_owned() }))
     }
 
