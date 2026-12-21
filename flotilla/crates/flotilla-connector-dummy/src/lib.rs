@@ -67,8 +67,4 @@ impl SessionLogs for Dummy {
             _ => None,
         }
     }
-
-    fn latest(&self) -> &'static dyn SessionLog {
-        ClaudeCode.latest()
-    }
 }

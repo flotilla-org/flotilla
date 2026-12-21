@@ -30,8 +30,6 @@ use flotilla_transport::traffic::{self, Tracked};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use flotilla_agent_connector::Speaker;
-
 use crate::{crew::CrewIdentity, fleet::DummyFleet};
 
 /// How long a crew keeps trying to reach a daemon that does not answer, as across its restart.
@@ -105,36 +103,12 @@ impl CrewLink<'_> {
     /// home its environment gives Claude Code: in its vendor's backing, or, in an environment no
     /// vendor made, on this host.
     pub(crate) async fn transcribe(&self, event: &str) -> Result<(), String> {
-        let session = self.identity.harness_session_id();
-        self.append_transcript(serde_json::json!({ "type": event, "sessionId": session, "cwd": self.cwd })).await
-    }
-
-    /// Appends a turn's line as Claude Code 2.1.337 writes one: a prompt the crew was given as a
-    /// `user` line whose content is its text, what it said back as an `assistant` line of one
-    /// text block.
-    pub(crate) async fn transcribe_turn(&self, speaker: Speaker, text: &str) -> Result<(), String> {
-        let session = self.identity.harness_session_id();
-        let timestamp = flotilla_resources::clock::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let line = match speaker {
-            Speaker::User => serde_json::json!({
-                "type": "user", "sessionId": session, "cwd": self.cwd, "timestamp": timestamp,
-                "message": { "role": "user", "content": text },
-            }),
-            Speaker::Assistant => serde_json::json!({
-                "type": "assistant", "sessionId": session, "cwd": self.cwd, "timestamp": timestamp,
-                "message": { "role": "assistant", "content": [{ "type": "text", "text": text }] },
-            }),
-        };
-        self.append_transcript(line).await
-    }
-
-    async fn append_transcript(&self, line: serde_json::Value) -> Result<(), String> {
         let Some(home) = &self.identity.home else { return Ok(()) };
         let session = self.identity.harness_session_id();
         // Claude Code names a project's directory from its working directory.
         let project: String = self.cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
         let path = Path::new(home).join("projects").join(project).join(format!("{session}.jsonl"));
-        let line = format!("{line}\n");
+        let line = format!("{}\n", serde_json::json!({ "type": event, "sessionId": session, "cwd": self.cwd }));
         if !self.fleet.on_host(self.environment) {
             return match self.fleet.vendor.append(self.environment, &path, &line) {
                 true => Ok(()),

@@ -13,8 +13,7 @@ pub fn launcher(harness: &str) -> Option<&'static dyn Launcher> {
     [&CLAUDE_CODE as &'static dyn Launcher, &CODEX, &DUMMY].into_iter().find(|launcher| launcher.harness() == harness)
 }
 
-/// The session logs `harness`'s connector declares, where it declares them.
-pub fn session_logs(harness: &str) -> Option<&'static dyn SessionLogs> {
+fn session_logs(harness: &str) -> Option<&'static dyn SessionLogs> {
     static CLAUDE_CODE: ClaudeCode = ClaudeCode;
     static CODEX: Codex = Codex;
     static DUMMY: Dummy = Dummy;

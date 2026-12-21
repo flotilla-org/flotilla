@@ -1,8 +1,7 @@
 //! Push for each Message addressed to a person (#4961). This host publishes one ntfy
 //! notification per Message waiting in a person's inbox, for each `[[notify.ntfy]]` topic in its
-//! `daemon.toml` whose person holds that inbox. The notification's title is the conversation's:
-//! the title of the sender's convoy, else that convoy's name (#4959), else the sender's address
-//! for a sender in no convoy. Its body the Message's first lines, and its click link the
+//! `daemon.toml` whose person holds that inbox. The notification's title is the conversation's
+//! name (the Message's sender), its body the Message's first lines, and its click link the
 //! Message's address under `https://flotilla.work`, which the answer page serves.
 //!
 //! One push per Message: the addresses already pushed to a topic are kept in a state file while
@@ -239,23 +238,8 @@ impl Topic {
     }
 }
 
-/// What a push from `sender` is titled: its convoy's title, else the convoy's name, else, for a
-/// sender in no convoy, its address.
-fn conversation_title(daemon: &InProcessDaemon, sender: &Address) -> String {
-    use flotilla_state_machines::{machines::convoy::Convoy, Resource};
-    let Some(convoy) = sender.get(Kind::Convoy) else { return sender.to_string() };
-    let title = match daemon.views().read() {
-        Ok(read) => read.named::<Resource<Convoy>>(convoy).into_iter().find_map(|found| found.value.spec().title.clone()),
-        Err(error) => {
-            warn!(%error, %convoy, "the convoy's title is unreadable; the push is titled with its name");
-            None
-        }
-    };
-    title.map(|title| title.to_string()).filter(|title| !title.trim().is_empty()).unwrap_or_else(|| convoy.to_owned())
-}
-
-/// The Messages waiting in person inboxes, with each inbox's holder, each titled by `title`.
-async fn waiting(primitives: &MessagePrimitives, namespace: &str, title: impl Fn(&Address) -> String) -> Result<Vec<Waiting>, String> {
+/// The Messages waiting in person inboxes, with each inbox's holder.
+async fn waiting(primitives: &MessagePrimitives, namespace: &str) -> Result<Vec<Waiting>, String> {
     let mut holders: BTreeMap<Address, Option<String>> = BTreeMap::new();
     let mut waiting = Vec::new();
     for (_, message) in primitives.person_messages(namespace).await? {
@@ -272,7 +256,7 @@ async fn waiting(primitives: &MessagePrimitives, namespace: &str, title: impl Fn
             MessageBody::Text(text) => first_lines(text),
             MessageBody::Request(_) => "A request is waiting for you.".to_owned(),
         };
-        waiting.push(Waiting { address: message.name().to_owned(), holder, title: title(&spec.sender), body });
+        waiting.push(Waiting { address: message.name().to_owned(), holder, title: spec.sender.to_string(), body });
     }
     Ok(waiting)
 }
@@ -286,7 +270,6 @@ fn may_touch_a_person(change: &InboxChange) -> bool {
 }
 
 struct Notifier {
-    daemon: Arc<InProcessDaemon>,
     primitives: Arc<MessagePrimitives>,
     namespace: String,
     http: Arc<dyn HttpClient>,
@@ -318,8 +301,7 @@ impl Notifier {
     }
 
     async fn scan(&mut self) {
-        let daemon = Arc::clone(&self.daemon);
-        let waiting = match waiting(&self.primitives, &self.namespace, |sender| conversation_title(&daemon, sender)).await {
+        let waiting = match waiting(&self.primitives, &self.namespace).await {
             Ok(waiting) => waiting,
             Err(error) => {
                 warn!(%error, "reading the person inboxes for ntfy pushes failed; the next change reads them again");
@@ -346,7 +328,6 @@ pub(crate) fn spawn(
     }
     let topics = configs.into_iter().map(|config| Topic::new(config, config_dir, state_dir)).collect::<Result<Vec<_>, _>>()?;
     let notifier = Notifier {
-        daemon: Arc::clone(daemon),
         primitives: daemon.message_primitives(),
         namespace,
         // Its own client, not discovery's: a dummy fleet makes discovery's read-only.

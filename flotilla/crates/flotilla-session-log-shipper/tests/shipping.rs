@@ -10,9 +10,7 @@ use std::{
 
 use async_trait::async_trait;
 use flotilla_agent_connector::ThreadId;
-use flotilla_session_log_shipper::{
-    list, read, read_page, spawn, summary, ByteSource, Cursor, Generation, Settings, SourceFile, Stream, StreamKey,
-};
+use flotilla_session_log_shipper::{read, spawn, ByteSource, Generation, Settings, SourceFile, Stream, StreamKey};
 use hegel::generators as gs;
 use object_store::{local::LocalFileSystem, memory::InMemory, ObjectStore};
 
@@ -208,7 +206,6 @@ fn op(tc: &hegel::TestCase) -> Op {
 // generation. Chunk sizes from 8 to 64 bytes put lines both shorter and longer than a chunk.
 fn the_stream_is_the_transcript(tc: hegel::TestCase) {
     let chunk_bytes = tc.draw(gs::integers::<usize>().min_value(8).max_value(64));
-    let page_bytes = tc.draw(gs::integers::<usize>().min_value(1).max_value(200));
     let steps = tc.draw(gs::integers::<usize>().min_value(1).max_value(24));
     let ops: Vec<Op> = (0..steps).map(|_| op(&tc)).collect();
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
@@ -301,63 +298,10 @@ fn the_stream_is_the_transcript(tc: hegel::TestCase) {
                         stream = open(model.launch.clone()).await;
                     }
                 }
-                let whole = read(store.as_ref(), &key()).await.expect("a well-formed stream");
-                model.check(&whole);
-                assert_paged(store.as_ref(), &whole, page_bytes).await;
+                model.check(&read(store.as_ref(), &key()).await.expect("a well-formed stream"));
             }
         }
     });
-}
-
-/// Reads the stream a page of `page_bytes` at a time from `0.0`, each page from the cursor the one
-/// before named, and checks the pages join to `whole`: each generation's bytes from where it
-/// starts, closed where it is, with the last page naming no more. The stream's summary agrees.
-async fn assert_paged(store: &dyn ObjectStore, whole: &[Generation], page_bytes: usize) {
-    let mut joined: Vec<Generation> = Vec::new();
-    let mut from = Cursor::default();
-    loop {
-        let page = match read_page(store, &key(), from, page_bytes).await {
-            Ok(page) => page,
-            Err(flotilla_session_log_shipper::ReadError::Missing { .. }) if whole.is_empty() => return,
-            Err(error) => panic!("page from {from}: {error}"),
-        };
-        for part in page.parts {
-            match joined.last_mut().filter(|generation| generation.number == part.generation) {
-                Some(generation) => {
-                    assert_eq!(part.offset, generation.start + generation.bytes.len() as u64, "a page carries on where the last ended");
-                    generation.bytes.extend_from_slice(&part.bytes);
-                    generation.closed = part.closed;
-                }
-                None => joined.push(Generation {
-                    number: part.generation,
-                    launch: part.launch,
-                    file: part.file,
-                    start: part.offset,
-                    bytes: part.bytes,
-                    chain: String::new(),
-                    closed: part.closed,
-                }),
-            }
-        }
-        assert!(page.next >= from, "a page never names an earlier cursor");
-        if !page.more {
-            // Read again from where it ended, it reads nothing more.
-            let again = read_page(store, &key(), page.next, page_bytes).await.expect("a page past the end");
-            assert!(again.parts.is_empty() && !again.more && again.next == page.next, "{again:?}");
-            break;
-        }
-        from = page.next;
-    }
-    let drop_chain = |generations: &[Generation]| -> Vec<Generation> {
-        generations.iter().cloned().map(|generation| Generation { chain: String::new(), ..generation }).collect()
-    };
-    // A generation with no chunk but its close marker holds no bytes in either read.
-    assert_eq!(drop_chain(&joined), drop_chain(whole));
-    let summary = summary(store, &key()).await.expect("a summary").expect("a stream");
-    assert_eq!((summary.generations, summary.closed), (whole.len() as u64, whole.last().is_some_and(|last| last.closed)));
-    assert!(summary.first <= summary.last);
-    let listed = list(store).await.expect("a listing");
-    assert_eq!(listed, vec![summary]);
 }
 
 #[test]

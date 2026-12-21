@@ -604,8 +604,7 @@ it readable only by the daemon's account. It is never staged to crews.
 `~/.config/flotilla/` paths are under the daemon's config directory, other `~/`
 paths under the home directory, and relative paths under the config directory.
 
-Each notification is titled with the conversation's title: the sender's convoy's
-title, else that convoy's name, else, for a sender in no convoy, its address. It
+Each notification is titled with the conversation's name (the Message's sender),
 carries the Message's first lines, and links to
 `https://flotilla.work/<message address>`. A Message pushes once: the host keeps
 the addresses it pushed under its state directory (`notify/`) while they wait,
@@ -616,12 +615,7 @@ person's inbox. The host pushes for every home it
 follows, so configure a person's topic on one host only.
 
 The daemon's HTTP router serves the answer page at
-`/answer/<message address>`: the waiting Message and a reply box, below the last
-six turns of the conversation that sent it. A Message names no conversation, so
-the page finds its sender seat's newest identified AgentSession, and reads that
-session's thread. It reads the live transcript through the vessel's agent while
-the crew runs on this host. Otherwise it reads the shipped session log
-([Session logs](#session-logs)). Posting the
+`/answer/<message address>`: the waiting Message and a reply box. Posting the
 reply answers the Message as `flotilla message answer` does, at the Message's
 home. Only the user reaches it (the main socket, a bearer token or a browser
 session from `/login`).
@@ -784,16 +778,6 @@ open.
 
 `flotilla table session_logs` shows each stream the host is shipping: how far
 the store holds the transcript, when it last flushed, and why a stream failed.
-
-`flotilla session-log list [--convoy <c>]` lists the threads the stores hold.
-Each row shows the thread as `<harness>:<thread>`, the seat whose AgentSession
-ran it, its generations, when its first and last chunks were shipped, and
-whether its newest generation is closed. `flotilla session-log read
-<harness>:<thread> [--from <cursor>]` prints the shipped transcript about 1 MiB
-at a time, checked as it was written (each generation's chunks in order, joined
-by their hash chain). It names the cursor (`<generation>.<seq>`) for the next
-read on stderr, and `--json` gives the page with the cursor. A crew can run both
-for its own convoy only; the daemon pins a crew's read to it.
 
 ## OpenTelemetry traces
 

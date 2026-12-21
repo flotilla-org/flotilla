@@ -116,7 +116,7 @@ async fn get_page(socket: &std::path::Path, path: &str) -> (hyper::StatusCode, S
 }
 
 // Behaviour (#4961): a crew's question to the fleet person publishes exactly one notification on
-// the person's ntfy topic, titled with the conversation's name (its convoy's) and linking to the Message's
+// the person's ntfy topic, titled with the conversation's name and linking to the Message's
 // address; a second question replacing it publishes one more. An answer posted to the answer
 // page's route lands as the Message's answer, is delivered to the crew, and publishes nothing more.
 #[tokio::test(start_paused = true)]
@@ -140,7 +140,7 @@ async fn each_question_to_a_person_pushes_once_and_the_answer_page_answers_it() 
     assert!(question.sender.ends_with("/role:coder"), "{question:?}");
     let [push] = ntfy.wait_for(1).await.try_into().expect("one push");
     assert_eq!(push["topic"], "robert-attention");
-    assert_eq!(push["title"], name.as_str(), "titled with the conversation's name: {push}");
+    assert_eq!(push["title"], question.sender.as_str(), "titled with the conversation's name: {push}");
     assert_eq!(push["click"], format!("https://flotilla.work/{}", address(&question)), "{push}");
     let first_line = question.body.lines().next().expect("a body");
     assert!(push["message"].as_str().is_some_and(|message| message.starts_with(first_line)), "the first lines: {push} of {question:?}");
@@ -188,76 +188,4 @@ async fn each_question_to_a_person_pushes_once_and_the_answer_page_answers_it() 
     assert_eq!(status, hyper::StatusCode::NOT_FOUND);
     tokio::time::sleep(Duration::from_secs(30)).await;
     assert_eq!(ntfy.published().len(), 2, "{:?}", ntfy.published());
-}
-
-// Behaviour (#4971): the answer page shows, above the question, the last turns of the conversation
-// that asked it, found from the sender's seat: from the live thread while its crew runs, and
-// once its crew is gone, from the thread's shipped session log.
-#[tokio::test(start_paused = true)]
-async fn the_answer_page_shows_the_conversations_last_turns() {
-    let fleet = TestDaemon::builder().agent("stall_rate = 1.0").session_log_store(true).start().await;
-    let name = crate::dummy_fleet::stalling_convoy_in(&fleet, "unheld", &[], "turns-to-the-person").await;
-    let question = waiting_with(&fleet, "the coder's stall", "Escalated from coder@").await;
-    let sockets = tempfile::Builder::new().prefix("pt-").tempdir_in("/tmp").expect("socket directory");
-    let socket = sockets.path().join("main.sock");
-    let _serving = fleet.serve_socket(&socket);
-    let page = format!("/answer/{}", address(&question));
-    let said = "I am stalled: dummy crew stalled at its configured rate";
-
-    let (status, shown) = get_page(&socket, &page).await;
-    assert_eq!(status, hyper::StatusCode::OK, "{shown}");
-    assert!(shown.contains("From the live thread claude-code:"), "{shown}");
-    let (turn, waiting) = (shown.find(said).expect("the crew's last turn"), shown.find("Waiting for you").expect("the question"));
-    assert!(turn < waiting && waiting < shown.find("<textarea").expect("the reply box"), "turns, question, reply box: {shown}");
-
-    // Its crew gone, the turns come from what was shipped.
-    assert!(fleet.end_crew(&name, "coder"), "the coder runs");
-    let shipped = async {
-        loop {
-            let (_, shown) = get_page(&socket, &page).await;
-            if shown.contains("From the shipped session log claude-code:") {
-                return shown;
-            }
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
-    };
-    let shown = tokio::time::timeout(Duration::from_secs(300), shipped).await.expect("the page reads the shipped log");
-    assert!(shown.contains(said), "{shown}");
-}
-
-// Behaviour (#4959, #4961): a push is titled with its conversation's title: the convoy's name until
-// it has one, then its title.
-#[tokio::test(start_paused = true)]
-async fn a_push_is_titled_with_its_conversations_title() {
-    let ntfy = Arc::new(Ntfy::default());
-    let settings = format!(
-        "[[notify.ntfy]]\nperson = \"person:robert\"\nurl = \"{NTFY}\"\ntopic = \"robert-attention\"\ntoken_file = \"ntfy-robert-token\"\n"
-    );
-    let fleet =
-        TestDaemon::builder().agent("stall_rate = 1.0").settings(&settings).http(Arc::clone(&ntfy) as Arc<dyn HttpClient>).start().await;
-    std::fs::write(fleet.config_dir().join("ntfy-robert-token"), format!("{TOKEN}\n")).expect("the publishing token");
-    let name = crate::dummy_fleet::stalling_convoy_in(&fleet, "unheld", &[], "titled").await;
-    let question = waiting_with(&fleet, "the coder's stall", "Escalated from coder@").await;
-    let [push] = ntfy.wait_for(1).await.try_into().expect("one push");
-    assert_eq!(push["title"], name.as_str(), "an untitled convoy's push is titled with its name: {push}");
-
-    let renamed = fleet.execute(CommandAction::ConvoyRename { namespace: None, name: name.clone(), title: "Land the parser".into() }).await;
-    assert!(!matches!(renamed, CommandValue::Error { .. }), "{renamed:?}");
-    let replacing = serde_json::json!({
-        "apiVersion": "flotilla.work/v1",
-        "kind": "Message",
-        "metadata": { "name": "which-parser", "namespace": NAMESPACE },
-        "spec": {
-            "sender": question.sender,
-            "inbox": question.inbox,
-            "relation": "supervisor",
-            "body": "Which parser?",
-            "supersedes": question.message,
-            "expectation": { "kind": "reply" },
-        },
-    });
-    let applied = fleet.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document: replacing }).await;
-    assert!(!matches!(applied, CommandValue::Error { .. }), "{applied:?}");
-    let pushes = ntfy.wait_for(2).await;
-    assert_eq!(pushes[1]["title"], "Land the parser", "{}", pushes[1]);
 }

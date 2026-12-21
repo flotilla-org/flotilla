@@ -22,7 +22,6 @@
 
 mod chunk;
 mod follow;
-mod page;
 mod read;
 mod shipper;
 mod source;
@@ -30,7 +29,6 @@ mod stream;
 
 pub use flotilla_agent_connector::StreamKey;
 pub use follow::{Follow, Followed, Listed, ListedKind, VesselFiles};
-pub use page::{list, read_page, summary, Cursor, Page, Part, StreamSummary};
 pub use read::{read, Generation, ReadError};
 pub use shipper::{spawn, Progress, Settings, Shipping};
 pub use source::{ByteSource, SourceFile};

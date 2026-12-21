@@ -4912,7 +4912,6 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "bytes",
- "chrono",
  "flotilla-agent-connector",
  "flotilla-build-features",
  "flotilla-build-features-async",

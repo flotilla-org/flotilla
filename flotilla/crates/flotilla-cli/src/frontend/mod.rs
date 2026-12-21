@@ -8,7 +8,6 @@ pub mod hooks;
 pub mod logs;
 pub mod manifest;
 pub mod resource;
-pub mod session_log;
 pub mod table;
 pub mod targets;
 pub mod verbs;

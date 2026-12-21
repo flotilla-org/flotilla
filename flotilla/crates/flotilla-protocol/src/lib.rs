@@ -214,8 +214,8 @@ pub use commands::{
     ExplainedCrewDelivery, ExplainedDecisionLedger, ExplainedDeliveredNeed, ExplainedDeliveryRetry, ExplainedFeature, ExplainedHold,
     ExplainedLaunch, ExplainedLeafFiring, ExplainedSettlement, ExplainedSubscription, ExplainedTerminalCondition, ExplainedUnclaimedWork,
     ExplainedUnmetExpectation, IssueSelector, ManifestResolution, PromiseOwner, RepoSelector, ResourceCursor, ResourceJsonResponse,
-    ResourceReadEnvelope, ResourceReadRecord, ResourceRecordProvenance, ResourceRecordType, SessionLogListing, SessionLogPage,
-    SessionLogPart, StallProposedDisposition, StallReason, StepStatus, TurnDeliveryRung,
+    ResourceReadEnvelope, ResourceReadRecord, ResourceRecordProvenance, ResourceRecordType, StallProposedDisposition, StallReason,
+    StepStatus, TurnDeliveryRung,
 };
 pub use delta::{Branch, BranchStatus, Change, DeltaEntry, EntryOp};
 pub use provider_data::{
