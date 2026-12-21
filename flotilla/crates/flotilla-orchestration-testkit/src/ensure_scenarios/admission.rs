@@ -353,7 +353,10 @@ pub async fn statusless_ensured_generation_is_live_even_when_address_labels_are_
     assert_eq!(quartermaster(&daemon).await.convoy_ref, Some(convoy_ref));
 }
 
-pub async fn foreign_statusless_generation_at_ensure_address_blocks_admission_without_labels(factory: &dyn EnsureScenarioController) {
+/// A live convoy at the ensure's address, its project and role, that no ensure admitted is adopted
+/// as the role's convoy (#4958): it carries the ensure from then on, and no other is admitted
+/// beside it. An ad hoc conversation is promoted to standing so.
+pub async fn foreign_generation_at_ensure_address_is_adopted(factory: &dyn EnsureScenarioController) {
     let (daemon, reads, _clock, _temp) = standing_ensure_fixture(factory).await;
     // A generation at the ensure's address that no ensure admitted.
     flotilla_engine_convoys_testkit::launch(
@@ -372,9 +375,12 @@ pub async fn foreign_statusless_generation_at_ensure_address_blocks_admission_wi
     )
     .await;
 
-    let error = daemon.reconcile_convoy_ensures_once("flotilla").await.expect_err("foreign live address must block ensure admission");
-    assert!(error.contains("live convoy quartermaster@standing-project generation") && error.contains("already exists"), "{error}");
-    assert_eq!(reads.listed::<ResourceConvoy>().local("flotilla").await.expect("convoys").len(), 1);
+    let outcomes = daemon.reconcile_convoy_ensures_once("flotilla").await.expect("the role adopts the convoy at its address");
+    assert!(outcomes.iter().any(|outcome| outcome.contains("adopted convoy foreign-generation")), "{outcomes:?}");
+    let convoys = reads.listed::<ResourceConvoy>().local("flotilla").await.expect("convoys");
+    assert_eq!(convoys.len(), 1, "no convoy is admitted beside it");
+    assert_eq!(convoys[0].metadata.annotations.get(flotilla_resources::ENSURED_FROM_ANNOTATION).map(String::as_str), Some("quartermaster"));
+    assert!(daemon.reconcile_convoy_ensures_once("flotilla").await.expect("its convoy runs").is_empty(), "the role keeps it");
 }
 
 pub async fn project_snapshot_refuses_conflicting_observed_default_branches(factory: &dyn EnsureScenarioController) {

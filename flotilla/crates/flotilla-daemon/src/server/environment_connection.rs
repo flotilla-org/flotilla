@@ -115,6 +115,13 @@ pub(super) fn authorize(request: &mut Request, crew: &CallerCrew) -> Result<(), 
                 {
                     Ok(())
                 }
+                // A crew may end its own convoy (#4958): the end keeps the crew's promise
+                // authority, so it ends only once nothing it cannot retract is open.
+                CommandAction::ConvoyEnd { namespace, name, .. }
+                    if name == &crew.convoy && namespace.as_ref().is_none_or(|value| value == &crew.namespace) =>
+                {
+                    Ok(())
+                }
                 _ => Err("EnvironmentCommandDenied: command is outside the crew allowlist".into()),
             }
         }

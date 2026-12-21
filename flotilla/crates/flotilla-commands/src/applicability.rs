@@ -81,6 +81,7 @@ pub fn tui_actionable_action(action: &CommandAction) -> bool {
         | CommandAction::ConvoyUnlink { .. }
         | CommandAction::ConvoyRename { .. }
         | CommandAction::ConvoyAbandon { .. }
+        | CommandAction::ConvoyEnd { .. }
         | CommandAction::ConvoyRebind { .. }
         | CommandAction::ConvoyResume { .. }
         | CommandAction::ConvoyWithdrawPendingBrief { .. }

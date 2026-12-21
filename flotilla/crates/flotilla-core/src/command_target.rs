@@ -89,6 +89,7 @@ impl InProcessDaemon {
             | A::ConvoyUnlink { .. }
             | A::ConvoyRename { .. }
             | A::ConvoyAbandon { .. }
+            | A::ConvoyEnd { .. }
             | A::ConvoyRebind { .. }
             | A::ConvoyResume { .. }
             | A::ConvoyWithdrawPendingBrief { .. }

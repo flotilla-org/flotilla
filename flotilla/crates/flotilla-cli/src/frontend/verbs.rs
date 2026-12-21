@@ -1,6 +1,6 @@
-//! Convoy commands an operator types that are native verbs: `convoy abandon` and `convoy resume
-//! --prompt` invoke `convoy.abandon` and `convoy.resume` through `POST /verbs/{name}` on this
-//! host's daemon, with a fresh invocation id. A crew, and a daemon on another host, keep the
+//! Convoy commands an operator types that are native verbs: `convoy abandon`, `convoy end` and
+//! `convoy resume --prompt` invoke `convoy.abandon`, `convoy.end` and `convoy.resume` through
+//! `POST /verbs/{name}` on this host's daemon, with a fresh invocation id. A crew, and a daemon on another host, keep the
 //! command route, where a crew's supervision scope applies and which a remote daemon serves.
 use flotilla_protocol::{
     verbs::{Invocation, Invoked, Outcome, Status},
@@ -26,6 +26,7 @@ pub async fn invoke(cli: &Cli, verb: &str, invocation: &Invocation) -> Result<In
 pub fn verb_for(action: &CommandAction) -> Option<(&'static str, String, Map<String, Value>)> {
     let (verb, name, params) = match action {
         CommandAction::ConvoyAbandon { namespace: None, name, reason } => ("convoy.abandon", name, json!({ "reason": reason })),
+        CommandAction::ConvoyEnd { namespace: None, name, reason } => ("convoy.end", name, json!({ "reason": reason })),
         CommandAction::ConvoyResume { namespace: None, name, prompt, vessel, role, reopen: false, invocation: None } => {
             ("convoy.resume", name, json!({ "prompt": prompt, "vessel": vessel, "role": role }))
         }

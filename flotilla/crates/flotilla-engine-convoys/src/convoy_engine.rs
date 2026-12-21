@@ -23,7 +23,8 @@ use flotilla_protocol::Subject;
 use flotilla_resources::{
     address::subject_address,
     convoy::engine::{
-        Actor, CrewRelaunch, Delivery, EngineConvoys, OldPromises, RelaunchCause as OldCause, SettlementEvidence, VerdictScope,
+        Actor, ConvoyEnder, CrewRelaunch, Delivery, EngineConvoys, OldPromises, RelaunchCause as OldCause, SettlementEvidence,
+        VerdictScope, ENDED_DISPOSITION,
     },
     promises::{PromiseKind as OldKind, PromiseOperation, PromiseSource as OldSource},
     relaunches::launch_name,
@@ -32,9 +33,9 @@ use flotilla_resources::{
 use flotilla_schema::{reads::carry, Identity, Kind, Timestamp};
 use flotilla_state_machines::{
     machines::convoy::{
-        AbandonCause, AddSeat, Authority, Configuration, Convoy, ConvoyEdge, ConvoyLabel, ConvoyRequest, ConvoyState, Declare, FailSeat,
-        Keep, Link, LinkSource, Progress, Promise, PromiseId, Reassign, Reject, Relaunch, RelaunchCause, Rename, Retract, SeatName, Submit,
-        Unlink,
+        AbandonCause, AddSeat, Authority, Configuration, Convoy, ConvoyEdge, ConvoyLabel, ConvoyRequest, ConvoyState, Declare, Deliver,
+        FailSeat, Keep, Link, LinkSource, Progress, Promise, PromiseId, PromiseSource, Reassign, Reject, Relaunch, RelaunchCause, Rename,
+        RetireDuty, Retract, SeatName, Submit, Unlink,
     },
     Ref, Resource, WriteError,
 };
@@ -579,6 +580,62 @@ impl EngineConvoys for ConvoyEngine {
 
     async fn abandon(&self, convoy: &ResourceObject<OldConvoy>, principal: &str, reason: &str) -> Result<(), String> {
         self.end(convoy, principal, reason, AbandonCause::Operator).await
+    }
+
+    async fn end_delivered(&self, convoy: &ResourceObject<OldConvoy>, ender: &ConvoyEnder, reason: &str) -> Result<(), String> {
+        let (name, crews, ender, reason) = (map::engine_name(convoy)?, crews(convoy), ender.clone(), reason.trim().to_owned());
+        if reason.is_empty() {
+            return Err("a convoy's end needs a reason".into());
+        }
+        self.edit(convoy, move |current, world| {
+            match current.label() {
+                // Ending an ended convoy changes nothing.
+                ConvoyLabel::Delivered | ConvoyLabel::Retired => return Ok((Vec::new(), ())),
+                ConvoyLabel::Abandoned => return Err(format!("convoy `{name}` was abandoned; it cannot also end")),
+                ConvoyLabel::Open => {}
+            }
+            let (by, authority) = match &ender {
+                ConvoyEnder::Operator { principal } => (operator(principal), Authority::Operator),
+                ConvoyEnder::Crew { vessel, role } => (crews.seat(vessel, role), Authority::Owner),
+            };
+            let spec = current.spec();
+            let mut edges: Vec<ConvoyEdge> = Vec::new();
+            let mut kept_open = Vec::new();
+            for promise in spec.promises.iter().map(|row| &row.record).filter(|promise| promise.open()) {
+                // The crew's own: one it declared and has submitted nothing under, as the
+                // machine's Owner rule lets it retract.
+                let retractable = authority == Authority::Operator
+                    || (promise.source == PromiseSource::Crew && promise.owner == by && promise.submissions.is_empty());
+                if retractable {
+                    edges.push(Retract { promise: promise.id, by: by.clone(), authority, reason: reason.clone() }.into());
+                } else {
+                    kept_open.push(format!("{} ({})", promise.label.as_str(), promise.kind.as_str()));
+                }
+            }
+            if !kept_open.is_empty() {
+                return Err(format!(
+                    "convoy `{name}` still holds open promises its crew cannot retract: {}; keep them, or ask an operator to end it",
+                    kept_open.join(", ")
+                ));
+            }
+            let holding = spec.holding(current.state().retired());
+            if !holding.is_empty() {
+                // A crew retires only the duties its own seat holds: a conversation's crew holds
+                // the one keeping it open (#4958).
+                let others = holding.iter().filter(|duty| spec.duties.get(duty).is_some_and(|held| held.owner != by)).count();
+                if authority == Authority::Owner && others > 0 {
+                    return Err(format!("convoy `{name}` has duties of other seats holding its delivery; ask an operator to end it"));
+                }
+                let authority = input(&name, "end");
+                world.authority.put(&Ref::new(authority.as_str()), true);
+                for duty in holding {
+                    edges.push(RetireDuty { duty, by: by.clone(), authority: Ref::new(authority.as_str()) }.into());
+                }
+            }
+            edges.push(Deliver { disposition: ENDED_DISPOSITION.to_owned() }.into());
+            Ok((edges, ()))
+        })
+        .await
     }
 
     async fn delete(&self, convoy: &ResourceObject<OldConvoy>, principal: &str) -> Result<BTreeSet<String>, String> {

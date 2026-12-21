@@ -456,7 +456,8 @@ pub fn authored_owners(workflow: &crate::WorkflowTemplateSpec) -> Vec<(String, S
 
 /// Resolve dispatch requests against the final admitted workflow. Unknown
 /// kinds, owners and labels are refused instead of silently dropping work.
-/// An omitted owner defaults to the single crew member marked `deliverer`.
+/// An omitted owner defaults to the single crew member marked `deliverer`, else, with none
+/// marked, to the workflow's only agent crew member.
 /// An explicit owner may name the final vessel, or the vessel the dispatcher
 /// saw in the authored workflow (`authored`, from [`authored_owners`]) when
 /// allocation placed that role in exactly one final vessel.
@@ -478,15 +479,28 @@ pub fn resolve_dispatch_promises(
                     .iter()
                     .flat_map(|vessel| vessel.crew.iter().filter(|crew| crew.deliverer).map(move |crew| (vessel, crew)))
                     .collect::<Vec<_>>();
-                match deliverers.as_slice() {
-                    [owner] => *owner,
-                    [] => {
+                // A workflow marking no deliverer, such as a conversation (#4958), gives an
+                // omitted owner to its only agent crew member.
+                let agents = workflow
+                    .vessels
+                    .iter()
+                    .flat_map(|vessel| {
+                        vessel
+                            .crew
+                            .iter()
+                            .filter(|crew| matches!(crew.source, crate::CrewSource::Agent { .. }))
+                            .map(move |crew| (vessel, crew))
+                    })
+                    .collect::<Vec<_>>();
+                match (deliverers.as_slice(), agents.as_slice()) {
+                    ([owner], _) | ([], [owner]) => *owner,
+                    ([], _) => {
                         return Err(refuse(format!(
-                            "the workflow marks no crew member as deliverer; name the owner with --promise {}:{}@<vessel>/<role>",
+                            "the workflow marks no crew member as deliverer and has several agents; name the owner with --promise {}:{}@<vessel>/<role>",
                             request.kind, request.label
                         )))
                     }
-                    several => {
+                    (several, _) => {
                         let names =
                             several.iter().map(|(vessel, crew)| format!("{}/{}", vessel.name, crew.role)).collect::<Vec<_>>().join(", ");
                         return Err(refuse(format!(

@@ -516,9 +516,7 @@ pub fn normalize_project_spec(mut spec: ProjectSpec) -> Result<ProjectSpec, Stri
             }
         }
     }
-    if spec.repositories.is_empty() {
-        return Err("project must reference at least one repository".to_string());
-    }
+    // A project may hold no repositories (#4958): its convoys are admitted with no checkout.
     for repository in &mut spec.repositories {
         if repository.repo.0.trim().is_empty() {
             return Err("project repository ref cannot be empty".to_string());

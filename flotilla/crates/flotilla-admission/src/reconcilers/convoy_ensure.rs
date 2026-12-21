@@ -616,12 +616,8 @@ impl EnsurePass<'_> {
             Err(error) => return Err(error.to_string()),
         };
         let mut query = flotilla_store::live_convoys_query();
-        // Add the ensure selector without replacing any inherited live predicates; its convoys
-        // are read through the launch index by their project and the role's launch name.
-        query.fields.insert(format!("metadata.annotations.\"{ENSURED_FROM_ANNOTATION}\""), name.into());
-        query.labels = role_labels(&ensure)?;
         query.include_replicas = matches!(scope, EnsureConvoyScope::IncludingReplicas);
-        let rows = self.reads.convoys.query(namespace, &query).await.map_err(|error| error.to_string())?;
+        let rows = ensured_rows(&*self.reads.convoys, namespace, &ensure, query).await?;
         // Two homes' launches may share a name (#4861): an ended one read with a live namesake's
         // index entry is no open convoy.
         Ok(rows.into_iter().filter(|row| !ended(&row.object)).collect())
@@ -671,6 +667,51 @@ impl EnsurePass<'_> {
         let rolled = self.reads.convoys.get(namespace, &convoy.metadata.name).await.map_err(|error| error.to_string())?;
         self.observe_ensure_config_drift(namespace, &ensure, &rolled).await?;
         Ok(format!("ConvoyEnsure/{name} relaunched convoy {} in place as launch {}: {changes}", convoy.metadata.name, launches.join(", ")))
+    }
+
+    /// Adopts the open ad hoc convoy homed here at `ensure`'s address, its project and role, as the
+    /// role's convoy (#4958): admission is prepared from the declaration and written under the
+    /// convoy's own name, as a roll is, so it carries the ensure and its provenance from then on
+    /// and its crew is relaunched under it. None when no such convoy is open here.
+    async fn adopt_ad_hoc_convoy(&self, namespace: &str, ensure: &ResourceObject<ConvoyEnsure>) -> Result<Option<String>, String> {
+        let query = StoreQuery {
+            labels: BTreeMap::from([
+                (flotilla_resources::labels::PROJECT_LABEL.to_owned(), ensure.spec.project_ref.clone()),
+                (flotilla_resources::labels::ROLE_LABEL.to_owned(), ensure.spec.role.clone()),
+            ]),
+            include_replicas: false,
+            ..flotilla_store::live_convoys_query()
+        };
+        let rows = self.reads.convoys.query(namespace, &query).await.map_err(|error| error.to_string())?;
+        let Some(convoy) = rows
+            .into_iter()
+            .map(|source| source.object)
+            .filter(|convoy| {
+                !ended(convoy)
+                    && !flotilla_resources::convoy::reconcile::is_standing(convoy)
+                    && convoy.spec.project_ref == ensure.spec.project_ref
+                    && convoy.spec.role == ensure.spec.role
+            })
+            .min_by_key(|convoy| (convoy.metadata.creation_timestamp, convoy.metadata.name.clone()))
+        else {
+            return Ok(None);
+        };
+        let name = &ensure.metadata.name;
+        if let Some(refused) = self.declaration_refused(namespace, ensure).await? {
+            return Err(format!("ConvoyEnsure/{name} cannot adopt convoy {}: {refused}", convoy.metadata.name));
+        }
+        let (ensure, admission) = self.admission.prepare(namespace, ensure).await?;
+        let annotations = ensured_annotations(&ensure)?;
+        let reason = format!("adopted by ConvoyEnsure/{name}");
+        let launches = self
+            .written
+            .collecting(self.admission.roll(namespace, &ensure, &convoy.metadata.name, admission, annotations, &reason))
+            .await?;
+        self.reads.reached.at_least(&self.written.tokens()).await;
+        let adopted = self.reads.convoys.get(namespace, &convoy.metadata.name).await.map_err(|error| error.to_string())?;
+        self.observe_ensure_config_drift(namespace, &ensure, &adopted).await?;
+        tracing::info!(ensure = %name, convoy = %convoy.metadata.name, "standing role adopted its ad hoc convoy");
+        Ok(Some(format!("ConvoyEnsure/{name} adopted convoy {} as launch {}", convoy.metadata.name, launches.join(", "))))
     }
 
     /// Fingerprint the named resources consulted by standing-convoy admission.
@@ -777,6 +818,14 @@ impl EnsurePass<'_> {
         if !self.active_ensured_convoys(namespace, &ensure.metadata.name, EnsureConvoyScope::IncludingReplicas).await?.is_empty() {
             debug!(ensure = %ensure.metadata.name, "standing role held by an open convoy at another home");
             return Ok(None);
+        }
+
+        // An ad hoc convoy at this address (its project and role) becomes the role's convoy:
+        // declaring the ensure promotes it to standing rather than admitting another (#4958).
+        if convoy.is_none() {
+            if let Some(adopted) = self.adopt_ad_hoc_convoy(namespace, ensure).await? {
+                return Ok(Some(adopted));
+            }
         }
 
         let retry_key = (namespace.to_string(), ensure.metadata.name.clone());
@@ -1185,28 +1234,43 @@ async fn role_convoy(
     ensure: &ResourceObject<ConvoyEnsure>,
     everywhere: bool,
 ) -> Result<Option<ResourceObject<ResourceConvoy>>, String> {
-    convoys
-        .query(
-            namespace,
-            &StoreQuery {
-                fields: BTreeMap::from([(format!("metadata.annotations.\"{ENSURED_FROM_ANNOTATION}\""), ensure.metadata.name.clone())]),
-                labels: role_labels(ensure)?,
-                include_replicas: everywhere,
-                ..Default::default()
-            },
-        )
-        .await
-        .map(|rows| rows.into_iter().map(|source| source.object).max_by_key(|convoy| (!ended(convoy), convoy.spec.generation)))
-        .map_err(|error| error.to_string())
+    let query = StoreQuery { include_replicas: everywhere, ..Default::default() };
+    let rows = ensured_rows(convoys, namespace, ensure, query).await?;
+    Ok(rows.into_iter().map(|source| source.object).max_by_key(|convoy| (!ended(convoy), convoy.spec.generation)))
 }
 
-/// The labels `ensure`'s convoys hold: its project, and its role's launch name, which the launch
-/// index reads them by.
-fn role_labels(ensure: &ResourceObject<ConvoyEnsure>) -> Result<BTreeMap<String, String>, String> {
-    Ok(BTreeMap::from([
-        (flotilla_resources::labels::PROJECT_LABEL.to_owned(), ensure.spec.project_ref.clone()),
-        (flotilla_resources::labels::LAUNCH_OF_LABEL.to_owned(), standing_name(&ensure.spec.project_ref, &ensure.spec.role)?),
-    ]))
+/// The rows of role `ensure`'s convoys that `base` selects. Those the role admitted are launches
+/// of its standing name, read through the launch index by their project and that name. One it
+/// adopted (#4958) keeps the launch name it was admitted under: it is read, while open, through
+/// the role index of open launches by its project and role. The ensure annotation tells both
+/// apart from an ad hoc convoy of the role. A role keeps one open convoy, so the second read is
+/// made only when no launch of its standing name is open.
+async fn ensured_rows(
+    convoys: &dyn KindQueried<ResourceConvoy>,
+    namespace: &str,
+    ensure: &ResourceObject<ConvoyEnsure>,
+    base: StoreQuery,
+) -> Result<Vec<ReadResourceObject<ResourceConvoy>>, String> {
+    use flotilla_resources::labels::{LAUNCH_OF_LABEL, PROJECT_LABEL, ROLE_LABEL};
+    let ensured = (format!("metadata.annotations.\"{ENSURED_FROM_ANNOTATION}\""), ensure.metadata.name.clone());
+    let project = ensure.spec.project_ref.clone();
+    let standing = standing_name(&project, &ensure.spec.role)?;
+    // Add the ensure selector without replacing any predicates `base` holds.
+    let mut admitted = base.clone();
+    admitted.fields.insert(ensured.0.clone(), ensured.1.clone());
+    admitted.labels = BTreeMap::from([(PROJECT_LABEL.to_owned(), project.clone()), (LAUNCH_OF_LABEL.to_owned(), standing.clone())]);
+    let mut rows = convoys.query(namespace, &admitted).await.map_err(|error| error.to_string())?;
+    // A role keeps one open convoy (#4957): with one among its launches, it adopted none.
+    if rows.iter().any(|row| !ended(&row.object)) {
+        return Ok(rows);
+    }
+    let mut adopted = flotilla_store::live_convoys_query();
+    adopted.fields.insert(ensured.0, ensured.1);
+    adopted.labels = BTreeMap::from([(PROJECT_LABEL.to_owned(), project), (ROLE_LABEL.to_owned(), ensure.spec.role.clone())]);
+    adopted.include_replicas = base.include_replicas;
+    let other_launch = |row: &ReadResourceObject<ResourceConvoy>| row.object.metadata.labels.get(LAUNCH_OF_LABEL) != Some(&standing);
+    rows.extend(convoys.query(namespace, &adopted).await.map_err(|error| error.to_string())?.into_iter().filter(other_launch));
+    Ok(rows)
 }
 
 /// The role's strike run and decision ([`standing::derive`]) from its running `values`, whether

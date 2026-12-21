@@ -111,6 +111,7 @@ pub(super) async fn authorize(daemon: &InProcessDaemon, request: &mut Request, c
             | CommandAction::QueryCrewCapabilities { .. }
             | CommandAction::QueryMessageContacts { .. }
             | CommandAction::ConvoyAbandon { .. }
+            | CommandAction::ConvoyEnd { .. }
             | CommandAction::ConvoyResume { .. }
             | CommandAction::ConvoyRename { .. }
             | CommandAction::QueryExplainConvoy { .. }
@@ -167,6 +168,7 @@ pub(super) async fn authorize(daemon: &InProcessDaemon, request: &mut Request, c
         | CommandAction::QueryCrewCapabilities { context }
         | CommandAction::QueryMessageContacts { context, .. } => context_scope(daemon, crew, &project, context).await?,
         CommandAction::ConvoyAbandon { namespace, name, .. }
+        | CommandAction::ConvoyEnd { namespace, name, .. }
         | CommandAction::ConvoyResume { namespace, name, .. }
         | CommandAction::ConvoyRename { namespace, name, .. }
         | CommandAction::QueryExplainConvoy { namespace, name } => {

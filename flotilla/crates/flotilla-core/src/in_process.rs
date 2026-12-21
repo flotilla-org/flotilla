@@ -3029,6 +3029,7 @@ impl InProcessDaemon {
             | flotilla_protocol::CommandAction::ConvoyUnlink { namespace, name, .. }
             | flotilla_protocol::CommandAction::ConvoyRename { namespace, name, .. }
             | flotilla_protocol::CommandAction::ConvoyAbandon { namespace, name, .. }
+            | flotilla_protocol::CommandAction::ConvoyEnd { namespace, name, .. }
             | flotilla_protocol::CommandAction::ConvoyRebind { namespace, name, .. }
             | flotilla_protocol::CommandAction::ConvoyResume { namespace, name, .. }
             | flotilla_protocol::CommandAction::ConvoyWithdrawPendingBrief { namespace, name }
@@ -5877,6 +5878,9 @@ impl InProcessDaemon {
             CommandAction::ConvoyAbandon { .. } => {
                 Box::pin(crew.execute_action_convoy_abandon(id, command, caller, dispatching_principal_ref)).await
             }
+            CommandAction::ConvoyEnd { .. } => {
+                Box::pin(crew.execute_action_convoy_end(id, command, caller, dispatching_principal_ref)).await
+            }
             CommandAction::ConvoyWorkForceComplete { .. } => {
                 Box::pin(crew.execute_action_convoy_work_force_complete(id, command, dispatching_principal_ref)).await
             }
@@ -6001,6 +6005,7 @@ impl InProcessDaemon {
             | CommandAction::ConvoyUnlink { .. }
             | CommandAction::ConvoyRename { .. }
             | CommandAction::ConvoyAbandon { .. }
+            | CommandAction::ConvoyEnd { .. }
             | CommandAction::ConvoyWorkForceComplete { .. }
             | CommandAction::ConvoyPromiseVerdict { .. } => return self.accept_crew_action(id, command, caller, dispatching_principal_ref),
             CommandAction::ConvoyStart { .. } => {

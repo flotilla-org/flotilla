@@ -1089,6 +1089,17 @@ pub enum CommandAction {
         name: String,
         reason: String,
     },
+    /// Ends a convoy as delivered (#4958): Landed with disposition `ended`, not Abandoned. An
+    /// operator's end retracts the promises still open, each with the reason; a crew may end
+    /// only its own convoy, and only once nothing it cannot retract is open. Ending an ended
+    /// convoy changes nothing.
+    ConvoyEnd {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        namespace: Option<String>,
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
     /// Close a requester's account binding and open a new one, by pin or
     /// draw; its harness restarts on the new account and continues its conversation (#3907,
     /// #4742).
@@ -1488,6 +1499,7 @@ impl Command {
             CommandAction::ConvoyUnlink { .. } => "Unlinking convoy subject...",
             CommandAction::ConvoyRename { .. } => "Renaming convoy...",
             CommandAction::ConvoyAbandon { .. } => "Abandoning convoy...",
+            CommandAction::ConvoyEnd { .. } => "Ending convoy...",
             CommandAction::ConvoyRebind { .. } => "Rebinding crew account...",
             CommandAction::ConvoyResume { .. } => "Resuming convoy crew...",
             CommandAction::ConvoyWithdrawPendingBrief { .. } => "Withdrawing pending convoy brief...",
