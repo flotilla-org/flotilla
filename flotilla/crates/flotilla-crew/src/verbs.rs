@@ -180,6 +180,11 @@ struct Start {
     account: Option<String>,
     /// Features added to the model draw, comma-separated.
     features: Option<String>,
+    /// What people call the convoy; without one, the brief cut short (#4962).
+    title: Option<String>,
+    /// Which session shapes the draw keeps; without one, the dispatch weights' default.
+    #[param(options("cli", "agent-view", "any"))]
+    surface: Option<String>,
     /// The whole start, as the command's intent (#4967): its issues, change request, branch,
     /// inputs and the rest the parameters above do not say. The parameters given above replace
     /// its fields; its project is the subject and its key the invocation.
@@ -245,6 +250,12 @@ impl Start {
         }
         if self.features.is_some() {
             intent.features = entries(&self.features).map(str::to_owned).collect();
+        }
+        if let Some(title) = given(&self.title) {
+            intent.title = Some(title);
+        }
+        if let Some(surface) = given(&self.surface) {
+            intent.surface = Some(surface);
         }
         Ok(intent)
     }
@@ -377,5 +388,32 @@ mod tests {
         assert!(matches!(answer(Err("the daemon stopped".into())), Err(Failure::Failed(_))));
         let abandoned = CommandValue::ConvoyAbandoned { name: "fix".into() };
         assert_eq!(answer(Ok(abandoned.clone())), Ok(abandoned));
+    }
+
+    fn start(title: Option<&str>, surface: Option<&str>) -> Start {
+        Start {
+            brief: "Talk over the picker".into(),
+            name: None,
+            workflow: None,
+            agent: None,
+            needs: None,
+            placement: None,
+            promises: None,
+            account: None,
+            features: None,
+            title: title.map(Into::into),
+            surface: surface.map(Into::into),
+            intent: None,
+        }
+    }
+
+    // Behaviour: a start's title and surface reach the intent as given; blank ones are left out,
+    // so admission's own defaults apply (#4962).
+    #[test]
+    fn a_starts_title_and_surface_reach_its_intent() {
+        let given = start(Some("Picker chat"), Some("agent-view")).intent("flotilla", "inv-1").expect("an intent");
+        assert_eq!((given.title.as_deref(), given.surface.as_deref()), (Some("Picker chat"), Some("agent-view")));
+        let blank = start(Some("  "), Some("")).intent("flotilla", "inv-2").expect("an intent");
+        assert_eq!((blank.title, blank.surface), (None, None));
     }
 }

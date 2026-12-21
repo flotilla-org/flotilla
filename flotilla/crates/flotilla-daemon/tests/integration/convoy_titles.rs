@@ -109,8 +109,8 @@ async fn fleet_name(fleet: &TestDaemon, role: &str) -> String {
 }
 
 // Behaviour (#4959): an operator renames a stalled convoy through the `convoy.rename` verb after
-// sending its crew a message. The title changes on the convoy and in the convoy table, whose
-// caption is the title; the name, and so the address, stay; repeating the rename is done again;
+// sending its crew a message. The title changes on the convoy, in the convoy table, whose
+// caption is the title, and in the `convoys` subject table's caption column (#4962); the name, and so the address, stay; repeating the rename is done again;
 // the message sent before the rename reaches the crew, which lands.
 #[tokio::test(start_paused = true)]
 async fn a_rename_changes_the_title_everywhere_and_leaves_the_address() {
@@ -149,6 +149,11 @@ async fn a_rename_changes_the_title_everywhere_and_leaves_the_address() {
         .wait_row("the renamed row", "convoy", "", |row| row["launch_of"] == launch_of.as_str() && row["title"] == "Renamed work")
         .await;
     assert_eq!(row["named"], "Renamed work", "the table's caption is the title: {row:?}");
+    fleet
+        .wait_row("the renamed convoys row", "convoys", "", |row| {
+            row["metadata.name"] == name.as_str() && row["spec.title"] == "Renamed work"
+        })
+        .await;
     fleet
         .wait("Landed", |convoy: &ResourceObject<Convoy>| {
             convoy.metadata.name == name && convoy.status.as_ref().is_some_and(|s| s.phase == ConvoyPhase::Landed)

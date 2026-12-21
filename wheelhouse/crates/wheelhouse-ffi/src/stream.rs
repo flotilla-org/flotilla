@@ -54,6 +54,7 @@ pub const WHEELHOUSE_INTENT_REMOVE_ENDED: u32 = 9;
 pub const WHEELHOUSE_INTENT_RENAME_WORKSPACE: u32 = 10;
 pub const WHEELHOUSE_INTENT_SET_WORKSPACE_MOOD: u32 = 11;
 pub const WHEELHOUSE_INTENT_DISMISS_CONVOY: u32 = 12;
+pub const WHEELHOUSE_INTENT_ADOPT_STARTED_CONVOY: u32 = 13;
 
 /// How a level menu item shows: a Show filter, on or off; one of the
 /// level's orders, the chosen one checked; or Reset.
@@ -670,7 +671,8 @@ pub unsafe extern "C" fn wheelhouse_delta_release(d: *mut WheelhouseDelta) {
 /// `project` (its home; empty: none); CLOSE_WORKSPACE `workspace_id` and
 /// `keep`; SET_WORKSPACE_HOME `workspace_id` and either `group` when
 /// `has_group` (it lives there, with no project) or `project` (empty: none,
-/// leaving its group). RENAME_WORKSPACE and SET_WORKSPACE_MOOD read
+/// leaving its group). ADOPT_STARTED_CONVOY reads `workspace_id`, a
+/// picker's that started a convoy. RENAME_WORKSPACE and SET_WORKSPACE_MOOD read
 /// `workspace_id`, and `value`, the name or the mood's theme code name,
 /// when `has_value` (none drops the user's).
 #[repr(C)]
@@ -720,6 +722,7 @@ impl IntentView {
             WHEELHOUSE_INTENT_RENAME_WORKSPACE => {
                 Intent::RenameWorkspace { workspace: self.workspace_id.into(), name: self.optional_value()? }
             }
+            WHEELHOUSE_INTENT_ADOPT_STARTED_CONVOY => Intent::AdoptStartedConvoy { workspace: self.workspace_id.into() },
             WHEELHOUSE_INTENT_SET_WORKSPACE_MOOD => {
                 Intent::SetWorkspaceMood { workspace: self.workspace_id.into(), mood: self.optional_value()? }
             }
@@ -746,24 +749,43 @@ pub unsafe extern "C" fn wheelhouse_apply_intent(
     request_out: *mut u64,
     error_out: *mut *mut c_char,
 ) -> u32 {
-    let result = run(h, error_out, |h| {
-        let intent = intent.as_ref().ok_or("null intent")?.read()?;
-        Ok(match h.sidebar.apply_intent(intent) {
-            IntentReceipt::Accepted { request, effects } => {
-                for effect in effects {
-                    match effect {
-                        HostEffect::RunCommand { argv } => spawn_detached(&argv)?,
-                        other => h.effects.push(other),
-                    }
+    let result = run(h, error_out, |h| Ok(apply(h, intent.as_ref().ok_or("null intent")?.read()?, request_out)));
+    receipt(result, error_out)
+}
+
+/// Applies `intent`: its commands run, its other effects wait for
+/// wheelhouse_effects_take, and its request ID goes to `request_out`.
+pub(crate) unsafe fn apply(h: &mut WheelhouseCore, intent: Intent, request_out: *mut u64) -> Result<(), String> {
+    apply_reporting(h, intent, request_out, |_| {})
+}
+
+/// [`apply`], with its commands' failures handed to `failed` as well.
+pub(crate) unsafe fn apply_reporting(
+    h: &mut WheelhouseCore,
+    intent: Intent,
+    request_out: *mut u64,
+    failed: impl Fn(String) + Clone + Send + 'static,
+) -> Result<(), String> {
+    match h.sidebar.apply_intent(intent) {
+        IntentReceipt::Accepted { request, effects } => {
+            for effect in effects {
+                match effect {
+                    HostEffect::RunCommand { argv } => spawn_reporting(&argv, failed.clone())?,
+                    other => h.effects.push(other),
                 }
-                if let Some(out) = request_out.as_mut() {
-                    *out = request;
-                }
-                Ok(())
             }
-            IntentReceipt::Refused { reason } => Err(reason),
-        })
-    });
+            if let Some(out) = request_out.as_mut() {
+                *out = request;
+            }
+            Ok(())
+        }
+        IntentReceipt::Refused { reason } => Err(reason),
+    }
+}
+
+/// An intent's outcome as WHEELHOUSE_INTENT_*, a refusal's reason in
+/// `error_out`.
+pub(crate) unsafe fn receipt(result: Option<Result<(), String>>, error_out: *mut *mut c_char) -> u32 {
     match result {
         Some(Ok(())) => WHEELHOUSE_INTENT_ACCEPTED,
         Some(Err(reason)) => {

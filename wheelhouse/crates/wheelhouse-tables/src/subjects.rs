@@ -32,6 +32,8 @@ pub const KEY_STATE: &str = "subject.state";
 pub const KEY_BADGES: &str = "card.badges";
 /// The role of the subjects a parent opens as its members.
 const AGENT_ROLE: &str = "agent";
+/// A session's states once its launch has stopped for good.
+const ENDED_STATES: [&str; 2] = ["Ended", "Retired"];
 /// The kind of a change request's address (`…/cr:5`).
 const CHANGE_REQUEST_KIND: &str = "cr";
 /// The kind of an issue's address (`…/issue:7`).
@@ -472,20 +474,57 @@ impl Subjects {
     }
 
     /// The agents among `subject`'s children that open something, in their
-    /// subjects' order: a convoy's sessions, each opened through its own
-    /// Facets (flotilla#4668).
+    /// seats' order: a convoy's sessions, each opened through its own
+    /// Facets (flotilla#4668). A seat is one member however often its crew
+    /// relaunches (flotilla#4957): its current launch, the newest that has
+    /// not ended (flotilla#4962).
     fn members(&self, subject: &Subject) -> Vec<Subject> {
-        let children = (self.children_of.get(subject).into_iter().flatten()).filter_map(|row| self.read_of(*row)?.subject.clone());
-        let members = children.filter(|child| {
-            default_primary_role(&child.kind) == Some(AGENT_ROLE) && self.opens_of.get(child).is_some_and(|rows| !rows.is_empty())
-        });
-        let mut members: Vec<Subject> = distinct(members);
-        members.sort();
-        members
+        let children = (self.children_of.get(subject).into_iter().flatten()).filter_map(|row| self.read_of(*row));
+        let mut current: BTreeMap<&str, (Launch, &Subject)> = BTreeMap::new();
+        for read in children {
+            let Some(child) = &read.subject else { continue };
+            if default_primary_role(&child.kind) != Some(AGENT_ROLE) || !self.opens_of.get(child).is_some_and(|rows| !rows.is_empty()) {
+                continue;
+            }
+            let launch = Launch::of(child, read.state.as_deref());
+            let seat = seat(&child.address);
+            if current.get(seat).is_none_or(|(newest, _)| launch > *newest) {
+                current.insert(seat, (launch, child));
+            }
+        }
+        current.into_values().map(|(_, member)| member.clone()).collect()
     }
 
     fn read_of(&self, (id, key): RowId) -> Option<&Read> {
         self.tables.iter().find(|t| t.id == id)?.read.get(&key)
+    }
+}
+
+/// A member's seat: its address without the launch that fills it, so a
+/// session's is its role's in its convoy (`…/convoy:c1/role:coder`), which
+/// each relaunch's new session fills in turn.
+pub(crate) fn seat(address: &str) -> &str {
+    match address.rsplit_once('/') {
+        Some((seat, last)) if last.starts_with("session:") => seat,
+        _ => address,
+    }
+}
+
+/// How current a launch filling a seat is: one still running before an
+/// ended one, then the later launch (`<session>#<n>`), then the later name.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Launch<'a> {
+    running: bool,
+    number: u64,
+    address: &'a str,
+}
+
+impl<'a> Launch<'a> {
+    fn of(member: &'a Subject, state: Option<&str>) -> Self {
+        let name = member.address.rsplit_once("/session:").map_or("", |(_, name)| name);
+        let number = decoded(name).and_then(|name| name.rsplit_once('#')?.1.parse().ok()).unwrap_or(0);
+        let running = !state.is_some_and(|state| ENDED_STATES.iter().any(|ended| state.eq_ignore_ascii_case(ended)));
+        Launch { running, number, address: &member.address }
     }
 }
 
