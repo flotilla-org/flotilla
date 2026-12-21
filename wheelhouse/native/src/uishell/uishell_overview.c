@@ -498,17 +498,45 @@ uishell_overview_activate_item(UIShell_SidebarState *state, UIShell_ControlledSp
   return ok;
 }
 
+typedef struct UIShell_OverviewMarks
+{
+  WheelhouseOverviewRect *rects;
+  WheelhouseOverviewCursor *keys;
+  U64 count;
+  B32 accepted;
+} UIShell_OverviewMarks;
+
+#if WH_PRISM
+internal UIShell_OverviewMarks
+wh_marks(Arena *a,U64 capacity)
+{
+  UIShell_OverviewMarks m={0};
+  m.rects=push_array_no_zero(a,WheelhouseOverviewRect,capacity);
+  m.keys=push_array_no_zero(a,WheelhouseOverviewCursor,capacity);
+  return m;
+}
+
+internal void
+wh_mark(UIShell_OverviewMarks *m,Vec2F32 size,Rng2F32 box,U64 group,U64 cluster,U64 item)
+{
+  m->keys[m->count]=(WheelhouseOverviewCursor){group,cluster,item,1};
+  m->rects[m->count++]=(WheelhouseOverviewRect){Max(0,box.x0/size.x),Max(0,box.y0/size.y),
+                                                Min(1,box.x1/size.x),Min(1,box.y1/size.y)};
+}
+#endif
+
 // The overview owns ordinary navigation only while its canvas is available.
 // Retain an occurrence key across draws, never an index into a borrowed frame.
 internal U64
 uishell_overview_keyboard(RD_WindowState *ws, UIShell_Overview *o, UIShell_OverviewMove *move,
-                          WheelhouseOverviewRect *projected)
+                          WheelhouseOverviewRect *projected, UIShell_OverviewMarks *marks)
 {
   UIShell_SidebarState *state = o->state;
   WheelhouseOverviewCursor *cursor = &state->overview_cursor;
   WheelhouseOverviewFrame *f = o->frame;
   Vec2F32 size = dim_2f32(o->region);
-  if(!f->tile_count || size.x<=0 || size.y<=0 || f->mode==WHEELHOUSE_OVERVIEW_WORKSPACE ||
+  U64 count=marks ? marks->count : f->tile_count;
+  if(!count || size.x<=0 || size.y<=0 || f->mode==WHEELHOUSE_OVERVIEW_WORKSPACE ||
      ws->query_is_active || ws->menu_bar_focused || rd_state->popup_active || ui_any_ctx_menu_is_open() ||
      state->rename_node || state->make_key || state->confirm_delete
 #if WH_PRISM
@@ -519,7 +547,7 @@ uishell_overview_keyboard(RD_WindowState *ws, UIShell_Overview *o, UIShell_Overv
     cursor->active = 0;
     return max_U64;
   }
-  WheelhouseOverviewRect *targets = projected;
+  WheelhouseOverviewRect *targets = marks ? marks->rects : projected;
   U64 index = max_U64;
   // Avoid a target pass on idle frames until a keyboard cursor is visible.
   UI_Event *event = 0;
@@ -554,17 +582,27 @@ uishell_overview_keyboard(RD_WindowState *ws, UIShell_Overview *o, UIShell_Overv
         targets[i]=(WheelhouseOverviewRect){Max(0,r.x0/size.x),Max(0,r.y0/size.y),Min(1,r.x1/size.x),Min(1,r.y1/size.y)};
       }
     }
-    index=wheelhouse_overview_focus(f,targets,f->tile_count,cursor,size.x/size.y,dx,dy);
-    if(last || index>=f->tile_count) {break;}
+    index=marks ? wheelhouse_overview_mark_focus(marks->keys,targets,count,cursor,size.x/size.y,dx,dy)
+                : wheelhouse_overview_focus(f,targets,count,cursor,size.x/size.y,dx,dy);
+    if(last || index>=count) {break;}
     ui_eat_event(event);
     rd_request_frame();
 #if WH_PRISM
-    if(state->prism_trace)
+    if(state->prism_trace && marks)
+      fprintf(stderr,"Overview mark dx=%d dy=%d accept=%d group=%llu cluster=%llu item=%llu\n",dx,dy,accept,
+              (unsigned long long)cursor->group,(unsigned long long)cursor->cluster,(unsigned long long)cursor->item);
+    else if(state->prism_trace)
       fprintf(stderr,"Overview key dx=%d dy=%d accept=%d item=%llu index=%llu\n",dx,dy,accept,
               (unsigned long long)cursor->item,(unsigned long long)index);
 #endif
     if(accept)
     {
+      if(marks)
+      {
+        marks->accepted=1;
+        cursor->active=0;
+        return index;
+      }
       move->activates=1;
       move->activate_item=cursor->item;
       move->keyboard_workspace=uishell_workspace_cfg_id_from_id(uishell_workspace_id_from_core(f->tiles[index].workspace_id));
@@ -572,7 +610,7 @@ uishell_overview_keyboard(RD_WindowState *ws, UIShell_Overview *o, UIShell_Overv
       return max_U64;
     }
   }
-  if(index<f->tile_count)
+  if(index<count)
   {
     WheelhouseOverviewRect r=targets[index];
     Rng2F32 rect=r2f32p(r.x0*size.x,r.y0*size.y,r.x1*size.x,r.y1*size.y);
@@ -695,7 +733,7 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
       {
         U32 world=wh_world_mode(o);
         if(!world){wheelhouse_spatial_reset(o->state->core);}
-        if(world){summary=wh_world_ui(o,scene_box,&move,world);}
+        if(world){summary=wh_world_ui(ws,o,scene_box,&move,world);}
         if(!summary)
         {
           U32 lens=wh_document_lens(o,fitted);
@@ -708,14 +746,14 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
           }
           spatial=lens!=0;
           if(spatial){wh_lens_frame(o);}
-          if(!spatial && !fitted){summary=wh_summary(o,&move);}
+          if(!spatial && !fitted){summary=wh_summary(ws,o,&move);}
         }
       }
       else {o->state->lens_mode=0;}
     }
     else {spatial=interactive && wh_lens_switch(o,(side ? side_rect.x0 : switch_rects[0].x0)-switch_gap);}
     if(!summary){uishell_prism_layer(o, scene_box);}
-    if(summary){spatial=1;o->state->overview_cursor.active=0;}
+    if(summary){spatial=1;}
     else if(spatial)
     {
       wh_spatial_ui(ws,o,scene_box,&move);
@@ -725,7 +763,7 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
 #endif
     if(!spatial)
     {
-    U64 focus_index=uishell_overview_keyboard(ws,o,&move,0);
+    U64 focus_index=uishell_overview_keyboard(ws,o,&move,0,0);
     //- rows too long for the region: dragging one, between its tiles or
     // on them, slides it. A row lies under its tiles and takes input after
     // them, so a press on a tile is the tile's.

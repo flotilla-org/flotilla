@@ -258,7 +258,7 @@ wh_measure(Arena *a,F64 v)
 }
 
 internal B32
-wh_summary(UIShell_Overview *o,UIShell_OverviewMove *move)
+wh_summary(RD_WindowState *ws,UIShell_Overview *o,UIShell_OverviewMove *move)
 {
   B32 table=wh_style_is(o->style.top,"table"),scatter=wh_style_is(o->style.top,"scatter");
   B32 bubbles=wh_style_is(o->style.top,"bubbles");
@@ -285,6 +285,8 @@ wh_summary(UIShell_Overview *o,UIShell_OverviewMove *move)
       UI_TagF("weak") ui_label(str8_cstring(titles[j]));
     }
   }
+  UIShell_OverviewMarks nav=wh_marks(a,f->group_count);
+  U64 selected=max_U64;
   for(U64 i=0;i<f->group_count;i++)
   {
     const WheelhouseOverviewGroup *g=f->groups+i;
@@ -293,7 +295,9 @@ wh_summary(UIShell_Overview *o,UIShell_OverviewMove *move)
     if(table)
     {
       F32 height=marks[i].extent,y=marks[i].y;
-      ui_set_next_rect(r2f32p(16,y,dim.x-16,y+height-2));
+      Rng2F32 box=r2f32p(16,y,dim.x-16,y+height-2);
+      wh_mark(&nav,dim,box,g->group_id,0,0);
+      ui_set_next_rect(box);
       UI_Signal sig=ui_buttonf("###index_%I64u",i);
       UI_Parent(sig.box)
       {
@@ -304,12 +308,14 @@ wh_summary(UIShell_Overview *o,UIShell_OverviewMove *move)
           ui_label(values[j]);
         }
       }
-      if(ui_clicked(sig)){if(o->inspector){wh_pick_group(o->state,g->group_id);}else{move->zooms=1;move->zoom_group=i;}}
+      if(ui_clicked(sig)){selected=i;}
     }
     else
     {
       F32 size=marks[i].extent,x=marks[i].x,y=marks[i].y;
-      ui_set_next_rect(r2f32p(x-size/2,y-size/2,x+size/2,y+size/2));
+      Rng2F32 box=r2f32p(x-size/2,y-size/2,x+size/2,y+size/2);
+      wh_mark(&nav,dim,box,g->group_id,0,0);
+      ui_set_next_rect(box);
       UI_Signal sig={0};
       UI_CornerRadius(size/2) UI_TextAlignment(UI_TextAlign_Center) UI_BackgroundColor(uishell_sidebar_selection_fill(1))
         sig=ui_buttonf("%I64u###plot_%I64u",(U64)g->count,i);
@@ -320,8 +326,15 @@ wh_summary(UIShell_Overview *o,UIShell_OverviewMove *move)
         ui_set_next_rect(r2f32p(x-84,y+size/2+24,x+84,y+size/2+47));
         UI_TextAlignment(UI_TextAlign_Center) UI_TagF("weak") ui_labelf("%S  /  %S",wh_measure(a,p.x),wh_measure(a,p.y));
       }
-      if(ui_clicked(sig)){if(o->inspector){wh_pick_group(o->state,g->group_id);}else{move->zooms=1;move->zoom_group=i;}}
+      if(ui_clicked(sig)){selected=i;}
     }
+  }
+  U64 focused=uishell_overview_keyboard(ws,o,move,0,&nav);
+  if(nav.accepted){selected=focused;}
+  if(selected<f->group_count)
+  {
+    if(o->inspector){wh_pick_group(o->state,f->groups[selected].group_id);}
+    else{move->zooms=1;move->zoom_group=selected;}
   }
   return 1;
 }

@@ -59,7 +59,7 @@ wh_world_label_place(Vec2F32 dim,Vec2F32 anchor,F32 width,B32 item,Rng2F32 *used
 }
 
 internal B32
-wh_world_ui(UIShell_Overview *o,UI_Box *scene,UIShell_OverviewMove *move,U32 mode)
+wh_world_ui(RD_WindowState *ws,UIShell_Overview *o,UI_Box *scene,UIShell_OverviewMove *move,U32 mode)
 {
   UIShell_SidebarState *s=o->state;
   WheelhouseOverviewFrame *f=o->frame;
@@ -97,7 +97,7 @@ wh_world_ui(UIShell_Overview *o,UI_Box *scene,UIShell_OverviewMove *move,U32 mod
     if(s->prism_trace){fprintf(stderr,"World mode=%u placements=%llu focus=%.3f yaw=%.3f zoom=%.3f result=%d\n",mode,n,pose.focus,pose.yaw,pose.zoom,result);}
   }
   if(result==1 || result==3){rd_request_frame();}
-  if(!s->world_image_mode){return 1;}
+  if(!s->world_image_mode){s->overview_cursor.active=0;return 1;}
   UIShell_PrismDraw *draw=push_array(a,UIShell_PrismDraw,1);
   draw->image=s->prism_image;
   draw->local=r2f32p(0,0,dim.x,dim.y);
@@ -114,6 +114,7 @@ wh_world_ui(UIShell_Overview *o,UI_Box *scene,UIShell_OverviewMove *move,U32 mod
   B32 current=wh_world_current(s->prism,inputs.revision,mode);
   B32 hit=current && wh_world_hit(s->prism,mouse.x/dim.x,mouse.y/dim.y,&hover);
   Rng2F32 *used=push_array(a,Rng2F32,total+n);
+  UIShell_OverviewMarks nav=wh_marks(a,total+n);
   U64 labels=0;
   for(U64 i=0;current;i++)
   {
@@ -143,6 +144,7 @@ wh_world_ui(UIShell_Overview *o,UI_Box *scene,UIShell_OverviewMove *move,U32 mod
     if(y<72 || y>dim.y-28 || !wh_world_visible(s->prism,i)){continue;}
     F32 w=Clamp(60.f,fnt_dim_from_tag_size_string(ui_top_font(),ui_top_font_size(),0,0,text).x+20.f,200.f);
     if(labels>=total+n || !wh_world_label_place(dim,v2f32(x,y),w,!!t.item,used,labels)){continue;}
+    wh_mark(&nav,dim,used[labels],t.group,t.cluster,t.item);
     labels++;
     UI_Signal label={0};
     UI_TextAlignment(UI_TextAlign_Center) UI_CornerRadius(5)
@@ -153,6 +155,14 @@ wh_world_ui(UIShell_Overview *o,UI_Box *scene,UIShell_OverviewMove *move,U32 mod
       if(s->prism_trace){fprintf(stderr,"World label group=%llu cluster=%llu item=%llu\n",t.group,t.cluster,t.item);}
       wh_world_activate(o,move,t);
     }
+  }
+  U64 focused=uishell_overview_keyboard(ws,o,move,0,&nav);
+  if(focused<nav.count)
+  {
+    WheelhouseOverviewCursor key=nav.keys[focused];
+    hover=(WH_WorldTarget){key.group,key.cluster,key.item,0,0};
+    hit=1;
+    if(nav.accepted){wh_world_activate(o,move,hover);}
   }
   if(hit && !fitted)
   {

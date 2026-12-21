@@ -235,3 +235,40 @@ fn projected_workspace_targets_allocate_nothing_during_motion() {
         wheelhouse_destroy(h);
     }
 }
+
+#[test]
+fn mark_focus_tracks_occurrences_without_allocations() {
+    let left = WheelhouseOverviewRect { x0: 0.1, y0: 0.4, x1: 0.3, y1: 0.6 };
+    let right = WheelhouseOverviewRect { x0: 0.6, x1: 0.7, ..left };
+    let a = WheelhouseOverviewCursor { group: 4, cluster: 2, item: 7, active: 1 };
+    let b = WheelhouseOverviewCursor { cluster: 5, ..a };
+    let mut cursor = WheelhouseOverviewCursor::default();
+    let mut step = |keys: [WheelhouseOverviewCursor; 2], dx| unsafe {
+        wheelhouse_overview_mark_focus(keys.as_ptr(), [left, right].as_ptr(), 2, &mut cursor, 1.6, dx, 0)
+    };
+    assert_eq!(step([a, b], 0), usize::MAX);
+    assert_eq!(step([a, b], 1), 1);
+    assert_eq!(step([b, a], 0), 0);
+    assert_eq!(step([b, a], 1), 1);
+    assert_eq!(step([b, WheelhouseOverviewCursor { group: 8, ..a }], 0), usize::MAX);
+    assert_eq!(step([a, b], 1), 1);
+    for moving in [false, true] {
+        assert_eq!(
+            allocations(|| {
+                for i in 0..1000 {
+                    let dx = if moving {
+                        if i % 2 == 0 {
+                            -1
+                        } else {
+                            1
+                        }
+                    } else {
+                        0
+                    };
+                    assert_ne!(step([a, b], dx), usize::MAX);
+                }
+            }),
+            0
+        );
+    }
+}

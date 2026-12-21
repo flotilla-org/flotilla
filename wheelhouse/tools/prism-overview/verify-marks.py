@@ -1,0 +1,78 @@
+"""Drive the signed overview from summary groups to projected labels and workspaces."""
+import argparse
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+WORLDS = ('3D Scatter', 'Islands')
+EVENTS = ('120 k 1 0 0;130 k 0 1 0;150 k 1 0 0;192 k 0 0 0;'
+          '380 k 1 0 0;390 k 0 1 0;400 k 0 0 0;432 k 1 0 0;442 k 0 0 0')
+
+
+def audit(run, idle):
+    log = (run / 'output.log').read_text()
+    world = run.name in WORLDS
+    if 'panicked' in log or 'Invalid Wheelhouse' in log or 'applied=0' in log:
+        raise ValueError(f'Bad native replay in {run}')
+    # Summary-only frames can precede creation of the Prism renderer and its trace.
+    marks = [tuple(map(int, m)) for m in re.findall(
+        r'^Overview mark dx=(-?\d+) dy=(-?\d+) accept=(\d+) group=(\d+) cluster=(\d+) item=(\d+)$', log, re.M)]
+    accepts = [i for i, row in enumerate(marks) if row[2]]
+    if len(accepts) != 1 + world or any(not i or marks[i][3:] != marks[i-1][3:] for i in accepts):
+        raise ValueError(f'Incorrect or stale activation in {run}: {marks}')
+    _, _, _, group, branch, item = marks[accepts[0]]
+    if branch or item:
+        raise ValueError(f'Expected a group in {run}')
+    if world:
+        _, _, _, parent, child, _ = marks[accepts[1]]
+        if parent != group or not child or 'focus=1.000' not in log:
+            raise ValueError(f'Missing descent in {run}')
+    elif 'Overview key opened=1' not in log:
+        raise ValueError(f'Failed to open the chosen workspace in {run}')
+
+    def pixels(folder):
+        data = (folder / 'phase-1.ppm').read_bytes()
+        header = b'P6\n1540 980\n255\n'
+        if not data.startswith(header) or len(data) != len(header) + 1540*980*3:
+            raise ValueError(f'Unexpected frame in {folder}')
+        return data[len(header):]
+
+    delta = {divmod(i // 3, 1540) for i, (a, b) in enumerate(zip(pixels(run), pixels(idle))) if a != b}
+    if world:
+        # World focus also shows the same numeric readout as pointer hover.
+        if not any(y >= 932 for y, _ in delta):
+            raise ValueError(f'Missing group details in {run}')
+        delta = {(y, x) for y, x in delta if y < 932}
+    if not delta:
+        raise ValueError(f'Missing keyboard ring in {run}')
+    ys, xs = zip(*delta)
+    l, t, r, b = min(xs), min(ys), max(xs), max(ys)
+    if min(r-l, b-t) < 6 or any(min(x-l, r-x, y-t, b-y) > 2 for y, x in delta):
+        raise ValueError(f'Pixels outside ring in {run}')
+    print(run.name, 'outline', l, t, r, b, 'entered', group)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('root', type=Path)
+    parser.add_argument('--reference', type=Path)
+    parser.add_argument('--audit', action='store_true')
+    args = parser.parse_args()
+    if not args.audit:
+        subprocess.run(['codesign', '--verify', 'build/wheelhouse'], check=True)
+    for name in ('Index', 'Bubbles', 'Cost vs revenue', *WORLDS):
+        run, idle = args.root / name, (args.reference or args.root / 'idle') / name
+        if not args.audit:
+            for folder, events in [(idle, ''), (run, EVENTS)]:
+                if folder == idle and args.reference:
+                    continue
+                subprocess.run([sys.executable, Path(__file__).with_name('demo.py'), folder,
+                                '--check-reference', '--world', name],
+                               env=dict(os.environ, WH_SPATIAL_INPUT=events), check=True)
+        audit(run, idle)
+
+
+if __name__ == '__main__':
+    main()

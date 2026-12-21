@@ -4062,6 +4062,16 @@ size_t wheelhouse_overview_focus(const WheelhouseOverviewFrame *frame,
                                  int32_t dx,
                                  int32_t dy);
 
+// Navigate displayed labels or group marks. Both borrowed arrays hold
+// count entries in the same order. No entry is implicitly selected.
+size_t wheelhouse_overview_mark_focus(const WheelhouseOverviewCursor *keys,
+                                      const WheelhouseOverviewRect *targets,
+                                      size_t count,
+                                      WheelhouseOverviewCursor *cursor,
+                                      double aspect,
+                                      int32_t dx,
+                                      int32_t dy);
+
 // Open UTF-8 markdown under 4 GiB; free it with wheelhouse_rich_text_free.
 // NULL with an error on invalid input (a NULL pointer with a length, or 4
 // GiB or more) or if parsing panicked.

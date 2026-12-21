@@ -314,7 +314,7 @@ wh_spatial_ui(RD_WindowState *ws, UIShell_Overview *o, UI_Box *scene, UIShell_Ov
     targets=push_array_no_zero(arena,WheelhouseOverviewRect,f->tile_count);
     if(!wheelhouse_panel_targets(f,&o->projection,d->patches,targets,f->tile_count)) {targets=0;}
   }
-  U64 focus_index=targets ? uishell_overview_keyboard(ws,o,move,targets) : max_U64;
+  U64 focus_index=targets ? uishell_overview_keyboard(ws,o,move,targets,0) : max_U64;
   B32 has_item=0;
   U64 item=0;
   for(U64 i=0;i<f->tile_count;i++)

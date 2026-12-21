@@ -1531,16 +1531,10 @@ pub unsafe extern "C" fn wheelhouse_overview_focus(
     dx: i32,
     dy: i32,
 ) -> usize {
-    use wheelhouse_core::overview::navigation::directional_focus;
     let Some(owned) = frame.cast::<Owned<WheelhouseOverviewFrame, FrameKeep>>().as_ref() else { return NONE };
     let Some(cursor) = cursor.as_mut() else { return NONE };
     let (tiles, groups, _, clusters) = &owned.keep;
-    if targets.is_null()
-        || count != tiles.len()
-        || !aspect.is_finite()
-        || aspect <= 0.
-        || dx.unsigned_abs().saturating_add(dy.unsigned_abs()) > 1
-    {
+    if count != tiles.len() || targets.is_null() {
         *cursor = Default::default();
         return NONE;
     }
@@ -1553,15 +1547,54 @@ pub unsafe extern "C" fn wheelhouse_overview_focus(
             .map_or(u64::MAX, |c| c.cluster_id);
         WheelhouseOverviewCursor { group, cluster, item: t.item_id, active: 1 }
     };
-    let visible = std::slice::from_raw_parts(targets, count).iter().enumerate().filter_map(|(i, r)| {
+    let bounds = std::slice::from_raw_parts(targets, count);
+    resolve_focus(bounds, cursor, aspect, [dx, dy], key, |i| tiles[i].current != 0)
+}
+
+/// Navigate displayed labels or group marks. Both borrowed arrays hold
+/// count entries in the same order. No entry is implicitly selected.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_overview_mark_focus(
+    keys: *const WheelhouseOverviewCursor,
+    targets: *const WheelhouseOverviewRect,
+    count: usize,
+    cursor: *mut WheelhouseOverviewCursor,
+    aspect: f64,
+    dx: i32,
+    dy: i32,
+) -> usize {
+    let Some(cursor) = cursor.as_mut() else { return NONE };
+    if keys.is_null() || targets.is_null() || count == 0 {
+        *cursor = Default::default();
+        return NONE;
+    }
+    let keys = std::slice::from_raw_parts(keys, count);
+    let bounds = std::slice::from_raw_parts(targets, count);
+    resolve_focus(bounds, cursor, aspect, [dx, dy], |i| WheelhouseOverviewCursor { active: 1, ..keys[i] }, |_| false)
+}
+
+fn resolve_focus(
+    bounds: &[WheelhouseOverviewRect],
+    cursor: &mut WheelhouseOverviewCursor,
+    aspect: f64,
+    [dx, dy]: [i32; 2],
+    key: impl Fn(usize) -> WheelhouseOverviewCursor,
+    is_current: impl Fn(usize) -> bool,
+) -> usize {
+    use wheelhouse_core::overview::navigation::directional_focus;
+    if !aspect.is_finite() || aspect <= 0. || dx.unsigned_abs().saturating_add(dy.unsigned_abs()) > 1 {
+        *cursor = Default::default();
+        return NONE;
+    }
+    let visible = bounds.iter().enumerate().filter_map(|(i, r)| {
         (r.x0 >= 0. && r.y0 >= 0. && r.x1 <= 1. && r.y1 <= 1. && r.x1 > r.x0 && r.y1 > r.y0)
             .then_some((i, [(r.x0 + r.x1) * aspect * 0.5, (r.y0 + r.y1) * 0.5]))
     });
-    let previous = visible.clone().find(|(i, _)| tiles[*i].item_id == cursor.item && key(*i) == *cursor);
+    let previous = visible.clone().find(|(i, _)| cursor.active != 0 && key(*i) == *cursor);
     let result = if dx == 0 && dy == 0 {
         previous.map(|(i, _)| i)
     } else {
-        let current = previous.or_else(|| visible.clone().find(|(i, _)| tiles[*i].current != 0));
+        let current = previous.or_else(|| visible.clone().find(|(i, _)| is_current(*i)));
         if let Some((i, p)) = current {
             directional_focus(p, [dx, dy], visible).or(Some(i))
         } else {
