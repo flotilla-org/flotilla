@@ -83,8 +83,9 @@ input authority. See [Cleat's output admission rules](cleat/docs/output-cycle-ad
 
 The [Tide experiments](wheelhouse/docs/design/overview-stack.md#p6--tide-on-the-stacked-wheelhouse-host)
 use a trusted launcher and disposable workspaces. It knows the slots,
-passes descriptors and controls grants. Reverse hosting and independent
-terminal exports have been tried separately. A normal session cannot yet
+passes descriptors and controls grants. The [local session trial](wheelhouse/docs/design/overview-stack.md#tide-startup-and-display-ownership)
+now exercises both startup orders, fan-out, revocation and a fresh grant
+after restart. Its return reader still runs in the launcher. A normal session cannot yet
 perform the following exchange unaided.
 
 ```mermaid

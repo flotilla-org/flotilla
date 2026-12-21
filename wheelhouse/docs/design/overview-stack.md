@@ -156,6 +156,56 @@ python3 tools/prism-overview/verify-resize.py "$(mktemp -d)"
 cargo test --locked -p prism-overview --lib one_projection -- --ignored
 ```
 
+### Tide startup and display ownership
+
+The [session trial](../../tools/prism-overview/verify-session.py) runs both
+startup orders with two real Cleat terminals in a private dashboard,
+a signed Wheelhouse with the experimental publisher, a Jackstay receiver
+and the Tide renderer. Each launch uses fresh local processes. The launcher's
+[route table](../../tools/prism-overview/session_routes.py) owns grants.
+A name resolves the current output. A binding refers to that exact
+incarnation. A grant connects two outputs, independent of how many
+placements request frames through it.
+
+| Operation | Required observation |
+|---|---|
+| Start either process first | The missing offer resolves to nothing. Publishing and approving offers starts zero terminal subscriptions. |
+| Propose camera → tab → camera | Reject the whole batch before opening a source. Reject the closing edge separately after the return reader attaches. |
+| Demand 1, then 4, then 1 Hz | A single native subscription delivers widths 199 → 398 → 199. The lower demand survives removing the faster observer. |
+| Attach another camera reader | Same JPEG and upload counts. Withdrawing it leaves the first reader live. |
+| Withdraw Petrel | The boat monitor and upper panel equal their blank references. The lower panel retains Tern with no extra upload. |
+| Close and reopen the return reader | Tern continues delivering. A new terminal command updates just the lower panel. |
+| Replace Wheelhouse under the same names | Both placements remain blank before a fresh grant. Stale handles fail. The new Tern image matches its initial reference. |
+
+The [pixel check](../../tools/prism-overview/verify-displays.swift) reads
+display interiors at the fixed 960 × 540 panel pose. The harness compares
+full-image digests and upload counts across launch orders. Run the
+[full verifier](../../tools/prism-overview/verify-tide.sh) from the monorepo
+root with the Orbit repository path as its single argument. It uses
+`8e233ba`'s publication delta and `c322284`'s Tide sources. The bridge
+build uses a detached `2a103f7` workspace because its launcher pins
+Cargo.toml as well as Jackstay. At `fc69f69` only the manifest differed
+for those paths. Source pin checks remain active.
+
+The signed `fc69f69` host plus the isolated publisher passed 105 ingress
+tests. The first launch stopped at the bridge manifest check. After
+isolating its pinned workspace the run resumed at that build step.
+Reference and shared Prism matched all 56 earlier images and the six
+handoffs. The eight extra captures per launch order and both upload
+counters also matched across startup order and renderer. Both displays
+of the first source cleared while the third continued to update.
+The signed app used disposable scripted workspaces only.
+
+**Scope.** The trial trusts a local launcher with inherited descriptors
+and scripted data. Terminal previews use v3. Return readers fetch local
+JPEGs independently. The tab is a dependency endpoint in the coordinator,
+not a native Wheelhouse tab rendering Tide. The coordinator has no
+public listener. Its object references do not authenticate another
+process. Peer discovery outside the launcher, normal-session consent,
+identity resolution across aliases, concurrent rebinds, remote operation
+and an independent return publication remain open. No input channel or
+production preview feature is enabled.
+
 ## Work order
 
 | When | Independent work | Evidence needed to move on |
