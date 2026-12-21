@@ -466,11 +466,7 @@ impl ConvoyNoun {
                         node_id: None,
                         provisioning_target: None,
                         context_repo: None,
-                        action: CommandAction::ConvoyEnd {
-                            namespace: None,
-                            name,
-                            reason: reason.map(|reason| reason.trim().to_owned()).filter(|reason| !reason.is_empty()),
-                        },
+                        action: CommandAction::ConvoyEnd { namespace: None, name, reason },
                     },
                     repo: RepoContext::None,
                     host: HostResolution::Local,
@@ -1030,8 +1026,7 @@ mod tests {
     #[test]
     fn convoy_end_resolves() {
         for (args, reason) in [
-            (&["convoy", "end", "grill@fleet", "--reason", " done talking "][..], Some("done talking")),
-            (&["convoy", "end", "grill@fleet", "--reason", " "][..], None),
+            (&["convoy", "end", "grill@fleet", "--reason", "done talking"][..], Some("done talking")),
             (&["convoy", "end", "grill@fleet"][..], None),
         ] {
             crate::test_utils::assert_needs_context(

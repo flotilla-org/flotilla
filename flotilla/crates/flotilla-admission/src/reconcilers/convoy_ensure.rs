@@ -686,12 +686,7 @@ impl EnsurePass<'_> {
         let Some(convoy) = rows
             .into_iter()
             .map(|source| source.object)
-            .filter(|convoy| {
-                !ended(convoy)
-                    && !flotilla_resources::convoy::reconcile::is_standing(convoy)
-                    && convoy.spec.project_ref == ensure.spec.project_ref
-                    && convoy.spec.role == ensure.spec.role
-            })
+            .filter(|convoy| !ended(convoy) && !flotilla_resources::convoy::reconcile::is_standing(convoy))
             .min_by_key(|convoy| (convoy.metadata.creation_timestamp, convoy.metadata.name.clone()))
         else {
             return Ok(None);

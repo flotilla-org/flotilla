@@ -110,8 +110,7 @@ impl NativeVerb for EndConvoy {
 
     async fn run(&self, call: Call<'_>, params: &End) -> Result<Option<Value>, Failure> {
         let (namespace, name) = convoy(&call)?;
-        let reason = params.reason.as_deref().map(str::trim).filter(|reason| !reason.is_empty()).map(str::to_owned);
-        let action = CommandAction::ConvoyEnd { namespace, name, reason };
+        let action = CommandAction::ConvoyEnd { namespace, name, reason: params.reason.clone() };
         answer(self.commands.run(call.caller, action).await).map(|_| None)
     }
 }

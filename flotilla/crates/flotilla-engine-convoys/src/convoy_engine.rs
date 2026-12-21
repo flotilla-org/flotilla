@@ -583,10 +583,7 @@ impl EngineConvoys for ConvoyEngine {
     }
 
     async fn end_delivered(&self, convoy: &ResourceObject<OldConvoy>, ender: &ConvoyEnder, reason: &str) -> Result<(), String> {
-        let (name, crews, ender, reason) = (map::engine_name(convoy)?, crews(convoy), ender.clone(), reason.trim().to_owned());
-        if reason.is_empty() {
-            return Err("a convoy's end needs a reason".into());
-        }
+        let (name, crews, ender, reason) = (map::engine_name(convoy)?, crews(convoy), ender.clone(), reason.to_owned());
         self.edit(convoy, move |current, world| {
             match current.label() {
                 // Ending an ended convoy changes nothing.
