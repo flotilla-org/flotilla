@@ -5,8 +5,9 @@ Runs on each lane host: `setup-host` runs it, and `publish` runs it before every
 change here reaches the hosts with the lane's scripts. It writes nothing it has not observed:
 
 1. it asks this user's rootless Docker Engine (`$XDG_RUNTIME_DIR/docker.sock`) for its `/info`,
-   and refuses unless the engine is rootless, uses the systemd cgroup driver, and enforces memory
-   and CPU limits;
+   and refuses unless the engine is rootless and uses the systemd cgroup driver. drydock's
+   `docker_engine` refuses a sized launch on an engine that does not enforce memory and CPU
+   limits, so the scenario's launch fails there;
 2. it writes `~/.config/drydock/drydock.toml` with one `docker_engine` instance on that socket,
    `<lane name>-docker`, whose launch defaults the scenario's vessel uses. A changed file reloads
    a running drydockd;
@@ -79,9 +80,6 @@ def observe(engine):
         wrong.append("it is not rootless")
     if info.get("CgroupDriver") != "systemd":
         wrong.append(f"its cgroup driver is {info.get('CgroupDriver')!r}, not 'systemd'")
-    for flag in ("MemoryLimit", "CpuCfsQuota"):
-        if info.get(flag) is not True:
-            wrong.append(f"it states {flag} {info.get(flag)!r}")
     if wrong:
         die(f"the Docker Engine on {engine} is not the lane's: {'; '.join(wrong)}; no drydock.toml written")
 

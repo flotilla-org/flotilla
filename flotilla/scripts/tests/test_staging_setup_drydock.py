@@ -98,9 +98,7 @@ class SetupDrydock(unittest.TestCase):
 
     def test_engine_that_is_not_the_lanes_is_refused(self):
         for change, stated in [({"CgroupDriver": "cgroupfs"}, "cgroup driver is 'cgroupfs'"),
-                               ({"SecurityOptions": ["name=seccomp,profile=builtin"]}, "not rootless"),
-                               ({"MemoryLimit": False}, "MemoryLimit False"),
-                               ({"CpuCfsQuota": None}, "CpuCfsQuota None")]:
+                               ({"SecurityOptions": ["name=seccomp,profile=builtin"]}, "not rootless")]:
             with self.subTest(stated):
                 result = self.setup({**ROOTLESS, **change})
                 self.assertNotEqual(result.returncode, 0)
