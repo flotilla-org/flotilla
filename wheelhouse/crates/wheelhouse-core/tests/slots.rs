@@ -229,6 +229,19 @@ fn a_sync_sets_slots_removes_closed_ones_and_commits() {
     assert_eq!(synced.arrangement.doc.tabs(), ["a", "u:1", "u:2"]);
     assert!(sidebar.slots(worker()).unwrap()[0].detached);
 
+    // A tab this host never saw is not its to close: committed without u:2,
+    // whose tab arrived since the host last looked, u:2 stays and is placed
+    // again.
+    let sync = WorkspaceSync {
+        tabs: vec![tab("a", None), tab("u:1", None)],
+        seen: ["a", "u:1"].map(String::from).into(),
+        doc: row(vec![tabs("1", &["a", "u:1"])]),
+        expected: None,
+    };
+    let synced = sidebar.sync_workspace(worker(), &sync, &socket).unwrap();
+    assert!(synced.commit.unwrap().is_ok() && synced.follow);
+    assert_eq!(keys(&sidebar), ["a", "u:1", "u:2"]);
+
     // A spec the core can't take stops the sync before anything is removed
     // or committed.
     let generation = sidebar.arrangement(worker()).unwrap().generation;
