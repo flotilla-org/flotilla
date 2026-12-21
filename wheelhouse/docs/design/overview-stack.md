@@ -379,3 +379,26 @@ for the group and keys for its branch and workspace. Core and FFI passed
 Replaying the generated rich-text failure on upstream a2707ae with only the
 Hegel reproduction attribute added yielded the same Footer byte 0 vs Block
 byte 4 mismatch. Treat that as an independent failure when reviewing the stack.
+
+## Review boundaries after the resize check
+
+Against a2707ae the trial at 37484d4 merges cleanly in memory. Use
+`git merge-tree --write-tree HEAD origin/main` and compare the resulting
+tree to main before extracting each part. The branch includes earlier merge
+history whose equivalents already landed. Replaying every commit would bring
+that work through review twice.
+
+| Review | Source and dependency | Acceptance check |
+|---|---|---|
+| 1 · Binnacle | Apply 190a782 and f276f9a to main. Five files confined to Binnacle. | On a2707ae the two commits alone passed 67 binnacle-group tests including membership and page order. The Binnacle subtree matched the merged tree exactly. |
+| 2 · Profiles | On 1, take the reference queries, resolved documents and window model. Include the shared schemas and persistence corrections. | Compare the six profiles, duplicate occurrences, two-window edits and invalid reload without a GPU. |
+| 3 · Engine intake | Independent of 1 and 2. Separate the mechanical Prism import from feature changes. Regenerate workspace, Buck and third-party metadata at this base. | Check minimal and performance builds. Most of the added lines are here, including generated shaders. Keep the provenance diff available. |
+| 4 · Native overview | Join 2 and 3 behind the optional build. Bring the shared Rust snapshot, navigation, direct submissions, host lifetime and matching tests together. | Compare default and optional builds, cancellation, stale picks, two windows and native resize. |
+| 5 · Interaction | On 4, separate panel and summary routes from spatial drill-down. Pair every route with its focus and accessibility checks. | Run the keyboard and mark replays above, then verify physical input and screen reader delivery. |
+| 6 · Retained rendering | On 4, review worker sharing, platform instancing, pose updates and partial upload proofs separately from input changes. | Repeat the same camera paths against cold rebuilds. Check memory and submission counters. |
+| 7 · Optional display | On 3, isolate the display and deformation features with their consumer tests. | Compare Tide and Orbit against the selected source. Keep the experimental publisher outside the default build. |
+
+Only the first review has been reconstructed and tested independently here.
+The remaining rows describe dependencies. Cross-cutting commits need extraction
+by contract, especially the adapter and generated manifests. Keep provider
+extraction and runtime replacement as separate follow-ups to the engine plan.
