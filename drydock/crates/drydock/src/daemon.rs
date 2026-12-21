@@ -611,6 +611,37 @@ impl Daemon {
         socket: &FsPath,
         shutdown: impl std::future::Future<Output = ()> + Send + 'static,
     ) -> std::io::Result<()> {
+        #[cfg(unix)]
+        let served = self.serve_on(rigging_http_serve::UnixServer::bind(socket, 0o600).await?, shutdown).await;
+        #[cfg(windows)]
+        let served = self.serve_pipe(rigging_http_serve::PipeServer::bind(socket)?, shutdown).await;
+        served
+    }
+    /// Serve the API on a socket already bound, to this user alone.
+    #[cfg(unix)]
+    pub async fn serve_on(
+        self: &Arc<Self>,
+        server: rigging_http_serve::UnixServer,
+        shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+    ) -> std::io::Result<()> {
+        use rigging_http_serve::Caller;
+        let (router, shutdown) = self.serving(shutdown);
+        server.serve(router, Caller::<()>::Unix, shutdown).await
+    }
+    #[cfg(windows)]
+    async fn serve_pipe(
+        self: &Arc<Self>,
+        server: rigging_http_serve::PipeServer,
+        shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+    ) -> std::io::Result<()> {
+        use rigging_http_serve::Caller;
+        let (router, shutdown) = self.serving(shutdown);
+        server.serve(router, Caller::Custom(()), shutdown).await
+    }
+    fn serving(
+        self: &Arc<Self>,
+        shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+    ) -> (Router, impl std::future::Future<Output = ()> + Send + 'static) {
         use rigging_http_serve::Caller;
         #[cfg(unix)]
         let uid = rustix::process::geteuid().as_raw();
@@ -630,11 +661,7 @@ impl Daemon {
             shutdown.await;
             stopping.send_replace(true);
         };
-        #[cfg(unix)]
-        let served = rigging_http_serve::UnixServer::bind(socket, 0o600).await?.serve(router, Caller::<()>::Unix, shutdown).await;
-        #[cfg(windows)]
-        let served = rigging_http_serve::PipeServer::bind(socket)?.serve(router, Caller::Custom(()), shutdown).await;
-        served
+        (router, shutdown)
     }
     pub async fn prepare(&self, provider: &str, options: &LaunchOptions) -> Result<(Prepared, Size), Error> {
         let host = self.ready_host(provider)?;

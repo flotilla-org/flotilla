@@ -8,7 +8,8 @@
 //! verb here, each declaring how a crew reaches its subject (`crew(...)`), which the route checks
 //! before the verb runs. A crew's own seat acts through its convoy (`convoy.stall`,
 //! `convoy.promise`, `convoy.submit`, `convoy.retract`, `convoy.handoff`, `artifact.put`,
-//! `convoy.artifacts`); the convoy's crew, a crew's card and address book are read through it
+//! `convoy.artifacts`); a crew reads its project's artifacts (`project.artifacts`,
+//! `project.artifact`); the convoy's crew, a crew's card and address book are read through it
 //! (`convoy.crew`, `convoy.capabilities`, `convoy.contacts`); and a project's supervisor rules on a
 //! stalled seat (`convoy.supervise`) and reads its project (`project.explain`,
 //! `project.dispatch_board`, `project.dispatch_queue`, `project.fleet`, `project.stalls`). Each
@@ -54,6 +55,12 @@ pub enum ArtifactCall {
     },
     /// Lists `convoy`'s artifacts, of `kind` and about `subject` when given.
     List { convoy: String, kind: Option<String>, subject: Option<String> },
+    /// Lists the artifacts of the calling crew's project, of `convoy` when given, `kind` and
+    /// about `subject` when given. The daemon limits them to the caller's project.
+    ListProject { convoy: Option<String>, kind: Option<String>, subject: Option<String> },
+    /// Writes the artifact `reference` names to `destination`, where the calling crew runs. The
+    /// daemon refuses an artifact outside the caller's project.
+    Get { reference: String, destination: std::path::PathBuf },
 }
 
 impl From<ArtifactCall> for flotilla_protocol::Request {
@@ -63,6 +70,8 @@ impl From<ArtifactCall> for flotilla_protocol::Request {
                 Self::ArtifactPut { kind, subject, summary, media_type, source_path }
             }
             ArtifactCall::List { convoy, kind, subject } => Self::ArtifactList { convoy: Some(convoy), kind, subject },
+            ArtifactCall::ListProject { convoy, kind, subject } => Self::ArtifactList { convoy, kind, subject },
+            ArtifactCall::Get { reference, destination } => Self::ArtifactGet { reference, destination_path: destination },
         }
     }
 }

@@ -847,7 +847,7 @@ Operator sequence after merge:
 
 ## drydock-host
 
-Every generation, on every platform, ships `bin/drydock-host` beside `bin/flotillad`, built from the drydock commit in `Cargo.lock` (from a tree commit: `//drydock:drydock-host-bin-drydock-host`, or `cargo build -p drydock-host` before Buck, at that commit). flotillad's embedded drydock daemon runs provider modules (such as Daytona) through it, so `build-candidate.sh` fails when it cannot build and install it. Validation only tolerates a missing binary so a failed health check can roll back to an older generation that predates it; once no such generation remains, move `bin/drydock-host` from `PRODUCED_PAYLOAD` to `REQUIRED_PAYLOAD`.
+Every generation, on every platform, ships `bin/drydockd` and `bin/drydock-host` beside `bin/flotillad`, built from the drydock commit in `Cargo.lock` (from a tree commit: `//drydock:drydock-bin-drydockd` and `//drydock:drydock-host-bin-drydock-host`, or `cargo build -p drydock --bin drydockd` and `cargo build -p drydock-host` before Buck, at that commit). drydockd runs as its own service (`docs/fleet-install.md`, drydock daemon) and runs provider modules (such as Daytona) through drydock-host, so `build-candidate.sh` fails when it cannot build and install either. Each is its own component (`drydockd`, `drydock-host`), so an activation restarts drydockd only when one of them changed. Validation only tolerates a missing binary so a failed health check can roll back to an older generation that predates it; once no such generation remains, move both from `PRODUCED_PAYLOAD` to `REQUIRED_PAYLOAD`.
 
 ## drydock-host-typescript
 
@@ -855,7 +855,7 @@ Every generation also ships drydock's TypeScript host, built from the same locke
 
 The builder needs node >= 24.18 and corepack (corepack downloads the pnpm version drydock's `packageManager` field names, into a scratch `COREPACK_HOME`, so the build needs network access); `build-candidate.sh` fails up front with a message if either is missing. The Linux workflow installs a pinned node in `setup-linux-toolchain.sh`; the Darwin worker must provide one. Validation tolerates absence (health rollback to older generations) but refuses a partial host; once no older generation remains, require it in `REQUIRED_PAYLOAD`.
 
-The host loads whatever modules the locked drydock commit bundles; a Namespace entry in `drydock.toml` is ready only once that commit includes drydock's Namespace module (drydock #148).
+The host loads whatever modules the locked drydock commit bundles; a Namespace entry in drydockd's `drydock.toml` is ready only once that commit includes drydock's Namespace module (drydock #148).
 
 ## Sibling binaries
 

@@ -24,6 +24,7 @@ PAYLOAD = {
     "lib/libghostty-vt.so.0": b"vt",
     "share/terminfo/x/xterm-ghostty": b"terminfo",
     "bin/drydock-agent": b"agent",
+    "bin/drydockd": b"drydockd",
     "bin/drydock-host": b"host",
     "bin/drydock-host-typescript": b"#!/bin/sh\n",
     "share/flotilla/drydock-host-typescript/dist/main.js": b"js",
@@ -38,7 +39,7 @@ EXECUTABLE = {path for path in PAYLOAD if path.startswith("bin/") or path == "in
 
 
 def write_release(root, overrides=None, record=True):
-    contents = {**PAYLOAD, **(overrides or {})}
+    contents = {path: content for path, content in {**PAYLOAD, **(overrides or {})}.items() if content is not None}
     files = []
     for path, content in sorted(contents.items()):
         target = root / path
@@ -65,6 +66,7 @@ class ComponentTests(unittest.TestCase):
             "bin/tender": "tender",
             "bin/cleat": "cleat", "lib/libghostty-vt.so.0": "cleat", "share/terminfo/x/xterm-ghostty": "cleat",
             "bin/drydock-agent": "drydock-agent",
+            "bin/drydockd": "drydockd",
             "bin/drydock-host": "drydock-host", "bin/drydock-host-typescript": "drydock-host",
             "share/flotilla/drydock-host-typescript/dist/main.js": "drydock-host",
             "share/flotilla/skills/.flotilla-sources.json": "skills",
@@ -99,6 +101,17 @@ class ComponentTests(unittest.TestCase):
         (self.root / "new/manifest.json").write_text(json.dumps(manifest))
         changed, _ = validation.component_diff(self.root / "old", self.root / "new")
         self.assertEqual(changed, ["tender"])
+
+    # Older releases recorded digests before drydockd shipped; its own component leaves theirs as
+    # recorded, so a rollback target still validates and the roll to it reads drydockd as changed.
+    def test_drydockd_is_its_own_component_and_older_releases_keep_their_digests(self):
+        old = write_release(self.root / "old", {"bin/drydockd": None})
+        self.assertNotIn("drydockd", validation.release_components(self.root / "old"))
+        write_release(self.root / "new", {"bin/drydockd": b"drydockd 2"})
+        changed, unchanged = validation.component_diff(self.root / "old", self.root / "new")
+        self.assertEqual(changed, ["drydockd"])
+        self.assertIn("drydock-host", unchanged)
+        self.assertEqual(old["components"]["drydock-host"], validation.release_components(self.root / "new")["drydock-host"])
 
     def test_recorded_digests_that_disagree_with_the_files_refuse(self):
         manifest = write_release(self.root / "r")

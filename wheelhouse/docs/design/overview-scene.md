@@ -40,6 +40,21 @@ Three steps make the picture, each a function of the one before:
      the sidebar's placement; a subject the sidebar doesn't place keeps its
      own parent. The default shows the open items; later Presentations
      choose others.
+   - A cluster starts closed: it has its label, its count and how many of
+     its workspaces want attention, and its members aren't read; it is
+     drawn as a summary over its slots. It takes a slot per workspace
+     either way, so opening it moves nothing. Each window has a budget
+     (wheelhouse#960): it opens the clusters whose tiles would draw at least
+     the budget's width (44 points), the biggest first, as far as the budget
+     of clusters and workspaces goes, and the current workspace's cluster
+     always. An opened cluster closes only below three quarters of that
+     width, so one at the edge doesn't flicker. A collapsed cluster takes one
+     slot and stays closed.
+   - An open cluster's items each draw as the richest Item View that fits
+     the size they rest at: a live preview of their workspace (from 112 by
+     64 points), a card with their title and status (from 92 by 52), or a
+     chip. A view is kept down to three quarters of its size, by item id.
+     Clicking an item runs its sidebar row's action (wheelhouse#974).
    - The context is which workspaces exist, which is current, the view mode
      and, later, filters and search.
    - Label roles are things like group heading, workspace title and subtitle.
