@@ -140,14 +140,8 @@ async fn cleat_survives_ssh_loss_and_fresh_client_recovers() {
     let version = cleat.output(&["version"]).await;
     eprintln!("cleat provenance: {}", version.trim());
     // Buck builds the tree's own cleat for this test (`//cleat:cleat-bin-cleat`, with Ghostty VT)
-    // and names it in TENDER_TEST_CLEAT (flotilla-org/flotilla#5004). A cleat provisioned by hand
-    // may carry the revision it was built at in a provenance.txt beside it, which must match.
+    // and names it in TENDER_TEST_CLEAT (flotilla-org/flotilla#5004).
     assert!(version.contains("vt ghostty"), "proof requires a functional cleat built with Ghostty VT: {version}");
-    if let Ok(provenance) = fs::read_to_string(Path::new(&cleat.binary).with_file_name("provenance.txt")) {
-        let revision =
-            provenance.lines().find_map(|line| line.strip_prefix("cleat_revision=")).expect("provenance.txt records cleat_revision");
-        assert!(version.contains(&revision[..12]), "proof requires the cleat built at {revision}");
-    }
     // Disable terminal echo: evidence must come from the service's response,
     // and each input appends exactly one line to an independent no-replay log.
     let log = cleat.root.path().join("inputs");

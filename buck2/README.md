@@ -245,7 +245,7 @@ variables (a new daemon inherits them), as `cleat/CLAUDE.md` says for Cargo:
 
 ```sh
 buck2/lint.py fmt                                  # rustfmt, one cached check per crate
-buck2/lint.py clippy //cleat: flotilla-core        # Clippy, -D warnings; patterns, packages or @file
+buck2/lint.py clippy //cleat: //flotilla:flotilla-core  # Clippy, -D warnings; Buck patterns or @file
 buck2/affected_tests.py --rust "$(git merge-base origin/main HEAD)" HEAD   # what Clippy checks on a PR
 buck2/platform_tests.py macos --base origin/main   # what the macOS job would run; --run runs it
 buck2/ci_usage.py --pr 5009                         # CI wall time and runner minutes per commit

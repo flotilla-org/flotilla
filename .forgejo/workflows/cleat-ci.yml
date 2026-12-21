@@ -15,8 +15,6 @@ env:
   # workflow exercises Cleat's functional Darwin build and test surface.
   # One-job guests are destroyed after each run, so build caches are not
   # persisted between jobs.
-  CARGO_INCREMENTAL: "0"
-  DYLD_LIBRARY_PATH: ${{ forgejo.workspace }}/cleat/.tools/ghostty-install/lib
   GIT_SSH_COMMAND: "ssh -o BatchMode=yes -o ConnectTimeout=5 -o ConnectionAttempts=1"
 
 jobs:

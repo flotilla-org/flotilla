@@ -462,11 +462,17 @@ jobs:
           if grep -q '^test root//rigging:tender' "$RUNNER_TEMP/selection.txt"; then
             echo "tender=true" >> "$GITHUB_OUTPUT"
           fi
-      # sshd for Tender's pairing test, named to the tests in TENDER_TEST_SSH.
+      # sshd for Tender's pairing test, named to the tests in TENDER_TEST_SSH,
+      # with OpenSSH for Windows' ssh first on PATH. The selection above
+      # started Buck's daemon, whose environment the tests inherit: stop it,
+      # so the next step's starts with that PATH.
       - name: Provision sshd for Tender
         if: steps.selection.outputs.tender == 'true'
         shell: pwsh
-        run: rigging/ci/tender/windows.ps1
+        run: |
+          rigging/ci/tender/windows.ps1
+          $env:PATH = "$PWD\.tools\bin;$env:PATH"
+          buck2 kill
       - name: Clippy, builds and tests
         shell: bash
         env:

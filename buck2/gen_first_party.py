@@ -69,6 +69,10 @@ res = {n["id"]: n for n in meta["resolve"]["nodes"]}
 EXTRA_FEATURES = {"cleat": ["ghostty-vt"]}
 # Native libraries a crate links that Buck builds, by the feature that links them.
 EXTRA_DEPS = {"cleat": {"ghostty-vt": ["//cleat/ghostty:ghostty-vt"]}}
+# Dependencies a crate has on one platform whatever its features, which its
+# build script provides under Cargo: on Windows, Cleat's bundled ConPTY, staged
+# beside every executable that links it (cleat/targets.bzl, ADR 0006).
+PLATFORM_DEPS = {"cleat": {"windows": ["//cleat:conpty-runtime"]}}
 
 # Feature variants CI checks beside the tree's own resolution, as Cargo's
 # `--features` and `--no-default-features` runs did: each is a copy of the
@@ -512,12 +516,12 @@ def variant_features(p, base, spec):
     return sorted(feature_closure(p, (set(base) - set(spec.get("remove", []))) | set(spec.get("add", []))))
 
 
-def optional_dep_ids(p, dep_names):
-    """{package id: extern name} of the named optional dependencies, at the
-    version the lock resolves."""
+def optional_dep_ids(p, dep_names, kind=None):
+    """{package id: extern name} of the named optional dependencies of `kind`
+    (None for normal, "build"), at the version the lock resolves."""
     found = {}
     for dep in p["dependencies"]:
-        if dep["optional"] and dep["name"] in dep_names and dep["kind"] is None:
+        if dep["optional"] and dep["name"] in dep_names and dep["kind"] == kind:
             want = dep["req"].lstrip("^=~ ")
             for c in everything:
                 # A workspace member by its directory (its requirement is `*`), a crate by version.
@@ -560,14 +564,9 @@ for pid, variant in jobs:
                 if not cfg_true(k["target"], plat):
                     continue
                 {"normal": normal, "build": build, "dev": dev}[k["kind"] or "normal"][d["pkg"]] = d["name"]
-        for extra in EXTRA_FEATURES.get(pkg, []):
-            # Optional deps a feature enables that the default resolution left out.
-            for dep in p["dependencies"]:
-                if dep["optional"] and f"dep:{dep['name']}" in p["features"].get(extra, []):
-                    want = dep["req"].lstrip("^=~ ")
-                    for c in everything:
-                        if c["name"] == dep["name"] and c["id"] not in ws and c["version"].startswith(want):
-                            normal[c["id"]] = dep["name"].replace("-", "_")
+        # Optional deps a feature enables that the default resolution left out.
+        for dpid, extern in optional_dep_ids(p, optional_deps(p, EXTRA_FEATURES.get(pkg, []))).items():
+            normal[dpid] = extern
         if variant:
             # The variant's optional dependencies: those its features enable,
             # and none the removed features did.
@@ -581,12 +580,8 @@ for pid, variant in jobs:
                         del table[dpid]
             for dpid, extern in optional_dep_ids(p, wanted).items():
                 normal.setdefault(dpid, extern)
-            for dep in p["dependencies"]:
-                if dep["optional"] and dep["kind"] == "build" and dep["name"] in wanted:
-                    want = dep["req"].lstrip("^=~ ")
-                    for c in everything:
-                        if c["name"] == dep["name"] and c["version"].startswith(want):
-                            build.setdefault(c["id"], dep["name"].replace("-", "_"))
+            for dpid, extern in optional_dep_ids(p, wanted, "build").items():
+                build.setdefault(dpid, extern)
         kinds[plat] = {"normal": normal, "build": build, "dev": dev}
 
     def dep_attrs(deps):
@@ -699,6 +694,7 @@ buildscript_run(
         for feature, extra in EXTRA_DEPS.get(pkg, {}).items():
             if feature in features_by_plat[plat]:
                 plain[plat] += extra
+        plain[plat] += PLATFORM_DEPS.get(pkg, {}).get(plat, [])
         dplain, dnamed = dep_attrs({i: v for i, v in k["dev"].items() if i not in k["normal"]})
         tplain[plat], tnamed[plat] = sorted(set(plain[plat] + dplain)), dict(named[plat], **dnamed)
 

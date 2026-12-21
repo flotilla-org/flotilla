@@ -4,10 +4,8 @@
     buck2/lint.py fmt [PATTERN...]      # `cargo fmt --check`
     buck2/lint.py clippy [PATTERN...]   # `cargo clippy --all-targets -- -D warnings`
 
-PATTERN is any Buck target pattern (`//cleat/...`, `//jackstay:jackstay-net`)
-or `@FILE`, a file of target labels; the default is `//...`. A package name selects all of its targets and its
-feature variants (`cleat` gives `//cleat:cleat`, `//cleat:cleat--no-vt`, their
-tests, binaries and examples).
+PATTERN is any Buck target pattern (`//cleat:`, `//jackstay:jackstay-net`)
+or `@FILE`, a file of target labels; the default is `//...`.
 
 fmt builds each crate's `<package>-rustfmt[check]` (buck2/defs.bzl), which
 fails with rustfmt's diff when a file would change. clippy builds
@@ -33,24 +31,14 @@ def buck(*args, capture=True):
 
 
 def expand(patterns):
-    """Buck patterns for the arguments: package names become their targets."""
+    """Buck patterns for the arguments: an @FILE becomes the set of its labels."""
     out = []
-    graph = None
     for pattern in patterns or ["//..."]:
         if pattern.startswith("@"):
             labels = [line.strip() for line in open(pattern[1:]) if line.strip()]
             out.append("set(%s)" % " ".join(labels))
-            continue
-        if pattern.startswith(("//", "root//")):
+        else:
             out.append(pattern)
-            continue
-        if graph is None:
-            graph = json.load(open(os.path.join(ROOT, "buck2", "workspace-graph.json")))
-        found = [v["directory"] for k, v in graph.items() if k.split(" ")[0] == pattern and "directory" in v]
-        if not found:
-            sys.exit(f"lint.py: no package {pattern}")
-        project = found[0].split("/")[0]
-        out.append(f'filter("^root//{project}:{pattern}(--[a-z0-9-]+)?(-(unittest|bin-.*|test-.*|example-.*|bench-.*|build-script-build|rustfmt))?$", //{project}:)')
     return out
 
 

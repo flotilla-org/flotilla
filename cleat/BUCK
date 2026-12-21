@@ -129,6 +129,7 @@ rust_library(
         "prelude//os:macos": [],
         "prelude//os:windows": [
             "//third-party:windows-sys",
+            "//cleat:conpty-runtime",
         ],
         "DEFAULT": [],
     }),
@@ -194,6 +195,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -267,6 +269,7 @@ rust_binary(
         "prelude//os:macos": [],
         "prelude//os:windows": [
             "//third-party:windows-sys",
+            "//cleat:conpty-runtime",
         ],
         "DEFAULT": [],
     }),
@@ -334,6 +337,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -409,6 +413,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -484,6 +489,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -559,6 +565,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -634,6 +641,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -709,6 +717,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -784,6 +793,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -859,6 +869,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -934,6 +945,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -1009,6 +1021,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -1084,6 +1097,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -1159,6 +1173,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -1234,6 +1249,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -1309,6 +1325,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -1384,6 +1401,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -1459,6 +1477,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -1534,6 +1553,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -1609,6 +1629,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -1684,6 +1705,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -1759,6 +1781,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -1834,6 +1857,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -1909,6 +1933,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -1984,6 +2009,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -2059,6 +2085,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -2134,6 +2161,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -2209,6 +2237,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -2284,6 +2313,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -2359,6 +2389,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -2434,6 +2465,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -2509,6 +2541,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -2584,6 +2617,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -2659,6 +2693,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -2734,6 +2769,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -2809,6 +2845,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -2884,6 +2921,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -2959,6 +2997,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -3034,6 +3073,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -3109,6 +3149,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -3184,6 +3225,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -3258,6 +3300,7 @@ rust_binary(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -3325,6 +3368,7 @@ rust_binary(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -3392,6 +3436,7 @@ rust_binary(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -3744,6 +3789,7 @@ rust_library(
         "prelude//os:macos": [],
         "prelude//os:windows": [
             "//third-party:windows-sys",
+            "//cleat:conpty-runtime",
         ],
         "DEFAULT": [],
     }),
@@ -3805,6 +3851,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -3874,6 +3921,7 @@ rust_binary(
         "prelude//os:macos": [],
         "prelude//os:windows": [
             "//third-party:windows-sys",
+            "//cleat:conpty-runtime",
         ],
         "DEFAULT": [],
     }),
@@ -3937,6 +3985,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -4008,6 +4057,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -4079,6 +4129,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -4150,6 +4201,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -4221,6 +4273,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -4292,6 +4345,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -4363,6 +4417,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -4434,6 +4489,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -4505,6 +4561,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -4576,6 +4633,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -4647,6 +4705,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -4718,6 +4777,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -4789,6 +4849,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -4860,6 +4921,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -4931,6 +4993,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -5002,6 +5065,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -5073,6 +5137,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -5144,6 +5209,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -5215,6 +5281,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -5286,6 +5353,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -5357,6 +5425,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -5428,6 +5497,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -5499,6 +5569,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -5570,6 +5641,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -5641,6 +5713,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -5712,6 +5785,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -5783,6 +5857,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -5854,6 +5929,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -5925,6 +6001,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -5996,6 +6073,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -6067,6 +6145,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -6138,6 +6217,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -6209,6 +6289,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -6280,6 +6361,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -6351,6 +6433,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -6422,6 +6505,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -6493,6 +6577,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -6564,6 +6649,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -6635,6 +6721,7 @@ rust_test(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -6705,6 +6792,7 @@ rust_binary(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -6768,6 +6856,7 @@ rust_binary(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],
@@ -6831,6 +6920,7 @@ rust_binary(
     ] + select({
         "prelude//os:macos": [],
         "prelude//os:windows": [
+            "//cleat:conpty-runtime",
             "//third-party:windows-sys",
         ],
         "DEFAULT": [],

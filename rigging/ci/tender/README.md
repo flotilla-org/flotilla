@@ -25,8 +25,7 @@ buck2 test //rigging:tender--ssh-cleat-proof-test-ssh_cleat
 ```
 
 A Cleat provisioned by hand (`TENDER_TEST_CLEAT` under Cargo, with
-`--features ssh-cleat-proof`) must be built with Ghostty VT; a `provenance.txt`
-beside it naming `cleat_revision=` must match the revision the binary reports.
+`--features ssh-cleat-proof`) must be built with Ghostty VT.
 
 `TENDER_TEST_SSHD` optionally selects an absolute path to sshd. Nothing uses
 production hosts or keys: the fixture binds loopback only, creates ephemeral
