@@ -31,3 +31,10 @@ python_bootstrap_binary(
     main = "stage.py",
     visibility = ["PUBLIC"],
 )
+
+# `cargo fmt --check` for one crate (rustfmt_check in defs.bzl).
+python_bootstrap_binary(
+    name = "rustfmt-check",
+    main = "rustfmt_check.py",
+    visibility = ["PUBLIC"],
+)

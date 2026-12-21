@@ -67,8 +67,21 @@ res = {n["id"]: n for n in meta["resolve"]["nodes"]}
 
 # Features beyond the default resolution, as the release builds pass them.
 EXTRA_FEATURES = {"cleat": ["ghostty-vt"]}
-# Native libraries a crate links that Buck builds.
-EXTRA_DEPS = {"cleat": ["//cleat/ghostty:ghostty-vt"]}
+# Native libraries a crate links that Buck builds, by the feature that links them.
+EXTRA_DEPS = {"cleat": {"ghostty-vt": ["//cleat/ghostty:ghostty-vt"]}}
+
+# Feature variants CI checks beside the tree's own resolution, as Cargo's
+# `--features` and `--no-default-features` runs did: each is a copy of the
+# package's targets, `<package>--<variant>...`, with features removed from or
+# added to every platform's, and the optional dependencies those enable.
+# `platforms` limits a variant to the hosts that have what it links.
+VARIANTS = {
+    "cleat": {"no-vt": {"remove": ["ghostty-vt"]}},
+    "jackstay": {"no-backend": {"remove": ["backend-linux", "backend-macos", "backend-windows"]}},
+    "jackstay-net": {"vp9": {"add": ["vp9"], "platforms": ["linux", "macos"]}},
+    "rigging-http-client": {"no-default": {"remove": ["default", "tls"]}},
+    "tender": {"ssh-cleat-proof": {"add": ["ssh-cleat-proof"], "platforms": ["linux"]}},
+}
 # Crates whose build script's link directives Buck replaces with EXTRA_DEPS.
 BUILDSCRIPT_LINKS_BY_BUCK = {"cleat"}
 
@@ -89,9 +102,10 @@ TEST_INPUTS = {
     "xtask": ["apps/macos/bundle/**"],
 }
 
-# Examples a crate's tests run. Cargo builds every example for `cargo test`;
-# Buck builds these as `<package>-example-<name>` binaries.
-EXAMPLES = {"binnacle-integration-tests": ["binnacle-tables"]}
+# Every example is a `<package>-example-<name>` binary and every bench a
+# `<package>-bench-<name>` one, as `cargo test` builds examples and
+# `cargo clippy --all-targets` checks both; a test that runs an example names
+# it in TEST_RUN_ENV.
 
 # What a crate's tests run or read that Cargo would find by running Cargo or
 # through its target/ layout: another package's binary, an example, a static
@@ -152,6 +166,79 @@ BUILD_ID_BINARIES = ["flotilla", "flotilla-tui", "flotilla-table"]
 # would otherwise take the whole project.
 ROOT_CRATE_SRCS = ["src/**", "assets/**", "build.rs", "Cargo.toml"]
 
+# Cargo's `[lints]` as rustc flags, as Cargo passes them: each lint at its
+# level, lowest priority first. rustc accepts Clippy's lints and ignores them;
+# clippy-driver, which Buck runs for `[clippy.txt]`, applies them.
+LINT_LEVELS = {"forbid": "-F", "deny": "-D", "warn": "-W", "allow": "-A"}
+ROOT_MANIFEST = tomllib.load(open(os.path.join(ROOT, "Cargo.toml"), "rb"))
+
+
+def lint_flags(p):
+    lints = tomllib.load(open(p["manifest_path"], "rb")).get("lints", {})
+    if lints.get("workspace") is True:
+        lints = ROOT_MANIFEST.get("workspace", {}).get("lints", {})
+    entries = []
+    for tool, table in lints.items():
+        if tool == "rustdoc":
+            continue
+        for lint, spec in table.items():
+            level, priority = (spec, 0) if isinstance(spec, str) else (spec["level"], spec.get("priority", 0))
+            entries.append((priority, lint if tool == "rust" else f"{tool}::{lint}", level))
+    return [LINT_LEVELS[level] + name for _, name, level in sorted(entries)]
+
+
+# Cargo's --check-cfg flags: rustc warns of an unexpected cfg only when it is
+# told what to expect. Cargo always expects `docsrs`, `test` and the package's
+# features, plus `[lints.rust.unexpected_cfgs] check-cfg` and what a build
+# script declares with `cargo:rustc-check-cfg` (which the prelude drops).
+CHECK_CFG_RE = re.compile(r'cargo::?rustc-check-cfg=(cfg\([^"]*\))')
+
+
+def check_cfg_flags(p):
+    lints = tomllib.load(open(p["manifest_path"], "rb")).get("lints", {})
+    expected = ["cfg(docsrs,test)"]
+    features = ",".join(q(f) for f in sorted(p["features"]))
+    expected.append(f"cfg(feature,values({features}))")
+    unexpected = lints.get("rust", {}).get("unexpected_cfgs", {})
+    if isinstance(unexpected, dict):
+        expected += unexpected.get("check-cfg", [])
+    for t in p["targets"]:
+        if "custom-build" in t["kind"]:
+            expected += CHECK_CFG_RE.findall(open(t["src_path"], encoding="utf-8").read())
+    return ["--check-cfg=" + c for c in expected]
+
+
+# Whether a library has doctests: a fenced code block in its doc comments, or
+# in a file it includes as docs (`#![doc = include_str!("../README.md")]`).
+# `cargo test` finds none in a library without one; Buck then builds nothing
+# for them (a doctest build links the library as a staticlib, which a
+# `no_std` crate cannot be).
+DOC_FENCE_RE = re.compile(r"^\s*(?://[/!]|\*).*(```|~~~)", re.M)
+DOC_INCLUDE_RE = re.compile(r'#!?\[doc\s*=\s*include_str!\(\s*"([^"]+)"')
+
+
+def has_doctests(crate_dir, skip=("tests", "benches", "examples", "target")):
+    for dirpath, dirnames, filenames in os.walk(crate_dir):
+        dirnames[:] = [d for d in dirnames if not (dirpath == crate_dir and d in skip) and os.path.join(dirpath, d) not in MEMBER_DIRS]
+        for f in filenames:
+            if not f.endswith(".rs"):
+                continue
+            text = open(os.path.join(dirpath, f), encoding="utf-8", errors="replace").read()
+            if DOC_FENCE_RE.search(text):
+                return True
+            for inc in DOC_INCLUDE_RE.findall(text):
+                path = os.path.join(dirpath, inc)
+                if os.path.isfile(path) and "```" in open(path, encoding="utf-8", errors="replace").read():
+                    return True
+    return False
+
+
+# A project's clippy.toml, which clippy-driver finds from the crate's
+# directory up under Cargo; under Buck it is a declared input.
+def clippy_toml(proj):
+    return os.path.isfile(os.path.join(ROOT, proj, "clippy.toml"))
+
+
 # The platforms the generated targets select between: each OS's dependencies
 # come from its own cfg(...) evaluation. Linux is the DEFAULT branch.
 PLATFORMS = {
@@ -159,6 +246,7 @@ PLATFORMS = {
     "macos": ("aarch64-apple-darwin", "prelude//os:macos"),
     "windows": ("x86_64-pc-windows-msvc", "prelude//os:windows"),
 }
+PLATFORM_OS = {"linux": "prelude//os:linux", "macos": "prelude//os:macos", "windows": "prelude//os:windows"}
 
 # --- cfg evaluation for each platform --------------------------------------------
 CFG = {}
@@ -377,9 +465,55 @@ def glob_expr(includes, excludes):
 # --- generation ------------------------------------------------------------------
 out = collections.defaultdict(list)
 summary = collections.Counter()
-for pid in sorted(ws, key=lambda i: pk[i]["name"]):
+def feature_closure(p, features):
+    """The package's features `features` enable, through its [features] table."""
+    todo, found = list(features), set()
+    while todo:
+        f = todo.pop()
+        if f in found or f not in p["features"]:
+            continue
+        found.add(f)
+        todo += [g for g in p["features"][f] if not g.startswith("dep:") and "/" not in g]
+    return found
+
+
+def optional_deps(p, features):
+    """Names of the optional dependencies `features` enable."""
+    names = set()
+    for f in features:
+        for g in p["features"].get(f, []):
+            if g.startswith("dep:"):
+                names.add(g[4:])
+            elif "/" in g and not g.split("/")[0].endswith("?"):
+                names.add(g.split("/")[0])
+    return names
+
+
+def variant_features(p, base, spec):
+    return sorted(feature_closure(p, (set(base) - set(spec.get("remove", []))) | set(spec.get("add", []))))
+
+
+def optional_dep_ids(p, dep_names):
+    """{package id: extern name} of the named optional dependencies, at the
+    version the lock resolves."""
+    found = {}
+    for dep in p["dependencies"]:
+        if dep["optional"] and dep["name"] in dep_names and dep["kind"] is None:
+            want = dep["req"].lstrip("^=~ ")
+            for c in everything:
+                if c["name"] == dep["name"] and c["version"].startswith(want):
+                    found[c["id"]] = (dep.get("rename") or dep["name"]).replace("-", "_")
+    return found
+
+
+jobs = [(pid, None) for pid in sorted(ws, key=lambda i: pk[i]["name"])]
+jobs += [(pid, v) for pid in sorted(ws, key=lambda i: pk[i]["name"]) for v in sorted(VARIANTS.get(pk[pid]["name"], {}))]
+for pid, variant in jobs:
     p = pk[pid]
-    name = p["name"]
+    pkg = p["name"]
+    # Target names carry the variant; the package's own settings are by name.
+    name = pkg if variant is None else f"{pkg}--{variant}"
+    spec = VARIANTS.get(pkg, {}).get(variant, {})
     proj = project_of(p)
     proj_dir = os.path.join(ROOT, proj)
     crate_dir = os.path.dirname(p["manifest_path"])
@@ -387,7 +521,12 @@ for pid in sorted(ws, key=lambda i: pk[i]["name"]):
     prefix = "" if cdir == "." else cdir + "/"
     node = res[pid]
     features_by_plat = platform_features(p)
+    if variant:
+        features_by_plat = {plat: variant_features(p, fs, spec) for plat, fs in features_by_plat.items()}
     features = fmt_sel_list(features_by_plat)
+    variant_compat = ""
+    if variant and "platforms" in spec:
+        variant_compat = "\n    compatible_with = " + fmt_list([PLATFORM_OS[plat] for plat in spec["platforms"]]) + ","
     # Every platform's, for the targets whose required features some platform has.
     all_features = sorted(set().union(*features_by_plat.values()))
 
@@ -400,7 +539,7 @@ for pid in sorted(ws, key=lambda i: pk[i]["name"]):
                 if not cfg_true(k["target"], plat):
                     continue
                 {"normal": normal, "build": build, "dev": dev}[k["kind"] or "normal"][d["pkg"]] = d["name"]
-        for extra in EXTRA_FEATURES.get(name, []):
+        for extra in EXTRA_FEATURES.get(pkg, []):
             # Optional deps a feature enables that the default resolution left out.
             for dep in p["dependencies"]:
                 if dep["optional"] and f"dep:{dep['name']}" in p["features"].get(extra, []):
@@ -408,6 +547,25 @@ for pid in sorted(ws, key=lambda i: pk[i]["name"]):
                     for c in everything:
                         if c["name"] == dep["name"] and c["id"] not in ws and c["version"].startswith(want):
                             normal[c["id"]] = dep["name"].replace("-", "_")
+        if variant:
+            # The variant's optional dependencies: those its features enable,
+            # and none the removed features did.
+            wanted = optional_deps(p, features_by_plat[plat])
+            optional = {d["name"] for d in p["dependencies"] if d["optional"]}
+            required = {d["name"] for d in p["dependencies"] if not d["optional"] and d["kind"] is None}
+            for table, kind in ((normal, None), (build, "build")):
+                for dpid in list(table):
+                    dname = pk[dpid]["name"] if dpid in pk else None
+                    if dname in optional and dname not in wanted and dname not in required:
+                        del table[dpid]
+            for dpid, extern in optional_dep_ids(p, wanted).items():
+                normal.setdefault(dpid, extern)
+            for dep in p["dependencies"]:
+                if dep["optional"] and dep["kind"] == "build" and dep["name"] in wanted:
+                    want = dep["req"].lstrip("^=~ ")
+                    for c in everything:
+                        if c["name"] == dep["name"] and c["version"].startswith(want):
+                            build.setdefault(c["id"], dep["name"].replace("-", "_"))
         kinds[plat] = {"normal": normal, "build": build, "dev": dev}
 
     def dep_attrs(deps):
@@ -435,11 +593,11 @@ for pid in sorted(ws, key=lambda i: pk[i]["name"]):
     test_ex = junk + nested
     owned_test = lambda t: owned_lib(t) or t.startswith(os.path.join(crate_dir, "tests") + os.sep)
     lib_srcs = glob_expr(lib_in + outside_paths(crate_dir, proj_dir, owned_lib, skip=("tests", "benches")), lib_ex)
-    test_srcs = glob_expr(test_in + outside_paths(crate_dir, proj_dir, owned_test) + TEST_INPUTS.get(name, []), test_ex)
+    test_srcs = glob_expr(test_in + outside_paths(crate_dir, proj_dir, owned_test) + TEST_INPUTS.get(pkg, []), test_ex)
 
     env = {
         "CARGO_MANIFEST_DIR": cdir,
-        "CARGO_PKG_NAME": name,
+        "CARGO_PKG_NAME": pkg,
         "CARGO_PKG_VERSION": p["version"],
         "CARGO_PKG_AUTHORS": ":".join(p.get("authors") or []),
         "CARGO_PKG_DESCRIPTION": p.get("description") or "",
@@ -455,13 +613,15 @@ for pid in sorted(ws, key=lambda i: pk[i]["name"]):
     env["CARGO_PKG_VERSION_PRE"] = pre
 
     rules = out[proj]
+    pkg_flags = lint_flags(p) + check_cfg_flags(p)
+    clippy_attr = '\n    clippy_configuration = ":clippy-toml",' if clippy_toml(proj) else ""
     bs = next((t for t in p["targets"] if "custom-build" in t["kind"]), None)
     rustc_flags = []
     if bs:
         summary["build scripts"] += 1
         bplain = {plat: dep_attrs(k["build"])[0] for plat, k in kinds.items()}
         bnamed = {plat: dep_attrs(k["build"])[1] for plat, k in kinds.items()}
-        inputs = BUILDSCRIPT_INPUTS.get(name, [])
+        inputs = BUILDSCRIPT_INPUTS.get(pkg, [])
         tree_prefix = rel(crate_dir) + "/"
         local_inputs = [i for i in inputs if i.startswith(proj + "/")]
         manifest = f"{{{q(tree_prefix)} + f.removeprefix({q(prefix)}): f for f in {glob_expr(lib_in, lib_ex)}}}"
@@ -481,6 +641,7 @@ for pid in sorted(ws, key=lambda i: pk[i]["name"]):
     edition = {q(bs['edition'])},
     features = {features},
     env = {fmt_dict(env)},
+    rustc_flags = {fmt_list(pkg_flags)},{clippy_attr}{variant_compat}
     deps = {fmt_sel_list(bplain)},
     named_deps = {fmt_sel_dict(bnamed)},
 )
@@ -497,14 +658,14 @@ command_alias(
 
 buildscript_run(
     name = {q(name + '-build-script-run')},
-    package_name = {q(name)},
+    package_name = {q(pkg)},
     buildscript_rule = {q(':' + name + '-build-script-in-crate')},
     manifest_files = {manifest},
     features = {features},
-    env = {fmt_dict({k: q(v) for k, v in env.items() if k != 'CARGO_MANIFEST_DIR'} | BUILDSCRIPT_ENV.get(name, {}), raw=True)},
+    env = {fmt_dict({k: q(v) for k, v in env.items() if k != 'CARGO_MANIFEST_DIR'} | BUILDSCRIPT_ENV.get(pkg, {}), raw=True)},
     version = {q(p['version'])},
-    rustc_link_lib = {name not in BUILDSCRIPT_LINKS_BY_BUCK},
-    rustc_link_search = {name not in BUILDSCRIPT_LINKS_BY_BUCK},
+    rustc_link_lib = {pkg not in BUILDSCRIPT_LINKS_BY_BUCK},
+    rustc_link_search = {pkg not in BUILDSCRIPT_LINKS_BY_BUCK},{variant_compat}
 )
 """)
         env = dict(env, OUT_DIR=f"$(location :{name}-build-script-run[out_dir])")
@@ -514,7 +675,9 @@ buildscript_run(
     plain, named, tplain, tnamed = {}, {}, {}, {}
     for plat, k in kinds.items():
         plain[plat], named[plat] = dep_attrs(k["normal"])
-        plain[plat] += EXTRA_DEPS.get(name, [])
+        for feature, extra in EXTRA_DEPS.get(pkg, {}).items():
+            if feature in features_by_plat[plat]:
+                plain[plat] += extra
         dplain, dnamed = dep_attrs({i: v for i, v in k["dev"].items() if i not in k["normal"]})
         tplain[plat], tnamed[plat] = sorted(set(plain[plat] + dplain)), dict(named[plat], **dnamed)
 
@@ -523,6 +686,15 @@ buildscript_run(
 
     def enabled(t):
         return all(f in all_features for f in t.get("required-features") or [])
+
+    def compatible(t):
+        """A target whose required features only some platforms enable is
+        compatible with those platforms only."""
+        allowed = spec.get("platforms", PLATFORMS)
+        ok = [plat for plat, fs in features_by_plat.items() if plat in allowed and all(f in fs for f in t.get("required-features") or [])]
+        if len(ok) == len(PLATFORMS):
+            return ""
+        return "\n    compatible_with = " + fmt_list([PLATFORM_OS[plat] for plat in ok]) + ","
 
     bins = [t for t in p["targets"] if "bin" in t["kind"] and enabled(t)]
     # Cargo gives integration tests and benches the package's binaries.
@@ -538,9 +710,9 @@ buildscript_run(
     edition = {q(t['edition'])},
     features = {features},
     env = {fmt_dict(tenv)},
-    rustc_flags = {fmt_list(rustc_flags + (flags or []))},
+    rustc_flags = {fmt_list(rustc_flags + pkg_flags + (flags or []))},
     deps = {fmt_sel_list(deps)},
-    named_deps = {fmt_sel_dict(ndeps)},{extra}{test_run_env if rule == "rust_test" else ""}
+    named_deps = {fmt_sel_dict(ndeps)},{clippy_attr}{"" if "compatible_with" in extra else variant_compat}{extra}{test_run_env if rule == "rust_test" else ""}
     visibility = ["PUBLIC"],
 )
 """)
@@ -556,7 +728,7 @@ buildscript_run(
     # Buck test has no such sibling, so its run gets CARGO_BIN_EXE_<bin>.
     # Buck's test runner passes no SHELL from the caller; cleat's sessions
     # start $SHELL (else /bin/sh, whose `cd` its leader-cwd tests do not see).
-    run_env = dict(TEST_ENV, CARGO_MANIFEST_DIR=rel(crate_dir), INSTA_WORKSPACE_ROOT=".", SHELL="/bin/bash", **bin_env, **TEST_RUN_ENV.get(name, {}))
+    run_env = dict(TEST_ENV, CARGO_MANIFEST_DIR=rel(crate_dir), INSTA_WORKSPACE_ROOT=".", SHELL="/bin/bash", **bin_env, **TEST_RUN_ENV.get(pkg, {}))
     probe = crate_dir
     while probe.startswith(ROOT) and probe != ROOT:
         if os.path.isfile(os.path.join(probe, "hegel.toml")):
@@ -567,8 +739,11 @@ buildscript_run(
     if lt:
         summary["libraries"] += 1
         proc = "proc-macro" in lt["kind"]
+        # `cargo test` runs a library's doctests unless it sets `doctest = false`;
+        # `buck2 test` runs them as the library's test (`[doc]`).
+        doctests = "\n    doctests = %s," % (lt.get("doctest", True) and has_doctests(crate_dir))
         target("rust_library", name, lt, plain, named, lib_srcs, dict(env, CARGO_CRATE_NAME=lt["name"].replace("-", "_")),
-               ("\n    proc_macro = True," if proc else "") + incremental)
+               ("\n    proc_macro = True," if proc else "") + doctests + incremental)
         if lt.get("test", True):
             summary["tests"] += 1
             # A proc macro's unit tests are an ordinary crate that still uses `proc_macro`.
@@ -578,10 +753,10 @@ buildscript_run(
     for t in bins:
         summary["binaries"] += 1
         benv = dict(env, CARGO_BIN_NAME=t["name"], CARGO_CRATE_NAME=t["name"].replace("-", "_"))
-        target("rust_binary", f"{name}-bin-{t['name']}", t, {plat: d + own for plat, d in plain.items()}, named, lib_srcs, benv, incremental)
+        target("rust_binary", f"{name}-bin-{t['name']}", t, {plat: d + own for plat, d in plain.items()}, named, lib_srcs, benv, compatible(t) + incremental)
         if t.get("test", True):
             summary["tests"] += 1
-            target("rust_test", f"{name}-bin-{t['name']}-unittest", t, with_own(tplain, own), tnamed, test_srcs, dict(benv, **bin_env), incremental)
+            target("rust_test", f"{name}-bin-{t['name']}-unittest", t, with_own(tplain, own), tnamed, test_srcs, dict(benv, **bin_env), compatible(t) + incremental)
     for t in p["targets"]:
         if "test" not in t["kind"] or not enabled(t):
             continue
@@ -589,20 +764,38 @@ buildscript_run(
         # Cargo's scratch directory for integration tests; any writable one will do.
         tenv = dict(env, CARGO_CRATE_NAME=t["name"].replace("-", "_"), CARGO_TARGET_TMPDIR="/tmp", **bin_env)
         framework = "" if t.get("harness", True) else "\n    framework = False,"
-        target("rust_test", f"{name}-test-{t['name']}", t, with_own(tplain, own), tnamed, test_srcs, tenv, framework + incremental)
+        target("rust_test", f"{name}-test-{t['name']}", t, with_own(tplain, own), tnamed, test_srcs, tenv, framework + compatible(t) + incremental)
     for t in p["targets"]:
-        if "example" in t["kind"] and t["name"] in EXAMPLES.get(name, []):
-            summary["binaries"] += 1
-            # An example compiles with the dev-dependencies, as Cargo builds it.
+        kind = "example" if "example" in t["kind"] else "bench" if "bench" in t["kind"] else None
+        if kind and enabled(t):
+            summary[kind + "s"] += 1
+            # Examples and benches compile with the dev-dependencies, as Cargo
+            # builds them; a bench with the standard harness is a test binary.
             eenv = dict(env, CARGO_CRATE_NAME=t["name"].replace("-", "_"), **bin_env)
-            target("rust_binary", f"{name}-example-{t['name']}", t, with_own(tplain, own), tnamed, test_srcs, eenv, incremental)
-    if name in COMPILE_FAIL:
+            rule = "rust_test" if kind == "bench" and t.get("harness", True) else "rust_binary"
+            target(rule, f"{name}-{kind}-{t['name']}", t, with_own(tplain, own), tnamed, test_srcs, eenv, compatible(t) + incremental)
+    # `cargo fmt --check`: every target root of the crate, by edition, with the
+    # project's rustfmt.toml; rustfmt follows each root's modules.
+    roots = collections.defaultdict(list)
+    for t in ([] if variant else p["targets"]):
+        roots[t["edition"]].append(os.path.relpath(t["src_path"], proj_dir))
+    config = '"rustfmt.toml"' if os.path.isfile(os.path.join(proj_dir, "rustfmt.toml")) else "None"
+    if not variant:
+        rules.append(f"""rustfmt_check(
+    name = {q(name + '-rustfmt')},
+    srcs = {test_srcs},
+    roots = {fmt_dict({e: json.dumps(sorted(set(r))) for e, r in roots.items()}, raw=True)},
+    config = {config},
+)
+""")
+
+    if pkg in COMPILE_FAIL and not variant:
         # Each case is a binary built with the package's library and
         # dev-dependencies, as trybuild builds it. It cannot build, so it is
         # compatible only with the configuration compile_fail_diagnostics
         # gives it, and `buck2 build //...` skips it.
         cases = {}
-        for case in sorted(globmod.glob(os.path.join(crate_dir, COMPILE_FAIL[name], "*.rs"))):
+        for case in sorted(globmod.glob(os.path.join(crate_dir, COMPILE_FAIL[pkg], "*.rs"))):
             stem = os.path.basename(case)[:-3]
             cases[stem] = f":{name}-compile-fail-{stem}"
             rules.append(f"""rust_binary(
@@ -620,6 +813,15 @@ buildscript_run(
         rules.append(f"""compile_fail_diagnostics(
     name = {q(name + '-compile-fail')},
     cases = {fmt_dict(cases)},
+)
+""")
+
+for proj in out:
+    if clippy_toml(proj):
+        out[proj].insert(0, """# The project's clippy.toml, which Clippy reads for every crate here.
+clippy_configuration(
+    name = "clippy-toml",
+    clippy_toml_src = "clippy.toml",
 )
 """)
 
@@ -689,7 +891,7 @@ out["flotilla"].append(f"""genrule(
 """)
 
 HEADER = """# @generated by buck2/regenerate.sh from `cargo metadata` (#4884). Do not edit.
-load("//buck2:defs.bzl", "buildscript_run", "compile_fail_diagnostics", "incremental")
+load("//buck2:defs.bzl", "buildscript_run", "compile_fail_diagnostics", "incremental", "rustfmt_check")
 """
 # A project's hand-written targets (native code, generators, bundles) live in
 # its targets.bzl, whose `targets()` the generated BUCK calls.
@@ -701,6 +903,7 @@ targets()
 for proj, rules in sorted(out.items()):
     hand = os.path.isfile(os.path.join(ROOT, proj, "targets.bzl"))
     with open(os.path.join(ROOT, proj, "BUCK"), "w") as f:
-        f.write(HEADER + (HAND_WRITTEN.splitlines()[0] + "\n" if hand else "") + "\n" + "\n".join(rules)
+        clippy = 'load("@prelude//rust:clippy_configuration.bzl", "clippy_configuration")\n' if clippy_toml(proj) else ""
+        f.write(HEADER.replace("load(", clippy + "load(", 1) + (HAND_WRITTEN.splitlines()[0] + "\n" if hand else "") + "\n" + "\n".join(rules)
                 + ("\n" + "\n".join(HAND_WRITTEN.splitlines()[1:]) + "\n" if hand else ""))
 print(json.dumps(dict(summary, projects=len(out))), file=sys.stderr)

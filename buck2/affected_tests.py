@@ -27,7 +27,8 @@ import sys
 
 # Paths whose change can alter every target.
 GLOBAL = (".buckconfig", ".cargo/", ".buckroot", ".buckversion", "reindeer.toml", "rust-toolchain.toml", "toolchains/", "buck2/", "third-party/", "BUCK")
-TESTS = 'kind("rust_test", {})'
+# Test targets, and the libraries whose doctests `buck2 test` runs (`doctests = True`).
+TESTS = 'kind("rust_test", {0}) + attrfilter(doctests, "True", kind("rust_library", {0}))'
 
 
 def git(*args):
