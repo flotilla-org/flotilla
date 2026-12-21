@@ -143,17 +143,12 @@ impl Stage {
                 self.tiles[i] = *old;
             }
         }
-        // Native captions and flat rectangles never affect spatial geometry.
-        for (old, new) in self.tiles.iter_mut().zip(tiles) {
-            old.rect = new.rect;
-            old.label_bottom = new.label_bottom;
-        }
     }
 
     fn advance(&mut self, mesh: &mut Mesh, s: &Scene) -> PosedFrame {
         self.patches.clear();
         let pose = s.pose;
-        let tiles = &s.tiles[..s.len];
+        let tiles = s.spatial();
         let same_structure = self.mode == pose.mode && self.branches == s.branches && self.tiles.len() == tiles.len();
         let mut changed = !same_structure || self.tiles != tiles;
         if changed && same_structure && !self.reference_updates {
@@ -314,7 +309,7 @@ impl SharedPose {
                 && old.branch == p.branch
                 && old.previous == p.previous
                 && old.blend == p.blend
-                && stage.tiles == s.tiles[..s.len]
+                && stage.tiles == s.spatial()
                 && stage.branches == s.branches
         });
         if !reuse {
@@ -440,7 +435,11 @@ pub fn submit(
 ) -> i32 {
     // A rejected request must not change the active branch table or
     // invalidate picks on a presentation that is still on screen.
-    if inputs.revision() != Some(source_revision) || inputs.branches().is_empty() || !super::admissible(inputs.tiles(), width, height) {
+    if pose.mode == 0
+        || inputs.revision() != Some(source_revision)
+        || inputs.branches().is_empty()
+        || !super::admissible(inputs.tiles().len(), width, height)
+    {
         return -1;
     }
     if layer.scene.source_revision != source_revision {
@@ -452,7 +451,7 @@ pub fn submit(
         layer.scene.branches = Arc::from(nodes);
         layer.scene.rev += 1;
     }
-    unsafe { super::step(layer, inputs.tiles(), width, height, texture, pose) }
+    unsafe { super::step(layer, super::Batch::Spatial(inputs.tiles()), width, height, texture, pose) }
 }
 
 impl Layer {
@@ -473,11 +472,14 @@ pub extern "C" fn wh_world_pending_focus(layer: &Layer, group: u64, cluster: u64
 
 impl Scene {
     fn contains_mark(&self, group: u64, cluster: u64, item: u64) -> bool {
+        if self.pose.mode == 0 {
+            return false;
+        }
         let parent = if self.pose.branch != 0 { self.pose.branch } else { self.pose.target };
         if item != 0 {
             return group == self.pose.target
                 && cluster == parent
-                && self.tiles[..self.len].iter().any(|t| (t.group, t.cluster, t.item) == (group, cluster, item));
+                && self.spatial().iter().any(|t| (t.group, t.cluster, t.item) == (group, cluster, item));
         }
         let id = if cluster == 0 { group } else { cluster };
         self.branches.iter().any(|b| (b.group, b.id, b.parent) == (group, id, parent))
@@ -744,7 +746,7 @@ mod tests {
                 scene.pose.previous = if branch == 4 { 2 } else { 0 };
                 scene.pose.branch = branch;
                 scene.pose.blend = blend;
-                Arc::make_mut(&mut scene.tiles)[0].status = status;
+                scene.spatial_mut()[0].status = status;
                 let (a, changed) = cpu.draw(&mut reference, &scene);
                 let (b, prepared) = gpu.draw(&mut bind, &scene);
                 assert_eq!(changed, prepared);
@@ -813,13 +815,13 @@ mod tests {
         let original = mesh.assemblies.get(a).unwrap().source.clone();
         assert!(Arc::ptr_eq(&original, &mesh.assemblies.get(b).unwrap().source));
         assert_ne!(mesh.assemblies.get(a).unwrap().translation, mesh.assemblies.get(b).unwrap().translation);
-        Arc::make_mut(&mut scene.tiles)[0].current = 1;
+        scene.spatial_mut()[0].current = 1;
         let updated = stage.draw(&mut mesh, &scene).0;
         assert!(Arc::ptr_eq(&first.boxes, &updated.boxes));
         assert!(stage.patches().is_empty());
         assert!(!Arc::ptr_eq(&original, &mesh.assemblies.get(a).unwrap().source));
         assert!(Arc::ptr_eq(&original, &mesh.assemblies.get(b).unwrap().source));
-        Arc::make_mut(&mut scene.tiles)[0].current = 0;
+        scene.spatial_mut()[0].current = 0;
         stage.draw(&mut mesh, &scene);
         assert!(Arc::ptr_eq(&original, &mesh.assemblies.get(a).unwrap().source));
         scene.pose.mode = 2;
@@ -827,6 +829,8 @@ mod tests {
         assert!(mesh.assemblies.get(a).is_none());
         let new = mesh.assemblies.resolve("platform/1").unwrap();
         assert!(Arc::ptr_eq(&original, &mesh.assemblies.get(new).unwrap().source));
+        scene.pose = LensState::default();
+        scene.publish(super::super::Batch::Flat(&[crate::FlatTile::default()]), 1200, 900, &mut []);
         super::super::flat(&mut mesh, &scene);
         assert!(mesh.assemblies.is_empty());
     }
@@ -875,7 +879,7 @@ mod tests {
         check(&deep);
         let parent = find(&deep, 2, 0);
         assert!(find(&deep, 4, 5).min.y - find(&mid, 4, 5).min.y > parent.min.y - find(&mid, 2, 0).min.y);
-        Arc::make_mut(&mut scene.tiles)[0].status = 1;
+        scene.spatial_mut()[0].status = 1;
         let edited = stage.draw(&mut mesh, &scene).0;
         check(&mid);
         check(&edited);
@@ -903,6 +907,7 @@ mod tests {
     #[test]
     fn waiting_for_a_projection_keeps_only_the_current_occurrence() {
         let mut scene = Scene::new();
+        scene.pose.mode = 1;
         scene.branches = Arc::from([
             Branch { id: 1, group: 1, ..Default::default() },
             Branch { id: 2, parent: 1, group: 1, ..Default::default() },
@@ -977,8 +982,8 @@ mod tests {
         ]);
         let original = stage.draw(&mut mesh, &scene).0;
         let find = |s: &Snapshot, cluster| *s.boxes.iter().find(|b| b.item == 5 && b.cluster == cluster).unwrap();
-        Arc::make_mut(&mut scene.tiles)[0].status = 1;
-        Arc::make_mut(&mut scene.tiles)[2].attention = 1;
+        scene.spatial_mut()[0].status = 1;
+        scene.spatial_mut()[2].attention = 1;
         let updated = stage.draw(&mut mesh, &scene).0;
         assert_eq!(find(&original, 2), find(&updated, 2));
         assert_ne!(find(&original, 3), find(&updated, 3));
@@ -990,24 +995,21 @@ mod tests {
         drop(updated);
         ALLOCS.set(0);
         for i in 0..100 {
-            Arc::make_mut(&mut scene.tiles)[0].status = i % 3;
+            scene.spatial_mut()[0].status = i % 3;
             stage.draw(&mut mesh, &scene);
         }
         assert_eq!(ALLOCS.get(), 0);
         assert_eq!((stage.terrain_builds, stage.refreshed), (1, 102));
         let snapshot = stage.draw(&mut mesh, &scene).0;
         ALLOCS.set(0);
-        for i in 0..101 {
-            let tiles = Arc::make_mut(&mut scene.tiles);
-            tiles.swap(0, 1);
-            tiles[0].label_bottom = i as f32;
-            tiles[1].rect[0] = i as f32;
+        for _ in 0..101 {
+            scene.spatial_mut().swap(0, 1);
             assert!(!stage.draw(&mut mesh, &scene).1);
         }
         assert_eq!(ALLOCS.get(), 0);
         assert_eq!((stage.builds, stage.refreshed), (1, 102));
         // Update the other occurrence after the permutation.
-        Arc::make_mut(&mut scene.tiles)[0].status = 1;
+        scene.spatial_mut()[0].status = 1;
         let edited = stage.draw(&mut mesh, &scene).0;
         assert_ne!(find(&snapshot, 2), find(&edited, 2));
         assert_eq!(find(&snapshot, 3), find(&edited, 3));
@@ -1043,7 +1045,7 @@ mod tests {
             assert!(stage.patches().is_empty());
             let mut uploaded = mesh.vertices.clone();
             for (selected, expected) in [(1, 2), (2, 2), (0, 4)] {
-                for (i, tile) in Arc::make_mut(&mut scene.tiles)[..3].iter_mut().enumerate() {
+                for (i, tile) in scene.spatial_mut()[..3].iter_mut().enumerate() {
                     tile.current = u32::from(selected == i);
                 }
                 let frame = stage.draw(&mut mesh, &scene).0;
@@ -1061,8 +1063,8 @@ mod tests {
                 assert!(mesh == reference);
             }
             assert_eq!(stage.builds, 1);
-            Arc::make_mut(&mut scene.tiles)[1].status = 1;
-            Arc::make_mut(&mut scene.tiles)[0].attention = 1;
+            scene.spatial_mut()[1].status = 1;
+            scene.spatial_mut()[0].attention = 1;
             assert!(stage.draw(&mut mesh, &scene).1);
             assert!(stage.patches().is_empty());
         }
@@ -1105,7 +1107,7 @@ mod tests {
         assert_eq!(ALLOCS.get(), 0);
         let before = land.boxes.to_vec();
         for (i, status) in [(0, 2), (1, 1), (2, 3), (1, 0)] {
-            Arc::make_mut(&mut scene.tiles)[i].status = status;
+            scene.spatial_mut()[i].status = status;
             let (snapshot, changed) = stage.draw(&mut mesh, &scene);
             assert!(changed);
             let mut full = Mesh::default();
@@ -1115,7 +1117,7 @@ mod tests {
             assert_eq!(&*land.boxes, before);
         }
         assert_eq!((stage.builds, stage.terrain_builds, stage.refreshed), (2, 1, 4));
-        Arc::make_mut(&mut scene.tiles)[0].current = 1;
+        scene.spatial_mut()[0].current = 1;
         assert!(stage.draw(&mut mesh, &scene).1);
         assert_eq!((stage.builds, stage.terrain_builds, stage.rails), (2, 1, 1));
         assert_eq!(stage.patches().len(), 2);

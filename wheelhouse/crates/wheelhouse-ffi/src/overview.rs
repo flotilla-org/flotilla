@@ -1313,8 +1313,7 @@ pub unsafe extern "C" fn wheelhouse_flat_render(
     texture: *mut *const std::ffi::c_void,
     counts: *mut usize,
 ) -> i32 {
-    use prism_overview::{submit_flat, Layer, MAX};
-    use wheelhouse_core::overview::spatial::Tile;
+    use prism_overview::{submit_flat, FlatTile as Tile, Layer, MAX};
     run(h, std::ptr::null_mut(), |h| {
         let layer = layer.cast::<Layer>().as_mut().ok_or("null layer")?;
         let texture = texture.as_mut().ok_or("null texture")?;

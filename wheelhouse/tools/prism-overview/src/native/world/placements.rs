@@ -22,7 +22,7 @@ fn status_update_on_first_root_member_with_shared_platform() {
     let mut stage = model_stage(false);
     let mut mesh = Mesh::default();
     stage.draw(&mut mesh, &scene);
-    Arc::make_mut(&mut scene.tiles)[0].status = 1;
+    scene.spatial_mut()[0].status = 1;
     let shown = stage.draw(&mut mesh, &scene).0;
     let mut cold = Mesh::default();
     let other = model_stage(false).draw(&mut cold, &scene).0;
@@ -31,7 +31,7 @@ fn status_update_on_first_root_member_with_shared_platform() {
     drop(shown);
     ALLOCS.set(0);
     for n in 0..24 {
-        Arc::make_mut(&mut scene.tiles)[0].status = n % 3;
+        scene.spatial_mut()[0].status = n % 3;
         stage.draw(&mut mesh, &scene);
     }
     assert_eq!(ALLOCS.get(), 0);

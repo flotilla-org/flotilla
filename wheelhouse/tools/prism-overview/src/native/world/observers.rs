@@ -233,7 +233,7 @@ fn only_camera_and_window_identity_can_differ_on_a_shared_pose() {
     let (moved, changed) = shared.draw(&mut stage, &mut mesh, &scene, false);
     assert!(changed);
     assert_ne!(moved.boxes, first.boxes);
-    Arc::make_mut(&mut scene.tiles)[0].item = 21;
+    scene.spatial_mut()[0].item = 21;
     let (replaced, changed) = shared.draw(&mut stage, &mut mesh, &scene, false);
     assert!(changed);
     assert!(replaced.boxes.iter().any(|b| b.item == 21));
@@ -251,7 +251,7 @@ fn unread_or_closed_observer_does_not_block_the_other_window() {
     let mut a = start_layer(true, true).unwrap();
     let mut b = start_layer(true, true).unwrap();
     assert!(a.linked && b.scene.peer);
-    let tiles = [Tile::default()];
+    let tiles = [crate::FlatTile::default()];
     let mut raw = ptr::null();
     assert_eq!(submit_flat(&mut a, &tiles, 128, 128, &mut raw), 1);
     let start = Instant::now();

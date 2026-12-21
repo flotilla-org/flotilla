@@ -4,12 +4,10 @@ use super::{document::Arrangement, OverviewWindow};
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Tile {
-    pub rect: [f32; 4],
     pub group: u64,
     pub current: u32,
     pub attention: u32,
     pub summary_count: u32,
-    pub label_bottom: f32,
     pub cluster: u64,
     pub item: u64,
     pub status: u32,

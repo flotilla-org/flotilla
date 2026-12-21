@@ -4,6 +4,7 @@ mod motion;
 mod source;
 mod targets;
 mod terrain;
+mod tiles;
 mod view;
 mod world;
 use super::slab;
@@ -26,11 +27,8 @@ use world::{HitBox, LensState, Snapshot};
 
 pub use wheelhouse_core::overview::spatial::{Branch, Tile};
 pub const MAX: usize = 512;
-type Tiles = Arc<[Tile; MAX]>;
-
-fn empty_tiles() -> Tiles {
-    Arc::new([Tile::default(); MAX])
-}
+pub use tiles::FlatTile;
+use tiles::{empty_tiles, Batch, Input, Tiles};
 
 /// Two ways to pose the same hierarchy. The request belongs to one view.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -75,8 +73,25 @@ impl Scene {
             pose: LensState::default(),
         }
     }
+    fn spatial(&self) -> &[Tile] {
+        let Batch::Spatial(tiles) = self.tiles.view(self.len) else { unreachable!() };
+        tiles
+    }
+    fn flat(&self) -> &[FlatTile] {
+        let Batch::Flat(tiles) = self.tiles.view(self.len) else { unreachable!() };
+        tiles
+    }
+    #[cfg(test)]
+    fn spatial_mut(&mut self) -> &mut [Tile] {
+        let Batch::Spatial(tiles) = Arc::make_mut(&mut self.tiles) else { unreachable!() };
+        &mut tiles[..self.len]
+    }
+    #[cfg(test)]
     fn update(&mut self, tiles: &[Tile], width: u32, height: u32, spare: &mut [Tiles]) {
-        let content = self.tiles[..self.len] != *tiles;
+        self.publish(Batch::Spatial(tiles), width, height, spare)
+    }
+    fn publish(&mut self, tiles: Input<'_>, width: u32, height: u32, spare: &mut [Tiles]) {
+        let content = self.tiles.view(self.len) != tiles;
         if content {
             if Arc::get_mut(&mut self.tiles).is_none() {
                 // One queued, one rendering, and briefly a newer frame being
@@ -85,7 +100,7 @@ impl Scene {
                     std::mem::swap(&mut self.tiles, slot);
                 }
             }
-            Arc::make_mut(&mut self.tiles)[..tiles.len()].copy_from_slice(tiles);
+            Arc::make_mut(&mut self.tiles).write(tiles);
             self.len = tiles.len();
         }
         if content || self.width != width || self.height != height {
@@ -377,7 +392,7 @@ fn flat(mesh: &mut Mesh, s: &Scene) -> Camera {
     mesh.vertices.clear();
     mesh.indices.clear();
     slab(mesh, v(0., -0.16, 0.), w * 1.3, h * 1.3, 0.1, v(0.008, 0.016, 0.032), 0.);
-    for t in &s.tiles[..s.len] {
+    for t in s.flat() {
         let [x, y, r, b] = t.rect;
         let p = v(((x + r) * 0.5 - 0.5) * w, 0., (0.5 - (y + b) * 0.5) * h);
         let size = [(r - x) * w, (b - y) * h];
@@ -513,7 +528,7 @@ fn new_layer(pooled: bool) -> *mut Layer {
 #[no_mangle]
 pub unsafe extern "C" fn wh_prism_step(
     layer: &mut Layer,
-    tiles: *const Tile,
+    tiles: *const FlatTile,
     count: usize,
     width: u32,
     height: u32,
@@ -525,17 +540,17 @@ pub unsafe extern "C" fn wh_prism_step(
     submit_flat(layer, slice::from_raw_parts(tiles, count), width, height, texture)
 }
 
-pub fn submit_flat(layer: &mut Layer, tiles: &[Tile], width: u32, height: u32, texture: &mut *const c_void) -> i32 {
+pub fn submit_flat(layer: &mut Layer, tiles: &[FlatTile], width: u32, height: u32, texture: &mut *const c_void) -> i32 {
     // The layer owns the Metal resource and retains the returned frame.
-    unsafe { step(layer, tiles, width, height, texture, LensState::default()) }
+    unsafe { step(layer, Batch::Flat(tiles), width, height, texture, LensState::default()) }
 }
 
-fn admissible(tiles: &[Tile], width: u32, height: u32) -> bool {
-    (1..=MAX).contains(&tiles.len()) && (32..=2048).contains(&width) && (32..=2048).contains(&height)
+fn admissible(len: usize, width: u32, height: u32) -> bool {
+    (1..=MAX).contains(&len) && (32..=2048).contains(&width) && (32..=2048).contains(&height)
 }
 
-unsafe fn step(layer: &mut Layer, tiles: &[Tile], width: u32, height: u32, texture: &mut *const c_void, pose: LensState) -> i32 {
-    if !admissible(tiles, width, height) {
+unsafe fn step(layer: &mut Layer, tiles: Input<'_>, width: u32, height: u32, texture: &mut *const c_void, pose: LensState) -> i32 {
+    if !admissible(tiles.len(), width, height) || matches!(tiles, Batch::Flat(_)) != (pose.mode == 0) {
         return -1;
     }
     let mut pose = pose;
@@ -548,7 +563,7 @@ unsafe fn step(layer: &mut Layer, tiles: &[Tile], width: u32, height: u32, textu
         layer.scene.pose = pose;
         layer.scene.rev += 1;
     }
-    layer.scene.update(tiles, width, height, &mut layer.spare);
+    layer.scene.publish(tiles, width, height, &mut layer.spare);
     // One outstanding job per linked observer leaves room for its reply
     // even if the UI stops polling that window indefinitely.
     let ready = if let Some(sent) = layer.pending {
@@ -694,7 +709,7 @@ mod tests {
         fn tick(layer: &mut Layer, yaw: f32) -> i32 {
             let pose = LensState { mode: 1, zoom: 1., yaw, ..Default::default() };
             let tile = Tile { group: 1, cluster: 2, item: 3, ..Default::default() };
-            unsafe { step(layer, &[tile], 160, 128, &mut ptr::null(), pose) }
+            unsafe { step(layer, Batch::Spatial(&[tile]), 160, 128, &mut ptr::null(), pose) }
         }
         fn present(layer: &mut Layer, yaw: f32) {
             let start = Instant::now();
@@ -757,7 +772,7 @@ mod tests {
             unsafe { Box::from_raw(raw) }
         }
         fn draw(l: &mut Layer, id: u64, w: u32) -> (*const c_void, Read) {
-            let tile = Tile { rect: [0.1, 0.1, 0.9, 0.9], group: id, ..Default::default() };
+            let tile = FlatTile { rect: [0.1, 0.1, 0.9, 0.9], group: id, ..Default::default() };
             let start = Instant::now();
             loop {
                 let mut raw = ptr::null();
@@ -785,7 +800,7 @@ mod tests {
             reads.push(frame);
         }
         let b_frame = draw(&mut b, 19, 160);
-        let request = Tile { rect: [0.1, 0.1, 0.9, 0.9], group: 7, ..Default::default() };
+        let request = FlatTile { rect: [0.1, 0.1, 0.9, 0.9], group: 7, ..Default::default() };
         // A busy pool may answer inside the submitting step. Poll through
         // the host path until it consumes Retry and makes the revision eligible.
         let held = a.shown;
@@ -824,7 +839,7 @@ mod tests {
             let draw = |layer: &mut Layer| {
                 let mut raw = ptr::null();
                 let pose = LensState { mode: 1, zoom: 1., ..Default::default() };
-                assert_eq!(unsafe { step(layer, &[tile], 160, 128, &mut raw, pose) }, 1);
+                assert_eq!(unsafe { step(layer, Batch::Spatial(&[tile]), 160, 128, &mut raw, pose) }, 1);
                 assert!(raw.is_null());
                 assert!(wh_prism_acquire(layer).is_null());
                 assert_eq!(layer.shown, 0);
@@ -858,7 +873,7 @@ mod tests {
         let (jobs, rx) = sync_channel(1);
         let (out, results) = sync_channel(1);
         let mut layer = Layer::new(jobs, results);
-        let tile = Tile::default();
+        let tile = FlatTile::default();
         let mut next = || unsafe { wh_prism_step(&mut layer, &tile, 1, 128, 96, &mut ptr::null()) };
         assert_eq!(next(), 1);
         let rev = rx.try_recv().unwrap().rev;
@@ -875,7 +890,7 @@ mod tests {
         let mut layer = Layer::new(jobs, results);
         let mut tiles = [Tile::default(); MAX];
         let send = |l: &mut Layer, tiles: &[Tile], yaw: f32| unsafe {
-            step(l, tiles, 1024, 768, &mut ptr::null(), LensState { mode: 1, yaw, ..Default::default() })
+            step(l, Batch::Spatial(tiles), 1024, 768, &mut ptr::null(), LensState { mode: 1, yaw, ..Default::default() })
         };
         assert_eq!(send(&mut layer, &tiles, 0.), 1);
         let original = rx.recv().unwrap();
@@ -892,11 +907,11 @@ mod tests {
         let worker = rx.recv().unwrap();
         change(&mut layer, &mut tiles, 2);
         change(&mut layer, &mut tiles, 3);
-        assert_eq!(rx.recv().unwrap().tiles[MAX - 1].item, 2);
+        assert_eq!(rx.recv().unwrap().spatial()[MAX - 1].item, 2);
         assert_eq!(send(&mut layer, &tiles, 100.), 1);
-        assert_eq!(rx.recv().unwrap().tiles[MAX - 1].item, 3);
-        assert_eq!(original.tiles[MAX - 1].item, 0);
-        assert_eq!(worker.tiles[MAX - 1].item, 1);
+        assert_eq!(rx.recv().unwrap().spatial()[MAX - 1].item, 3);
+        assert_eq!(original.spatial()[MAX - 1].item, 0);
+        assert_eq!(worker.spatial()[MAX - 1].item, 1);
         assert_eq!(ALLOCS.get(), 0);
         eprintln!("Scene job {} bytes, tile capacity {} bytes", size_of::<Scene>(), size_of::<[Tile; MAX]>());
     }
@@ -906,7 +921,7 @@ mod tests {
         let (jobs, rx) = sync_channel(1);
         let (_out, results) = sync_channel(1);
         let mut layer = Layer::new(jobs, results);
-        let tiles = [Tile::default(); MAX + 1];
+        let tiles = [FlatTile::default(); MAX + 1];
         for count in [MAX - 1, MAX] {
             for width in [32, 2047, 2048] {
                 assert_eq!(submit_flat(&mut layer, &tiles[..count], width, 100, &mut ptr::null()), 1);
@@ -924,12 +939,49 @@ mod tests {
     }
 
     #[test]
+    fn changing_projection_with_an_older_job_in_flight_preserves_both_batches() {
+        let (jobs, rx) = sync_channel(1);
+        let (_out, results) = sync_channel(1);
+        let mut layer = Layer::new(jobs, results);
+        let mut raw = ptr::null();
+        let rect = [FlatTile { group: 3, rect: [0., 0., 1., 0.5], label_bottom: 0.7, ..Default::default() }];
+        let subjects = [Tile { group: 3, item: 17, ..Default::default() }];
+        let pose = LensState { mode: 1, ..Default::default() };
+        let draw = |layer: &mut Layer, raw: &mut _| unsafe { step(layer, Batch::Spatial(&subjects), 256, 128, raw, pose) };
+        assert_eq!(submit_flat(&mut layer, &rect, 256, 128, &mut raw), 1);
+        let held = rx.recv().unwrap();
+        assert_eq!(draw(&mut layer, &mut raw), 1);
+        assert_eq!(submit_flat(&mut layer, &rect, 256, 128, &mut raw), 1);
+        let pending = rx.recv().unwrap();
+        assert_eq!(submit_flat(&mut layer, &rect, 256, 128, &mut raw), 1);
+        let restored = rx.recv().unwrap();
+        assert!(held.rev < pending.rev && pending.rev < restored.rev);
+        assert_eq!(held.flat(), rect);
+        assert_eq!(pending.spatial(), subjects);
+        assert_eq!(restored.flat(), rect);
+        drop((held, pending, restored));
+        ALLOCS.set(0);
+        for _ in 0..50 {
+            assert_eq!(draw(&mut layer, &mut raw), 1);
+            assert_eq!(rx.try_recv().unwrap().spatial(), subjects);
+            assert_eq!(submit_flat(&mut layer, &rect, 256, 128, &mut raw), 1);
+            assert_eq!(rx.try_recv().unwrap().flat(), rect);
+        }
+        assert_eq!(ALLOCS.get(), 0);
+        assert_eq!(std::mem::size_of::<FlatTile>(), 72);
+        assert_eq!(std::mem::offset_of!(FlatTile, label_bottom), 36);
+        assert_eq!(std::mem::offset_of!(FlatTile, cluster), 40);
+        assert!(std::mem::size_of::<Tile>() < std::mem::size_of::<FlatTile>());
+    }
+
+    #[test]
     fn overview_ui_path() {
         let (jobs, rx) = sync_channel(1);
         let (_out, results) = sync_channel(1);
         let mut layer = Layer::new(jobs, results);
-        let mut parts = [Tile::default(); 48];
-        let step = |l: &mut Layer, tiles: &[Tile]| unsafe { wh_prism_step(l, tiles.as_ptr(), tiles.len(), 1024, 768, &mut ptr::null()) };
+        let mut parts = [FlatTile::default(); 48];
+        let step =
+            |l: &mut Layer, tiles: &[FlatTile]| unsafe { wh_prism_step(l, tiles.as_ptr(), tiles.len(), 1024, 768, &mut ptr::null()) };
         assert_eq!(step(&mut layer, &parts), 1);
         layer.shown = rx.recv().unwrap().rev;
         ALLOCS.set(0);
@@ -943,9 +995,9 @@ mod tests {
             assert_eq!(step(&mut layer, &parts), 1);
         }
         let busy = ALLOCS.get();
-        assert_eq!(rx.recv().unwrap().tiles[0].group, 1);
+        assert_eq!(rx.recv().unwrap().flat()[0].group, 1);
         assert_eq!(step(&mut layer, &parts), 1);
-        assert_eq!(rx.recv().unwrap().tiles[0].group, 1000);
+        assert_eq!(rx.recv().unwrap().flat()[0].group, 1000);
         eprintln!("1000 UI calls: idle {idle} busy {busy}");
         assert_eq!((idle, busy), (0, 0));
     }
