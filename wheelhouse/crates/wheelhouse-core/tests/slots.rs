@@ -206,7 +206,8 @@ fn a_sync_sets_slots_removes_closed_ones_and_commits() {
     assert_eq!(synced.follows, [Follows::Yes, Follows::No]);
     assert!(synced.errors.is_empty());
     assert!(synced.commit.unwrap().is_ok());
-    assert_eq!(synced.arrangement.doc, doc);
+    let stored = sidebar.arrangement(worker()).unwrap();
+    assert_eq!((stored.doc, stored.generation), (doc.clone(), synced.generation));
     assert!(!synced.follow);
     assert_eq!(keys(&sidebar), ["a", "u:1"]);
 
@@ -226,7 +227,7 @@ fn a_sync_sets_slots_removes_closed_ones_and_commits() {
     assert_eq!(synced.follows, [Follows::No, Follows::No]);
     assert!(synced.commit.unwrap().is_ok());
     assert!(synced.follow);
-    assert_eq!(synced.arrangement.doc.tabs(), ["a", "u:1", "u:2"]);
+    assert_eq!(sidebar.arrangement(worker()).unwrap().doc.tabs(), ["a", "u:1", "u:2"]);
     assert!(sidebar.slots(worker()).unwrap()[0].detached);
 
     // A tab this host never saw is not its to close: committed without u:2,

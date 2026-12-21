@@ -526,11 +526,11 @@ pub const WHEELHOUSE_FOLLOWS_YES: u32 = 2;
 /// wheelhouse_workspace_synced_free.
 #[repr(C)]
 pub struct WheelhouseWorkspaceSynced {
-    /// The arrangement after; its status is WHEELHOUSE_COMMITTED when the
-    /// document was, else WHEELHOUSE_INVALID.
-    pub arrangement: *mut WheelhouseWorkspaceArrangement,
     /// The document was sent to commit: no slot edit failed first.
     pub tried: u32,
+    /// It was committed, at generation.
+    pub committed: u32,
+    pub generation: u64,
     /// The core placed slots, or shows a panel with other space than the
     /// host gave it: the host follows the arrangement.
     pub follow: u32,
@@ -542,16 +542,7 @@ pub struct WheelhouseWorkspaceSynced {
     pub error_count: usize,
 }
 
-/// The arrangement a WheelhouseWorkspaceSynced owns.
-struct SyncedArrangement(*mut WheelhouseWorkspaceArrangement);
-
-impl Drop for SyncedArrangement {
-    fn drop(&mut self) {
-        unsafe { wheelhouse_arrangement_free(self.0) }
-    }
-}
-
-type SyncedKeep = (SyncedArrangement, Vec<u32>, Vec<String>, Vec<Text>);
+type SyncedKeep = (Vec<u32>, Vec<String>, Vec<Text>);
 
 /// Commit a changed workspace in one call: each tab's View spec to its
 /// slot (a host's document out of its dock pinned; a provider's slot, or
@@ -592,19 +583,18 @@ pub unsafe extern "C" fn wheelhouse_workspace_sync(
         let synced = h.sidebar.sync_workspace(workspace.into(), &sync, &binding_socket)?;
         let mut errors = synced.errors;
         let tried = synced.commit.is_some();
-        let status = match synced.commit {
-            Some(Ok(_)) => WHEELHOUSE_COMMITTED,
+        let committed = match synced.commit {
+            Some(Ok(_)) => true,
             Some(Err(CommitError::Invalid(error))) => {
                 errors.push(error);
-                WHEELHOUSE_INVALID
+                false
             }
             Some(Err(CommitError::Stale { .. })) => {
                 errors.push("The workspace's arrangement was not committed".into());
-                WHEELHOUSE_INVALID
+                false
             }
-            None => WHEELHOUSE_INVALID,
+            None => false,
         };
-        let arrangement = workspace_c(synced.arrangement, status);
         let follows: Vec<u32> = synced
             .follows
             .iter()
@@ -616,15 +606,16 @@ pub unsafe extern "C" fn wheelhouse_workspace_sync(
             .collect();
         let error_texts: Vec<Text> = errors.iter().map(|error| Text::borrowed(error)).collect();
         let value = WheelhouseWorkspaceSynced {
-            arrangement,
             tried: tried as u32,
+            committed: committed as u32,
+            generation: synced.generation,
             follow: synced.follow as u32,
             follows: follows.as_ptr(),
             follow_count: follows.len(),
             errors: error_texts.as_ptr(),
             error_count: error_texts.len(),
         };
-        Ok(give::<_, SyncedKeep>(value, (SyncedArrangement(arrangement), follows, errors, error_texts)))
+        Ok(give::<_, SyncedKeep>(value, (follows, errors, error_texts)))
     })
     .unwrap_or(ptr::null_mut())
 }
@@ -1000,16 +991,19 @@ mod tests {
             let closed = [panel(NONE, "root", &[], NONE), panel(0, "1", &[], NONE), panel(1, "2", &swapped[..2], 0)];
             let synced = wheelhouse_workspace_sync(h, ws, sync_tabs.as_ptr(), 2, seen.as_ptr(), 3, &doc(&closed), 0, 0, ptr::null_mut());
             let s = &*synced;
-            assert_eq!((s.tried, s.follow, s.error_count), (1, 0, 0));
+            assert_eq!((s.tried, s.committed, s.follow, s.error_count), (1, 1, 0, 0));
             assert_eq!(slice(s.follows, s.follow_count).unwrap(), [WHEELHOUSE_FOLLOWS_NO, WHEELHOUSE_FOLLOWS_UNCHANGED]);
-            assert_eq!((*s.arrangement).status, WHEELHOUSE_COMMITTED);
-            assert_eq!(shape((*s.arrangement).doc), ["root(-1):<-1>", "1(0):<-1>", "2(1):u:2,u:1<0>"]);
+            let after = wheelhouse_arrangement_get(h, ws, ptr::null_mut());
+            assert_eq!((*after).generation, s.generation);
+            assert_eq!(shape((*after).doc), ["root(-1):<-1>", "1(0):<-1>", "2(1):u:2,u:1<0>"]);
+            wheelhouse_arrangement_free(after);
             let slots = wheelhouse_slots_get(h, ws, ptr::null_mut());
             let keys: Vec<String> =
                 slice((*slots).slots, (*slots).slot_count).unwrap().iter().map(|slot| slot.key.read().unwrap()).collect();
             assert_eq!(keys, ["u:1", "u:2"]);
             let u2 = &slice((*slots).slots, (*slots).slot_count).unwrap()[1];
             assert_eq!(u2.spec.url.read().unwrap(), "https://example.org");
+            assert_eq!(wheelhouse_slot_follows_provider(u2), 0);
             wheelhouse_slots_free(slots);
             wheelhouse_workspace_synced_free(synced);
             // A spec the core can't take stops it before the commit.
@@ -1018,7 +1012,7 @@ mod tests {
             let sync_tabs = [sync_tab("u:2", Some(bad))];
             let synced = wheelhouse_workspace_sync(h, ws, sync_tabs.as_ptr(), 1, seen.as_ptr(), 0, &doc(&closed), 0, 0, ptr::null_mut());
             let s = &*synced;
-            assert_eq!((s.tried, (*s.arrangement).status, s.error_count), (0, WHEELHOUSE_INVALID, 1));
+            assert_eq!((s.tried, s.committed, s.error_count), (0, 0, 1));
             assert!(slice(s.errors, 1).unwrap()[0].read().unwrap().contains("unknown slot content kind"));
             wheelhouse_workspace_synced_free(synced);
             wheelhouse_arrangement_free(again);

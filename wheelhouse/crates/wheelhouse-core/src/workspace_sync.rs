@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::slots::{ArrangementCommit, ArrangementDoc, ArrangementView, Panel, SlotInfo};
+use crate::slots::{ArrangementCommit, ArrangementDoc, Panel, SlotInfo};
 use crate::suggested_layout::{CleatTransport, CommandLine, Content, LocalRecipe, RebindPolicy, ViewSpec};
 use crate::versioned::CommitError;
 use crate::workspace_id::WorkspaceId;
@@ -62,8 +62,8 @@ pub struct Synced {
     pub errors: Vec<String>,
     /// `None` when a slot edit failed and nothing was committed.
     pub commit: Option<Result<ArrangementCommit, CommitError>>,
-    /// The arrangement after: the host follows it when `follow`.
-    pub arrangement: ArrangementView,
+    /// The arrangement's generation after.
+    pub generation: u64,
     /// The core changed what was committed: it placed slots, or shows a
     /// panel with other space than the host gave it.
     pub follow: bool,
@@ -108,7 +108,7 @@ impl Sidebar {
             }
         }
         if !ok {
-            return Ok(Synced { follows, errors, commit: None, arrangement: self.arrangement(workspace)?, follow: false });
+            return Ok(Synced { follows, errors, commit: None, generation: stored.generation, follow: false });
         }
         // Slots whose tabs the user closed go before the commit, or its
         // reconcile would place them again. In a Workspace Layout closing a
@@ -126,9 +126,9 @@ impl Sidebar {
         }
         let expected = sync.expected.unwrap_or(stored.generation);
         let commit = self.set_arrangement_over_stale(workspace, sync.doc.clone(), expected);
-        let arrangement = self.arrangement(workspace)?;
-        let follow = commit.is_ok() && (!arrangement.placed.is_empty() || spaced_otherwise(&sync.doc, &arrangement.doc));
-        Ok(Synced { follows, errors, commit: Some(commit), arrangement, follow })
+        let after = self.arrangement(workspace)?;
+        let follow = commit.is_ok() && (!after.placed.is_empty() || spaced_otherwise(&sync.doc, &after.doc));
+        Ok(Synced { follows, errors, commit: Some(commit), generation: after.generation, follow })
     }
 }
 
@@ -149,10 +149,7 @@ fn edit(slot: Option<&SlotInfo>, tab: &SyncTab, spec: &Result<ViewSpec, String>,
         if matches!(slot.spec.content, Content::HostDocument { .. }) && !tab.docked {
             return Edit::Pin;
         }
-        // The provider's own, or one whose View shows what its plan
-        // resolved: the slot's spec is not the View's to set.
-        let follows = (slot.in_baseline && !slot.detached) || resolved_elsewhere(&slot.spec);
-        if follows && !tab.overridden {
+        if follows_provider(slot) && !tab.overridden {
             return Edit::Follow;
         }
         if spec.as_ref().is_ok_and(|spec| shown(spec, binding_socket) == shown(&slot.spec, binding_socket)) {
@@ -162,13 +159,15 @@ fn edit(slot: Option<&SlotInfo>, tab: &SyncTab, spec: &Result<ViewSpec, String>,
     // An override keeps the provider's rebind policy: changing the content
     // isn't changing the policy.
     let rebind = slot.map_or(RebindPolicy::Replace, |slot| slot.rebind);
-    Edit::Set(spec.clone().map(|spec| keeping_argv(spec, slot)), rebind)
+    Edit::Set(spec.clone(), rebind)
 }
 
-/// Whether a slot's content is resolved for it, by its plan, so its View's
-/// spec is never the slot's: a facet, and a host's state document.
-fn resolved_elsewhere(spec: &ViewSpec) -> bool {
-    matches!(spec.content, Content::ProviderFacet { .. } | Content::HostDocument { .. })
+/// Whether a slot's View follows its provider (`follows_provider`): the
+/// provider's own slot, or one whose View shows what its plan resolves (a
+/// facet, a host's state document), so the slot's spec is not the View's to
+/// set.
+pub fn follows_provider(slot: &SlotInfo) -> bool {
+    (slot.in_baseline && !slot.detached) || matches!(slot.spec.content, Content::ProviderFacet { .. } | Content::HostDocument { .. })
 }
 
 /// `spec` as a View shows it: a command as the line it runs, an agent's
@@ -198,15 +197,11 @@ fn shown(spec: &ViewSpec, binding_socket: BindingSocket<'_>) -> ViewSpec {
     ViewSpec { content, presentation: spec.presentation.clone().filter(|p| !p.is_empty()), role: None }
 }
 
-/// A View holds only the command line it runs: when that is still the line
-/// of the slot's argv, the slot keeps its argv rather than becoming this
-/// host's shell line.
-fn keeping_argv(mut spec: ViewSpec, slot: Option<&SlotInfo>) -> ViewSpec {
-    let Some(SlotInfo {
-        spec: ViewSpec { content: Content::Local(LocalRecipe::Command { line: was @ CommandLine::Argv(_), .. }), .. },
-        ..
-    }) = slot
-    else {
+/// `spec` set over `was`: a View holds only the command line it runs, so
+/// when that is still the line of `was`'s argv, the slot keeps its argv
+/// rather than becoming this host's shell line.
+pub(crate) fn keeping_argv(mut spec: ViewSpec, was: &ViewSpec) -> ViewSpec {
+    let Content::Local(LocalRecipe::Command { line: was @ CommandLine::Argv(_), .. }) = &was.content else {
         return spec;
     };
     if let Content::Local(LocalRecipe::Command { line: line @ CommandLine::Shell(_), .. }) = &mut spec.content {

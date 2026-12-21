@@ -271,14 +271,6 @@ uishell_store_mark_follows(CFG_Node *view, B32 follows)
   if(!follows && mark != &cfg_nil_node) { cfg_node_release(rd_state->cfg, mark); }
 }
 
-// Whether a slot's content is resolved for it, by its plan, so its View's
-// spec is never the slot's: a facet, and a host's state document.
-internal B32
-uishell_store_resolved_elsewhere(U32 content)
-{
-  return content == WHEELHOUSE_SLOT_FACET || content == WHEELHOUSE_SLOT_HOST_DOCUMENT;
-}
-
 internal B32
 uishell_store_key_in(String8 key, String8 *keys, U64 count)
 {
@@ -616,29 +608,16 @@ uishell_store_spec_from_core(Arena *arena, WheelhouseViewSpec *s)
   return spec;
 }
 
-// `spec` as the core takes it. A View holds only the command line it runs:
-// when that is still the line of `was`'s argv (the slot's spec, if any), the
-// slot keeps its argv rather than becoming this host's shell line.
+// `spec` as the core takes it. A command goes as the line the View runs:
+// the core keeps a slot's argv while that is still its line.
 internal WheelhouseViewSpec
-uishell_store_core_spec(Arena *arena, UIShell_ViewSpec *spec, WheelhouseViewSpec *was)
+uishell_store_core_spec(UIShell_ViewSpec *spec)
 {
   WheelhouseViewSpec s = {0};
   s.content = spec->content;
   s.entity = uishell_sidebar_entity(spec->provider, spec->kind, spec->id);
   s.facet = uishell_sidebar_text(spec->facet);
   s.command = uishell_sidebar_text(spec->command);
-  if(spec->content == WHEELHOUSE_SLOT_COMMAND && was && was->content == WHEELHOUSE_SLOT_COMMAND && was->argc)
-  {
-    UIShell_ViewSpec prior = uishell_store_spec_from_core(arena, was);
-    if(str8_match(prior.command, spec->command, 0))
-    {
-      WheelhouseText *argv = push_array(arena, WheelhouseText, prior.argc);
-      for(U64 i = 0; i < prior.argc; i++) { argv[i] = uishell_sidebar_text(prior.argv[i]); }
-      s.command = (WheelhouseText){0};
-      s.argv = argv;
-      s.argc = prior.argc;
-    }
-  }
   s.has_cwd = spec->has_cwd;
   s.cwd = uishell_sidebar_text(spec->cwd);
   s.path = uishell_sidebar_text(spec->path);
@@ -1511,7 +1490,7 @@ uishell_store_tab_view(Arena *arena, CFG_Node *owner, CFG_Node *device, Wheelhou
   }
   // Whether it follows its provider, as committing would mark it.
   if(known && !str8_match(view->string, str8_lit("placeholder"), 0))
-  { uishell_store_mark_follows(view, (slot.in_baseline && !slot.detached) || uishell_store_resolved_elsewhere(slot.spec.content)); }
+  { uishell_store_mark_follows(view, wheelhouse_slot_follows_provider(&slot)); }
   return view;
 }
 
@@ -2974,7 +2953,7 @@ uishell_store_keep(CFG_Node *view)
     WheelhouseSlot slot = {0};
     B32 exists = uishell_store_slot_find(slots, key, &slot);
     U32 rebind = exists ? slot.rebind : WHEELHOUSE_REBIND_REPLACE;
-    WheelhouseViewSpec out = uishell_store_core_spec(scratch.arena, &spec, exists ? &slot.spec : 0);
+    WheelhouseViewSpec out = uishell_store_core_spec(&spec);
     char *error = 0;
     uishell_sidebar_result(state, UIShell_StoreCall(state, wheelhouse_slot_set(state->core, workspace, uishell_sidebar_text(key), &out, rebind, &error)), error);
     wheelhouse_slots_free(slots);
@@ -3349,7 +3328,7 @@ uishell_store_sync_owner(UIShell_SidebarState *state, CFG_Node *owner, B32 revis
     if(uishell_store_spec_from_view(arena, view, &spec, taken, &taken_count))
     {
       tabs[i].has_spec = 1;
-      tabs[i].spec = uishell_store_core_spec(arena, &spec, 0);
+      tabs[i].spec = uishell_store_core_spec(&spec);
     }
     tabs[i].docked = rd_panel_from_cfg(view).owner.kind == RD_PanelOwnerKind_Dock;
     String8 applied_spec = uishell_store_setting(view, str8_lit("applied_spec"));
@@ -3373,12 +3352,11 @@ uishell_store_sync_owner(UIShell_SidebarState *state, CFG_Node *owner, B32 revis
   // Tried: not tried again until it changes.
   entry->version = uishell_store_version(owner);
   entry->specs = uishell_store_specs(&doc);
-  WheelhouseWorkspaceArrangement *after = synced->arrangement;
-  if(after->status == WHEELHOUSE_COMMITTED)
+  if(synced->committed)
   {
     uishell_store_saw(state, entry, owner, &doc);
-    entry->generation = after->generation;
-    uishell_store_set_setting(owner, str8_lit("arrangement_generation"), push_str8f(arena, "%I64u", after->generation));
+    entry->generation = synced->generation;
+    uishell_store_set_setting(owner, str8_lit("arrangement_generation"), push_str8f(arena, "%I64u", synced->generation));
     // Anything the core placed (slots the document had no tab for), or the
     // space it shows a panel with, joins the arrangement.
     if(synced->follow)

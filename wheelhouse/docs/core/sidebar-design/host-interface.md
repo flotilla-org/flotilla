@@ -211,9 +211,12 @@ or followed. In order, the core:
 
 A slot edit that fails stops it before the commit. The result gives each
 tab's `WHEELHOUSE_FOLLOWS_*` mark, the errors to show, whether the commit
-was tried, the arrangement after, and `follow`: the core placed slots, or
-shows a panel with other space than the host gave it, so the host follows
-the arrangement. Specs output with argv also give the line in `command`.
+was tried and made, the generation after, and `follow`: the core placed
+slots, or shows a panel with other space than the host gave it, so the host
+follows the arrangement. Specs output with argv also give the line in
+`command`, and `wheelhouse_slot_set` keeps a slot's argv while a command's
+line is still its line. `wheelhouse_slot_follows_provider` gives a slot's
+mark where a View is made from it, as a sync would mark it.
 
 ## Editing an arrangement
 

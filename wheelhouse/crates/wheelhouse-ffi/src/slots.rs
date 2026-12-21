@@ -7,6 +7,7 @@ use wheelhouse_core::suggested_layout::{
     legacy_cleat_command, CleatTransport, CommandLine, Content, Facet, LocalRecipe, RebindPolicy, ViewSpec,
 };
 use wheelhouse_core::target_resolution::SavedResolution;
+use wheelhouse_core::workspace_sync::follows_provider;
 
 /// A View Spec's content: a local command (argv when argc is nonzero, else
 /// the shell line in command; optional cwd).
@@ -440,6 +441,24 @@ pub unsafe extern "C" fn wheelhouse_slots_get(
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_slots_free(slots: *mut SlotListView) {
     take::<_, SlotsKeep>(slots)
+}
+
+/// Whether a slot's View follows its provider (`follows_provider`): the
+/// provider's own slot, or one whose View shows what its plan resolves, so
+/// its spec is not the View's to set. As wheelhouse_workspace_sync marks it.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_slot_follows_provider(slot: *const SlotView) -> u32 {
+    let Some(slot) = slot.as_ref() else { return 0 };
+    let Ok(spec) = slot.spec.read() else { return 0 };
+    let info = SlotInfo {
+        key: String::new(),
+        spec,
+        rebind: RebindPolicy::Replace,
+        in_baseline: slot.in_baseline != 0,
+        detached: slot.detached != 0,
+        flags: slot.flags,
+    };
+    follows_provider(&info) as u32
 }
 
 /// Add the user's own slot ("u:<id>", <id> 1 to 64 of [a-z0-9_-]; provider

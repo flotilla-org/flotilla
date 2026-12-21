@@ -1863,11 +1863,11 @@ typedef struct {
 // What wheelhouse_workspace_sync did. Free it with
 // wheelhouse_workspace_synced_free.
 typedef struct {
-  // The arrangement after; its status is WHEELHOUSE_COMMITTED when the
-  // document was, else WHEELHOUSE_INVALID.
-  WheelhouseWorkspaceArrangement *arrangement;
   // The document was sent to commit: no slot edit failed first.
   uint32_t tried;
+  // It was committed, at generation.
+  uint32_t committed;
+  uint64_t generation;
   // The core placed slots, or shows a panel with other space than the
   // host gave it: the host follows the arrangement.
   uint32_t follow;
@@ -4424,6 +4424,11 @@ WheelhouseSlots *wheelhouse_slots_get(WheelhouseCore *h,
                                       char **error_out);
 
 void wheelhouse_slots_free(WheelhouseSlots *slots);
+
+// Whether a slot's View follows its provider (`follows_provider`): the
+// provider's own slot, or one whose View shows what its plan resolves, so
+// its spec is not the View's to set. As wheelhouse_workspace_sync marks it.
+uint32_t wheelhouse_slot_follows_provider(const WheelhouseSlot *slot);
 
 // Add the user's own slot ("u:<id>", <id> 1 to 64 of [a-z0-9_-]; provider
 // keys never contain ':'), or edit a baseline slot: a View Spec other than

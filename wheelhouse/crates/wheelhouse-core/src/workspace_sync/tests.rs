@@ -76,12 +76,19 @@ fn draw_view(tc: &TestCase, slot: &SlotInfo) -> ViewSpec {
     ViewSpec { content, presentation: slot.spec.presentation.clone().filter(|p| !p.is_empty()), role: None }
 }
 
-fn did(edit: Edit) -> Did {
+fn did(edit: Edit, slot: Option<&SlotInfo>) -> Did {
     match edit {
         Edit::Pin => Did::Pin,
         Edit::Follow => Did::Follow,
         Edit::Keep => Did::Keep,
-        Edit::Set(spec, rebind) => Did::Set(spec.unwrap(), rebind),
+        // As set_slot sets it.
+        Edit::Set(spec, rebind) => Did::Set(
+            match slot {
+                Some(slot) => keeping_argv(spec.unwrap(), &slot.spec),
+                None => spec.unwrap(),
+            },
+            rebind,
+        ),
     }
 }
 
@@ -95,7 +102,7 @@ fn each_tab_does_what_the_store_did(tc: TestCase) {
     let expected = reference::sync_tab(slot.as_ref(), shows.then_some(&view), docked, overridden, &|s, n| socket(s, n).unwrap());
     let got = match &tab.spec {
         None => Did::Skip,
-        Some(spec) => did(edit(slot.as_ref(), &tab, spec, &socket)),
+        Some(spec) => did(edit(slot.as_ref(), &tab, spec, &socket), slot.as_ref()),
     };
     assert_eq!(got, expected);
 }
