@@ -79,6 +79,7 @@ wh_prism_lost(UIShell_SidebarState *s)
   U64 now = now_time_us();
   if(s->prism_ready_since && now-s->prism_ready_since>=10000000) { s->prism_failures=0; }
   s->prism_ready_since=0;
+  s->prism_stalled=0;
   s->world_image_mode=0;
   s->overview_cursor.active=0;
   wheelhouse_spatial_finish_pick(s->core,(WheelhouseSpatialPick){0});
@@ -98,6 +99,38 @@ wh_prism_lost(UIShell_SidebarState *s)
     fprintf(stderr,"Prism lost frame=%llu failures=%u retry=%d\n",
             (unsigned long long)rd_state->frame_index,s->prism_failures,!s->prism_disabled);
   }
+}
+
+// A slow worker still owns its GPU resources. Keep one worker and use
+// native controls until a response arrives. Only disconnects restart it.
+internal B32
+wh_prism_waiting(UIShell_SidebarState *s, int result)
+{
+  if(result!=1)
+  {
+    if(s->prism_stalled && s->prism_trace) { fprintf(stderr,"Prism responsive result=%d\n",result); }
+    s->prism_stalled=0;
+    s->prism_pending_since=0;
+    if(result==3) {rd_request_frame();}
+    return 0;
+  }
+  U64 now=now_time_us();
+  if(!s->prism_pending_since) {s->prism_pending_since=now;}
+  if(now-s->prism_pending_since<1000000)
+  {
+    rd_request_frame();
+    return 0;
+  }
+  if(!s->prism_stalled)
+  {
+    s->prism_stalled=1;
+    // Keyboard navigation revalidates its occurrence against the visible
+    // native targets. Pointer capture belongs to the interrupted surface.
+    wheelhouse_spatial_finish_pick(s->core,(WheelhouseSpatialPick){0});
+    if(s->prism_trace) {fprintf(stderr,"Prism stalled, using native overview\n");}
+  }
+  rd_request_frame_at(now+250000);
+  return 1;
 }
 
 internal void
@@ -128,12 +161,9 @@ uishell_prism_layer(UIShell_Overview *o, UI_Box *scene)
             (unsigned long long)live, (unsigned long long)cards, (unsigned long long)(f->tile_count-live-cards),
             (unsigned long long)counts[2], f->flying);
   }
-  if(result == 1)
-  {
-    if(!s->prism_pending_since) { s->prism_pending_since = now_time_us(); }
-    rd_request_frame();
-    return;
-  }
+  U64 pending=s->prism_pending_since;
+  wh_prism_waiting(s,result);
+  if(result == 1) {return;}
   if(result == 2)
   {
     R_Handle handle = uishell_prism_retain(s,raw);
@@ -162,7 +192,7 @@ uishell_prism_layer(UIShell_Overview *o, UI_Box *scene)
         }
       }
       fprintf(stderr, "Prism Metal tiles=%llu wait_us=%llu frame=%llu\n", (unsigned long long)f->tile_count,
-              (unsigned long long)(now_time_us()-s->prism_pending_since), (unsigned long long)rd_state->frame_index);
+              (unsigned long long)(pending ? now_time_us()-pending : 0), (unsigned long long)rd_state->frame_index);
     }
     s->prism_pending_since = 0;
   }

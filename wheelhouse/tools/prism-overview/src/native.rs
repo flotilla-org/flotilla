@@ -263,7 +263,13 @@ fn worker(
             delay_resize = false;
             let held = Instant::now();
             eprintln!("Prism holding resize rev={}", s.rev);
-            thread::sleep(std::time::Duration::from_millis(300));
+            match std::env::var("WH_PRISM_HOLD_RESIZE").as_deref() {
+                Ok("park") => loop {
+                    thread::park();
+                },
+                Ok("slow") => thread::sleep(std::time::Duration::from_millis(1600)),
+                _ => thread::sleep(std::time::Duration::from_millis(300)),
+            }
             eprintln!("Prism released resize rev={} elapsed_us={}", s.rev, held.elapsed().as_micros());
         }
         previous_width = s.width;

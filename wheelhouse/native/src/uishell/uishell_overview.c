@@ -788,14 +788,18 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
     if(interactive && !o->catalog && o->state->adjust_init && !o->inspector && dim.x>=720 && dim.y>=555 &&
        wh_adjust_cell(10,7,82,str8_lit("Adjust"),0,0))
     {o->state->adjust_open=1;rd_request_frame();}
-    B32 summary=0;
+    B32 summary=0, world_pending=0;
     if(o->catalog && interactive)
     {
       if(!o->state->book_workspace)
       {
         U32 world=wh_world_mode(o);
         if(!world){wheelhouse_spatial_reset(o->state->core);}
-        if(world){summary=wh_world_ui(ws,o,scene_box,&move,world);}
+        if(world)
+        {
+          summary=wh_world_ui(ws,o,scene_box,&move,world);
+          world_pending=o->state->prism_stalled;
+        }
         if(!summary)
         {
           U32 lens=wh_document_lens(o,fitted);
@@ -814,7 +818,7 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
       else {o->state->lens_mode=0;}
     }
     else {spatial=interactive && wh_lens_switch(o,(side ? side_rect.x0 : switch_rects[0].x0)-switch_gap);}
-    if(!summary){uishell_prism_layer(o, scene_box);}
+    if(!summary && !world_pending){uishell_prism_layer(o, scene_box);}
     if(summary){spatial=1;}
     else if(spatial)
     {

@@ -398,7 +398,7 @@ struct UIShell_SidebarState
   B32 adjust_pinned;
   F32 lens_yaw, lens_pitch, lens_zoom;
   Vec2F32 lens_drag;
-  B32 prism_disabled, prism_trace, prism_pool;
+  B32 prism_disabled, prism_trace, prism_pool, prism_stalled;
   U64 prism_pending_since, prism_retry_at, prism_ready_since;
   U32 prism_failures;
   // Three decimal u64 IDs with two separators. Borrowed AccessKit text

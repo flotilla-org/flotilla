@@ -1454,3 +1454,14 @@ From wheelhouse, build with `WHEELHOUSE_PRISM_BUILD=1 WHEELHOUSE_FLEET_BUILD=1 b
 The unchanged long click entered the convoy. With the pointer held still, replacement arrived at frame 139. During descent it arrived at frames 144 and 150 in separate runs, with previous blends 0.3018 and 0.7545. All three revisions kept the fitted project and cleared the invalid path. Release activated nothing. A new click entered the replacement once in each run. Frames are observations. The check requires an actual change between the two pointer edges, including a transition in progress for the moving cases.
 
 This tests timing at the application boundary with synthetic pointer events. It leaves real service delivery and physical input open. The ordinary overview allocation test with overview-fleet measured zero across 1,000 idle updates in each state and 949 for the busy update. The file gate was absent in the allocation test.
+
+## Unresponsive renderer in a signed window
+
+Build as for [held clicks](#held-clicks-during-independent-membership-delivery), then run `python3 -B tools/prism-overview/verify-stall.py NEW_DIRECTORY` from wheelhouse. The signed host b8d7b80c4875 linked d5058b85f6ab. The test parks a real worker thread in the isolated 3D Scatter benchmark during resize. It uses generated workspace data.
+
+* A 300 ms hold stayed on the existing path. A 1.6 s hold displayed native placements at frames 551–610. The recovered phase 7 frame matched the short hold byte for byte.
+* A worker parked through shutdown left six visible native placements at frame 719. A second parked run opened the selected workspace 4935526059846600419 exactly once with Return at frame 645. The earlier Return at 452 during incompatible geometry did nothing.
+* The initial fallback dropped keyboard focus. The revised host cancels the pointer gesture and lets the existing keyboard resolver check the group, cluster and item against visible targets. The verifier rejects the earlier capture.
+* All 37 ordinary and five explicitly selected Prism overview library tests passed, including Metal target exhaustion, replacement, retained leases and five observers.
+
+The one-second deadline and 250 ms retry interval are provisional host policy. Only the renderer's own frame requests back off. Other UI activity can still drive polling. The host keeps one worker and its leases during a stall. A permanently stuck driver can still retain resources until process exit. The trial exercises a parked thread, not a removed GPU, sleep, or a blocked main thread. Flat underlay shares the wait policy and still needs a dedicated long-hold trial. The native fallback uses the existing flat layout, where some labels overlap at this size.

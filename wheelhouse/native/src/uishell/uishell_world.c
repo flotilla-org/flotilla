@@ -100,7 +100,7 @@ wh_world_ui(RD_WindowState *ws,UIShell_Overview *o,UI_Box *scene,UIShell_Overvie
   F32 scale=Min(1.f,2048.f/Max(dim.x,dim.y));
   int result=wheelhouse_spatial_render(s->core,s->prism,dim.x*scale,dim.y*scale,(const void **)&raw);
   if(result==-3){wh_prism_lost(s);return 0;}
-  if(result<0){return 0;}
+  if(result<0 || wh_prism_waiting(s,result)){return 0;}
   if(result>=2)
   {
     R_Handle image=uishell_prism_retain(s,raw);
@@ -111,7 +111,6 @@ wh_world_ui(RD_WindowState *ws,UIShell_Overview *o,UI_Box *scene,UIShell_Overvie
     if(!s->prism_ready_since){s->prism_ready_since=now_time_us();}
     if(s->prism_trace){fprintf(stderr,"World mode=%u placements=%llu focus=%.3f yaw=%.3f zoom=%.3f result=%d\n",mode,n,pose.focus,pose.yaw,pose.zoom,result);}
   }
-  if(result==1 || result==3){rd_request_frame();}
   if(s->world_image_mode)
   {
     UIShell_PrismDraw *draw=push_array(a,UIShell_PrismDraw,1);
