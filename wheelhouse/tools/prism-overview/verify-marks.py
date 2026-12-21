@@ -11,7 +11,7 @@ EVENTS = ('120 k 1 0 0;130 k 0 1 0;150 k 1 0 0;192 k 0 0 0;'
           '380 k 1 0 0;390 k 0 1 0;400 k 0 0 0;432 k 1 0 0;442 k 0 0 0')
 
 
-def audit(run, idle):
+def audit(run, idle, invoke):
     log = (run / 'output.log').read_text()
     world = run.name in WORLDS
     if 'panicked' in log or 'Invalid Wheelhouse' in log or 'applied=0' in log:
@@ -20,6 +20,26 @@ def audit(run, idle):
     marks = [tuple(map(int, m)) for m in re.findall(
         r'^Overview mark dx=(-?\d+) dy=(-?\d+) accept=(\d+) group=(\d+) cluster=(\d+) item=(\d+)$', log, re.M)]
     accepts = [i for i, row in enumerate(marks) if row[2]]
+    # The AccessKit run replaces exactly the first Return in the second
+    # opening with a stale call and then the visible occurrence.
+    focus = dict(re.findall(r'^Mark frame=(\d+) visible=\d+ focus=(.*)$',log,re.M))
+    if any(not focus.get(str(frame)) for frame in range(390,400)):
+        raise ValueError(f'Lost focus before activation in {run}')
+    if any(focus.get(str(frame)) != focus['390'] for frame in range(391,400)):
+        raise ValueError(f'Focus moved after stale request in {run}')
+    if invoke:
+        if len(accepts) != int(world):
+            raise ValueError(f'Unexpected keyboard activation in {run}')
+        group, branch, item = map(int, focus['390'].split('.'))
+        if branch or item:
+            raise ValueError(f'Expected group focus in {run}')
+        if world:
+            if not marks[-1][4] or marks[-1][3] != group or 'focus=1.000' not in log:
+                raise ValueError(f'Accessible descent failed in {run}')
+        elif 'Overview key opened=1' not in log:
+            raise ValueError(f'Failed to open a workspace after accessible descent in {run}')
+        print(run.name, 'expired request ignored, accessible descent', group)
+        return
     if len(accepts) != 1 + world or any(not i or marks[i][3:] != marks[i-1][3:] for i in accepts):
         raise ValueError(f'Incorrect or stale activation in {run}: {marks}')
     _, _, _, group, branch, item = marks[accepts[0]]
@@ -59,6 +79,7 @@ def main():
     parser.add_argument('root', type=Path)
     parser.add_argument('--reference', type=Path)
     parser.add_argument('--audit', action='store_true')
+    parser.add_argument('--invoke', action='store_true')
     args = parser.parse_args()
     if not args.audit:
         subprocess.run(['codesign', '--verify', 'build/wheelhouse'], check=True)
@@ -66,12 +87,16 @@ def main():
         run, idle = args.root / name, (args.reference or args.root / 'idle') / name
         if not args.audit:
             for folder, events in [(idle, ''), (run, EVENTS)]:
-                if folder == idle and args.reference:
+                if folder == idle and (args.reference or args.invoke):
                     continue
+                env = dict(os.environ, WH_BENCH_PLACEMENT='1', WH_SPATIAL_INPUT=events)
+                env.pop('WH_BENCH_MARK', None)
+                if args.invoke:
+                    env.update(WH_BENCH_MARK='1', WH_SPATIAL_INPUT=events.replace('400 k 0 0 0;', ''))
                 subprocess.run([sys.executable, Path(__file__).with_name('demo.py'), folder,
                                 '--check-reference', '--world', name],
-                               env=dict(os.environ, WH_SPATIAL_INPUT=events), check=True)
-        audit(run, idle)
+                               env=env, check=True)
+        audit(run, idle, args.invoke)
 
 
 if __name__ == '__main__':

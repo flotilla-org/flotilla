@@ -340,3 +340,20 @@ The private terminal trials matched all 56 Tide JPEGs, including coverage of ind
 For the engine change alone all ten deck regions, all 26 main Lakeside views and three other monitors matched the earlier signed player. The fourth comparison, for the detail monitor running at 15 Hz, differed at ten poses. A repeat with the same player differed at the same ten. After the separate terrain stability change, the updated Westfalia reference matched all primary views, with four detail-monitor differences. All five Delta frames and four additional pinch and drag views matched with the same water settings. Both Lakeside runs returned exactly to their own first frame after a 252-second clock jump sequence. Keep strict whole-viewport parity open until monitor sampling is repeatable. No performance or hardware claim follows from these checks.
 
 Keep the shared feature change separate from Wheelhouse authorisation and controller changes when cutting reviews. The normal Wheelhouse build needs neither optional feature. The work on Orbit lives in its own repository.
+
+### W6 • Summary and world navigation
+
+Run `python3 tools/prism-overview/verify-marks.py "$scratch/walk"` and repeat
+with a fresh output directory and `--invoke`. The signed optional Mac build
+entered Index, Bubbles, Cost vs revenue, 3D Scatter and Islands. The idle
+comparison isolated the highlight and world readout. The second run dispatched
+an expired occurrence and then the current one through the native AccessKit
+route. Neither path drives the system screen reader. The Rust tree tests cover
+identity, focus, removal and click dispatch. This verifies descent to a branch,
+not continued visibility of its members after resizing.
+
+The six summary replays agreed in 40 of 48 whole-window captures. The eight
+idle Scatter differences were confined to the top window strip (rows 4–25
+at phases 0, 4 and 7). The wider Wheelhouse run had 1,107 passes, 11 ignored
+and one reproducible rich-text reader anchor failure in
+`a_view_follows_a_growing_conversation`. That crate is unchanged from main.

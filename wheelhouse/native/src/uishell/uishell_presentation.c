@@ -296,9 +296,9 @@ wh_summary(RD_WindowState *ws,UIShell_Overview *o,UIShell_OverviewMove *move)
     {
       F32 height=marks[i].extent,y=marks[i].y;
       Rng2F32 box=r2f32p(16,y,dim.x-16,y+height-2);
-      wh_mark(&nav,dim,box,g->group_id,0,0);
       ui_set_next_rect(box);
       UI_Signal sig=ui_buttonf("###index_%I64u",i);
+      wh_mark(&nav,dim,box,g->group_id,0,0,ws,sig.box,nav.annotations ? push_str8f(a,"%S · %I64u",title,(U64)g->count) : title);
       UI_Parent(sig.box)
       {
         String8 values[]={title,wh_measure(a,g->count),wh_measure(a,g->attention),wh_measure(a,p.prs),wh_measure(a,p.spend),wh_measure(a,p.revenue)};
@@ -314,11 +314,11 @@ wh_summary(RD_WindowState *ws,UIShell_Overview *o,UIShell_OverviewMove *move)
     {
       F32 size=marks[i].extent,x=marks[i].x,y=marks[i].y;
       Rng2F32 box=r2f32p(x-size/2,y-size/2,x+size/2,y+size/2);
-      wh_mark(&nav,dim,box,g->group_id,0,0);
       ui_set_next_rect(box);
       UI_Signal sig={0};
       UI_CornerRadius(size/2) UI_TextAlignment(UI_TextAlign_Center) UI_BackgroundColor(uishell_sidebar_selection_fill(1))
         sig=ui_buttonf("%I64u###plot_%I64u",(U64)g->count,i);
+      wh_mark(&nav,dim,box,g->group_id,0,0,ws,sig.box,nav.annotations ? push_str8f(a,"%S · %I64u",title,(U64)g->count) : title);
       ui_set_next_rect(r2f32p(x-84,y+size/2,x+84,y+size/2+25));
       UI_TextAlignment(UI_TextAlign_Center) ui_label(title);
       if(scatter)

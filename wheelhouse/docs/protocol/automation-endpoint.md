@@ -111,6 +111,7 @@ app runs.
 | Overlay | `window/<uuid>/overlay/<name>`; the query is named by its command | no |
 | Overlay item | `<overlay>/item/<item-key>`, under its overlay's ID. The key is what the row stands for, never what it shows: `command/<name>` for a command, which is that command's own ID; `file/<path>` for a file or folder; `expr/<expression>` for anything else | no |
 | Overview tile | `window/<uuid>/overview/tile/<workspace-uuid>` | no |
+| Overview mark (optional Prism overview) | `window/<uuid>/overview/mark/<group>.<cluster>.<item>` | no |
 
 The Placement Tree (below) carries every kind; the Semantic Tree carries
 workspaces, panels and Views.

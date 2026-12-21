@@ -10,8 +10,8 @@ use accesskit::{Action, Node, NodeId, Rect, Role, TreeId, TreeInfo, TreeUpdate};
 
 use crate::names::{COMMANDS, COMMAND_PALETTE, EMPTY_PANEL, TABS, WORKSPACES};
 use crate::records::{
-    node_id, Fnv, Parts, Props, Record, ACTIVE, CARD, FOCUSED, OVERLAY, PANEL, ROOT, ROW, SECTION, SELECTED, TAB, TAB_STRIP, TILE, VIEW,
-    WINDOW, WORKSPACE,
+    node_id, Fnv, Parts, Props, Record, ACTIVE, CARD, FOCUSED, MARK, OVERLAY, PANEL, ROOT, ROW, SECTION, SELECTED, TAB, TAB_STRIP, TILE,
+    VIEW, WINDOW, WORKSPACE,
 };
 
 /// The palette's list of items, and an item in it: nodes the walk has no
@@ -174,6 +174,9 @@ pub enum Route<'a> {
         overlay: Parts<'a>,
         item: &'a str,
     },
+    ActivateMark {
+        mark: Parts<'a>,
+    },
     /// The tile's workspace, shown in its window.
     OpenWorkspace {
         tile: Parts<'a>,
@@ -288,6 +291,7 @@ impl Model {
             VIEW if !click => Route::FocusPanel { panel: parts(frame.ancestor(index, PANEL)?) },
             ROW if click => Route::ActivateRow { row: parts(index) },
             ITEM if click => Route::RunItem { overlay: parts(frame.ancestor(index, OVERLAY)?), item: frame.str(e.item) },
+            MARK if click => Route::ActivateMark { mark: parts(index) },
             TILE if click => Route::OpenWorkspace { tile: parts(index) },
             _ => return None,
         })
@@ -402,7 +406,7 @@ unsafe fn add(frame: &mut Frame, r: &Record, parent: u32, scale: f32) -> Option<
     let expanded = props.filter(|p| r.kind == ROW && p.has_expanded != 0).map(|p| p.expanded != 0);
     let stored =
         StoredParts { owner: parts.owner, id: parts.id, key, previous: parts.previous, number: parts.number, row, other: parts.other };
-    if r.kind == TILE {
+    if matches!(r.kind, TILE | MARK) {
         parent = overview(frame, id, parent, bounds, stored);
     }
     let index = frame.entries.len() as u32;
@@ -431,7 +435,7 @@ unsafe fn add(frame: &mut Frame, r: &Record, parent: u32, scale: f32) -> Option<
 
 /// The list the overview's tiles are options of, `<window>/overview`.
 fn overview(frame: &mut Frame, tile: Span, parent: u32, bounds: [f32; 4], parts: StoredParts) -> u32 {
-    let at = frame.str(tile).rfind("/tile/").unwrap_or(0) as u32;
+    let at = frame.str(tile).rfind("/overview/").map(|at| at + "/overview".len()).unwrap_or(0) as u32;
     let prefix = Span(tile.0, at);
     if let Some(list) = frame.index(node_id(frame.str(prefix).as_bytes())) {
         let e = &mut frame.entries[list];
@@ -601,7 +605,7 @@ fn focus(frame: &Frame) -> u64 {
         // An item's parent is its list, the list's its overlay.
         ITEM if e.state & SELECTED != 0 && focused(frame.entries[e.parent as usize].parent) => 6,
         OVERLAY if e.state & FOCUSED != 0 => 5,
-        TILE if e.state & FOCUSED != 0 => 4,
+        MARK | TILE if e.state & FOCUSED != 0 => 4,
         TILE if e.state & SELECTED != 0 => 3,
         VIEW if e.state & FOCUSED != 0 => 2,
         PANEL if e.state & ACTIVE != 0 => 1,
@@ -668,7 +672,7 @@ fn role(kind: u32) -> Role {
         OVERLAY => Role::Dialog,
         LIST => Role::ListBox,
         ITEM => Role::ListBoxOption,
-        TILE => Role::ListBoxOption,
+        MARK | TILE => Role::ListBoxOption,
         _ => Role::GenericContainer,
     }
 }
@@ -720,7 +724,7 @@ fn node(frame: &Frame, i: usize) -> Node {
             }
             node.add_action(Action::Click);
         }
-        ITEM | TILE => node.add_action(Action::Click),
+        ITEM | MARK | TILE => node.add_action(Action::Click),
         _ => {}
     }
     node

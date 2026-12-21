@@ -55,7 +55,8 @@ translate. Still unnamed: a workspace without a label and a Detached Card.
 | `overlay` | Dialog | |
 | — | ListBox | `<overlay>/items`, holding the overlay's items |
 | overlay item | ListBoxOption | `<overlay>/item/<key>`; the highlighted one has focus; a repeat is `#2`, `#3`, … |
-| — | ListBox | `<window>/overview`, holding the overview's tiles |
+| — | ListBox | `<window>/overview`, holding the overview’s visible tiles or marks |
+| `overview_mark` | ListBoxOption | a summary group or a displayed world label, including its branch and item where applicable |
 | `tile` | ListBoxOption | the current workspace's has focus while the overview shows; AXStaticText on macOS, which can still be pressed |
 
 The palette's highlight and the current workspace's tile are focus, not
@@ -88,7 +89,7 @@ is highlighted, so focus is the palette (the dialog). From the first Down
 key, the highlighted item has focus.
 
 Focus is the Placement Tree's: the highlighted item of a focused overlay, or
-the focused overlay, or the current workspace's tile while the overview
+the focused overlay, the keyboard cursor’s visible overview mark or tile, or the current workspace's tile while the overview
 shows, or the focused View, or the active panel, or else the window.
 
 ## Actions
@@ -108,9 +109,10 @@ nothing back but the tree it next gets.
 | view | Focus | focuses its panel |
 | row | Click | activates it (`activate-placement`) |
 | overlay item | Click | runs it, as choosing it in the palette does |
+| overview mark | Click | resolves the displayed occurrence again on the next draw and enters the group, branch or item |
 | tile | Click | opens its workspace, as clicking the tile does |
 
-Rows, overlay items and tiles take Click only, not Focus, though #948 asked
+Rows, overlay items, marks and tiles take Click only, not Focus, though #948 asked
 for every node to be focusable. Keyboard focus in Wheelhouse is a panel's or
 the palette's, and none of these has one of its own to move to: a Focus on
 one is dropped, and their nodes don't list it.

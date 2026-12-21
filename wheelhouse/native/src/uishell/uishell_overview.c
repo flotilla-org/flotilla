@@ -137,7 +137,13 @@ uishell_overview_refresh(RD_WindowState *ws, UIShell_Overview *o)
     ws->workspace_zoom_open = (f->mode != WHEELHOUSE_OVERVIEW_WORKSPACE);
     if(f->flying) { rd_request_frame(); }
   }
-  if(!ws->workspace_zoom_open) {o->state->overview_cursor.active=0;}
+  if(!ws->workspace_zoom_open)
+  {
+    o->state->overview_cursor.active=0;
+#if WH_PRISM
+    o->state->mark_request_size=0;
+#endif
+  }
   o->state->overview_toggle_seen = !!ws->workspace_zoom_open;
   o->state->overview_flying = (f != 0 && f->flying);
   // The stretch in pixels: a row moves with its slide; the content moves
@@ -393,6 +399,7 @@ struct UIShell_OverviewMove
   B32 activates;
   U64 activate_item;
   CFG_ID keyboard_workspace;
+  String8 requested_mark;
   B32 sets_view_mode;
   U32 view_mode;
   B32 backs;
@@ -502,6 +509,7 @@ typedef struct UIShell_OverviewMarks
 {
   WheelhouseOverviewRect *rects;
   WheelhouseOverviewCursor *keys;
+  UI_Annotation **annotations;
   U64 count;
   B32 accepted;
 } UIShell_OverviewMarks;
@@ -512,14 +520,30 @@ wh_marks(Arena *a,U64 capacity)
 {
   UIShell_OverviewMarks m={0};
   m.rects=push_array_no_zero(a,WheelhouseOverviewRect,capacity);
+  if(uishell_placement_annotating){m.annotations=push_array(a,UI_Annotation *,capacity);}
   m.keys=push_array_no_zero(a,WheelhouseOverviewCursor,capacity);
   return m;
 }
 
+internal String8
+wh_mark_key(WheelhouseOverviewCursor key)
+{
+  return push_str8f(ui_build_arena(),"%I64u.%I64u.%I64u",key.group,key.cluster,key.item);
+}
+
 internal void
-wh_mark(UIShell_OverviewMarks *m,Vec2F32 size,Rng2F32 box,U64 group,U64 cluster,U64 item)
+wh_mark(UIShell_OverviewMarks *m,Vec2F32 size,Rng2F32 box,U64 group,U64 cluster,U64 item,
+        RD_WindowState *ws,UI_Box *button,String8 title)
 {
   m->keys[m->count]=(WheelhouseOverviewCursor){group,cluster,item,1};
+  if(m->annotations && !ui_box_is_nil(button))
+  {
+    WheelhouseIngressPlacementNode *node=uishell_placement_node(WHEELHOUSE_PLACEMENT_MARK,0,uishell_placement_window_id(ws));
+    node->id.view.key=uishell_placement_text(wh_mark_key(m->keys[m->count]));
+    node->name=uishell_placement_copy(title);
+    uishell_placement_annotate(button,node,0);
+    m->annotations[m->count]=button->annotation;
+  }
   m->rects[m->count++]=(WheelhouseOverviewRect){Max(0,box.x0/size.x),Max(0,box.y0/size.y),
                                                 Min(1,box.x1/size.x),Min(1,box.y1/size.y)};
 }
@@ -549,6 +573,21 @@ uishell_overview_keyboard(RD_WindowState *ws, UIShell_Overview *o, UIShell_Overv
   }
   WheelhouseOverviewRect *targets = marks ? marks->rects : projected;
   U64 index = max_U64;
+#if WH_PRISM
+  if(marks && move->requested_mark.size)
+  {
+    for(U64 i=0;i<count;i++)
+    {
+      WheelhouseOverviewRect r=targets[i];
+      if(r.x0<r.x1 && r.y0<r.y1 && str8_match(wh_mark_key(marks->keys[i]),move->requested_mark,0))
+      {
+        marks->accepted=1;
+        cursor->active=0;
+        return i;
+      }
+    }
+  }
+#endif
   // Avoid a target pass on idle frames until a keyboard cursor is visible.
   UI_Event *event = 0;
   for(;;)
@@ -612,6 +651,8 @@ uishell_overview_keyboard(RD_WindowState *ws, UIShell_Overview *o, UIShell_Overv
   }
   if(index<count)
   {
+    if(marks && marks->annotations && marks->annotations[index])
+    {marks->annotations[index]->flags|=UI_AnnotationFlag_Focused;}
     WheelhouseOverviewRect r=targets[index];
     Rng2F32 rect=r2f32p(r.x0*size.x,r.y0*size.y,r.x1*size.x,r.y1*size.y);
     for(U32 i=0;i<2;i++)
@@ -644,6 +685,10 @@ internal void
 uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledSplit *split, CFG_Node *current)
 {
   WheelhouseOverviewFrame *f = o->frame;
+#if WH_PRISM
+  String8 request=str8(o->state->mark_request,o->state->mark_request_size);
+  o->state->mark_request_size=0;
+#endif
   if(f == 0 || !o->through_scene) { return; }
   Temp scratch = scratch_begin(0, 0);
   B32 spatial = 0;
@@ -652,6 +697,9 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
   B32 zoomable = (interactive && f->zoomable);
   B32 moved = 0;
   UIShell_OverviewMove move = {0};
+#if WH_PRISM
+  move.requested_mark=request;
+#endif
   Vec2F32 dim = dim_2f32(o->region);
   Rng2F32 visible = r2f32p(0, 0, dim.x, dim.y);
   F32 label_alpha = 1.f;

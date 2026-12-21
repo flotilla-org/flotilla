@@ -400,6 +400,10 @@ struct UIShell_SidebarState
   Vec2F32 lens_drag;
   B32 prism_disabled, prism_trace, prism_pool;
   U64 prism_pending_since;
+  // Three decimal u64 IDs with two separators. Borrowed AccessKit text
+  // expires before the next draw can check the occurrence.
+  U8 mark_request[64];
+  U64 mark_request_size;
 #endif
   WheelhouseOverviewCursor overview_cursor;
   F64 overview_clock_ms;

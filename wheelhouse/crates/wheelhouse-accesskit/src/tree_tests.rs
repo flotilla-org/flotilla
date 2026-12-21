@@ -393,3 +393,27 @@ fn a_hit_test_finds_the_row_or_tab_under_it() {
         assert_eq!(hit.as_deref(), Some(id.as_str()), "at {centre:?}");
     }
 }
+
+#[test]
+fn a_visible_mark_takes_focus_and_loses_its_route_when_removed() {
+    use crate::records::Text;
+    let mut window = example();
+    window.palette = None;
+    let mut walk = Walk::of(&window);
+    let row = walk.records.iter_mut().find(|r| r.kind == TILE).unwrap();
+    row.kind = MARK;
+    row.state |= FOCUSED;
+    row.id.view.key = Text::borrow("4.9.0");
+    let expected = format!("{}/overview/mark/4.9.0", window.id_string());
+    let id = NodeId(node_id(expected.as_bytes()));
+    let mut model = Model::new(&window.id_string());
+    assert!(model.take(&walk.records));
+    let tree = Tree::new(model.update(), true);
+    let focus = tree.state().focus().unwrap();
+    assert_eq!(focus.data().author_id(), Some(expected.as_str()));
+    assert_eq!(focus.role(), Role::ListBoxOption);
+    assert!(matches!(model.route(id, Action::Click),Some(Route::ActivateMark {mark}) if mark.key=="4.9.0"));
+    walk.records.retain(|r| r.kind != MARK);
+    assert!(model.take(&walk.records));
+    assert_eq!(model.route(id, Action::Click), None);
+}

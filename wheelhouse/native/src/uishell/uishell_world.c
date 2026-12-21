@@ -144,11 +144,10 @@ wh_world_ui(RD_WindowState *ws,UIShell_Overview *o,UI_Box *scene,UIShell_Overvie
     if(y<72 || y>dim.y-28 || !wh_world_visible(s->prism,i)){continue;}
     F32 w=Clamp(60.f,fnt_dim_from_tag_size_string(ui_top_font(),ui_top_font_size(),0,0,text).x+20.f,200.f);
     if(labels>=total+n || !wh_world_label_place(dim,v2f32(x,y),w,!!t.item,used,labels)){continue;}
-    wh_mark(&nav,dim,used[labels],t.group,t.cluster,t.item);
-    labels++;
     UI_Signal label={0};
     UI_TextAlignment(UI_TextAlign_Center) UI_CornerRadius(5)
       label=ui_buttonf("%S###world_%I64u_%I64u_%I64u",text,t.group,t.cluster,t.item);
+    wh_mark(&nav,dim,used[labels++],t.group,t.cluster,t.item,ws,label.box,text);
     if(ui_pressed(label)){wheelhouse_spatial_press(s->core,current);}
     if(ui_clicked(label) && wheelhouse_spatial_release(s->core))
     {

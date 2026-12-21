@@ -327,12 +327,23 @@ uishell_overview_benchmark_end(void)
   {
     U64 count=0;
     WheelhouseIngressPlacementNode *nodes=uishell_placement_walk(ws,&count);
-    U32 visible=0,selected=0,focused=0;
+    U32 visible=0,selected=0,focused=0,marks=0;
+    WheelhouseIngressPlacementNode *mark=0;
     WheelhouseIngressPlacementNode *candidate=0;
     CFG_ID wanted=0;
     for(U64 i=0;i<count;i++)
     {
       WheelhouseIngressPlacementNode *n=nodes+i;
+      if(n->kind==WHEELHOUSE_PLACEMENT_MARK && (n->state&WHEELHOUSE_PLACEMENT_VISIBLE))
+      {
+        if(!n->name.len || !n->id.view.key.len || !(n->x1>n->x0 && n->y1>n->y0)){abort_self(2);}
+        marks++;
+        if(n->state&WHEELHOUSE_PLACEMENT_FOCUSED)
+        {
+          if(mark){abort_self(2);}
+          mark=n;
+        }
+      }
       if(n->kind!=WHEELHOUSE_PLACEMENT_TILE || !(n->state&WHEELHOUSE_PLACEMENT_VISIBLE)) {continue;}
       UIShell_WorkspaceId id={0};
       MemoryCopy(id.v,n->id.other,sizeof(id.v));
@@ -352,6 +363,16 @@ uishell_overview_benchmark_end(void)
       }
     }
 #if defined(WHEELHOUSE_ACCESSKIT)
+    if(marks)
+      fprintf(stderr,"Mark frame=%u visible=%u focus=%.*s\n",b->frame,marks,
+              mark ? (int)mark->id.view.key.len : 0,mark ? (char *)mark->id.view.key.data : "");
+    if(!b->interactive && !b->live && getenv("WH_BENCH_MARK") && (b->frame==391 || b->frame==399))
+    {
+      if(!mark){abort_self(2);}
+      WheelhouseAccessKitAction action={.route=WHEELHOUSE_ACCESSKIT_ACTIVATE_MARK,.node=mark->id};
+      if(b->frame==391){action.node.view.key=uishell_ingress_text(str8_lit("expired"));}
+      uishell_accesskit_route(0,&action);
+    }
     if(!b->interactive && !b->live && b->frame==120 && getenv("WH_BENCH_INVOKE"))
     {
       if(!candidate) {fprintf(stderr,"No visible alternate workspace\n");abort_self(2);}
