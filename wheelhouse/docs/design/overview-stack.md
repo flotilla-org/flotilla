@@ -282,6 +282,69 @@ reading-anchor failure documented above.
 The captures sample scripted input at fixed phases. The 606 intermediate
 projections above have separate fixture coverage.
 
+### Linked windows in signed Wheelhouse
+
+The [linked replay](../../tools/prism-overview/verify-linked.py) launches
+two native 1540 × 980 windows using 111 synthetic entries. Run from
+`wheelhouse` after building the optional fleet and Prism release.
+
+```sh
+out=$(mktemp -d)
+python3 -B tools/prism-overview/verify-linked.py "$out"
+python3 -B tools/prism-overview/verify-linked.py "$out" --audit
+```
+
+1. Run Expedition with two independent workers. Repeat with both windows
+   using one device, worker, stage and renderer. Enter the convoy and kind
+   branches, switch CPU → resident → CPU, rotate one camera and hold the
+   other pointer over a platform as a marker moves under it. Check branch
+   order, action count, replacement generations and all eight captures
+   from each window.
+2. Run the independent 3D Scatter control. In the linked run hold a press
+   while zooming and force the shared worker to exit. Both layers must
+   invalidate their input and reconnect. Rotate the other camera, release
+   on the original target and click again. Only the fresh click may open
+   the target. Compare sixteen further captures against the control.
+
+At `e3f74d0` signed host `19e6302a0c52` and Rust bridge `5be48ef2c657`
+matched all 32 reference captures. The linked navigation run requested
+213 spatial views from 44 hierarchy advances. Of 38 distinct moving
+poses, 37 reached both observers and 12 were seen at different yaw angles.
+No moving pose advanced twice. Host receipt took 9.954 ms median and
+38.137 ms maximum including startup. Both windows detected the single
+disconnect on frames 118 and 119. On reconnection the observer slots
+swapped, so the input check follows generations instead of channel order.
+
+All 34 adapter tests passed including the Metal test with one observer
+left unread and then closed. Buck, Clippy and Prism feature checks passed.
+The broad run had 1,131 passes and 15 ignored with the same upstream
+rich-text failure. The additional trace formatting change was checked
+with the adapter and Buck tests and the signed replay.
+
+Only the isolated benchmark with peer input, pooling and `WH_PRISM_LINK=1`
+can request this pairing. It pairs two constructors on one UI thread.
+The first endpoint offers a weak reference. Either layer may close first.
+Each keeps a six-slot pool, generation, revision, reply queue and displayed
+hit map. One request per observer can be outstanding. A paused observer
+can leave its reply unread without stalling its peer.
+
+Reuse requires the same placement, actual tiles, branch table, target,
+branch, departure and blend. Changing provider or switching to flat
+clears the cached pose. Different cameras observe the same pick boxes
+under their own generation and source revision. Different inputs take
+the ordinary advance path, so alternating unrelated scenes can thrash.
+A shared graphics worker also couples failure and GPU latency. Use
+independent workers for ordinary windows. The replay pairing conveys
+no authority to link arbitrary live workspaces.
+
+The hierarchy is evaluated from the supplied pose. This proves reuse
+when the requests agree. Windows still run their own navigation clocks.
+A free-running simulation needs a source tick and a bounded retention
+policy for late observers. The host receipt trace includes polling and
+startup. It does not measure compositor presentation. A diagnostic retry
+found a native trace interleaved inside a Rust number. The pose record
+now goes to stderr in one write.
+
 ### Worker loss during a press
 
 The [signed worker replay](../../tools/prism-overview/verify-worker.py)

@@ -56,6 +56,11 @@ def check(linked):
             if pose != (branch, blend):
                 raise ValueError(f'{root} mismatched motion {step}')
             observers[peer] = (gen, yaw)
+        # Each branch is entered once, monotonically, in this replay.
+        moving = [(key, views) for key, views in steps.values() if key[0] != '0' and 0 < float(key[1]) < 1]
+        if len(set(key for key, _ in moving)) != len(moving):
+            raise ValueError('a moving pose advanced twice')
+        print(len(moving), 'moving poses, both observers saw', sum(len(views) == 2 for _, views in moving))
         shared = [views for (branch, blend), views in steps.values()
                   if branch == kind and 0 < float(blend) < 1 and len(views) == 2
                   and views['false'][0] != views['true'][0] and views['false'][1] != views['true'][1]]
