@@ -285,7 +285,9 @@ impl ArchiveKinds {
 
     /// A companion kind by its code, with its owner's code.
     fn companion_of(&self, kind: KindCode) -> Option<(KindCode, &CompanionKind)> {
-        self.kinds.iter().find_map(|(owner, held)| held.companions.iter().find(|companion| companion.code == kind).map(|companion| (*owner, companion)))
+        self.kinds
+            .iter()
+            .find_map(|(owner, held)| held.companions.iter().find(|companion| companion.code == kind).map(|companion| (*owner, companion)))
     }
 }
 
@@ -418,7 +420,13 @@ impl Archiver {
     /// held while `owner` is archived, or deleted by the archive after `owner` was expunged (a
     /// companion deleted with a still-held owner is expunged with it). A companion whose owner
     /// this store holds live, or has never held, stays.
-    fn consider_companion(&mut self, read: &mut Read<'_>, id: ResourceId, identity: Identity, owner: &Identity) -> Result<(), ArchiveError> {
+    fn consider_companion(
+        &mut self,
+        read: &mut Read<'_>,
+        id: ResourceId,
+        identity: Identity,
+        owner: &Identity,
+    ) -> Result<(), ArchiveError> {
         let stage = if read.load_snapshot(id)?.is_some() {
             if !archived(read, owner)? {
                 return Ok(());
