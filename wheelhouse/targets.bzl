@@ -1,6 +1,7 @@
 """Wheelhouse's native app under Buck2 (#4944); the generated BUCK calls `targets()`.
 
     //wheelhouse:wheelhouse          the native app (Linux, macOS, Windows)
+    //wheelhouse:wheelhouse-release  the same, its C optimised as native/build.sh's `release`
     //wheelhouse:Wheelhouse.app      the macOS bundle, unsigned
     //wheelhouse:wheelhouse-windows  wheelhouse.exe with the bundled ConPTY beside it
     //wheelhouse:metagen-out         metagen's generated sources
@@ -11,6 +12,10 @@ until Buck has run beside them for a while. The Rust crates (wheelhouse-ffi,
 cleat, jackstay, ...) link into the executable as Rust libraries rather than
 as the DLLs and shared objects the scripts build.
 """
+
+load(":checks.bzl", "checks")
+load(":native_checks.bzl", "native_checks")
+load(":web.bzl", "web")
 
 STAGE = "$(exe //buck2:stage)"
 
@@ -89,6 +94,14 @@ def _hash_flags(prefix):
 DEBUG_FLAGS = select({
     "DEFAULT": ["-O0", "-DBUILD_DEBUG=1"],
     "prelude//os:windows": ["/Od", "/Ob1", "/DBUILD_DEBUG=1"],
+})
+
+# The scripts' `release`: their C optimised. The Rust libraries stay as Buck
+# builds them by default; PR 2's `-c flotilla.release=true` (#5009) is the
+# switch for the Rust release profile, and applies to this target as to any.
+RELEASE_FLAGS = select({
+    "DEFAULT": ["-O2", "-DBUILD_DEBUG=0"],
+    "prelude//os:windows": ["/O2", "/DBUILD_DEBUG=0"],
 })
 
 C_FLAGS = select({
@@ -191,6 +204,9 @@ SHADER_OUTPUTS = (
 )
 
 SIDEBAR_FIXTURE = "uishell/generated/sidebar_fixture.h"
+
+# :wheelhouse-windows's files.
+WINDOWS_APP_FILES = ["wheelhouse.exe", "conpty.dll", "OpenConsole.exe", "conpty-LICENSE.txt", "ghostty-vt.dll"]
 
 # tools/wayland-include.py's outputs, Linux only.
 WAYLAND_PROTOCOLS = ["wayland", "xdg-shell", "xdg-decoration-unstable-v1", "cursor-shape-v1", "tablet-v2"]
@@ -375,34 +391,38 @@ def targets():
         }),
     )
 
-    native.cxx_binary(
-        name = "wheelhouse",
-        srcs = ["buck2/uishell_unity.c", "buck2/shell_embed_unity.c"],
-        headers = select({
-            "DEFAULT": native_tree(native_sources, GENERATED),
-            "prelude//os:linux": native_tree(native_sources, GENERATED | {f: ":wayland-protocols[%s]" % f for f in WAYLAND_OUTPUTS}),
-        }),
-        header_namespace = "",
-        compiler_flags = C_FLAGS + DEBUG_FLAGS + select({
-            "DEFAULT": ["-DWHEELHOUSE_JACKSTAY=1", "-DWHEELHOUSE_ACCESSKIT=1"],
-            "prelude//os:windows": ["/DWHEELHOUSE_JACKSTAY=1", "/DWHEELHOUSE_ACCESSKIT=1"],
-        }) + select({
-            "DEFAULT": [],
-            "prelude//os:linux": LINUX_SYSTEM_INCLUDES,
-        }),
-        linker_flags = select({
-            "prelude//os:linux": [
-                "-L" + LINUX_SYSROOT + "/usr/lib/x86_64-linux-gnu",
-                "-Wl,-rpath-link," + LINUX_SYSROOT + "/usr/lib/x86_64-linux-gnu",
-            ] if LINUX_SYSROOT else [],
-            "prelude//os:macos": MACOS_LINK_FLAGS,
-            "prelude//os:windows": MSVC_LINK_FLAGS + ["/NATVIS:$(location :natvis)", "$(location :logo)"],
-        }),
-        # PIC: gcc links a PIE by default.
-        link_style = "static_pic",
-        deps = [":rust-c", ":system-libs"],
-        visibility = ["PUBLIC"],
-    )
+    app_headers = select({
+        "DEFAULT": native_tree(native_sources, GENERATED),
+        "prelude//os:linux": native_tree(native_sources, GENERATED | {f: ":wayland-protocols[%s]" % f for f in WAYLAND_OUTPUTS}),
+    })
+    linux_link = [
+        "-L" + LINUX_SYSROOT + "/usr/lib/x86_64-linux-gnu",
+        "-Wl,-rpath-link," + LINUX_SYSROOT + "/usr/lib/x86_64-linux-gnu",
+    ] if LINUX_SYSROOT else []
+
+    for name, optimisation in [("wheelhouse", DEBUG_FLAGS), ("wheelhouse-release", RELEASE_FLAGS)]:
+        native.cxx_binary(
+            name = name,
+            srcs = ["buck2/uishell_unity.c", "buck2/shell_embed_unity.c"],
+            headers = app_headers,
+            header_namespace = "",
+            compiler_flags = C_FLAGS + optimisation + select({
+                "DEFAULT": ["-DWHEELHOUSE_JACKSTAY=1", "-DWHEELHOUSE_ACCESSKIT=1"],
+                "prelude//os:windows": ["/DWHEELHOUSE_JACKSTAY=1", "/DWHEELHOUSE_ACCESSKIT=1"],
+            }) + select({
+                "DEFAULT": [],
+                "prelude//os:linux": LINUX_SYSTEM_INCLUDES,
+            }),
+            linker_flags = select({
+                "prelude//os:linux": linux_link,
+                "prelude//os:macos": MACOS_LINK_FLAGS,
+                "prelude//os:windows": MSVC_LINK_FLAGS + ["/NATVIS:$(location :natvis)", "$(location :logo)"],
+            }),
+            # PIC: gcc links a PIE by default.
+            link_style = "static_pic",
+            deps = [":rust-c", ":system-libs"],
+            visibility = ["PUBLIC"],
+        )
 
     # --- macOS: the bundle and the Swift driver --------------------------------
     # native/build.sh's `bundle`. Signing stays a local step, as build.sh's
@@ -449,9 +469,21 @@ def targets():
             "--put $(location //cleat:conpty-licence)=conpty-LICENSE.txt",
             # Cleat links Ghostty's DLL on Windows, as native/build.bat copies it.
             "--put $(location //cleat/ghostty:ghostty-vt-install[dll])=ghostty-vt.dll",
-            "--collect wheelhouse.exe --collect conpty.dll --collect OpenConsole.exe --collect conpty-LICENSE.txt --collect ghostty-vt.dll",
+            _collect(WINDOWS_APP_FILES),
             "-- {python} -c pass",
         ]),
         target_compatible_with = ["prelude//os:windows"],
         visibility = ["PUBLIC"],
     )
+
+    checks()
+    web()
+    native_checks(struct(
+        stage = STAGE,
+        headers = app_headers,
+        c_flags = C_FLAGS,
+        linux_includes = LINUX_SYSTEM_INCLUDES,
+        linux_link = linux_link + LINUX_LIBS,
+        macos_link = MACOS_LINK_FLAGS,
+        windows_app_files = WINDOWS_APP_FILES,
+    ))

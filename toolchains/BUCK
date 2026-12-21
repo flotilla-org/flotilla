@@ -31,8 +31,11 @@ system_cxx_toolchain(
         "prelude//os:macos": "/usr/bin/clang++",
         "prelude//os:windows": None,
     }),
+    # wasm32: rustc's rust-lld, through toolchains/wasm32/wasm-ld (tree-
+    # relative: actions run from the root).
     linker = select({
         "DEFAULT": "/usr/bin/g++",
+        "prelude//cpu:wasm32": "toolchains/wasm32/wasm-ld",
         "prelude//os:macos": "/usr/bin/clang++",
         "prelude//os:windows": None,
     }),
@@ -50,6 +53,7 @@ system_cxx_toolchain(
     # links it drives; C and C++ binaries link with the system's linker.
     link_flags = select({
         "DEFAULT": ["-fuse-ld=bfd"],
+        "prelude//cpu:wasm32": [],
         "prelude//os:macos": [],
         "prelude//os:windows": [],
     }),

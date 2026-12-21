@@ -66,3 +66,36 @@ playwright_browsers(
     target_compatible_with = ["prelude//os:linux", "prelude//cpu:x86_64"],
     visibility = ["PUBLIC"],
 )
+
+# Firefox and WebKit, for binnacle's full end-to-end run only
+# (-c binnacle.all_browsers=true). Playwright 1.64 serves Ubuntu 26.04 the
+# 24.04 Firefox build, and a WebKit build of its own; these are for GitHub's
+# ubuntu-26.04 runners, which need the shared libraries Playwright's
+# ubuntu26.04 table lists for each (buck2.yml installs them).
+http_archive(
+    name = "firefox-1555",
+    urls = ["https://cdn.playwright.dev/dbazure/download/playwright/builds/firefox/1555/firefox-ubuntu-24.04.zip"],
+    sha256 = "564f74fa3c46cb83c6252145cf1569c95236c8c404d6a5a80cc736cf32265f0c",
+    type = "zip",
+)
+
+http_archive(
+    name = "webkit-2370",
+    urls = ["https://cdn.playwright.dev/dbazure/download/playwright/builds/webkit/2370/webkit-ubuntu-26.04.zip"],
+    sha256 = "d0667d52a00058b7fd8b5e338b54520bbb2c835c999f468790bec47df4534f01",
+    type = "zip",
+)
+
+playwright_browsers(
+    name = "playwright-1.64-firefox",
+    browsers = {"firefox-1555": ":firefox-1555"},
+    target_compatible_with = ["prelude//os:linux", "prelude//cpu:x86_64"],
+    visibility = ["PUBLIC"],
+)
+
+playwright_browsers(
+    name = "playwright-1.64-webkit",
+    browsers = {"webkit-2370": ":webkit-2370"},
+    target_compatible_with = ["prelude//os:linux", "prelude//cpu:x86_64"],
+    visibility = ["PUBLIC"],
+)

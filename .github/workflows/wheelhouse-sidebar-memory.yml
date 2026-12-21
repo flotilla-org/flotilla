@@ -1,8 +1,9 @@
 name: 'wheelhouse: Sidebar memory regression'
 
 # Native sidebar benchmark with an RSS ceiling and growth gate (#195, #199):
-# a scheduled and on-demand regression check, not a required gate. Pins come from ci/pins.toml, as in
-# build.yml, so the two workflows cannot drift.
+# a scheduled and on-demand regression check, not a required gate, against
+# Buck's release app (//wheelhouse:wheelhouse-release). It stays a workflow
+# until the lab's nightly run takes the benchmarks (#5004).
 on:
   schedule:
     - cron: '23 4 * * 1'
@@ -12,6 +13,7 @@ on:
       - .github/workflows/wheelhouse-sidebar-memory.yml
       - wheelhouse/tools/benchmark-sidebar.py
       - wheelhouse/native/src/uishell/uishell_sidebar_benchmark.c
+      - wheelhouse/targets.bzl
       - cleat/**
       - jackstay/**
 permissions:
@@ -46,28 +48,30 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      WHEELHOUSE_CLEAT_FEATURES: none
       LIBGL_ALWAYS_SOFTWARE: '1'
-      CARGO_TARGET_DIR: ${{ github.workspace }}/wheelhouse/target  # <project>/target, from any directory (#4791)
     defaults:
       run:
         working-directory: wheelhouse
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Read dependency pins from ci/pins.toml
-        run: python ci/pins.py github-env >> "$GITHUB_ENV"
-      - uses: dtolnay/rust-toolchain@stable
+      # As buck2.yml's Linux job: jackstay's backend links PipeWire, SDL2 and
+      # libvpx; the app links X11, GL, EGL, Wayland and FreeType. GNU time
+      # measures the peak.
       - name: Install build, display and measurement dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang pkg-config libx11-dev libxext-dev libxrandr-dev libgl1-mesa-dev libegl1-mesa-dev libwayland-dev wayland-protocols libfreetype6-dev xvfb xauth time
-      - name: Build release binary
-        run: bash native/build.sh wheelhouse release
+          sudo apt-get install -y libpipewire-0.3-dev libsdl2-dev libvpx-dev pkg-config \
+            libx11-dev libxext-dev libxrandr-dev libxrender-dev libgl1-mesa-dev libegl1-mesa-dev libwayland-dev wayland-protocols libfreetype6-dev xvfb xauth time
+      - name: Install the pinned Rust toolchain
+        run: rustc --version
+      - run: buck2/fetch-tools.sh
+        working-directory: .
+      - name: Build the release app
+        run: |
+          export PATH="$GITHUB_WORKSPACE/.tools/bin:$PATH"
+          buck2 build //wheelhouse:wheelhouse-release --out "$GITHUB_WORKSPACE/wheelhouse/build/wheelhouse-release"
       - name: Sidebar memory regression
-        run: xvfb-run -a python3 tools/benchmark-sidebar.py --sizes 100 300 1000 --output build/sidebar-benchmark
+        run: xvfb-run -a python3 tools/benchmark-sidebar.py --binary build/wheelhouse-release --sizes 100 300 1000 --output build/sidebar-benchmark
       - name: Retain complete and partial benchmark logs
         if: always()
         uses: actions/upload-artifact@v4

@@ -32036,20 +32036,30 @@ third_party.rust_library(
     },
     features = [
         "default",
-        "rng",
         "serde",
         "std",
-        "v4",
     ],
     platform = {
         "linux-x86_64": dict(
+            features = [
+                "rng",
+                "v4",
+            ],
             deps = [":getrandom-0.4"],
         ),
         "macos-arm64": dict(
+            features = [
+                "rng",
+                "v4",
+            ],
             deps = [":getrandom-0.4"],
         ),
         "wasm32": dict(),
         "windows-msvc": dict(
+            features = [
+                "rng",
+                "v4",
+            ],
             deps = [":getrandom-0.4"],
         ),
     },

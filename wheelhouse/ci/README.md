@@ -44,7 +44,9 @@ and `native\run_tests.bat` takes its default list from
 temporary directory, runs each entry for the OS in file order (on Linux under
 `timeout 120s xvfb-run -a`), and stops at the first failure. Add `--dry-run` to
 print the commands instead, with the directory as `$task_dir`. Run it from the
-repository root after building `./build/wheelhouse`.
+repository root after building `./build/wheelhouse`, or name another build
+with `--binary` (`$binary` in a command or an env value). Buck's
+`//wheelhouse:ui-diagnostics` test runs it against Buck's app.
 
 To add a diagnostic, add an entry where it should run in the order:
 
@@ -71,7 +73,7 @@ must be one `native/src/uishell/uishell_main.c` accepts;
 
 Diagnostics that run without `--user`/`--project` and outside the display
 steps (Jackstay viewport geometry, terminal clipboard effects on Linux and
-macOS) stay as their own steps in `build.yml`.
+macOS) are their own Buck tests in `native_checks.bzl`.
 
 ## Windows checks
 
@@ -84,9 +86,11 @@ python ci/run-windows-checks.py --group unit         :: the daily-driver job's W
 call native\check_windows.bat --group native         :: the native job's Windows leg
 ```
 
-The "native" group builds with `native\build.bat wheelhouse meta`, then runs
-generated sources, the UI diagnostics (`native\run_tests.bat`), ConPTY
-packaging, Jackstay, ingress and the other Windows harnesses. The "unit"
+The "native" group builds with `native\build.bat wheelhouse`, then runs the
+Jackstay check, which Buck can't build for Windows yet. The other checks
+against the built app (generated sources, the UI diagnostics, ConPTY
+packaging, ingress and the other harnesses) are Buck tests in
+`native_checks.bzl`, run against `//wheelhouse:wheelhouse-windows`. The "unit"
 group runs the Python unit checks, which need no build. The runner keeps
 going after a failure, skips a check whose `needs` failed, prints a summary
 and exits 1 if anything failed. In GitHub Actions it folds each check's
@@ -105,5 +109,6 @@ needs = ["build"]
 ```
 
 See the header of `windows-checks.toml` for the keys. `test_run_windows_checks.py`
-checks that `build.yml` runs each group on Windows and that no other
-`build.yml` step runs a listed script there.
+checks that each group runs once on Windows, from a `build.yml` step or a
+Windows-only Buck target (the unit group: `//wheelhouse:windows-unit` in
+`checks.bzl`), and that no other `build.yml` step runs a listed script there.

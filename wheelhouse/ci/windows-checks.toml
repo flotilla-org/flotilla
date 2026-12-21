@@ -1,8 +1,9 @@
 # The checks the Windows CI jobs in build.yml run, in order, and what
 # native\check_windows.bat runs locally (ci/run-windows-checks.py). The
 # "unit" group is the Windows leg of the daily-driver job, which needs no
-# build; the "native" group is the Windows leg of the native job. Adding a
-# Windows check touches only this file; see ci/README.md.
+# build; the "native" group is the Windows leg of the native job: the
+# Jackstay check, which Buck can't build for Windows yet. The other checks
+# against the built app are Buck tests (native_checks.bzl). See ci/README.md.
 #
 #   name      unique; what the summary, --only, --skip and needs use.
 #   group     "unit" or "native".
@@ -61,92 +62,15 @@ run = ["python", "ci/test_run_windows_checks.py"]
 
 # --- native: the native job ---------------------------------------------------
 
-# `meta` rebuilds metagen so the generated-sources check covers its output.
 [[check]]
 name = "build"
 group = "native"
-run = ["native/build.bat", "wheelhouse", "meta"]
+run = ["native/build.bat", "wheelhouse"]
 
-[[check]]
-name = "generated-sources"
-group = "native"
-run = ["python", "tools/check-generated.py"]
-needs = ["build"]
-
-[[check]]
-name = "jackstay-geometry"
-group = "native"
-run = ["build/wheelhouse.exe", "--jackstay_geometry_diagnostics"]
-needs = ["build"]
-
-[[check]]
-name = "ui-diagnostics"
-group = "native"
-run = ["native/run_tests.bat"]
-needs = ["build"]
-
-[[check]]
-name = "ui-diagnostics-preview"
-group = "native"
-run = ["native/run_tests.bat", "-Diagnostics", "preview", "-NoPreviewBudget"]
-needs = ["build"]
-
-# An in-process pane must run under the bundled OpenConsole.exe beside
-# wheelhouse.exe; the inbox run shows the check tells the two apart.
-[[check]]
-name = "conpty-bundled"
-group = "native"
-run = ["tools/check-windows-conpty.ps1", "-Expect", "bundled"]
-needs = ["build"]
-
-[[check]]
-name = "conpty-inbox"
-group = "native"
-run = ["tools/check-windows-conpty.ps1", "-Expect", "inbox"]
-needs = ["build"]
-
-# Compiles its own C test with cl; needs the MSVC environment, not the build.
-[[check]]
-name = "terminal-environment"
-group = "native"
-run = ["python", "tools/test-terminal-environment.py"]
-
-[[check]]
-name = "section-placement"
-group = "native"
-run = ["python", "tools/test-section-placement.py"]
-needs = ["build"]
-
-[[check]]
-name = "windows-terminal-input"
-group = "native"
-run = ["python", "tools/test-windows-terminal-input.py"]
-needs = ["build"]
-
-# Local Endpoints are named pipes on Windows.
+# Local Endpoints are named pipes on Windows. It builds Jackstay's d3d11_source
+# and its own consumer and source, with Cargo and cl.
 [[check]]
 name = "jackstay"
 group = "native"
 run = ["python", "tools/test-jackstay.py", "--ui-binary", "build/wheelhouse.exe"]
-needs = ["build"]
-
-[[check]]
-name = "ingress"
-group = "native"
-run = ["python", "tools/test-ingress.py", "{target}/{host}/debug"]
-env = { WHEELHOUSE_TEST_BINARY = "build/wheelhouse" }
-needs = ["build"]
-
-[[check]]
-name = "table-startup"
-group = "native"
-run = ["python", "tools/test-table-startup.py"]
-env = { WHEELHOUSE_TEST_BINARY = "build/wheelhouse" }
-needs = ["build"]
-
-[[check]]
-name = "fresh-sidebar"
-group = "native"
-run = ["python", "tools/test-fresh-sidebar.py"]
-env = { WHEELHOUSE_TEST_BINARY = "build/wheelhouse" }
 needs = ["build"]

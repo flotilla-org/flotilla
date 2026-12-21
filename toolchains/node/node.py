@@ -153,6 +153,25 @@ def install(args):
             os.remove(os.path.join(dirpath, name))
 
 
+def link_entries(src, dest, modules, project):
+    """Link each entry of the installed node_modules `src` from `dest`. A
+    workspace package's link points into the install's own directory, where
+    there is no package; it is pointed at the working copy instead."""
+    os.makedirs(dest, exist_ok=True)
+    for entry in os.listdir(src):
+        path = os.path.join(src, entry)
+        if entry.startswith("@") and not os.path.islink(path):
+            link_entries(path, os.path.join(dest, entry), modules, project)
+            continue
+        target = path
+        if os.path.islink(path):
+            resolved = os.path.normpath(os.path.join(os.path.dirname(path), os.readlink(path)))
+            rel = os.path.relpath(resolved, modules)
+            if not rel.startswith("..") and "node_modules" not in rel.split(os.sep):
+                target = os.path.join(project, rel)
+        os.symlink(target, os.path.join(dest, entry))
+
+
 def copy_over(src, dst):
     shutil.copytree(src, dst, symlinks=True, dirs_exist_ok=True)
 
@@ -170,9 +189,11 @@ def run(args):
             for dirpath, dirs, _ in os.walk(modules):
                 if "node_modules" in dirs:
                     rel = os.path.relpath(dirpath, modules)
-                    dest = os.path.normpath(os.path.join(tree, args.lockfile_dir, rel))
-                    os.makedirs(dest, exist_ok=True)
-                    os.symlink(os.path.join(dirpath, "node_modules"), os.path.join(dest, "node_modules"))
+                    dest = os.path.normpath(os.path.join(tree, args.lockfile_dir, rel, "node_modules"))
+                    # A directory of links to the installed entries, so that
+                    # tools writing caches into node_modules (vite's .vite)
+                    # write here rather than into Buck's output.
+                    link_entries(os.path.join(dirpath, "node_modules"), dest, modules, os.path.join(tree, args.lockfile_dir))
                     dirs.remove("node_modules")
         for overlay in args.overlay:
             sub, _, src = overlay.partition("=")
