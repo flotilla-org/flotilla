@@ -1,4 +1,4 @@
-//! Native presentation documents and nested placement. See tools/prism-overview/README.md.
+//! Native presentation documents and nested placement. See docs/design/overview-acceptance.md.
 use super::items::{default_structure, OverviewItems, ITEM_ATTENTION, KIND, STATUS};
 use super::items::{CONVOY, COST, HOST, PROJECT, PRS, REVENUE, SPEND};
 use super::logical::{count, whole, Cluster, Group, GroupKey, LogicalLayout};
@@ -512,7 +512,7 @@ impl Book {
     }
     pub fn choose_local(&mut self, group: u64, name: &str) -> Result<(), String> {
         let cat = self.draft.catalog.as_ref().ok_or("No profile catalogue")?;
-        if !cat.names("members", "").iter().any(|n| n == name) {
+        if !cat.layout_names("members").iter().any(|n| n == name) {
             return Err("Invalid member profile".into());
         }
         self.draft.instances.insert(group, name.to_owned());
@@ -522,7 +522,7 @@ impl Book {
         let d = &mut self.draft;
         let cat = d.catalog.as_ref().ok_or("No profile catalogue")?;
         let target = if level == 0 { "groups" } else { "members" };
-        if level > d.levels.len() || !cat.names(target, "").iter().any(|n| n == name) {
+        if level > d.levels.len() || !cat.layout_names(target).iter().any(|n| n == name) {
             return Err("Invalid level or profile".into());
         }
         if let Some(l) = d.levels.get_mut(level) {
@@ -542,7 +542,7 @@ impl Book {
             &mut d.members
         };
         if let Some(cat) = &d.catalog {
-            let names = cat.names(if i == 0 && group.is_none() { "groups" } else { "members" }, "");
+            let names = cat.layout_names(if i == 0 && group.is_none() { "groups" } else { "members" });
             if let Some(index) = names.iter().position(|n| n == slot) {
                 *slot = names[(index + 1) % names.len()].clone();
             }

@@ -2190,3 +2190,36 @@ fn a_second_lens_keeps_its_cluster_readable_within_the_same_budget() {
     window.update_unchanged(window.current(), 1.6, 6020.0);
     assert_eq!(opened(&window), [0]);
 }
+
+#[test]
+fn unavailable_layouts_cannot_poison_a_saved_book() {
+    use super::document::Book;
+    use serde_json::{json, Value};
+
+    let mut fixture: Value = serde_json::from_str(include_str!("../../examples/fourth.json")).unwrap();
+    for target in ["groups", "members"] {
+        let table = &mut fixture["catalog"]["defs"][target];
+        table["shared"]["Future"] = json!({"layout":"grid"});
+        table["user"]["Future"] = json!({"layout":"future-layout"});
+        table["user"]["Fallback"] = json!({"layout":"grid"});
+    }
+    let mut book = Book::read(&fixture.to_string()).unwrap();
+    let original = book.draft().clone();
+    assert!(book.choose_profile(0, "Future").is_err());
+    assert!(book.choose_profile(1, "Future").is_err());
+    assert!(book.choose_local(42, "Future").is_err());
+    assert_eq!(book.draft(), &original);
+    for level in [0, 1] {
+        for _ in 0..24 {
+            book.profile(level, None);
+            book.save(false);
+            assert_eq!(Book::read(book.encoded()).unwrap().draft(), book.draft());
+        }
+    }
+    book.choose_profile(0, "Fallback").unwrap();
+    book.choose_local(42, "Fallback").unwrap();
+    book.save(true);
+    let restored = Book::read(book.encoded()).unwrap();
+    assert_eq!(restored.draft(), book.draft());
+    assert_eq!(restored.draft().catalog.as_ref().unwrap().defs["groups"]["user"]["Future"]["layout"], "future-layout");
+}

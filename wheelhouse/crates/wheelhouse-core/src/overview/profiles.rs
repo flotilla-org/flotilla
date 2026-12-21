@@ -80,6 +80,18 @@ impl Catalog {
         }
         names
     }
+    /// Preserve other renderers' definitions on disk. Offer only layouts this
+    /// editor can reopen, using the same scope precedence as the document.
+    pub fn layout_names(&self, target: &str) -> Vec<String> {
+        let mut names = self.names(target, "");
+        names.retain(|name| {
+            let area = Setting { profile: Some(name.clone()), ..Default::default() };
+            let mut resolved = self.resolve(target, "", &area, &Setting::default());
+            resolved.values.remove("layout").is_some_and(|value| serde_json::from_value::<Arrangement>(value).is_ok())
+        });
+        names
+    }
+
     pub fn resolve(&self, target: &str, kind: &str, area: &Setting, instance: &Setting) -> Resolution {
         let table = self.table(target, kind);
         let mut out = Resolution::default();
