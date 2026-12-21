@@ -145,23 +145,6 @@ test('an output is read in parts cut between characters, and an empty one is rea
   await idle();
 });
 
-test('a subagent is a child thread, linked from its task', async () => {
-  await prompt('subagent');
-  await idle();
-  const child = 'agent-toolu_agent';
-  const parent = { threadId: thread, toolCallId: 'toolu_agent' };
-  const declared = feeder.lines.find((e) => e.type === 'Hello' && e.threadId === child);
-  assert.deepEqual(declared, { type: 'Hello', contract: 2, threadId: child, cwd: '/w', capabilities: { input: false, roots: [{ path: '/w', local: true }] }, parent });
-  const mine = feeder.events().filter((e) => e.threadId === child);
-  assert.deepEqual(mine.map((e) => e.type), ['RunStarted', 'TextMessageStart', 'TextMessageContent', 'TextMessageEnd',
-    'TextMessageStart', 'TextMessageContent', 'TextMessageEnd', 'RunFinished']);
-  assert.deepEqual(mine[0].parent, parent);
-  assert.deepEqual(mine.filter((e) => e.type === 'TextMessageContent').map((e) => e.delta), ['Find the entry point', 'main.rs it is']);
-  const task = (await latest('tasks', (ts) => ts.some((t) => t.id === 'a1'))).find((t) => t.id === 'a1');
-  assert.deepEqual([task.kind, task.toolCallId, task.childThreadId, task.status], ['subagent', 'toolu_agent', child, 'completed']);
-  assert.ok(!feeder.events().some((e) => e.threadId === thread && e.delta === 'main.rs it is'), 'the subagent stays out of the main thread');
-});
-
 test('stop while an approval waits denies it and drops a queued prompt', async () => {
   await prompt('ask');
   await until(() => feeder.recorded().filter((r) => r.call === 'prompt' && r.message.message.content === 'ask').length === 2, 'the second ask');

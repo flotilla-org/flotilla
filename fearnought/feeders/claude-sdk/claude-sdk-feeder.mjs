@@ -45,8 +45,7 @@ const write = (line) => process.stdout.write(JSON.stringify(line) + '\n');
 write({ type: 'Hello', contract: 2, capabilities: { input: true } });
 
 // ---- the thread's events, which the server numbers.
-let emitting = threadId;
-const emit = (type, fields) => write({ type, threadId: emitting, ...fields });
+const emit = (type, fields) => write({ type, threadId, ...fields });
 
 // State documents by key, each sent whole.
 const publish = (key, mediaType, snapshot) => emit('StateSnapshot', { key, mediaType, snapshot });
@@ -74,7 +73,7 @@ function history() {
   let turns = 0;
   for (const line of out.split('\n')) {
     if (!line) continue;
-    // Replay serves the main thread only; a subagent's live thread starts with its first message.
+    // Subagents' threads are #700's; this serves the main thread only.
     const { type, threadId: thread, seq, source, ...fields } = JSON.parse(line);
     if (type === 'Hello' || thread !== threadId) continue;
     emit(type, fields);
@@ -135,8 +134,7 @@ function taskMessage(m) {
   if (m.subtype === 'task_started') {
     if (!TASK_KINDS[m.task_type]) say(`\n[task type ${m.task_type}]\n`);
     tasks.set(m.task_id, { id: m.task_id, kind: TASK_KINDS[m.task_type] ?? 'other', title: m.description, status: 'running',
-      startedAt: Date.now(), ...(m.tool_use_id ? { toolCallId: m.tool_use_id } : {}), awaited: !m.is_backgrounded,
-      ...(m.tool_use_id && TASK_KINDS[m.task_type] === 'subagent' ? { childThreadId: childId(m.tool_use_id) } : {}) });
+      startedAt: Date.now(), ...(m.tool_use_id ? { toolCallId: m.tool_use_id } : {}), awaited: !m.is_backgrounded });
   } else {
     const task = tasks.get(m.task_id);
     const ended = ENDED[m.subtype === 'task_updated' ? m.patch?.status : m.status];
@@ -145,8 +143,6 @@ function taskMessage(m) {
     const output = { path: m.output_file, local: true, url: `/threads/${encodeURIComponent(threadId)}/tasks/${encodeURIComponent(m.task_id)}/output`,
       ...(task.kind === 'shell' ? { mediaType: 'text/x-ansi' } : {}) };
     Object.assign(task, { status: ended, endedAt: Date.now() }, m.output_file ? { output } : {});
-    const child = task.toolCallId && children.get(task.toolCallId);
-    if (child) { enter(child); finishRun(ended === 'cancelled' ? { type: 'cancelled' } : undefined); leave(); }
   }
   publishTasks();
 }
@@ -167,19 +163,16 @@ let stopping = false;
 const startRun = (input = {}) => {
   runId = randomUUID();
   runOpen = true;
-  emit('RunStarted', { runId, timestamp: Date.now(), ...(Object.keys(input).length ? { input } : {}),
-    ...(inChild ? { parent: { threadId, toolCallId: inChild.c.parentCall } } : {}) });
+  emit('RunStarted', { runId, timestamp: Date.now(), ...(Object.keys(input).length ? { input } : {}) });
   // Claude starts turns of its own too, as when a background task ends.
-  if (!inChild && !turnOpen) { turnOpen = true; setStatus('running'); }
+  if (!turnOpen) { turnOpen = true; setStatus('running'); }
 };
 const finishRun = (outcome) => { if (runOpen) emit('RunFinished', { runId, ...(outcome ? { outcome } : {}) }); runOpen = false; };
 
 // One API message is spread over stream events; blocks are keyed by index.
-// The main thread's stream state lives in these; a subagent's is swapped in
-// for the length of one of its messages (enter, leave).
 let messageId = null;
 let blocks = new Map();
-let blockIds = new Map();
+const blockIds = new Map();
 function blockId(suffix) {
   const key = `${messageId}\0${suffix}`;
   const n = blockIds.get(key) ?? 0;
@@ -187,37 +180,8 @@ function blockId(suffix) {
   const id = suffix ? `${messageId}.${suffix}` : messageId;
   return n ? `${id}.${n}` : id;
 }
-let calls = new Map();
-let streamedIds = new Set();
-
-// A subagent is a child thread named for the call that started it, which
-// its messages carry as parent_tool_use_id.
-const childId = (toolCallId) => `agent-${toolCallId}`;
-const children = new Map();
-let inChild = null;
-function child(toolCallId) {
-  let c = children.get(toolCallId);
-  if (c) return c;
-  const id = childId(toolCallId);
-  c = { id, parentCall: toolCallId, messageId: null, blocks: new Map(), blockIds: new Map(), calls: new Map(), streamedIds: new Set(), runId: null, runOpen: false };
-  children.set(toolCallId, c);
-  write({ type: 'Hello', contract: 2, threadId: id, cwd, capabilities: { input: false, roots: [{ path: cwd, local: true }] },
-    parent: { threadId, toolCallId } });
-  return c;
-}
-function enter(c) {
-  const main = { messageId, blocks, blockIds, calls, streamedIds, runId, runOpen };
-  ({ messageId, blocks, blockIds, calls, streamedIds, runId, runOpen } = c);
-  inChild = { c, main };
-  emitting = c.id;
-}
-function leave() {
-  const { c, main } = inChild;
-  Object.assign(c, { messageId, blocks, blockIds, calls, streamedIds, runId, runOpen });
-  ({ messageId, blocks, blockIds, calls, streamedIds, runId, runOpen } = main);
-  inChild = null;
-  emitting = threadId;
-}
+const calls = new Map();
+const streamedIds = new Set();
 
 // A local command's output (/context, /cost) comes whole, as an assistant
 // message the model never wrote, so no stream event carries it.
@@ -254,7 +218,7 @@ function streamEvent(e) {
       if (!b) break;
       if (d.type === 'text_delta' && d.text) {
         if (!b.open) { b.open = true; emit('TextMessageStart', { messageId: b.id, role: 'assistant' }); }
-        emit('TextMessageContent', { messageId: b.id, delta: d.text }); if (!inChild) say(d.text);
+        emit('TextMessageContent', { messageId: b.id, delta: d.text }); say(d.text);
       } else if (d.type === 'thinking_delta' && d.thinking) {
         // Thinking shows only when the model returns its summary; omitted
         // thinking streams no text, and an empty Block would show as a gap.
@@ -276,8 +240,8 @@ function streamEvent(e) {
         calls.set(b.id, { name: b.name, input });
         // The title waits for the whole input, so it arrives on the call's end.
         emit('ToolCallEnd', { toolCallId: b.id, title: titleOf(b.name, input) });
-        if (b.name === 'TodoWrite' && !inChild) checklistCall(b.name, input);
-        if (b.name === 'Bash' && !inChild) say(`\n$ ${input.command}\n`);
+        if (b.name === 'TodoWrite') checklistCall(b.name, input);
+        if (b.name === 'Bash') say(`\n$ ${input.command}\n`);
       }
       break;
     }
@@ -298,7 +262,7 @@ function toolResult(block, structured) {
     fields = { mediaType: 'text/x-diff', structured: { filePath: side.filePath ?? '', hunks: side.structuredPatch } };
   }
   emit('ToolCallResult', { toolCallId: block.tool_use_id, messageId: `${block.tool_use_id}-result`, status, ...fields, content });
-  if (!inChild) checklistCall(call.name, call.input, side);
+  checklistCall(call.name, call.input, side);
 }
 
 // Every SDK message as received, to see what the harness sends.
@@ -306,13 +270,8 @@ const trace = opt('--trace');
 
 function onMessage(m) {
   if (trace) appendFileSync(trace, JSON.stringify(m) + '\n');
-  if (m.parent_tool_use_id) {
-    if (!['stream_event', 'assistant', 'user'].includes(m.type)) return;
-    const c = child(m.parent_tool_use_id);
-    enter(c);
-    try { onSubagentMessage(m); } finally { leave(); }
-    return;
-  }
+  // Subagents' messages carry the call that started them; their threads are #700's.
+  if (m.parent_tool_use_id) return;
   switch (m.type) {
     case 'stream_event': streamEvent(m.event); break;
     case 'assistant': unstreamed(m.message); break;
@@ -337,21 +296,6 @@ function onMessage(m) {
       else if (m.subtype?.startsWith('task_')) taskMessage(m);
       break;
   }
-}
-
-function onSubagentMessage(m) {
-  if (m.type === 'stream_event') return streamEvent(m.event);
-  if (m.type === 'assistant') return unstreamed(m.message);
-  const content = m.message?.content;
-  if (typeof content === 'string' || content?.some((b) => b.type === 'text')) {
-    // The brief the subagent was started with.
-    if (!runOpen) startRun();
-    const id = m.uuid ?? randomUUID();
-    emit('TextMessageStart', { messageId: id, role: 'user' });
-    emit('TextMessageContent', { messageId: id, delta: typeof content === 'string' ? content : resultText(content) });
-    emit('TextMessageEnd', { messageId: id });
-  }
-  if (Array.isArray(content)) for (const b of content) if (b.type === 'tool_result') toolResult(b, m.tool_use_result);
 }
 
 // ---- approvals and questions: canUseTool holds the turn until answered.
