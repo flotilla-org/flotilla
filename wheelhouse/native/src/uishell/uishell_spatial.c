@@ -1,14 +1,4 @@
 // Native projective overview. See tools/prism-overview/README.md.
-extern int wh_surface_patch(U32, size_t, size_t, F32, F32, F32, F32, F32, F32 *);
-extern int wh_surface_hit(const F32 *, F32, F32, F32 *);
-
-typedef struct
-{
-  Rng2F32 rect;
-  Mat4x4F32 clip;
-  B32 visible;
-} WH_Patch;
-
 typedef struct
 {
   Rng2F32 rect, label;
@@ -24,7 +14,7 @@ typedef struct
   Mat4x4F32 sphere;
   Rng2F32 bounds;
   FNT_Tag font;
-  WH_Patch *patches;
+  WheelhousePanel *patches;
   U64 count;
   WH_Cell *cells;
   U64 used;
@@ -36,20 +26,41 @@ wh_patch_rect(WheelhouseOverviewRect r)
   return r2f32p(r.x0,r.y0,r.x1,r.y1);
 }
 
+// Preview demand precedes UI dispatch. Reuse the projection unless that
+// dispatch changes the lens. A fresh allocation preserves queued draws.
+internal B32
+wh_project_panels(UIShell_Overview *o)
+{
+  UIShell_SidebarState *s = o->state;
+  WheelhouseOverviewFrame *f = o->frame;
+  Vec2F32 dim = dim_2f32(o->region);
+  if(dim.x<=0 || dim.y<=0 || !f->group_count) {return 0;}
+  F32 aspect = dim.x/dim.y;
+  B32 nested = s->nested_globe && f->mode==WHEELHOUSE_OVERVIEW_GROUP;
+  if(o->panels && o->panel_nested==nested && o->panel_mode==s->lens_mode && o->panel_aspect==aspect &&
+     o->panel_yaw==s->lens_yaw && o->panel_pitch==s->lens_pitch && o->panel_zoom==s->lens_zoom)
+  {
+    return o->projection.count!=0;
+  }
+  U64 capacity = Max(f->group_count, f->cluster_count);
+  o->panels = push_array_no_zero(rd_frame_arena(), WheelhousePanel, capacity);
+  o->panel_nested = nested;
+  o->panel_mode = s->lens_mode;
+  o->panel_aspect = aspect;
+  o->panel_yaw = s->lens_yaw;
+  o->panel_pitch = s->lens_pitch;
+  o->panel_zoom = s->lens_zoom;
+  o->projection.count = 0;
+  return wheelhouse_project_panels(f,nested,s->lens_mode,aspect,s->lens_yaw,s->lens_pitch,s->lens_zoom,
+                                   o->panels,capacity,&o->projection);
+}
+
 internal B32
 wh_spatial_visible(UIShell_Overview *o, const WheelhouseOverviewTile *tile)
 {
-  WheelhouseOverviewFrame *f=o->frame;
-  UIShell_SidebarState *s=o->state;
-  B32 single=f->group_count==1 && f->cluster_count>1;
-  U64 i=single ? tile->cluster : tile->group;
-  U64 n=single ? f->cluster_count : f->group_count;
-  if(i>=n) {return 0;}
-  Vec2F32 dim=dim_2f32(o->region);
-  Vec2F32 sz=dim_2f32(wh_patch_rect(single ? f->clusters[i].bounds : f->groups[i].bounds));
-  F32 matrix[16];
-  return dim.y>0 && sz.y>0 && wh_surface_patch(s->lens_mode,i,n,sz.x/sz.y,dim.x/dim.y,
-                                                s->lens_yaw,s->lens_pitch,s->lens_zoom,matrix);
+  if(!wh_project_panels(o) || (o->panel_nested && tile->group!=o->frame->group)) {return 0;}
+  U64 index = o->projection.uses_clusters ? tile->cluster : tile->group;
+  return index<o->projection.count && o->panels[index].visible;
 }
 
 internal void
@@ -68,7 +79,7 @@ wh_patch_label(WH_Spatial *d, Rng2F32 r, String8 text, B32 bright)
   }
 }
 
-extern void wh_globe_transform(F32,F32,F32,F32,F32 *);
+
 
 // Share one opaque graticule between windows. The slightly smaller radius
 // leaves the tangent faces in front of the globe at the centre of each patch.
@@ -158,11 +169,14 @@ internal UI_BOX_CUSTOM_DRAW(wh_spatial_draw)
   {
     for(U64 i=0; i<d->count; i++)
     {
-      WH_Patch *p = d->patches+i;
+      WheelhousePanel *p = d->patches+i;
       if(!p->visible) { continue; }
+      Mat4x4F32 clip;
+      MemoryCopy(&clip, p->clip, sizeof(clip));
+      Rng2F32 rect = r2f32p(p->bounds[0], p->bounds[1], p->bounds[2], p->bounds[3]);
       R_Mesh3DInst *inst = dr_mesh(card,indices,R_GeoTopologyKind_Triangles,
-         R_GeoVertexFlag_TexCoord|R_GeoVertexFlag_RGB,d->atlas,1,p->clip);
-      Vec2F32 delta = sub_2f32(p->rect.p0,d->bounds.p0), extent = dim_2f32(p->rect);
+         R_GeoVertexFlag_TexCoord|R_GeoVertexFlag_RGB,d->atlas,1,clip);
+      Vec2F32 delta = sub_2f32(rect.p0,d->bounds.p0), extent = dim_2f32(rect);
       inst->albedo_tex_remap = v4f32(delta.x/span.x,delta.y/span.y,extent.x/span.x,extent.y/span.y);
     }
   }
@@ -245,7 +259,8 @@ wh_spatial_ui(RD_WindowState *ws, UIShell_Overview *o, UI_Box *scene, UIShell_Ov
   if(span.x<=0 || span.y<=0) {return;}
   d->font=ui_top_font();
   d->globe=s->lens_mode==2;
-  if(d->globe) {wh_globe_transform(dim.x/dim.y,s->lens_yaw,s->lens_pitch,s->lens_zoom,&d->sphere.v[0][0]);}
+  if(!wh_project_panels(o)) {return;}
+  if(d->globe) {MemoryCopy(&d->sphere, o->projection.sphere, sizeof(d->sphere));}
   F32 scale=2048.f/Max(span.x,span.y);
   Vec2S32 size=v2s32(Max(64,span.x*scale),Max(64,span.y*scale));
   if(!r_handle_match(s->lens_atlas,r_handle_zero()))
@@ -257,38 +272,19 @@ wh_spatial_ui(RD_WindowState *ws, UIShell_Overview *o, UI_Box *scene, UIShell_Ov
   d->atlas=s->lens_atlas;
   if(r_handle_match(d->atlas,r_handle_zero())) {wh_lens_reset(s,0);rd_request_frame();return;}
   if(scene->custom_draw==uishell_prism_draw) {d->base=s->prism_image;}
-  B32 nested=s->nested_globe && f->mode==WHEELHOUSE_OVERVIEW_GROUP;
-  B32 single=nested || (f->group_count==1 && f->cluster_count>1);
-  U64 start=0,extent=f->cluster_count;
-  if(nested)
-  {
-    while(start<extent && f->clusters[start].group!=f->group){start++;}
-    extent=start;
-    while(extent<f->cluster_count && f->clusters[extent].group==f->group){extent++;}
-    if(extent==start){return;}
-  }
-  d->count=single ? extent-start : f->group_count;
-  d->patches=push_array(arena,WH_Patch,d->count);
+  B32 nested=o->panel_nested, single=o->projection.uses_clusters;
+  U64 start=o->projection.first_cluster;
+  d->count=o->projection.count;
+  d->patches=o->panels;
   U64 captions=single ? 0 : wheelhouse_presentation_caption(s->core,0,0);
   d->cells=push_array(arena,WH_Cell,f->tile_count+f->cluster_count+f->group_count+captions);
   Vec2F32 cursor=sub_2f32(ui_mouse(),o->region.p0);
-  F32 best=1e10f;
-  Vec2F32 point={0};
-  U64 picked=max_U64;
+  F32 hit[2]={0};
+  U64 picked=wheelhouse_pick_panel(d->patches,d->count,2*cursor.x/dim.x-1,1-2*cursor.y/dim.y,hit);
+  Vec2F32 point=v2f32(hit[0],hit[1]);
   for(U64 i=0;i<d->count;i++)
   {
-    WH_Patch *p=d->patches+i;
-    p->rect=wh_patch_rect(single ? f->clusters[start+i].bounds : f->groups[i].bounds);
-    Vec2F32 sz=dim_2f32(p->rect);
-    if(sz.x<=0 || sz.y<=0) {continue;}
-    p->visible=wh_surface_patch(s->lens_mode,i,d->count,sz.x/sz.y,dim.x/dim.y,
-                                s->lens_yaw,s->lens_pitch,s->lens_zoom,&p->clip.v[0][0]);
-    if(!p->visible) {continue;}
-    F32 hit[3];
-    if(wh_surface_hit(&p->clip.v[0][0],2*cursor.x/dim.x-1,1-2*cursor.y/dim.y,hit) && hit[2]<best)
-    {
-      best=hit[2];picked=i;point=v2f32(p->rect.x0+sz.x*hit[0],p->rect.y0+sz.y*hit[1]);
-    }
+    if(!d->patches[i].visible) {continue;}
     if(!single)
     {
       WH_Cell *head=d->cells+d->used++;

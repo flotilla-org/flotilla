@@ -22,6 +22,11 @@ struct UIShell_Overview
   B32 inspector, catalog;
 #if WH_PRISM
   WheelhousePresentationStyle style;
+  WheelhousePanel *panels;
+  WheelhouseProjection projection;
+  U32 panel_mode;
+  B32 panel_nested;
+  F32 panel_aspect, panel_yaw, panel_pitch, panel_zoom;
 #endif
   F64 now_ms;
   // Whether the overview moves smoothly (uishell_overview_motion) or cuts.
@@ -110,6 +115,9 @@ uishell_overview_motion(void)
 internal void
 uishell_overview_refresh(RD_WindowState *ws, UIShell_Overview *o)
 {
+#if WH_PRISM
+  o->panels = 0;
+#endif
   if(o->frame != 0) { wheelhouse_overview_frame_free(o->frame); }
   o->frame = wheelhouse_overview_frame(o->state->core, o->now_ms, 0);
   WheelhouseOverviewFrame *f = o->frame;
@@ -352,7 +360,8 @@ uishell_overview_shows(UIShell_Overview *o, CFG_Node *current, CFG_ID cfg_id)
     if(tile->view != WHEELHOUSE_ITEM_VIEW_LIVE_PREVIEW ||
        uishell_workspace_cfg_id_from_id(uishell_workspace_id_from_core(tile->workspace_id)) != cfg_id) { continue; }
 #if WH_PRISM
-    if(o->state->lens_mode && f->mode == WHEELHOUSE_OVERVIEW_OVERVIEW)
+    if(o->state->lens_mode && (f->mode == WHEELHOUSE_OVERVIEW_OVERVIEW ||
+                                (f->mode == WHEELHOUSE_OVERVIEW_GROUP && o->state->nested_globe)))
     {
       if(wh_spatial_visible(o, tile)) { return 1; }
       continue;

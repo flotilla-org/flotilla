@@ -1303,3 +1303,107 @@ pub unsafe extern "C" fn wheelhouse_flat_render(
     })
     .unwrap_or(-1)
 }
+
+/// One rectangle in source coordinates and its transform for drawing and picking.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct WheelhousePanel {
+    pub bounds: [f32; 4],
+    pub clip: [f32; 16],
+    pub visible: u32,
+}
+
+#[repr(C)]
+pub struct WheelhouseProjection {
+    pub count: usize,
+    pub first_cluster: usize,
+    pub uses_clusters: u32,
+    pub sphere: [f32; 16],
+}
+
+/// Project the original live overview frame into caller-owned frame storage.
+/// Provide capacity for max(group_count, cluster_count) panels. Only the
+/// returned count is initialized. The projection owns no references.
+#[cfg(all(target_os = "macos", feature = "prism"))]
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_project_panels(
+    frame: *const WheelhouseOverviewFrame,
+    nested: u32,
+    mode: u32,
+    aspect: f32,
+    yaw: f32,
+    pitch: f32,
+    zoom: f32,
+    panels: *mut WheelhousePanel,
+    capacity: usize,
+    projection: *mut WheelhouseProjection,
+) -> u32 {
+    use prism_overview::surface::{Lens, Surface};
+    pure(ptr::null_mut(), || {
+        let Some(owned) = frame.cast::<Owned<WheelhouseOverviewFrame, FrameKeep>>().as_ref() else { return Ok(0) };
+        let (_, groups, _, clusters) = &owned.keep;
+        let surface = match mode {
+            1 => Surface::Wall,
+            2 => Surface::Globe,
+            _ => return Ok(0),
+        };
+        if panels.is_null()
+            || projection.is_null()
+            || ![aspect, yaw, pitch, zoom].iter().all(|v| v.is_finite())
+            || aspect <= 0.0
+            || zoom <= 0.0
+        {
+            return Ok(0);
+        }
+        let lens = Lens { surface, aspect, yaw, pitch, zoom };
+        let group = owned.value.group;
+        let nested = nested != 0 && owned.value.mode == WHEELHOUSE_OVERVIEW_GROUP;
+        let single = nested || (groups.len() == 1 && clusters.len() > 1);
+        let (start, count) = if nested {
+            let Some(start) = clusters.iter().position(|c| c.group == group) else { return Ok(0) };
+            (start, clusters[start..].iter().take_while(|c| c.group == group).count())
+        } else {
+            (0, if single { clusters.len() } else { groups.len() })
+        };
+        if count == 0 || count > capacity {
+            return Ok(0);
+        }
+        for i in 0..count {
+            let r = if single { clusters[start + i].bounds } else { groups[i].bounds };
+            let bounds = [r.x0 as f32, r.y0 as f32, r.x1 as f32, r.y1 as f32];
+            let [x0, y0, x1, y1] = bounds;
+            let mut panel = WheelhousePanel { bounds, ..Default::default() };
+            if x1 > x0 && y1 > y0 {
+                if let Some(m) = lens.patch(i, count, (x1 - x0) / (y1 - y0)) {
+                    panel.clip = m.to_cols_array();
+                    panel.visible = 1;
+                }
+            }
+            panels.add(i).write(panel);
+        }
+        projection.write(WheelhouseProjection {
+            count,
+            first_cluster: start,
+            uses_clusters: u32::from(single),
+            sphere: if mode == 2 { lens.globe_transform().to_cols_array() } else { [0.; 16] },
+        });
+        Ok(1)
+    })
+    .unwrap_or(0)
+}
+
+/// Pick the nearest visible panel from the exact matrices used for drawing.
+/// On success write the source-space point and return the panel index.
+#[cfg(all(target_os = "macos", feature = "prism"))]
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_pick_panel(panels: *const WheelhousePanel, count: usize, x: f32, y: f32, point: *mut f32) -> usize {
+    if panels.is_null() || point.is_null() || !x.is_finite() || !y.is_finite() {
+        return NONE;
+    }
+    let panels = std::slice::from_raw_parts(panels, count);
+    let visible = panels.iter().enumerate().filter(|(_, p)| p.visible != 0).map(|(i, p)| (i, &p.clip));
+    let Some((index, [u, v])) = prism_overview::surface::nearest(visible, [x, y]) else { return NONE };
+    let [x0, y0, x1, y1] = panels[index].bounds;
+    point.cast::<[f32; 2]>().write([x0 + (x1 - x0) * u, y0 + (y1 - y0) * v]);
+    index
+}

@@ -88,9 +88,35 @@ pub fn hit(m: Mat4, at: Vec2) -> Option<(Vec2, f32)> {
     (w > 0.).then_some((Vec2::new(0.5 + p.x, 0.5 - p.y), w))
 }
 
+/// Select the frontmost patch, preserving draw order on depth ties.
+/// Handles can be sparse, repeated or unrelated to a workspace.
+pub fn nearest<'a, T>(patches: impl IntoIterator<Item = (T, &'a [f32; 16])>, at: [f32; 2]) -> Option<(T, [f32; 2])> {
+    let mut best = f32::INFINITY;
+    let mut result = None;
+    for (id, transform) in patches {
+        if let Some((uv, depth)) = hit(Mat4::from_cols_array(transform), Vec2::from_array(at)) {
+            if depth < best {
+                result = Some((id, uv.to_array()));
+                best = depth;
+            }
+        }
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn overlapping_patches_pick_the_nearest_surface_in_either_order() {
+        let near = Mat4::IDENTITY.to_cols_array();
+        let far = (Mat4::IDENTITY * 2.0).to_cols_array();
+        for panels in [[("back", &far), ("front", &near)], [("front", &near), ("back", &far)]] {
+            assert_eq!(nearest(panels, [0.125, -0.25]), Some(("front", [0.625, 0.75])));
+            assert_eq!(nearest(panels, [0.8, 0.]), None);
+        }
+        assert_eq!(nearest([(42, &near), (7, &near)], [0., 0.]).unwrap().0, 42);
+    }
     #[test]
     fn projected_picks_follow_motion() {
         for surface in [Surface::Wall, Surface::Globe] {

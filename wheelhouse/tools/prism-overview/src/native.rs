@@ -330,39 +330,6 @@ pub unsafe extern "C" fn wh_prism_free(p: *mut Layer) {
     }
 }
 
-use super::surface::{hit, Lens, Surface};
-use glam::{Mat4, Vec2};
-
-#[no_mangle]
-pub extern "C" fn wh_surface_patch(
-    mode: u32,
-    i: usize,
-    n: usize,
-    ratio: f32,
-    aspect: f32,
-    yaw: f32,
-    pitch: f32,
-    zoom: f32,
-    out: &mut [f32; 16],
-) -> i32 {
-    let lens = Lens { surface: if mode == 1 { Surface::Wall } else { Surface::Globe }, aspect, yaw, pitch, zoom };
-    let Some(m) = lens.patch(i, n, ratio) else { return 0 };
-    *out = m.to_cols_array();
-    1
-}
-
-#[no_mangle]
-pub extern "C" fn wh_surface_hit(matrix: &[f32; 16], x: f32, y: f32, out: &mut [f32; 3]) -> i32 {
-    let Some((uv, z)) = hit(Mat4::from_cols_array(matrix), Vec2::new(x, y)) else { return 0 };
-    *out = [uv.x, uv.y, z];
-    1
-}
-
-#[no_mangle]
-pub extern "C" fn wh_globe_transform(aspect: f32, yaw: f32, pitch: f32, zoom: f32, out: &mut [f32; 16]) {
-    *out = Lens { surface: Surface::Globe, aspect, yaw, pitch, zoom }.globe_transform().to_cols_array();
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

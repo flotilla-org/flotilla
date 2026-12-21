@@ -2114,6 +2114,20 @@ typedef struct {
   float blend;
 } WheelhouseSpatialPose;
 
+// One rectangle in source coordinates and its transform for drawing and picking.
+typedef struct {
+  float bounds[4];
+  float clip[16];
+  uint32_t visible;
+} WheelhousePanel;
+
+typedef struct {
+  size_t count;
+  size_t first_cluster;
+  uint32_t uses_clusters;
+  float sphere[16];
+} WheelhouseProjection;
+
 // A node's Container role, kind and status, and a Tool Run's summary, as a
 // delta's node has them.
 typedef struct {
@@ -3972,6 +3986,32 @@ int32_t wheelhouse_flat_render(WheelhouseCore *h,
                                const WheelhouseOverviewFrame *frame,
                                const void **texture,
                                size_t *counts);
+#endif
+
+#if defined(WH_PRISM)
+// Project the original live overview frame into caller-owned frame storage.
+// Provide capacity for max(group_count, cluster_count) panels. Only the
+// returned count is initialized. The projection owns no references.
+uint32_t wheelhouse_project_panels(const WheelhouseOverviewFrame *frame,
+                                   uint32_t nested,
+                                   uint32_t mode,
+                                   float aspect,
+                                   float yaw,
+                                   float pitch,
+                                   float zoom,
+                                   WheelhousePanel *panels,
+                                   size_t capacity,
+                                   WheelhouseProjection *projection);
+#endif
+
+#if defined(WH_PRISM)
+// Pick the nearest visible panel from the exact matrices used for drawing.
+// On success write the source-space point and return the panel index.
+size_t wheelhouse_pick_panel(const WheelhousePanel *panels,
+                             size_t count,
+                             float x,
+                             float y,
+                             float *point);
 #endif
 
 // Open UTF-8 markdown under 4 GiB; free it with wheelhouse_rich_text_free.

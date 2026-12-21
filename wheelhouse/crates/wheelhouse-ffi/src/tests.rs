@@ -2060,3 +2060,42 @@ fn no_two_cores_share_an_identity() {
         wheelhouse_destroy(b);
     }
 }
+
+#[cfg(all(target_os = "macos", feature = "prism"))]
+#[test]
+fn overview_projected_clusters_use_the_drawn_pose_after_frame_release() {
+    unsafe {
+        let h = create("");
+        let mut error = ptr::null_mut();
+        let workspaces = [1u8, 2].map(|i| WorkspaceInput {
+            id: WorkspaceId::from_bytes([i; 16]).into(),
+            position: (i - 1).into(),
+            name: text(if i == 1 { "one" } else { "two" }),
+            selected: u32::from(i == 1),
+        });
+        assert_eq!(wheelhouse_observe(h, workspaces.as_ptr(), 2, ptr::null(), 0, &mut error), 1);
+        assert_eq!(wheelhouse_overview_update(h, workspaces[0].id, 1.6, 0.0, 1, &mut error), 1);
+        assert_eq!(wheelhouse_overview_open(h, 0.0, &mut error), 1);
+        assert_eq!(wheelhouse_overview_zoom_group(h, 0, 5000.0, &mut error), 1);
+        let frame = wheelhouse_overview_frame(h, 6000.0, &mut error);
+        assert_eq!((*frame).mode, WHEELHOUSE_OVERVIEW_GROUP);
+        let mut pages = [WheelhousePanel::default(); 2];
+        let mut out = MaybeUninit::uninit();
+        let mut project =
+            |capacity| wheelhouse_project_panels(frame, 1, 1, 1.6, 0., 0., 1., pages.as_mut_ptr(), capacity, out.as_mut_ptr());
+        assert_eq!(project(1), 0);
+        assert_eq!(project(2), 1);
+        let plan = out.assume_init();
+        assert_eq!((plan.count, plan.uses_clusters), (2, 1));
+        wheelhouse_overview_frame_free(frame);
+        wheelhouse_destroy(h);
+        for (i, p) in pages.iter().enumerate() {
+            assert_eq!(p.visible, 1);
+            let (x, y) = (p.clip[12] / p.clip[15], p.clip[13] / p.clip[15]);
+            let mut at = [0.; 2];
+            assert_eq!(wheelhouse_pick_panel(pages.as_ptr(), 2, x, y, at.as_mut_ptr()), i);
+            let [left, top, right, bottom] = p.bounds;
+            assert!((at[0] - (left + right) * 0.5).abs() < 0.001 && (at[1] - (top + bottom) * 0.5).abs() < 0.001);
+        }
+    }
+}
