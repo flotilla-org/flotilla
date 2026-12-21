@@ -10,8 +10,10 @@
 //! claims, while a forwarded connection carries only the claims the client's Hello states.
 //! Here the Hello states the same claims a real crew's `flotilla` reads from its environment.
 //!
-//! Each command opens one connection, says Hello and sends one request, as one `flotilla`
-//! invocation does. Hook events go as Claude Code sends them: over HTTP when the launch
+//! A crew in a vessel calls verbs as itself (#4967): each command opens one connection to the
+//! forward and posts its verb there, stating the crew's claims in the claims header, as one
+//! `flotilla` invocation in the vessel does. A crew on this host opens one connection, says Hello
+//! and sends one request, as one host-direct `flotilla` invocation does. Hook events go as Claude Code sends them: over HTTP when the launch
 //! environment carries the hook URL and token, except command-only events, which run
 //! `flotilla hook claude-code <event>` over the crew connection.
 
@@ -23,12 +25,14 @@ use std::{
 };
 
 use flotilla_agent::{ClaudeCodeHookTransport, CLAUDE_CODE_HOOK_TOKEN_ENV, CLAUDE_CODE_HOOK_URL_ENV};
-use flotilla_client::SocketDaemon;
+use flotilla_client::{crew_verbs, SocketDaemon};
 use flotilla_daemon_api::daemon::DaemonHandle;
-use flotilla_protocol::{commands::CommandValue, versions::Interface, AgentHookTerminalRef, Command, CommandAction};
+use flotilla_protocol::{commands::CommandValue, verbs::Invoked, versions::Interface, AgentHookTerminalRef, Command, CommandAction};
 use flotilla_transport::traffic::{self, Tracked};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+use flotilla_agent_connector::Speaker;
 
 use crate::{crew::CrewIdentity, fleet::DummyFleet};
 
@@ -71,6 +75,11 @@ pub(crate) struct CrewLink<'a> {
 impl CrewLink<'_> {
     /// Send `action` as `flotilla crew …` does, and return its value.
     pub(crate) async fn execute(&self, action: CommandAction) -> Result<CommandValue, String> {
+        if !self.fleet.on_host(self.environment) {
+            if let Some(call) = crew_verbs::crew_call(&action, &self.seat())? {
+                return Ok(crew_verbs::value_of(&action, self.call(&call).await?));
+            }
+        }
         let client = self.connect().await?;
         let command = Command::builder().action(action).build();
         if command.action.is_query() {
@@ -94,6 +103,13 @@ impl CrewLink<'_> {
         let runner = self.fleet.vendor.runner(self.environment).ok_or_else(|| format!("environment {} is gone", self.environment))?;
         let path = PathBuf::from(format!("/tmp/flotilla-dummy-{}-{kind}.md", self.identity.role));
         runner.write_file(&path, body).await?;
+        if !self.fleet.on_host(self.environment) {
+            let call = crew_verbs::artifact_put(&self.seat(), kind, about, &BTreeMap::new(), "text/markdown", &path)?;
+            return match crew_verbs::response(self.call(&call).await?)? {
+                flotilla_protocol::Response::ArtifactPut { address, .. } => Ok(address),
+                other => Err(format!("artifact put answered {other:?}")),
+            };
+        }
         let client = self.connect().await?;
         let (address, _, _) = client.artifact_put(kind.into(), about.into(), BTreeMap::new(), "text/markdown".into(), path).await?;
         Ok(address)
@@ -103,12 +119,36 @@ impl CrewLink<'_> {
     /// home its environment gives Claude Code: in its vendor's backing, or, in an environment no
     /// vendor made, on this host.
     pub(crate) async fn transcribe(&self, event: &str) -> Result<(), String> {
+        let session = self.identity.harness_session_id();
+        self.append_transcript(serde_json::json!({ "type": event, "sessionId": session, "cwd": self.cwd })).await
+    }
+
+    /// Appends a turn's line as Claude Code 2.1.337 writes one: a prompt the crew was given as a
+    /// `user` line whose content is its text, what it said back as an `assistant` line of one
+    /// text block.
+    pub(crate) async fn transcribe_turn(&self, speaker: Speaker, text: &str) -> Result<(), String> {
+        let session = self.identity.harness_session_id();
+        let timestamp = flotilla_resources::clock::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let line = match speaker {
+            Speaker::User => serde_json::json!({
+                "type": "user", "sessionId": session, "cwd": self.cwd, "timestamp": timestamp,
+                "message": { "role": "user", "content": text },
+            }),
+            Speaker::Assistant => serde_json::json!({
+                "type": "assistant", "sessionId": session, "cwd": self.cwd, "timestamp": timestamp,
+                "message": { "role": "assistant", "content": [{ "type": "text", "text": text }] },
+            }),
+        };
+        self.append_transcript(line).await
+    }
+
+    async fn append_transcript(&self, line: serde_json::Value) -> Result<(), String> {
         let Some(home) = &self.identity.home else { return Ok(()) };
         let session = self.identity.harness_session_id();
         // Claude Code names a project's directory from its working directory.
         let project: String = self.cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
         let path = Path::new(home).join("projects").join(project).join(format!("{session}.jsonl"));
-        let line = format!("{}\n", serde_json::json!({ "type": event, "sessionId": session, "cwd": self.cwd }));
+        let line = format!("{line}\n");
         if !self.fleet.on_host(self.environment) {
             return match self.fleet.vendor.append(self.environment, &path, &line) {
                 true => Ok(()),
@@ -145,6 +185,25 @@ impl CrewLink<'_> {
                 self.connect().await?.send_agent_hook(event).await
             }
         }
+    }
+
+    /// The crew's own seat, as its verbs name it.
+    fn seat(&self) -> crew_verbs::Seat {
+        crew_verbs::Seat { convoy: self.identity.convoy.clone(), project: None }
+    }
+
+    /// Calls `call` as the crew, keyed by the command's stable key across its retries; while the
+    /// daemon does not answer, the crew tries again to reach it.
+    async fn call(&self, call: &crew_verbs::CrewCall) -> Result<Invoked, String> {
+        let claims = flotilla_protocol::crew_claims_from(|key| self.identity.claim(key));
+        let mut invocation = call.invocation();
+        if let Some(key) = self.request_key {
+            invocation.invocation = key.to_owned();
+        }
+        let stream = self.patiently(|socket| async move { connect(&socket).await }).await?;
+        tokio::time::timeout(COMMAND_RESULT_TIMEOUT, crew_verbs::post(stream, call.verb, &invocation, &claims))
+            .await
+            .map_err(|_| "the command's result was lost".to_string())?
     }
 
     /// A connection to the daemon, as the crew's identity; while the daemon does not answer,

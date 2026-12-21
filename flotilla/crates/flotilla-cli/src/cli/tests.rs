@@ -652,14 +652,15 @@ fn convoy_explain_formats_queued_turn_age_and_blocker() {
 
 #[test]
 fn replaced_pending_brief_echoes_the_displaced_text() {
-    let output = format_command_result(&CommandValue::ConvoyBriefQueued { displaced: Some("older instruction".to_string()) });
+    let output =
+        format_command_result(&CommandValue::ConvoyBriefQueued { displaced: Some("older instruction".to_string()), waiting: None });
     assert_eq!(output, "brief queued for turn end; displaced brief:\nolder instruction");
 }
 
 #[test]
 fn convoy_resume_reports_immediate_and_deferred_delivery_distinctly() {
     assert_eq!(format_command_result(&CommandValue::ConvoyBriefDelivered { displaced: None }), "brief delivered now");
-    assert_eq!(format_command_result(&CommandValue::ConvoyBriefQueued { displaced: None }), "brief queued for turn end");
+    assert_eq!(format_command_result(&CommandValue::ConvoyBriefQueued { displaced: None, waiting: None }), "brief queued for turn end");
 }
 
 #[test]

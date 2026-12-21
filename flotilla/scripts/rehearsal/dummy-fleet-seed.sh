@@ -16,12 +16,13 @@
 #
 # Usage:
 #   dummy-fleet-seed.sh --root DIR [--flotilla PATH] [--emitter PATH] \
-#     [--host-ref NAME] [--long-runner-turns N] [--forge-service-url URL] \
+#     [--host-ref NAME] [--fleet NAME] [--long-runner-turns N] [--forge-service-url URL] \
 #     [--out-dir DIR] [--wait SECONDS]
 #
 # --root is the daemon's root, as in `flotilla --root DIR`. --flotilla and
 # --emitter default to `flotilla` and `dummy-fleet-catalog` on PATH.
-# --host-ref defaults to the daemon's own Host resource. Pass
+# --host-ref defaults to the daemon's own Host resource. --fleet is the fleet
+# daemon.toml names (default `lab`), which the catalog's designation must name. Pass
 # --long-runner-turns and --forge-service-url when daemon.toml sets
 # `[dummy_fleet.agent] long_runner_turns` or `[dummy_fleet] forge_service_url`;
 # they default to the daemon's defaults. --out-dir keeps the documents
@@ -31,13 +32,14 @@ set -euo pipefail
 usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit "${1:-2}"; }
 die() { echo "dummy-fleet-seed: $*" >&2; exit 1; }
 
-root="" flotilla=flotilla emitter=dummy-fleet-catalog host_ref="" turns="" forge_url="" out_dir="" wait_secs=120
+root="" flotilla=flotilla emitter=dummy-fleet-catalog host_ref="" fleet=lab turns="" forge_url="" out_dir="" wait_secs=120
 while (($#)); do
   case "$1" in
     --root) root=${2:?}; shift 2 ;;
     --flotilla) flotilla=${2:?}; shift 2 ;;
     --emitter) emitter=${2:?}; shift 2 ;;
     --host-ref) host_ref=${2:?}; shift 2 ;;
+    --fleet) fleet=${2:?}; shift 2 ;;
     --long-runner-turns) turns=${2:?}; shift 2 ;;
     --forge-service-url) forge_url=${2:?}; shift 2 ;;
     --out-dir) out_dir=${2:?}; shift 2 ;;
@@ -73,7 +75,7 @@ print(names[0])' <<<"$hosts") || die "could not tell the local Host's name; pass
 fi
 
 if [[ -z $out_dir ]]; then out_dir=$(mktemp -d "${TMPDIR:-/tmp}/dummy-fleet-catalog.XXXXXX"); fi
-emit=("$emitter" --host-ref "$host_ref" --out-dir "$out_dir")
+emit=("$emitter" --host-ref "$host_ref" --fleet "$fleet" --out-dir "$out_dir")
 if [[ -n $turns ]]; then emit+=(--long-runner-turns "$turns"); fi
 if [[ -n $forge_url ]]; then emit+=(--forge-service-url "$forge_url"); fi
 documents=()

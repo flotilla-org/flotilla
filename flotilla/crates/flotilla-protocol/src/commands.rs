@@ -681,6 +681,59 @@ pub struct ExplainedArtifact {
     pub view_url: Option<String>,
 }
 
+/// One thread's session log as the fleet's stores hold it (#4960): what `flotilla session-log list`
+/// shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionLogListing {
+    /// The harness, as the log's stream key names it.
+    pub harness: String,
+    /// The harness's own id for the thread.
+    pub thread: String,
+    /// The convoy and role whose session ran the thread, where a session this host holds names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub convoy: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    /// How many generations the stream has: one per launch that wrote to the thread.
+    pub generations: u64,
+    /// When its first and its last chunk were shipped.
+    pub first: chrono::DateTime<chrono::Utc>,
+    pub last: chrono::DateTime<chrono::Utc>,
+    /// Its newest generation is closed: that launch writes no more to it.
+    pub closed: bool,
+}
+
+/// A page of one thread's shipped session log (#4960), from a cursor: what
+/// `flotilla session-log read` prints.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionLogPage {
+    pub harness: String,
+    pub thread: String,
+    /// The cursor this page starts at, `<generation>.<seq>`.
+    pub from: String,
+    /// The cursor the next page starts at.
+    pub next: String,
+    /// The store held more than this page when it was read.
+    pub more: bool,
+    pub parts: Vec<SessionLogPart>,
+}
+
+/// The part of one generation a [`SessionLogPage`] holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionLogPart {
+    pub generation: u64,
+    /// The AgentSession that wrote the generation.
+    pub launch: String,
+    /// The transcript's path under the harness home.
+    pub file: String,
+    /// Where in the transcript `text` starts.
+    pub offset: u64,
+    /// Whole lines of the transcript, as the harness wrote them.
+    pub text: String,
+    /// The generation's close marker is in this page.
+    pub closed: bool,
+}
+
 /// Filters for reading a daemon's host-local structured log.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
 pub struct DaemonLogQuery {
@@ -1318,6 +1371,23 @@ pub enum CommandAction {
     QueryDaemonLogs {
         query: DaemonLogQuery,
     },
+    /// The session logs the fleet's stores hold (#4960); with `convoy`, only the threads of that
+    /// convoy's sessions. A crew's is its own convoy's.
+    QuerySessionLogs {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        convoy: Option<String>,
+    },
+    /// A page of thread `thread`'s shipped session log, from cursor `from` (`<generation>.<seq>`;
+    /// its start when absent). With `convoy`, a thread of that convoy's sessions only: a crew's is
+    /// its own convoy's.
+    QuerySessionLog {
+        harness: String,
+        thread: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        convoy: Option<String>,
+    },
     QueryExplainConvoy {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         namespace: Option<String>,
@@ -1436,6 +1506,8 @@ impl CommandAction {
                 | CommandAction::QueryMessageContacts { .. }
                 | CommandAction::QueryCrewList { .. }
                 | CommandAction::QueryDaemonLogs { .. }
+                | CommandAction::QuerySessionLogs { .. }
+                | CommandAction::QuerySessionLog { .. }
                 | CommandAction::QueryExplainConvoy { .. }
                 | CommandAction::QueryResourceList { .. }
                 | CommandAction::QueryManifestRoots { .. }
@@ -1537,6 +1609,8 @@ impl Command {
             CommandAction::QueryMessageContacts { .. } => "query message contacts",
             CommandAction::QueryCrewList { .. } => "query crew list",
             CommandAction::QueryDaemonLogs { .. } => "query daemon logs",
+            CommandAction::QuerySessionLogs { .. } => "list session logs",
+            CommandAction::QuerySessionLog { .. } => "read session log",
             CommandAction::QueryExplainConvoy { .. } => "explain convoy",
             CommandAction::QueryResourceList { .. } => "query resource list",
             CommandAction::QueryManifestRoots { .. } => "query manifest roots",
@@ -1600,6 +1674,9 @@ pub enum CommandValue {
     ConvoyBriefQueued {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         displaced: Option<String>,
+        /// Why the crew's terminal cannot take the brief now, when the resume could see why (#4795).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        waiting: Option<String>,
     },
     ConvoyBriefWithdrawn {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1682,6 +1759,10 @@ pub enum CommandValue {
         /// Complete JSON-lines records, oldest first.
         lines: Vec<String>,
     },
+    SessionLogs {
+        streams: Vec<SessionLogListing>,
+    },
+    SessionLog(Box<SessionLogPage>),
     ConvoyExplanation(Box<ConvoyExplanation>),
     ProjectExplanation(serde_json::Value),
     ResourceRead(Box<ResourceReadEnvelope>),
@@ -2085,7 +2166,7 @@ mod tests {
             CommandValue::Ok,
             CommandValue::CrewFollowUpDelivered,
             CommandValue::ConvoyBriefDelivered { displaced: Some("older instruction".into()) },
-            CommandValue::ConvoyBriefQueued { displaced: Some("older instruction".into()) },
+            CommandValue::ConvoyBriefQueued { displaced: Some("older instruction".into()), waiting: None },
             CommandValue::ConvoyBriefWithdrawn { withdrawn: Some("latest instruction".into()) },
             CommandValue::RepoTracked {
                 path: PathBuf::from("/new/repo"),

@@ -14,8 +14,8 @@ use flotilla_protocol::{AgentOverride, RepositoryKey};
 use flotilla_resources::{
     ConvoyEnsureSpec, CredentialConsumer, CredentialGrantSelector, CredentialGrantSpec, CredentialLifecycle,
     CredentialPlacementRequirements, CredentialSource, CredentialSpecSpec, CrewDefaultsSpec, DispatchWeightsSpec, FleetDesignationSpec,
-    ForgeKind, ForgeSpec, HostActionSelector, HostImageAction, ImageCacheBinding, ImageLayerSource, ImageLayerSpec, ImageLayerTier,
-    ImageSelection, LandingCredentialScope, RepositoryTrust, RoleDefinition, WorkflowTemplateSpec,
+    FleetPerson, ForgeKind, ForgeSpec, HostActionSelector, HostImageAction, ImageCacheBinding, ImageLayerSource, ImageLayerSpec,
+    ImageLayerTier, ImageSelection, LandingCredentialScope, RepositoryTrust, RoleDefinition, WorkflowTemplateSpec,
 };
 use flotilla_schema::{Frozen, KindRegistry, RegistryError, Stored, Text};
 
@@ -62,11 +62,36 @@ pub struct FleetDesignationDefinition {
     pub project: Text,
     #[store(flatten)]
     pub image_cache: Option<ImageCacheBinding>,
+    /// The fleet's homes, by Tender instance fingerprint: the daemons that hold fleet state (#4981).
+    #[store(child)]
+    pub homes: BTreeSet<Text>,
+    /// The fleet's people, by name, each with the Tender instances that act for them (#4981).
+    #[store(child)]
+    pub people: BTreeMap<Text, FleetPersonDefinition>,
+}
+
+/// One person of the fleet, as stored: the Tender instances, by fingerprint, that act for them.
+#[derive(Clone, Debug, PartialEq, Eq, Stored)]
+pub struct FleetPersonDefinition {
+    #[store(child)]
+    pub instances: BTreeSet<Text>,
 }
 
 impl FleetDesignationDefinition {
     pub fn new(spec: &FleetDesignationSpec) -> Self {
-        Self { fleet: spec.fleet.as_deref().map(Text::from), project: Text::from(&spec.project), image_cache: spec.image_cache.clone() }
+        Self {
+            fleet: spec.fleet.as_deref().map(Text::from),
+            project: Text::from(&spec.project),
+            image_cache: spec.image_cache.clone(),
+            homes: spec.homes.iter().map(Text::from).collect(),
+            people: spec
+                .people
+                .iter()
+                .map(|person| {
+                    (Text::from(&person.name), FleetPersonDefinition { instances: person.instances.iter().map(Text::from).collect() })
+                })
+                .collect(),
+        }
     }
 
     pub fn spec(&self) -> FleetDesignationSpec {
@@ -74,6 +99,15 @@ impl FleetDesignationDefinition {
             fleet: self.fleet.as_deref().map(String::from),
             project: self.project.to_string(),
             image_cache: self.image_cache.clone(),
+            homes: self.homes.iter().map(Text::to_string).collect(),
+            people: self
+                .people
+                .iter()
+                .map(|(name, person)| FleetPerson {
+                    name: name.to_string(),
+                    instances: person.instances.iter().map(Text::to_string).collect(),
+                })
+                .collect(),
         }
     }
 }

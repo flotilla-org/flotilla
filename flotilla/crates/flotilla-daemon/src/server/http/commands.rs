@@ -32,10 +32,7 @@ use tokio::{task::JoinHandle, time::Instant};
 use uuid::Uuid;
 
 use super::{auth::command_caller, CallerAuth, RouterState};
-use crate::server::{
-    client_connection::QuerySubscriptions, environment_supervision, remote_commands::RemoteCommandRouter,
-    request_dispatch::RequestDispatcher,
-};
+use crate::server::{client_connection::QuerySubscriptions, remote_commands::RemoteCommandRouter, request_dispatch::RequestDispatcher};
 
 const COMMAND_LIMIT: usize = 1024 * 1024;
 const SMALL_LIMIT: usize = 64 * 1024;
@@ -47,6 +44,9 @@ const MAX_WAIT: f64 = 300.0;
 const MAX_STEPS: usize = 256;
 const MAX_PROGRESS_BYTES: usize = 256 * 1024;
 const UNKNOWN_RETENTION: Duration = Duration::from_secs(300);
+/// The command route's answer to a crew in its environment (#4967): it calls verbs as itself.
+pub(in crate::server) const CREW_COMMAND_REFUSAL: &str =
+    "EnvironmentCommandDenied: a crew calls verbs (POST /verbs/{name}); the command route serves no crew";
 
 pub(super) struct Commands {
     router: RemoteCommandRouter,
@@ -141,8 +141,6 @@ struct CommandState {
     unknown_since: Option<Instant>,
     #[serde(skip)]
     collector_closed: bool,
-    #[serde(skip)]
-    completion_scope: CompletionScope,
 }
 
 // Quotas follow the stable crew identity, not per-request session metadata.
@@ -284,8 +282,10 @@ pub(super) async fn handle(
         Ok(resolved) => (resolved.caller, resolved.transport_bound),
         Err((status, error)) => return refuse(encoding, status, error),
     };
-    if transport_bound && method == Method::DELETE && command_resource.is_some() {
-        return refuse(encoding, StatusCode::FORBIDDEN, "EnvironmentCommandDenied: cancellation is outside supervisor authority");
+    // A crew calls verbs as itself, each checking its subjects (#4967); no command reaches the
+    // daemon from a crew's environment.
+    if transport_bound {
+        return refuse(encoding, StatusCode::FORBIDDEN, CREW_COMMAND_REFUSAL);
     }
     if let Some(id) = command_resource {
         let (id, mut receiver, command_id) = match commands.record(id, &caller, transport_bound).await {
@@ -325,7 +325,7 @@ pub(super) async fn handle(
     let params = if kind == "execute" { json!({"command": params}) } else { params };
     let envelope =
         if matches!(kind, "get_status" | "list_repos" | "shutdown") { json!({"kind":kind}) } else { json!({"kind":kind,"params":params}) };
-    let mut rpc: RpcRequest = match serde_json::from_value(envelope) {
+    let rpc: RpcRequest = match serde_json::from_value(envelope) {
         Ok(r) => r,
         Err(e) => return refuse(encoding, StatusCode::BAD_REQUEST, e.to_string()),
     };
@@ -334,17 +334,6 @@ pub(super) async fn handle(
     {
         return refuse(encoding, StatusCode::FORBIDDEN, "artifact path operations require a Unix socket");
     }
-    let scope = if transport_bound {
-        let Some(crew) = caller.crew.as_ref() else {
-            return refuse(encoding, StatusCode::FORBIDDEN, "calling crew is unavailable");
-        };
-        match environment_supervision::authorize(daemon, &mut rpc, crew).await {
-            Ok(scope) => scope,
-            Err(e) => return refuse(encoding, StatusCode::FORBIDDEN, e),
-        }
-    } else {
-        None
-    };
     // Serialize admissions, not record reads: retain the eviction candidate until
     // dispatch succeeds so a caller error cannot destroy an earlier outcome.
     let _admission = if kind == "execute" {
@@ -379,11 +368,7 @@ pub(super) async fn handle(
         QuerySubscriptions::default(),
         caller.clone(),
     );
-    let dispatcher = if transport_bound { dispatcher } else { dispatcher.with_authenticated_user() };
-    let mut response = dispatcher.dispatch(0, rpc).await;
-    if let Some(project) = scope.as_ref() {
-        environment_supervision::scope_response(&mut response, &caller.crew.as_ref().expect("authorized crew").namespace, project);
-    }
+    let response = dispatcher.with_authenticated_user().dispatch(0, rpc).await;
     let response = match response {
         Message::Response { response, .. } => match *response {
             ResponseResult::Ok { response } => *response,
@@ -399,13 +384,7 @@ pub(super) async fn handle(
             _ => return refuse(encoding, StatusCode::INTERNAL_SERVER_ERROR, "unexpected execute response"),
         };
         let permit = commands.reserve_for(&caller).await.expect("serialized admission retains an eligible slot");
-        let completion_scope = CompletionScope {
-            transport_bound,
-            project: scope.map(|project| (caller.crew.as_ref().expect("authorized crew").namespace.clone(), project)),
-        };
-        let mut initial = CommandState::new(id, outcome, &commands.eviction_sequence);
-        initial.completion_scope = completion_scope;
-        let (sender, receiver) = watch::channel(initial);
+        let (sender, receiver) = watch::channel(CommandState::new(id, outcome, &commands.eviction_sequence));
         let registration = command_id.map(|command_id| {
             let routes = routes.as_mut().expect("execute collector");
             // Closing the daemon event bus is permanent for this Commands instance;
@@ -529,7 +508,6 @@ impl CommandState {
             pushed: 0,
             unknown_since: None,
             collector_closed: outcome_is_terminal,
-            completion_scope: CompletionScope::default(),
         }
     }
 
@@ -568,12 +546,6 @@ impl CommandState {
         self.pushed += 1;
         self.steps.push_back(RetainedStep { event, encoded_bytes: size });
     }
-}
-
-#[derive(Clone, Default)]
-struct CompletionScope {
-    transport_bound: bool,
-    project: Option<(String, String)>,
 }
 
 /// Steps come from the daemon-wide broadcast, where lag loses only progress.
@@ -644,9 +616,7 @@ fn route_step(routes: &mut ProgressRoutes, step: Result<DaemonEvent, RecvError>)
         Err(RecvError::Closed) => false,
         Ok(event @ DaemonEvent::CommandStepUpdate { command_id, .. }) => {
             if let Some(sender) = routes.senders.get(&command_id) {
-                if !sender.borrow().completion_scope.transport_bound {
-                    sender.send_modify(|s| s.push_step(event));
-                }
+                sender.send_modify(|s| s.push_step(event));
             }
             true
         }
@@ -654,14 +624,9 @@ fn route_step(routes: &mut ProgressRoutes, step: Result<DaemonEvent, RecvError>)
     }
 }
 
-fn route_completion(routes: &mut ProgressRoutes, mut event: DaemonEvent, order: &AtomicU64) {
-    let DaemonEvent::CommandFinished { command_id, .. } = &event else { return };
-    let command_id = *command_id;
+fn route_completion(routes: &mut ProgressRoutes, event: DaemonEvent, order: &AtomicU64) {
+    let DaemonEvent::CommandFinished { command_id, result, .. } = event else { return };
     let Some(sender) = routes.senders.remove(&command_id) else { return };
-    if let Some((namespace, project)) = &sender.borrow().completion_scope.project {
-        environment_supervision::scope_completion(&mut event, namespace, project);
-    }
-    let DaemonEvent::CommandFinished { result, .. } = event else { return };
     sender.send_modify(|s| {
         s.state = "finished";
         s.outcome = Some(result);
@@ -679,9 +644,7 @@ async fn collect_progress(
     command_id: u64,
     sender: watch::Sender<CommandState>,
     order: Arc<AtomicU64>,
-    scope: CompletionScope,
 ) -> JoinHandle<()> {
-    sender.send_modify(|s| s.completion_scope = scope);
     let routes = Arc::new(Mutex::new(ProgressRoutes::default()));
     routes.lock().await.senders.insert(command_id, sender);
     let (retire, retired) = mpsc::unbounded_channel();
@@ -835,6 +798,7 @@ mod tests {
                 process: Some(flotilla_protocol::CallerProcess::builder().pid(42).uid(1000).build()),
                 crew: None,
                 host: None,
+                via: None,
             },
             claims: Default::default(),
             mounts: None,
@@ -926,6 +890,7 @@ mod tests {
                         process: None,
                         crew: None,
                         host: None,
+                        via: None,
                     },
                     state,
                     _registration: None,
@@ -942,7 +907,7 @@ mod tests {
     }
 
     // The Unix branch resolves injected kernel/procfs evidence through live placement.
-    // A container reaching the main socket retains crew authority, never operator authority.
+    // A container reaching the main socket is its crew, never the operator, and calls verbs.
     #[tokio::test]
     async fn unix_peer_evidence_keeps_container_crew_bound() {
         for cbor in [false, true] {
@@ -965,7 +930,8 @@ mod tests {
                 context: Default::default(),
                 operation: flotilla_protocol::commands::CrewPromiseOperation::Promise { id: "http-promise".into(), kind: "pr".into() },
             };
-            let accepted = h
+            // A contained crew calls verbs as itself (#4967); its commands are refused here.
+            let refused = h
                 .call_with_evidence(
                     "POST",
                     "/v1/commands",
@@ -975,95 +941,40 @@ mod tests {
                     Some(evidence.clone()),
                 )
                 .await;
-            assert_eq!(accepted.0, StatusCode::ACCEPTED, "{}", accepted.1);
-            let url = accepted.1["url"].as_str().unwrap();
-            let done = h.call_with_evidence("GET", &format!("{url}?wait=2"), None, cbor, socket_caller(), Some(evidence.clone())).await;
-            assert_eq!(done.1["state"], "finished");
-            assert_eq!(done.1["steps"], json!([]));
-            assert_eq!(h.call_with_evidence("DELETE", url, None, cbor, socket_caller(), Some(evidence)).await.0, StatusCode::FORBIDDEN);
+            assert_eq!(refused.0, StatusCode::FORBIDDEN, "{}", refused.1);
+            assert_eq!(refused.1["message"], CREW_COMMAND_REFUSAL);
             let host = h.call_with_evidence("GET", "/v1/status", None, cbor, socket_caller(), Some(host_evidence())).await;
             assert_eq!(host.0, StatusCode::OK);
         }
     }
 
-    // Async supervisor dispatch retains the bound project on its record. The same
-    // collector scope filters foreign completion rows and suppresses step events.
+    // A crew calls verbs as itself (#4967): its environment's commands, the ones its supervisor
+    // allowlist once admitted among them, are refused on the command route before any runs,
+    // and no record of one is left to read or cancel.
     #[tokio::test]
-    async fn async_crew_completion_is_scoped() {
+    async fn a_crew_environment_is_refused_on_the_command_route() {
         for cbor in [false, true] {
             let (temp, daemon) = supervisor_daemon().await;
             let target = current_launch(&daemon, "target");
             let h = Harness::from_daemon(temp, daemon);
             let caller =
                 CallerAuth::Environment { environment: flotilla_protocol::EnvironmentId::new("supervisor-environment"), peer: None };
-            let command = Command::builder()
-                .action(CommandAction::ConvoyAbandon { namespace: None, name: target, reason: "scope test".into() })
-                .build();
-            let accepted = h.call("POST", "/v1/commands", Some(serde_json::to_value(command).unwrap()), cbor, caller.clone()).await;
-            assert_eq!(accepted.0, StatusCode::ACCEPTED, "{}", accepted.1);
-            assert!(accepted.1["command_id"].is_number());
-            let id = Uuid::parse_str(accepted.1["id"].as_str().unwrap()).unwrap();
-            let scope = h.commands.records.lock().await[&id].state.borrow().completion_scope.clone();
-            assert!(scope.transport_bound);
-            assert_eq!(scope.project, Some(("flotilla".into(), "project-a".into())));
-            let url = accepted.1["url"].as_str().unwrap();
-            assert_eq!(h.call("DELETE", url, None, cbor, caller.clone()).await.0, StatusCode::FORBIDDEN);
-            let done = h.call("GET", &format!("{url}?wait=2"), None, cbor, caller.clone()).await;
-            assert_eq!(done.1["state"], "finished");
-            assert_eq!(done.1["steps"], json!([]));
-
-            // Event bus boundary: deterministic foreign data and a step on the
-            // dispatched command's retained scope, consumed by the real collector.
-            let order = Arc::new(AtomicU64::new(0));
-            let events = BroadcastEventSink::new(broadcast::channel(4).0);
-            let (sender, state) = watch::channel(CommandState::new(id, None, &order));
-            {
-                let mut records = h.commands.records.lock().await;
-                let record = records.get_mut(&id).unwrap();
-                if let Some(collector) = record._registration.take() {
-                    drop(collector);
-                }
-                record.state = state.clone();
+            for action in [
+                CommandAction::ConvoyAbandon { namespace: None, name: target.clone(), reason: "refused".into() },
+                CommandAction::QueryCrewStalls { full: false },
+                CommandAction::QueryExplainProject { name: "project-a".into() },
+            ] {
+                let command = Command::builder().action(action).build();
+                let refused = h.call("POST", "/v1/commands", Some(serde_json::to_value(command).unwrap()), cbor, caller.clone()).await;
+                assert_eq!(refused.0, StatusCode::FORBIDDEN, "{}", refused.1);
+                assert!(refused.1.to_string().contains("POST /verbs/{name}"), "{}", refused.1);
             }
-            let task = collect_progress(&events, 77, sender, order, scope).await;
-            events.emit(step("private progress".into()));
-            let rows = ["project-a", "project-b"]
-                .into_iter()
-                .map(|project| {
-                    flotilla_protocol::CrewStallRow::builder()
-                        .namespace("flotilla".into())
-                        .project(project.into())
-                        .convoy("convoy".into())
-                        .convoy_display_name("convoy".into())
-                        .vessel("work".into())
-                        .role("coder".into())
-                        .evidence("stalled".into())
-                        .cause_group("same".into())
-                        .shared_cause_count(2)
-                        .artifacts(Vec::new())
-                        .build()
-                })
-                .collect();
-            let mut event = finished();
-            if let DaemonEvent::CommandFinished { result, .. } = &mut event {
-                *result = CommandValue::CrewStalls(Box::new(flotilla_protocol::CrewStallsResponse { rows, ..Default::default() }));
-            }
-            events.emit(event);
-            task.await.unwrap();
-            assert!(state.borrow().steps.is_empty());
-            {
-                let state = state.borrow();
-                let Some(CommandValue::CrewStalls(stalls)) = &state.outcome else { panic!("scoped stalls") };
-                assert_eq!(stalls.rows.len(), 1);
-                assert_eq!(stalls.rows[0].project.as_deref(), Some("project-a"));
-                assert_eq!(stalls.rows[0].shared_cause_count, 1);
-            }
-            let reply = h.call("GET", url, None, cbor, caller).await;
-            assert_eq!(reply.0, StatusCode::OK);
-            assert_eq!(reply.1["steps"], json!([]));
-            let wire = reply.1["outcome"].to_string();
-            assert!(wire.contains("project-a"));
-            assert!(!wire.contains("project-b"));
+            assert!(h.commands.records.lock().await.is_empty());
+            let url = format!("/v1/commands/{}", Uuid::new_v4());
+            assert_eq!(h.call("GET", &url, None, cbor, caller.clone()).await.0, StatusCode::FORBIDDEN);
+            assert_eq!(h.call("DELETE", &url, None, cbor, caller).await.0, StatusCode::FORBIDDEN);
+            let user = h.call("POST", "/v1/commands", Some(watch_command()), cbor, CallerAuth::Bearer).await;
+            assert_ne!(user.0, StatusCode::FORBIDDEN, "{}", user.1);
         }
     }
 
@@ -1534,19 +1445,16 @@ mod tests {
                 assert_eq!(refused.0, StatusCode::FORBIDDEN, "{}", refused.1);
                 assert!(refused.1["message"].as_str().unwrap().starts_with("EnvironmentCommandDenied:"), "{}", refused.1);
             }
+            // Its own crew's commands are verbs now (#4967).
             let command =
                 serde_json::to_value(Command::builder().action(CommandAction::QueryCrewList { context: Default::default() }).build())
                     .unwrap();
-            let accepted = h.call("POST", "/v1/commands", Some(command), cbor, caller.clone()).await;
-            assert_eq!(accepted.0, StatusCode::ACCEPTED, "{}", accepted.1);
-            let url = accepted.1["url"].as_str().unwrap();
-            assert_eq!(h.call("GET", url, None, cbor, CallerAuth::Bearer).await.0, StatusCode::FORBIDDEN);
-            let own = h.call("GET", url, None, cbor, caller.clone()).await;
-            assert_eq!(own.0, StatusCode::OK);
-            assert!(!own.1["outcome"].is_null());
+            let refused = h.call("POST", "/v1/commands", Some(command.clone()), cbor, caller.clone()).await;
+            assert_eq!(refused.0, StatusCode::FORBIDDEN, "{}", refused.1);
+            assert!(refused.1["message"].as_str().unwrap().starts_with("EnvironmentCommandDenied:"), "{}", refused.1);
             // The crew's launch ends.
             install_engine(&daemon).terminals.release(&launch_of(&daemon, "placed-session"));
-            let retired = h.call("GET", url, None, cbor, caller).await;
+            let retired = h.call("POST", "/v1/commands", Some(command), cbor, caller).await;
             assert_eq!(retired.0, StatusCode::FORBIDDEN);
             assert_eq!(retired.1["message"], "EnvironmentIdentityUnavailable: no placed crew");
         }
@@ -1596,7 +1504,7 @@ mod tests {
     }
 
     fn user() -> CommandCaller {
-        CommandCaller { principal_ref: PrincipalRef::implicit_for_namespace("flotilla"), process: None, crew: None, host: None }
+        CommandCaller { principal_ref: PrincipalRef::implicit_for_namespace("flotilla"), process: None, crew: None, host: None, via: None }
     }
 
     fn step(description: String) -> DaemonEvent {
@@ -1679,32 +1587,6 @@ mod tests {
         let (_, state) = watch::channel(CommandState::new(id, None, &commands.eviction_sequence));
         commands.records.lock().await.insert(id, Record { _permit: permit, command_id: None, owner, state, _registration: None });
         id
-    }
-
-    // Behaviour: a supervisor exhausting its live-record quota gets 409 while
-    // the authenticated operator can still submit real daemon work (#3602).
-    #[tokio::test]
-    async fn crew_quota_leaves_operator_http_capacity() {
-        for cbor in [false, true] {
-            let (temp, daemon) = supervisor_daemon().await;
-            let h = Harness::from_daemon(temp, daemon);
-            let caller =
-                CallerAuth::Environment { environment: flotilla_protocol::EnvironmentId::new("supervisor-environment"), peer: None };
-            let command =
-                serde_json::to_value(Command::builder().action(CommandAction::QueryCrewList { context: Default::default() }).build())
-                    .unwrap();
-            let first = h.call("POST", "/v1/commands", Some(command.clone()), cbor, caller.clone()).await;
-            assert_eq!(first.0, StatusCode::ACCEPTED, "{}", first.1);
-            let owner = h.commands.records.lock().await.values().next().unwrap().owner.clone();
-            h.commands.records.lock().await.clear();
-            for _ in 0..CREW_RECORD_LIMIT {
-                insert_live(&h.commands, owner.clone()).await;
-            }
-            let refused = h.call("POST", "/v1/commands", Some(command), cbor, caller).await;
-            assert_eq!(refused.0, StatusCode::CONFLICT, "{}", refused.1);
-            let operator = h.call("POST", "/v1/commands", Some(watch_command()), cbor, CallerAuth::Bearer).await;
-            assert_eq!(operator.0, StatusCode::ACCEPTED, "{}", operator.1);
-        }
     }
 
     // Behaviour: session/role metadata cannot mint another quota bucket for
@@ -1880,7 +1762,7 @@ mod tests {
         let order = Arc::new(AtomicU64::new(0));
         let events = BroadcastEventSink::new(broadcast::channel(1).0);
         let (sender, state) = watch::channel(CommandState::new(Uuid::new_v4(), None, &order));
-        let task = collect_progress(&events, 77, sender, order.clone(), CompletionScope::default()).await;
+        let task = collect_progress(&events, 77, sender, order.clone()).await;
         events.emit(step("first".into()));
         events.emit(finished());
         for n in 0..4 {
@@ -1895,7 +1777,7 @@ mod tests {
 
         let events = BroadcastEventSink::new(broadcast::channel(1).0);
         let (sender, state) = watch::channel(CommandState::new(Uuid::new_v4(), None, &order));
-        let task = collect_progress(&events, 77, sender, order, CompletionScope::default()).await;
+        let task = collect_progress(&events, 77, sender, order).await;
         drop(events);
         task.await.unwrap();
         assert_eq!(state.borrow().state, "unknown");
@@ -1961,7 +1843,7 @@ mod tests {
             .lock()
             .await
             .insert(id, Record { _permit: permit, command_id: Some(77), owner: user(), state, _registration: None });
-        let task = collect_progress(&events, 77, sender, h.commands.eviction_sequence.clone(), CompletionScope::default()).await;
+        let task = collect_progress(&events, 77, sender, h.commands.eviction_sequence.clone()).await;
         let url = format!("/v1/commands/{id}");
         let running = h.call("GET", &format!("{url}?wait=0.001"), None, false, CallerAuth::Bearer).await;
         assert_eq!(running.1["state"], "running");
@@ -2103,7 +1985,7 @@ mod tests {
         let id = Uuid::new_v4();
         let (sender, receiver) = watch::channel(CommandState::new(id, None, &h.commands.eviction_sequence));
         let events = BroadcastEventSink::new(broadcast::channel(1).0);
-        let task = collect_progress(&events, 77, sender, h.commands.eviction_sequence.clone(), CompletionScope::default()).await;
+        let task = collect_progress(&events, 77, sender, h.commands.eviction_sequence.clone()).await;
         drop(events);
         task.await.unwrap();
         assert!(receiver.borrow().evictable_order(Instant::now()).is_some());

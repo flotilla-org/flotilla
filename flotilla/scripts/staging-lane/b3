@@ -64,6 +64,8 @@ if [[ -e $config/daemon.toml ]] && ! grep -Fxq "$marker" "$config/daemon.toml"; 
 fi
 cat >"$config/daemon.toml.new" <<TOML
 $marker
+# The lane is its own fleet: it never follows, nor is followed by, a host of another (#4980).
+fleet = "staging"
 machine_id = "$name"
 host_name = "$name"
 
