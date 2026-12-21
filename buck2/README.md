@@ -354,7 +354,8 @@ system libraries are not inputs. So the cache's owner passes them as a salt (`--
 another toolchain misses instead of reusing a different compiler's output. Under the cache,
 rustc's incremental mode is off, as its actions are never cached.
 
-An action whose outputs pass 24 MiB (`flotilla.cache_upload_limit_mib`) is not written. Test
+An action whose outputs pass 24 MiB (`max_cache_upload_mebibytes` in
+`buck2/platforms/cache.bzl`) is not written. Test
 binaries are 27 of the 44 GiB a `//...` build writes but under a seventh of its action time.
 With them, the cache outgrew its 6 GiB cap and evicted every entry before the next run read it
 (0 hits of 10336). `buck2 log show` gives each action's `output_size` for choosing the limit.
