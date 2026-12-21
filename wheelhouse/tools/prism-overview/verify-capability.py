@@ -26,7 +26,8 @@ def document(user):
 
 
 original = document(seed)
-selected, docs = json.loads(original)
+book = json.loads(original)
+selected, docs = (book['selected'], book['presentations']) if isinstance(book, dict) else book
 if selected != 6 or len(docs) != 7 or len(docs[selected]['levels']) != 4:
     raise ValueError('Use the saved seventh profile from verify-persistence.py')
 

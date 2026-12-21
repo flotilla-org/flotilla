@@ -38,11 +38,14 @@ def replay(name, seed, clicks, operations):
         raise ValueError(f'{name} unexpected actions {ops}')
     saved, = [line.split(': ', 1)[1] for line in (run / 'user').read_text().splitlines()
               if line.startswith('overview_documents: ')]
-    selected, docs = json.loads(json.loads(saved))
+    book = json.loads(json.loads(saved))
+    selected, docs = book['selected'], book['presentations']
+    if any('catalog' in doc or 'profiles' in doc for doc in docs):
+        raise ValueError('Redundant per-presentation catalogue')
     if selected != 6 or len(docs) != 7 or docs[selected]['name'] != 'Presentation 7':
         raise ValueError(f'{name} unexpected presentation selection {selected}')
     for target in ('groups', 'members'):
-        if docs[selected]['catalog']['defs'][target]['user'].get('Future') != future:
+        if book['catalog']['defs'][target]['user'].get('Future') != future:
             raise ValueError(f'{name} dropped the unsupported {target} definition')
     return docs
 

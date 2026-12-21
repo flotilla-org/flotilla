@@ -22,7 +22,8 @@ def replay(run, left, right):
         raise ValueError('Expected two successful updates')
     saved, = [line.split(': ', 1)[1] for line in (run / 'user').read_text().splitlines()
               if line.startswith('overview_documents: ')]
-    return json.loads(json.loads(saved))
+    book = json.loads(json.loads(saved))
+    return book['selected'], book['presentations']
 
 
 root = Path(sys.argv[1]).resolve()

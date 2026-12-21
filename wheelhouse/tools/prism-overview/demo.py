@@ -34,33 +34,30 @@ elif '--occurrences' in sys.argv:
         raise ValueError('Expected one or more placements per workspace, up to 1024 total')
     for i, fact in enumerate(data['facts']):
         fact['hosts'] = [f'host-{j}' for j in range(i, count, len(data['facts']))]
-def assemble(spec):
-    return [spec['selected'], [dict(doc, profiles={}, catalog=spec['catalog']) for doc in spec['presentations']]]
-
 
 spec = json.loads((folder/'../../crates/wheelhouse-core/examples/fourth.json').read_text())
-if '--check-reference' in sys.argv and assemble(spec) != data['book']:
+if '--check-reference' in sys.argv and spec != data['book']:
     raise ValueError('The prototype changed. Review the exported profiles before updating fourth.json.')
 if '--book' in sys.argv:
     spec = json.loads(Path(sys.argv[sys.argv.index('--book')+1]).read_text())
 if '--add' in sys.argv:
     spec['presentations'].append(json.loads(Path(sys.argv[sys.argv.index('--add')+1]).read_text()))
     spec['selected'] = len(spec['presentations']) - 1
-book = assemble(spec)
+book = spec
 interactive = '--interactive' in sys.argv
 personal = Path('local/prism/fourth-user.json')
 custom = '--book' in sys.argv or '--add' in sys.argv
 if interactive and not custom and personal.is_file():
-    book = assemble(json.loads(personal.read_text()))
+    book = json.loads(personal.read_text())
 worlds = json.loads((folder / 'world-profiles.json').read_text())
-for doc in book[1]:
-    doc["catalog"]["defs"]["members"].setdefault("shared", {}).setdefault("Wall", {"layout": "wall"})
-    for name, profile in worlds.items():
-        doc['catalog']['defs']['groups']['shared'].setdefault(name, profile)
+defs = book['catalog']['defs']
+defs['members'].setdefault('shared', {}).setdefault('Wall', {'layout': 'wall'})
+for name, profile in worlds.items():
+    defs['groups']['shared'].setdefault(name, profile)
 if '--world' in sys.argv:
     profile=sys.argv[sys.argv.index('--world')+1]
-    book[0]=0
-    book[1][0]['levels'][0]['profile']=profile
+    book['selected']=0
+    book['presentations'][0]['levels'][0]['profile']=profile
 # Seek the shared source before resolving any presentation.
 offset = int(sys.argv[sys.argv.index('--from-ms')+1]) if '--from-ms' in sys.argv else 0
 if not 0 <= offset <= 360000:
@@ -93,13 +90,8 @@ if interactive:
     for line in (root/'user').read_text().splitlines():
         if not custom and line.startswith('overview_documents: '):
             saved=json.loads(json.loads(line.split(': ',1)[1]))
-            selected, docs = saved
-            catalog = docs[0]['catalog']
-            for doc in docs:
-                if doc.pop('catalog') != catalog:
-                    raise ValueError('Expected a shared profile catalog')
-                doc.pop('profiles')
-            saved = dict(selected=selected, presentations=docs, catalog=catalog)
+            if not isinstance(saved, dict) or 'catalog' not in saved:
+                raise ValueError('Expected a shared profile catalogue')
             personal.parent.mkdir(exist_ok=True,parents=True)
             personal.with_suffix('.tmp').write_text(json.dumps(saved,indent=2,ensure_ascii=False)+'\n')
             personal.with_suffix('.tmp').replace(personal)

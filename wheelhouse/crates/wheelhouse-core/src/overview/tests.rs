@@ -2276,3 +2276,32 @@ fn tile_profiles_follow_the_arrangement_of_the_containing_leaf() {
     win.set_document(Some(book.draft().clone()), 5.);
     assert_eq!(labels(&win), [true, true]);
 }
+
+#[test]
+fn saving_upgrades_only_books_with_a_shared_catalogue() {
+    use super::document::Book;
+    let fixture: serde_json::Value = serde_json::from_str(include_str!("../../examples/fourth.json")).unwrap();
+    let mut documents = fixture["presentations"].as_array().unwrap().clone();
+    for doc in &mut documents {
+        doc["catalog"] = fixture["catalog"].clone();
+        doc["profiles"] = serde_json::json!({});
+    }
+    for private in [false, true] {
+        if private {
+            documents[1]["catalog"]["defs"]["groups"]["user"]["Private"] = serde_json::json!({"layout": "grid"});
+        }
+        let original = serde_json::json!([1, documents]).to_string();
+        let mut book = Book::read(&original).unwrap();
+        assert_eq!(book.encoded(), original);
+        book.save(false);
+        let saved: serde_json::Value = serde_json::from_str(book.encoded()).unwrap();
+        assert_eq!(saved.is_array(), private);
+        let mut restored = Book::read(book.encoded()).unwrap();
+        assert_eq!(restored.index(), 1);
+        for i in 0..book.len() {
+            restored.jump(i);
+            book.jump(i);
+            assert_eq!(book.draft(), restored.draft());
+        }
+    }
+}

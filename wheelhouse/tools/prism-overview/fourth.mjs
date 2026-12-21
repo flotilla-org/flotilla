@@ -23,7 +23,7 @@ const catalog={defs:PROFILE_DEFS,defaults:DEFAULTS,order:Object.fromEntries(Obje
 const documents=named.map(p=>{
   const {name,structure,profiles}=p;
   const levels=structure.levels.filter(l=>l.by!=='none').map(({by,many,none},i)=>({by,many,none,profile:i===0?profiles.groups.profile:profiles.members.profile}));
-  return {name,levels,members:profiles.members.profile,profiles:{},kinds:structure.filter.kinds,catalog};
+  return {name,levels,members:profiles.members.profile,kinds:structure.filter.kinds};
 });
 // Retain only changes from the design's seeded activity stream.
 const changes=[];
@@ -35,6 +35,6 @@ for(let step=1; step<=600; step++){
     previous[i]=status;
   });
 }
-JSON.stringify({changes,facts,expected,inherited,references,book:[0,documents]})
+JSON.stringify({changes,facts,expected,inherited,references,book:{selected:0,presentations:documents,catalog}})
 `,{setInterval(){},location:{search:''},URLSearchParams},{timeout:3000});
 process.stdout.write(snapshot);

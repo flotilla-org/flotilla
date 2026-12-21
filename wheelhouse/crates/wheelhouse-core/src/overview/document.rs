@@ -483,7 +483,22 @@ impl Book {
         } else {
             self.saved[self.index] = self.draft.clone();
         }
-        self.encoded = serde_json::to_string(&(self.index, &self.saved)).expect("strings and indices");
+        // Trial installations can have ancestry layouts or private catalogues.
+        // Keep these intact until they can be represented by a shared catalogue.
+        self.encoded = match &self.draft.catalog {
+            Some(catalog) if self.saved.iter().all(|d| d.profiles.is_empty() && d.catalog.as_ref() == Some(catalog)) => {
+                let mut presentations = Vec::with_capacity(self.saved.len());
+                for doc in &self.saved {
+                    let mut value = serde_json::json!(doc);
+                    let fields = value.as_object_mut().expect("document object");
+                    fields.remove("profiles");
+                    fields.remove("catalog");
+                    presentations.push(value);
+                }
+                serde_json::json!({"selected":self.index,"presentations":presentations,"catalog":catalog}).to_string()
+            }
+            _ => serde_json::to_string(&(self.index, &self.saved)).expect("strings and indices"),
+        };
     }
     pub fn add(&mut self) {
         let options = [Field::Project, Field::Convoy, Field::Kind, Field::Status, Field::Attention];
