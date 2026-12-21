@@ -24,7 +24,7 @@ LINUX_AND_WINDOWS = ["prelude//os:linux", "prelude//os:windows"]
 PYTHON_TESTS = [
     ("daily-driver", "tools/test-daily-driver.py", ["tools/daily-driver.py", "scripts/run-daily-driver.sh", "data/sidebar/fixture.kdl"], LINUX_AND_WINDOWS),
     ("attach-audit", "tools/test-attach-audit.py", ["tools/attach-audit.py"], LINUX),
-    ("daily-driver-windows", "tools/test-daily-driver-windows.py", ["tools/daily-driver.py", "tools/daily-driver-windows.py"], LINUX_AND_WINDOWS),
+    ("daily-driver-windows", "tools/test-daily-driver-windows.py", ["tools/daily-driver.py", "tools/daily-driver-windows.py", "scripts/run-daily-driver.ps1"], LINUX_AND_WINDOWS),
     # A fake POSIX toolchain (symlinks to a #! script): Linux only.
     ("build-failures", "tools/test-build-failures.py", ["native/build.sh"], LINUX),
     ("terminal-input-readiness", "tools/test-windows-terminal-input-readiness.py", ["tools/test-windows-terminal-input.py"], LINUX_AND_WINDOWS),

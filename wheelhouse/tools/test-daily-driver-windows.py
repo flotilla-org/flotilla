@@ -129,8 +129,9 @@ class WindowsDailyDriverTests(unittest.TestCase):
         path = self.state / 'logs' / (name + '.log')
         return path.read_text(encoding='utf-8') if path.exists() else ''
 
-    def ready(self, process, previous_pids=()):
-        deadline = time.monotonic() + 15
+    def ready(self, process, previous_pids=(), seconds=15):
+        started = time.monotonic()
+        deadline = started + seconds
         while time.monotonic() < deadline:
             app = self.log('wheelhouse')
             current_pids = {int(line.split('=', 1)[1]) for line in app.splitlines() if line.startswith('pid=')}
@@ -140,7 +141,8 @@ class WindowsDailyDriverTests(unittest.TestCase):
             if process.poll() is not None:
                 self.fail(process.stdout.read())
             time.sleep(.05)
-        self.fail('app did not reach readiness: ' + self.log('wheelhouse') + self.diagnostics())
+        self.fail(f'app did not reach readiness in {time.monotonic() - started:.1f} s: '
+                  + self.log('wheelhouse') + self.diagnostics())
 
     def diagnostics(self):
         """Where a launch stopped: the state directory's files and the
@@ -288,7 +290,9 @@ os._exit(0)
                     self.close_app.unlink()
                 process = self.start(['--daemon', endpoint, '--publication', publication])
                 try:
-                    self.ready(process)
+                    # Windows PowerShell's first start on a runner, outside a
+                    # shell step's warm session, can take most of the default.
+                    self.ready(process, seconds=60)
                     self.assertIn('daemon=' + endpoint, self.log('wheelhouse'))
                     self.assertIn(repr('--flotilla_subscription:' + publication), self.log('wheelhouse'))
                     pids = self.pids()
