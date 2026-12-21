@@ -2,7 +2,8 @@
 use super::{Branch, HitBox, Tile};
 use crate::{quad, slab};
 use glam::{vec3 as v, Quat, Vec3};
-use prism_world::Mesh;
+use prism_world::{Assemblies, Assembly, Mesh};
+use std::fmt::Write;
 
 const HULL: Vec3 = v(0.034, 0.064, 0.114);
 const SILVER: Vec3 = v(0.48, 0.63, 0.76);
@@ -164,6 +165,8 @@ pub(super) struct Scratch {
 // keep their own identity even when Prism reuses the same GPU buffers.
 #[derive(Default)]
 pub(super) struct Models {
+    next: usize,
+    name: String,
     variants: Vec<(Vec3, bool, std::sync::Arc<Mesh>)>,
 }
 impl Models {
@@ -178,6 +181,39 @@ impl Models {
         self.variants.push((hue, current, model.clone()));
         model
     }
+    // Match by occurrence name, never by colour, mesh pointer or draw index.
+    // Earlier positions are final. Displaced entries remain candidates until
+    // all groups have been visited, including inserts before an existing root.
+    fn place(&mut self, placements: &mut Assemblies, group: u64, current: bool, origin: Vec3) {
+        let source = self.source(group, current);
+        self.name.clear();
+        write!(self.name, "platform/{group}").unwrap();
+        let here = placements.entries().nth(self.next).map(|(id, _)| id);
+        let id = match here.filter(|&id| placements.name(id) == Some(self.name.as_str())).or_else(|| placements.resolve(&self.name)) {
+            Some(id) => {
+                let entry = placements.get_mut(id).unwrap();
+                entry.source = source;
+                entry.translation = origin;
+                id
+            }
+            None => placements
+                .mount(&self.name, Assembly { source, translation: origin, palette: Vec::new(), contacts: Default::default() })
+                .unwrap(),
+        };
+        if let Some(other) = here.filter(|&old| old != id) {
+            placements.swap_order(id, other).unwrap();
+        }
+        self.next += 1;
+    }
+
+    pub fn finish(&mut self, placements: &mut Assemblies) {
+        while placements.len() > self.next {
+            let (last, _) = placements.entries().nth(placements.len() - 1).unwrap();
+            placements.remove(last).unwrap();
+        }
+        self.next = 0;
+    }
+
     pub fn count(&self) -> usize {
         self.variants.len()
     }
@@ -288,13 +324,7 @@ pub(super) fn build(mesh: &mut Mesh, origin: Vec3, tiles: &[Tile], boxes: &mut V
     let start = mesh.vertices.len();
     let current = tiles.iter().any(|t| t.current != 0);
     if let Some(models) = &mut scratch.models {
-        let source = models.source(group, current);
-        mesh.assemblies
-            .mount(
-                &format!("platform/{group}"),
-                prism_world::Assembly { source, translation: origin, palette: Vec::new(), contacts: Default::default() },
-            )
-            .expect("unique sorted platform");
+        models.place(&mut mesh.assemblies, group, current, origin);
     } else {
         platform(mesh, origin, group, current);
     }

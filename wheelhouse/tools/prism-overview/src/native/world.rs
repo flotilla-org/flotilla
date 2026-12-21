@@ -123,15 +123,42 @@ impl Stage {
         let p = s.pose;
         (frame.observe([s.width, s.height], p.yaw, p.pitch, p.zoom, p.focus), frame.changed)
     }
+    fn index_tiles(&mut self, tiles: &[Tile]) {
+        self.order.clear();
+        self.order.extend(0..tiles.len());
+        self.order.sort_unstable_by_key(|&i| {
+            let t = tiles[i];
+            (t.group, t.cluster, t.item)
+        });
+    }
+
+    // Input positions belong to the window. Keep the cast in occurrence order,
+    // including when the same subject appears on two decks.
+    fn align_tiles(&mut self, tiles: &[Tile]) {
+        if self.tiles.iter().zip(tiles).any(|(a, b)| (a.group, a.cluster, a.item) != (b.group, b.cluster, b.item)) {
+            self.index_tiles(tiles);
+            for (&i, old) in self.order.iter().zip(&self.sorted) {
+                self.tiles[i] = *old;
+            }
+        }
+        // Native captions and flat rectangles never affect spatial geometry.
+        for (old, new) in self.tiles.iter_mut().zip(tiles) {
+            old.rect = new.rect;
+            old.label_bottom = new.label_bottom;
+        }
+    }
+
     fn advance(&mut self, mesh: &mut Mesh, s: &Scene) -> PosedFrame {
         self.patches.clear();
         let pose = s.pose;
         let tiles = &s.tiles[..s.len];
-        let changed = self.mode != pose.mode || self.tiles != tiles || self.branches != s.branches;
+        let same_structure = self.mode == pose.mode && self.branches == s.branches && self.tiles.len() == tiles.len();
+        if same_structure && !self.reference_updates && self.tiles != tiles {
+            self.align_tiles(tiles);
+        }
+        let changed = !same_structure || self.tiles != tiles;
         let appearance_only = changed
-            && self.mode == pose.mode
-            && self.branches == s.branches
-            && self.tiles.len() == tiles.len()
+            && same_structure
             && self.tiles.iter().zip(tiles).all(|(old, new)| {
                 // Counts stay fixed so a closed stack keeps its footprint and topology.
                 if self.reference_updates {
@@ -182,17 +209,15 @@ impl Stage {
             if let Some(m) = &mut self.scratch.motion {
                 m.reset();
             }
+            if self.mode != pose.mode || self.scratch.models.is_none() {
+                mesh.assemblies.clear();
+            }
             self.builds += 1;
             self.mode = pose.mode;
             self.branches = s.branches.clone();
             self.tiles.clear();
             self.tiles.extend_from_slice(tiles);
-            self.order.clear();
-            self.order.extend(0..tiles.len());
-            self.order.sort_unstable_by_key(|&i| {
-                let t = tiles[i];
-                (t.group, t.cluster, t.item)
-            });
+            self.index_tiles(tiles);
             self.sorted.clear();
             self.sorted.extend(self.order.iter().map(|&i| tiles[i]));
             self.beacons.clear();
@@ -200,7 +225,6 @@ impl Stage {
             let mut base = 0;
             self.anchors.clear();
             self.groups.clear();
-            mesh.assemblies.clear();
             mesh.vertices.clear();
             mesh.indices.clear();
             let mut boxes = Vec::with_capacity(tiles.len() * 3);
@@ -228,6 +252,9 @@ impl Stage {
                     self.beacons.push(b);
                 }
                 base += group.len();
+            }
+            if let Some(models) = &mut self.scratch.models {
+                models.finish(&mut mesh.assemblies);
             }
             if let Some(m) = &mut self.scratch.motion {
                 m.background(mesh);
@@ -897,9 +924,25 @@ mod tests {
         }
         assert_eq!(ALLOCS.get(), 0);
         assert_eq!((stage.terrain_builds, stage.refreshed), (1, 102));
-        Arc::make_mut(&mut scene.tiles).swap(0, 1);
-        stage.draw(&mut mesh, &scene);
-        assert_eq!(stage.builds, 2);
+        let snapshot = stage.draw(&mut mesh, &scene).0;
+        ALLOCS.set(0);
+        for i in 0..101 {
+            let tiles = Arc::make_mut(&mut scene.tiles);
+            tiles.swap(0, 1);
+            tiles[0].label_bottom = i as f32;
+            tiles[1].rect[0] = i as f32;
+            assert!(!stage.draw(&mut mesh, &scene).1);
+        }
+        assert_eq!(ALLOCS.get(), 0);
+        assert_eq!((stage.builds, stage.refreshed), (1, 102));
+        // Update the other occurrence after the permutation.
+        Arc::make_mut(&mut scene.tiles)[0].status = 1;
+        let edited = stage.draw(&mut mesh, &scene).0;
+        assert_ne!(find(&snapshot, 2), find(&edited, 2));
+        assert_eq!(find(&snapshot, 3), find(&edited, 3));
+        assert_eq!(stage.builds, 1);
+        assert_eq!(edited.boxes, Stage::default().draw(&mut full, &scene).0.boxes);
+        assert!(mesh == full);
     }
 
     #[test]
@@ -1013,3 +1056,6 @@ mod tests {
 
 #[cfg(test)]
 mod observers;
+
+#[cfg(test)]
+mod placements;

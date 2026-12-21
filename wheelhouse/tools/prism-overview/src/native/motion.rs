@@ -68,6 +68,11 @@ impl Motion {
             self.nodes.push(Node { parent, weight: 0., offset: Vec3::ZERO, dirty: false });
         }
         let vertices = start..mesh.vertices.len();
+        // Instanced roots still parent later nodes but own no vertex range.
+        // An empty span would shadow a child starting at the same offset.
+        if vertices.is_empty() {
+            return;
+        }
         let bind = self.rest.len();
         if self.resident.is_none() {
             self.rest.extend(mesh.vertices[vertices.clone()].iter().map(|v| Vec3::from_slice(&v.position)));
