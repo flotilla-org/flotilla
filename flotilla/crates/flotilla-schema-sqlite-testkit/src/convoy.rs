@@ -6,10 +6,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use flotilla_schema::{Edge, Frozen, Records, State, Text, Timestamp};
 use flotilla_state_machines::{
     machines::convoy::{
-        Abandon, AbandonCause, AddSeat, AdmissionBytes, Authority, Convoy, ConvoySpec, ConvoyState, ConvoyWorld, Declare, Deliver, Duty,
-        DutyId, DutyScope, FailSeat, FeatureSource, HeldBranch, Keep, Link, LinkSource, MemoryConvoyWorld, Priority, Progress, Promise,
-        PromiseId, PromiseKind, PromiseKinds, PromiseSource, Reassign, Reject, Rename, ReplaceSeat, Resupervise, Retire, RetireDuty,
-        RetireSeat, Retract, Seat, SeatName, SubjectLink, Submission, Submit, Terms, Unlink,
+        Abandon, AbandonCause, AddSeat, AdmissionBytes, Authority, Configuration, Convoy, ConvoySpec, ConvoyState, ConvoyWorld, Declare,
+        Deliver, Duty, DutyId, DutyScope, FailSeat, FeatureSource, HeldBranch, Keep, Link, LinkSource, MemoryConvoyWorld, Priority,
+        Progress, Promise, PromiseId, PromiseKind, PromiseKinds, PromiseSource, Reassign, Reject, Relaunch, RelaunchCause, Rename,
+        ReplaceSeat, Resupervise, Retire, RetireDuty, RetireSeat, Retract, Seat, SeatName, SubjectLink, Submission, Submit, Terms, Unlink,
     },
     Ref, Resource,
 };
@@ -297,6 +297,18 @@ pub fn candidates(tc: &TestCase, pick: Pick, convoy: &Resource<Convoy>) -> Vec<C
             now,
         ));
         candidates.push((ReplaceSeat(parent.clone()).into(), yes(&authority), now));
+        // A standing convoy's relaunch in place (#4957): a roll carries the configuration it applies.
+        let configuration = Configuration {
+            workflow_ref: word.clone(),
+            admission: Frozen::new(AdmissionBytes::new(word.clone().into_bytes())).expect("freeze"),
+            kinds: Frozen::new(PromiseKinds::default()).expect("freeze"),
+            seats: Vec::new(),
+            retire: Vec::new(),
+            branches: Vec::new(),
+        };
+        let relaunch =
+            Relaunch { seats: vec![parent.clone()], cause: RelaunchCause::Roll, reason: prose.clone(), configuration: Some(configuration) };
+        candidates.push((relaunch.into(), yes(&authority), now));
         if spec.seat(parent).is_some_and(|(_, seat)| seat.failed.is_none()) {
             let fail = FailSeat { seat: parent.clone(), reason: prose.clone(), by: by.clone(), authority: Ref::new(authority.as_str()) };
             candidates.push((fail.into(), yes(&authority), now));

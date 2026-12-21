@@ -1,11 +1,12 @@
 # Governing Wheelhouse
 
 This is the wheelhouse-specific guidance for the standing Governor. It layers
-project facts over the generic [platform Governor's Charter][charter]; the
-charter remains authoritative for the role, its verbs, settlement discipline,
-and authority boundaries. [ADR 0030][adr-0030] defines the standing convoy's
-orient-then-idle behavior and its restart rule: the durable record is the
-memory.
+project facts over the Governor role its workflow template briefs it with.
+
+The Governor is a standing convoy: a roll or a failure relaunches it in the
+same convoy, and it resumes its conversation
+([flotilla#4957][flotilla-4957]). The orientation below is for a fresh
+conversation only; a resumed one carries on from where it was.
 
 ## The project
 
@@ -26,7 +27,7 @@ one pull request.
 
 ## Orientation and gates
 
-On station, inspect fleet state, open pull requests, and the ready issue queue.
+On a fresh conversation, inspect fleet state, open pull requests, and the ready issue queue.
 Report what is active, blocked, ready, or awaiting settlement, then wait for an
 operator turn before making any change.
 
@@ -66,11 +67,9 @@ any cross-repo change. Older UIShell issues predating this move remain on
 when touching one. Record platform,
 daemon, placement, credential, or charter defects on
 [`flotilla-org/flotilla`][flotilla-issues] and link the affected wheelhouse
-work. Follow the charter's escalation rules whenever these instructions are
-silent or conflict.
+work. Where these instructions are silent, escalate to the human operator.
 
-[charter]: https://github.com/flotilla-org/flotilla/blob/main/docs/charters/governor.md
-[adr-0030]: https://github.com/flotilla-org/flotilla/blob/main/docs/adr/0030-the-first-standing-agent-is-a-governor-entry-point.md
+[flotilla-4957]: https://github.com/flotilla-org/flotilla/issues/4957
 [uishell-issues]: https://github.com/flotilla-org/wheelhouse/issues
 [ui-scratch-issues]: https://github.com/rjwittams/ui-scratch/issues
 [cleat-issues]: https://github.com/flotilla-org/cleat/issues

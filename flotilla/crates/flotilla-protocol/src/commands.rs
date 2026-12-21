@@ -457,6 +457,19 @@ pub struct ExplainedFeature {
     pub source: String,
 }
 
+/// One launch of a standing convoy's crew, as `convoy explain` shows it (#4957).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExplainedLaunch {
+    /// The crew launches it started, `<work>#<n>`.
+    pub launches: Vec<String>,
+    pub at: chrono::DateTime<chrono::Utc>,
+    /// `admitted`, `roll`, `failure` or `relaunch` (a person resumed a held role).
+    pub why: String,
+    /// What a roll changed, or the failure a relaunch answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConvoyExplanation {
     /// Invalid tracker capability labels skipped during admission.
@@ -486,6 +499,10 @@ pub struct ConvoyExplanation {
     /// each role's model and harness draw (#4783).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub features: Vec<ExplainedFeature>,
+    /// A standing convoy's crew launches, oldest first (#4957): its admission's, then each
+    /// relaunch in place. Additive: absent from an older build's explanation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub launches: Vec<ExplainedLaunch>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub environment_observations: std::collections::BTreeMap<String, crate::environment::EnvironmentRuntimeObservation>,
     pub namespace: String,

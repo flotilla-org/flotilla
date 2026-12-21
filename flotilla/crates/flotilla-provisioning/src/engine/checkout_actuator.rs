@@ -345,6 +345,53 @@ fn clone_launch(read: &Reading, name: &str, home: &str) -> Result<Option<(String
     Ok(found.map(|found| (found.name, found.value.state().clone(), found.value.spec().clone())))
 }
 
+/// Whether checkout `name` at `home`, requested as `request`, supersedes `other` at `other_home`,
+/// requested as `other_request`: both are worktrees held by one holder, in one environment at this
+/// home, of one repository's branch, as different checkouts, and `other` was requested first.
+/// (Local clones of one convoy share their branch instead.) A holder
+/// keeps one checkout of a repository's branch in an environment, so the newer is its current
+/// workspace layout (#4957).
+fn supersedes(
+    read: &Reading,
+    name: &str,
+    home: &str,
+    request: &CheckoutRequest,
+    other: &str,
+    other_home: &str,
+    other_request: &CheckoutRequest,
+) -> Result<bool, ReadError> {
+    if request.holder.is_none()
+        || request.source != Source::Worktree
+        || other_request.source != Source::Worktree
+        || other_request.holder != request.holder
+        || other_home != home
+        || other_request.environment != request.environment
+        || other_request.repository != request.repository
+        || other_request.branch != request.branch
+        || launched(other) == launched(name)
+    {
+        return Ok(false);
+    }
+    Ok((created_at(read, other, other_home)?, other) < (created_at(read, name, home)?, name))
+}
+
+/// The live checkout that supersedes checkout `name` at `home`, requested as `request`, if one does.
+fn superseded_by(read: &Reading, name: &str, home: &str, request: &CheckoutRequest) -> Result<Option<Identity>, ReadError> {
+    if request.holder.is_none() {
+        return Ok(None);
+    }
+    let others = super::reads::indexed::<CheckoutKind, _>(read, &CheckoutRequest::by_repository(&request.repository))?;
+    for other in others {
+        if !matches!(other.state, LifecycleState::Requested { .. } | LifecycleState::Realised { .. }) {
+            continue;
+        }
+        if supersedes(read, &other.name, &other.home, &other.request, name, home, request)? {
+            return Ok(Some(Identity { kind: CHECKOUT, name: other.name, home: other.home }));
+        }
+    }
+    Ok(None)
+}
+
 /// The home sequence of the change that created checkout launch `name` at `home`: its request
 /// order there. One not held reads as the latest.
 fn created_at(read: &Reading, name: &str, home: &str) -> Result<u64, ReadError> {
@@ -509,6 +556,16 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
                     };
                     let on_disk = matches!(other.state, LifecycleState::Realised { .. } | LifecycleState::Releasing { .. });
                     if !holds && !on_disk {
+                        continue;
+                    }
+                    // An older checkout of this one's holder in its environment is the holder's
+                    // earlier workspace layout, which this one supersedes (#4957: a standing convoy
+                    // rolled onto another repository set lays its workspace out anew): it is released
+                    // for this one, whose launch waits for its worktree's removal.
+                    if supersedes(read, name, &home, request, &other.name, &other.home, &other.request)? {
+                        if on_disk {
+                            return Ok(Some(BranchConflict::Leaving(Identity { kind: CHECKOUT, name: other.name, home: other.home })));
+                        }
                         continue;
                     }
                     if !convoy_holding(read, &other.name, &other.home)?.ended {
@@ -821,8 +878,33 @@ where
         std::iter::once(environment).chain(clone).collect()
     }
 
-    fn holder(&self, read: &Reading, name: &str, _: &CheckoutRequest) -> Result<Holding, ReadError> {
-        convoy_holding(read, name, &self.home)
+    /// Its convoy, ended or not; a checkout a newer one of its convoy supersedes is no longer held
+    /// by it, and is released for that one.
+    fn holder(&self, read: &Reading, name: &str, request: &CheckoutRequest) -> Result<Holding, ReadError> {
+        let mut holding = convoy_holding(read, name, &self.home)?;
+        if !holding.ended {
+            if let Some(newer) = superseded_by(read, name, &self.home, request)? {
+                holding.ended = true;
+                holding.records.push(newer);
+            }
+        }
+        Ok(holding)
+    }
+
+    /// The older checkouts of its holder checkout `changed` supersedes, which it ends.
+    fn touched_by(&self, read: &Reading, changed: &Identity) -> Result<Vec<String>, ReadError> {
+        let Some(found) = read.get::<Resource<Lifecycle<CheckoutKind>>>(&changed.name, &changed.home) else { return Ok(Vec::new()) };
+        let request = found.value.spec();
+        if request.holder.is_none() || !found.value.state().live() {
+            return Ok(Vec::new());
+        }
+        let mut superseded = Vec::new();
+        for other in super::reads::indexed::<CheckoutKind, _>(read, &CheckoutRequest::by_repository(&request.repository))? {
+            if other.state.live() && supersedes(read, &changed.name, &changed.home, request, &other.name, &other.home, &other.request)? {
+                superseded.push(other.name);
+            }
+        }
+        Ok(superseded)
     }
 
     /// The live terminal sessions of its convoy's crew.

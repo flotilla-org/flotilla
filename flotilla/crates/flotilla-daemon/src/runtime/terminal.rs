@@ -587,7 +587,7 @@ impl TerminalControllerRuntime {
                 credential_env.retain(|(key, _)| key != "FLOTILLA_CREW_ID");
                 credential_env.push(("FLOTILLA_CREW_ID".to_string(), crew_id));
                 // Its AgentSession is named as the launch, as its earlier launches' were.
-                let resume = super::earlier_thread(&self.state.daemon, &requirement.adapter, TUI_SHAPE, launch).await;
+                let resume = super::earlier_thread(&self.state.daemon, &requirement.adapter, TUI_SHAPE, launch, &context.vessel_ref).await;
                 let plan = adapter.launch(&AgentLaunchRequest {
                     role: spec.role.clone(),
                     model: requirement.model.clone(),

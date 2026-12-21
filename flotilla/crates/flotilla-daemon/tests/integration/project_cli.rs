@@ -2544,7 +2544,7 @@ async fn image_check_command_reads_the_ref_and_reports_its_build() {
 // workflow template on the old key until its operational entries are materialized again. The
 // role reports the drift, naming both; a roll refuses to admit onto the old key and says what to
 // do; once a refresh materializes the entries onto the new repository, the roll moves the role
-// onto it.
+// onto it in its one convoy (#4957).
 #[tokio::test(start_paused = true)]
 async fn a_project_moved_onto_another_repository_drifts_its_standing_role_until_rolled_onto_it() {
     tokio::time::timeout(Duration::from_secs(30), moved_project_scenario())
@@ -2609,7 +2609,7 @@ async fn moved_project_scenario() {
     let role = || async {
         flotilla_projections::ports::StandingRoles::reading(&*daemon, NAMESPACE, "demo", "governor").await.expect("the standing role reads")
     };
-    let first = role().await.convoy_ref.expect("the first generation");
+    let first = role().await.convoy_ref.expect("the role's convoy");
     assert!(role().await.last_failure.is_none(), "{:?}", role().await.last_failure);
     let ensure_name =
         backend.listed::<ConvoyEnsure>().definitions(NAMESPACE).await.expect("ensures").into_iter().next().expect("ensure").metadata.name;
@@ -2647,12 +2647,15 @@ async fn moved_project_scenario() {
     std::fs::write(tmp.path().join("project.yaml"), declaration("https://github.com/example/tree")).expect("move the declaration");
     let refreshed = execute_project_command(&daemon, &mut rx, CommandAction::ProjectRefresh { name: "demo".into() }).await;
     assert!(matches!(refreshed, CommandValue::ProjectRefreshed { .. }), "{refreshed:?}");
-    let drift = role().await.last_failure.expect("the role still runs its old generation");
+    let drift = role().await.last_failure.expect("the role still runs its old configuration");
     assert!(drift.contains(&format!("repository added: {new_key}")) && !drift.contains("no longer a member"), "{drift}");
+    // The roll applies the configuration to the role's one convoy, relaunching its crew there (#4957).
     let rolled = daemon.roll_convoy_ensure(NAMESPACE, &ensure_name).await.expect("roll onto the tree");
-    let second = role().await.convoy_ref.expect("the next generation");
-    assert_ne!(second, first, "{rolled}");
-    let convoy = backend.listed::<Convoy>().get(NAMESPACE, &second).await.expect("the next generation's convoy");
+    assert!(rolled.contains(&format!("relaunched convoy {first} in place as launch ")), "{rolled}");
+    assert!(rolled.contains(&format!("repository added: {new_key}")), "the roll says what changed: {rolled}");
+    let second = role().await.convoy_ref.expect("the role's convoy");
+    assert_eq!(second, first, "{rolled}");
+    let convoy = backend.listed::<Convoy>().get(NAMESPACE, &second).await.expect("the rolled convoy");
     assert_eq!(convoy.spec.repositories.iter().map(|repository| &repository.repo_ref).collect::<Vec<_>>(), [&new_key]);
     assert!(role().await.last_failure.is_none(), "{:?}", role().await.last_failure);
 }

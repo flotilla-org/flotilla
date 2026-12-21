@@ -35,6 +35,7 @@ struct Case {
     snapshot: WorkflowSnapshot,
     vessels: BTreeMap<String, VesselReading>,
     crew: BTreeMap<String, BTreeMap<String, CrewReading>>,
+    standing: bool,
 }
 
 impl Case {
@@ -45,6 +46,7 @@ impl Case {
             snapshot: snapshot(vec![requirement("build", &[], &["coder"]), requirement("review", &["build"], &["reviewer"])]),
             vessels: BTreeMap::new(),
             crew: BTreeMap::new(),
+            standing: false,
         }
     }
 
@@ -59,7 +61,13 @@ impl Case {
     }
 
     fn derive(&self) -> ConvoyReading {
-        derive(&ConvoyFacts { ended: self.ended, snapshot: &self.snapshot, vessels: &self.vessels, crew: &self.crew })
+        derive(&ConvoyFacts {
+            ended: self.ended,
+            snapshot: &self.snapshot,
+            vessels: &self.vessels,
+            crew: &self.crew,
+            standing: self.standing,
+        })
     }
 }
 
@@ -181,8 +189,7 @@ fn a_failed_vessel_fails_a_finite_convoy_and_cancels_its_unfinished_work() {
 }
 
 #[test]
-fn a_failed_crew_member_fails_its_work_and_convoy_standing_or_not() {
-    // A standing role's generation ends failed too: a strike, and its next launch replaces it.
+fn a_failed_crew_member_fails_its_work_and_a_finite_convoy() {
     let failed = CrewReading { failed: true, ..WORKING };
     let reading = Case::two_works().vessel("build", ready()).crew("build", "coder", failed).derive();
     assert_eq!(reading.crew["build"]["coder"], CrewWorkPhase::Failed);
@@ -192,14 +199,30 @@ fn a_failed_crew_member_fails_its_work_and_convoy_standing_or_not() {
 
 #[test]
 fn a_failed_vessel_fails_its_convoy_and_a_vanished_one_interrupts_it() {
-    // Failed (after the Vessel's own finite retries) costs a standing role a strike: the convoy
-    // fails and the role's next launch replaces it. Lost is replaced within the convoy.
+    // Failed (after the Vessel's own finite retries) fails a finite convoy. Lost is replaced
+    // within the convoy.
     let derived = Case::two_works().vessel("build", VesselReading::At(VesselPhase::Failed)).derive();
     assert_eq!(derived.work["build"], WorkPhase::Failed);
     assert_eq!(derived.phase, ConvoyPhase::Failed);
     let derived = Case::two_works().vessel("build", VesselReading::Gone).derive();
     assert_eq!(derived.work["build"], WorkPhase::Interrupted);
     assert_eq!(derived.phase, ConvoyPhase::Interrupted);
+}
+
+// Behaviour (#4957): a standing convoy's failed work, by its vessel or a failed seat, waits for
+// the standing role to relaunch it in place: the work reads Failed and the convoy Interrupted,
+// never ended.
+#[test]
+fn a_standing_convoys_failed_work_interrupts_it() {
+    let failed = CrewReading { failed: true, ..WORKING };
+    for case in [
+        Case::two_works().vessel("build", VesselReading::At(VesselPhase::Failed)),
+        Case::two_works().vessel("build", ready()).crew("build", "coder", failed),
+    ] {
+        let reading = Case { standing: true, ..case }.derive();
+        assert_eq!(reading.work["build"], WorkPhase::Failed);
+        assert_eq!(reading.phase, ConvoyPhase::Interrupted);
+    }
 }
 
 #[test]

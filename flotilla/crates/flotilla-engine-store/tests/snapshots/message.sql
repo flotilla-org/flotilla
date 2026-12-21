@@ -400,6 +400,7 @@ INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('cv', 'log:edge', 'rd', 'RetireDuty'),
   ('cv', 'log:edge', 're', 'Retire'),
   ('cv', 'log:edge', 'rj', 'Reject'),
+  ('cv', 'log:edge', 'rl', 'Relaunch'),
   ('cv', 'log:edge', 'rn', 'Rename'),
   ('cv', 'log:edge', 'rp', 'ReplaceSeat'),
   ('cv', 'log:edge', 'rs', 'Reassign'),

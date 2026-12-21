@@ -3,7 +3,9 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use async_trait::async_trait;
 use flotilla_protocol::CanonicalHostId;
+use flotilla_resources::convoy::engine::RelaunchCause;
 use flotilla_resources::lifecycle_reads::LifecycleReads;
+use flotilla_resources::relaunches::CrewLaunch;
 use flotilla_resources::{Convoy as ResourceConvoy, ConvoyEnsure, ConvoyProvisioningState, ReadResourceObject, ResourceObject};
 
 use crate::convoy_admission::PreparedConvoyAdmission;
@@ -69,6 +71,30 @@ pub trait ConvoyEnsureAdmission: Send + Sync {
         admission: PreparedConvoyAdmission,
         annotations: BTreeMap<String, String>,
     ) -> Result<String, String>;
+    /// Rolls standing convoy `convoy` onto `admission` in place (#4957): what admission froze is
+    /// written under the convoy's name and its crew relaunched under it, for `changes`. Returns the
+    /// crew launches started (`<work>#<n>`).
+    async fn roll(
+        &self,
+        namespace: &str,
+        ensure: &ResourceObject<ConvoyEnsure>,
+        convoy: &str,
+        admission: PreparedConvoyAdmission,
+        annotations: BTreeMap<String, String>,
+        changes: &str,
+    ) -> Result<Vec<String>, String>;
+    /// Relaunches `works` of standing convoy `convoy` in place, for `cause` and `reason` (#4957).
+    /// Returns the crew launches started.
+    async fn relaunch(
+        &self,
+        convoy: &ResourceObject<ResourceConvoy>,
+        works: &[String],
+        cause: RelaunchCause,
+        reason: &str,
+    ) -> Result<Vec<String>, String>;
+    /// Each work of standing convoy `convoy` as its current crew launch runs; none when it is not
+    /// held here.
+    async fn crew_launches(&self, convoy: &ResourceObject<ResourceConvoy>) -> Result<Vec<CrewLaunch>, String>;
 }
 
 /// Verifies the provider backing of a terminal standing convoy before the
