@@ -92,6 +92,8 @@ Configuration is `~/.config/flotilla/fleet-follow.json` (override the path with
 | `hold_file` | `~/.config/flotilla/fleet-follow.hold` |
 | `canary` | absent; on the canary runner, an object (see [The canary stage](#the-canary-stage)) |
 | `source_dir` | absent; a local directory to follow instead of Forgejo and ntfy (see below) |
+| `source_url` | absent; a flotilla.work release store to follow instead of Forgejo and ntfy (see [Following flotilla.work](#following-flotilla-work)) |
+| `source_token_file` | `~/.config/flotilla/fleet-relay-token` (the install's relay consumer token; read only with `source_url`) |
 | `after_install` | absent; a command run after each healthy install by the follower |
 
 Token files hold one token and have mode `0600`. ntfy is called with
@@ -112,6 +114,58 @@ refuses the configuration. Before rolling such a host back below the generation
 that introduced them, disable its follower (`systemctl --user disable --now
 fleet-follow.service`): the older installer starts an enabled follower after it
 installs, and that follower fails on every restart.
+
+### Following flotilla.work
+
+A host outside the lab follows a channel on flotilla.work. `source_url` is its
+install on the relay, `https://api.flotilla.work/i/<install>` (printed by
+`relay-admin channel follow <install> <channel>`), with the same layout as
+`source_dir`: `<source_url>/channels/<channel>.json` and
+`<source_url>/packages/<generation>/<file>`. Every request carries
+`Authorization: Bearer <token>` from `source_token_file`; nothing reads Forgejo or
+ntfy. `source_url` is HTTPS (plain HTTP only to this host), and a configuration
+setting both `source_url` and `source_dir` is refused.
+
+The wake is the install's relay stream, a websocket on `<source_url>/stream`
+filtered to this channel's moves (`source=release`, `subject_prefix=channel/<channel>`).
+Each move of the channel is one event on every install that follows it; the
+follower reads the channel again on each, exactly as on an ntfy message. It keeps
+its stream cursor, with the `source_url` it belongs to, in
+`$FLEET_ROOT/.follow-cursor`, and every connect reads the channel again. There is no
+poll. Two clocks remain, each failing loudly: a request to the store fails after
+60 seconds without data, and while the stream is quiet the follower sends `ping`
+every 30 seconds (the relay answers `pong` without waking the install's object),
+treating 90 seconds of silence as a dropped stream. A dropped stream ends the
+process and the service manager reconnects it, as with ntfy.
+
+Status goes to the install's log (`POST <source_url>/status/<host>`), readable
+by the install's consumers as `release` deliveries with subject `status/<host>`.
+
+A token that is missing, revoked or another install's is reported as that:
+`the relay refused the install token in <file> (revoked, wrong, or another
+install's); nothing was read`. The stream is closed when the token is revoked, so
+the follower stops, and each restart says the same until a valid token is in the
+file. A channel the install does not follow reads as `not served to this install`,
+never as an empty channel.
+
+`lab-fleet-publish` (in `ci/fleet-candidates/`) moves a flotilla.work channel. It
+runs only when someone runs it, never from the chain:
+
+```sh
+lab-fleet-publish --relay-url https://api.flotilla.work \
+  --operator-token-file ~/.config/flotilla/relay/production-operator-token \
+  --to stable [--from dev]
+```
+
+It reads the lab channel (`dev` by default) with the channel token, fetches each
+platform's `generation.json` and archive with the package reader token and checks
+them against the channel's pin and the manifest's digests, uploads them to the
+release store in 32 MiB content-addressed chunks (skipping chunks already held),
+then moves the flotilla.work channel to the same generations at the next sequence,
+conditional on the sequence it replaces. It refuses to move a channel to an older
+run. Running it again uploads only what is missing; when the channel already names
+these generations it only notifies the followers again. It exits non-zero, naming
+each, when an install could not be notified.
 
 `after_install` runs after each `HEALTHY` follower install, with
 `FLEET_GENERATION`, `FLEET_CHANNEL` and `FLEET_SEQUENCE` set. Its exit status and
