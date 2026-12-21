@@ -2210,8 +2210,9 @@ impl CrewService {
     /// `attribution`'s sender, as a plain message to that member's seat (#5002): a crew sends from
     /// its own seat, a person from the role they hold in the convoy's project. It reopens no work
     /// and displaces nothing; the seat's holder receives it as its next turn. The message is named
-    /// from the invocation, so a repeat of the invocation is the message already sent. Expecting a
-    /// reply records the sender's half, as any send expecting one does. Its address.
+    /// from `attribution`'s invocation, which a send must carry, so a repeat of the invocation is
+    /// the message already sent. Expecting a reply records the sender's half, as any send
+    /// expecting one does. Its address.
     pub async fn send_message(
         &self,
         namespace: &str,
@@ -2238,11 +2239,8 @@ impl CrewService {
         if expects_reply {
             intent.expectation = flotilla_messaging::IntentExpectation::Reply;
         }
-        let key = match &attribution.invocation {
-            Some(invocation) => format!("send:invocation:{invocation}"),
-            None => format!("send:{}", uuid::Uuid::new_v4()),
-        };
-        let record = intent_record_name(&intent, &key);
+        let invocation = attribution.invocation.as_deref().ok_or("a message is named from the invocation that sends it")?;
+        let record = intent_record_name(&intent, &format!("send:invocation:{invocation}"));
         self.publish_message_intent(namespace, &record, &intent).await?;
         flotilla_address::Address::message(&intent.inbox, &record).map_err(|error| error.to_string())
     }

@@ -42,12 +42,12 @@ use flotilla_engine_messages::{
     ports::HeldLaunch,
     sweep::{held_turns_superseded, OpenMessages, TurnHolds},
     view::turn_header,
-    MessagePrimitives,
+    MessagePrimitives, Unregistered,
 };
 use flotilla_inbox::{InboxBackend, Rules};
 use flotilla_messaging::TurnHeader;
 use flotilla_protocol::LifecycleReading;
-use flotilla_resources::{lifecycle_reads::ChangeCursor, VESSEL_REF_LABEL};
+use flotilla_resources::lifecycle_reads::ChangeCursor;
 use flotilla_schema::Timestamp;
 use flotilla_state_machines::{
     machines::{
@@ -661,48 +661,27 @@ impl MessageDelivery {
             }
             let Some(holder) = self.routing.holders().get(name) else { continue };
             // One AgentSession per agent's launch, the one it declares (#3108, #4438).
-            let Some(agent_session) = holder.launch.agent_session() else {
-                debug!(session = %holder.launch.session(), "a live session's launch declares no agent session");
-                continue;
-            };
-            let consumer = if self.primitives.registered(agent_session) {
-                self.primitives.consumer(agent_session)
-            } else {
-                let reads = self.state.daemon.lifecycle_reads();
-                let (vessel, role) = match &holder.launch {
-                    HeldLaunch::Terminal { terminal, .. } => {
-                        (terminal.metadata.labels.get(VESSEL_REF_LABEL).cloned(), terminal.spec.role.clone())
+            let consumer =
+                match self.primitives.register_held(&holder.launch, now).instrument(info_span!("message_delivery.register")).await {
+                    Ok(consumer) => consumer,
+                    Err(Unregistered::NoAgentSession) => {
+                        debug!(session = %holder.launch.session(), "a live session's launch declares no agent session");
+                        continue;
                     }
-                    HeldLaunch::Feeder(launch) => (Some(launch.vessel.clone()), launch.role().unwrap_or_default().to_owned()),
-                };
-                // A store read: off the async workers.
-                let sessions = Arc::clone(self.primitives.sessions());
-                let request = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
-                    sessions.crew_request(reads.as_ref(), vessel.as_deref(), &role)
-                }))
-                .await
-                .map_err(|error| error.to_string())
-                .and_then(|request| request);
-                let request = match request {
-                    Ok(request) => request,
-                    Err(error) => {
+                    Err(Unregistered::NotYet(error)) => {
                         // Only this holder waits for its vessel; it is routed again at the next refresh.
-                        warn!(session = %agent_session, %error, "a held launch's AgentSession cannot be created yet");
+                        warn!(session = %holder.launch.session(), %error, "a held launch's AgentSession cannot be created yet");
                         self.routing.retry(name);
                         continue;
                     }
-                };
-                match self.primitives.register(agent_session, request, now).instrument(info_span!("message_delivery.register")).await {
-                    Ok(consumer) => consumer,
-                    Err(error) => {
+                    Err(Unregistered::Failed(error)) => {
                         // These are routed again at the next refresh, which registers them then.
                         for name in &changed[index..] {
                             self.routing.retry(name);
                         }
                         return Err(error);
                     }
-                }
-            };
+                };
             for inbox in &holder.inboxes {
                 self.inbox_holders.entry(inbox.clone()).or_default().insert(name.clone());
             }

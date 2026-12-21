@@ -790,9 +790,27 @@ pub struct CrewHolding {
     pub agent_session: Option<String>,
     /// The inboxes it holds: its seat, and the standing role it holds.
     pub inboxes: BTreeSet<Address>,
-    /// The vessel launch it works aboard, and its role there: what its AgentSession is created
-    /// with when the delivery loop has not registered it yet.
-    seat: Option<(Option<String>, String)>,
+}
+
+/// Why a held launch's AgentSession is not registered as a consumer
+/// ([`MessagePrimitives::register_held`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unregistered {
+    /// Its launch declares no AgentSession.
+    NoAgentSession,
+    /// Its record cannot be created yet: its vessel is not read. Routing it again may.
+    NotYet(String),
+    /// Registering it failed.
+    Failed(String),
+}
+
+impl std::fmt::Display for Unregistered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoAgentSession => f.write_str("its launch declares no agent session to take its receipts"),
+            Self::NotYet(error) | Self::Failed(error) => f.write_str(error),
+        }
+    }
 }
 
 /// The new path at one home.
@@ -1457,22 +1475,16 @@ impl MessagePrimitives {
                 self.take(&id, &home, message.as_str(), &person, |receiver| receiver == &person).await
             }
             Taker::Crew { session } => {
-                let holding = self.crew_holding(namespace, session).await?;
-                if !holding.inboxes.contains(&inbox) {
+                let holder = self.holder(namespace, session).await?;
+                if !holder.as_ref().is_some_and(|holder| holder.inboxes.contains(&inbox)) {
                     return Err(format!("message `{message}` is not addressed to an inbox this crew holds"));
                 }
                 let (id, home) = located?;
-                let agent = holding.agent_session.ok_or("this crew's launch declares no agent session to take its receipts")?;
+                let launch = holder.expect("a holder holds the inbox").launch;
+                let agent = launch.agent_session().ok_or(Unregistered::NoAgentSession).map_err(|error| error.to_string())?.to_owned();
                 // The delivery loop registers each holder as it routes it; a crew acknowledging
-                // before that pass registers its session as the loop would.
-                let consumer = if self.registered(&agent) {
-                    self.consumer(&agent)
-                } else {
-                    let (vessel, role) = holding.seat.ok_or("this crew's launch names no seat")?;
-                    let sessions = Arc::clone(&self.sessions);
-                    let request = self.keyed.blocking(move |reads| sessions.crew_request(reads, vessel.as_deref(), &role)).await?;
-                    self.register(&agent, request, self.world.now()).await?
-                };
+                // before that pass registers its session the same way.
+                let consumer = self.register_held(&launch, self.world.now()).await.map_err(|error| error.to_string())?;
                 let seat = |name: &str| -> Option<(Option<Text>, Option<Text>)> {
                     let spec = self.sessions.get(name).ok().flatten()?.spec().clone();
                     Some((spec.convoy.map(|convoy| convoy.name), spec.role))
@@ -1491,22 +1503,40 @@ impl MessagePrimitives {
     /// routing reads them, and the AgentSession its launch declares. A session that holds nothing
     /// here holds no inbox.
     pub async fn crew_holding(&self, namespace: &str, session: &str) -> Result<CrewHolding, String> {
+        Ok(self
+            .holder(namespace, session)
+            .await?
+            .map(|holder| CrewHolding { agent_session: holder.launch.agent_session().map(str::to_owned), inboxes: holder.inboxes })
+            .unwrap_or_default())
+    }
+
+    /// Crew session `session` (its launch's name, or its session's) as role routing holds it at
+    /// this home, if it holds anything here.
+    async fn holder(&self, namespace: &str, session: &str) -> Result<Option<ports::RoleHolder>, String> {
         let roles = self.roles(namespace).await?;
         let routed = self.bindings.route(namespace, &roles, Some(&BTreeSet::from([session.to_owned()]))).await?;
-        Ok(routed
-            .holders
-            .into_iter()
-            .find(|holder| holder.launch.launch() == session || holder.launch.session() == session)
-            .map(|holder| {
-                let seat = match &holder.launch {
-                    ports::HeldLaunch::Terminal { terminal, .. } => {
-                        (terminal.metadata.labels.get(flotilla_resources::VESSEL_REF_LABEL).cloned(), terminal.spec.role.clone())
-                    }
-                    ports::HeldLaunch::Feeder(launch) => (Some(launch.vessel.clone()), launch.role().unwrap_or_default().to_owned()),
-                };
-                CrewHolding { agent_session: holder.launch.agent_session().map(str::to_owned), inboxes: holder.inboxes, seat: Some(seat) }
-            })
-            .unwrap_or_default())
+        Ok(routed.holders.into_iter().find(|holder| holder.launch.launch() == session || holder.launch.session() == session))
+    }
+
+    /// Registers the AgentSession held launch `launch` declares as a consumer here (#3108, #4438),
+    /// created for the role it holds aboard its vessel: its consumer. The delivery loop registers
+    /// each holder it routes so; a crew acknowledging before that pass does the same (#5002).
+    pub async fn register_held(&self, launch: &ports::HeldLaunch, now: Timestamp) -> Result<Receiver, Unregistered> {
+        let agent_session = launch.agent_session().ok_or(Unregistered::NoAgentSession)?;
+        if self.registered(agent_session) {
+            return Ok(self.consumer(agent_session));
+        }
+        let (vessel, role) = match launch {
+            ports::HeldLaunch::Terminal { terminal, .. } => {
+                (terminal.metadata.labels.get(flotilla_resources::VESSEL_REF_LABEL).cloned(), terminal.spec.role.clone())
+            }
+            ports::HeldLaunch::Feeder(launch) => (Some(launch.vessel.clone()), launch.role().unwrap_or_default().to_owned()),
+        };
+        let sessions = Arc::clone(&self.sessions);
+        // A store read: off the async workers.
+        let request =
+            self.keyed.blocking(move |reads| sessions.crew_request(reads, vessel.as_deref(), &role)).await.map_err(Unregistered::NotYet)?;
+        self.register(agent_session, request, now).await.map_err(Unregistered::Failed)
     }
 
     /// `taker`'s receipt of message `id` homed at `home`, then its deliver. A message already
