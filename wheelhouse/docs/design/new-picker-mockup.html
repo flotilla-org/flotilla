@@ -275,10 +275,11 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 
 <section class="band stage" id="questions">
  <div class="wrap">
-  <h2>Still open</h2>
+  <h2>Decided at the second look-over</h2>
+  <p class="small muted">Robert's answers of 2026-12-21 to this mockup's two open questions. Part 2 builds one version of the page: this composer for workflows, plus the local kinds. A page per kind, or one generated from what is started, is later work.</p>
   <ol class="qs">
-   <li><div><b>Which kind the dropdown starts on.</b> Recommended: the kind last started from that group or project, and Workspace the first time. A workflow then waits for a message, so <kbd>+</kbd> <kbd>↵</kbd> makes a workspace only where that was the last thing made. Alternative: always Workspace, so <kbd>+</kbd> <kbd>↵</kbd> keeps today's behaviour everywhere, and a conversation is one dropdown pick away.</div></li>
-   <li><div><b>Where the first message is cut into a title.</b> Recommended: <code>convoy.start</code> does it when no title is given (about 50 characters, at a word boundary), so a start from the CLI gets the same title as one from Wheelhouse. Alternative: Wheelhouse cuts it and sends it as <code>title</code>, which needs no flotilla change but leaves CLI starts on the generated name.</div></li>
+   <li><div><b>Which kind the dropdown opens on:</b> the kind last started from the group or project where <kbd>+</kbd> was pressed. The first time, a local group opens on Terminal and a project on that project's workflow. "Obv that dropdown might get too big ... we can try it."</div></li>
+   <li><div><b>Where the first message is cut into a title:</b> <code>convoy.start</code> cuts it, to about 50 characters at a word boundary, when no title is given, so a CLI start gets the same title as a Wheelhouse one. "eventually this could be an AI summary, like LLM generating it": a model-written title is later.</div></li>
   </ol>
   <p class="small muted">The first mockup's Recent section is dropped: remembered chips per project and workflow cover most of a repeated start.</p>
  </div>

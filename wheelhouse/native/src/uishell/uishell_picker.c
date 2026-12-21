@@ -22,13 +22,37 @@ struct UIShell_Picker
   UIShell_WorkspaceId id;
   B32 make;
   U64 entry;
-  U8 text[1024];
+  U8 text[1024];                    // its message: what a local kind makes, or a draft when left
   U64 size;
 };
 
 // Bounded: past it a picker just doesn't vanish when left.
 global UIShell_Picker uishell_pickers[16];
 global U64 uishell_picker_count;
+
+// What a picker left unstarted had typed, for the window's next one.
+typedef struct UIShell_PickerDraft UIShell_PickerDraft;
+struct UIShell_PickerDraft
+{
+  CFG_ID window;
+  U8 text[1024];
+  U64 size;
+};
+global UIShell_PickerDraft uishell_picker_drafts[8];
+
+internal UIShell_PickerDraft *
+uishell_picker_draft(CFG_ID window, B32 make)
+{
+  UIShell_PickerDraft *free_draft = 0;
+  for EachElement(i, uishell_picker_drafts)
+  {
+    UIShell_PickerDraft *draft = &uishell_picker_drafts[i];
+    if(draft->window == window) { return draft; }
+    if(!free_draft && !draft->window) { free_draft = draft; }
+  }
+  if(make && free_draft) { free_draft->window = window; free_draft->size = 0; }
+  return make ? free_draft : 0;
+}
 
 internal UIShell_Picker *
 uishell_picker_find(CFG_ID window, UIShell_WorkspaceId id)
@@ -127,7 +151,13 @@ uishell_picker_tick(void)
           done = 1;
         }
       }
-      else if(!uishell_picker_selected(window, picker->id)) { uishell_workspace_close(window, picker->id, 0); done = 1; }
+      else if(!uishell_picker_selected(window, picker->id))
+      {
+        UIShell_PickerDraft *draft = picker->size ? uishell_picker_draft(picker->window, 1) : 0;
+        if(draft) { draft->size = picker->size; MemoryCopy(draft->text, picker->text, picker->size); }
+        uishell_workspace_close(window, picker->id, 0);
+        done = 1;
+      }
     }
     if(done) { uishell_pickers[i] = uishell_pickers[--uishell_picker_count]; }
     else { i++; }
@@ -189,6 +219,12 @@ WH_VIEW_UI_FUNCTION_DEF(picker)
     v->initialized = 1;
     for EachElement(i, v->cursor) { v->cursor[i] = v->mark[i] = txt_pt(1, 1); }
     uishell_picker_choose(v, core, workspace, wheelhouse_picker_opening_entry(core, workspace, 0));
+    UIShell_PickerDraft *draft = uishell_picker_draft(window->id, 0);
+    if(draft)
+    {
+      uishell_picker_set_text(v, UIShell_PickerField_Message, str8(draft->text, draft->size));
+      draft->window = 0;
+    }
   }
   WheelhouseText convoy = {0};
   B32 starting = wheelhouse_picker_started_convoy(core, workspace, &convoy);
@@ -259,10 +295,20 @@ WH_VIEW_UI_FUNCTION_DEF(picker)
         ui_spacer(ui_pct(1, 0));
         String8 verb = workflow ? str8_lit("Start###picker_start") :
           entry.kind == WHEELHOUSE_PICKER_TERMINAL ? str8_lit("Open terminal###picker_start") : str8_lit("Create workspace###picker_start");
-        start = ui_clicked(ui_button(verb)) || start;
+        // A workflow waits for its first message.
+        B32 ready = !workflow || str8_skip_chop_whitespace(uishell_picker_text(v, UIShell_PickerField_Message)).size != 0;
+        UI_Signal button = {0};
+        UI_TagF(ready ? "" : "weak") { button = ui_button(verb); }
+        start = ready && (ui_clicked(button) || start);
       }
       if(v->refusal_size) UI_TagF("bad") { ui_label(str8(v->refusal, v->refusal_size)); }
     }
+  }
+  if(picker && !picker->make)
+  {
+    String8 text = uishell_picker_text(v, UIShell_PickerField_Message);
+    picker->size = Min(text.size, sizeof(picker->text));
+    MemoryCopy(picker->text, text.str, picker->size);
   }
   if(start && !workflow && picker)
   {

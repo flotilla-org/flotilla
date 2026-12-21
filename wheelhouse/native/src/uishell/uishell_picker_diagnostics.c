@@ -51,10 +51,19 @@ uishell_picker_diagnostics(CFG_Node *window)
   uishell_picker_tick();
   PickerCheck(uishell_workspace_node_from_id(window, id) != &cfg_nil_node, "a picker stays while it is shown");
 
-  //- Left without starting, it closes.
+  //- Left without starting, it closes, and what it had typed waits for the
+  //  window's next picker.
+  {
+    UIShell_Picker *left = uishell_picker_find(window->id, id);
+    String8 typed = str8_lit("half a thought");
+    if(left) { left->size = typed.size; MemoryCopy(left->text, typed.str, typed.size); }
+  }
   ws->root_controlled_split_selected_workspace_id = before;
   uishell_picker_tick();
   PickerCheck(uishell_workspace_node_from_id(window, id) == &cfg_nil_node && uishell_picker_count == 0, "a picker left unstarted vanishes");
+  UIShell_PickerDraft *draft = uishell_picker_draft(window->id, 0);
+  PickerCheck(draft && str8_match(str8(draft->text, draft->size), str8_lit("half a thought"), 0), "what it had typed is kept as a draft");
+  if(draft) { draft->window = 0; }
 
   //- A terminal is made in the picker's own workspace, which then stays.
   picker = uishell_picker_open(window, str8_zero(), str8_zero());
@@ -76,6 +85,6 @@ uishell_picker_diagnostics(CFG_Node *window)
   ws->root_controlled_split_selected_workspace_id = before;
   uishell_picker_tick();
   PickerCheck(uishell_workspace_node_from_id(window, id) != &cfg_nil_node, "what the picker made stays when left");
-  fprintf(stderr, "Picker diagnostics: %s (opens selected, vanishes unstarted, makes a terminal in place)\n", ok ? "passed" : "FAILED");
+  fprintf(stderr, "Picker diagnostics: %s (opens selected, vanishes unstarted keeping a draft, makes a terminal in place)\n", ok ? "passed" : "FAILED");
   return ok;
 }
