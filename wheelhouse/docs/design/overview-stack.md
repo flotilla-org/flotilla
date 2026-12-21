@@ -44,6 +44,23 @@ All five checks passed. Two native windows made independent and conflicting edit
 
 **Timing exception.** Comparing the first three saves against `d372999`, 23/24 full frames matched. During another build, Save copy phase 1 showed the fallback. The first Metal image arrived at frame 362 after 2,715,970 µs, beyond the capture at frame 179. The identical launch repeated alone received its first Metal image at frame 97 after 65,942 µs and matched all eight frames. This does not establish the cause or close the startup latency issue.
 
+### First opening and the demand gap
+
+The first Save copy exception above included 1,681,042 µs of pipeline setup. The last request in that opening came at frame 214. The next came at 360. The worker measured 996,090 µs between setup completion and processing a request. The combined 2.716 s pending interval therefore includes time when there was no overview on screen. The trace cannot identify why the original compilation was slow.
+
+Reproduce with the signed optional fleet build from wheelhouse using
+`python3 -B tools/prism-overview/verify-profile-startup.py "$(mktemp -d)"`.
+The replay inserts a 1.6 s delay only into the two experimental launches.
+The same button sequence adds a level and saves a copy in all three.
+
+| Launch | Pipeline setup including hold | Post-setup wait | First Metal frame | Changed phases |
+| --- | ---: | ---: | ---: | --- |
+| Ordinary | 37 ms | 13 ms | 97 | reference |
+| Delayed on first request | 1654 ms | 1059 ms | 362 | 1 |
+| Delayed at window creation | 1647 ms | 6 ms | 160 | none |
+
+All saved documents matched. The delayed, lazy case kept the native overview available for both edits. The prepared case recovered all eight captures, with the first Metal frame after both actions. These are host texture receipts, not display timestamps. Single-window interactive `demo.py` now uses the existing early preparation switch. Use `WH_PRISM_PREPARE=0` to opt out, or `--prepare` to exercise it in a replay. Regular Wheelhouse, disabled Prism and peer windows retain their defaults. Each prepared window can create a GPU device. Do not generalise this policy to every window without measuring that cost.
+
 ### Refreshed Tide baseline
 
 On the disposable signed Mac host built from `d372999` with the existing test publisher overlay, `verify-tide.sh` passed 105 ingress tests. The pinned and shared renderers matched all 56 JPEGs and six display replacements. Both launch orders passed. `verify-camera.sh` confirmed all 205 camera-first and 157 host-first publications on stamped drawables. Three camera-first callbacks returned zero timestamps, but later presentations confirmed those versions. No callback was pending. Median publication to shown times were 48.040 and 48.187 ms. Terminal command to shown took 141.838 and 141.103 ms. The six visible clears ranged from 51.037 to 82.207 ms. The [camera procedure](../../tools/prism-overview/CAMERA.md) remains a synthetic local trial with a private launcher. These figures exclude an independent live performance clock and do not cover the later catalogue edit.

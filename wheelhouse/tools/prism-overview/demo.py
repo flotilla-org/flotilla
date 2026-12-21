@@ -70,6 +70,10 @@ env = dict(os.environ,WHEELHOUSE_PRISM='1', WHEELHOUSE_PRISM_SURFACE='flat',
            WH_PROTOTYPE_FLEET="[]", WH_FOURTH_SOURCE=json.dumps(data['facts']), WH_PRESENTATIONS=json.dumps(book))
 if '--without-prism' in sys.argv:
     env['WHEELHOUSE_PRISM'] = '0'
+elif (interactive or '--prepare' in sys.argv) and '--peer' not in sys.argv:
+    # This single-window launcher opens the overview by design. Ordinary
+    # Wheelhouse windows and multi-window trials keep lazy device creation.
+    env.setdefault('WH_PRISM_PREPARE', '1')
 if '--peer' in sys.argv:
     env['WH_PEER_INPUT'] = sys.argv[sys.argv.index('--peer') + 1]
 else:
