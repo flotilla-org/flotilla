@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Buck2's action cache between daemons (#5028): a bazel-remote server on
-# loopback, holding the cache in a directory the caller keeps (restored and
-# saved by CI, kept in the staging lane's work directory), and a user-level
+# loopback, holding the cache in a directory the caller keeps (the staging
+# lane's work directory; CI runs without it until #5069), and a user-level
 # Buck config that turns on the tree's execution platform's action cache
 # (buck2/platforms/cache.bzl) and points it there. Actions still run locally;
 # a new daemon looks each one up first and writes what it built.
@@ -12,11 +12,9 @@
 #       library) and the TEXT and FILE contents (the Rust toolchain pin, the
 #       image, the installed packages), which name what an action's key does
 #       not: a different salt misses instead of reusing another toolchain's output
-#   buck2/cache.sh start --dir DIR [--max-size GIB] [--upload-limit MIB] [--salt TEXT]... [--salt-file FILE]...
+#   buck2/cache.sh start --dir DIR [--max-size GIB] [--salt TEXT]... [--salt-file FILE]...
 #       start the server over DIR (default 10 GiB, least recently used evicted,
-#       port 9092 on 127.0.0.1) and write ~/.buckconfig.d/flotilla-action-cache;
-#       with --upload-limit, an action whose outputs pass MIB is not written
-#       (CI's cap is smaller than its test binaries; see buck2/README.md)
+#       port 9092 on 127.0.0.1) and write ~/.buckconfig.d/flotilla-action-cache
 #   buck2/cache.sh stop --dir DIR
 #       stop the server, flushing DIR, print what it holds, and remove the config
 #
@@ -36,12 +34,11 @@ tools="${BUCK2_CACHE_TOOLS:-$root/.tools/bin}"
 
 command=${1:-}
 shift || true
-dir="" max_size=10 upload_limit="" port=9092 salts=()
+dir="" max_size=10 port=9092 salts=()
 while (($#)); do
   case "$1" in
     --dir) dir=${2:?}; shift 2 ;;
     --max-size) max_size=${2:?}; shift 2 ;;
-    --upload-limit) upload_limit=${2:?}; shift 2 ;;
     --salt) salts+=("text:${2?}"); shift 2 ;;
     --salt-file) salts+=("file:${2:?}"); shift 2 ;;
     *) die "unknown argument $1" ;;
@@ -90,7 +87,6 @@ case "$command" in
   start)
     [[ -n $dir ]] || die "start needs --dir"
     [[ $max_size =~ ^[1-9][0-9]*$ ]] || die "--max-size takes whole GiB"
-    [[ -z $upload_limit || $upload_limit =~ ^[1-9][0-9]*$ ]] || die "--upload-limit takes whole MiB"
     mkdir -p "$dir"
     dir="$(cd "$dir" && pwd)"
     if [[ -f $dir/bazel-remote.pid ]] && kill -0 "$(cat "$dir/bazel-remote.pid")" 2>/dev/null; then
@@ -111,10 +107,6 @@ case "$command" in
     mkdir -p "$(dirname "$config")"
     # `capabilities = false`: a cache-only server answers no capabilities call.
     # Uploads: the prelude leaves most Rust actions to `default_allow_cache_upload`.
-    # `materializations = all`: a hit's outputs are fetched when it hits, not when
-    # an action first reads them. A full cache evicts as it is written, and a blob
-    # fetched late can be gone: CI's warm build lost wasm_bindgen's rlib between
-    # the hit and the test link that read it 15 minutes later (E0463).
     printf '%s\n' \
       "# Written by buck2/cache.sh start; removed by buck2/cache.sh stop." \
       "[buck2_re_client]" \
@@ -125,11 +117,9 @@ case "$command" in
       "capabilities = false" \
       "[buck2]" \
       "default_allow_cache_upload = true" \
-      "materializations = all" \
       "[flotilla]" \
       "action_cache = true" \
-      "cache_salt = $key" \
-      ${upload_limit:+"cache_upload_limit_mib = $upload_limit"} >"$config"
+      "cache_salt = $key" >"$config"
     echo "buck2/cache.sh: action cache over $dir ($(du -sh "$dir/cas" 2>/dev/null | cut -f1), at most ${max_size} GiB), salt $key"
     ;;
   stop)

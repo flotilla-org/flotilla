@@ -1,3 +1,4 @@
+load("@prelude//platforms:defs.bzl", "execution_platform")
 load(":cache.bzl", "host_execution_platform")
 
 # For configuring the macOS and Windows graphs from another host (analysis
@@ -23,51 +24,20 @@ platform(
 
 # A Windows execution platform, so that `buck2 cquery
 # -c build.execution_platforms=//buck2/platforms:windows-exec` can configure
-# the Windows graph from another host. Nothing executes on it. Each execution
-# platform registers an uncached variant, which the tests require
-# (`:uncached`; cache.bzl says why).
-host_execution_platform(
+# the Windows graph from another host. Nothing executes on it.
+execution_platform(
     name = "windows-exec",
     cpu_configuration = "prelude//cpu:x86_64",
     os_configuration = "prelude//os:windows",
-    uncached_variant = ":windows-exec-uncached",
     use_windows_path_separators = True,
     visibility = ["PUBLIC"],
 )
 
-host_execution_platform(
-    name = "windows-exec-uncached",
-    cpu_configuration = "prelude//cpu:x86_64",
-    os_configuration = "prelude//os:windows",
-    uncached = True,
-    use_windows_path_separators = True,
-    visibility = ["PUBLIC"],
-)
-
-host_execution_platform(
+execution_platform(
     name = "macos-exec",
     cpu_configuration = "prelude//cpu:arm64",
     os_configuration = "prelude//os:macos",
-    uncached_variant = ":macos-exec-uncached",
     use_windows_path_separators = False,
-    visibility = ["PUBLIC"],
-)
-
-host_execution_platform(
-    name = "macos-exec-uncached",
-    cpu_configuration = "prelude//cpu:arm64",
-    os_configuration = "prelude//os:macos",
-    uncached = True,
-    use_windows_path_separators = False,
-    visibility = ["PUBLIC"],
-)
-
-constraint_setting(name = "action-cache")
-
-# What a test requires of its execution platform: no action cache.
-constraint_value(
-    name = "uncached",
-    constraint_setting = ":action-cache",
     visibility = ["PUBLIC"],
 )
 
@@ -75,12 +45,5 @@ constraint_value(
 # the prelude's default with the action cache buck2/cache.sh turns on (#5028).
 host_execution_platform(
     name = "host",
-    uncached_variant = ":host-uncached",
-    visibility = ["PUBLIC"],
-)
-
-host_execution_platform(
-    name = "host-uncached",
-    uncached = True,
     visibility = ["PUBLIC"],
 )

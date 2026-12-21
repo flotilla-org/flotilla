@@ -354,33 +354,13 @@ system libraries are not inputs. So the cache's owner passes them as a salt (`--
 another toolchain misses instead of reusing a different compiler's output. Under the cache,
 rustc's incremental mode is off, as its actions are never cached.
 
-`--upload-limit MIB` stops the cache from writing an action whose outputs pass MIB. CI passes
-24. Without test binaries (below), a `//...` build writes 15.7 GiB, about 5.4 GiB stored, which
-is at the edge of CI's 6 GiB cap. Under the limit it writes 8.9 GiB and keeps 99.2% of the
-action time cacheable. The 77 actions it leaves out are the binaries' links, the staticlibs,
-the downloaded toolchains, and the largest rlibs. flotilla-daemon's rlib (413 MiB, 232 s) costs
-the most. The lane's 40 GiB cache passes no limit, as its release rlibs run up to 60 MiB.
-`buck2 log show` gives each action's `output_size` for choosing a limit.
-
-Test binaries never come from the cache. Each generated `rust_test` requires
-`//buck2/platforms:uncached`, which only an execution platform's uncached variant (local, no
-cache) carries. The prelude compiles `env!("CARGO_MANIFEST_DIR")` as the crate's source links
-in buck-out, which only the compile makes, so a cached test binary could not read its fixtures.
-A test's proc-macros are configured for that variant too, but they run on the cached platform,
-so a warm build reuses them. A cold build compiles them twice.
-
-Under the cache, Buck fetches each hit's outputs when the hit happens (`materializations = all`),
-not when an action first reads them. A full cache evicts as it is written. In one CI warm build,
-`wasm_bindgen`'s rlib was evicted between its hit and the test link that read it 15 minutes
-later, and the link failed with E0463.
-
-- CI (`buck2.yml`'s Linux job) restores main's cache (GitHub's Actions cache, keyed by the
-  salt), and a push to main saves the next one and drops the one it replaces. Pull requests
-  read main's and save none, as the repository's caches share 10 GB. A pull request builds the
-  targets its change can affect (`buck2/affected_tests.py --build`, by the rules that select
-  its tests); a push to main builds `//...`.
-- The staging lane (`flotilla/scripts/staging-lane/build-generation`) keeps the cache in its
-  work directory, and its server runs in the build's container.
+The staging lane (`flotilla/scripts/staging-lane/build-generation`) keeps the cache in its work
+directory, and its server runs in the build's container. CI runs without it: the Linux job's warm
+builds with the cache failed to link the wasm tests (E0463), so it is off until #5069. CI's
+pull requests still build only the targets their change can affect (`buck2/affected_tests.py
+--build`, by the rules that select their tests); a push to main builds `//...`. Run `buck2 test`
+without the cache: a test binary taken from it can't read its fixtures, which it finds through
+source links in buck-out that only its own compile makes (#5069).
 
 ```bash
 buck2/cache.sh start --dir ~/.cache/flotilla-buck2 --salt-file rust-toolchain.toml

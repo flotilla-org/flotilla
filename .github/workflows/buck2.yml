@@ -232,9 +232,6 @@ jobs:
     name: Test
     needs: select
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      actions: write  # drops the action caches a new one replaces
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -266,31 +263,6 @@ jobs:
       - name: No incremental cache
         shell: bash
         run: printf '[flotilla]\nincremental = false\n' >> .buckconfig.local
-      # The action cache (buck2/cache.sh, #5028): main's, restored, so a runner
-      # reuses what main last built instead of building every crate cold. Its
-      # key's salt names what an action's key does not: the runner's OS, its C
-      # compiler, C library and -dev packages (headers and libraries the build
-      # scripts find), and the toolchain pin. Only main pushes and manual runs
-      # save one (the repository's caches share 10 GB); a pull request reads main's.
-      - name: Name the action cache
-        id: cache-key
-        run: |
-          salt=$(buck2/cache.sh salt --salt "$ImageOS" --salt-file rust-toolchain.toml \
-            --salt "$(dpkg-query -W -f '${Package} ${Version}\n' | grep -E -- '-dev |^(gcc|g\+\+|cpp|binutils|libc6|libstdc\+\+6)(-[0-9]+)? ')")
-          echo "prefix=buck2-action-cache-$salt-" >> "$GITHUB_OUTPUT"
-          echo "salt=$salt" >> "$GITHUB_OUTPUT"
-          sudo mkdir -p /mnt/buck2-action-cache
-          sudo chown "$USER" /mnt/buck2-action-cache
-          df -h / /mnt
-      - name: Restore the action cache
-        id: cache-restore
-        uses: actions/cache/restore@v4
-        with:
-          path: /mnt/buck2-action-cache/cas
-          key: ${{ steps.cache-key.outputs.prefix }}${{ github.run_id }}
-          restore-keys: ${{ steps.cache-key.outputs.prefix }}
-      - name: Start the action cache
-        run: buck2/cache.sh start --dir /mnt/buck2-action-cache --max-size 6 --upload-limit 24 --salt "${{ steps.cache-key.outputs.salt }}"
       # The merge base with main, or the commit a push follows: what a pull
       # request builds and tests is what the change between them can affect.
       - name: Select the targets and tests the change can affect
@@ -378,28 +350,6 @@ jobs:
         env:
           LIBGL_ALWAYS_SOFTWARE: '1'
         run: python3 ci/run-ui-diagnostics.py --os linux
-      - name: Stop the action cache
-        if: always()
-        run: buck2/cache.sh stop --dir /mnt/buck2-action-cache
-      # A push to main or a manual run saves what it built for the next run,
-      # and drops the caches it replaces.
-      - name: Save the action cache
-        id: cache-save
-        if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.build.outcome != 'skipped' }}
-        uses: actions/cache/save@v4
-        with:
-          path: /mnt/buck2-action-cache/cas
-          key: ${{ steps.cache-key.outputs.prefix }}${{ github.run_id }}
-      - name: Drop the action caches this one replaces
-        if: ${{ !cancelled() && steps.cache-save.outcome == 'success' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          KEEP: ${{ steps.cache-key.outputs.prefix }}${{ github.run_id }}
-        run: |
-          gh cache list --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF" --key buck2-action-cache- --limit 100 --json key --jq '.[].key' \
-            | grep -vxF "$KEEP" | while read -r key; do
-                gh cache delete "$key" --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF" || true
-              done
       - name: Upload the Buck2 event logs
         if: always()
         uses: actions/upload-artifact@v4
