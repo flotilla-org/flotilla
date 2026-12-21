@@ -6327,6 +6327,7 @@ rd_dock_target_width(Arena *arena, RD_PanelAddress destination, Dir2 dir, RD_Vie
 #include "shell/shell_tab_list.c"
 // After the tab list renderer: section headers draw their lists with it.
 #include "uishell/uishell_sidebar.c"
+#include "uishell/uishell_picker.c"
 
 internal void
 rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_WindowState *ws, UIShell_WorkspaceMount *mount, B32 window_is_focused, B32 query_is_open, F32 tab_strip_inset_left, F32 tab_strip_inset_right, B32 tabs_in_title_bar)
@@ -7924,11 +7925,11 @@ rd_chrome_build_new_workspace(CFG_Node *owner_cfg)
   if(ui_hovering(sig)) UI_Tooltip RD_Font(RD_FontSlot_Main)
   {
     ui_state->tooltip_anchor_key = sig.box->key;
-    ui_label(str8_lit("New Workspace"));
+    ui_label(str8_lit("New…"));
   }
   if(ui_clicked(sig))
   {
-    uishell_cmd("new_workspace", .window = owner_cfg->id);
+    uishell_cmd("new", .window = owner_cfg->id);
   }
   return sig;
 }
@@ -7974,7 +7975,12 @@ internal UI_BOX_CUSTOM_DRAW(rd_workspace_detach_icon_draw)
   }
 }
 
-internal void
+// The workspace whose name the title bar is editing in place (0: none).
+global CFG_ID rd_workspace_path_renaming;
+
+// The selected workspace's path; double-clicking it renames the workspace
+// in place, as Workspace Settings does (a convoy's, through convoy rename).
+internal UI_Signal
 rd_chrome_build_workspace_path(CFG_Node *owner_cfg, F32 width_px)
 {
   Temp scratch = scratch_begin(0, 0);
@@ -7997,18 +8003,47 @@ rd_chrome_build_workspace_path(CFG_Node *owner_cfg, F32 width_px)
   if(shortened)
   { display = leaf; }
   UI_Signal sig = {0};
-  UI_TagF("weak") UI_HeightFill UI_TextPadding(8.f) UI_TextAlignment(UI_TextAlign_Left)
+  // The sidebar's name field: one at a time, so a sidebar rename ends this.
+  B32 renaming = workspace && sidebar->core && rd_workspace_path_renaming == workspace->id &&
+    !sidebar->rename_node && !sidebar->make_key;
+  if(renaming)
   {
-    UI_Box *box = ui_build_box_from_string(UI_BoxFlag_DrawText|UI_BoxFlag_DisableTruncatedHover,
+    U32 outcome = 0;
+    UI_HeightFill UI_TextPadding(8.f)
+    { sig = uishell_sidebar_name_field(sidebar, str8_lit("###workspace_path_rename"), &outcome); }
+    String8 typed = str8_skip_chop_whitespace(str8(sidebar->rename_text, sidebar->rename_size));
+    if(outcome == 1 && typed.size && !str8_match(typed, workspace->display_name, 0))
+    { uishell_store_send_name(sidebar, cfg_node_from_id(workspace->id), str8_lit("label"), typed, 0, 0, 0); }
+    if(outcome) { rd_workspace_path_renaming = 0; }
+  }
+  else UI_TagF("weak") UI_HeightFill UI_TextPadding(8.f) UI_TextAlignment(UI_TextAlign_Left)
+  {
+    rd_workspace_path_renaming = 0;
+    UI_Box *box = ui_build_box_from_string(UI_BoxFlag_DrawText|UI_BoxFlag_DisableTruncatedHover|UI_BoxFlag_Clickable,
       push_str8f(scratch.arena, "%S###workspace_path", display));
     sig = ui_signal_from_box(box);
   }
-  if(shortened && ui_mouse_over(sig)) UI_Tooltip RD_Font(RD_FontSlot_Main)
+  if(!renaming && workspace && sidebar->core && ui_double_clicked(sig))
+  {
+    String8 name = workspace->display_name;
+    sidebar->rename_size = Min(name.size, sizeof(sidebar->rename_text));
+    MemoryCopy(sidebar->rename_text, name.str, sidebar->rename_size);
+    sidebar->rename_mark = txt_pt(1, 1);
+    sidebar->rename_cursor = txt_pt(1, 1 + sidebar->rename_size);
+    sidebar->rename_focus = 1;
+    sidebar->rename_node = 0;
+    sidebar->make_key = 0;
+    rd_workspace_path_renaming = workspace->id;
+    rd_request_frame();
+  }
+  if(!renaming && ui_mouse_over(sig) && workspace) UI_Tooltip RD_Font(RD_FontSlot_Main)
   {
     ui_state->tooltip_anchor_key = sig.box->key;
-    ui_label(path);
+    if(shortened) { ui_label(path); }
+    UI_TagF("weak") ui_label(str8_lit("Double-click to rename"));
   }
   scratch_end(scratch);
+  return sig;
 }
 
 internal UI_Signal
@@ -9710,7 +9745,8 @@ rd_window_frame(void)
             if(ws->chrome_niche[RD_ChromeElementKind_WorkspacePath] == RD_ChromeNiche_TitleBarLeading)
               UI_PrefWidth(ui_px(workspace_path_w, 1.f)) UI_HeightFill
             {
-              rd_chrome_build_workspace_path(root_controlled_split.owner_cfg, workspace_path_w);
+              UI_Signal sig = rd_chrome_build_workspace_path(root_controlled_split.owner_cfg, workspace_path_w);
+              wm_window_push_custom_title_bar_client_area(ws->os, sig.box->rect);
             }
             //- menu items (full bar)
             if(ws->chrome_niche[RD_ChromeElementKind_Menu] == RD_ChromeNiche_TitleBarMenu && !compact_menu_bar)
