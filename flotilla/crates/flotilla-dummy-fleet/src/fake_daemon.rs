@@ -83,7 +83,7 @@ impl FakeDaemon {
         if stream.read_exact(&mut preface).await.is_err() {
             return;
         }
-        if &preface == b"POST " || &preface == b"GET /" {
+        if &preface == b"POST " {
             return self.http(stream, preface).await;
         }
         let session = flotilla_transport::message::unix_message_session_with_prefix(stream, preface.to_vec());
