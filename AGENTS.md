@@ -58,31 +58,44 @@ cargo clippy "${pkgs[@]}" --all-targets --locked -- -D warnings
 cargo test "${pkgs[@]}" --locked
 ```
 
-Each project's CI runs from its own directory. Its workflows hold the exact gate; where they
-differ from the commands above:
+CI runs every Rust gate with Buck2 (`buck2.yml`, #5004): Format (stable rustfmt for every
+project), Clippy with `-D warnings` and Test over what the change can affect on Linux, and the
+macOS and Windows jobs over each project's selection there (`buck2/platform_tests.py`). The
+same commands run locally; see "CI gates" in `buck2/README.md`:
 
-| Project | Workflows | Differences |
+```bash
+export PATH="$PWD/.tools/bin:$PATH"   # after buck2/fetch-tools.sh
+buck2/lint.py fmt
+buck2/lint.py clippy //cleat:
+buck2 test //cleat:
+```
+
+The projects' own workflows keep what is not a Rust gate:
+
+| Project | Workflows | What they run |
 |---|---|---|
-| binnacle | `binnacle-ci.yml` | also `cargo doc`; `web/` runs pnpm typecheck, tests and Playwright |
-| cleat | `cleat-ci.yml` | Linux Clippy and tests with `--features cleat/ghostty-vt` after `tools/prepare-ghostty-vt.sh`; macOS and Windows jobs |
-| drydock | `drydock-ci.yml`, `drydock-tools-image.yml` | TypeScript host checks; macOS and Windows subsets |
+| binnacle | `binnacle-ci.yml` | `web/`: pnpm typecheck, tests and Playwright |
+| cleat | `cleat-ci.yml` | the Ghostty terminfo check |
+| drydock | `drydock-ci.yml`, `drydock-tools-image.yml` | the TypeScript host and OpenAPI checks; the tools image |
 | fearnought | `fearnought-ci.yml` | `ci/test-feeders.sh` |
-| flotilla | `ci.yml`, `compose-integration.yml`, `coverage.yml` | nextest, narrowed to affected packages; see `flotilla/CLAUDE.md` |
-| jackstay | `jackstay-ci.yml` | `cargo +nightly-2026-03-12 fmt`; backend features per OS; `scripts/smoke-viewer.sh` |
+| flotilla | `ci.yml`, `compose-integration.yml`, `coverage.yml` | script contracts and repository checks; compose integration; coverage and benchmarks (Cargo); see `flotilla/CLAUDE.md` |
+| jackstay | `jackstay-ci.yml` | `scripts/smoke-viewer.sh` and the C ABI |
 | katzensteg | `katzensteg-ci.yml` | no Cargo packages: `zig build`, `zig build test` and the Python tests under `scripts/katzensteg/` |
-| luchs | `luchs-ci.yml` | `cargo +1.98.0 fmt`; build, test and Clippy with `cargo +stable`; helper scripts |
-| porthole | `porthole-ci.yml` | `cargo +nightly-2026-03-12 fmt`; Python tests under `scripts/`; macOS, Linux and Windows jobs |
-| rigging | `rigging-ci.yml`, `rigging-tender-ssh-cleat.yml` | `python3 ci/no_project_deps.py`; `rigging-http-client` without default features |
+| luchs | `luchs-ci.yml` | the CEF builder test; the macOS helper |
+| porthole | `porthole-ci.yml` | Python tests under `scripts/` |
+| rigging | none | |
 | spyglass | none | |
-| wheelhouse | `wheelhouse-core.yml`, `wheelhouse-build.yml`, `wheelhouse-shaders.yml`, `wheelhouse-sidebar-memory.yml` | Clippy without `-D warnings`; wasm check; native build; web tests |
+| wheelhouse | `wheelhouse-core.yml`, `wheelhouse-build.yml`, `wheelhouse-shaders.yml`, `wheelhouse-sidebar-memory.yml` | wasm check; native build; web tests |
 
-`buck2.yml` builds every target with Buck2 on each pull request and checks the generated Buck
-files. After changing any `Cargo.toml` or `Cargo.lock`, run `buck2/regenerate.sh` and commit
-its output (`buck2/regenerate.sh --check` is the CI check; see `buck2/README.md`).
+`buck2.yml` also builds every target and checks the generated Buck files. After changing any
+`Cargo.toml` or `Cargo.lock`, run `buck2/regenerate.sh` and commit its output
+(`buck2/regenerate.sh --check` is the CI check; see `buck2/README.md`).
 
 ## CI selection
 
-Each project workflow's first job runs `flotilla/ci/affected/select-project.sh <project>`,
+Buck2's Clippy and Test jobs select the targets that depend on a changed file
+(`buck2/affected_tests.py`), and its macOS and Windows jobs run when that selection is not
+empty. Each project workflow's first job runs `flotilla/ci/affected/select-project.sh <project>`,
 which calls `flotilla/ci/affected/selection.py --gate`. On a pull request a project's jobs run
 when the change touches its inputs: its own files, the root workspace files, a project it
 depends on through Cargo, or a project it reads outside Cargo (`NON_RUST_READS` in
@@ -95,7 +108,7 @@ to main run every project. To preview, pass a file of changed paths:
 
 - Use `--locked`. `Cargo.lock` is shared, so a dependency change reaches every project that
   uses the crate.
-- Rigging's crates depend on no other project's crates (`rigging/ci/no_project_deps.py`).
+- Rigging's crates depend on no other project's crates (`rigging/ci/no_project_deps.py`, run by `buck2.yml`).
 - Inside a Cleat session, unset `CLEAT_SESSION`, `CLEAT_DAEMON`, `CLEAT_OUTPUT_DAEMON` and
   `CLEAT_RUNTIME_DIR` for test runs (`cleat/CLAUDE.md`, `buck2/README.md`).
 - flotilla's code invokes Git only through its VCS trait, checked in CI
