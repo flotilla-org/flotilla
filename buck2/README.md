@@ -355,9 +355,11 @@ another toolchain misses instead of reusing a different compiler's output. Under
 rustc's incremental mode is off, as its actions are never cached.
 
 `--upload-limit MIB` stops the cache from writing an action whose outputs pass MIB. CI passes
-24. Test binaries are 27 of the 44 GiB a `//...` build writes but under a seventh of its action
-time. With them, CI's 6 GiB cache evicted every entry before the next run read it (0 hits of
-10336). The lane's 40 GiB cache passes no limit, as its release rlibs run up to 60 MiB.
+24. Without test binaries (below), a `//...` build writes 15.7 GiB, about 5.4 GiB stored, which
+is at the edge of CI's 6 GiB cap. Under the limit it writes 8.9 GiB and keeps 99.2% of the
+action time cacheable. The 77 actions it leaves out are the binaries' links, the staticlibs,
+the downloaded toolchains, and the largest rlibs. flotilla-daemon's rlib (413 MiB, 232 s) costs
+the most. The lane's 40 GiB cache passes no limit, as its release rlibs run up to 60 MiB.
 `buck2 log show` gives each action's `output_size` for choosing a limit.
 
 Test binaries never come from the cache. Each generated `rust_test` requires

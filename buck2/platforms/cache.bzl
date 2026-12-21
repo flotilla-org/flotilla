@@ -14,11 +14,14 @@
 # reusing a different compiler's output.
 #
 # With `flotilla.cache_upload_limit_mib` (buck2/cache.sh --upload-limit) an
-# action whose outputs pass that many MiB is not written. CI sets 24: test
-# binaries are 27 of the 44 GiB a `//...` build writes but under a seventh of
-# its action time, and with them its 6 GiB cache evicts each entry before the
-# next run reads it. The lane's cache has room for its release rlibs (up to
-# 60 MiB), so it sets none.
+# action whose outputs pass that many MiB is not written. CI sets 24. Without
+# test binaries, a `//...` build still writes 15.7 GiB, about 5.4 GiB in
+# bazel-remote, which is at the edge of CI's 6 GiB cap. Under the limit it
+# writes 8.9 GiB and still caches 99.2% of the action time. What the limit
+# leaves out is 77 actions: the binaries' links (flotillad 532 MiB), the
+# staticlibs (wheelhouse-ffi 489 MiB), downloaded toolchains, and the largest
+# rlibs. Of those, flotilla-daemon's rlib (413 MiB, 232 s) costs the most.
+# The lane's 40 GiB cache has room for all of them, so it sets no limit.
 #
 # A test binary is never taken from the cache. The prelude compiles each
 # crate's `env!("CARGO_MANIFEST_DIR")` as the absolute path of a directory of
