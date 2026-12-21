@@ -10,6 +10,16 @@ mkdir -p "$flotilla_pg_socket"
 (
     # Concurrent launches serialize here; the later one finds the server up.
     flock 9
+    # Postgres looks up the running UID's passwd entry and refuses to run without one, but the
+    # provider runs crews as the host's UID, which the image does not define. Give the server's
+    # tools an entry through nss_wrapper, inside this subshell only.
+    if ! getent passwd "$(id -u)" >/dev/null; then
+        printf 'vessel:x:%s:%s:vessel:%s:/bin/sh\n' "$(id -u)" "$(id -g)" "$flotilla_pg_root" >"$flotilla_pg_root/passwd"
+        printf 'vessel:x:%s:\n' "$(id -g)" >"$flotilla_pg_root/group"
+        for flotilla_pg_nss in /usr/lib/*/libnss_wrapper.so; do :; done
+        NSS_WRAPPER_PASSWD="$flotilla_pg_root/passwd" NSS_WRAPPER_GROUP="$flotilla_pg_root/group" LD_PRELOAD="$flotilla_pg_nss"
+        export NSS_WRAPPER_PASSWD NSS_WRAPPER_GROUP LD_PRELOAD
+    fi
     if ! pg_isready -q -h "$flotilla_pg_socket"; then
         if [ ! -s "$flotilla_pg_root/data/PG_VERSION" ]; then
             initdb -D "$flotilla_pg_root/data" -U postgres -A trust -E UTF8 --no-sync >/dev/null

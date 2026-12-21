@@ -11,7 +11,6 @@ pins: {}
 probe: |
   set -eu
   postgres --version
-  pg_isready -q -h "${DATABASE_URL#*host=}"
   test "$(psql "$DATABASE_URL" -Atc 'select 1 + 1')" = 2
 context_files:
   - prelude.d/60-postgres.sh

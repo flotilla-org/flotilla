@@ -1,12 +1,13 @@
 # PostgreSQL server binaries (shared tier). The apt package would start nothing
 # in a container and its default cluster is unused, so the cluster is removed;
 # the launch prelude creates the vessel's own under /tmp. Postgres refuses to
-# run as root, and vessels run crews as an unprivileged user.
+# run as root, and vessels run crews as any unprivileged UID, which the base does not
+# define a passwd entry for (the prelude supplies one with nss_wrapper).
 FROM ${BASE}
 ARG DEBIAN_FRONTEND=noninteractive
 RUN set -eu; \
     apt-get update; \
-    apt-get install -y --no-install-recommends postgresql postgresql-client util-linux; \
+    apt-get install -y --no-install-recommends postgresql postgresql-client libnss-wrapper; \
     rm -rf /var/lib/apt/lists/* /var/lib/postgresql/*/main /etc/postgresql; \
     bin="$(echo /usr/lib/postgresql/*/bin)"; \
     test -x "${bin}/postgres"; \
