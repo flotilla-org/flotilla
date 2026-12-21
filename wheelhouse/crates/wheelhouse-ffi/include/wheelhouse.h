@@ -2136,6 +2136,14 @@ typedef struct {
   float sphere[16];
 } WheelhouseProjection;
 
+// A window's keyboard focus. Indexes are only valid for a single draw.
+typedef struct {
+  uint64_t group;
+  uint64_t cluster;
+  uint64_t item;
+  uint32_t active;
+} WheelhouseOverviewCursor;
+
 // A node's Container role, kind and status, and a Tool Run's summary, as a
 // delta's node has them.
 typedef struct {
@@ -4042,6 +4050,17 @@ uint32_t wheelhouse_panel_targets(const WheelhouseOverviewFrame *frame,
                                   WheelhouseOverviewRect *output,
                                   size_t capacity);
 #endif
+
+// Resolve or step a cursor using clipped tile rectangles in viewport units.
+// A zero direction only reconciles the previous occurrence. Missing targets
+// clear focus, so Return cannot activate the replacement at an old index.
+size_t wheelhouse_overview_focus(const WheelhouseOverviewFrame *frame,
+                                 const WheelhouseOverviewRect *targets,
+                                 size_t count,
+                                 WheelhouseOverviewCursor *cursor,
+                                 double aspect,
+                                 int32_t dx,
+                                 int32_t dy);
 
 // Open UTF-8 markdown under 4 GiB; free it with wheelhouse_rich_text_free.
 // NULL with an error on invalid input (a NULL pointer with a length, or 4

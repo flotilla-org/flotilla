@@ -176,3 +176,24 @@ impl Navigation {
         self.press.take().is_some_and(|p| p.selectable && !p.dragged)
     }
 }
+
+/// Move through projected centres with both axes in the same units.
+/// The caller retains the occurrence, never a slot.
+pub fn directional_focus(origin: [f64; 2], direction: [i32; 2], candidates: impl Iterator<Item = (usize, [f64; 2])>) -> Option<usize> {
+    let [dx, dy] = direction.map(f64::from);
+    candidates
+        .filter_map(|(i, [x, y])| {
+            let (x, y) = (x - origin[0], y - origin[1]);
+            let forward = x * dx + y * dy;
+            let across = (y * dx - x * dy).abs();
+            // Within 45 degrees use the closest centre. Beyond that cone
+            // prefer a better aligned neighbour to a nearly sideways jump.
+            (forward > 0. && across.is_finite()).then(|| {
+                let distance = x * x + y * y;
+                let penalty = if across <= forward { 1. } else { across / forward };
+                (i, distance * penalty)
+            })
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(i, _)| i)
+}

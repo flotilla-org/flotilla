@@ -401,6 +401,7 @@ struct UIShell_SidebarState
   B32 prism_disabled, prism_trace, prism_pool;
   U64 prism_pending_since;
 #endif
+  WheelhouseOverviewCursor overview_cursor;
   F64 overview_clock_ms;
   U64 overview_clock_frame;
   B32 overview_toggle_seen;

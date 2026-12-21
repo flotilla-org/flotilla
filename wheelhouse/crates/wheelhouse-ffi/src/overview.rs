@@ -1507,3 +1507,68 @@ pub unsafe extern "C" fn wheelhouse_panel_targets(
     })
     .unwrap_or(0)
 }
+
+/// A window's keyboard focus. Indexes are only valid for a single draw.
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct WheelhouseOverviewCursor {
+    pub group: u64,
+    pub cluster: u64,
+    pub item: u64,
+    pub active: u32,
+}
+
+/// Resolve or step a cursor using clipped tile rectangles in viewport units.
+/// A zero direction only reconciles the previous occurrence. Missing targets
+/// clear focus, so Return cannot activate the replacement at an old index.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_overview_focus(
+    frame: *const WheelhouseOverviewFrame,
+    targets: *const WheelhouseOverviewRect,
+    count: usize,
+    cursor: *mut WheelhouseOverviewCursor,
+    aspect: f64,
+    dx: i32,
+    dy: i32,
+) -> usize {
+    use wheelhouse_core::overview::navigation::directional_focus;
+    let Some(owned) = frame.cast::<Owned<WheelhouseOverviewFrame, FrameKeep>>().as_ref() else { return NONE };
+    let Some(cursor) = cursor.as_mut() else { return NONE };
+    let (tiles, groups, _, clusters) = &owned.keep;
+    if targets.is_null()
+        || count != tiles.len()
+        || !aspect.is_finite()
+        || aspect <= 0.
+        || dx.unsigned_abs().saturating_add(dy.unsigned_abs()) > 1
+    {
+        *cursor = Default::default();
+        return NONE;
+    }
+    let key = |i: usize| {
+        let t = &tiles[i];
+        let group = groups.get(t.group).map_or(u64::MAX, |g| g.group_id);
+        let cluster = clusters
+            .get(clusters.partition_point(|c| c.group < t.group).saturating_add(t.cluster))
+            .filter(|c| c.group == t.group && c.cluster == t.cluster)
+            .map_or(u64::MAX, |c| c.cluster_id);
+        WheelhouseOverviewCursor { group, cluster, item: t.item_id, active: 1 }
+    };
+    let visible = std::slice::from_raw_parts(targets, count).iter().enumerate().filter_map(|(i, r)| {
+        (r.x0 >= 0. && r.y0 >= 0. && r.x1 <= 1. && r.y1 <= 1. && r.x1 > r.x0 && r.y1 > r.y0)
+            .then_some((i, [(r.x0 + r.x1) * aspect * 0.5, (r.y0 + r.y1) * 0.5]))
+    });
+    let previous = visible.clone().find(|(i, _)| tiles[*i].item_id == cursor.item && key(*i) == *cursor);
+    let result = if dx == 0 && dy == 0 {
+        previous.map(|(i, _)| i)
+    } else {
+        let current = previous.or_else(|| visible.clone().find(|(i, _)| tiles[*i].current != 0));
+        if let Some((i, p)) = current {
+            directional_focus(p, [dx, dy], visible).or(Some(i))
+        } else {
+            let distance = |[x, y]: [f64; 2]| (x - aspect * 0.5).powi(2) + (y - 0.5).powi(2);
+            visible.min_by(|a, b| distance(a.1).total_cmp(&distance(b.1))).map(|(i, _)| i)
+        }
+    };
+    *cursor = result.map(key).unwrap_or_default();
+    result.unwrap_or(NONE)
+}

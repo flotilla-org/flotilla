@@ -106,6 +106,28 @@ fn every_kind_maps_to_its_role_under_its_parent() {
     assert_eq!(tree.state().focus().map(|f| f.data().author_id().unwrap().to_owned()), Some(item("close_tab")));
 }
 
+#[test]
+fn keyboard_tile_precedes_selection_and_yields_to_palette() {
+    let mut window = example();
+    for palette in [true, false] {
+        if !palette {
+            window.palette = None;
+        }
+        let mut walk = Walk::of(&window);
+        let tile = walk.records.iter_mut().find(|r| r.kind == TILE && r.state & SELECTED == 0).unwrap();
+        tile.state |= FOCUSED;
+        let mut model = Model::new(&window.id_string());
+        assert!(model.take(&walk.records));
+        let tree = Tree::new(model.update(), true);
+        let expected = if palette {
+            format!("{}/overlay/query/item/command/close_tab", window.id_string())
+        } else {
+            format!("{}/overview/tile/{}", window.id_string(), WorkspaceId::from_bytes([10; 16]))
+        };
+        assert_eq!(tree.state().focus().unwrap().data().author_id(), Some(expected.as_str()));
+    }
+}
+
 // Focus follows the Placement Tree: the palette's highlighted item, else
 // the palette; without the palette, the current workspace's tile while the
 // overview shows; then the focused View; without a focused View, the

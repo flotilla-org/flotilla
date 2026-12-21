@@ -198,6 +198,7 @@ fn projected_workspace_targets_allocate_nothing_during_motion() {
         let mut panels = vec![WheelhousePanel::default(); (*frame).group_count.max((*frame).cluster_count)];
         let mut targets = vec![WheelhouseOverviewRect { x0: 0., y0: 0., x1: 0., y1: 0. }; (*frame).tile_count];
         let mut projection = MaybeUninit::uninit();
+        let mut cursor = WheelhouseOverviewCursor::default();
         for moving in [false, true] {
             let mut visible = 0;
             let count = allocations(|| {
@@ -222,6 +223,8 @@ fn projected_workspace_targets_allocate_nothing_during_motion() {
                         wheelhouse_panel_targets(frame, projection.as_ptr(), panels.as_ptr(), targets.as_mut_ptr(), targets.len()),
                         1
                     );
+                    let dx = if i % 2 == 0 { 1 } else { -1 };
+                    wheelhouse_overview_focus(frame, targets.as_ptr(), targets.len(), &mut cursor, 1.6, dx, 0);
                     visible += targets.iter().filter(|r| r.x1 > r.x0).count();
                 }
             });

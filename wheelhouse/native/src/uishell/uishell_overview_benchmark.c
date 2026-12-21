@@ -155,6 +155,17 @@ uishell_overview_benchmark_window(RD_WindowState *ws)
         UI_Event event={.pos=v2f32(x,y),.timestamp_us=1000000+frame*16667};
         if(kind=='s'){event.kind=UI_EventKind_Scroll;event.delta_2f32.y=dy;}
         else if(kind=='z'){event.kind=UI_EventKind_Magnify;event.delta_2f32.x=dy;}
+        else if(kind=='k')
+        {
+          if(x || y)
+          {
+            event.kind=UI_EventKind_Navigate;
+            event.delta_unit=UI_EventDeltaUnit_Char;
+            event.flags=UI_EventFlag_ExplicitDirectional;
+            event.delta_2s32=v2s32((S32)x,(S32)y);
+          }
+          else {event.kind=UI_EventKind_Press;event.slot=UI_EventActionSlot_Accept;}
+        }
         else if(kind=='m'){event.kind=UI_EventKind_MouseMove;}
         else { event.kind=kind=='p'?UI_EventKind_Press:UI_EventKind_Release;event.key=WM_Key_LeftMouseButton; }
         ui_event_list_push(rd_frame_arena(),&rd_state->frame_replay.events,&event);
@@ -316,7 +327,7 @@ uishell_overview_benchmark_end(void)
   {
     U64 count=0;
     WheelhouseIngressPlacementNode *nodes=uishell_placement_walk(ws,&count);
-    U32 visible=0,selected=0;
+    U32 visible=0,selected=0,focused=0;
     WheelhouseIngressPlacementNode *candidate=0;
     CFG_ID wanted=0;
     for(U64 i=0;i<count;i++)
@@ -332,6 +343,7 @@ uishell_overview_benchmark_end(void)
          !(n->x1>n->x0 && n->y1>n->y0))
       {fprintf(stderr,"Invalid overview placement at %u\n",b->frame);abort_self(2);}
       visible++;
+      focused+=!!(n->state&WHEELHOUSE_PLACEMENT_FOCUSED);
       selected+=!!(n->state&WHEELHOUSE_PLACEMENT_SELECTED);
       if(!candidate && owner!=ws->root_controlled_split_selected_workspace_id)
       {
@@ -353,7 +365,7 @@ uishell_overview_benchmark_end(void)
       fprintf(stderr,"Placement stale ignored, visible workspace activated\n");
     }
 #endif
-    fprintf(stderr,"Placement frame=%u visible=%u selected=%u\n",b->frame,visible,selected);
+    fprintf(stderr,"Placement frame=%u visible=%u selected=%u focused=%u\n",b->frame,visible,selected,focused);
   }
 #endif
   B32 pending[111] = {0};

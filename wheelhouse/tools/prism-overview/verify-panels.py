@@ -33,7 +33,7 @@ def trace(folder):
 
 def placements(run, case):
     log = (run / 'output.log').read_text()
-    rows = [tuple(map(int, row)) for row in re.findall(r'^Placement frame=(\d+) visible=(\d+) selected=(\d+)$', log, re.M)]
+    rows = [tuple(map(int, row)) for row in re.findall(r'^Placement frame=(\d+) visible=(\d+) selected=(\d+)(?: focused=\d+)?$', log, re.M)]
     if [t for t, _, _ in rows] != list(range(720)):
         raise ValueError(f'Incomplete placement walk in {case}')
     if any(selected > min(visible, 1) or visible > 32 for _, visible, selected in rows):

@@ -2104,6 +2104,22 @@ fn overview_projected_clusters_use_the_drawn_pose_after_frame_release() {
             let [x, y] = point.map(f64::from);
             assert!(x >= tile.rect.x0 && x <= tile.rect.x1 && y >= tile.rect.y0 && y <= tile.rect.y1);
         }
+        let mut cursor = WheelhouseOverviewCursor::default();
+        let step = |cursor: &mut WheelhouseOverviewCursor, rects: &[WheelhouseOverviewRect], dx| {
+            wheelhouse_overview_focus(frame, rects.as_ptr(), rects.len(), cursor, 1.6, dx, 0)
+        };
+        assert_eq!(step(&mut cursor, &targets, 0), usize::MAX);
+        assert_eq!(step(&mut cursor, &targets, 1), 1);
+        assert_eq!(cursor.item, (*(*frame).tiles.add(1)).item_id);
+        assert_eq!(step(&mut cursor, &targets, 0), 1);
+        let mut different_occurrence = cursor;
+        different_occurrence.cluster ^= 1;
+        assert_eq!(step(&mut different_occurrence, &targets, 0), usize::MAX);
+        targets[1].x1 = targets[1].x0;
+        assert_eq!(step(&mut cursor, &targets, 0), usize::MAX);
+        assert_eq!(cursor.active, 0);
+        assert_eq!(wheelhouse_panel_targets(frame, &plan, pages.as_ptr(), targets.as_mut_ptr(), 2), 1);
+        assert_eq!(step(&mut cursor, &targets, 0), usize::MAX);
         wheelhouse_overview_frame_free(frame);
         wheelhouse_destroy(h);
         for (i, p) in pages.iter().enumerate() {

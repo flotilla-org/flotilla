@@ -270,3 +270,23 @@ cargo test --locked -p wheelhouse-ffi --features prism --test overview_allocatio
 ```
 
 All six routes matched their recorded interactions and all 48 full-window images with placement requested. The verifier inspected 720 frames per route for valid fixture IDs, positive bounds and selection counts. On Wall the number of visible tiles went from 21 to 11 to nine through drag and zoom. In three additional launches, Flat, Wall and Globe each ignored an expired workspace ID and opened the intended alternate workspace using the real AccessKit workspace handler. This verifies the application side with synthetic fixtures. It does not exercise VoiceOver, physical keyboard navigation or the external accessibility transport. The two-workspace allocation test counted zero Rust allocations during 1,000 idle and 1,000 rotating projection and placement calls. The separate spatial worlds and summary views still need their own accessible representations.
+
+## Visible workspace keyboard navigation
+
+Flat, Wall and Globe use one directional search in Rust. The native window supplies clipped rectangles from the displayed pose. Within a 45 degree cone the nearest centre wins. Further off axis, the score penalises lateral travel. When the current workspace is offscreen, the first arrow focuses the visible tile nearest the centre. The cursor retains the group, cluster and item identities. Return resolves that occurrence again before asking the normal workspace handler to open it. The accessibility focus follows the cursor until a palette takes priority. Pointer selection clears the cursor.
+
+Run from wheelhouse with the optional signed build. Complete each native build before launching another feature combination. Cargo can replace the ingress and FFI libraries used by both executables even when the binaries are in different directories.
+
+```sh
+python3 tools/prism-overview/verify-panels.py "$after" --reference "$before" --placement
+python3 tools/prism-overview/verify-keyboard.py "$walk" --reference "$after"
+python3 tools/prism-overview/verify-keyboard.py "$cuts" --reference "$after" --cuts
+```
+
+Use fresh output paths and the ordinary panel captures from d0bc7e0 or its verified reference for the comparison. Add `--audit` to check recorded evidence again. The fixture sends native UI navigation and accept events. The benchmark toggles the overview at frame 180. With an early Return the toggle opens it again. Without Return it closes and a later accept must have no effect. The activation check compares the selected workspace in the controlled split against the ID resolved from the focused tile.
+
+In the 1540 × 980 fixture all 48 pointer and camera captures matched and all three stale and visible accessibility checks passed. The four-arrow walk changed only the outline at frame 179, affecting 1,155 pixels on Flat, 885 on Wall and 1,060 on Globe. The projection test now moves the keyboard cursor in both allocation loops and still counts zero Rust allocations. The ordinary signed build passed sidebar and overview diagnostics.
+
+The cursor operates on currently visible tiles. It does not scroll to hidden ones. The separate worlds, summary controls, physical key translation, system accessibility delivery and a live personal workspace remain outside this replay.
+
+All six keyboard routes also passed with `workspace_animations: 0` in the fixture user file. The visible and selected counts matched the settled frame from the first open frame. Closing removed the overview targets by the next frame. All three outline comparisons matched the animated runs. This exercises the application preference. System Reduce Motion was left untouched.

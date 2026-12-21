@@ -590,7 +590,7 @@ fn relate(frame: &mut Frame) {
 }
 
 /// Keyboard focus as the Placement Tree has it: the palette's highlighted
-/// item while it is open, else the palette; the current workspace's tile
+/// item while it is open, else the palette; the keyboard tile before the current workspace
 /// while the overview is open; the focused View, else the active panel;
 /// else the window. The highlight and the current tile are focus, not
 /// `selected`: UI Automation neither invokes a selected node nor selects
@@ -599,8 +599,9 @@ fn focus(frame: &Frame) -> u64 {
     let focused = |i: u32| frame.entries[i as usize].state & FOCUSED != 0;
     let rank = |e: &Entry| match e.kind {
         // An item's parent is its list, the list's its overlay.
-        ITEM if e.state & SELECTED != 0 && focused(frame.entries[e.parent as usize].parent) => 5,
-        OVERLAY if e.state & FOCUSED != 0 => 4,
+        ITEM if e.state & SELECTED != 0 && focused(frame.entries[e.parent as usize].parent) => 6,
+        OVERLAY if e.state & FOCUSED != 0 => 5,
+        TILE if e.state & FOCUSED != 0 => 4,
         TILE if e.state & SELECTED != 0 => 3,
         VIEW if e.state & FOCUSED != 0 => 2,
         PANEL if e.state & ACTIVE != 0 => 1,

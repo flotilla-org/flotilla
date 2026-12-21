@@ -47,6 +47,9 @@ def replay(name, mode, packing, collapsed, *, surface=None, events=None, interac
     (run / 'presentation/benchmark.wheelhouse').write_text('window:\n{\n size: 1540 980\n}\n')
     (run / 'project').write_text('')
     (run / 'user').write_text(f'overview_view_mode: {mode}\noverview_grid_packing: {packing}\noverview_readable_tile_width: 0\n')
+    if os.environ.get('WH_BENCH_CUTS') == '1':
+        with (run / 'user').open('a') as user:
+            user.write('workspace_animations: 0\n')
     if restore:
         (run / 'user').write_bytes(restore.read_bytes())
     cmd = ['build/wheelhouse', f'--user:{run}/user', f'--project:{run}/project', f'--dashboard:{run}/dashboard',

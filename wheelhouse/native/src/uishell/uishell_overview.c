@@ -137,6 +137,7 @@ uishell_overview_refresh(RD_WindowState *ws, UIShell_Overview *o)
     ws->workspace_zoom_open = (f->mode != WHEELHOUSE_OVERVIEW_WORKSPACE);
     if(f->flying) { rd_request_frame(); }
   }
+  if(!ws->workspace_zoom_open) {o->state->overview_cursor.active=0;}
   o->state->overview_toggle_seen = !!ws->workspace_zoom_open;
   o->state->overview_flying = (f != 0 && f->flying);
   // The stretch in pixels: a row moves with its slide; the content moves
@@ -391,6 +392,7 @@ struct UIShell_OverviewMove
   U64 zoom_group;
   B32 activates;
   U64 activate_item;
+  CFG_ID keyboard_workspace;
   B32 sets_view_mode;
   U32 view_mode;
   B32 backs;
@@ -494,6 +496,94 @@ uishell_overview_activate_item(UIShell_SidebarState *state, UIShell_ControlledSp
   else if(ok)    { uishell_sidebar_effects(state, split); }
   uishell_sidebar_refresh(state);
   return ok;
+}
+
+// The overview owns ordinary navigation only while its canvas is available.
+// Retain an occurrence key across draws, never an index into a borrowed frame.
+internal U64
+uishell_overview_keyboard(RD_WindowState *ws, UIShell_Overview *o, UIShell_OverviewMove *move,
+                          WheelhouseOverviewRect *projected)
+{
+  UIShell_SidebarState *state = o->state;
+  WheelhouseOverviewCursor *cursor = &state->overview_cursor;
+  WheelhouseOverviewFrame *f = o->frame;
+  Vec2F32 size = dim_2f32(o->region);
+  if(!f->tile_count || size.x<=0 || size.y<=0 || f->mode==WHEELHOUSE_OVERVIEW_WORKSPACE ||
+     ws->query_is_active || ws->menu_bar_focused || rd_state->popup_active || ui_any_ctx_menu_is_open() ||
+     state->rename_node || state->make_key || state->confirm_delete
+#if WH_PRISM
+     || o->inspector || state->book_menu
+#endif
+    )
+  {
+    cursor->active = 0;
+    return max_U64;
+  }
+  WheelhouseOverviewRect *targets = projected;
+  U64 index = max_U64;
+  // Avoid a target pass on idle frames until a keyboard cursor is visible.
+  UI_Event *event = 0;
+  for(;;)
+  {
+    B32 last = !ui_next_event(&event);
+    S32 dx=0,dy=0;
+    B32 accept=0;
+    if(!last)
+    {
+      if(event->kind==UI_EventKind_Press && event->key==WM_Key_LeftMouseButton)
+      { cursor->active=0; return max_U64; }
+      if(event->modifiers || (event->flags & UI_EventFlag_KeepMark)) { continue; }
+      if(event->kind==UI_EventKind_Navigate && event->delta_unit==UI_EventDeltaUnit_Char)
+      { dx=event->delta_2s32.x; dy=event->delta_2s32.y; }
+      else if(event->kind==UI_EventKind_Press)
+      {
+        dx=(event->key==WM_Key_Right)-(event->key==WM_Key_Left);
+        dy=(event->key==WM_Key_Down)-(event->key==WM_Key_Up);
+        accept=event->slot==UI_EventActionSlot_Accept || event->key==WM_Key_Return;
+      }
+      if(!dx && !dy && !(accept && cursor->active)) { continue; }
+    }
+    else if(!cursor->active) { return max_U64; }
+    if(!targets)
+    {
+      targets=push_array(ui_build_arena(),WheelhouseOverviewRect,f->tile_count);
+      for(U64 i=0;i<f->tile_count;i++)
+      {
+        if(!wh_group_visible(o,f->tiles[i].group)) {continue;}
+        Rng2F32 r=uishell_overview_rect(o,f->tiles[i].rect);
+        targets[i]=(WheelhouseOverviewRect){Max(0,r.x0/size.x),Max(0,r.y0/size.y),Min(1,r.x1/size.x),Min(1,r.y1/size.y)};
+      }
+    }
+    index=wheelhouse_overview_focus(f,targets,f->tile_count,cursor,size.x/size.y,dx,dy);
+    if(last || index>=f->tile_count) {break;}
+    ui_eat_event(event);
+    rd_request_frame();
+#if WH_PRISM
+    if(state->prism_trace)
+      fprintf(stderr,"Overview key dx=%d dy=%d accept=%d item=%llu index=%llu\n",dx,dy,accept,
+              (unsigned long long)cursor->item,(unsigned long long)index);
+#endif
+    if(accept)
+    {
+      move->activates=1;
+      move->activate_item=cursor->item;
+      move->keyboard_workspace=uishell_workspace_cfg_id_from_id(uishell_workspace_id_from_core(f->tiles[index].workspace_id));
+      cursor->active=0;
+      return max_U64;
+    }
+  }
+  if(index<f->tile_count)
+  {
+    WheelhouseOverviewRect r=targets[index];
+    Rng2F32 rect=r2f32p(r.x0*size.x,r.y0*size.y,r.x1*size.x,r.y1*size.y);
+    for(U32 i=0;i<2;i++)
+    {
+      ui_set_next_rect(pad_2f32(rect,2+i));
+      ui_set_next_border_color(ui_color_from_name(str8_lit("text")));
+      ui_build_box_from_key(UI_BoxFlag_DrawBorder,ui_key_zero());
+    }
+  }
+  return index;
 }
 
 // The region drawn through the scene: cluster washes, group headings, a
@@ -625,7 +715,7 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
     }
     else {spatial=interactive && wh_lens_switch(o,(side ? side_rect.x0 : switch_rects[0].x0)-switch_gap);}
     if(!summary){uishell_prism_layer(o, scene_box);}
-    if(summary){spatial=1;}
+    if(summary){spatial=1;o->state->overview_cursor.active=0;}
     else if(spatial)
     {
       wh_spatial_ui(ws,o,scene_box,&move);
@@ -635,6 +725,7 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
 #endif
     if(!spatial)
     {
+    U64 focus_index=uishell_overview_keyboard(ws,o,&move,0);
     //- rows too long for the region: dragging one, between its tiles or
     // on them, slides it. A row lies under its tiles and takes input after
     // them, so a press on a tile is the tile's.
@@ -812,7 +903,7 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
           if(uishell_placement_annotating)
           {
             uishell_placement_annotate_tile(box, split->owner_cfg, cfg_node_from_id(cfg_id), uishell_overview_text(scratch.arena, tile->title),
-                                            tile->current ? UI_AnnotationFlag_Selected : 0);
+                                            (tile->current ? UI_AnnotationFlag_Selected : 0)|(focus_index==i ? UI_AnnotationFlag_Focused : 0));
           }
           B32 live = (tile->view == WHEELHOUSE_ITEM_VIEW_LIVE_PREVIEW);
           if(!live)
@@ -1070,6 +1161,14 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
   if(move.activates)
   {
     B32 ok = uishell_overview_activate_item(o->state, split, move.activate_item, o->now_ms);
+#if WH_PRISM
+    if(o->state->prism_trace && move.keyboard_workspace)
+    {
+      fprintf(stderr,"Overview key opened=%d item=%llu\n",
+              (int)(ok && ws->root_controlled_split_selected_workspace_id == move.keyboard_workspace),
+              (unsigned long long)move.activate_item);
+    }
+#endif
     moved = moved || ok;
   }
 
