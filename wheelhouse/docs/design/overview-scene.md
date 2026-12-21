@@ -40,6 +40,15 @@ Three steps make the picture, each a function of the one before:
      the sidebar's placement; a subject the sidebar doesn't place keeps its
      own parent. The default shows the open items; later Presentations
      choose others.
+   - A cluster starts closed: it has its count and how many of its
+     workspaces want attention, and only its first member is read, drawn
+     in its first slot. It takes a slot per workspace either way, so opening
+     it moves nothing. Each window has a budget (wheelhouse#960): it opens
+     the clusters whose tiles would draw at the readable width, the biggest
+     first, as far as the budget of clusters and workspaces goes, and the
+     current workspace's cluster always. An opened cluster closes only below
+     three quarters of that width, so one at the edge doesn't flicker. A
+     collapsed cluster takes one slot and stays closed.
    - The context is which workspaces exist, which is current, the view mode
      and, later, filters and search.
    - Label roles are things like group heading, workspace title and subtitle.

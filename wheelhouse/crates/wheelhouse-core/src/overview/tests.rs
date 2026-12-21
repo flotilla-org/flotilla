@@ -324,7 +324,7 @@ fn each_workspace_is_placed_once_by_its_hierarchy(tc: TestCase) {
     let mut seen = BTreeMap::new();
     for group in &layout.groups {
         for cluster in &group.clusters {
-            assert!(cluster.hidden.is_empty(), "nothing is collapsed");
+            assert!(!cluster.collapsed && cluster.tiles.len() == cluster.count, "nothing is collapsed, and all is open");
             for tile in &cluster.tiles {
                 assert!(
                     seen.insert(tile.workspace_id, (group.key.clone(), cluster.key.clone())).is_none(),
@@ -379,9 +379,9 @@ fn tiles_keep_sidebar_order_within_their_cluster(tc: TestCase) {
     }
 }
 
-/// A collapsed cluster shows only its first workspace, unless it holds the
-/// current one; the current workspace is always shown, and collapsing
-/// moves nothing between clusters.
+/// A collapsed cluster takes one slot and shows only its first workspace,
+/// unless it holds the current one; the current workspace is always shown,
+/// and collapsing moves nothing between clusters.
 #[hegel::test(test_cases = 300)]
 fn collapsing_hides_all_but_the_first_and_never_the_current(tc: TestCase) {
     let entries = draw_entries(&tc);
@@ -398,12 +398,19 @@ fn collapsing_hides_all_but_the_first_and_never_the_current(tc: TestCase) {
         assert!(tiles.iter().any(|t| t.current && t.workspace_id == current));
     }
     for (before, after) in open.groups.iter().flat_map(|g| g.clusters.iter()).zip(layout.groups.iter().flat_map(|g| g.clusters.iter())) {
-        assert_eq!(before.key, after.key);
+        assert_eq!((&before.key, before.count), (&after.key, after.count));
         let ids = |tiles: &[Tile]| tiles.iter().map(|t| t.workspace_id).collect::<Vec<_>>();
-        assert_eq!([ids(&after.tiles), ids(&after.hidden)].concat(), ids(&before.tiles));
         let holds_current = before.tiles.iter().any(|t| Some(t.workspace_id) == current);
-        let hides = collapsed.contains(&after.key) && !holds_current && before.tiles.len() > 1;
-        assert_eq!(after.tiles.len(), if hides { 1 } else { before.tiles.len() });
+        assert_eq!(after.current, holds_current);
+        let collapses = collapsed.contains(&after.key) && !holds_current;
+        assert_eq!(after.collapsed, collapses);
+        if collapses {
+            assert_eq!(ids(&after.tiles), ids(&before.tiles[..1]));
+            assert_eq!(after.slots(), 1);
+        } else {
+            assert_eq!(ids(&after.tiles), ids(&before.tiles));
+            assert_eq!(after.slots(), before.count);
+        }
     }
 }
 
@@ -1689,4 +1696,107 @@ fn a_node_under_two_parents_groups_each_workspace_by_its_own_path() {
     };
     assert_eq!(placed(1), Some((Some(p), PlacementKey::Subject(c))));
     assert_eq!(placed(2), Some((Some(q), PlacementKey::Subject(x))));
+}
+
+// ---------- opening clusters ----------
+
+/// A cluster takes its slots whether it is open or not: the scene of a
+/// layout with nothing opened places every cell, heading and group where
+/// the opened one does, with each cluster's first tile alone, and a
+/// cluster's tiles sit in its cells in order.
+#[hegel::test(test_cases = 200)]
+fn opening_a_cluster_moves_nothing(tc: TestCase) {
+    let entries = draw_entries(&tc);
+    let options = draw_options(&tc);
+    let items = OverviewItems::from_entries(&entries, &[]);
+    let closed = closed_layout(&items, None, &BTreeSet::new());
+    let open = logical_layout(&entries, &[], None, &BTreeSet::new());
+    assert!(closed.clusters().all(|(_, _, c)| !c.is_open()));
+    assert!(open.clusters().all(|(_, _, c)| c.is_open()));
+    let closed = scene(&closed, &options, &BTreeMap::new());
+    let open = scene(&open, &options, &BTreeMap::new());
+    let first_of = |s: &Scene| {
+        let mut seen = BTreeSet::new();
+        s.tiles.iter().filter(|t| seen.insert((t.group, t.cluster))).cloned().collect::<Vec<_>>()
+    };
+    assert_eq!(closed.tiles, first_of(&open), "closed, each cluster shows its first tile");
+    let cells = |s: &Scene| s.clusters.iter().map(|c| (c.group, c.cluster, c.cells.clone())).collect::<Vec<_>>();
+    assert_eq!(cells(&closed), cells(&open));
+    assert_eq!(closed.groups, open.groups);
+    for s in [&closed, &open] {
+        for (i, tile) in s.tiles.iter().enumerate() {
+            let cluster = s.clusters.iter().find(|c| c.group == tile.group && c.cluster == tile.cluster).unwrap();
+            let slot = s.tiles[..i].iter().filter(|t| t.group == tile.group && t.cluster == tile.cluster).count();
+            assert_eq!(cluster.cells[slot], tile.rect);
+        }
+    }
+}
+
+fn opened(window: &OverviewWindow) -> Vec<usize> {
+    window.layout().clusters().enumerate().filter(|(_, (_, _, c))| c.is_open()).map(|(i, _)| i).collect()
+}
+
+/// Within its budget, a window opens the clusters in sidebar order when
+/// they are the same size, the current workspace's always among them.
+#[test]
+fn a_window_opens_no_more_than_its_budget() {
+    let mut window = long_row();
+    assert_eq!(opened(&window).len(), 12, "the default budget opens every one");
+    window.set_budget(Budget { clusters: 4, ..Budget::default() });
+    assert_eq!(opened(&window), vec![0, 1, 2, 3]);
+    window.set_budget(Budget { items: 2, ..Budget::default() });
+    assert_eq!(opened(&window), vec![0, 1]);
+    window.set_budget(Budget { clusters: 0, items: 0, width: 0.0 });
+    assert_eq!(opened(&window), vec![0], "the current workspace's cluster opens whatever the budget");
+}
+
+/// A cluster opens once its tiles would draw at the budget's width, and
+/// closes only below three quarters of it: one at the edge doesn't flicker.
+#[test]
+fn a_cluster_opens_when_big_enough_and_closes_a_little_smaller() {
+    let mut window = long_row();
+    let share = window.scene().clusters[1].cells[0].width() / window.target().unwrap().w;
+    let width = 100.0;
+    window.set_budget(Budget { width, ..Budget::default() });
+    let at = |window: &mut OverviewWindow, size: f64| {
+        window.set_grid(GridPacking::Shelves, 0.0, width * size / share, 6000.0);
+        window.update_unchanged(window.current(), 1.6, 6000.0);
+        opened(window)
+    };
+    let all: Vec<usize> = (0..12).collect();
+    assert_eq!(at(&mut window, 1.01), all);
+    assert_eq!(at(&mut window, 0.8), all, "kept open above three quarters");
+    assert_eq!(at(&mut window, 0.7), vec![0], "closed below, but for the current one");
+    assert_eq!(at(&mut window, 0.9), vec![0], "not opened again until readable");
+    assert_eq!(at(&mut window, 1.01), all);
+}
+
+fn cluster_fleet(clusters: u64, members: u64) -> OverviewWindow {
+    let entries = (0..clusters * members)
+        .map(|i| {
+            entry(
+                "tree",
+                vec![
+                    segment("project", entity("project", 0)),
+                    segment("convoy", entity("convoy", i / members)),
+                    segment("vessel", entity("vessel", i)),
+                ],
+                i + 1,
+            )
+        })
+        .collect();
+    let mut window = OverviewWindow::default();
+    window.update(entries, Some(tab_workspace_id(1)), 1.6, 0.0);
+    window
+}
+
+#[test]
+fn every_workspace_has_a_tile_before_summaries_are_available() {
+    for (clusters, members) in [(65, 2), (2, 121)] {
+        let window = cluster_fleet(clusters, members);
+        assert_eq!(window.scene().clusters.len(), clusters as usize);
+        let visible: BTreeSet<_> = window.scene().tiles.iter().map(|t| t.workspace_id).collect();
+        assert_eq!(visible.len(), (clusters * members) as usize);
+        assert!(visible.contains(&tab_workspace_id(clusters * members)));
+    }
 }

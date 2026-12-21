@@ -86,20 +86,35 @@ unsafe fn update(h: *mut WheelhouseCore, current: WorkspaceId, now: f64) {
     assert_eq!(wheelhouse_overview_update(h, current.into(), 1.6, now, 1, &mut error), 1);
 }
 
+/// 1000 idle frames' allocations, after two to settle.
+unsafe fn idle(h: *mut WheelhouseCore, current: WorkspaceId, from: f64) -> u64 {
+    update(h, current, from);
+    update(h, current, from + 10_000.0);
+    allocations(|| {
+        for i in 0..1000 {
+            update(h, current, from + 10_000.0 + f64::from(i));
+        }
+    })
+}
+
 #[test]
 fn an_idle_overview_update_allocates_nothing() {
     unsafe {
         let (h, current) = sidebar();
-        // Settle the first read of the sidebar and its subjects.
-        update(h, current, 0.0);
-        update(h, current, 10_000.0);
-        let idle = allocations(|| {
-            for i in 0..1000 {
-                update(h, current, 10_000.0 + f64::from(i));
-            }
-        });
-        eprintln!("1000 idle overview updates: {idle} allocations");
-        assert_eq!(idle, 0);
+        let mut error = ptr::null_mut();
+        let open = idle(h, current, 0.0);
+        assert_eq!(wheelhouse_overview_open(h, 30_000.0, &mut error), 1);
+        let overview = idle(h, current, 30_000.0);
+        assert_eq!(wheelhouse_overview_zoom_group(h, 0, 60_000.0, &mut error), 1);
+        let group = idle(h, current, 60_000.0);
+        // A busy frame, for comparison: the sidebar changed, so the overview
+        // reads it again and rebuilds.
+        let workspaces = [WorkspaceInput { id: current.into(), position: 0, name: text("one"), selected: 1 }];
+        assert_eq!(wheelhouse_observe(h, workspaces.as_ptr(), 1, ptr::null(), 0, &mut error), 1);
+        let busy = allocations(|| update(h, current, 90_000.0));
+        eprintln!("1000 idle overview updates: {open} open, {overview} in the overview, {group} on a group; one busy update: {busy}");
+        assert_eq!((open, overview, group), (0, 0, 0));
+        assert!(busy > 0, "the busy frame rebuilt");
         wheelhouse_destroy(h);
     }
 }

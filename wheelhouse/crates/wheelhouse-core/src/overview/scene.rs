@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use super::camera::Camera;
 use super::grid;
 use super::logical::{GroupKey, LogicalLayout};
-use crate::WorkspaceId;
+use crate::{PlacementKey, WorkspaceId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ViewMode {
@@ -138,6 +138,18 @@ pub struct SceneTile {
     pub label: SceneRect,
 }
 
+/// A cluster's place: a cell per slot, its tiles in the first once it is
+/// open, its summary over them until then.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SceneCluster {
+    /// Indexes into the scene's groups and that group's clusters.
+    pub group: usize,
+    pub cluster: usize,
+    pub key: PlacementKey,
+    /// Each slot's tile rect, in order.
+    pub cells: Vec<SceneRect>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SceneGroup {
     pub key: GroupKey,
@@ -159,6 +171,7 @@ pub struct SceneGroup {
 pub struct Scene {
     pub options: SceneOptions,
     pub tiles: Vec<SceneTile>,
+    pub clusters: Vec<SceneCluster>,
     pub groups: Vec<SceneGroup>,
     pub bounds: SceneRect,
 }
@@ -183,7 +196,7 @@ const GROUP_MARGIN: f64 = 1.08;
 pub fn scene(layout: &LogicalLayout, options: &SceneOptions, slides: &BTreeMap<GroupKey, f64>) -> Scene {
     let options = &options.usable();
     let tw = options.aspect;
-    let mut out = Scene { options: *options, tiles: vec![], groups: vec![], bounds: SceneRect::default() };
+    let mut out = Scene { options: *options, tiles: vec![], clusters: vec![], groups: vec![], bounds: SceneRect::default() };
     match options.mode {
         ViewMode::Rows => {
             let (gap, cluster_gap) = (GAP_W * tw, CLUSTER_GAP_W * tw);
@@ -193,19 +206,25 @@ pub fn scene(layout: &LogicalLayout, options: &SceneOptions, slides: &BTreeMap<G
                 let mut x = 0.0;
                 let mut regions = vec![];
                 let first_tile = out.tiles.len();
+                let first_cluster = out.clusters.len();
                 for (ci, cluster) in group.clusters.iter().enumerate() {
                     if ci > 0 {
                         x += cluster_gap - gap;
                     }
                     let x_start = x;
-                    for tile in &cluster.tiles {
+                    let mut cells = vec![];
+                    for slot in 0..cluster.slots() {
                         let rect = SceneRect { x0: x, y0: y + HEADING_H, x1: x + tw, y1: y + HEADING_H + 1.0 };
                         let label = SceneRect { x0: x, y0: rect.y1 + LABEL_TOP_H, x1: x + tw, y1: y + HEADING_H + 1.0 + LABEL_H };
-                        out.tiles.push(SceneTile { workspace_id: tile.workspace_id, group: gi, cluster: ci, rect, label });
+                        if let Some(tile) = cluster.tiles.get(slot) {
+                            out.tiles.push(SceneTile { workspace_id: tile.workspace_id, group: gi, cluster: ci, rect, label });
+                        }
+                        cells.push(rect);
                         x += tw + gap;
                     }
+                    out.clusters.push(SceneCluster { group: gi, cluster: ci, key: cluster.key.clone(), cells });
                     let outline = OUTLINE_W * tw;
-                    regions.push(if cluster.is_group_head || cluster.tiles.is_empty() {
+                    regions.push(if cluster.is_group_head || cluster.slots() == 0 {
                         vec![]
                     } else {
                         vec![SceneRect {
@@ -225,6 +244,9 @@ pub fn scene(layout: &LogicalLayout, options: &SceneOptions, slides: &BTreeMap<G
                 }
                 for region in regions.iter_mut().flatten() {
                     *region = region.shifted(slide);
+                }
+                for cell in out.clusters[first_cluster..].iter_mut().flat_map(|c| c.cells.iter_mut()) {
+                    *cell = cell.shifted(slide);
                 }
                 let heading = SceneRect { x0: 0.0, y0: y, x1: window.max(width), y1: y + HEADING_H };
                 let bounds = SceneRect { x0: slide, y0: y, x1: slide + width, y1: y + HEADING_H + 1.0 + LABEL_H }.union(&heading);
@@ -252,13 +274,17 @@ pub fn scene(layout: &LogicalLayout, options: &SceneOptions, slides: &BTreeMap<G
                 let mut cells = block.cells.iter();
                 for (ci, cluster) in group.clusters.iter().enumerate() {
                     let mut region = vec![];
-                    for tile in &cluster.tiles {
-                        let &(column, row) = cells.next().expect("a cell for every tile");
+                    let mut placed = vec![];
+                    for slot in 0..cluster.slots() {
+                        let &(column, row) = cells.next().expect("a cell for every slot");
                         let x = bx + block_pad + column as f64 * cell_w;
                         let y = by + HEADING_H * t + block_pad + row as f64 * cell_h;
                         let rect = SceneRect { x0: x, y0: y, x1: x + w, y1: y + t };
                         let label = SceneRect { x0: x, y0: y + (1.0 + LABEL_TOP_H) * t, x1: x + w, y1: y + (1.0 + LABEL_H) * t };
-                        out.tiles.push(SceneTile { workspace_id: tile.workspace_id, group: gi, cluster: ci, rect, label });
+                        if let Some(tile) = cluster.tiles.get(slot) {
+                            out.tiles.push(SceneTile { workspace_id: tile.workspace_id, group: gi, cluster: ci, rect, label });
+                        }
+                        placed.push(rect);
                         if !cluster.is_group_head {
                             region.push(SceneRect {
                                 x0: x - gap / 2.0,
@@ -269,6 +295,7 @@ pub fn scene(layout: &LogicalLayout, options: &SceneOptions, slides: &BTreeMap<G
                         }
                     }
                     regions.push(region);
+                    out.clusters.push(SceneCluster { group: gi, cluster: ci, key: cluster.key.clone(), cells: placed });
                 }
                 out.groups.push(SceneGroup { key: group.key.clone(), heading, bounds, regions, slide: 0.0, slide_min: 0.0 });
             }
@@ -351,7 +378,7 @@ impl Scene {
     /// tile filling the region out to everything fitting.
     pub fn zoom_range(&self) -> (f64, f64) {
         let fit = Camera::fit(&self.bounds, self.options.aspect, 1.0).w;
-        let closest = self.tiles.iter().map(|t| t.rect.width()).fold(f64::INFINITY, f64::min);
+        let closest = self.clusters.iter().flat_map(|c| c.cells.iter()).map(|r| r.width()).fold(f64::INFINITY, f64::min);
         (closest.min(fit), fit)
     }
 
