@@ -4032,6 +4032,17 @@ size_t wheelhouse_pick_panel(const WheelhousePanel *panels,
                              float *point);
 #endif
 
+#if defined(WH_PRISM)
+// Derive placement annotations in one pass from the displayed panels.
+// Supply the original frame and its projection. Write one viewport rect
+// per tile, empty for a hidden occurrence. No pointers survive this call.
+uint32_t wheelhouse_panel_targets(const WheelhouseOverviewFrame *frame,
+                                  const WheelhouseProjection *projection,
+                                  const WheelhousePanel *panels,
+                                  WheelhouseOverviewRect *output,
+                                  size_t capacity);
+#endif
+
 // Open UTF-8 markdown under 4 GiB; free it with wheelhouse_rich_text_free.
 // NULL with an error on invalid input (a NULL pointer with a length, or 4
 // GiB or more) or if parsing panicked.

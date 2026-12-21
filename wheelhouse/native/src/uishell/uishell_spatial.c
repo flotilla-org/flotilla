@@ -302,6 +302,14 @@ wh_spatial_ui(RD_WindowState *ws, UIShell_Overview *o, UI_Box *scene, UIShell_Ov
     head->label=wh_page_rect(d,cap.rect);
     head->name=uishell_overview_text(arena,cap.text);
   }
+  // These boxes describe the projected tiles to the Placement Tree. The
+  // panel retains all pointer and gesture ownership.
+  WheelhouseOverviewRect *targets=0;
+  if(uishell_placement_annotating && f->tile_count)
+  {
+    targets=push_array_no_zero(arena,WheelhouseOverviewRect,f->tile_count);
+    if(!wheelhouse_panel_targets(f,&o->projection,d->patches,targets,f->tile_count)) {targets=0;}
+  }
   B32 has_item=0;
   U64 item=0;
   for(U64 i=0;i<f->tile_count;i++)
@@ -320,6 +328,14 @@ wh_spatial_ui(RD_WindowState *ws, UIShell_Overview *o, UI_Box *scene, UIShell_Ov
     cell->current=t->current;
     cell->attention=t->attention;
     CFG_ID id=uishell_workspace_cfg_id_from_id(uishell_workspace_id_from_core(t->workspace_id));
+    if(id && targets && targets[i].x1>targets[i].x0 && targets[i].y1>targets[i].y0)
+    {
+      WheelhouseOverviewRect a=targets[i];
+      ui_set_next_rect(r2f32p(a.x0*dim.x,a.y0*dim.y,a.x1*dim.x,a.y1*dim.y));
+      UI_Box *tile=ui_build_box_from_key(0,ui_key_zero());
+      uishell_placement_annotate_tile(tile,cfg_node_from_id(ws->cfg_id),cfg_node_from_id(id),cell->name,
+                                      t->current ? UI_AnnotationFlag_Selected : 0);
+    }
     if(id && t->view==WHEELHOUSE_ITEM_VIEW_LIVE_PREVIEW)
     {
       rd_workspace_preview_demand_push(ws,id,Min(dim.x,dim_2f32(cell->rect).x));

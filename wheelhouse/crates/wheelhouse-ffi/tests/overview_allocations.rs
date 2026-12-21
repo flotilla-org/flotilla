@@ -183,3 +183,52 @@ fn nested_presentation_reads_are_idle() {
         wheelhouse_destroy(h);
     }
 }
+
+#[cfg(all(target_os = "macos", feature = "prism"))]
+#[test]
+fn projected_workspace_targets_allocate_nothing_during_motion() {
+    use std::mem::MaybeUninit;
+    unsafe {
+        let (h, current) = sidebar();
+        let mut error = ptr::null_mut();
+        update(h, current, 1.);
+        assert_eq!(wheelhouse_overview_open(h, 2., &mut error), 1);
+        let frame = wheelhouse_overview_frame(h, 5000., &mut error);
+        assert!(!frame.is_null() && (*frame).tile_count > 0);
+        let mut panels = vec![WheelhousePanel::default(); (*frame).group_count.max((*frame).cluster_count)];
+        let mut targets = vec![WheelhouseOverviewRect { x0: 0., y0: 0., x1: 0., y1: 0. }; (*frame).tile_count];
+        let mut projection = MaybeUninit::uninit();
+        for moving in [false, true] {
+            let mut visible = 0;
+            let count = allocations(|| {
+                for i in 0..1000 {
+                    let (mode, yaw) = if moving { (1 + i % 2, (i as f32 * 0.01).sin()) } else { (1, 0.) };
+                    assert_eq!(
+                        wheelhouse_project_panels(
+                            frame,
+                            0,
+                            mode,
+                            1.6,
+                            yaw,
+                            0.,
+                            1.,
+                            panels.as_mut_ptr(),
+                            panels.len(),
+                            projection.as_mut_ptr()
+                        ),
+                        1
+                    );
+                    assert_eq!(
+                        wheelhouse_panel_targets(frame, projection.as_ptr(), panels.as_ptr(), targets.as_mut_ptr(), targets.len()),
+                        1
+                    );
+                    visible += targets.iter().filter(|r| r.x1 > r.x0).count();
+                }
+            });
+            assert!(visible > 0);
+            assert_eq!(count, 0);
+        }
+        wheelhouse_overview_frame_free(frame);
+        wheelhouse_destroy(h);
+    }
+}

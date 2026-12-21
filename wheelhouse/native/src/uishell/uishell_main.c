@@ -196,6 +196,9 @@ frame(void)
     // assistive tool, wants it.
     B32 accessible = uishell_accesskit_frame_begin();
     uishell_placement_annotating = (accessible || (uishell_ingress != 0 && wheelhouse_ingress_automation_placement_wanted(uishell_ingress)));
+#if WH_PRISM
+    if(uishell_overview_benchmark.enabled && getenv("WH_BENCH_PLACEMENT")) {uishell_placement_annotating=1;}
+#endif
     // Forgotten at frame end too; here as well, so no path that skipped
     // that end leaves walks into an arena since cleared.
     uishell_placement_walks = 0;

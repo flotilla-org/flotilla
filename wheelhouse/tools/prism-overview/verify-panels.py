@@ -31,12 +31,32 @@ def trace(folder):
     return events
 
 
+def placements(run, case):
+    log = (run / 'output.log').read_text()
+    rows = [tuple(map(int, row)) for row in re.findall(r'^Placement frame=(\d+) visible=(\d+) selected=(\d+)$', log, re.M)]
+    if [t for t, _, _ in rows] != list(range(720)):
+        raise ValueError(f'Incomplete placement walk in {case}')
+    if any(selected > min(visible, 1) or visible > 32 for _, visible, selected in rows):
+        raise ValueError(f'Invalid visible selection in {case}')
+    if not rows[105][1]:
+        raise ValueError(f'No workspaces before interaction in {case}')
+    if case == 'move/wall' and not rows[380][1] > rows[390][1] > rows[422][1] > 0:
+        raise ValueError('Placement did not follow drag and zoom')
+    if case == 'switch/wall' and rows[105][1] == rows[119][1]:
+        raise ValueError('Lens switch retained the previous targets')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('root', type=Path)
     parser.add_argument('--reference', type=Path)
     parser.add_argument('--audit', action='store_true')
+    parser.add_argument('--placement', action='store_true', help='walk the annotated tree and exercise workspace activation')
     args = parser.parse_args()
+    env = os.environ.copy()
+    env.pop('WH_BENCH_INVOKE', None)
+    if args.placement:
+        env['WH_BENCH_PLACEMENT'] = '1'
     if not args.audit:
         subprocess.run(['codesign', '--verify', 'build/wheelhouse'], check=True)
     changed = []
@@ -44,8 +64,10 @@ def main():
         run = args.root / case
         if not args.audit:
             subprocess.run([sys.executable, Path(__file__).with_name('fleet.py'), run.parent, run.name],
-                           env=dict(os.environ, WH_SPATIAL_INPUT=events), check=True)
+                           env=dict(env, WH_SPATIAL_INPUT=events), check=True)
         current = trace(run)
+        if args.placement:
+            placements(run, case)
         if args.reference and trace(args.reference / case) != current:
             raise ValueError(f'Camera or target changed in {case}')
         for phase in range(8):
@@ -57,6 +79,15 @@ def main():
                 changed.append(str(path))
     if changed:
         raise SystemExit('Inspect differing captures\n' + '\n'.join(changed))
+    if args.placement:
+        for mode in ('flat', 'wall', 'globe'):
+            run = args.root / 'invoke' / mode
+            if not args.audit:
+                subprocess.run([sys.executable, Path(__file__).with_name('fleet.py'), run.parent, mode],
+                               env=dict(env, WH_BENCH_INVOKE='1', WH_SPATIAL_INPUT=''), check=True)
+            if (run / 'output.log').read_text().count('Placement stale ignored, visible workspace activated') != 1:
+                raise ValueError(f'Failed activation in {mode}')
+        print('Three stale and three visible workspace actions checked')
     print(len(cases), 'runs checked,', 8 * len(cases), 'captures', 'matched' if args.reference else 'collected')
 
 

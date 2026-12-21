@@ -311,6 +311,51 @@ uishell_overview_benchmark_end(void)
     if(b->interactive) { fclose(b->metrics); b->metrics = 0; b->enabled = 0; return; }
     fprintf(stderr, "benchmark window lost\n"); abort_self(2);
   }
+#if WH_PRISM
+  if(getenv("WH_BENCH_PLACEMENT"))
+  {
+    U64 count=0;
+    WheelhouseIngressPlacementNode *nodes=uishell_placement_walk(ws,&count);
+    U32 visible=0,selected=0;
+    WheelhouseIngressPlacementNode *candidate=0;
+    CFG_ID wanted=0;
+    for(U64 i=0;i<count;i++)
+    {
+      WheelhouseIngressPlacementNode *n=nodes+i;
+      if(n->kind!=WHEELHOUSE_PLACEMENT_TILE || !(n->state&WHEELHOUSE_PLACEMENT_VISIBLE)) {continue;}
+      UIShell_WorkspaceId id={0};
+      MemoryCopy(id.v,n->id.other,sizeof(id.v));
+      CFG_ID owner=uishell_workspace_cfg_id_from_id(id);
+      U32 j=0;
+      while(j<b->count && b->owners[j]!=owner) {j++;}
+      if(j==b->count || !n->props || !n->props->has_workspace || !MemoryMatch(n->props->workspace,id.v,sizeof(id.v)) ||
+         !(n->x1>n->x0 && n->y1>n->y0))
+      {fprintf(stderr,"Invalid overview placement at %u\n",b->frame);abort_self(2);}
+      visible++;
+      selected+=!!(n->state&WHEELHOUSE_PLACEMENT_SELECTED);
+      if(!candidate && owner!=ws->root_controlled_split_selected_workspace_id)
+      {
+        candidate=n;
+        wanted=owner;
+      }
+    }
+#if defined(WHEELHOUSE_ACCESSKIT)
+    if(!b->interactive && !b->live && b->frame==120 && getenv("WH_BENCH_INVOKE"))
+    {
+      if(!candidate) {fprintf(stderr,"No visible alternate workspace\n");abort_self(2);}
+      CFG_ID before=ws->root_controlled_split_selected_workspace_id;
+      WheelhouseIngressAutomationId expired=candidate->id;
+      MemorySet(expired.other,0xff,sizeof(expired.other));
+      uishell_accesskit_open_workspace(&expired);
+      if(before!=ws->root_controlled_split_selected_workspace_id) {abort_self(2);}
+      uishell_accesskit_open_workspace(&candidate->id);
+      if(ws->root_controlled_split_selected_workspace_id!=wanted) {abort_self(2);}
+      fprintf(stderr,"Placement stale ignored, visible workspace activated\n");
+    }
+#endif
+    fprintf(stderr,"Placement frame=%u visible=%u selected=%u\n",b->frame,visible,selected);
+  }
+#endif
   B32 pending[111] = {0};
   for(U64 i = 0; i < ws->workspace_surface_entry_count; i += 1)
   {

@@ -253,3 +253,20 @@ In a pair of signed runs with platform sharing and pooled targets enabled, all 4
 The adjustment control had no lift. This is a transfer reduction for continuing motion. It does not establish a frame rate improvement. Active status changes still rebuild the immutable source, including its backdrop. The signed removal runs with platform sharing disabled retained the valid parent at frames 144 and 156. The adapter test compares indexed geometry, pose palette, held bounds and framing through nested movement and status changes in Islands, with and without shared models.
 
 The final signed build with default lift and model settings matched all 48 captures against 1284fd0. Post-startup p95 was 10327 µs before and 10284 µs after. All 23 portable tests and the separate Metal lifetime case passed.
+
+## Workspace targets on projected panels
+
+Previously the Flat path annotated its tile boxes for the Placement Tree. Wall and Globe drew into a single scene box and exposed no workspace tiles. When a tree is requested, the native shell now borrows the same panel matrices that drove the frame and asks Rust for tile bounds in one batch. The shell attaches workspace identity and current selection to invisible, non-interactive boxes. The existing panel handles gestures. No client demand means no extra boxes or projections.
+
+The bounds are screen-aligned envelopes clipped to the viewport. The visibility test samples the centre first and then eight interior points against the same frontmost-panel test used for picking. A thin visible sliver can be missed. Envelopes can overlap or include pixels outside a skewed tile. A selected workspace offscreen has no projected target. The identity remains the workspace in its window. Repeated occurrences still need a separate decision about focus.
+
+Use the signed ordinary panel replay at 48afde7 as the reference. Run from wheelhouse in a fresh directory.
+
+```sh
+python3 tools/prism-overview/verify-panels.py "$before"
+# Rebuild the signed trial
+python3 tools/prism-overview/verify-panels.py "$after" --reference "$before" --placement
+cargo test --locked -p wheelhouse-ffi --features prism --test overview_allocations projected_workspace
+```
+
+All six routes matched their recorded interactions and all 48 full-window images with placement requested. The verifier inspected 720 frames per route for valid fixture IDs, positive bounds and selection counts. On Wall the number of visible tiles went from 21 to 11 to nine through drag and zoom. In three additional launches, Flat, Wall and Globe each ignored an expired workspace ID and opened the intended alternate workspace using the real AccessKit workspace handler. This verifies the application side with synthetic fixtures. It does not exercise VoiceOver, physical keyboard navigation or the external accessibility transport. The two-workspace allocation test counted zero Rust allocations during 1,000 idle and 1,000 rotating projection and placement calls. The separate spatial worlds and summary views still need their own accessible representations.

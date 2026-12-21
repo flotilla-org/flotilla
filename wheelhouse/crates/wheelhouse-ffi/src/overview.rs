@@ -1469,3 +1469,41 @@ pub unsafe extern "C" fn wheelhouse_pick_panel(panels: *const WheelhousePanel, c
     point.cast::<[f32; 2]>().write([x0 + (x1 - x0) * u, y0 + (y1 - y0) * v]);
     index
 }
+
+/// Derive placement annotations in one pass from the displayed panels.
+/// Supply the original frame and its projection. Write one viewport rect
+/// per tile, empty for a hidden occurrence. No pointers survive this call.
+#[cfg(all(target_os = "macos", feature = "prism"))]
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_panel_targets(
+    frame: *const WheelhouseOverviewFrame,
+    projection: *const WheelhouseProjection,
+    panels: *const WheelhousePanel,
+    output: *mut WheelhouseOverviewRect,
+    capacity: usize,
+) -> u32 {
+    use prism_overview::surface::{nearest, target};
+    pure(ptr::null_mut(), || {
+        let Some(owned) = frame.cast::<Owned<WheelhouseOverviewFrame, FrameKeep>>().as_ref() else { return Ok(0) };
+        let Some(projection) = projection.as_ref() else { return Ok(0) };
+        let (tiles, groups, _, clusters) = &owned.keep;
+        if panels.is_null() || output.is_null() || projection.count > groups.len().max(clusters.len()) || capacity < tiles.len() {
+            return Ok(0);
+        }
+        let panels = std::slice::from_raw_parts(panels, projection.count);
+        for (i, tile) in tiles.iter().enumerate() {
+            let index = if projection.uses_clusters != 0 { tile.cluster } else { tile.group };
+            let result = panels.get(index).filter(|p| p.visible != 0).and_then(|p| {
+                let rect = tile.rect;
+                target(&p.clip, p.bounds, [rect.x0 as f32, rect.y0 as f32, rect.x1 as f32, rect.y1 as f32], |at| {
+                    let visible = panels.iter().enumerate().filter(|(_, p)| p.visible != 0).map(|(i, p)| (i, &p.clip));
+                    nearest(visible, at).is_some_and(|(j, _)| j == index)
+                })
+            });
+            let [x0, y0, x1, y1] = result.unwrap_or_default();
+            output.add(i).write(WheelhouseOverviewRect { x0: x0.into(), y0: y0.into(), x1: x1.into(), y1: y1.into() });
+        }
+        Ok(1)
+    })
+    .unwrap_or(0)
+}

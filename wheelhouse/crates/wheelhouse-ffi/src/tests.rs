@@ -2087,6 +2087,23 @@ fn overview_projected_clusters_use_the_drawn_pose_after_frame_release() {
         assert_eq!(project(2), 1);
         let plan = out.assume_init();
         assert_eq!((plan.count, plan.uses_clusters), (2, 1));
+        let mut targets = [WheelhouseOverviewRect { x0: -1., y0: -1., x1: -1., y1: -1. }; 2];
+        assert_eq!((*frame).tile_count, 2);
+        assert_eq!(wheelhouse_panel_targets(frame, &plan, pages.as_ptr(), targets.as_mut_ptr(), 1), 0);
+        assert_eq!(targets[0].x0, -1.);
+        assert_eq!(wheelhouse_panel_targets(frame, &plan, pages.as_ptr(), targets.as_mut_ptr(), 2), 1);
+        for (i, rect) in targets.iter().enumerate() {
+            assert!(0. <= rect.x0 && rect.x0 < rect.x1 && rect.x1 <= 1.);
+            assert!(0. <= rect.y0 && rect.y0 < rect.y1 && rect.y1 <= 1.);
+            let mut point = [0.; 2];
+            let x = (rect.x0 + rect.x1 - 1.) as f32;
+            let y = (1. - rect.y0 - rect.y1) as f32;
+            let index = wheelhouse_pick_panel(pages.as_ptr(), 2, x, y, point.as_mut_ptr());
+            let tile = &*(*frame).tiles.add(i);
+            assert_eq!(index, tile.cluster);
+            let [x, y] = point.map(f64::from);
+            assert!(x >= tile.rect.x0 && x <= tile.rect.x1 && y >= tile.rect.y0 && y <= tile.rect.y1);
+        }
         wheelhouse_overview_frame_free(frame);
         wheelhouse_destroy(h);
         for (i, p) in pages.iter().enumerate() {

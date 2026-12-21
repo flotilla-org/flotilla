@@ -104,9 +104,67 @@ pub fn nearest<'a, T>(patches: impl IntoIterator<Item = (T, &'a [f32; 16])>, at:
     result
 }
 
+/// Visible screen envelope of a patch-local region, in top-left viewport units.
+/// Reject a hidden envelope when none of its interior samples hit this patch.
+pub fn target(clip: &[f32; 16], bounds: [f32; 4], rect: [f32; 4], mut front: impl FnMut([f32; 2]) -> bool) -> Option<[f32; 4]> {
+    let [x, y, r, b] = bounds;
+    let origin = Vec2::new(x, y);
+    let span = Vec2::new(r, b) - origin;
+    let lo = (Vec2::new(rect[0], rect[1]) - origin) / span;
+    let hi = (Vec2::new(rect[2], rect[3]) - origin) / span;
+    if !lo.is_finite() || !hi.is_finite() || span.min_element() <= 0. {
+        return None;
+    }
+    let lo = lo.max(Vec2::ZERO);
+    let hi = hi.min(Vec2::ONE);
+    if !lo.cmplt(hi).all() {
+        return None;
+    }
+    let m = Mat4::from_cols_array(clip);
+    let mut min = Vec2::ONE;
+    let mut max = Vec2::NEG_ONE;
+    for u in [lo.x, hi.x] {
+        for v in [lo.y, hi.y] {
+            let p = m * Vec4::new(u - 0.5, 0.5 - v, 0., 1.);
+            if !p.is_finite() || p.w <= 0. {
+                return None;
+            }
+            let ndc = p.truncate().truncate() / p.w;
+            min = min.min(ndc);
+            max = max.max(ndc);
+        }
+    }
+    min = min.max(Vec2::NEG_ONE);
+    max = max.min(Vec2::ONE);
+    if !min.cmplt(max).all() {
+        return None;
+    }
+    for y in [0.5, 0.15, 0.85] {
+        for x in [0.5, 0.15, 0.85] {
+            let at = min + (max - min) * Vec2::new(x, y);
+            if let Some((uv, _)) = hit(m, at) {
+                if uv.cmpge(lo).all() && uv.cmple(hi).all() && front(at.to_array()) {
+                    return Some([(min.x + 1.) * 0.5, (1. - max.y) * 0.5, (max.x + 1.) * 0.5, (1. - min.y) * 0.5]);
+                }
+            }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn placement_clips_at_viewport_and_rejects_hidden_regions() {
+        let matrix = Mat4::from_translation(Vec3::new(0.75, 0., 0.)).to_cols_array();
+        let page = [0., 0., 100., 100.];
+        assert_eq!(target(&matrix, page, page, |_| true), Some([0.625, 0.25, 1., 0.75]));
+        assert_eq!(target(&matrix, page, page, |_| false), None);
+        assert_eq!(target(&matrix, page, [80., 0., 100., 50.], |_| true), None);
+        assert_eq!(target(&matrix, page, [0., 0., 50., 50.], |_| true), Some([0.625, 0.25, 0.875, 0.5]));
+        assert_eq!(target(&matrix, [0.; 4], page, |_| true), None);
+    }
     #[test]
     fn overlapping_patches_pick_the_nearest_surface_in_either_order() {
         let near = Mat4::IDENTITY.to_cols_array();
