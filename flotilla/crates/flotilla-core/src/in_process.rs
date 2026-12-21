@@ -898,6 +898,9 @@ pub struct InProcessDaemon {
     repository_inspector: RwLock<Option<Arc<dyn RepositoryInspector>>>,
     /// The heads of the charter sources this host's reconciliation reads.
     charter_heads: Arc<flotilla_charter::charter_heads::CharterHeads>,
+    /// The locks this daemon's charter authors (project registration and refresh, and manifest
+    /// reconciliation) share; another daemon in the process holds its own (#4807).
+    charter_authoring: flotilla_charter::charter_store::AuthoringLocks,
     operator_reconciler: RwLock<Option<Arc<dyn OperatorReconciler>>>,
     /// The convoy launches an operator asks the Convoy controller to reconcile now: a launch is
     /// admitted on the engine, not written, so the wake is its name, sent here (#3108).
@@ -1816,6 +1819,7 @@ impl InProcessDaemon {
             )),
             repository_inspector: RwLock::new(None),
             charter_heads: Arc::default(),
+            charter_authoring: Default::default(),
             operator_reconciler: RwLock::new(None),
             convoy_wakes: tokio::sync::broadcast::channel(64).0,
             ssh_host_vessels: std::sync::RwLock::new(None),
@@ -4168,6 +4172,7 @@ impl InProcessDaemon {
             discovered_checkouts: &self.discovered_checkouts,
             clock: &self.clock,
             namespace: &self.provisioning_namespace,
+            authoring: self.charter_authoring.clone(),
             repository_index: RepositoryIndex {
                 lifecycle_reads: self.lifecycle_reads.as_ref(),
                 discovered: &self.discovered_checkouts,
@@ -4189,6 +4194,12 @@ impl InProcessDaemon {
 
     async fn project_register(&self, target: &str) -> Result<flotilla_admission::project_ops::ProjectRegistration, String> {
         self.project_service().project_register(target).await
+    }
+
+    /// The locks this daemon's charter authors share: a manifest reconciler of this daemon takes
+    /// them with its project registration and refresh.
+    pub fn charter_authoring(&self) -> flotilla_charter::charter_store::AuthoringLocks {
+        self.charter_authoring.clone()
     }
 
     fn charter_cache(&self) -> PathBuf {
