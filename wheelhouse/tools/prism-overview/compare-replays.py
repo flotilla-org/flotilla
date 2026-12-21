@@ -15,7 +15,7 @@ def atlas_trace(log):
 def read(root, suites):
     cases = {}
     for suite, count in suites.items():
-        pattern = 'frames.csv' if suite == 'activity' else '*/frames.csv'
+        pattern = 'frames.csv' if suite in ('activity', 'flat') else '*/frames.csv'
         runs = sorted((root / suite).glob(pattern))
         if len(runs) != count:
             raise ValueError(f'{suite} has {len(runs)} runs, expected {count}')
@@ -28,7 +28,12 @@ def read(root, suites):
                 raise ValueError(f'Invalid replay in {folder}')
             # Worker diagnostics can be mid-write when the UI reports an action.
             # Keep the entire action even when it follows a partial stats line.
-            events = re.findall(r'(?:World (?:hit|branch=|label)|Presentation op=).*$', log, re.M)
+            # "World label group" records activation. "World labels frame"
+            # measures asynchronous readiness and can span different ticks.
+            events = re.findall(r'(?:World (?:hit|branch=|label\b)|Presentation op=).*$', log, re.M)
+            startup = re.findall(r'World labels frame=(\d+) mode=(\d+)', log)
+            if startup:
+                print(folder, 'label-only frames', len(startup), 'first/last', startup[0], startup[-1])
             cases[folder.relative_to(root)] = (frames, events, atlas_trace(log))
     return cases
 
@@ -58,13 +63,16 @@ def main():
     parser.add_argument('after', type=Path)
     parser.add_argument('--atlas', action='store_true', help='require per-frame atlas detail parity with Prism tracing enabled')
     selection = parser.add_mutually_exclusive_group()
+    selection.add_argument('--flat', action='store_true', help='compare the fleet flat underlay')
     selection.add_argument('--world', action='store_true', help='compare verify-world alone')
     selection.add_argument('--tree', action='store_true', help='compare verify-tree alone')
     selection.add_argument('--lift', action='store_true', help='compare verify-tree against WH_WORLD_LIFT=1 WH_WORLD_STATS=1')
     selection.add_argument('--spatial', action='store_true', help='compare verify-world and verify-activity together')
     args = parser.parse_args()
     suites = {'world': 5, 'activity': 1} if args.spatial else {'tree': 6, 'world': 5, 'fourth': 13}
-    if args.world:
+    if args.flat:
+        suites = {"flat": 1}
+    elif args.world:
         suites = {"world": 5}
     elif args.tree or args.lift:
         suites = {"tree": 6}
