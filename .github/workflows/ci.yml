@@ -156,6 +156,7 @@ jobs:
           ci/platform-changes/test-classify.sh
           python3 -m unittest discover -s ci/affected -p test_selection.py
           ci/toolchain/test-pin.sh
+          python3 -m pip install -r ci/toolchain/requirements.txt
           python3 -m unittest discover -s ci/toolchain -p test_action.py
       - name: Test the monorepo stage-1 tool
         if: steps.filter.outputs.run == 'true'
