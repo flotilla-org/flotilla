@@ -28,6 +28,7 @@ fn command_action_name(command: &Command) -> &'static str {
         CommandAction::ConvoyUnlink { .. } => "convoy_unlink",
         CommandAction::ConvoyRename { .. } => "convoy_rename",
         CommandAction::ConvoyAbandon { .. } => "convoy_abandon",
+        CommandAction::ConvoyEnd { .. } => "convoy_end",
         CommandAction::ConvoyRebind { .. } => "convoy_rebind",
         CommandAction::ConvoyResume { .. } => "convoy_resume",
         CommandAction::CrewPromise { .. } => "crew_promise",
@@ -49,6 +50,7 @@ fn command_subject(action: &CommandAction) -> String {
         | CommandAction::ConvoyUnlink { namespace, name, .. }
         | CommandAction::ConvoyRename { namespace, name, .. }
         | CommandAction::ConvoyAbandon { namespace, name, .. }
+        | CommandAction::ConvoyEnd { namespace, name, .. }
         | CommandAction::ConvoyRebind { namespace, name, .. }
         | CommandAction::ConvoyResume { namespace, name, .. } => {
             format!("convoy:{}/{}", namespace.as_deref().unwrap_or("default"), name)

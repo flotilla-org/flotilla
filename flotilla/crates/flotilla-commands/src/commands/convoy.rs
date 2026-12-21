@@ -43,6 +43,9 @@ pub enum ConvoyVerb {
     Rename(ConvoyRenameArgs),
     /// Abandon a convoy; its teardown archives any work its checkouts hold
     Abandon(ConvoyAbandonArgs),
+    /// End a convoy as delivered: Landed with disposition `ended`, not Abandoned. An operator's
+    /// end retracts the promises still open; a crew may end its own convoy
+    End(ConvoyEndArgs),
     /// Close a crew's account binding and open a new one; its harness restarts on it and continues its conversation
     Rebind(ConvoyRebindArgs),
     /// Send crew a message; use --reopen to reactivate a settled completion
@@ -84,6 +87,15 @@ pub struct ConvoyAbandonArgs {
     /// Why the convoy is abandoned
     #[arg(long)]
     pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, clap::Args)]
+pub struct ConvoyEndArgs {
+    /// Convoy role or role@project address
+    pub name: String,
+    /// Why the convoy ends; recorded on each promise the end retracts
+    #[arg(long)]
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, clap::Args)]
@@ -445,6 +457,21 @@ impl ConvoyNoun {
                     host: HostResolution::Local,
                 })
             }
+            ConvoyVerb::End(ConvoyEndArgs { name, reason }) => {
+                if self.subject.is_some() {
+                    return Err("convoy end takes its name after `end`".to_string());
+                }
+                Ok(Resolved::NeedsContext {
+                    command: Command {
+                        node_id: None,
+                        provisioning_target: None,
+                        context_repo: None,
+                        action: CommandAction::ConvoyEnd { namespace: None, name, reason },
+                    },
+                    repo: RepoContext::None,
+                    host: HostResolution::Local,
+                })
+            }
             ConvoyVerb::Rebind(ConvoyRebindArgs { name, role, account }) => {
                 if self.subject.is_some() {
                     return Err("convoy rebind takes its name after `rebind`".to_string());
@@ -696,6 +723,12 @@ impl std::fmt::Display for ConvoyNoun {
             }
             ConvoyVerb::Abandon(ConvoyAbandonArgs { name, reason }) => {
                 write!(f, " abandon {} --reason {}", quote_value(name), quote_value(reason))?;
+            }
+            ConvoyVerb::End(ConvoyEndArgs { name, reason }) => {
+                write!(f, " end {}", quote_value(name))?;
+                if let Some(reason) = reason {
+                    write!(f, " --reason {}", quote_value(reason))?;
+                }
             }
             ConvoyVerb::Rebind(ConvoyRebindArgs { name, role, account }) => {
                 write!(f, " rebind {} --role {}", quote_value(name), quote_value(role))?;
@@ -986,6 +1019,24 @@ mod tests {
         }
         let error = parse(&["convoy", "convoy-a", "promise", "template/pr", "keep", "--reason", " "]).resolve().expect_err("empty reason");
         assert_eq!(error, "a promise verdict requires a non-empty --reason");
+    }
+
+    // Behaviour (#4958): `convoy end <convoy>` ends the convoy it names, with the reason given; a
+    // blank reason is none, and a convoy named before the verb is refused.
+    #[test]
+    fn convoy_end_resolves() {
+        for (args, reason) in [
+            (&["convoy", "end", "grill@fleet", "--reason", "done talking"][..], Some("done talking")),
+            (&["convoy", "end", "grill@fleet"][..], None),
+        ] {
+            crate::test_utils::assert_needs_context(
+                parse(args).resolve().expect("resolve"),
+                CommandAction::ConvoyEnd { namespace: None, name: "grill@fleet".into(), reason: reason.map(str::to_owned) },
+                RepoContext::None,
+                HostResolution::Local,
+            );
+        }
+        assert!(parse(&["convoy", "convoy-a", "end", "grill@fleet"]).resolve().is_err());
     }
 
     #[test]

@@ -225,8 +225,12 @@ pub use flotilla_resources::convoy::engine::engine_name;
 
 /// The convoy's address, under its project.
 pub fn address(convoy: &ResourceObject<OldConvoy>) -> Result<Address, String> {
+    // A convoy a role admitted is a launch of the role's standing name, an address; one the role
+    // adopted (#4958) keeps the launch name and address it was admitted under.
     if is_ensured(convoy) {
-        return engine_name(convoy)?.parse().map_err(|error: flotilla_address::Error| error.to_string());
+        if let Ok(address) = engine_name(convoy)?.parse::<Address>() {
+            return Ok(address);
+        }
     }
     let name = &convoy.metadata.name;
     project(convoy)?.child(AddressKind::Convoy, name).map_err(|error| format!("convoy `{name}`: {error}"))
@@ -315,7 +319,7 @@ pub fn declarations(convoy: &ResourceObject<OldConvoy>, status: &ConvoyStatus) -
 
 /// The engine request for an old convoy's admission: its seats, each old
 /// promise owned by its seat under its label, the stock kinds it uses frozen.
-/// Duties are the import's (standing convoys); admission adds none.
+/// Duties hold a standing convoy, or one owing no promise, open ([`holding_duties`]).
 pub fn request(convoy: &ResourceObject<OldConvoy>) -> Result<ConvoyRequest, String> {
     let status = convoy.status.as_ref().ok_or_else(|| format!("convoy `{}` has no status", convoy.metadata.name))?;
     let crews = Crews::of(status);
@@ -353,6 +357,7 @@ pub fn request(convoy: &ResourceObject<OldConvoy>) -> Result<ConvoyRequest, Stri
     let used: BTreeSet<&str> = promises.values().map(|promise: &AdmittedPromise| promise.kind.as_str()).collect();
     let kinds = Catalog::resolve(&stock(), &[]).and_then(|catalog| catalog.freeze(used)).map_err(|error| error.to_string())?;
     let (workflow_ref, admission) = admission(convoy)?;
+    let duties = holding_duties(convoy, &crews, promises.is_empty())?;
     Ok(ConvoyRequest {
         title: convoy.spec.title.clone(),
         started_by: convoy.spec.started_by.as_ref().map(stored_started_by).transpose()?,
@@ -363,7 +368,7 @@ pub fn request(convoy: &ResourceObject<OldConvoy>) -> Result<ConvoyRequest, Stri
         admission,
         project: project(convoy)?,
         promises,
-        duties: standing_duties(convoy, &crews)?,
+        duties,
         seats,
         priority: Priority(0),
         kinds,
@@ -615,11 +620,13 @@ pub fn old_promises(
     out
 }
 
-/// The enduring obligation for each standing agent seat, excluding tool seats.
-/// IDs are assigned once from the frozen admission snapshot. AddSeat does not
-/// rebuild this snapshot or renumber the already stored duties.
-pub fn standing_duties(convoy: &ResourceObject<OldConvoy>, crews: &Crews) -> Result<BTreeMap<DutyId, Duty>, String> {
-    if !is_ensured(convoy) {
+/// The enduring obligation for each agent seat, excluding tool seats, of a
+/// convoy held open until it is ended: a standing convoy, and an ad hoc convoy
+/// that owes no promise (`unpromised`), such as a conversation started with
+/// none (#4958). IDs are assigned once from the frozen admission snapshot.
+/// AddSeat does not rebuild this snapshot or renumber the already stored duties.
+pub fn holding_duties(convoy: &ResourceObject<OldConvoy>, crews: &Crews, unpromised: bool) -> Result<BTreeMap<DutyId, Duty>, String> {
+    if !is_ensured(convoy) && !unpromised {
         return Ok(BTreeMap::new());
     }
     let agents: BTreeSet<_> = convoy
