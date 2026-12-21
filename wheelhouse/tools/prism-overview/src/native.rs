@@ -16,28 +16,7 @@ use std::{
 use wgpu::{hal::api::Metal, Extent3d, Instance, PollType, Texture, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages};
 use world::{HitBox, LensState, Snapshot};
 
-#[repr(C)]
-#[derive(Clone, Copy, Default, PartialEq)]
-pub struct Tile {
-    rect: [f32; 4],
-    group: u64,
-    current: u32,
-    attention: u32,
-    summary_count: u32,
-    label_bottom: f32,
-    cluster: u64,
-    item: u64,
-    status: u32,
-    axes: [f32; 3],
-}
-#[repr(C)]
-#[derive(Clone, Copy, Default, PartialEq)]
-pub struct Branch {
-    id: u64,
-    parent: u64,
-    group: u64,
-    layout: u32,
-}
+pub use wheelhouse_core::overview::spatial::{Branch, Tile};
 const MAX: usize = 512;
 #[derive(Clone)]
 struct Scene {
@@ -47,11 +26,21 @@ struct Scene {
     width: u32,
     height: u32,
     rev: u64,
+    source_revision: u64,
     pose: LensState,
 }
 impl Scene {
     fn new() -> Self {
-        Self { branches: Arc::default(), tiles: [Tile::default(); MAX], len: 0, width: 0, height: 0, rev: 0, pose: LensState::default() }
+        Self {
+            branches: Arc::default(),
+            tiles: [Tile::default(); MAX],
+            len: 0,
+            width: 0,
+            height: 0,
+            rev: 0,
+            source_revision: 0,
+            pose: LensState::default(),
+        }
     }
     fn update(&mut self, tiles: &[Tile], width: u32, height: u32) {
         if self.width != width || self.height != height || self.tiles[..self.len] != *tiles {

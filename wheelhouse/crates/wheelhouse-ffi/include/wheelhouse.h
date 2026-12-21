@@ -2088,6 +2088,23 @@ typedef struct {
   double revenue;
 } WheelhousePlotPoint;
 
+// Read-only spatial records shared with the Prism adapter. Borrowed until
+// the next spatial read on this window or destruction of the core.
+typedef struct {
+  const void *tiles;
+  size_t tile_count;
+  const void *branches;
+  size_t branch_count;
+  uint64_t revision;
+} WheelhouseSpatialInputs;
+
+// A resolved spatial click. At most one of branch and item is set.
+// Both zero means enter the top-level group.
+typedef struct {
+  uint64_t branch;
+  uint64_t item;
+} WheelhouseDestination;
+
 // A node's Container role, kind and status, and a Tool Run's summary, as a
 // delta's node has them.
 typedef struct {
@@ -3870,6 +3887,10 @@ uint32_t wheelhouse_presentation_row(WheelhouseCore *h,
 
 WheelhouseText wheelhouse_presentation_json(WheelhouseCore *h);
 
+uint32_t wheelhouse_presentation_find_caption(WheelhouseCore *h,
+                                              uint64_t id,
+                                              WheelhouseCaption *out);
+
 size_t wheelhouse_presentation_caption(WheelhouseCore *h, size_t i, WheelhouseCaption *out);
 
 WheelhouseText wheelhouse_presentation_name(WheelhouseCore *h, size_t index, uint32_t *selected);
@@ -3880,6 +3901,16 @@ WheelhouseText wheelhouse_presentation_choice(WheelhouseCore *h, size_t level, s
 uint32_t wheelhouse_presentation_style(WheelhouseCore *h, WheelhousePresentationStyle *out);
 
 uint32_t wheelhouse_presentation_point(WheelhouseCore *h, size_t i, WheelhousePlotPoint *out);
+
+uint32_t wheelhouse_spatial_inputs(WheelhouseCore *h, WheelhouseSpatialInputs *out);
+
+uint32_t wheelhouse_spatial_destination(WheelhouseCore *h,
+                                        uint64_t revision,
+                                        uint64_t parent,
+                                        uint64_t group,
+                                        uint64_t cluster,
+                                        uint64_t item,
+                                        WheelhouseDestination *out);
 
 // Open UTF-8 markdown under 4 GiB; free it with wheelhouse_rich_text_free.
 // NULL with an error on invalid input (a NULL pointer with a length, or 4

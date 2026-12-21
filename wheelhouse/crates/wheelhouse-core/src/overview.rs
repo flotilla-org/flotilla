@@ -18,6 +18,7 @@ mod morph;
 pub mod profiles;
 mod scene;
 pub mod scroller;
+pub mod spatial;
 mod views;
 mod window;
 

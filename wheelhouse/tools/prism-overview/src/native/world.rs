@@ -36,6 +36,7 @@ impl HitBox {
     }
 }
 pub(super) struct Snapshot {
+    source_revision: u64,
     pub mode: u32,
     pub camera: Camera,
     aspect: f32,
@@ -117,7 +118,7 @@ impl Stage {
             camera.eye = from.eye.lerp(camera.eye, pose.blend);
             camera.target = from.target.lerp(camera.target, pose.blend);
         }
-        (Snapshot { mode: self.mode, camera, aspect, boxes: self.boxes.clone() }, changed)
+        (Snapshot { source_revision: s.source_revision, mode: self.mode, camera, aspect, boxes: self.boxes.clone() }, changed)
     }
 }
 
@@ -173,9 +174,14 @@ pub unsafe extern "C" fn wh_world_step(
     pose: &LensState,
     branches: *const Branch,
     branch_count: usize,
+    source_revision: u64,
 ) -> i32 {
     if branches.is_null() || branch_count == 0 {
         return -1;
+    }
+    if layer.scene.source_revision != source_revision {
+        layer.scene.source_revision = source_revision;
+        layer.scene.rev += 1;
     }
     let nodes = std::slice::from_raw_parts(branches, branch_count);
     if layer.scene.branches.as_ref() != nodes {
@@ -183,6 +189,11 @@ pub unsafe extern "C" fn wh_world_step(
         layer.scene.rev += 1;
     }
     super::step(layer, tiles, count, width, height, texture, *pose)
+}
+
+#[no_mangle]
+pub extern "C" fn wh_world_current(layer: &Layer, revision: u64, mode: u32) -> bool {
+    layer.displayed.as_ref().is_some_and(|s| s.mode == mode && s.source_revision == revision)
 }
 
 #[repr(C)]

@@ -247,11 +247,7 @@ uishell_overview_end(UIShell_Overview *o)
 internal B32
 wh_world_find(UIShell_SidebarState *s,U64 id,WheelhouseCaption *out)
 {
-  if(id) for(U64 i=0;i<wheelhouse_presentation_caption(s->core,i,out);i++)
-  {
-    if(out->id==id){return 1;}
-  }
-  return 0;
+  return id && wheelhouse_presentation_find_caption(s->core,id,out);
 }
 
 internal void

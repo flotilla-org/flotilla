@@ -1,8 +1,8 @@
 // Spatial overview bridge. See tools/prism-overview/SPATIAL-COMPOSITION.md.
 typedef struct {U32 mode; F32 yaw,pitch,zoom,focus; U64 target,branch,previous; F32 blend;} WH_WorldPose;
-typedef struct {U64 id,parent,group; U32 layout;} WH_Branch;
 typedef struct {U64 group,cluster,item; F32 x,y;} WH_WorldTarget;
-extern int wh_world_step(void *,UIShell_PrismTile *,size_t,U32,U32,void **,WH_WorldPose *,WH_Branch *,size_t);
+extern int wh_world_step(void *,const void *,size_t,U32,U32,void **,WH_WorldPose *,const void *,size_t,U64);
+extern _Bool wh_world_current(void *,U64,U32);
 extern _Bool wh_world_hit(void *,F32,F32,WH_WorldTarget *);
 extern _Bool wh_world_visible(void *,size_t);
 extern int wh_world_label(void *,size_t,WH_WorldTarget *);
@@ -12,6 +12,19 @@ wh_world_group(WheelhouseOverviewFrame *f,U64 id)
 {
   for(U64 i=0;i<f->group_count;i++){if(f->groups[i].group_id==id){return i;}}
   return max_U64;
+}
+
+internal void
+wh_world_activate(UIShell_Overview *o,UIShell_OverviewMove *move,WH_WorldTarget hit,U64 parent)
+{
+  WheelhouseDestination dest={0};
+  U64 index=wh_world_group(o->frame,hit.group);
+  if(index==max_U64 || !wheelhouse_spatial_destination(o->state->core,o->frame->content_version,
+                                                       parent,hit.group,hit.cluster,hit.item,&dest)){return;}
+  if(o->inspector){wh_pick_group(o->state,dest.branch?dest.branch:(dest.item?hit.cluster:hit.group));}
+  else if(dest.branch){wh_world_enter(o->state,dest.branch);}
+  else if(dest.item){move->activates=1;move->activate_item=dest.item;}
+  else {move->zooms=1;move->zoom_group=index;}
 }
 
 // Reserve a single hit rectangle per visible label. Dense projections
@@ -75,55 +88,13 @@ wh_world_ui(UIShell_Overview *o,UI_Box *scene,UIShell_OverviewMove *move,U32 mod
   F32 t=s->world_blend;
   WH_WorldPose pose={mode,s->world_yaw,s->world_pitch,s->world_zoom,s->world_focus,s->world_target,
                      s->world_branch,s->world_previous,t*t*(3-2*t)};
-  UIShell_PrismTile *parts=push_array(a,UIShell_PrismTile,f->tile_count+f->cluster_count);
-  WheelhousePlotPoint *points=push_array(a,WheelhousePlotPoint,f->group_count);
-  U64 *first=push_array(a,U64,f->group_count);
-  U64 total=f->group_count+wheelhouse_presentation_caption(s->core,0,0);
-  WH_Branch *branches=push_array(a,WH_Branch,total);
-  for(U64 i=0;i<f->group_count;i++)
-  {
-    wheelhouse_presentation_point(s->core,i,points+i);
-    U64 id=f->groups[i].group_id;
-    branches[i]=(WH_Branch){id,0,id,points[i].children_layout};
-  }
-  for(U64 i=f->group_count;i<total;i++)
-  {
-    WheelhouseCaption cap={0};
-    wheelhouse_presentation_caption(s->core,i-f->group_count,&cap);
-    if(cap.group>=f->group_count){return 0;}
-    branches[i]=(WH_Branch){cap.id,cap.parent,f->groups[cap.group].group_id,cap.children_layout};
-  }
+  WheelhouseSpatialInputs inputs={0};
+  if(!wheelhouse_spatial_inputs(s->core,&inputs) || inputs.revision!=f->content_version){return 0;}
+  U64 n=inputs.tile_count, total=inputs.branch_count;
   U64 parent=s->world_branch?s->world_branch:s->world_target;
-  U64 n=0;
-  for(U64 i=0;i<f->cluster_count;i++)
-  {
-    const WheelhouseOverviewCluster *c=f->clusters+i;
-    if(c->group>=f->group_count){return 0;}
-    if(!c->cluster){first[c->group]=i;}
-    if(!c->open){parts[n++]=(UIShell_PrismTile){.group=c->group,.cluster=c->cluster_id,.summary_count=c->count,.attention=c->attention,.current=c->current};}
-  }
-  for(U64 i=0;i<f->tile_count;i++)
-  {
-    const WheelhouseOverviewTile *t=f->tiles+i;
-    if(t->group>=f->group_count || first[t->group]+t->cluster>=f->cluster_count){return 0;}
-    U32 status=wh_style_is(t->status,"working") ? 1 : wh_style_is(t->status,"failed") ? 2 : wh_style_is(t->status,"waiting") ? 3 : 0;
-    parts[n++]=(UIShell_PrismTile){.group=t->group,.cluster=f->clusters[first[t->group]+t->cluster].cluster_id,
-      .item=t->item_id,.status=status,.current=t->current,.attention=t->attention};
-  }
-  if(!n || n>512){return 0;}
-  for(U64 i=0;i<n;i++)
-  {
-    UIShell_PrismTile *t=parts+i;
-    const WheelhouseOverviewGroup *g=f->groups+t->group;
-    WheelhousePlotPoint p=points[t->group];
-    t->axes[0]=isfinite(p.x)?p.x:-1;
-    t->axes[1]=isfinite(p.y)?p.y:-1;
-    t->axes[2]=o->style.axis_z.len ? (isfinite(p.z)?p.z:-1) : 0;
-    t->group=g->group_id;
-  }
   void *raw=0;
   F32 scale=Min(1.f,2048.f/Max(dim.x,dim.y));
-  int result=wh_world_step(s->prism,parts,n,dim.x*scale,dim.y*scale,&raw,&pose,branches,total);
+  int result=wh_world_step(s->prism,inputs.tiles,n,dim.x*scale,dim.y*scale,&raw,&pose,inputs.branches,total,inputs.revision);
   if(result<0){return 0;}
   if(result>=2)
   {
@@ -148,10 +119,12 @@ wh_world_ui(UIShell_Overview *o,UI_Box *scene,UIShell_OverviewMove *move,U32 mod
     uishell_overview_text(a,o->style.axis_x),uishell_overview_text(a,o->style.axis_y),depth);
   Vec2F32 mouse=sub_2f32(ui_mouse(),o->region.p0);
   WH_WorldTarget hover={0};
-  B32 hit=wh_world_hit(s->prism,mouse.x/dim.x,mouse.y/dim.y,&hover);
+  // The worker may still be displaying the previous membership or lens.
+  B32 current=wh_world_current(s->prism,inputs.revision,mode);
+  B32 hit=current && wh_world_hit(s->prism,mouse.x/dim.x,mouse.y/dim.y,&hover);
   Rng2F32 *used=push_array(a,Rng2F32,total+n);
   U64 labels=0;
-  for(U64 i=0;;i++)
+  for(U64 i=0;current;i++)
   {
     WH_WorldTarget t={0};
     int ok=wh_world_label(s->prism,i,&t);
@@ -183,13 +156,11 @@ wh_world_ui(UIShell_Overview *o,UI_Box *scene,UIShell_OverviewMove *move,U32 mod
     UI_Signal label={0};
     UI_TextAlignment(UI_TextAlign_Center) UI_CornerRadius(5)
       label=ui_buttonf("%S###world_%I64u_%I64u_%I64u",text,t.group,t.cluster,t.item);
-    if(ui_clicked(label))
+    if(ui_pressed(label)){s->world_press_revision=inputs.revision;}
+    if(ui_clicked(label) && s->world_press_revision==inputs.revision)
     {
       if(s->prism_trace){fprintf(stderr,"World label group=%llu cluster=%llu item=%llu\n",t.group,t.cluster,t.item);}
-      if(o->inspector){wh_pick_group(s,t.cluster?t.cluster:t.group);}
-      else if(t.item){move->activates=1;move->activate_item=t.item;}
-      else if(t.cluster){wh_world_enter(s,t.cluster);}
-      else {move->zooms=1;move->zoom_group=index;}
+      wh_world_activate(o,move,t,fitted?parent:0);
     }
   }
   if(hit && !fitted)
@@ -197,10 +168,12 @@ wh_world_ui(UIShell_Overview *o,UI_Box *scene,UIShell_OverviewMove *move,U32 mod
     U64 i=wh_world_group(f,hover.group);
     if(i!=max_U64)
     {
+      WheelhousePlotPoint point={0};
+      wheelhouse_presentation_point(s->core,i,&point);
       ui_set_next_rect(r2f32p(16,dim.y-48,dim.x-12,dim.y-12));
       ui_labelf("%S   ·   %S  %S   ·   %S  %S   ·   %I64u items",
-        uishell_overview_text(a,f->groups[i].heading),uishell_overview_text(a,o->style.axis_x),wh_measure(a,points[i].x),
-        uishell_overview_text(a,o->style.axis_y),wh_measure(a,points[i].y),(U64)f->groups[i].count);
+        uishell_overview_text(a,f->groups[i].heading),uishell_overview_text(a,o->style.axis_x),wh_measure(a,point.x),
+        uishell_overview_text(a,o->style.axis_y),wh_measure(a,point.y),(U64)f->groups[i].count);
     }
   }
   else if(hit && hover.item)
@@ -216,7 +189,14 @@ wh_world_ui(UIShell_Overview *o,UI_Box *scene,UIShell_OverviewMove *move,U32 mod
     if(evt->kind==UI_EventKind_Magnify && contains_2f32(o->region,evt->pos))
     {s->world_zoom=Clamp(.45f,s->world_zoom*uishell_overview_scale_from_event(evt),4.f);ui_eat_event(evt);rd_request_frame();}
   UI_Signal sig=ui_signal_from_box(scene);
-  if(ui_pressed(sig)){s->lens_drag=v2f32(s->world_yaw,s->world_pitch);s->overview_dragged=0;}
+  if(ui_pressed(sig))
+  {
+    s->lens_drag=v2f32(s->world_yaw,s->world_pitch);
+    s->overview_dragged=0;
+    s->world_press_revision=inputs.revision;
+    s->world_press_parent=parent;
+    s->world_press_mode=current?mode:0;
+  }
   if(ui_dragging(sig))
   {
     Vec2F32 delta=ui_drag_delta();
@@ -230,35 +210,13 @@ wh_world_ui(UIShell_Overview *o,UI_Box *scene,UIShell_OverviewMove *move,U32 mod
   }
   F32 scroll=sig.scroll_px.y+sig.scroll.y*30.f;
   if(scroll!=0){s->world_zoom=Clamp(.45f,s->world_zoom*exp(-scroll*.004),4.f);rd_request_frame();}
-  if(ui_clicked(sig) && !s->overview_dragged && hit)
+  // During a flight the marker can cross the pointer between press and release.
+  // Pick the displayed release pose only while the same scene and scope are active.
+  if(ui_clicked(sig) && !s->overview_dragged && hit && s->world_press_revision==inputs.revision &&
+     s->world_press_parent==parent && s->world_press_mode==mode)
   {
-    U64 index=wh_world_group(f,hover.group);
     if(s->prism_trace){fprintf(stderr,"World hit group=%llu cluster=%llu item=%llu\n",hover.group,hover.cluster,hover.item);}
-    if(index!=max_U64)
-    {
-      // A ray can land on a leaf several levels below the focus.
-      // Enter exactly the child that owns it, matching a click on its label.
-      U64 child=0;
-      if(fitted && index==f->group)
-      {
-        U64 cursor=hover.cluster;
-        WheelhouseCaption cap={0};
-        while(cursor && cursor!=parent && wh_world_find(s,cursor,&cap))
-        {
-          if(cap.parent==parent){child=cursor;break;}
-          cursor=cap.parent;
-        }
-        if(!child && hover.cluster!=parent && (s->world_branch || hover.cluster)){return 1;}
-      }
-      if(o->inspector){wh_pick_group(s,child?child:hover.group);}
-      else if(!fitted || index!=f->group){move->zooms=1;move->zoom_group=index;}
-      else if(child){wh_world_enter(s,child);}
-      else if(hover.item)
-      {
-        for(U64 i=0;i<f->tile_count;i++)if(f->tiles[i].group==index && f->tiles[i].item_id==hover.item && f->clusters[first[index]+f->tiles[i].cluster].cluster_id==parent)
-        {move->activates=1;move->activate_item=hover.item;break;}
-      }
-    }
+    wh_world_activate(o,move,hover,fitted?parent:0);
   }
   return 1;
 }

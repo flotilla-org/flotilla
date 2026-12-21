@@ -128,7 +128,7 @@ pub(super) struct Tree {
     nodes: Vec<Node>,
     pub(super) metrics: Vec<Metrics>,
 }
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Metrics {
     pub children_layout: Option<Arrangement>,
     pub spend: Option<f64>,
@@ -216,7 +216,7 @@ impl Tree {
                 let entity = EntityRef::new("presentation", format!("{field:?}"), format!("{parent_id}/{:?}", g.key));
                 let id = subject_id(&entity);
                 let group = if depth == 0 {
-                    let val = |i: usize| g.aggregates.get(i).and_then(|v| v.clone().number());
+                    let val = |i: usize| g.aggregates.get(i).and_then(|v| (*v).number());
                     let spend = val(2);
                     let revenue = if field == Field::Project { val(3) } else { None };
                     let prs = val(4);

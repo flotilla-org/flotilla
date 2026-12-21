@@ -716,7 +716,7 @@ impl OverviewWindow {
         } else {
             (grouped_layout(&self.items, self.current, &self.collapsed, self.grouping), None)
         };
-        self.metrics = tree.as_mut().map(|t| std::mem::take(&mut t.metrics)).unwrap_or_default();
+        let metrics = tree.as_mut().map(|t| std::mem::take(&mut t.metrics)).unwrap_or_default();
         // Opening moves nothing, so the scene with the current cluster open
         // places every cell where it ends up.
         let current = layout.clusters().find(|(_, _, cluster)| cluster.current).map(|(g, c, _)| (g, c));
@@ -732,7 +732,7 @@ impl OverviewWindow {
             layout.open(&self.items, g, c, self.current);
         }
         self.choose_views(&mut layout, &placed, camera);
-        if layout != self.layout {
+        if layout != self.layout || self.metrics != metrics {
             self.content_version += 1;
         }
         self.opened = layout
@@ -741,6 +741,7 @@ impl OverviewWindow {
             .map(|(g, _, cluster)| (layout.groups[g].key.clone(), cluster.key.clone()))
             .collect();
         self.chosen_for = (camera, self.region_width);
+        self.metrics = metrics;
         self.layout = layout;
         self.scene = match &mut tree {
             Some(t) => t.place(&self.layout, self.options, &mut self.captions),

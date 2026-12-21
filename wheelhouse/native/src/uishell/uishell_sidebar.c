@@ -403,6 +403,8 @@ struct UIShell_SidebarState
   Vec2F32 lens_drag;
   B32 prism_disabled, prism_trace;
   U64 prism_pending_since;
+  U64 world_press_revision, world_press_parent;
+  U32 world_press_mode;
 #endif
   F64 overview_clock_ms;
   U64 overview_clock_frame;

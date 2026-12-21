@@ -16,7 +16,7 @@ pub(crate) mod fleet;
 use super::*;
 use binnacle_core::Key;
 use binnacle_group::items::ItemSource;
-use wheelhouse_core::overview::document::Arrangement;
+use wheelhouse_core::overview::spatial::child_layout;
 use wheelhouse_core::overview::{entries, Camera, Facet, GridPacking, Grouping, ItemView, OverviewMode, SceneRect, Subject, ViewMode};
 use wheelhouse_core::subject_source::subject_kind;
 
@@ -729,7 +729,7 @@ pub unsafe extern "C" fn wheelhouse_overview_set_detail(
     .is_some() as u32
 }
 
-use wheelhouse_core::overview::document::{Book, Field};
+use wheelhouse_core::overview::document::{Book, Caption, Field};
 
 #[repr(C)]
 pub struct WheelhousePresentationRow {
@@ -737,15 +737,6 @@ pub struct WheelhousePresentationRow {
     pub profile: Text,
     pub count: usize,
     pub edited: u32,
-}
-fn child_layout(profile: Option<Arrangement>) -> u32 {
-    match profile {
-        Some(Arrangement::Strip) => 1,
-        Some(Arrangement::Globe) => 3,
-        Some(Arrangement::Wall) => 4,
-        Some(Arrangement::Rows | Arrangement::Table) => 2,
-        _ => 0,
-    }
 }
 #[repr(C)]
 pub struct WheelhouseCaption {
@@ -890,21 +881,37 @@ pub unsafe extern "C" fn wheelhouse_presentation_json(h: *mut WheelhouseCore) ->
     run(h, std::ptr::null_mut(), |h| Ok(Text::borrowed(h.presentation_book.as_ref().map(Book::encoded).unwrap_or(""))))
         .unwrap_or(Text::borrowed(""))
 }
+fn caption_view(c: &Caption) -> WheelhouseCaption {
+    WheelhouseCaption {
+        parent: c.parent,
+        children_layout: child_layout(c.children_layout),
+        id: c.id,
+        depth: c.depth,
+        path: Text::borrowed(&c.path),
+        text: Text::borrowed(&c.text),
+        rect: c.rect.into(),
+        group: c.group,
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_presentation_find_caption(h: *mut WheelhouseCore, id: u64, out: *mut WheelhouseCaption) -> u32 {
+    run(h, std::ptr::null_mut(), |h| {
+        let Some(c) = h.overview.captions().iter().find(|c| c.id == id) else {
+            return Ok(0);
+        };
+        *out.as_mut().ok_or("null caption")? = caption_view(c);
+        Ok(1)
+    })
+    .unwrap_or(0)
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_presentation_caption(h: *mut WheelhouseCore, i: usize, out: *mut WheelhouseCaption) -> usize {
     run(h, std::ptr::null_mut(), |h| {
         let labels = h.overview.captions();
         if let (Some(c), Some(out)) = (labels.get(i), out.as_mut()) {
-            *out = WheelhouseCaption {
-                parent: c.parent,
-                children_layout: child_layout(c.children_layout),
-                id: c.id,
-                depth: c.depth,
-                path: Text::borrowed(&c.path),
-                text: Text::borrowed(&c.text),
-                rect: c.rect.into(),
-                group: c.group,
-            };
+            *out = caption_view(c);
         }
         Ok(labels.len())
     })
@@ -1042,6 +1049,71 @@ pub unsafe extern "C" fn wheelhouse_presentation_point(h: *mut WheelhouseCore, i
             spend: m.spend.unwrap_or(f64::NAN),
             prs: m.prs.unwrap_or(f64::NAN),
             revenue: m.revenue.unwrap_or(f64::NAN),
+        };
+        Ok(1)
+    })
+    .unwrap_or(0)
+}
+
+/// Read-only spatial records shared with the Prism adapter. Borrowed until
+/// the next spatial read on this window or destruction of the core.
+#[repr(C)]
+pub struct WheelhouseSpatialInputs {
+    pub tiles: *const std::ffi::c_void,
+    pub tile_count: usize,
+    pub branches: *const std::ffi::c_void,
+    pub branch_count: usize,
+    pub revision: u64,
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_spatial_inputs(h: *mut WheelhouseCore, out: *mut WheelhouseSpatialInputs) -> u32 {
+    run(h, std::ptr::null_mut(), |h| {
+        let inputs = &mut h.spatial_inputs;
+        inputs.refresh(&h.overview, !h.resolved_presentation.axis_z.is_empty());
+        *out.as_mut().ok_or("null spatial inputs")? = WheelhouseSpatialInputs {
+            tiles: inputs.tiles().as_ptr().cast(),
+            tile_count: inputs.tiles().len(),
+            branches: inputs.branches().as_ptr().cast(),
+            branch_count: inputs.branches().len(),
+            revision: h.overview.content_version(),
+        };
+        Ok(1)
+    })
+    .unwrap_or(0)
+}
+
+/// A resolved spatial click. At most one of branch and item is set.
+/// Both zero means enter the top-level group.
+#[repr(C)]
+#[derive(Default)]
+pub struct WheelhouseDestination {
+    pub branch: u64,
+    pub item: u64,
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_spatial_destination(
+    h: *mut WheelhouseCore,
+    revision: u64,
+    parent: u64,
+    group: u64,
+    cluster: u64,
+    item: u64,
+    out: *mut WheelhouseDestination,
+) -> u32 {
+    use wheelhouse_core::overview::spatial::Destination;
+    run(h, std::ptr::null_mut(), |h| {
+        if revision != h.overview.content_version() {
+            return Ok(0);
+        }
+        let Some(destination) = h.spatial_inputs.destination(revision, parent, group, cluster, item) else {
+            return Ok(0);
+        };
+        *out.as_mut().ok_or("null destination")? = match destination {
+            Destination::Group(_) => WheelhouseDestination::default(),
+            Destination::Branch(branch) => WheelhouseDestination { branch, item: 0 },
+            Destination::Item(item) => WheelhouseDestination { branch: 0, item },
         };
         Ok(1)
     })
