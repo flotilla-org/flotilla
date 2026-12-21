@@ -345,6 +345,42 @@ startup. It does not measure compositor presentation. A diagnostic retry
 found a native trace interleaved inside a Rust number. The pose record
 now goes to stderr in one write.
 
+### Source ticks and late readers
+
+The opt-in signed replay at bbbb4f0 gives one branch transition a
+60 Hz clock. For each tick the host advances the eased branch motion
+before updating either window. Matching views sample that pose with
+their own cameras and pick maps. A navigation request takes effect on
+the next tick. Only the latest matching transition is shared. Ordinary
+windows and unrelated transitions keep their local navigation.
+
+Run from Wheelhouse with a fresh output directory for each comparison.
+Append `--audit` with the same rate and pressure options to recheck logs.
+
+```sh
+python3 -B tools/prism-overview/verify-linked.py "$out/rates" --primary-hz 30 --source-hz 15
+python3 -B tools/prism-overview/verify-linked.py "$out/pressure" --source-hz 15 --pressure
+```
+
+The arm64 Metal runs used signed executable `ed99bd8b0c0d`. The 30/15 Hz
+run used bridge `ab970712ea35`. Across 38 moving ticks the windows drew
+18 and 10 times, meeting every scheduled deadline. On 20 ticks neither
+was due. Both still sampled the expected pose on their next draw.
+
+With bridge `6fe09a8b732b` and rates 60/15 Hz, a synthetic reader kept
+all six real primary textures across the CPU to resident switch. From
+tick 158 it accumulated leases, then released them at 178. The primary
+kept its previous frame through 14 retries. The peer advanced through
+blends 0.030, 0.232 and 0.531. The primary resumed at 0.684 without
+replaying the backlog. Each run matched 16 settled navigation captures
+and 16 recovery captures against independent controls.
+
+The schedule measures render eligibility. Host receipt includes queueing
+and polling. Neither establishes when the compositor showed the frame.
+This covers one active branch under a scripted clock. Still exercise
+independent live sources, real device loss and presentation timestamps
+before changing defaults.
+
 ### Worker loss during a press
 
 The [signed worker replay](../../tools/prism-overview/verify-worker.py)
