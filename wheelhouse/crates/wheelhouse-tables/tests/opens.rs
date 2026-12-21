@@ -168,9 +168,9 @@ fn an_ended_feeders_conversation_is_unavailable_and_the_primary_falls_back() {
     assert_eq!(opened(&mut fleet, workspace), (vec!["primary".to_owned()], binding()));
 }
 
-/// A convoy's slot of member `name`, the session in role `role`.
-fn member(name: &str, role: &str) -> String {
-    format!("host-feta-convoy-c1-role-{role}-session-{name}")
+/// A convoy's slot of its member in role `role`, whichever launch fills it.
+fn member(role: &str) -> String {
+    format!("host-feta-convoy-c1-role-{role}")
 }
 
 /// What `workspace`'s slot `key` opens now.
@@ -189,11 +189,11 @@ fn a_convoy_opens_each_member_as_opening_it_directly_does() {
     let convoy = fleet.entity("convoy", "project:wheelhouse/convoy:c1");
     let workspace = open(&mut fleet, &convoy);
     let slots: Vec<String> = fleet.sidebar.slots(workspace).unwrap().into_iter().map(|slot| slot.key).collect();
-    assert_eq!(slots, [member("s1", "coder"), member("s2", "reviewer")], "the members, and no primary of the convoy's");
-    assert_eq!(opens(&mut fleet, workspace, &member("s2", "reviewer")), conversing());
-    assert_eq!(opens(&mut fleet, workspace, &member("s1", "coder")), binding());
+    assert_eq!(slots, [member("coder"), member("reviewer")], "the members, and no primary of the convoy's");
+    assert_eq!(opens(&mut fleet, workspace, &member("reviewer")), conversing());
+    assert_eq!(opens(&mut fleet, workspace, &member("coder")), binding());
     fleet.sidebar.set_direct_attach(false);
-    assert_eq!(opens(&mut fleet, workspace, &member("s1", "coder")), attaching(&session_address("s1", "c1", "coder")));
+    assert_eq!(opens(&mut fleet, workspace, &member("coder")), attaching(&session_address("s1", "c1", "coder")));
     // Opened directly, each opens the same. The helper's workspace takes
     // the convoy's place.
     fleet.sidebar.set_direct_attach(true);
@@ -214,7 +214,7 @@ fn a_convoys_member_opens_as_agent_opens_as_says_and_switches_in_place() {
     fleet.rows("process", vec![feeder("p1", "s1", "Realised")]);
     let convoy = fleet.entity("convoy", "project:wheelhouse/convoy:c1");
     let workspace = open(&mut fleet, &convoy);
-    let coder = member("s1", "coder");
+    let coder = member("coder");
     fleet.sidebar.set_agent_opens_as(AgentOpensAs::Terminal);
     assert_eq!(opens(&mut fleet, workspace, &coder), binding());
     fleet.sidebar.set_agent_opens_as(AgentOpensAs::Conversation);
@@ -237,9 +237,54 @@ fn a_convoys_members_come_and_go_with_their_sessions() {
     let convoy = fleet.entity("convoy", "project:wheelhouse/convoy:c1");
     let patches = fleet.rows("agent_session", vec![session("s2", "c1", "reviewer", "Live")]);
     let slots = |patches: &[MetadataPatch]| published(patches, &convoy, "layout.slots");
-    assert_eq!(slots(&patches), Some(MetadataValue::StringList(vec![member("s1", "coder"), member("s2", "reviewer")])));
+    assert_eq!(slots(&patches), Some(MetadataValue::StringList(vec![member("coder"), member("reviewer")])));
     fleet.send("agent_session", json!({"type": "delete", "key": ["feta", "s2"]}));
     let workspace = open(&mut fleet, &convoy);
     let keys: Vec<String> = fleet.sidebar.slots(workspace).unwrap().into_iter().map(|slot| slot.key).collect();
-    assert_eq!(keys, [member("s1", "coder")]);
+    assert_eq!(keys, [member("coder")]);
+}
+
+/// A relaunch fills its seat with a new session (flotilla#4957), named for
+/// its vessel launch: the convoy keeps its one workspace, whose slot for
+/// the seat moves to the new launch's surface, and the ended launch is no
+/// slot of its own (flotilla#4962).
+#[test]
+fn a_relaunch_moves_its_seats_slot_to_the_new_launch_in_the_same_workspace() {
+    let mut fleet = crewed();
+    fleet.rows("terminal_session", vec![terminal("t1", "s1", "Realised")]);
+    let convoy = fleet.entity("convoy", "project:wheelhouse/convoy:c1");
+    let workspace = open(&mut fleet, &convoy);
+    let coder = member("coder");
+    assert_eq!(opens(&mut fleet, workspace, &coder), binding());
+
+    // The roll: the first launch ends, and a feeder crew comes up on the
+    // work's next vessel launch.
+    let relaunched = "host:feta/convoy:c1/role:coder/session:w2%231";
+    fleet.upsert("agent_session", json!(["feta", "s1"]), session("s1", "c1", "coder", "Ended"));
+    fleet.upsert("terminal_session", json!(["feta", "t1"]), terminal("t1", "s1", "Ended"));
+    let mut second = session("w2#1", "c1", "coder", "Live");
+    second["address"] = json!(relaunched);
+    fleet.upsert("agent_session", json!(["feta", "w2#1"]), second);
+    fleet.upsert("process", json!(["feta", "p2"]), feeder("p2", "w2#1", "Realised"));
+
+    let keys: Vec<String> = fleet.sidebar.slots(workspace).unwrap().into_iter().map(|slot| slot.key).collect();
+    assert_eq!(keys, std::slice::from_ref(&coder), "one slot for the seat, none for the ended launch");
+    assert_eq!(opens(&mut fleet, workspace, &coder), conversing(), "the seat shows the new launch's Agent View");
+    let effects = fleet.sidebar.dispatch(Action::Activate { entity: convoy.clone() }).unwrap();
+    assert!(!effects.iter().any(|effect| matches!(effect, HostEffect::Materialize { .. })), "no second workspace: {effects:?}");
+}
+
+/// While a relaunch overlaps the launch it replaces, the seat shows the
+/// later launch.
+#[test]
+fn a_seat_shows_its_latest_launch_while_both_run() {
+    let mut fleet = crewed();
+    fleet.rows("agent_session", vec![session("s1#1", "c1", "coder", "Live"), session("s1#2", "c1", "coder", "Live")]);
+    fleet.rows("terminal_session", vec![terminal("t1", "s1#1", "Realised")]);
+    fleet.rows("process", vec![feeder("p2", "s1#2", "Realised")]);
+    let convoy = fleet.entity("convoy", "project:wheelhouse/convoy:c1");
+    let workspace = open(&mut fleet, &convoy);
+    let keys: Vec<String> = fleet.sidebar.slots(workspace).unwrap().into_iter().map(|slot| slot.key).collect();
+    assert_eq!(keys, [member("coder")]);
+    assert_eq!(opens(&mut fleet, workspace, &member("coder")), conversing());
 }

@@ -1621,11 +1621,16 @@ async fn a_rows_read_with_no_namespace_holds_every_table_s_rows() {
 }
 
 /// Asserts that the card of `source`'s row keyed `key` is captioned `caption`: its first
-/// `caption` field holds that text.
+/// `caption` field with a value holds that text, as a card reads it (a convoy's title, else its
+/// role).
 fn assert_caption(source: &DescribedSource, key: &[Wire], caption: &str) {
     let row = source.row_key(key).unwrap_or_else(|| panic!("{key:?}"));
-    let field = source.schema().unwrap().role_fields("caption").next().expect("a caption field");
-    let cell = source.cell(row, source.column_key(&field.name).unwrap());
+    let schema = source.schema().unwrap();
+    let (field, cell) = schema
+        .role_fields("caption")
+        .map(|field| (field, source.cell(row, source.column_key(&field.name).unwrap())))
+        .find(|(field, cell)| cell.is_some_and(|cell| *cell != binnacle_described::typed(field, &Wire::Null)))
+        .unwrap_or_else(|| panic!("{} row {key:?} has no caption", source.table()));
     assert_eq!(cell, Some(&binnacle_described::typed(field, &Wire::Text(caption.into()))), "{}", source.table());
 }
 

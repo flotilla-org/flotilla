@@ -41,7 +41,8 @@ pub fn description(table: &str) -> Json {
             "subject": {"kind": "project", "field": "address"},
         }),
         "convoys" => json!({
-            "fields": [field("resource.home", &[]), field("metadata.name", &[]), field("spec.project_ref", &[]), field("spec.role", &["caption"]), field("status.phase", &["state"]),
+            "fields": [field("resource.home", &[]), field("metadata.name", &[]), field("spec.project_ref", &[]), field("spec.title", &["caption"]), field("spec.role", &["caption"]),
+                field("status.phase", &["state"]),
                 field("status.message", &["badge"]), field("address", &[])],
             "primaryKey": ["metadata.name"],
             "subject": {"kind": "convoy", "field": "address"},
@@ -109,7 +110,7 @@ pub fn project(name: &str, display: &str) -> Json {
 }
 
 pub fn convoy(name: &str, project: &str, role: &str, phase: &str) -> Json {
-    json!({"resource.home": "feta", "metadata.name": name, "spec.project_ref": project, "spec.role": role, "status.phase": phase,
+    json!({"resource.home": "feta", "metadata.name": name, "spec.project_ref": project, "spec.title": null, "spec.role": role, "status.phase": phase,
         "address": format!("project:{project}/convoy:{name}")})
 }
 

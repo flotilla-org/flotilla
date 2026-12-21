@@ -47,6 +47,9 @@ WH_VIEW_UI_FUNCTION_DEF(placeholder);
 WH_VIEW_UI_FUNCTION_DEF(watch);
 WH_VIEW_UI_FUNCTION_DEF(getting_started);
 WH_VIEW_UI_FUNCTION_DEF(pending);
+WH_VIEW_UI_FUNCTION_DEF(picker);
+// What + opens: a workspace whose one View is the picker (uishell_picker.c).
+internal CFG_Node *uishell_picker_open(CFG_Node *window, String8 group, String8 project);
 WH_SLOT_PLACEHOLDER_FUNCTION_DEF(terminal);
 EV_EXPAND_RULE_INFO_FUNCTION_DEF(shell_text);
 EV_EXPAND_RULE_INFO_FUNCTION_DEF(bitmap);
@@ -60,6 +63,22 @@ struct UIShell_PendingViewState
 {
   Arena *deferred_cmd_arena;
   UIShell_CmdList deferred_cmds;
+};
+
+// The picker's fields, and the choices its workflow entries open with.
+typedef struct UIShell_PickerViewState UIShell_PickerViewState;
+struct UIShell_PickerViewState
+{
+  B32 initialized;
+  U64 entry;
+  // UIShell_PickerField_*.
+  U8 text[5][1024];
+  U64 size[5];
+  TxtPt cursor[5], mark[5];
+  U8 refusal[256];
+  U64 refusal_size;
+  U8 project[256];                  // where a workflow starts, asked once: it allocates
+  U64 project_size;
 };
 
 #endif // UISHELL_VIEWS_H

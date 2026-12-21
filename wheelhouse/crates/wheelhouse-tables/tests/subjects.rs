@@ -64,6 +64,25 @@ fn a_convoy_shows_only_its_running_sessions() {
     assert_eq!(fleet.tree(), convoy_tree());
 }
 
+/// A convoy's row is captioned by its title once it has one, and a rename
+/// (`convoy.rename`, flotilla#4959) changes the row in place; with no title
+/// it is its role's.
+#[test]
+fn a_rename_recaptions_the_convoys_row() {
+    let mut fleet = crewed();
+    let titled = |title: Option<&str>| {
+        let mut row = convoy("c1", "wheelhouse", "coder", "Active");
+        row["spec.title"] = json!(title);
+        row
+    };
+    fleet.upsert("convoys", json!(["c1"]), titled(Some("Picker redesign chat")));
+    assert_eq!(fleet.tree(), tree(&[(0, "project", "Wheelhouse"), (1, "convoy", "Picker redesign chat"), (2, "session", "coder")]));
+    fleet.upsert("convoys", json!(["c1"]), titled(Some("Wheelhouse picker")));
+    assert_eq!(fleet.tree(), tree(&[(0, "project", "Wheelhouse"), (1, "convoy", "Wheelhouse picker"), (2, "session", "coder")]));
+    fleet.upsert("convoys", json!(["c1"]), titled(None));
+    assert_eq!(fleet.tree(), crewed_tree());
+}
+
 #[test]
 fn a_card_is_captioned_and_badged_from_its_row() {
     let fleet = crewed();
