@@ -105,8 +105,6 @@ impl Drop for HostDir {
 /// What a restart rebuilds the daemon from.
 struct Composition {
     host: HostName,
-    /// The fleet `daemon.toml` names.
-    fleet: String,
     clock: Arc<dyn Clock>,
     resync: Duration,
     forges: Option<ForgeTransport>,
@@ -203,7 +201,6 @@ impl TestDaemon {
         let daemon_config: DaemonConfig = config.load_daemon_config().expect("daemon config");
         let composition = Composition {
             host: HostName::new(daemon_config.host_name.as_deref().expect("a host name")),
-            fleet: daemon_config.fleet().expect("a fleet").to_owned(),
             // The wall clock as the runtime measures it: the test's virtual time.
             clock: Arc::new(SystemClock),
             resync,
@@ -453,11 +450,6 @@ impl TestDaemon {
     /// The home this daemon is: its node id, as another home names it.
     pub fn home(&self) -> String {
         self.daemon.node_id().to_string()
-    }
-
-    /// The fleet this daemon's `daemon.toml` names.
-    pub fn fleet(&self) -> &str {
-        &self.composition.fleet
     }
 
     /// How this daemon names `home` to a person.

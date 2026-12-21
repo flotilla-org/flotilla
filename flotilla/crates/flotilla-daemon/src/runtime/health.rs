@@ -30,8 +30,6 @@ use crate::{
 };
 
 const FLEET_DESIGNATION_CONDITION_TYPE: &str = "Message/FleetDesignation";
-/// Present while this host's charter names another fleet than its `daemon.toml` (#4980).
-const FLEET_CONDITION_TYPE: &str = "Fleet";
 
 #[derive(Debug, Clone)]
 pub(super) struct DaemonHealthIdentity {
@@ -168,33 +166,6 @@ impl RuntimeHealth {
             }
             None => {
                 failures.remove(FLEET_DESIGNATION_CONDITION_TYPE);
-            }
-        }
-    }
-
-    /// Names the charter's fleet refused for not being this host's, or clears the refusal.
-    pub(super) fn report_fleet_refusal(&self, refusal: Option<String>) {
-        let mut failures = self.failures.lock().expect("runtime health lock poisoned");
-        match refusal {
-            Some(message) => {
-                if failures.get(FLEET_CONDITION_TYPE).is_some_and(|existing| existing.message == message) {
-                    return;
-                }
-                failures.insert(
-                    FLEET_CONDITION_TYPE.to_string(),
-                    HostCondition::builder()
-                        .condition_type(FLEET_CONDITION_TYPE)
-                        .value(ConditionValue::False)
-                        .reason("FleetCharterRefused")
-                        .message(message)
-                        .observed_at(flotilla_resources::clock::now())
-                        .blocks_readiness(false)
-                        .blocks_forge_observation(false)
-                        .build(),
-                );
-            }
-            None => {
-                failures.remove(FLEET_CONDITION_TYPE);
             }
         }
     }

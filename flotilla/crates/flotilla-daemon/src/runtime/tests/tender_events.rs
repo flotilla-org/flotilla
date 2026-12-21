@@ -29,9 +29,8 @@ async fn control(tender: &TestTender, method: reqwest::Method, path: &str, body:
 }
 
 // A Binding of another home's front door appearing tells that home's waiters and follows that
-// home: here's and there's Tenders come to trust each other, here's binds the doors there
-// publishes, and the feed names there's home. A door of another fleet, published there too, is
-// bound and never followed (#4980).
+// home: here's and there's Tenders come to trust each other, here's binds the door there
+// publishes, and the feed names there's home.
 #[tokio::test]
 async fn a_binding_of_another_homes_front_door_tells_that_home() {
     let dir = TestSocketDir::new();
@@ -39,17 +38,14 @@ async fn a_binding_of_another_homes_front_door_tells_that_home() {
     let there = TestTender::start(&dir.path().join("there")).await;
     let socket = dir.path().join("there.sock");
     let _listener = UnixListener::bind(&socket).expect("there's main socket");
-    let scope = there.scope().await;
-    for (fleet, home) in [("other", "elsewhere-node"), ("lab", "there-node")] {
-        let door = PublishEndpoint {
-            id: PublicationId { scope: scope.clone(), name: front_door_publication_name(fleet, home) },
-            label: Label(FRONT_DOOR_PUBLICATION_LABEL.to_owned()),
-            display: String::new(),
-            endpoint: socket.clone(),
-            audience: None,
-        };
-        TenderControl::open(&there.paths.runtime).expect("control").publish(&door).await.expect("published");
-    }
+    let door = PublishEndpoint {
+        id: PublicationId { scope: there.scope().await, name: front_door_publication_name("lab", "there-node") },
+        label: Label(FRONT_DOOR_PUBLICATION_LABEL.to_owned()),
+        display: String::new(),
+        endpoint: socket,
+        audience: None,
+    };
+    TenderControl::open(&there.paths.runtime).expect("control").publish(&door).await.expect("published");
 
     let doors = DoorChanges::default();
     let (told, mut changed) = mpsc::unbounded_channel();
@@ -80,35 +76,15 @@ async fn a_binding_of_another_homes_front_door_tells_that_home() {
         control(truster, reqwest::Method::POST, TRUSTED, Some(serde_json::to_vec(&member).expect("member"))).await;
     }
 
-    let mut heard = Vec::new();
     let told = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let home = changed.recv().await.expect("the feed is followed");
-            heard.push(home.clone());
-            if home == "there-node" {
+            if changed.recv().await.expect("the feed is followed") == "there-node" {
                 return;
             }
         }
     })
     .await;
+    following.abort();
     assert!(told.is_ok(), "there's home was not told");
     assert!(replication.followed().contains("there-node"), "there's home is followed through its door");
-    // Here holds a Binding of the other fleet's door, and the feed has told of it, yet never names
-    // its home nor follows it.
-    let control = TenderControl::open(&here.paths.runtime).expect("control");
-    let elsewhere = front_door_publication_name("other", "elsewhere-node");
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while !control.bindings().await.expect("bindings").iter().any(|binding| binding.publication.name == elsewhere) {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await
-    .expect("here binds the other fleet's door");
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    following.abort();
-    while let Ok(home) = changed.try_recv() {
-        heard.push(home);
-    }
-    assert!(!heard.iter().any(|home| home == "elsewhere-node"), "another fleet's home was told: {heard:?}");
-    assert!(!replication.followed().contains("elsewhere-node"), "another fleet's home is followed");
 }

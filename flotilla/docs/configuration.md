@@ -17,9 +17,9 @@ host follows and calls only its own fleet's doors. One Tender may trust hosts of
 fleets: Tender says who may connect, and the fleet is flotilla's boundary on top. A Binding of
 another fleet's door is ignored, with one `debug` line naming that fleet. A charter whose
 `FleetDesignation` names another fleet, or none, is refused whole before anything is applied:
-its ManifestRoot names both fleets as its source failure, and the host reports a `Fleet`
-condition until a revision names this host's fleet. A charter whose designation names no homes
-is refused in the same way.
+its ManifestRoot names both fleets as its source failure, which the host reports among its
+degraded conditions until a revision names this host's fleet. A charter whose designation names
+no homes is refused in the same way.
 
 ## The fleet's homes and people
 

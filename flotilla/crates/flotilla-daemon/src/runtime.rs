@@ -641,7 +641,6 @@ impl DaemonRuntime {
                     manifests,
                     local_root: profile.host_id.clone(),
                     fleet: named_fleet.clone(),
-                    runtime_health: runtime_health.clone(),
                 })),
             )
             .await;

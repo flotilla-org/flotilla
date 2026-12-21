@@ -26,7 +26,6 @@ async fn operator_reads_a_ready_clone_and_renews_an_ended_one() {
         manifests: None,
         local_root: "local".into(),
         fleet: None,
-        runtime_health: super::super::health::RuntimeHealth::default(),
     };
     assert_eq!(operator.reconcile_now(NAMESPACE, "clone", "source").await.expect("reconciled"), "Clone/source is already ready");
     let said = operator.reconcile_now(NAMESPACE, "clone", "failed").await.expect("renewed");
