@@ -2454,7 +2454,9 @@ impl AdmissionReadContext<'_> {
         }
         let (weights, version) = self.dispatch_weights(namespace).await?;
         let features = flotilla_resources::convoy_features(labels.iter().map(String::as_str), &intent.features);
-        let surface = intent.surface.as_deref().map(flotilla_resources::DispatchSurface::parse).transpose()?;
+        // `--surface` first, then the workflow's own (a conversation's agent view, #4958); without
+        // either the draw takes the weights' default.
+        let surface = intent.surface.as_deref().map(flotilla_resources::DispatchSurface::parse).transpose()?.or(workflow.spec.surface);
         let random = Arc::clone(&self.runtime.random);
         let draw = AgentDraw { weights: &weights, version, features: &features, surface, random: &*random };
         choose_agents(&mut workflow.spec, &mut cascade, &intent.agent_overrides, override_layer, &draw)?;
@@ -3172,7 +3174,9 @@ impl AdmissionReadContext<'_> {
                 return Err(format!("standing convoy selects repository {missing} outside project {project_ref}"));
             }
             repositories_snapshot.retain(|repository| selected.contains(&repository.repo_ref));
-            if repositories_snapshot.is_empty() {
+            // A project with no repositories has none to select: its standing role runs with no
+            // checkout, as its ad hoc conversations do (#4958).
+            if repositories_snapshot.is_empty() && !project.spec.repositories.is_empty() {
                 return Err("standing convoy must select at least one project repository".to_string());
             }
         }
@@ -3870,15 +3874,20 @@ fn brief_convoy_query(
     } else {
         StoreQuery::names([name.into()], true)
     };
-    // The visible projects' standing roles' current generations: the live launches of each
-    // declared ensure's standing name, read through the `by_launch` index.
+    // The visible projects' standing roles' current generations: the live convoys of each declared
+    // ensure's role, read through the role index. One it adopted (#4958) keeps its own launch
+    // name, so its role finds it.
     let mut selections = vec![convoy_scope.clone()];
     for ensure in ensures.iter().filter(|ensure| visible.contains(&ensure.spec.project_ref)) {
         selections.push(StoreQuery {
             labels: BTreeMap::from([
                 (flotilla_resources::labels::PROJECT_LABEL.into(), ensure.spec.project_ref.clone()),
-                (flotilla_resources::labels::LAUNCH_OF_LABEL.into(), standing_name(&ensure.spec.project_ref, &ensure.spec.role)?),
+                (flotilla_resources::labels::ROLE_LABEL.into(), ensure.spec.role.clone()),
             ]),
+            fields: BTreeMap::from([(
+                format!("metadata.annotations.\"{}\"", flotilla_resources::ENSURED_FROM_ANNOTATION),
+                ensure.metadata.name.clone(),
+            )]),
             ..flotilla_store::live_convoys_query()
         });
     }
@@ -6765,7 +6774,7 @@ impl ConvoyAdmission {
             .agent_overrides(ensure.spec.agent_overrides.clone())
             .auto_attach(flotilla_protocol::ConvoyAutoAttach::Never)
             .build();
-        let admission = self
+        let mut admission = self
             .prepare_convoy_admission_with_preferences(
                 namespace,
                 &intent,
@@ -6773,11 +6782,18 @@ impl ConvoyAdmission {
                 Some(&ensure.spec.repositories),
             )
             .await?;
-        if admission.workflow.exit.is_some() {
-            return Err(format!(
-                "workflow template {} declares an exit table; standing convoys require no exit declaration",
-                ensure.spec.workflow_ref
-            ));
+        match admission.workflow.exit {
+            Some(flotilla_resources::ExitDeclaration::Table(_)) => {
+                return Err(format!(
+                    "workflow template {} declares an exit table; standing convoys require no exit declaration",
+                    ensure.spec.workflow_ref
+                ));
+            }
+            // A claim exit lands a convoy once its promises are kept; its ensure keeps a standing
+            // convoy whatever they are, so it freezes none, as a conversation promoted to standing
+            // does (#4958).
+            Some(flotilla_resources::ExitDeclaration::Claim(_)) => admission.workflow.exit = None,
+            None => {}
         }
         if !ensure.metadata.annotations.contains_key(SOURCE_COMMIT_ANNOTATION) {
             return Err("materialized ensure has no source commit provenance".into());

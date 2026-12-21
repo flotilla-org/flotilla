@@ -266,7 +266,7 @@ def restrict(selection, metadata, project):
 
 
 def gate(metadata, changed, project, reads=Reads(set(), {}), projects=None):
-    """Whether a tree project's jobs run for these changed files, and its packages.
+    """Whether a tree project's jobs run for these changed files.
 
     `changed` is None for an event that is not a pull request (a main push, a
     merge group or a manual run): every project runs. Otherwise a project runs
@@ -279,13 +279,11 @@ def gate(metadata, changed, project, reads=Reads(set(), {}), projects=None):
     root = Path(metadata["workspace_root"]).resolve()
     members = set(metadata["workspace_members"])
     bases = project_roots(metadata)
-    names = {p["id"]: p["name"] for p in metadata["packages"]}
     project_of = {key: (base.relative_to(root).parts or (".",))[0] for key, base in bases.items() if base is not None}
-    packages = " ".join(f"-p {name}" for name in sorted(names[k] for k, p in project_of.items() if p == project))
     if projects is None:
         projects = {entry.name for entry in root.iterdir() if entry.is_dir() and not entry.name.startswith(".")}
     if changed is None:
-        return True, packages
+        return True
     reverse, _ = graph_edges(metadata, members)
     for dependency, reader in reads.edges:
         reverse[dependency].add(reader)
@@ -298,7 +296,7 @@ def gate(metadata, changed, project, reads=Reads(set(), {}), projects=None):
         path = PurePosixPath(file)
         if (not file or path.is_absolute() or ".." in path.parts or file == "Cargo.toml"
                 or file in workspace_files - {".github/workflows/ci.yml"} or file.startswith(workspace_prefixes)):
-            return True, packages
+            return True
         if is_documentation(file, reads):
             continue
         if file.startswith(".github/workflows/") or file.startswith(".forgejo/workflows/"):
@@ -326,7 +324,7 @@ def gate(metadata, changed, project, reads=Reads(set(), {}), projects=None):
             if reader not in selected and selected.intersection(sources):
                 selected.add(reader)
                 changed_projects = True
-    return project in selected | workflows, packages
+    return project in selected | workflows
 
 
 def is_documentation(file, reads=Reads(set(), {})):
@@ -379,7 +377,7 @@ def macos(metadata, changed, project, reads=Reads(set(), {}), projects=None, dif
         return True
     content_files = macos_content_files(diff)
     relevant = [file for file in changed if macos_relevant(file, project, metadata, content_files)]
-    return gate(metadata, relevant, project, reads, projects)[0]
+    return gate(metadata, relevant, project, reads, projects)
 
 
 def _normalise(path):
@@ -502,7 +500,7 @@ def main():
     parser.add_argument("--all", action="store_true", help="a project's packages, as an event that is not a pull request "
                         "selects them (needs --project)")
     parser.add_argument("--gate", metavar="PROJECT",
-                        help="print selected=true|false and packages=... for this tree project's jobs; "
+                        help="print selected=true|false and macos=true|false for this tree project's jobs; "
                              "without changed_files the event is not a pull request and every project runs")
     parser.add_argument("--diff", type=Path, help="with --gate: the unified diff of the changed Rust files, for macos=...")
     parser.add_argument("--macos-all", action="store_true",
@@ -527,11 +525,10 @@ def main():
     reads = scan_reads(metadata)
     if args.gate:
         changed = args.changed_files.read_text().splitlines() if args.changed_files else None
-        selected, packages = gate(metadata, changed, args.gate, reads)
+        selected = gate(metadata, changed, args.gate, reads)
         diff = args.diff.read_text(errors="replace") if args.diff else ""
         mac = selected and (args.macos_all or macos(metadata, changed, args.gate, reads, diff=diff))
         print(f"selected={str(selected).lower()}")
-        print(f"packages={packages}")
         print(f"macos={str(mac).lower()}")
         return
     if args.explain:
