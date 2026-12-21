@@ -2315,14 +2315,21 @@ async fn a_brief_to_a_working_crew_waits_visibly_and_is_delivered_once() {
     };
     fleet.wait("the coder's session working", working).await;
 
-    let second = fleet.execute(resume_with(&name, "Operator note: and then this.")).await;
-    assert!(matches!(second, CommandValue::ConvoyBriefQueued { .. }), "{second:?}");
     let pending = |pending: bool| {
         convoy(&name, move |status| {
             status.crew_work.values().flat_map(|crew| crew.get("coder")).any(|state| state.pending_follow_up.is_some() == pending)
         })
     };
-    fleet.wait("the brief pending on the convoy", pending(true)).await;
+    // The brief may be continued soon after it is queued, so the convoy is watched from before
+    // the resume: the wait subscribes while the resume waits a virtual millisecond.
+    let (second, _) = tokio::join!(
+        async {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            fleet.execute(resume_with(&name, "Operator note: and then this.")).await
+        },
+        fleet.wait("the brief pending on the convoy", pending(true)),
+    );
+    assert!(matches!(second, CommandValue::ConvoyBriefQueued { .. }), "{second:?}");
 
     fleet.wait("the pending brief continued", pending(false)).await;
     let message = fleet.wait_row("the queued brief received", "message", "", |row| {
