@@ -974,8 +974,10 @@ impl Sidebar {
     /// publishes it, and the user's own name goes so that it does.
     fn rename_workspace(&mut self, id: WorkspaceId, name: Option<String>) -> Result<Vec<HostEffect>, String> {
         let subject = self.workspace(id)?.subject().cloned();
-        if let Some(convoy) = subject.as_ref().filter(|subject| subject.kind == "convoy") {
-            let argv = self.state.convoy_rename(convoy, name.as_deref().unwrap_or("")).ok_or("the convoy's home isn't known")?;
+        // A convoy's name is its title, renamed at its home; clearing a name,
+        // or a convoy whose home isn't known yet, stays a name of the user's.
+        let title = name.as_deref().filter(|name| !name.trim().is_empty());
+        if let Some(argv) = subject.as_ref().zip(title).and_then(|(subject, title)| self.state.convoy_rename(subject, title)) {
             self.with_workspace(id, |record, clock, _, _| Ok::<_, String>(record.set_name(clock, None)))?;
             return Ok(vec![HostEffect::RunCommand { argv }]);
         }
@@ -1012,7 +1014,10 @@ impl Sidebar {
     pub fn picker_origin(&self, workspace: WorkspaceId) -> Result<picker::Origin, String> {
         let record = self.workspace(workspace)?;
         Ok(match lifecycle::effective_home(record, &Groups::of(&self.local)) {
-            Some(EffectiveHome::Project(project)) => picker::Origin::Project(project),
+            // A project row's home is its entity's ID, its address.
+            Some(EffectiveHome::Project(project)) => {
+                picker::Origin::Project(project.strip_prefix("project:").unwrap_or(&project).to_owned())
+            }
             Some(EffectiveHome::Group(group)) => picker::Origin::Group(group),
             None => picker::Origin::Outside,
         })

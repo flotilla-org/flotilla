@@ -696,8 +696,8 @@ uishell_local_groups_diagnostics(CFG_Node *window)
     DEV_sidebar_footer_rows = saved_footer_rows;
 
     //- Without the toggle (sidebar-headers.md, One row, one workspace): the
-    //  footer stays closed at a group's last row; a hovered header's + names
-    //  a new workspace in that footer instead.
+    //  footer stays closed at a group's last row; a hovered header's + opens
+    //  the picker instead.
     {
       String8 beta_key = push_str8_copy(arena, uishell_sidebar_string(uishell_sidebar_reorder_node(state, beta_id).key));
       String8 beta_footer = push_str8f(arena, "workspace_%S", beta_key);
@@ -711,16 +711,11 @@ uishell_local_groups_diagnostics(CFG_Node *window)
       B32 add_found = uishell_local_groups_frame(ws, window, arena, add, UI_EventKind_Press, WM_Key_LeftMouseButton);
       uishell_local_groups_frame(ws, window, arena, add, UI_EventKind_Release, WM_Key_LeftMouseButton);
       uishell_local_groups_frame(ws, window, arena, str8_zero(), UI_EventKind_Null, 0);
-      GroupsCheck(add_found && ui_text_field_focus() && dim_2f32(uishell_local_groups_footer(beta_footer)->rect).y >= 1,
-                  "a hovered group header's + opens a name field in its footer");
-      uishell_local_groups_type(ws, window, arena, state, "plussed");
-      CFG_Node *built = &cfg_nil_node;
-      for(CFG_Node *w = window->first; w != &cfg_nil_node; w = w->next)
-      {
-        if(str8_match(w->string, str8_lit("workspace"), 0) && str8_match(cfg_node_child_from_string(w, str8_lit("label"))->first->string, str8_lit("plussed"), 0)) { built = w; }
-      }
-      GroupsCheck(built != &cfg_nil_node && str8_match(uishell_sidebar_local_lives_in(built), beta_id, 0),
-                  "naming it opens a workspace with that name living in the group");
+      // It opens the picker (#4962) in a workspace living in the group.
+      CFG_Node *built = cfg_node_from_id(ws->root_controlled_split_selected_workspace_id);
+      GroupsCheck(add_found && built != &cfg_nil_node && uishell_picker_diagnostics_has(built, str8_lit("picker"), str8_zero()) &&
+                  str8_match(uishell_sidebar_local_lives_in(built), beta_id, 0),
+                  "a hovered group header's + opens the picker in a workspace living in the group");
       if(built != &cfg_nil_node) { UIShell_RegsScope(.window = window->id, .cfg = built->id) { uishell_dispatch_window_command(str8_lit("close_workspace")); } }
       uishell_local_groups_publish(state, window, arena);
       uishell_local_groups_hover(ws, window, arena, v2f32(-100, -100), 10);

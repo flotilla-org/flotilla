@@ -43,6 +43,7 @@ read_only global UIShell_AppCmdInfo uishell_shell_font_cmd_info_table[] =
 read_only global UIShell_AppCmdInfo uishell_shell_window_cmd_info_table[] =
 {
   UISHELL_SHELL_CMD("open_window", "Open New Window", Window, "Opens a new window.", "", UISHELL_SHELL_CMD_FLAG_UI, UISHELL_SHELL_Q_NONE),
+  UISHELL_SHELL_CMD("new", "New…", Add, "Opens the picker: a workspace, a terminal or a conversation to start.", "workspace,terminal,convoy,conversation,picker", UISHELL_SHELL_CMD_FLAG_UI, UISHELL_SHELL_Q_NONE),
   UISHELL_SHELL_CMD("new_workspace", "New Workspace", Add, "Creates a new workspace in the current window.", "workspace", UISHELL_SHELL_CMD_FLAG_UI, UISHELL_SHELL_Q_NONE),
   UISHELL_SHELL_CMD_IN("workspace", "select_workspace", "Select Workspace", Null, "Selects a workspace in the current window.", "workspace", UIShell_CmdFlag_GlobalShortcut|UIShell_CmdFlag_Automation, UISHELL_SHELL_Q_NONE),
   UISHELL_SHELL_CMD_IN("workspace", "close_workspace", "Close Workspace", X, "Closes and discards a workspace in the current window.", "workspace", 0, UISHELL_SHELL_Q_NONE),
@@ -250,6 +251,7 @@ read_only global UIShell_DefaultBinding uishell_shell_tab_default_binding_table[
   UISHELL_BIND("tab_bar_top", Up, WM_Modifier_Accel|WM_Modifier_Shift|WM_Modifier_Alt),
   UISHELL_BIND("tab_bar_bottom", Down, WM_Modifier_Accel|WM_Modifier_Shift|WM_Modifier_Alt),
   UISHELL_BIND("open_tab", T, WM_Modifier_Accel),
+  UISHELL_BIND("new", N, WM_Modifier_Accel),
   UISHELL_BIND("tab_settings", T, WM_Modifier_Accel|WM_Modifier_Alt),
 };
 

@@ -123,6 +123,10 @@ _Avoid_: Tab, project, session
 The domain entity a **Workspace** represents, such as a project or convoy. A **View** requiring a **Workspace Subject** uses that entity as the context for its content.
 _Avoid_: Workspace ID, target reference, selected view
 
+**Picker**:
+What `+` opens: a subjectless **Workspace** whose one **View** chooses what to start in it, a workspace, a terminal or a conversation (a workflow's convoy). A local kind is made in the picker's own **Workspace**; a started convoy's own **Workspace** replaces it once flotilla publishes the convoy. Left without starting anything, it closes.
+_Avoid_: New workspace dialog, launcher
+
 **Runtime Instance**:
 A live attachment between a **View** or **Control Surface** and an external or in-process resource.
 _Avoid_: Workspace, config, layout

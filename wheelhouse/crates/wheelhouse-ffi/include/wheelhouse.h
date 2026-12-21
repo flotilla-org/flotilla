@@ -1977,7 +1977,7 @@ typedef struct {
   // A workflow's template; empty for the project's own, and for a local
   // kind.
   WheelhouseText workflow;
-} PickerEntryView;
+} WheelhousePickerEntry;
 
 // A workflow start's choices; an empty text leaves one to the project's
 // dispatch.
@@ -1985,7 +1985,7 @@ typedef struct {
   WheelhouseText agent;
   WheelhouseText placement;
   WheelhouseText surface;
-} PickerChoicesView;
+} WheelhousePickerChoices;
 
 // A workflow's Start from the picker in `workspace_id`.
 typedef struct {
@@ -1996,8 +1996,8 @@ typedef struct {
   WheelhouseText brief;
   // Empty: flotilla takes the brief cut short.
   WheelhouseText title;
-  PickerChoicesView choices;
-} PickerStartView;
+  WheelhousePickerChoices choices;
+} WheelhousePickerStart;
 
 // A node's Container role, kind and status, and a Tool Run's summary, as a
 // delta's node has them.
@@ -3747,7 +3747,7 @@ void wheelhouse_overview_frame_free(WheelhouseOverviewFrame *frame);
 size_t wheelhouse_picker_entry_count(void);
 
 // Entry `index`, its texts static; 0 past the last.
-uint32_t wheelhouse_picker_entry(size_t index, PickerEntryView *out);
+uint32_t wheelhouse_picker_entry(size_t index, WheelhousePickerEntry *out);
 
 // The entry the picker in `workspace` opens on: the kind last started
 // from its home, else its home's first-time kind. 0 on error.
@@ -3768,7 +3768,7 @@ uint32_t wheelhouse_picker_project(WheelhouseCore *h,
 uint32_t wheelhouse_picker_choices(WheelhouseCore *h,
                                    WheelhouseWorkspaceId workspace,
                                    size_t entry,
-                                   PickerChoicesView *out,
+                                   WheelhousePickerChoices *out,
                                    char **error_out);
 
 // Remembers that the picker in `workspace` started local entry `entry`.
@@ -3781,7 +3781,7 @@ uint32_t wheelhouse_picker_started_local(WheelhouseCore *h,
 // convoy start`: WHEELHOUSE_INTENT_ACCEPTED, _REFUSED (no message, or not
 // a picker's workspace) or _INVALID.
 uint32_t wheelhouse_picker_start_convoy(WheelhouseCore *h,
-                                        const PickerStartView *start,
+                                        const WheelhousePickerStart *start,
                                         uint64_t *request_out,
                                         char **error_out);
 

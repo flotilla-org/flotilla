@@ -14,7 +14,8 @@ use wheelhouse_core::{tab_workspace_id, WorkspaceId};
 /// The picker's workspace: a new subjectless one, open and selected.
 fn picker(fleet: &mut Fleet) -> WorkspaceId {
     let id = tab_workspace_id(7);
-    let home = Home { group: None, project: Some("wheelhouse".into()) };
+    // As the project row's + makes it: the project's entity ID.
+    let home = Home { group: None, project: Some("project:wheelhouse".into()) };
     fleet.sidebar.dispatch(Action::NewWorkspace { workspace: id, name: Some("New…".into()), home }).unwrap();
     fleet.sidebar.observe(vec![Workspace { id, position: 0, name: "New…".into(), selected: true }], vec![]);
     id
@@ -97,4 +98,6 @@ fn renaming_a_convoys_workspace_renames_the_convoy() {
             argv: ["flotilla", "host", "feta", "convoy", "rename", "c1@wheelhouse", "Wheelhouse picker"].map(str::to_owned).to_vec()
         }]
     );
+    // Clearing the name leaves the title alone: it only drops a name of the user's.
+    assert_eq!(fleet.sidebar.dispatch(Action::RenameWorkspace { workspace, name: None }).unwrap(), []);
 }
