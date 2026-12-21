@@ -667,8 +667,6 @@ pub struct K8sResourceList<T: Resource> {
     pub items: Vec<K8sResourceObject<T>>,
 }
 
-impl<T: Resource> K8sResourceList<T> {}
-
 #[derive(Debug, Clone, Serialize)]
 pub struct K8sInputMetadata<'a> {
     pub name: &'a str,
@@ -751,8 +749,6 @@ pub struct K8sWatchEvent<T: Resource> {
     pub event_type: String,
     pub object: K8sResourceObject<T>,
 }
-
-impl<T: Resource> K8sWatchEvent<T> {}
 
 impl From<&ObjectMeta> for InputMeta {
     fn from(value: &ObjectMeta) -> Self {
