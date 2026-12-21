@@ -44,9 +44,12 @@ impl Mounted {
             return;
         }
         let range = slot..slot + 1;
-        pass.set_vertex_buffer(0, self.model.vertices.slice(..));
-        pass.set_index_buffer(self.model.indices.slice(..), IndexFormat::Uint32);
-        pass.draw_indexed(0..self.model.source.indices.len() as u32, 0, range.clone());
+        // An articulated model may have no stationary triangles.
+        if !self.model.source.indices.is_empty() {
+            pass.set_vertex_buffer(0, self.model.vertices.slice(..));
+            pass.set_index_buffer(self.model.indices.slice(..), IndexFormat::Uint32);
+            pass.draw_indexed(0..self.model.source.indices.len() as u32, 0, range.clone());
+        }
         if let Some(controls) = &self.model.controls {
             controls.draw(pass, range);
         }
