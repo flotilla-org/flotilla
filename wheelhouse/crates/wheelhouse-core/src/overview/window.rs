@@ -1011,7 +1011,7 @@ impl OverviewWindow {
     /// little smaller than that), the biggest first, within the budget. With
     /// no width or region yet, every one is big enough.
     fn choose(&self, layout: &LogicalLayout, placed: &Scene, camera: Option<Camera>) -> Vec<(usize, usize)> {
-        let width = if self.budget.width.is_finite() { self.budget.width.max(0.0) } else { 0.0 };
+        let width = self.budget.width;
         let scale = match camera {
             Some(camera) if camera.w > 0.0 && self.region_width > 0.0 && width > 0.0 => Some(self.region_width / camera.w),
             _ => None,
@@ -1088,14 +1088,7 @@ impl OverviewWindow {
     fn rechoose(&mut self) {
         let camera = self.target();
         let (chosen, region) = self.chosen_for;
-        let moved = region != self.region_width
-            || match (camera, chosen) {
-                (Some(a), Some(b)) => {
-                    (a.w - b.w).abs() > 1e-6 * b.w.max(1e-12) || (a.cx - b.cx).abs() > 1e-6 * b.w || (a.cy - b.cy).abs() > 1e-6 * b.w
-                }
-                (a, b) => a.is_some() != b.is_some(),
-            };
-        if moved {
+        if region != self.region_width || camera != chosen {
             self.rebuild();
         }
     }

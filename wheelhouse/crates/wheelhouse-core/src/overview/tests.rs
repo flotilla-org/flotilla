@@ -1709,10 +1709,13 @@ fn opening_a_cluster_moves_nothing(tc: TestCase) {
     let entries = draw_entries(&tc);
     let options = draw_options(&tc);
     let items = OverviewItems::from_entries(&entries, &[]);
-    let closed = scene(&closed_layout(&items, None, &BTreeSet::new()), &options, &BTreeMap::new());
-    let open = scene(&logical_layout(&entries, &[], None, &BTreeSet::new()), &options, &BTreeMap::new());
+    let closed = closed_layout(&items, None, &BTreeSet::new());
+    let open = logical_layout(&entries, &[], None, &BTreeSet::new());
+    assert!(closed.clusters().all(|(_, _, c)| !c.is_open()));
+    assert!(open.clusters().all(|(_, _, c)| c.is_open()));
+    let closed = scene(&closed, &options, &BTreeMap::new());
+    let open = scene(&open, &options, &BTreeMap::new());
     assert!(closed.tiles.is_empty(), "a closed cluster carries only its aggregates");
-    assert!(closed.clusters.iter().all(|c| !c.open) && open.clusters.iter().all(|c| c.open));
     let cells = |s: &Scene| s.clusters.iter().map(|c| (c.group, c.cluster, c.cells.clone())).collect::<Vec<_>>();
     assert_eq!(cells(&closed), cells(&open));
     assert_eq!(closed.groups, open.groups);
@@ -1810,4 +1813,34 @@ fn views_follow_the_resting_size_and_count_as_content() {
     let drawn: Vec<(bool, ItemView)> =
         window.layout().clusters().flat_map(|(_, _, c)| c.tiles.iter().map(|t| (Some(t.workspace_id) == current, t.view))).collect();
     assert!(drawn.iter().all(|&(current, view)| view == if current { ItemView::LivePreview } else { ItemView::Card }), "{drawn:?}");
+}
+
+fn cluster_fleet(clusters: u64, members: u64) -> OverviewWindow {
+    let entries = (0..clusters * members)
+        .map(|i| {
+            entry(
+                "tree",
+                vec![
+                    segment("project", entity("project", 0)),
+                    segment("convoy", entity("convoy", i / members)),
+                    segment("vessel", entity("vessel", i)),
+                ],
+                i + 1,
+            )
+        })
+        .collect();
+    let mut window = OverviewWindow::default();
+    window.update(entries, Some(tab_workspace_id(1)), 1.6, 0.0);
+    window
+}
+
+#[test]
+fn summaries_account_for_workspaces_beyond_the_default_budget() {
+    for (clusters, members) in [(65, 2), (2, 121)] {
+        let window = cluster_fleet(clusters, members);
+        let closed: usize = window.layout().clusters().filter(|(_, _, c)| !c.is_open()).map(|(_, _, c)| c.count).sum();
+        assert_eq!(closed, members as usize);
+        assert_eq!(window.scene().clusters.len(), clusters as usize);
+        assert_eq!(window.scene().tiles.len() + closed, (clusters * members) as usize);
+    }
 }
