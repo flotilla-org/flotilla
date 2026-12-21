@@ -32,7 +32,9 @@ pub(super) fn register(registry: &mut VerbRegistry, commands: Arc<dyn ConvoyComm
     registry.register(Read::<DispatchBoard>(run(), std::marker::PhantomData))?;
     registry.register(Read::<DispatchQueue>(run(), std::marker::PhantomData))?;
     registry.register(Read::<Fleet>(run(), std::marker::PhantomData))?;
-    registry.register(Read::<Stalls>(run(), std::marker::PhantomData))
+    registry.register(Read::<Stalls>(run(), std::marker::PhantomData))?;
+    registry.register(Read::<SessionLogs>(run(), std::marker::PhantomData))?;
+    registry.register(Read::<SessionLog>(run(), std::marker::PhantomData))
 }
 
 /// The command port, shared by every verb here.
@@ -475,5 +477,40 @@ impl SubjectCommand for Stalls {
             }
         }
         value
+    }
+}
+
+/// The convoy's shipped session logs, one per thread (#4960): only the threads of its sessions.
+#[derive(Verb, serde::Deserialize)]
+#[verb(name = "convoy.session_logs", subject = "convoy", effect = "read", idempotent, crew(own))]
+struct SessionLogs {}
+
+impl SubjectCommand for SessionLogs {
+    fn action(&self, call: &Call<'_>) -> Result<CommandAction, Failure> {
+        let (_, name) = convoy(call)?;
+        Ok(CommandAction::QuerySessionLogs { convoy: Some(name) })
+    }
+}
+
+/// A page of one of the convoy's threads' shipped session log (#4960), from a cursor.
+#[derive(Verb, serde::Deserialize)]
+#[verb(name = "convoy.session_log", subject = "convoy", effect = "read", idempotent, crew(own))]
+struct SessionLog {
+    /// The thread's harness, as `session-log list` names it before the colon.
+    harness: String,
+    thread: String,
+    /// Where the page starts (`<generation>.<seq>`); the log's start when absent.
+    from: Option<String>,
+}
+
+impl SubjectCommand for SessionLog {
+    fn action(&self, call: &Call<'_>) -> Result<CommandAction, Failure> {
+        let (_, name) = convoy(call)?;
+        Ok(CommandAction::QuerySessionLog {
+            harness: self.harness.clone(),
+            thread: self.thread.clone(),
+            from: self.from.clone(),
+            convoy: Some(name),
+        })
     }
 }

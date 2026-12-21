@@ -16,9 +16,7 @@ pub async fn run_session_log_command(cli: &Cli, command: SessionLogSubCommand, f
             CommandAction::QuerySessionLog { harness: harness.to_owned(), thread: thread.to_owned(), from, convoy: None }
         }
     };
-    let daemon = connect_daemon(cli).await?;
-    let command = Command { node_id: None, provisioning_target: None, context_repo: None, action };
-    let result = daemon.execute_query(command, uuid::Uuid::new_v4()).await.map_err(|error| eyre!(error))?;
+    let result = query(cli, action).await?;
     match (result, format) {
         (CommandValue::SessionLogs { streams }, OutputFormat::Json) => println!("{}", serde_json::to_string_pretty(&streams)?),
         (CommandValue::SessionLogs { streams }, OutputFormat::Human) => print!("{}", listing(&streams)),
@@ -31,6 +29,19 @@ pub async fn run_session_log_command(cli: &Cli, command: SessionLogSubCommand, f
         (other, _) => return Err(eyre!("unexpected session log response: {other:?}")),
     }
     Ok(())
+}
+
+/// `action`'s answer: a crew in its vessel reads its own convoy's as verbs, as itself (#4967).
+async fn query(cli: &Cli, action: CommandAction) -> Result<CommandValue> {
+    #[cfg(unix)]
+    if let Some(seat) = super::verbs::crew_seat() {
+        if let Some(value) = super::verbs::crew_command(cli, &action, seat).await.map_err(|error| eyre!(error))? {
+            return Ok(value);
+        }
+    }
+    let daemon = connect_daemon(cli).await?;
+    let command = Command { node_id: None, provisioning_target: None, context_repo: None, action };
+    daemon.execute_query(command, uuid::Uuid::new_v4()).await.map_err(|error| eyre!(error))
 }
 
 /// One line per thread under a header, its columns aligned.

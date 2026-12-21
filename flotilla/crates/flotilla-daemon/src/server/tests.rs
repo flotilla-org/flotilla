@@ -2422,6 +2422,7 @@ async fn crew_may(
         process: None,
         crew: Some(crew.clone()),
         host: None,
+        via: None,
     };
     super::verbs::crew::CrewPolicy { daemon: Arc::clone(daemon) }.allows(&caller, "flotilla", verb, subject).await
 }

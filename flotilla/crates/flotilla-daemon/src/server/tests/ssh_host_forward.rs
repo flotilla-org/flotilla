@@ -352,8 +352,31 @@ async fn a_crew_runs_its_former_allowlist_as_verbs() {
     let convoy = fixture.daemon.resource_reads().keyed::<Convoy>().get("flotilla", &seat.convoy).await.expect("own convoy");
     assert!(convoy.status.and_then(|status| status.stalled).is_some(), "the crew's stall is recorded");
 
-    // Another crew's convoy, which this crew did not start, is refused before anything runs.
+    // Its own convoy's session logs (#4960), named or not, reach their reader, which this test
+    // daemon has not installed; another convoy's are refused before anything runs.
     let sibling = current_launch(&fixture.daemon, SECOND.convoy);
+    for convoy in [None, Some(seat.convoy.clone())] {
+        for read in [
+            CommandAction::QuerySessionLogs { convoy: convoy.clone() },
+            CommandAction::QuerySessionLog { harness: "claude-code".into(), thread: "t".into(), from: None, convoy: convoy.clone() },
+        ] {
+            let value = run(read.clone()).await;
+            assert!(
+                matches!(&value, CommandValue::Error { message } if message.starts_with("session logs are not read on this host")),
+                "{read:?}: {value:?}"
+            );
+        }
+    }
+    for read in [
+        CommandAction::QuerySessionLogs { convoy: Some(sibling.clone()) },
+        CommandAction::QuerySessionLog { harness: "claude-code".into(), thread: "t".into(), from: None, convoy: Some(sibling.clone()) },
+    ] {
+        let called = crew_verbs::crew_call(&read, &seat).unwrap().unwrap();
+        let refused = call(&fixture.guest, &claims, &called).await.expect_err("another convoy's session logs are refused");
+        assert!(refused.contains("(403 unauthorized)"), "{refused}");
+    }
+
+    // Another crew's convoy, which this crew did not start, is refused before anything runs.
     let abandon = CommandAction::ConvoyAbandon { namespace: None, name: sibling.clone(), reason: "not mine".into() };
     let called = crew_verbs::crew_call(&abandon, &seat).unwrap().unwrap();
     let refused = call(&fixture.guest, &claims, &called).await.expect_err("refused");

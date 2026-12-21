@@ -1,10 +1,10 @@
 //! A crew's commands as the verbs it calls (#4967). A crew acts on the daemon only through
 //! `POST /verbs/{name}`, as itself: each command `flotilla crew …`, `flotilla convoy …`,
-//! `flotilla project …` or `flotilla artifact …` ran for it through the crew allowlists is the
-//! verb here, on the subject the command named, and the verb's answer reads back as the command's
-//! value. Over a forwarded environment socket the daemon cannot read the calling process's
-//! environment, so the call states its crew identity in the claims header, as a framed client's
-//! Hello did.
+//! `flotilla project …`, `flotilla artifact …` or `flotilla session-log …` ran for it through the
+//! crew allowlists is the verb here, on the subject the command named, and the verb's answer reads
+//! back as the command's value. Over a forwarded environment socket the daemon cannot read the
+//! calling process's environment, so the call states its crew identity in the claims header, as a
+//! framed client's Hello did.
 use std::collections::BTreeMap;
 
 use flotilla_address::{Address, Kind};
@@ -141,6 +141,14 @@ pub fn crew_call(action: &CommandAction, seat: &Seat) -> Result<Option<CrewCall>
                 json!({ "brief": intent.instruction.clone().unwrap_or_default(), "intent": whole }),
             )
         }
+        CommandAction::QuerySessionLogs { convoy } => {
+            CrewCall::new("convoy.session_logs", convoy.as_deref().map_or_else(own, convoy_address)?, json!({}))
+        }
+        CommandAction::QuerySessionLog { harness, thread, from, convoy } => CrewCall::new(
+            "convoy.session_log",
+            convoy.as_deref().map_or_else(own, convoy_address)?,
+            json!({ "harness": harness, "thread": thread, "from": from }),
+        ),
         CommandAction::QueryExplainProject { name } => CrewCall::new("project.explain", project(Some(name))?, json!({})),
         CommandAction::QueryDispatchBoard { project: named } => {
             CrewCall::new("project.dispatch_board", project(named.as_ref())?, json!({}))
