@@ -138,7 +138,8 @@ start a remote process or grant terminal access.
   clipping and occlusion against the same displayed placements. Include a
   hidden selection. [Clipping on Wall and Globe](overview-stack.md#repeated-workspaces-and-clipping)
   clears keyboard focus until a fresh direction. [Signed picks](overview-stack.md#check-requests-against-picking) confirm
-  demand on partially visible tiles. Check occlusion by another panel.
+  demand on partially visible tiles. [Synthetic poses](overview-stack.md#opaque-panel-occlusion)
+  cover a single opaque blocker in both draw orders. Recheck with curved surfaces.
 * **Index, Bubbles, Cost vs revenue, Scatter and Islands.** Check repeated
   occurrences, descent, Up, collapsed branches and removal. The
   [signed resize replay](overview-stack.md#holding-one-label-through-resize)

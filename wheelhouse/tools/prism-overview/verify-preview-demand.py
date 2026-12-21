@@ -43,8 +43,17 @@ def compare(root, mode):
             raise ValueError(f'Image mismatch in {mode} at {name}')
     if args.probes:
         from preview_probes import compare_probes
-        compare_probes(before, after, old, new)
-    for start, stop in [(135, 175), (390, 440)]:
+        compare_probes(before, after, old, new, overlap=args.overlap)
+    if args.overlap:
+        solo = root / 'solo' / mode
+        alone, _, _, _ = audit(solo, True)
+        for i in range(395, 450):
+            if not (0 < alone[i][0] == alone[i][1] == new[i][1] < new[i][0]):
+                raise ValueError(f'Unexpected solo demand at {mode} frame {i}')
+        if (solo / 'phase-4.ppm').read_bytes() != (after / 'phase-4.ppm').read_bytes():
+            raise ValueError(f'Covered panel affected visible pixels in {mode}')
+        print(mode, 'fully covered vs absent panel matches')
+    for start, stop in [(135, 175), (395 if args.overlap else 390, 440)]:
         # The active workspace always builds. Previous demand also has a two-frame grace period.
         for i in range(start, stop):
             visible = int(labels[i].split('visible=')[1].split()[0])
@@ -63,14 +72,24 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('root', type=Path)
 parser.add_argument('--audit', action='store_true')
 parser.add_argument('--probes', action='store_true', help='check per-tile visibility against picking instead of timing')
+parser.add_argument('--overlap', action='store_true', help='exercise partial and complete occlusion with synthetic poses')
 args = parser.parse_args()
+if args.overlap:
+    args.probes = True
 if not args.audit:
     subprocess.run(['codesign', '--verify', 'build/wheelhouse'], check=True)
 for mode in ('wall', 'globe'):
     if not args.audit:
-        for variant in ('ref', 'filtered'):
+        variants = ('ref', 'filtered', 'solo') if args.overlap else ('ref', 'filtered')
+        for variant in variants:
             env = dict(os.environ, WH_BENCH_PREVIEWS='1', WH_BENCH_PLACEMENT='1', WH_SPATIAL_INPUT=EVENTS)
             env.pop('WH_BENCH_ALL_PREVIEWS', None)
+            env.pop('WH_BENCH_PANEL_OVERLAP', None)
+            env.pop('WH_BENCH_PANEL_SOLO', None)
+            if variant == 'solo':
+                env['WH_BENCH_PANEL_SOLO'] = '1'
+            if args.overlap:
+                env['WH_BENCH_PANEL_OVERLAP'] = '1'
             if args.probes:
                 env['WH_BENCH_PANEL_PROBES'] = '1'
             else:

@@ -27,7 +27,7 @@ def samples(path, demand):
     return rows
 
 
-def compare_probes(before, after, old, new):
+def compare_probes(before, after, old, new, *, overlap=False):
     reference = samples(before, old)
     actual = samples(after, new)
     if reference.keys() != actual.keys() or any(reference[k][:3] != v[:3] for k, v in actual.items()):
@@ -35,6 +35,19 @@ def compare_probes(before, after, old, new):
     partial = sum(bool(front and outside) for front, _, outside, _ in actual.values())
     overlapped = sum(bool(front and covered) for front, covered, _, _ in actual.values())
     occluded = sum(covered == 25 and not request for _, covered, _, request in actual.values())
+    if overlap:
+        # The near panel is submitted last in phase one and first in phase four.
+        partial_frames = set()
+        hidden_frames = set()
+        for (frame, panel, _), (front, covered, _, request) in actual.items():
+            if 90 <= frame < 180 and panel == 0 and front and covered and request:
+                partial_frames.add(frame)
+            if 390 <= frame < 450 and panel == 1:
+                if covered != 25 or request:
+                    raise ValueError(f'Rear preview visible or requested in {after} at {frame}')
+                hidden_frames.add(frame)
+        if partial_frames != set(range(90, 180)) or hidden_frames != set(range(390, 450)):
+            raise ValueError(f'Missing partial or complete occlusion in {after}')
     if not partial:
         raise ValueError(f'No partial visibility in {after}')
     print(after.name, len(actual), 'tile frames, clipped but reachable', partial,

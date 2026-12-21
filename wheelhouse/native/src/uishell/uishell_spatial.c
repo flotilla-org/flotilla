@@ -26,6 +26,32 @@ wh_patch_rect(WheelhouseOverviewRect r)
   return r2f32p(r.x0,r.y0,r.x1,r.y1);
 }
 
+// Replay a pair of opaque overlapping groups in both submission orders.
+// Replace only the pose so demand, draw, keyboard and picking share it.
+internal void
+wh_panel_overlap_fixture(UIShell_Overview *o, U32 frame)
+{
+  if(o->projection.count<2 || !((frame>=90 && frame<180) || (frame>=390 && frame<450))) {return;}
+  // A separate run omits the fully hidden group to check the depth result.
+  U64 show=(frame>=390 && getenv("WH_BENCH_PANEL_SOLO")) ? 1 : 2;
+  for(U64 i=0;i<o->projection.count;i++)
+  {
+    WheelhousePanel *p=o->panels+i;
+    p->visible=i<show;
+    if(!p->visible) {continue;}
+    B32 near_panel=i==(frame<180 ? 1 : 0);
+    F32 w=near_panel ? 0.75f : 1.5f;
+    F32 span=near_panel ? 1.6f : 1.4f;
+    F32 x=near_panel && frame<180 ? 0.64f : 0;
+    MemoryZero(p->clip,sizeof(p->clip));
+    p->clip[0]=p->clip[5]=span*w;
+    p->clip[10]=1;
+    p->clip[12]=x*w;
+    p->clip[14]=0.9f*w-0.025f;
+    p->clip[15]=w;
+  }
+}
+
 // Preview demand precedes UI dispatch. Reuse the projection unless that
 // dispatch changes the lens. A fresh allocation preserves queued draws.
 internal B32
@@ -55,7 +81,9 @@ wh_project_panels(UIShell_Overview *o)
   if(!wheelhouse_project_panels(f,nested,s->lens_mode,aspect,s->lens_yaw,s->lens_pitch,s->lens_zoom,
                                 o->panels,capacity,&o->projection)) {return 0;}
   UIShell_OverviewBenchmark *b=&uishell_overview_benchmark;
-  B32 reference=b->enabled && !b->interactive && !b->live && getenv("WH_BENCH_ALL_PREVIEWS");
+  B32 replay=b->enabled && !b->interactive && !b->live;
+  if(replay && getenv("WH_BENCH_PANEL_OVERLAP")) {wh_panel_overlap_fixture(o,b->frame);}
+  B32 reference=replay && getenv("WH_BENCH_ALL_PREVIEWS");
   if(f->tile_count && !reference)
   {
     U8 *flags=push_array_no_zero(rd_frame_arena(),U8,f->tile_count);
