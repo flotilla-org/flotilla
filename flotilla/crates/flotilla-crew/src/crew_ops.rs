@@ -416,13 +416,6 @@ struct ResumeSession {
     queue_until_boundary: bool,
 }
 
-/// Why the crew's terminal `session` cannot take a turn now, as its view shows it (#4795).
-fn session_waiting(session: &Result<Option<flotilla_resources::ReadResourceObject<ResourceTerminalSession>>, String>) -> Option<String> {
-    let session = session.as_ref().ok()?.as_ref()?;
-    let status = session.object.status.as_ref()?;
-    status.delivery_obstruction(status.session_id.as_deref().unwrap_or(&session.object.metadata.name))
-}
-
 /// A resume whose crew work is reopened, ready to publish.
 struct ResumeDelivery {
     session: flotilla_resources::ReadResourceObject<ResourceTerminalSession>,
@@ -494,8 +487,6 @@ pub enum ConvoyResumeOutcome {
     },
     Queued {
         displaced: Option<String>,
-        /// Why the crew's terminal cannot take a turn now, when the resume could see why (#4795).
-        waiting: Option<String>,
     },
 }
 
@@ -2196,18 +2187,11 @@ impl CrewService {
             return off_frame(|| self.publish_settled_reminder(namespace, name, &selected, prompt, attribution)).await;
         }
         let session = off_frame(|| self.resume_session(namespace, name, &selected, &attribution.sender)).await?;
-        let waiting = session_waiting(&session.session);
-        let outcome = if session.queue_until_boundary {
-            off_frame(|| self.queue_resume_until_boundary(namespace, name, &selected, prompt, attribution)).await?
-        } else {
-            let delivery = off_frame(|| self.reopen_crew_work(namespace, name, &selected, prompt, attribution, intent, session)).await?;
-            off_frame(|| self.deliver_resume(namespace, name, &selected, intent, delivery)).await?
-        };
-        // #4795: a brief that waits on a terminal that cannot take it says why.
-        Ok(match outcome {
-            ConvoyResumeOutcome::Queued { displaced, .. } => ConvoyResumeOutcome::Queued { displaced, waiting },
-            other => other,
-        })
+        if session.queue_until_boundary {
+            return off_frame(|| self.queue_resume_until_boundary(namespace, name, &selected, prompt, attribution)).await;
+        }
+        let delivery = off_frame(|| self.reopen_crew_work(namespace, name, &selected, prompt, attribution, intent, session)).await?;
+        off_frame(|| self.deliver_resume(namespace, name, &selected, intent, delivery)).await
     }
 
     /// The convoy and the one crew member a resume addresses, or why there is none.
@@ -2441,7 +2425,7 @@ impl CrewService {
             .await
             .map_err(|error| error.to_string())?;
         }
-        Ok(ConvoyResumeOutcome::Queued { displaced, waiting: None })
+        Ok(ConvoyResumeOutcome::Queued { displaced })
     }
 
     /// Reopens the selected crew member's work for a resume released now, superseding its pending
@@ -2529,7 +2513,7 @@ impl CrewService {
             if let Err(error) = self.publish_message_intent(namespace, &message_name, &resume_intent).await {
                 return Err(self.restore_crew_work_after_delivery_failure(name, status, error).await);
             }
-            return Ok(ConvoyResumeOutcome::Queued { displaced, waiting: None });
+            return Ok(ConvoyResumeOutcome::Queued { displaced });
         }
         let session = session.object;
         self.reconcile_or_restore_crew_work(namespace, &session.spec.env_ref, name, status.clone()).await?;
@@ -2544,7 +2528,7 @@ impl CrewService {
         if let Err(error) = delivery_result {
             return Err(self.restore_crew_work_after_delivery_failure(name, status, error).await);
         }
-        Ok(ConvoyResumeOutcome::Queued { displaced, waiting: None })
+        Ok(ConvoyResumeOutcome::Queued { displaced })
     }
 
     pub async fn withdraw_pending_brief(&self, namespace: &str, name: &str) -> Result<Option<String>, String> {

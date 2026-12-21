@@ -1,10 +1,8 @@
 name: 'wheelhouse: Core'
 
-# The core on wasm, the web sidebar, the C header and the crate boundary
-# (Andamento's checks, brought over in #440). The Rust crates (the sidebar
-# core, its C ABI, frontends and the ingress) are formatted, linted and tested
-# by Buck2 on Linux, macOS and Windows (buck2.yml, #5004). The native app's
-# builds and harnesses are in wheelhouse-build.yml.
+# The Rust workspace: the sidebar core, its C ABI, frontends and the ingress
+# (Andamento's checks, brought over in #440). The native app's builds and
+# harnesses are in build.yml.
 on:
   pull_request:
   push:
@@ -27,6 +25,7 @@ jobs:
       pull-requests: read  # the ci:macos label, read live
     outputs:
       selected: ${{ steps.gate.outputs.selected }}
+      packages: ${{ steps.gate.outputs.packages }}
       macos: ${{ steps.gate.outputs.macos }}
     defaults:
       run:
@@ -42,6 +41,86 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash flotilla/ci/affected/select-project.sh wheelhouse
 
+  fmt:
+    name: 'wheelhouse: Format'
+    needs: select
+    if: needs.select.outputs.selected == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: wheelhouse
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/wheelhouse/target  # <project>/target, from any directory (#4791)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt ${{ needs.select.outputs.packages }} --check
+
+  clippy:
+    name: 'wheelhouse: Clippy'
+    runs-on: ubuntu-latest
+    needs:
+      - select
+      - fmt
+    if: needs.select.outputs.selected == 'true'
+    defaults:
+      run:
+        working-directory: wheelhouse
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/wheelhouse/target  # <project>/target, from any directory (#4791)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            wheelhouse/target/
+          key: ${{ runner.os }}-cargo-clippy-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-clippy-
+      - run: cargo clippy ${{ needs.select.outputs.packages }} --all-targets --locked
+
+  test:
+    name: 'wheelhouse: Test / ${{ matrix.os }}'
+    runs-on: ${{ matrix.os }}
+    needs:
+      - select
+      - fmt
+    if: needs.select.outputs.selected == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        # On Windows, tests with known Windows failures are ignored there,
+        # each naming its issue (#467, #654).
+        # macOS only when the select job says so (always on main and staging).
+        os: ${{ fromJSON(needs.select.outputs.macos == 'true' && '["ubuntu-latest", "macos-15", "windows-2022"]' || '["ubuntu-latest", "windows-2022"]') }}
+    defaults:
+      run:
+        working-directory: wheelhouse
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/wheelhouse/target  # <project>/target, from any directory (#4791)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            wheelhouse/target/
+          key: ${{ runner.os }}-cargo-test-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-test-
+      - run: cargo test ${{ needs.select.outputs.packages }} --locked
+
   wasm:
     name: 'wheelhouse: Core on wasm'
     runs-on: ubuntu-latest
@@ -49,6 +128,7 @@ jobs:
     # The Zellij plugin used to keep the core building for wasm; the web
     # sidebar (#428) needs it to stay that way.
       - select
+      - fmt
     if: needs.select.outputs.selected == 'true'
     defaults:
       run:
@@ -69,6 +149,7 @@ jobs:
     # About 2 minutes when well; a stalled browser download otherwise holds
     # the job for GitHub's 6 hours.
       - select
+      - fmt
     if: needs.select.outputs.selected == 'true'
     timeout-minutes: 15
     # The page under web/ follows the core's change stream; its test checks

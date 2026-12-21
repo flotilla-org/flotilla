@@ -36,11 +36,6 @@ args = [
 ]
 if windows:
     args.append("-Dtarget=x86_64-windows-gnu")
-elif "--target" in sys.argv[1:]:
-    # A fixed target rather than this host's (`-c flotilla.ghostty_zig_target`): Zig's native
-    # Linux target takes the running kernel as both minimum and maximum, so two builders of one
-    # commit differ. Candidates build x86_64-linux-gnu.2.36, as prepare-ghostty-vt.sh does.
-    args.append("-Dtarget=" + sys.argv[sys.argv.index("--target") + 1])
 subprocess.run(args, cwd=src, env=dict(env, **offline), check=True)
 if not windows:
     for lib in (out / "lib").glob("libghostty-vt.*"):

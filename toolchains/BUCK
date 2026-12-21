@@ -61,21 +61,9 @@ remote_python_toolchain(name = "python", bootstrap = False, visibility = ["PUBLI
 
 system_python_bootstrap_toolchain(name = "python_bootstrap", visibility = ["PUBLIC"])
 
-# `-c flotilla.release=true` builds Cargo's release profile: optimized, without
-# debug assertions, overflow checks or debug info. Candidates and images build
-# that way (#5004); per-crate opt-levels (third-party/opt_levels.bzl) come later
-# on the command line and keep theirs.
-RELEASE_RUSTC_FLAGS = [
-    "-Copt-level=3",
-    "-Cdebug-assertions=off",
-    "-Coverflow-checks=off",
-    "-Cdebuginfo=0",
-] if read_config("flotilla", "release", "") == "true" else []
-
 system_rust_toolchain(
     name = "rust",
     default_edition = "2021",
-    rustc_flags = RELEASE_RUSTC_FLAGS,
     visibility = ["PUBLIC"],
 )
 

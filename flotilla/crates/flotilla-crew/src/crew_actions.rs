@@ -112,9 +112,9 @@ impl CrewActions<'_> {
                             self.crew.record_lifecycle_mutation(&namespace, &record_name, mutation_action, caller.as_ref());
                             CommandValue::ConvoyBriefDelivered { displaced }
                         }
-                        Ok(ConvoyResumeOutcome::Queued { displaced, waiting }) => {
+                        Ok(ConvoyResumeOutcome::Queued { displaced }) => {
                             self.crew.record_lifecycle_mutation(&namespace, &record_name, mutation_action, caller.as_ref());
-                            CommandValue::ConvoyBriefQueued { displaced, waiting }
+                            CommandValue::ConvoyBriefQueued { displaced }
                         }
                         Err(message) => CommandValue::Error { message },
                     }

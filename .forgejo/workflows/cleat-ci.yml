@@ -15,6 +15,8 @@ env:
   # workflow exercises Cleat's functional Darwin build and test surface.
   # One-job guests are destroyed after each run, so build caches are not
   # persisted between jobs.
+  CARGO_INCREMENTAL: "0"
+  DYLD_LIBRARY_PATH: ${{ forgejo.workspace }}/cleat/.tools/ghostty-install/lib
   GIT_SSH_COMMAND: "ssh -o BatchMode=yes -o ConnectTimeout=5 -o ConnectionAttempts=1"
 
 jobs:
@@ -51,6 +53,8 @@ jobs:
     defaults:
       run:
         working-directory: cleat
+    env:
+      CARGO_TARGET_DIR: ${{ forgejo.workspace }}/cleat/target  # <project>/target, from any directory (#4791)
     steps:
       - name: Check out the repository
         uses: https://data.forgejo.org/actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
@@ -76,22 +80,15 @@ jobs:
           rustc --version
           test "$(rustc --version | cut -d ' ' -f 2)" = "$expected"
 
-      # Buck2 builds Cleat with Ghostty VT from the pinned Zig and packages
-      # (cleat/ghostty/BUCK), and runs every Cleat test (#5004).
-      - name: Fetch Buck2
-        working-directory: .
-        run: buck2/fetch-tools.sh
+      - name: Prepare Ghostty VT
+        run: |
+          ./tools/prepare-ghostty-vt.sh
+          test -f .tools/ghostty-install/lib/libghostty-vt.dylib
 
       - name: Build functional binary
-        working-directory: .
         run: |
-          export PATH="$PWD/.tools/bin:$PATH"
-          buck2 build //cleat:cleat-bin-cleat --out "$RUNNER_TEMP/cleat"
-          "$RUNNER_TEMP/cleat" version | grep -Fq 'vt ghostty'
+          cargo build -p cleat --locked --features ghostty-vt
+          otool -L target/debug/cleat | grep -Fq libghostty-vt.dylib
 
-      - name: Test Cleat with Ghostty VT
-        working-directory: .
-        run: |
-          export PATH="$PWD/.tools/bin:$PATH"
-          buck2 uquery 'kind("rust_test", //cleat:) - filter("--", //cleat:) + attrfilter(doctests, "True", kind("rust_library", //cleat:) - filter("--", //cleat:))' > "$RUNNER_TEMP/tests.txt"
-          buck2 test @"$RUNNER_TEMP/tests.txt" -- --timeout 900
+      - name: Test workspace with Ghostty VT
+        run: cargo test $(python3 "$GITHUB_WORKSPACE/flotilla/ci/affected/selection.py" --all --project cleat) --locked --features ghostty-vt

@@ -31,18 +31,10 @@ and flotilla's directory has no `.git` of its own.
   flotilla-org/cleat, drydock-host and tender are `cargo install`ed from the
   revisions `Cargo.lock` holds, and the TypeScript host comes from a drydock
   fetch. From a tree commit, every program is built from that one commit:
-  Flotilla and its siblings, `drydock-host`, `drydock-agent`, `tender`,
-  `cleat` and Ghostty's terminfo, and the TypeScript host from
-  `<tree>/drydock`. A tree commit whose `.buckconfig` sets
-  `ghostty_zig_target` builds them with Buck2 (#5004):
-  `buck2 build -c flotilla.release=true -c flotilla.tree_commit=<sha>
-  -c flotilla.ghostty_zig_target=x86_64-linux-gnu.2.36` on Linux, each
-  output copied under its Cargo name into `buck-release/release/`; libghostty-vt
-  is linked statically, and Buck fetches Zig's packages by digest instead of
-  from the lab mirror. An older tree commit builds with
-  `cargo build --locked --release -p …` in the tree's one workspace (binaries
-  in its target directory, `CARGO_TARGET_DIR` when set), so a rollback to it
-  still builds. The manifests keep their
+  `cargo build --locked --release -p …` for Flotilla and its siblings,
+  `drydock-host`, `drydock-agent`, `tender` and `cleat` in the tree's one
+  workspace (binaries in its target directory, `CARGO_TARGET_DIR` when set),
+  and the TypeScript host from `<tree>/drydock`. The manifests keep their
   `cleat` source, holding the tree commit, so a generation id's `c` part equals
   its `f` part; the skill manifest takes Cleat's and Flotilla's skills from
   flotilla-org/flotilla at the tree commit, under `cleat/skills` and
@@ -844,7 +836,7 @@ Operator sequence after merge:
 
 ## drydock-host
 
-Every generation, on every platform, ships `bin/drydock-host` beside `bin/flotillad`, built from the drydock commit in `Cargo.lock` (from a tree commit: `//drydock:drydock-host-bin-drydock-host`, or `cargo build -p drydock-host` before Buck, at that commit). flotillad's embedded drydock daemon runs provider modules (such as Daytona) through it, so `build-candidate.sh` fails when it cannot build and install it. Validation only tolerates a missing binary so a failed health check can roll back to an older generation that predates it; once no such generation remains, move `bin/drydock-host` from `PRODUCED_PAYLOAD` to `REQUIRED_PAYLOAD`.
+Every generation, on every platform, ships `bin/drydock-host` beside `bin/flotillad`, built from the drydock commit in `Cargo.lock` (from a tree commit: `cargo build -p drydock-host` at that commit). flotillad's embedded drydock daemon runs provider modules (such as Daytona) through it, so `build-candidate.sh` fails when it cannot build and install it. Validation only tolerates a missing binary so a failed health check can roll back to an older generation that predates it; once no such generation remains, move `bin/drydock-host` from `PRODUCED_PAYLOAD` to `REQUIRED_PAYLOAD`.
 
 ## drydock-host-typescript
 
