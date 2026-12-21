@@ -25,6 +25,7 @@ impl HitBox {
     }
 }
 pub(super) struct Snapshot {
+    pub(super) generation: u64,
     target: u64,
     branch: u64,
     source_revision: u64,
@@ -36,7 +37,8 @@ pub(super) struct Snapshot {
 }
 impl Snapshot {
     pub(super) fn compatible(&self, scene: &Scene) -> bool {
-        self.target == scene.pose.target
+        self.generation == scene.generation
+            && self.target == scene.pose.target
             && self.branch == scene.pose.branch
             && self.mode == scene.pose.mode
             && self.extent == [scene.width, scene.height]
@@ -66,6 +68,17 @@ pub(super) struct Stage {
     groups: Vec<u64>,
 }
 impl Stage {
+    pub fn set_provider(&mut self, provider: super::MotionProvider) {
+        match provider {
+            super::MotionProvider::Static => {
+                self.scratch.motion = None;
+                self.reset();
+            }
+            super::MotionProvider::Cpu => self.enable_motion(),
+            super::MotionProvider::Resident => self.enable_gpu_motion(),
+        }
+    }
+
     pub fn enable_models(&mut self) {
         self.scratch.models = Some(Default::default());
         self.reset();
@@ -247,6 +260,7 @@ impl Stage {
         }
         (
             Snapshot {
+                generation: s.generation,
                 target: pose.target,
                 branch: pose.branch,
                 source_revision: s.source_revision,
@@ -331,7 +345,7 @@ pub fn submit(
 #[no_mangle]
 pub extern "C" fn wh_world_pick_generation(layer: &Layer, revision: u64, mode: u32) -> u64 {
     if layer.displayed.as_ref().is_some_and(|s| s.mode == mode && s.source_revision == revision && s.compatible(&layer.scene)) {
-        layer.generation
+        layer.scene.generation
     } else {
         0
     }
@@ -383,6 +397,39 @@ pub extern "C" fn wh_world_visible(layer: &Layer, i: usize) -> bool {
 mod tests {
     use super::*;
     use crate::native::tests::ALLOCS;
+    #[test]
+    fn replacement_rejects_late_results_even_after_switching_back() {
+        use super::super::MotionProvider::{Cpu, Resident};
+        use std::sync::mpsc::sync_channel;
+        let make = || Layer::new(sync_channel(1).0, sync_channel(1).1);
+        let mut a = make();
+        let b = make();
+        let other = b.requested_motion();
+        a.scene.pose.mode = 1;
+        a.scene.update(&[Tile::default()], 800, 600, &mut []);
+        assert!(a.replace_motion(a.requested_motion().0, Cpu));
+        let (mut stage, mut mesh) = (Stage::default(), Mesh::default());
+        stage.set_provider(Cpu);
+        let held = stage.draw(&mut mesh, &a.scene).0;
+        let original = a.requested_motion().0;
+        assert!(a.replace_motion(original, Cpu));
+        assert!(held.compatible(&a.scene));
+        assert!(!a.replace_motion(other.0, Resident));
+        assert_eq!(a.requested_motion(), (original, Cpu));
+        assert!(a.replace_motion(original, Resident));
+        stage.set_provider(Resident);
+        let delayed = stage.draw(&mut mesh, &a.scene).0;
+        assert!(!held.compatible(&a.scene));
+        assert!(a.replace_motion(a.requested_motion().0, Cpu));
+        stage.set_provider(Cpu);
+        let restored = stage.draw(&mut mesh, &a.scene).0;
+        assert!(!held.compatible(&a.scene));
+        assert!(!delayed.compatible(&a.scene));
+        assert!(restored.compatible(&a.scene));
+        assert_eq!(held.boxes, restored.boxes);
+        assert_eq!(other, b.requested_motion());
+    }
+
     #[test]
     fn resident_poses_match_cpu_across_content_edits_and_held_frames() {
         let mut scene = Scene::new();

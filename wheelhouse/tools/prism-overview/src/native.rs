@@ -28,8 +28,23 @@ fn empty_tiles() -> Tiles {
     Arc::new([Tile::default(); MAX])
 }
 
+/// Two ways to pose the same hierarchy. The request belongs to one view.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MotionProvider {
+    Static,
+    Cpu,
+    Resident,
+}
+
+fn next_generation() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 #[derive(Clone)]
 struct Scene {
+    generation: u64,
+    provider: MotionProvider,
     tiles: Tiles,
     branches: Arc<[Branch]>,
     len: usize,
@@ -43,6 +58,8 @@ impl Scene {
     fn new() -> Self {
         Self {
             branches: Arc::default(),
+            generation: next_generation(),
+            provider: MotionProvider::Static,
             tiles: empty_tiles(),
             len: 0,
             width: 0,
@@ -77,7 +94,7 @@ enum Delivery {
     Retry(u64),
 }
 pub struct Layer {
-    generation: u64,
+    replay_switch: bool,
     scene: Scene,
     spare: [Tiles; 3],
     sent: u64,
@@ -89,10 +106,28 @@ pub struct Layer {
 }
 
 impl Layer {
+    /// Use this token when submitting a change after asynchronous preparation.
+    pub fn requested_motion(&self) -> (u64, MotionProvider) {
+        (self.scene.generation, self.scene.provider)
+    }
+
+    /// Reject a stale decision before invalidating anything. The displayed image
+    /// is leased until the worker completes a matching replacement.
+    pub fn replace_motion(&mut self, expected: u64, next: MotionProvider) -> bool {
+        if expected != self.scene.generation {
+            return false;
+        }
+        if self.scene.provider != next {
+            self.scene.generation = next_generation();
+            self.scene.provider = next;
+            self.scene.rev += 1;
+        }
+        true
+    }
+
     fn new(jobs: SyncSender<Scene>, results: Receiver<Delivery>) -> Self {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Self {
-            generation: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            replay_switch: false,
             scene: Scene::new(),
             spare: std::array::from_fn(|_| empty_tiles()),
             sent: 0,
@@ -116,11 +151,7 @@ fn worker(jobs: Receiver<Scene>, out: SyncSender<Delivery>, pooled: bool) -> Res
     if std::env::var("WH_WORLD_MODELS").as_deref() == Ok("1") {
         stage.enable_models();
     }
-    match std::env::var("WH_WORLD_LIFT").as_deref() {
-        Ok("1") => stage.enable_motion(),
-        Ok("gpu") => stage.enable_gpu_motion(),
-        _ => (),
-    }
+    let mut active = MotionProvider::Static;
     // Three host retirement slots plus displayed, awaiting collection and drawing.
     let mut targets = Targets::<Texture, 6>::default();
     let stats = std::env::var_os("WH_WORLD_STATS").is_some();
@@ -162,6 +193,10 @@ fn worker(jobs: Receiver<Scene>, out: SyncSender<Delivery>, pooled: bool) -> Res
         } else {
             Arc::new(make())
         };
+        if s.provider != active {
+            stage.set_provider(s.provider);
+            active = s.provider;
+        }
         let (cam, snapshot, changed) = if s.pose.mode == 0 {
             stage.reset();
             (flat(&mut mesh, &s), None, true)
@@ -296,7 +331,17 @@ fn new_layer(pooled: bool) -> *mut Layer {
     {
         return ptr::null_mut();
     }
-    Box::into_raw(Box::new(Layer::new(jobs, results)))
+    let mut layer = Layer::new(jobs, results);
+    layer.scene.provider = match std::env::var("WH_WORLD_LIFT").as_deref() {
+        Ok("1") => MotionProvider::Cpu,
+        Ok("gpu") => MotionProvider::Resident,
+        Ok("swap") if std::env::args_os().any(|a| a.to_string_lossy().starts_with("--overview_benchmark:")) => {
+            layer.replay_switch = true;
+            MotionProvider::Cpu
+        }
+        _ => MotionProvider::Static,
+    };
+    Box::into_raw(Box::new(layer))
 }
 
 /// Caller provides an exclusive live layer and a valid tile slice. A returned
@@ -325,6 +370,10 @@ unsafe fn step(layer: &mut Layer, tiles: &[Tile], width: u32, height: u32, textu
     if tiles.is_empty() || tiles.len() > MAX || !(32..=2048).contains(&width) || !(32..=2048).contains(&height) {
         return -1;
     }
+    if layer.replay_switch && pose.mode != 0 {
+        let next = if pose.branch != 0 { MotionProvider::Resident } else { MotionProvider::Cpu };
+        layer.replace_motion(layer.scene.generation, next);
+    }
     if layer.scene.pose != pose {
         layer.scene.pose = pose;
         layer.scene.rev += 1;
@@ -350,10 +399,15 @@ unsafe fn step(layer: &mut Layer, tiles: &[Tile], width: u32, height: u32, textu
         Ok(Delivery::Frame(rev, t, snapshot))
             if rev == layer.scene.rev || (rev > layer.shown && snapshot.as_ref().is_some_and(|p| p.compatible(&layer.scene))) =>
         {
+            let Some(raw) = t.as_hal::<Metal>() else { return -1 };
+            *texture = ptr::from_ref(raw.raw_handle()).cast();
+            drop(raw);
+            if layer.replay_switch && snapshot.is_some() && layer.displayed.as_ref().is_none_or(|s| s.generation != layer.scene.generation)
+            {
+                eprintln!("Prism committed {:?} generation={} frame={rev}", layer.scene.provider, layer.scene.generation);
+            }
             layer.displayed = snapshot;
             layer.lease = Some(t);
-            let Some(raw) = layer.lease.as_ref().and_then(|x| x.as_hal::<Metal>()) else { return -1 };
-            *texture = ptr::from_ref(raw.raw_handle()).cast();
             layer.shown = rev;
             if rev == layer.scene.rev {
                 2
