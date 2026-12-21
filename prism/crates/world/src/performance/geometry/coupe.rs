@@ -92,10 +92,18 @@ impl Coupe {
             lateral += car.axes.x_axis;
             pair.centers[index] = Self::road_vehicle(mesh, car);
             [Self::Cyan, Self::Rose][index].append(
-                mesh, car, meters.map(|f| f[index]), world_space,
+                mesh,
+                car,
+                meters.map(|f| f[index]),
+                world_space,
             );
         }
-        pair.lateral = lateral.with_y(0.).try_normalize().unwrap_or(X).extend(1.).to_array();
+        pair.lateral = lateral
+            .with_y(0.)
+            .try_normalize()
+            .unwrap_or(X)
+            .extend(1.)
+            .to_array();
         pair.rigid[1] = mesh.rigid.len();
         pair.spans[0][1] = mesh.indices.len() as u32;
         mesh.pairs.push(pair);

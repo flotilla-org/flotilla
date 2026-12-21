@@ -306,7 +306,10 @@ fn sparse_emissions_distinguish_relocations_from_fast_back_cueing() {
     let mut hit = quiet;
     hit[60][0] = 1.;
     let level = [0.; 256];
-    let src = BankSource { generation: 7, epoch: Some(3) };
+    let src = BankSource {
+        generation: 7,
+        epoch: Some(3),
+    };
     let legacy = BankSource { epoch: None, ..src };
     let sample = |first, next, speed: f32| {
         let start = BankWaves::new([(&level, &hit), (&level, &quiet)], [1.; 2])
@@ -322,8 +325,28 @@ fn sparse_emissions_distinguish_relocations_from_fast_back_cueing() {
     let held = [true, false];
     let travelled = [false, true];
     assert_eq!(sample(src, src, 1.), travelled);
-    assert_eq!(sample(src, BankSource { epoch: Some(4), ..src }, 1.), held);
-    assert_eq!(sample(src, BankSource { generation: 8, ..src }, 1.), held);
+    assert_eq!(
+        sample(
+            src,
+            BankSource {
+                epoch: Some(4),
+                ..src
+            },
+            1.
+        ),
+        held
+    );
+    assert_eq!(
+        sample(
+            src,
+            BankSource {
+                generation: 8,
+                ..src
+            },
+            1.
+        ),
+        held
+    );
     assert_eq!(sample(src, src, 3.), travelled);
     assert_eq!(sample(legacy, legacy, 3.), held);
     assert_eq!(sample(legacy, legacy, 1.), travelled);

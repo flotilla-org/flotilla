@@ -8,7 +8,13 @@ pub(super) const ICE: Finish = Finish(v(0.69, 0.87, 1.), 0.23, 0.1);
 impl Model<'_> {
     // Each patch shares indexed vertices within a panel, keeping the crease
     // where two patches meet. Centre differences also work on closed rings.
-    pub(super) fn skin(&mut self, nu: u32, nv: u32, finish: Finish, point: impl Fn(f32, f32) -> Vec3) {
+    pub(super) fn skin(
+        &mut self,
+        nu: u32,
+        nv: u32,
+        finish: Finish,
+        point: impl Fn(f32, f32) -> Vec3,
+    ) {
         let Finish(color, r, e) = finish;
         let tag = if finish == METAL || finish == ALLOY {
             3.

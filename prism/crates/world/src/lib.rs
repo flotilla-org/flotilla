@@ -13,9 +13,9 @@ pub struct Vertex {
 #[derive(Default, Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct PanelContacts {
     pub sliders: [[f32; 4]; 5], // centre, half extents
-    pub dials: [[f32; 4]; 4], // centre, radius, height
-    pub banks: [[f32; 4]; 2], // first pad centre, signed pitch of a 4x4 bank
-    pub pad_extent: [f32; 4], // half extents per bank
+    pub dials: [[f32; 4]; 4],   // centre, radius, height
+    pub banks: [[f32; 4]; 2],   // first pad centre, signed pitch of a 4x4 bank
+    pub pad_extent: [f32; 4],   // half extents per bank
 }
 
 /// Horizontal rectangular emitters extracted with the geometry. Centre and
@@ -66,18 +66,18 @@ struct FacingPair {
     glass: [u32; 2],
 }
 
-#[derive(Debug,PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct PartSource {
-    pub geometry:prism_core::resident::Geometry,
-    pub bind:Vec<glam::Mat4>,
-    pub scale:Vec3,
-    pub origin:Vec3,
+    pub geometry: prism_core::resident::Geometry,
+    pub bind: Vec<glam::Mat4>,
+    pub scale: Vec3,
+    pub origin: Vec3,
 }
 
 /// Immutable moving parts of a resident rig, indexed by the control palette.
 #[derive(Default, Debug, PartialEq)]
 pub struct Articulation {
-    pub source:Option<PartSource>,
+    pub source: Option<PartSource>,
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
     pub joints: Vec<u32>,
@@ -128,17 +128,18 @@ impl Clone for Assembly {
     }
 }
 
-pub const GRAVEL_LAYERS: [(f32,i32);5] = [(2.,19),(0.43,22),(0.102,16),(0.024,14),(0.006,12)];
+pub const GRAVEL_LAYERS: [(f32, i32); 5] =
+    [(2., 19), (0.43, 22), (0.102, 16), (0.024, 14), (0.006, 12)];
 
 #[repr(C)]
-#[derive(Clone,Copy,Debug,PartialEq,bytemuck::Pod,bytemuck::Zeroable)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct GrainAnchor {
-    pub centre: [f32;4],
-    pub cell: [i32;4],
+    pub centre: [f32; 4],
+    pub cell: [i32; 4],
 }
-#[derive(Default,Debug,PartialEq)]
+#[derive(Default, Debug, PartialEq)]
 pub struct GravelPatch {
-    pub eye: [f32;2],
+    pub eye: [f32; 2],
     pub anchors: Vec<GrainAnchor>,
 }
 
@@ -200,9 +201,17 @@ pub struct Mesh {
 }
 impl StripLight {
     /// Downward horizontal rectangle. Yaw rotates the long axis about +Y.
-    pub fn new(center: Vec3, yaw: f32, size: [f32; 2], radiance: Vec3) -> Result<Self, &'static str> {
-        if !center.is_finite() || !yaw.is_finite() || !radiance.is_finite()
-            || radiance.min_element() < 0. || size.iter().any(|x| !x.is_finite() || *x <= 0.)
+    pub fn new(
+        center: Vec3,
+        yaw: f32,
+        size: [f32; 2],
+        radiance: Vec3,
+    ) -> Result<Self, &'static str> {
+        if !center.is_finite()
+            || !yaw.is_finite()
+            || !radiance.is_finite()
+            || radiance.min_element() < 0.
+            || size.iter().any(|x| !x.is_finite() || *x <= 0.)
         {
             return Err("invalid horizontal strip light");
         }
@@ -255,7 +264,11 @@ impl Mesh {
             let first = self.indices.len() as u32;
             let pane = self.glazing.len() as u32;
             self.expand(part);
-            if let Some(pair) = self.pairs.iter_mut().find(|p| (p.rigid[0]..p.rigid[1]).contains(&index)) {
+            if let Some(pair) = self
+                .pairs
+                .iter_mut()
+                .find(|p| (p.rigid[0]..p.rigid[1]).contains(&index))
+            {
                 if index == pair.rigid[0] {
                     pair.spans[1][0] = first;
                     pair.glass[0] = pane;
@@ -280,7 +293,9 @@ impl Mesh {
                 let (mut p, mut n) = (p, n);
                 tyre::flatten(&mut p, &mut n, part.axes.x_axis, a.position[0]);
                 (p, n)
-            } else { (p, n) };
+            } else {
+                (p, n)
+            };
             let p = part.origin + p;
             let kind = a.position[3] + if part.world_space { 32. } else { 0. };
             Vertex {
@@ -326,11 +341,11 @@ pub struct Camera {
     pub target: Vec3,
     pub fov_y: f32,
 } // radians
-#[cfg(feature = "coupe")]
-mod tyre;
 #[cfg(any(feature = "coupe", feature = "boats"))]
 #[path = "performance/geometry/mod.rs"]
 mod geometry;
+#[cfg(feature = "coupe")]
+mod tyre;
 #[cfg(feature = "coupe")]
 pub use geometry::coupe::{Coupe, CoupePose};
 
@@ -399,10 +414,10 @@ fn block_on<F: std::future::Future>(f: F) -> F::Output {
         std::thread::yield_now();
     }
 }
+mod livery;
 #[cfg(all(test, feature = "performance"))]
 mod optics;
 mod rail;
-mod livery;
 pub use livery::{Grade, Livery, Panel};
 mod render;
 #[cfg(feature = "pass-timing")]
@@ -420,11 +435,11 @@ pub struct Sun {
     pub speed: f32,
 }
 
-#[cfg(feature = "water")]
-mod performance;
 #[cfg(feature = "clay")]
 #[path = "performance/clay.rs"]
 pub mod clay;
+#[cfg(feature = "water")]
+mod performance;
 #[cfg(feature = "water")]
 pub use performance::*;
 
@@ -448,7 +463,11 @@ pub use bend::Bend;
 impl Camera {
     pub fn matrix(self, aspect: f32) -> glam::Mat4 {
         prism_core::camera::Space::Left.matrix(
-            self.eye, self.target, self.fov_y, aspect, [0.04, 180.],
+            self.eye,
+            self.target,
+            self.fov_y,
+            aspect,
+            [0.04, 180.],
         )
     }
     /// Intersect a normalized screen point with the undisturbed pool.

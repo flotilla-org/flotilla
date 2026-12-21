@@ -4,7 +4,6 @@ use super::{join, Edge};
 use crate::{Mesh, Spray, SurfaceFrame};
 use glam::Vec3;
 
-
 pub(crate) fn hulls(frame: &SurfaceFrame, mesh: &mut Mesh) {
     let (history, tick, pool) = (frame.history, frame.tick, frame.pool);
     let mut older = [None; 8];
@@ -13,7 +12,11 @@ pub(crate) fn hulls(frame: &SurfaceFrame, mesh: &mut Mesh) {
         let age = (tick - birth) as f32 / 60.;
         for k in 0..8 {
             let prev = older[k].take();
-            if let Some((id, level)) = jets.notes(frame.scope).get::<super::Jets>().and_then(|j| j.0[k]) {
+            if let Some((id, level)) = jets
+                .notes(frame.scope)
+                .get::<super::Jets>()
+                .and_then(|j| j.0[k])
+            {
                 let probe = points[id];
                 let speed = probe.velocity.length();
                 let power = (speed * 0.1).min(1.4) * (-probe.sole.y / 0.12).clamp(0., 1.);

@@ -1,4 +1,4 @@
-use super::{Mesh, Ground, Vec3};
+use super::{Ground, Mesh, Vec3};
 use std::f32::consts::TAU;
 // Continue the terrace beyond the mist so no rectangular cut edge is visible.
 pub fn basin(m: &mut Mesh) {

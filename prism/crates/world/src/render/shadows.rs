@@ -125,7 +125,8 @@ pub(super) fn bindings<'a>(
     strips: &'a Buffer,
     vehicles: &'a Buffer,
     #[cfg(feature = "equipment")] receivers: &'a Buffer,
-) -> [BindGroupEntry<'a>; 7 + cfg!(feature = "equipment") as usize + cfg!(feature = "surface-map") as usize] {
+) -> [BindGroupEntry<'a>;
+       7 + cfg!(feature = "equipment") as usize + cfg!(feature = "surface-map") as usize] {
     [
         BindGroupEntry {
             binding: 0,

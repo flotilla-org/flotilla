@@ -146,8 +146,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 // Same eye, narrow field around the trailing boat in the
                 // curved pane. Keep the six existing comparisons intact.
                 if name == "bow" && side == 0 {
-                    let target = camera.matrix(1.6).inverse().project_point3(Vec3::new(0.32, 0.14, 0.5));
-                    let pane = Camera { target, fov_y: 0.128, ..camera };
+                    let target = camera
+                        .matrix(1.6)
+                        .inverse()
+                        .project_point3(Vec3::new(0.32, 0.14, 0.5));
+                    let pane = Camera {
+                        target,
+                        fov_y: 0.128,
+                        ..camera
+                    };
                     fs::write(out.join("pane.rgba"), render(mesh, pane)?)?;
                 }
                 fs::write(
@@ -276,7 +283,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     fingers: [None; 2],
                 },
             );
-            for (side, car) in world.observations(subject).unwrap().cars().iter().enumerate() {
+            for (side, car) in world
+                .observations(subject)
+                .unwrap()
+                .cars()
+                .iter()
+                .enumerate()
+            {
                 let car = car.as_ref().unwrap();
                 let target = car.cabin + car.axes * Vec3::new(0., 0.33, -1.86);
                 let camera = Camera {

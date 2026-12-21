@@ -83,7 +83,12 @@ impl Adaptive {
             policy: Policy::new(hz),
             limit: d.limits().max_texture_dimension_2d,
             latest: None,
-            meter_only: std::env::var("ORBIT_PRISM_METER_ONLY").ok().filter(|s| matches!(s.as_str(), "1" | "primary" | "world" | "reflection" | "gravel")),
+            meter_only: std::env::var("ORBIT_PRISM_METER_ONLY").ok().filter(|s| {
+                matches!(
+                    s.as_str(),
+                    "1" | "primary" | "world" | "reflection" | "gravel"
+                )
+            }),
             trace: std::env::var_os("ORBIT_PRISM_BUDGET_TRACE").is_some(),
         })
     }
@@ -130,15 +135,23 @@ impl Adaptive {
         self.sealed = true;
     }
 
-    pub(super) fn mark(&mut self, label: &str, secondary: bool) -> Option<RenderPassTimestampWrites<'_>> {
-        if label == "Prism composite" && self.meter_only.as_deref() != Some("1") { return None; }
-        if self.sealed || match self.meter_only.as_deref() {
-            Some("gravel") => label != "Prism gravel",
-            Some("primary") => secondary,
-            Some("reflection") => secondary || label != "Prism reflection",
-            Some("world") => secondary || label != "Prism world",
-            _ => false,
-        } {
+    pub(super) fn mark(
+        &mut self,
+        label: &str,
+        secondary: bool,
+    ) -> Option<RenderPassTimestampWrites<'_>> {
+        if label == "Prism composite" && self.meter_only.as_deref() != Some("1") {
+            return None;
+        }
+        if self.sealed
+            || match self.meter_only.as_deref() {
+                Some("gravel") => label != "Prism gravel",
+                Some("primary") => secondary,
+                Some("reflection") => secondary || label != "Prism reflection",
+                Some("world") => secondary || label != "Prism world",
+                _ => false,
+            }
+        {
             return None;
         }
         self.meter.mark()

@@ -215,8 +215,16 @@ fn marker(m: &mut Model, s: f32, light: Finish) {
         );
     }
     const LIGHT_HEIGHT: f32 = 318.0 / 1000.0;
-    m.block(v(-s * 0.071, LIGHT_HEIGHT, 0.), v(0.024, 0.306, 0.078), STEEL);
-    m.block(v(-s * 0.085, LIGHT_HEIGHT, 0.), v(0.009, 0.258, 0.031), light);
+    m.block(
+        v(-s * 0.071, LIGHT_HEIGHT, 0.),
+        v(0.024, 0.306, 0.078),
+        STEEL,
+    );
+    m.block(
+        v(-s * 0.085, LIGHT_HEIGHT, 0.),
+        v(0.009, 0.258, 0.031),
+        light,
+    );
 }
 
 #[test]

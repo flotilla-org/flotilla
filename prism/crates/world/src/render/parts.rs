@@ -168,7 +168,11 @@ impl Parts {
     ) {
         self.active = 0;
         self.flank_batches = 0;
-        if mesh.placements.is_empty() && mesh.assemblies.is_empty() && mesh.rigid.is_empty() && mesh.trackside.is_empty() {
+        if mesh.placements.is_empty()
+            && mesh.assemblies.is_empty()
+            && mesh.rigid.is_empty()
+            && mesh.trackside.is_empty()
+        {
             return;
         }
         self.poses.clear();
@@ -183,7 +187,10 @@ impl Parts {
             self.poses.push(pose);
         }
         self.owners.clear();
-        self.owners.resize(self.poses.len() + mesh.rigid.len() + mesh.trackside.len(), None);
+        self.owners.resize(
+            self.poses.len() + mesh.rigid.len() + mesh.trackside.len(),
+            None,
+        );
         let base = self.poses.len();
         for (i, pair) in mesh.pairs.iter().enumerate() {
             self.owners[base + pair.rigid[0]..base + pair.rigid[1]].fill(Some(i));
@@ -230,7 +237,16 @@ impl Parts {
     }
 
     pub(super) fn draw_flanks(&self, r: &mut RenderPass<'_>, glass: bool, pair: usize) {
-        self.draw_batches(r, glass, false, self.flank_batches, None, false, Some(pair), None);
+        self.draw_batches(
+            r,
+            glass,
+            false,
+            self.flank_batches,
+            None,
+            false,
+            Some(pair),
+            None,
+        );
     }
 
     pub(super) fn draw_pass(
@@ -243,7 +259,16 @@ impl Parts {
         faces: &facing::Bindings<'_>,
         pass: &Pass,
     ) {
-        self.draw_batches(r, glass, bed, self.active, view, mirror, None, Some((faces, pass)));
+        self.draw_batches(
+            r,
+            glass,
+            bed,
+            self.active,
+            view,
+            mirror,
+            None,
+            Some((faces, pass)),
+        );
     }
 
     fn draw_batches(

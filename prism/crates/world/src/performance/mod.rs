@@ -1,10 +1,10 @@
 //! Optional simulations, procedural models and scene recipes.
 use super::*;
-pub(crate) mod sheets;
-mod modules;
 mod behaviours;
-pub use behaviours::Drive;
+mod modules;
+pub(crate) mod sheets;
 use behaviours::Archive;
+pub use behaviours::Drive;
 pub use modules::Module;
 mod publications;
 pub use publications::Publications;
@@ -43,7 +43,7 @@ pub struct Impulse {
 #[derive(Default, Debug, PartialEq)]
 pub struct Fluid {
     pub strikes: Vec<[f32; 4]>,
-    pub foam: Vec<[f32; 4]>, // x,z,radius,coverage from archived contacts
+    pub foam: Vec<[f32; 4]>,     // x,z,radius,coverage from archived contacts
     pub landings: Vec<[f32; 4]>, // x,z,seconds since re-entry, normal momentum
     spray: Vec<Spray>,
     pub drops: Vec<[f32; 4]>, // xyz,radius
@@ -123,10 +123,14 @@ pub struct SurfaceFrame<'a> {
 }
 impl SurfaceFrame<'_> {
     pub fn annotated(&self) -> impl DoubleEndedIterator<Item = (u64, &[Probe], &Publications)> {
-        self.history.iter().map(|(tick, points, records)| (*tick, points.as_slice(), records.notes(self.scope)))
+        self.history
+            .iter()
+            .map(|(tick, points, records)| (*tick, points.as_slice(), records.notes(self.scope)))
     }
     pub fn contacts(&self) -> impl DoubleEndedIterator<Item = (u64, &[Probe])> {
-        self.history.iter().map(|(tick, points, _)| (*tick, points.as_slice()))
+        self.history
+            .iter()
+            .map(|(tick, points, _)| (*tick, points.as_slice()))
     }
 }
 pub type SurfaceEffect = fn(&SurfaceFrame<'_>, &mut Mesh);
@@ -368,7 +372,10 @@ impl World {
         // Hold the last observation over missed ticks. Never apply a new
         // control value retroactively to contacts already in the water.
         let retire = |history: &mut History, step: u64| {
-            if history.front().is_some_and(|(t, ..)| step - *t >= recipe.horizon) {
+            if history
+                .front()
+                .is_some_and(|(t, ..)| step - *t >= recipe.horizon)
+            {
                 history.pop_front().unwrap()
             } else {
                 Default::default()
@@ -430,7 +437,14 @@ impl World {
             receiver(&pool, &mut out.mesh);
         }
         self.cast.receive(recipe, &pool, &mut out.mesh);
-        let frame = SurfaceFrame { scope: None, ground, pool: &pool, tick, speed: recipe.speed, history: h };
+        let frame = SurfaceFrame {
+            scope: None,
+            ground,
+            pool: &pool,
+            tick,
+            speed: recipe.speed,
+            history: h,
+        };
         for effect in modules.iter().filter_map(|m| m.effect) {
             effect(&frame, &mut out.mesh);
         }

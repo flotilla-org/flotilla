@@ -41,36 +41,41 @@ impl Resolver {
             label: Some("Prism reconstructed surface"),
             source: ShaderSource::Wgsl(world_shader!("../surfel-").into()),
         });
-        let (shade, reverse) = depth::pipelines(device, &RenderPipelineDescriptor {
-            label: Some("Prism reconstructed surface"),
-            layout: None,
-            vertex: VertexState {
-                module: &shader,
-                entry_point: Some("screen"),
-                buffers: &[],
-                compilation_options: Default::default(),
+        let (shade, reverse) = depth::pipelines(
+            device,
+            &RenderPipelineDescriptor {
+                label: Some("Prism reconstructed surface"),
+                layout: None,
+                vertex: VertexState {
+                    module: &shader,
+                    entry_point: Some("screen"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(FragmentState {
+                    module: &shader,
+                    entry_point: Some("developDisc"),
+                    targets: &[Some(HDR.into())],
+                    compilation_options: Default::default(),
+                }),
+                primitive: Default::default(),
+                depth_stencil: Some(DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(CompareFunction::LessEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: MultisampleState {
+                    count: AA,
+                    ..Default::default()
+                },
+                multiview_mask: None,
+                cache: None,
             },
-            fragment: Some(FragmentState {
-                module: &shader,
-                entry_point: Some("developDisc"),
-                targets: &[Some(HDR.into())],
-                compilation_options: Default::default(),
-            }),
-            primitive: Default::default(),
-            depth_stencil: Some(DepthStencilState {
-                format: DEPTH,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(CompareFunction::LessEqual),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: MultisampleState {
-                count: AA,
-                ..Default::default()
-            },
-            multiview_mask: None,
-            cache: None,
-        }, lights, paired);
+            lights,
+            paired,
+        );
         let lighting = device.create_bind_group(&BindGroupDescriptor {
             label: Some("Surfel lighting"),
             layout: &shade.get_bind_group_layout(0),
@@ -177,7 +182,11 @@ impl Resolver {
         true
     }
     pub fn draw(&self, r: &mut RenderPass<'_>, reverse: bool) {
-        r.set_pipeline(if reverse { self.reverse.as_ref().unwrap() } else { &self.shade });
+        r.set_pipeline(if reverse {
+            self.reverse.as_ref().unwrap()
+        } else {
+            &self.shade
+        });
         r.set_bind_group(0, &self.lighting, &[]);
         r.set_bind_group(1, &self.scratch.as_ref().unwrap().image, &[]);
         r.draw(0..3, 0..1);

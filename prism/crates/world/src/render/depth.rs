@@ -202,13 +202,16 @@ mod tests {
                     &mut e,
                     &view,
                     [64, 64],
-                    (i == 0).then_some((&mesh, Sun {
-                        direction: Vec3::Y,
-                        time: 0.,
-                        speed: 0.,
-                        shaft: [0.; 4],
-                        bend: Default::default(),
-                    })),
+                    (i == 0).then_some((
+                        &mesh,
+                        Sun {
+                            direction: Vec3::Y,
+                            time: 0.,
+                            speed: 0.,
+                            shaft: [0.; 4],
+                            bend: Default::default(),
+                        }
+                    )),
                     Composition::Single {
                         camera,
                         original: false,

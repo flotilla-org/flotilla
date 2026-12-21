@@ -27,7 +27,10 @@ impl<const N: usize> Schedule<N> {
     /// Shift periodic deadlines earlier, modulo each period. The first
     /// observation still initializes all enabled outputs immediately.
     pub fn staggered(hz: [u32; N], advance_us: [u32; N]) -> Self {
-        Self { advance_us, ..Self::new(hz) }
+        Self {
+            advance_us,
+            ..Self::new(hz)
+        }
     }
 
     /// Start every visible observer afresh, e.g. on a seek to a new epoch.

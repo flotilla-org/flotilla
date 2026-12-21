@@ -22,7 +22,15 @@ const TICKS: u64 = 12;
 const WHEELS: usize = 8;
 
 #[cfg(feature = "racing")]
-fn edge(p: Probe, side: f32, birth: u64, age: f32, speed: f32, ground: &Ground, pool: &Pool) -> Option<Edge> {
+fn edge(
+    p: Probe,
+    side: f32,
+    birth: u64,
+    age: f32,
+    speed: f32,
+    ground: &Ground,
+    pool: &Pool,
+) -> Option<Edge> {
     let velocity = p.velocity.with_y(0.);
     let power = (velocity.length() * 0.1).min(1.4) * (-p.sole.y / 0.12).min(1.);
     if power <= 0. {
@@ -67,8 +75,11 @@ pub(super) fn build(frame: &SurfaceFrame, mesh: &mut Mesh) {
     let mut last: [Option<usize>; WHEELS * 2] = [None; WHEELS * 2];
     for (birth, contacts, records) in history.iter().rev().take(TICKS as usize + 1).rev() {
         let age = (tick - birth) as f32 / 60.;
-        let Some(wheels) = records.notes(frame.scope).get::<super::dynamics::Tyres>()
-            .and_then(|start| contacts.get(start.0..start.0 + WHEELS)) else {
+        let Some(wheels) = records
+            .notes(frame.scope)
+            .get::<super::dynamics::Tyres>()
+            .and_then(|start| contacts.get(start.0..start.0 + WHEELS))
+        else {
             older.fill(None);
             last.fill(None);
             continue;
@@ -163,7 +174,7 @@ fn join(out: &mut Vec<Sheet>, last: &mut Option<usize>, prev: Option<Edge>, next
 #[cfg(all(test, feature = "racing"))]
 #[test]
 fn repeated_coupes_keep_independent_drives_and_contact_history() {
-    use crate::{RaceFrame, COUPES, Input, World, RACE};
+    use crate::{Input, RaceFrame, World, COUPES, RACE};
     let mut together = World::default();
     together.select(&RACE, &[]).unwrap();
     let a = together.mount_behaviour(&RACE, "red", &COUPES).unwrap();
@@ -209,8 +220,7 @@ fn repeated_coupes_keep_independent_drives_and_contact_history() {
             let data = together.observations(id).unwrap();
             gaps[side] = data.get::<RaceFrame>().unwrap().gap;
             assert_eq!(gaps[side], solo.output.race().unwrap().gap);
-            let cabins =
-                |cars: [Option<crate::VehiclePose>; 2]| cars.map(|c| c.unwrap().cabin);
+            let cabins = |cars: [Option<crate::VehiclePose>; 2]| cars.map(|c| c.unwrap().cabin);
             assert_eq!(cabins(data.cars()), cabins(solo.output.cars()));
             for (actual, expected) in together.output.contacts[side * 8..][..8]
                 .iter()

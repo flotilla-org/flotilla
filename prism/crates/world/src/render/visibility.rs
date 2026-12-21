@@ -17,7 +17,10 @@ impl Visibility {
         let parts = mesh.articulation.as_deref();
         if mode == "shared" {
             result.selection = parts.map(Selection::new).map(Selection::shared);
-        } else if matches!(mode.as_str(), "adaptive" | "coalesced" | "both" | "exact-both") {
+        } else if matches!(
+            mode.as_str(),
+            "adaptive" | "coalesced" | "both" | "exact-both"
+        ) {
             result.selection = parts.map(Selection::new);
             if mode == "coalesced" {
                 result.selection = result.selection.map(Selection::coalesce);
@@ -33,11 +36,13 @@ impl Visibility {
             if reduced.len() >= indices.len() || reduced.is_empty() {
                 return None;
             }
-            Some(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Reflection triangles"),
-                usage: BufferUsages::INDEX,
-                contents: bytemuck::cast_slice(&reduced),
-            }))
+            Some(
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("Reflection triangles"),
+                    usage: BufferUsages::INDEX,
+                    contents: bytemuck::cast_slice(&reduced),
+                }),
+            )
         };
         result.shell = compact(&mesh.vertices, &mesh.indices, None);
         if let Some(a) = parts {

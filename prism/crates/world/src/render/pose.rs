@@ -253,7 +253,10 @@ impl Controls {
 
     pub(super) fn bind(&self, r: &mut RenderPass<'_>, indices: Option<&Buffer>) {
         r.set_vertex_buffer(0, self.vertices.slice(..));
-        r.set_index_buffer(indices.unwrap_or(&self.indices).slice(..), IndexFormat::Uint32);
+        r.set_index_buffer(
+            indices.unwrap_or(&self.indices).slice(..),
+            IndexFormat::Uint32,
+        );
     }
 
     pub(super) fn draw(&self, r: &mut RenderPass<'_>, range: std::ops::Range<u32>) -> u32 {

@@ -203,11 +203,7 @@ impl Rail {
         state[3..8].copy_from_slice(&m.controls);
         state[8] = (sec - m.start) * 250.;
         state[9] = speed / 250.;
-        q.write_buffer(
-            &self.offsets,
-            0,
-            bytemuck::cast_slice(&rail_poses(offset)),
-        );
+        q.write_buffer(&self.offsets, 0, bytemuck::cast_slice(&rail_poses(offset)));
         state[10] = scale;
         state[11] = behind as f32;
         q.write_buffer(&self.uniform, 0, bytemuck::cast_slice(&state));
@@ -242,12 +238,7 @@ impl Rail {
         pass.set_bind_group(0, &self.aim.1, &[]);
         pass.dispatch_workgroups(1, 1, 1);
     }
-    pub fn draw(
-        &self,
-        r: &mut RenderPass<'_>,
-        instances: std::ops::Range<u32>,
-        submerged: bool,
-    ) {
+    pub fn draw(&self, r: &mut RenderPass<'_>, instances: std::ops::Range<u32>, submerged: bool) {
         if !self.visible || (submerged && self.dry) {
             return;
         }

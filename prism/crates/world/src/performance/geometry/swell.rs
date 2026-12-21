@@ -184,13 +184,19 @@ pub fn playhead(side: usize, matter: bool) -> Vec3 {
 
 pub fn trail(mesh: &mut Mesh, side: usize, fade: f32, point: impl Fn(f32) -> Vec3) {
     let dye = if side == 0 { v(1., 0.35, 0.012) } else { PINK };
-    let mut m = Model { mesh, origin: Vec3::ZERO, axes: Mat3::IDENTITY };
+    let mut m = Model {
+        mesh,
+        origin: Vec3::ZERO,
+        axes: Mat3::IDENTITY,
+    };
     for i in 0..32 {
         let lag = i as f32 / 32.;
         let a = point(lag * 0.42);
-        let b = point((lag + 1./32.) * 0.42);
-        if a == b && i != 0 { break; }
-        let r = fade * (1.-lag) * if i == 0 { 0.16 } else { 0.085 };
+        let b = point((lag + 1. / 32.) * 0.42);
+        if a == b && i != 0 {
+            break;
+        }
+        let r = fade * (1. - lag) * if i == 0 { 0.16 } else { 0.085 };
         m.block(a, Vec3::splat(r), Finish(dye, 0.16, 3.8));
     }
 }
@@ -306,7 +312,10 @@ mod tests {
             hull_contacts(i, o, 1);
         }
         static SOLO: Recipe = Recipe {
-            modules: &[&crate::Module { produce: Some(solo), ..HULLS }],
+            modules: &[&crate::Module {
+                produce: Some(solo),
+                ..HULLS
+            }],
             ..COURSE
         };
         let mut together = World::default();

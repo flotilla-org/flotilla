@@ -3,10 +3,10 @@
 pub mod causeway;
 #[cfg(feature = "boats")]
 pub mod swell;
-use crate::Mesh;
-use super::{PINK, CYAN};
+use super::{CYAN, PINK};
 #[cfg(feature = "racing")]
 use crate::Ground;
+use crate::Mesh;
 use glam::{vec3 as v, Mat3, Vec3};
 #[derive(Clone, Copy, PartialEq)]
 struct Finish(Vec3, f32, f32);
@@ -56,10 +56,10 @@ impl Model<'_> {
 }
 #[cfg(feature = "coupe")]
 pub(crate) mod coupe;
-mod transfer;
 mod surface;
 #[cfg(feature = "racing")]
 mod trackside;
+mod transfer;
 #[cfg(feature = "racing")]
 const LAMP_X: f32 = 1.86;
 #[cfg(feature = "racing")]

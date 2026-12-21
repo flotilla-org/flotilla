@@ -1,10 +1,10 @@
 //! Run `cargo test --release --offline metal_studies -- --ignored --nocapture`
 //! on macOS. Set PRISM_OPTICS_DIR to save 576×1024 RGBA comparisons.
+use super::block_on;
 use crate::{clay, Mesh, Renderer, Sun};
 use std::io::Write;
 use std::process::{Command, Stdio};
 use wgpu::*;
-use super::block_on;
 fn reference(name: &str) -> std::io::Result<Vec<u8>> {
     let mut child = Command::new("swift")
         .args(["../Worlds.swift", "../Worlds.metal", name, "576"])
@@ -296,7 +296,10 @@ fn an_offscreen_launch_changes_the_pane_until_a_crest_intervenes() -> Check<()> 
         fov_y: 0.59,
     };
     let camera = Camera {
-        target: bow.matrix(1.6).inverse().project_point3(Vec3::new(0.32, 0.14, 0.5)),
+        target: bow
+            .matrix(1.6)
+            .inverse()
+            .project_point3(Vec3::new(0.32, 0.14, 0.5)),
         fov_y: 0.128,
         ..bow
     };
@@ -316,7 +319,9 @@ fn an_offscreen_launch_changes_the_pane_until_a_crest_intervenes() -> Check<()> 
     for blocked in [false, true] {
         if blocked {
             let mid = (a.cabin.z + b.cabin.z) / 2.;
-            for i in &mesh.indices[mesh.water_indices.start as usize..mesh.water_indices.end as usize] {
+            for i in
+                &mesh.indices[mesh.water_indices.start as usize..mesh.water_indices.end as usize]
+            {
                 let p = &mut mesh.vertices[*i as usize].position;
                 if (p[2] - mid).abs() < 0.95 {
                     p[1] = 1.4;
@@ -362,21 +367,38 @@ fn named_strip_lights_survive_growth_reorder_and_removal() -> Check<()> {
     };
     world.extract(&RACE, &input);
     let target = world.output.cars()[0].unwrap().cabin;
-    let camera = Camera { eye: target + vec3(2.9, 1.8, -4.7), target, fov_y: 0.52 };
+    let camera = Camera {
+        eye: target + vec3(2.9, 1.8, -4.7),
+        target,
+        fov_y: 0.52,
+    };
     let mut capture = capture(512, 320, false)?;
-    let mut draw = |w: &mut World| capture(w.extract(&RACE, &input), camera, Sun::performance(state), false);
+    let mut draw = |w: &mut World| {
+        capture(
+            w.extract(&RACE, &input),
+            camera,
+            Sun::performance(state),
+            false,
+        )
+    };
     let original = draw(&mut world)?;
     let mut ids = vec![];
     for i in 0..21 {
         let light = StripLight::new(
             target + vec3((i as f32 - 10.) * 0.15, 2., 0.),
-            0.1 * i as f32, [1.5, 0.12], vec3(1.2, 0.4, 0.1),
+            0.1 * i as f32,
+            [1.5, 0.12],
+            vec3(1.2, 0.4, 0.1),
         )?;
         ids.push(world.emitters.mount(&format!("softbox.{i}"), light)?);
     }
     let bright = draw(&mut world)?;
     assert_eq!(world.output.mesh.lights().len(), 27);
-    let changed = original.chunks_exact(4).zip(bright.chunks_exact(4)).filter(|(a,b)| a != b).count();
+    let changed = original
+        .chunks_exact(4)
+        .zip(bright.chunks_exact(4))
+        .filter(|(a, b)| a != b)
+        .count();
     assert!(changed > 500);
     // Expose a light beyond the previous six-slot and initial buffer sizes.
     for &id in &ids[..20] {
@@ -386,11 +408,15 @@ fn named_strip_lights_survive_growth_reorder_and_removal() -> Check<()> {
     assert_ne!(last, original);
     world.emitters.swap_order(ids[0], ids[20]).unwrap();
     assert_eq!(last, draw(&mut world)?);
-    for &id in &ids[..20] { world.emitters.remove(id).unwrap(); }
+    for &id in &ids[..20] {
+        world.emitters.remove(id).unwrap();
+    }
     assert_eq!(last, draw(&mut world)?);
     world.emitters.remove(ids[20]).unwrap();
     assert_eq!(original, draw(&mut world)?);
-    eprintln!("{changed} pixels changed with 21 additional panels. Exact 6 → 27 → 7 → 6 restoration.");
+    eprintln!(
+        "{changed} pixels changed with 21 additional panels. Exact 6 → 27 → 7 → 6 restoration."
+    );
     Ok(())
 }
 
@@ -411,12 +437,18 @@ fn independent_car_materials_match_local_placement() -> Check<()> {
         let mut render = |fixed| {
             let mut mesh = Mesh::default();
             Coupe::Cyan.append(&mut mesh, &pose, Some(0.5), fixed);
-            if bake { mesh.bake_rigid(); }
+            if bake {
+                mesh.bake_rigid();
+            }
             capture(&mesh, camera, sun, false)
         };
         let local = render(false)?;
         let fixed = render(true)?;
-        let changed = local.chunks_exact(4).zip(fixed.chunks_exact(4)).filter(|(a,b)| a != b).count();
+        let changed = local
+            .chunks_exact(4)
+            .zip(fixed.chunks_exact(4))
+            .filter(|(a, b)| a != b)
+            .count();
         eprintln!("baked={bake} changed={changed}");
         assert_eq!(changed, 0);
     }
@@ -438,26 +470,34 @@ fn independent_facing_cameras_follow_their_own_geometry() -> Check<()> {
     for bake in [false, true] {
         let mut mesh = Mesh::default();
         for x in [-3.6, 3.6] {
-            let poses = [-1.4, 1.4].map(|dx| {
-                CoupePose::level(vec3(x + dx, 0., 0.), 0., 0.)
-            });
+            let poses = [-1.4, 1.4].map(|dx| CoupePose::level(vec3(x + dx, 0., 0.), 0., 0.));
             Coupe::place_pair(&mut mesh, &poses, Some([0.2, 0.7]));
         }
-        if bake { mesh.bake_rigid(); }
+        if bake {
+            mesh.bake_rigid();
+        }
         let original = capture(&mesh, camera, sun, false)?;
         for slot in [1, 0] {
             // Keep the camera, shadow map, axles and visible geometry fixed.
             // Move just the atlas above its subjects.
             let saved = mesh.pairs[slot];
-            for center in &mut mesh.pairs[slot].centers { center[1] += 10.; }
+            for center in &mut mesh.pairs[slot].centers {
+                center[1] += 10.;
+            }
             let changed = capture(&mesh, camera, sun, false)?;
             let mut counts = [0; 2];
-            for (i, (a, b)) in original.chunks_exact(4).zip(changed.chunks_exact(4)).enumerate() {
-                if a != b { counts[(i % 1024) / 512] += 1; }
+            for (i, (a, b)) in original
+                .chunks_exact(4)
+                .zip(changed.chunks_exact(4))
+                .enumerate()
+            {
+                if a != b {
+                    counts[(i % 1024) / 512] += 1;
+                }
             }
             eprintln!("baked={bake} pair={slot} changed pixels={counts:?}");
             assert!(counts[slot] > 10);
-            assert_eq!(counts[1-slot], 0);
+            assert_eq!(counts[1 - slot], 0);
             mesh.pairs[slot] = saved;
         }
         mesh.pairs.swap(0, 1);
@@ -489,11 +529,14 @@ fn sky_ground_and_mist_are_independent_of_facing_cameras() -> Check<()> {
     mesh.indices.extend([0, 1, 2, 0, 2, 3]);
     let mut cars = Mesh::default();
     for x in [-3., -1., 1., 3.] {
-        Coupe::Rose.place(&mut cars, &CoupePose::level(vec3(x,0.,0.), 0., 0.), None);
+        Coupe::Rose.place(&mut cars, &CoupePose::level(vec3(x, 0., 0.), 0., 0.), None);
     }
     assert!(cars.pairs.is_empty());
     let count = |a: &[u8], b: &[u8]| {
-        a.chunks_exact(4).zip(b.chunks_exact(4)).filter(|(a,b)| a != b).count()
+        a.chunks_exact(4)
+            .zip(b.chunks_exact(4))
+            .filter(|(a, b)| a != b)
+            .count()
     };
     for mist in [false, true] {
         if mist {
@@ -510,8 +553,11 @@ fn sky_ground_and_mist_are_independent_of_facing_cameras() -> Check<()> {
         let all = render(&mesh, camera, sun, false)?;
         let last = mesh.road_vehicles.pop().unwrap();
         let less = render(&mesh, camera, sun, false)?;
-        eprintln!("fourth vehicle, mist={mist}, changed={}", count(&all,&less));
-        assert!(count(&all,&less) > 100);
+        eprintln!(
+            "fourth vehicle, mist={mist}, changed={}",
+            count(&all, &less)
+        );
+        assert!(count(&all, &less) > 100);
         mesh.road_vehicles.push(last);
         assert_eq!(all, render(&mesh, camera, sun, false)?);
     }

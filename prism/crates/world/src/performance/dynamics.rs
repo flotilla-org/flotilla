@@ -17,12 +17,14 @@ pub(super) struct Tyres(pub usize);
 
 impl crate::Publications {
     pub fn cars(&self) -> [Option<crate::VehiclePose>; 2] {
-        self.get::<Cars>().map_or([None; 2], |cars| cars.0.each_ref().map(|car| {
-            Some(crate::VehiclePose {
-                cabin: car.origin + car.axes.y_axis * 0.87,
-                axes: car.axes,
+        self.get::<Cars>().map_or([None; 2], |cars| {
+            cars.0.each_ref().map(|car| {
+                Some(crate::VehiclePose {
+                    cabin: car.origin + car.axes.y_axis * 0.87,
+                    axes: car.axes,
+                })
             })
-        }))
+        })
     }
 }
 
@@ -205,7 +207,10 @@ pub fn run(input: &Input, out: &mut Output) {
     let motion = lead_motion(leads);
     let faders = input.ground.twin.and_then(|t| t.faders);
     out.annotations.publish(Tyres(out.contacts.len()));
-    out.published.publish(crate::RaceFrame { faders, gap: 4. * motion.x });
+    out.published.publish(crate::RaceFrame {
+        faders,
+        gap: 4. * motion.x,
+    });
     let cars = [-1., 1.].map(|side| {
         let mut car = drive(&input.ground, input.state[0], side, motion);
         out.contacts.extend(car.tyres);
@@ -220,7 +225,9 @@ pub fn run(input: &Input, out: &mut Output) {
 }
 
 pub(super) fn draw(input: &Input, source: &crate::Publications, mesh: &mut crate::Mesh) {
-    let Some(cars) = source.get::<Cars>() else { return };
+    let Some(cars) = source.get::<Cars>() else {
+        return;
+    };
     let faders = source.get::<RaceFrame>().and_then(|r| r.faders);
     let poses = cars.0.each_ref().map(|car| CoupePose {
         origin: car.origin,
@@ -279,7 +286,9 @@ mod tests {
             });
             let lane = (&[0.5; 256], &bands);
             let twin = crate::TwinRoad::new([lane, lane]);
-            let ground = Ground::road(lane.0).with_twin(Some(&twin)).with_course(bend);
+            let ground = Ground::road(lane.0)
+                .with_twin(Some(&twin))
+                .with_course(bend);
             for side in [-1., 1.] {
                 let car = drive(&ground, t, side, v(0., 0., 25. * (t * 3.).cos()));
                 for (i, wheel) in car.tyres.iter().enumerate() {
@@ -363,7 +372,9 @@ mod tests {
             let g = Ground::road(&wave).with_course(crate::Bend::circuit(t, 1.));
             for lead in [-1., -0.5, 0., 0.5, 1.] {
                 let cars = [-1., 1.].map(|side| drive(&g, t, side, Vec3::X * lead));
-                let right = (cars[0].axes.x_axis + cars[1].axes.x_axis).with_y(0.).normalize();
+                let right = (cars[0].axes.x_axis + cars[1].axes.x_axis)
+                    .with_y(0.)
+                    .normalize();
                 let span = (cars[1].origin - cars[0].origin).dot(right) * 0.5;
                 for car in cars {
                     let local = car.axes.transpose() * right;

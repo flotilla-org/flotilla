@@ -23,7 +23,9 @@ pub(super) struct Mounted {
 }
 
 impl Mounted {
-    pub(super) fn uses_water(&self) -> bool { self.model.water }
+    pub(super) fn uses_water(&self) -> bool {
+        self.model.water
+    }
 
     pub(super) fn draw(
         &self,
