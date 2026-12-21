@@ -59,33 +59,23 @@ jobs:
     if: needs.select.outputs.selected == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    env:
-      # Plain debug profile: flotillad sizes its own tokio worker stacks for
-      # unoptimized futures (src/bin/flotillad.rs; issue #2346, fixed by
-      # PR #2347), so no opt-level override is needed here.
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
-      CARGO_TARGET_DIR: ${{ github.workspace }}/flotilla/target  # <project>/target, from any directory (#4791)
-    defaults:
-      run:
-        working-directory: flotilla
     steps:
       - uses: actions/checkout@v7
-      - name: Set up pinned Rust
-        id: rust-pin
-        uses: ./flotilla/ci/toolchain/action
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: . -> flotilla/target
-          prefix-key: v0-rust-${{ steps.rust-pin.outputs.version }}
-          shared-key: "compose-integration"
-          # PR caches are branch-scoped and only churn the shared pool; main
-          # pushes keep the dependency cache warm for every PR.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Build flotilla binaries
-        run: cargo build --locked --bin flotilla --bin flotillad
-      # Each node runs the account's Tender beside flotillad; replication follows its Bindings.
-      - name: Build tender from the locked Rigging commit
-        run: cargo build --locked -p tender --bin tender
+      - name: Install the pinned Rust toolchain
+        # The rustup proxy installs it from rust-toolchain.toml.
+        run: rustup show active-toolchain || rustup toolchain install
+      - run: buck2/fetch-tools.sh
+      # Buck2 builds the binaries (#5004), unoptimized: flotillad sizes its own
+      # tokio worker stacks for unoptimized futures (src/bin/flotillad.rs;
+      # issue #2346, fixed by PR #2347). Each node runs the account's Tender
+      # beside flotillad; replication follows its Bindings.
+      - name: Build flotilla, flotillad and tender
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          mkdir -p flotilla/target/debug
+          buck2 build //flotilla:flotilla-bin-flotilla --out flotilla/target/debug/flotilla
+          buck2 build //flotilla:flotilla-bin-flotillad --out flotilla/target/debug/flotillad
+          buck2 build //rigging:tender-bin-tender --out flotilla/target/debug/tender
       - uses: actions/upload-artifact@v4
         with:
           name: flotilla-binaries

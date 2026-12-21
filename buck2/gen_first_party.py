@@ -151,6 +151,7 @@ DOCUMENTED = {"binnacle"}
 
 # Files of a project that another project's tests read, as a filegroup.
 EXPORTED_FILES = {
+    "cleat": {"ghostty-terminfo-emitter": ["tools/emit-ghostty-terminfo.zig"]},
     "fearnought": {"feeders": ["feeders/**"]},
     "rigging": {"rigging-process-source": ["crates/rigging-process/src/lib.rs"]},
 }
@@ -880,7 +881,10 @@ with open(os.path.join(ROOT, "buck2", "workspace-graph.json"), "w") as f:
     f.write("{\n" + ",\n".join(f"{json.dumps(k)}: {json.dumps(v, sort_keys=True)}" for k, v in sorted(graph.items())) + "\n}\n")
 
 # The binaries' build id: a digest of every first-party source they compile
-# and of the lock, as flotilla/crates/build_identity.rs computes under Cargo.
+# and of the lock, as flotilla/crates/build_identity.rs computes under Cargo,
+# led by the stamped tree commit's first 12 digits (`-c flotilla.tree_commit`;
+# `buck` unstamped), as Cargo leads it with the revision: a candidate checks
+# `wire=<commit>` (flotilla/ci/fleet-candidates/build-candidate.sh, #5004).
 closure, todo = set(), [i for i in ws if pk[i]["name"] in BUILD_ID_BINARIES]
 while todo:
     cur = todo.pop()
@@ -906,7 +910,7 @@ out["flotilla"].append(f"""genrule(
     name = "flotilla-build-id",
     srcs = {fmt_list(inputs + ["//:Cargo.lock", "//:Cargo.toml"])},
     out = "build-id",
-    cmd = "(cd $SRCDIR && find . -type f -o -type l | LC_ALL=C sort | xargs sha256sum) | sha256sum | cut -c1-16 | sed 's/^/buck+/' > $OUT",
+    cmd = "(cd $SRCDIR && find . -type f -o -type l | LC_ALL=C sort | xargs sha256sum) | sha256sum | cut -c1-16 | sed 's/^/" + (read_config("flotilla", "tree_commit", "")[:12] or "buck") + "+/' > $OUT",
 )
 """)
 

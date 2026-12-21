@@ -6840,6 +6840,12 @@ rust_binary(
     visibility = ["PUBLIC"],
 )
 
+filegroup(
+    name = "ghostty-terminfo-emitter",
+    srcs = glob(["tools/emit-ghostty-terminfo.zig"]),
+    visibility = ["PUBLIC"],
+)
+
 
 # The project's hand-written targets (targets.bzl).
 targets()
