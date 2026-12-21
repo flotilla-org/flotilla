@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wheelhouse new picker</title>
+<meta name="claude:search" content="A design mockup of a picker screen that a desktop workspace app opens from its plus button, for starting local workspaces, terminals and agent conversations. It shows the picker, the provisioning state and the live conversation as clickable app screens, followed by a survey of how other coding-agent apps start a session, and open questions.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#fbfaf8,#1a1918);--ink:light-dark(#1d1c1a,#ecebe8);--muted:light-dark(#6b6862,#9b978f);--line:light-dark(#e4e1db,#34322f);
+--att:light-dark(#b4560d,#f0a35c);--attbg:light-dark(#fbeee3,#3a2a1c);
+--stone:light-dark(#e7e4df,#100f0e);--win:light-dark(#fbfaf8,#1f1e1c);--side:light-dark(#f2f0ec,#191817);--sel:light-dark(#e9e5de,#2c2a27);
+--ok:light-dark(#2f7d4f,#6fcf97);--panel:light-dark(#ffffff,#252321)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:24px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Atkinson Hyperlegible Next",system-ui,sans-serif;overflow-x:clip}
+code,kbd,.mono{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:.86em}
+code{overflow-wrap:anywhere}
+kbd{border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;padding:0 5px;background:var(--panel)}
+a{color:var(--att)}
+h1{font-size:clamp(32px,5vw,48px);line-height:1.05;margin:0 0 14px;font-weight:700}
+h2{font-size:clamp(24px,3vw,32px);line-height:1.1;margin:0 0 12px}
+h3{font-size:19px;margin:22px 0 6px}
+p,li{max-width:70ch}
+.band{padding-block:clamp(28px,4vw,56px);padding-inline:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.lede{font-size:18px;color:var(--muted);max-width:72ch}
+.links{display:flex;gap:18px;flex-wrap:wrap;margin-top:18px}
+.stage{background:var(--stone)}
+.muted{color:var(--muted)}
+.small{font-size:14px}
+pre{overflow-x:auto;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px 14px;font-size:13px;margin:0}
+
+/* state switcher */
+.steps{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 14px}
+.steps button{font:inherit;font-size:15px;min-height:44px;padding:8px 14px;border-radius:22px;border:1px solid var(--line);background:var(--win);color:var(--ink);cursor:pointer}
+.steps button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,[tabindex]:focus-visible{outline:2px solid var(--att);outline-offset:2px}
+
+/* app window */
+.win{background:var(--win);border:1px solid var(--line);border-radius:12px;box-shadow:0 18px 50px -20px rgb(0 0 0/.35);overflow:hidden}
+.bar{display:flex;align-items:center;gap:10px;height:38px;padding:0 12px;border-bottom:1px solid var(--line);font-size:13px;color:var(--muted)}
+.dots{display:flex;gap:6px}.dots i{width:11px;height:11px;border-radius:50%;background:var(--line)}
+.bar .plus{margin-left:auto;width:26px;height:26px;border-radius:6px;display:grid;place-items:center;border:1px solid var(--line);color:var(--ink);font-size:17px}
+.body{display:grid;grid-template-columns:230px minmax(0,1fr);min-height:560px}
+.side{background:var(--side);border-right:1px solid var(--line);padding:10px 8px;font-size:14px}
+.grp{font-weight:600;color:var(--muted);font-size:13px;margin:12px 8px 4px;display:flex;justify-content:space-between}
+.row{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row.on{background:var(--sel);font-weight:600}
+.row .st{width:8px;height:8px;border-radius:50%;flex:none;background:var(--muted)}
+.row .st.live{background:var(--ok)}.row .st.prov{background:var(--att);animation:pulse 1.2s infinite}
+.row .st.new{background:transparent;border:1.5px dashed var(--att)}
+.row em{font-style:normal;color:var(--muted);margin-left:auto;font-size:12px}
+@keyframes pulse{50%{opacity:.35}}
+@media(prefers-reduced-motion:reduce){.row .st.prov,.spin{animation:none}}
+.main{display:flex;flex-direction:column}
+.hdr{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 16px;border-bottom:1px solid var(--line)}
+.hdr .t{font-weight:700;font-size:16px}
+.hdr .sub{font-size:12px;color:var(--muted)}
+.hdr .edit{border:1px solid var(--att);border-radius:5px;padding:1px 6px;background:var(--panel)}
+.chip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:var(--panel);border-radius:14px;padding:2px 10px;font-size:13px}
+.chip b{font-weight:600}
+.content{flex:1;display:grid}
+
+/* picker */
+.pick{display:grid;grid-template-columns:250px minmax(0,1fr)}
+.list{border-right:1px solid var(--line);padding:10px 8px;font-size:14px}
+.search{width:100%;font:inherit;font-size:16px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink);margin-bottom:6px}
+.it{display:block;width:100%;text-align:left;font:inherit;font-size:14px;color:var(--ink);background:none;border:0;border-radius:7px;padding:7px 9px;cursor:pointer;min-height:40px}
+.it small{display:block;color:var(--muted);font-size:12.5px;line-height:1.3}
+.it[aria-selected=true]{background:var(--sel)}
+.it[aria-selected=true] strong{color:var(--att)}
+.form{padding:16px 20px;display:flex;flex-direction:column;gap:14px}
+.form h4{margin:0;font-size:18px}
+.desc{font-size:14px;color:var(--muted);margin:-8px 0 0}
+.comp{border:1px solid var(--line);border-radius:10px;background:var(--panel);padding:10px 12px;min-height:96px;font-size:15px}
+.comp .ph{color:var(--muted)}
+.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px 14px}
+.f label{display:block;font-size:12.5px;color:var(--muted);margin-bottom:3px}
+.f .v{border:1px solid var(--line);background:var(--panel);border-radius:7px;padding:6px 9px;font-size:14px;display:flex;justify-content:space-between;gap:6px}
+.f .v::after{content:"▾";color:var(--muted)}
+.f .v.txt::after{content:""}
+.f .def{font-size:12px;color:var(--muted);margin-top:2px}
+.more{font-size:13px;color:var(--muted);border-top:1px dashed var(--line);padding-top:8px}
+.foot{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:auto;padding-top:6px}
+.go{background:var(--att);color:#fff;border:0;border-radius:8px;padding:9px 18px;font:inherit;font-weight:700;min-height:40px}
+.ghost{border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:8px 12px;font:inherit;font-size:14px;min-height:40px}
+.cli{font-size:12px;color:var(--muted)}
+
+/* provisioning & live */
+.prov{display:grid;grid-template-columns:minmax(0,1fr) 280px}
+.conv{padding:18px 22px;display:flex;flex-direction:column;gap:12px}
+.turn{max-width:62ch;border-radius:10px;padding:10px 13px;font-size:15px}
+.turn.u{align-self:flex-end;background:var(--sel)}
+.turn.a{background:transparent;padding-left:0}
+.turn.q{opacity:.65;border:1px dashed var(--line)}
+.tool{font-size:13px;color:var(--muted);border-left:2px solid var(--line);padding-left:10px}
+.divider{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--att)}
+.divider::before,.divider::after{content:"";flex:1;border-top:1px solid var(--attbg)}
+.composer{margin-top:auto;border:1px solid var(--line);border-radius:10px;background:var(--panel);padding:10px 12px;color:var(--muted);font-size:14px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.track{border-left:1px solid var(--line);padding:16px;font-size:14px}
+.track ol{list-style:none;margin:8px 0 0;padding:0}
+.track li{display:grid;grid-template-columns:22px minmax(0,1fr);gap:6px;padding:6px 0}
+.track li .m{width:16px;height:16px;border-radius:50%;border:2px solid var(--line);margin-top:3px}
+.track li.done .m{background:var(--ok);border-color:var(--ok)}
+.track li.now .m{border-color:var(--att);border-top-color:transparent}
+.spin{animation:rot 1s linear infinite}@keyframes rot{to{transform:rotate(360deg)}}
+.track li small{display:block;color:var(--muted);font-size:12.5px}
+.strip{display:flex;gap:6px;flex-wrap:wrap;padding:6px 16px;border-top:1px solid var(--line);font-size:12.5px;color:var(--muted)}
+.notes{margin-top:18px;display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px 28px}
+.notes div{font-size:15px}
+.notes b{display:block;margin-bottom:2px}
+
+@media(max-width:900px){.body{grid-template-columns:minmax(0,1fr)}.side{display:none}.prov{grid-template-columns:minmax(0,1fr)}.track{border-left:0;border-top:1px solid var(--line)}}
+@media(max-width:640px){.pick{grid-template-columns:minmax(0,1fr)}.list{border-right:0;border-bottom:1px solid var(--line)}}
+
+/* survey */
+.cmp{width:100%;border-collapse:collapse;font-size:14.5px;min-width:760px}
+.cmp th,.cmp td{text-align:left;vertical-align:top;padding:10px 12px;border-bottom:1px solid var(--line)}
+.cmp thead th{font-size:15px;border-bottom:2px solid var(--ink)}
+.cmp tbody th{font-weight:600;color:var(--muted);width:130px}
+.scroll{overflow-x:auto}
+.apps{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,520px),1fr));gap:26px 40px;margin-top:22px}
+.app h3{margin-top:0}
+.app .src{font-size:13px;color:var(--muted)}
+.shot{border:1px solid var(--line);border-radius:8px;background:var(--panel);padding:10px 12px;font-size:13.5px;margin:8px 0}
+.shot ol{margin:4px 0;padding-left:20px}
+.pat{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px 28px;margin-top:10px}
+.pat div{border-top:2px solid var(--att);padding-top:8px;font-size:15px}
+.qs{counter-reset:q;list-style:none;padding:0;margin:0;display:grid;gap:14px}
+.qs li{counter-increment:q;display:grid;grid-template-columns:34px minmax(0,1fr);gap:8px;max-width:none}
+.qs li::before{content:counter(q);font-weight:700;color:var(--att);font-size:20px;line-height:1.2}
+.qs b{display:block}
+.gap{background:var(--attbg);border-radius:10px;padding:14px 16px;margin-top:14px}
+.gap li{max-width:none}
+</style>
+</head>
+<body>
+
+<header class="band">
+ <div class="wrap">
+  <h1>+ opens a picker</h1>
+  <p class="lede">A mockup of the screen Wheelhouse's <kbd>+</kbd> would always open: one ephemeral workspace to start a local workspace, a terminal, or a flotilla workflow in a project. Starting a convoy turns that same workspace into the convoy's workspace, which then follows the crew's current launch. A survey of four coding-agent apps follows, then the questions to settle before building.</p>
+  <p class="small muted">For flotilla-org/flotilla#4962, Part 1. Nothing is built yet. Names of convoys, hosts and messages in the screens are examples.</p>
+  <nav class="links small"><a href="#mockup">Mockup</a><a href="#survey">Survey</a><a href="#flotilla">What flotilla needs</a><a href="#questions">Questions</a></nav>
+ </div>
+</header>
+
+<section class="band stage" id="mockup">
+ <div class="wrap">
+  <div class="steps" role="group" aria-label="Screen">
+   <button data-s="local" aria-pressed="true">1 · Picker: local</button>
+   <button data-s="conv" aria-pressed="false">2 · Picker: conversation</button>
+   <button data-s="prov" aria-pressed="false">3 · Provisioning</button>
+   <button data-s="live" aria-pressed="false">4 · Live, renaming</button>
+   <button data-s="roll" aria-pressed="false">5 · After a roll</button>
+  </div>
+  <div class="win" id="win" aria-live="polite"></div>
+  <div class="notes" id="notes"></div>
+ </div>
+</section>
+
+<section class="band" id="survey">
+ <div class="wrap">
+  <h2>How four apps start a session</h2>
+  <div id="survey-body"><p class="lede">The survey was done on 2026-12-20 from official docs and, for T3 Code, from its source (<code>pingdotgg/t3code</code> at <code>dcbac32</code>). No screenshots: each screen is described top to bottom. <em>Inferred</em> marks what no source states.</p>
+<div class="scroll"><table class="cmp">
+ <thead><tr><th></th><th>Claude Code desktop</th><th>Claude Code on the web</th><th>T3 Code</th><th>Rex (Superlogical)</th></tr></thead>
+ <tbody>
+  <tr><th>Opens</th><td>+ New in the sidebar, <kbd>⌘N</kbd>. A new-session screen in the main pane, not a modal</td><td>New session in the sidebar. An empty composer screen</td><td>New thread, <kbd>⌘N</kbd>, <kbd>⌘⇧N</kbd> (in current project), <kbd>⌘⌥N</kbd> (no project). A draft thread in the main pane</td><td><kbd>⌘N</kbd> new session, <kbd>⌥⌘N</kbd> on a host. A new window with a shell</td></tr>
+  <tr><th>Project / repo</th><td>Folder menu: recent folder or Open a folder; Repositories for cloud</td><td>Repository selector, several repos or none</td><td>Combobox in the headline: "What should we build in [project ▾]?"</td><td>Default folder from Settings; <code>-c DIR</code></td></tr>
+  <tr><th>Branch</th><td>Branch and a Worktree switch, local Git repos only</td><td>Branch control after the repo; each task gets its own branch</td><td>Workspace: local checkout, new, current or previous worktree; base ref</td><td>n/a</td></tr>
+  <tr><th>Where it runs</th><td>"Runs on": Local, Cloud environment, SSH, WSL</td><td>Cloud environment selector</td><td>"Run on" a machine, with Auto balance</td><td>Host for the session</td></tr>
+  <tr><th>Harness, model</th><td>Model picker in the control row; Claude only</td><td>Model picker (inferred)</td><td>One picker for provider (Claude Code, Codex, OpenCode, …), model, effort and permissions</td><td>None at start; agents run inside the shell</td></tr>
+  <tr><th>Mode</th><td>Permission mode selector or + menu</td><td>Auto, Accept edits, Plan</td><td>Default or Plan; runtime mode approval to full access</td><td>n/a</td></tr>
+  <tr><th>Defaults</th><td>Last model; mode remembered per folder; worktree off; admin settings win</td><td>Repo's default branch; org default environment; URL can prefill everything</td><td>Project's default model, then the thread you came from, then last provider; env <code>local</code>; full access; last project</td><td>Configured default folder</td></tr>
+  <tr><th>While starting</th><td>Not documented for cloud or SSH</td><td>Clone, setup script, network; failure states named; progress UI not documented</td><td>A Worktree setup card in the timeline: fetch, checkout, submodules, setup script, agent; Open terminal, Work locally, Cancel</td><td>A shell prompt</td></tr>
+  <tr><th>Name</th><td>Haiku-class summary of the first prompt; replaced by a plan title</td><td>Not documented</td><td>"New thread", then the first 50 characters, then a model title within 45 s; a title set first is kept</td><td>Label at creation, or agents label it (opt-in)</td></tr>
+  <tr><th>Rename</th><td>Click the title in the title bar</td><td><code>/rename</code>; ⋯ menu (unverified)</td><td>Double-click the header title, inline in the sidebar, Rename… and Regenerate title</td><td>Rename Session in the palette; <code>rex session rename</code></td></tr>
+ </tbody>
+</table></div>
+
+<div class="apps">
+ <div class="app"><h3>Claude Code desktop</h3>
+  <div class="shot"><b>New session screen, centred layout</b><ol><li>Sidebar of sessions, with Group and sort.</li><li>Prompt box in the middle of the window.</li><li>Under it: folder menu, then the Runs on menu (Local, Cloud environments, Other machines: SSH, WSL), with Branch and Worktree at its foot for a Git folder.</li><li>Same row: permission mode and, at the right end, model.</li><li>After the first message, a details panel can open beside the chat with Environment and Changes cards.</li></ol></div>
+  <p class="small"><kbd>⌘⌥1–9</kbd> picks an environment, <kbd>⌘⌥0</kbd> makes a new one. Worktrees live under <code>.claude/worktrees/</code>.</p>
+  <p class="src">code.claude.com/docs/en/desktop, /sessions, /cloud-environments</p></div>
+ <div class="app"><h3>Claude Code on the web</h3>
+  <div class="shot"><b>Empty session screen</b><ol><li>Sidebar of sessions.</li><li>Composer.</li><li>Under it: repository selector, branch, environment.</li><li>+ menu: permission mode.</li></ol></div>
+  <p class="small">First use connects GitHub and makes a Default environment (limited network, no setup script). The VM clones, runs the setup script (snapshotted when it finishes within about 5 minutes) and applies the network level.</p>
+  <p class="src">code.claude.com/docs/en/web-quickstart, /claude-code-on-the-web</p></div>
+ <div class="app"><h3>T3 Code</h3>
+  <div class="shot"><b>Draft thread</b><ol><li>Headline "What should we build in [project ▾]?", or "Choose a project to start", with "or start without a project".</li><li>Composer: "Ask anything. @ files, $ skills, / commands".</li><li>Footer: one model picker holding provider, model, effort, speed and permissions; mode toggle.</li><li>Branch strip: Run on (machine), Workspace (local, new worktree, current, previous), base ref.</li></ol></div>
+  <p class="small">A new worktree starts on a temporary <code>t3/&lt;8 hex&gt;</code> branch, renamed by a model once setup runs. The setup card is the clearest provisioning view of the four, and the mockup's screen 3 borrows it.</p>
+  <p class="src">github.com/pingdotgg/t3code: <code>hooks/useHandleNewThread.ts</code>, <code>chat/DraftHeroHeadline.tsx</code>, <code>chat/WorktreeSetupCard.tsx</code>, <code>operations/threadTitle.ts</code></p></div>
+ <div class="app"><h3>Rex</h3>
+  <p class="small">Taken as Superlogical's Rex (a GPU terminal and multiplexer where agents start, watch and message other agents on any host; open to all since 3 Dec 2026), about 65% sure. RexIDE (MindMeld360), a session-first desktop app for Claude Code, Codex, OpenCode and Gemini, is the other candidate; its new-session flow isn't documented.</p>
+  <div class="shot"><b>New session</b><ol><li>One window and one terminal, in the default folder.</li><li>Tabs, picker (<kbd>⌘K</kbd>) and Activity (<kbd>⌘.</kbd>) show agent status: working, blocked, done.</li></ol></div>
+  <p class="src">superlogical.com/rex/docs/reference: mac-actions, cli, mac-settings</p></div>
+</div>
+
+<h3>Patterns</h3>
+<div class="pat">
+ <div><b>New is ⌘N and a sidebar button</b>, and opens in the main pane, never a modal. The mockup does the same: <kbd>+</kbd> and <kbd>⌘N</kbd> open the picker workspace.</div>
+ <div><b>Configure, then type.</b> Selectors sit around the composer; nothing starts before the first message. The picker's flotilla form follows that shape.</div>
+ <div><b>Where it runs is a first-class choice</b> (Runs on, Run on, on Host). Placement gets the same place in the picker.</div>
+ <div><b>Defaults are last used or project config.</b> The mockup remembers agent, surface and placement per project and workflow.</div>
+ <div><b>Titles come from the first prompt</b>, by truncation then a model. Flotilla has a generated name already; question 4 asks whether to add a model title.</div>
+ <div><b>Rename is in place on the title</b>, plus a menu action. Wheelhouse does both: header and Workspace Settings.</div>
+ <div><b>Provisioning shows in the timeline</b> as staged steps with Cancel. Screen 3 shows the convoy's steps beside the queued message.</div>
+ <div><b>None offers more than sessions.</b> They pick a folder and a model; none starts a workflow or a multi-crew run, which is what the picker adds.</div>
+</div>
+</div>
+ </div>
+</section>
+
+<section class="band stage" id="flotilla">
+ <div class="wrap">
+  <h2>What the picker asks of flotilla</h2>
+  <p>Each flotilla entry is a <code>convoy.start</code> on the chosen project (<code>flotilla-crew/src/verbs.rs</code>). Its fields map one to one:</p>
+  <div class="scroll"><table class="cmp" style="min-width:620px">
+   <thead><tr><th>Picker field</th><th><code>convoy.start</code></th><th>Default when left alone</th></tr></thead>
+   <tbody>
+    <tr><th>Entry</th><td><code>workflow</code></td><td>the entry picked; the verb's own default is <code>task</code></td></tr>
+    <tr><th>Message</th><td><code>brief</code> (required)</td><td>none: the composer must have text, see question 3</td></tr>
+    <tr><th>Project</th><td>subject <code>project:P</code></td><td>the project or group <kbd>+</kbd> came from; <code>fleet</code> outside any</td></tr>
+    <tr><th>Agent</th><td><code>agent</code>, e.g. <code>claude-code:opus</code></td><td>"Dispatch decides": the project's dispatch weights draw it</td></tr>
+    <tr><th>Surface</th><td>none on the verb; <code>surface</code> on the intent (#4783)</td><td>the weights' default</td></tr>
+    <tr><th>Placement</th><td><code>placement</code> (a fulfilment kind)</td><td>"Auto": owned hosts</td></tr>
+    <tr><th>Title</th><td>none on the verb; <code>title</code> on the intent and <code>convoy start --title</code> (#4959)</td><td>none: readers show the generated name</td></tr>
+    <tr><th>Inputs</th><td>the workflow's declared inputs (issue, topic)</td><td>blank</td></tr>
+    <tr><th>More pins</th><td><code>needs</code>, <code>promises</code>, <code>account</code>, <code>features</code></td><td>folded away</td></tr>
+   </tbody>
+  </table></div>
+  <div class="gap">
+   <b>Gaps found while mocking this up</b>
+   <ul>
+    <li><code>convoy.start</code> as a verb takes no <code>title</code> or <code>surface</code>, though the intent carries both. Part 2 adds them to the verb so Wheelhouse calls one verb.</li>
+    <li>The list of workflows comes from the project's WorkflowTemplates. The builtins are <code>task</code>, <code>interactive-single</code>, <code>single-agent</code>, <code>single-agent-shepherd</code>, <code>implement-review</code> and <code>scratch</code>; conversation, grilling and governor would be the project's own templates. The picker needs each template's label, one-line description and declared inputs from a table it already subscribes to.</li>
+    <li>Placement choices need a list of fulfilment kinds and hosts the project may use. Today the CLI takes a typed string.</li>
+    <li><code>convoy.start</code> answers once the convoy is admitted, before vessels are placed. That answer is the moment the picker becomes the convoy's workspace (screen 3).</li>
+   </ul>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="questions">
+ <div class="wrap">
+  <h2>Questions for the look-over</h2>
+  <ol class="qs">
+   <li><div><b>Leaving the picker without starting.</b> Proposed: the picker vanishes (it is ephemeral, nothing is kept), and typed text is kept as an unsent draft for the next <kbd>+</kbd> in that window. Alternative: it stays in the sidebar as a "New…" row until closed.</div></li>
+   <li><div><b>One list, or Local and Flotilla tabs.</b> Proposed: one filterable list with three sections (Local, workflows of the project, Recent), so typing "term" or "grill" finds either. Alternative: two tabs, as Claude Code splits Local and Remote.</div></li>
+   <li><div><b>A conversation with no first message.</b> <code>convoy.start</code> needs a brief. Proposed: for a conversation the first message is the brief and Start stays disabled until there is one. Alternative: allow an empty start that admits the crew with the workflow's own brief and waits for the first message in the Agent View.</div></li>
+   <li><div><b>Title.</b> Proposed: optional in the picker; without one readers show the generated name, and the header offers rename from the first second. Alternative: generate a title from the first message, as Claude Code and T3 Code do (truncation at once, then a model title).</div></li>
+   <li><div><b>Defaults remembered.</b> Proposed: agent, surface and placement remember the last choice per project and workflow, and Recent repeats a whole start. Alternative: always reset to "Dispatch decides" and "Auto".</div></li>
+   <li><div><b>Folded pins.</b> Proposed: needs, promises, account and features sit under "More pins", closed by default. Alternative: leave them out of the picker entirely and keep them for the CLI.</div></li>
+   <li><div><b>Which Rex.</b> The survey took Superlogical's Rex terminal. If you meant RexIDE or another app, say which and I'll add it.</div></li>
+   <li><div><b>Terminal from the picker.</b> Proposed: a local terminal entry with folder and host (a Cleat session here or on a reachable host), opening in a new workspace. Today <kbd>⌘T</kbd> opens a tab in the current workspace; that stays.</div></li>
+  </ol>
+ </div>
+</section>
+
+<script>
+{
+const $=s=>document.querySelector(s);
+
+const local=[
+ {id:"ws",name:"Workspace",sub:"From a template",desc:"A local workspace from a template, homed in the group or project + came from. What + makes today.",fields:[["Template","flotilla-default","the default template"],["Name","Workspace 3","lowest unused number",1],["Lives in","flotilla","where + came from"]],cta:"Create",cli:""},
+ {id:"term",name:"Terminal",sub:"A shell in a folder",desc:"A Cleat terminal in a new workspace. On this machine, or on a host Wheelhouse reaches.",fields:[["Folder","~/dev/flotilla","the project's checkout",1],["Host","kiwi (this machine)","last used"],["Command","$SHELL","login shell",1]],cta:"Open",cli:""},
+ {id:"web",name:"Web page",sub:"Open a URL",desc:"A page tab, as Open URL makes today.",fields:[["Address","https://","",1]],cta:"Open",cli:""},
+ {id:"table",name:"Table",sub:"A flotilla table",desc:"A live table from a flotillad, as Open Table makes today.",fields:[["Table","convoy",""],["Host","kiwi","this machine's daemon"]],cta:"Open",cli:""},
+ {id:"proj",name:"Project file",sub:"New project",desc:"A new project file, as New Project makes today.",fields:[["File","",""," "]],cta:"Create",cli:""}
+];
+const flo=[
+ {id:"conv",name:"Conversation",sub:"Talk to one agent",desc:"One agent you talk with. It stays open, and a roll relaunches it in place.",wf:"conversation"},
+ {id:"grill",name:"Grilling",sub:"Interview me on a design",desc:"An agent that questions you about a design and writes up the answers.",wf:"grilling"},
+ {id:"coder",name:"Coder",sub:"Work an issue to a PR",desc:"One crew works a brief or an issue and delivers a pull request.",wf:"task",input:["Issue","flotilla-org/flotilla#4962"]},
+ {id:"gov",name:"Governor",sub:"Watch the project's convoys",desc:"A standing governor for the project.",wf:"governor"},
+ {id:"ir",name:"Implement and review",sub:"Coder plus reviewer",desc:"Two crews: one implements, one reviews each round.",wf:"implement-review"},
+ {id:"scratch",name:"Scratch vessel",sub:"A shell in a vessel",desc:"A vessel with a shell and no agent, for poking around.",wf:"scratch",input:["Topic",""]}
+];
+const recent=[
+ {id:"r1",name:"Conversation",sub:"claude-code:opus · b3",ref:"conv"},
+ {id:"r2",name:"Coder",sub:"codex · auto placement",ref:"coder"}
+];
+
+let state="local", pick="ws";
+
+const side=(mode)=>{
+ const nr={local:["new","New…","",1],conv:["new","New…","",1],prov:["prov","Picker redesign chat","starting",1],live:["live","Picker redesign chat","",1],roll:["live","Wheelhouse picker","",1]}[mode];
+ const r=(st,t,em,on)=>`<div class="row${on?" on":""}"><span class="st ${st}"></span><span>${t}</span>${em?`<em>${em}</em>`:""}</div>`;
+ return `<div class="grp">Local <span>+</span></div>${r("","Workspace 1")}${r("","Workspace 2")}
+ <div class="grp">flotilla <span>+</span></div>${r("live","Staging lane watcher","b5")}${r("live","Fix cleat resize","#4931")}${r(nr[0],nr[1],nr[2],1)}
+ <div class="grp">wheelhouse <span>+</span></div>${r("live","Governor")}
+ <div class="grp">fleet</div>${r("","CI watcher","ended")}`;
+};
+
+const field=([l,v,d,txt])=>`<div class="f"><label>${l}</label><div class="v${txt?" txt":""}">${v||"&nbsp;"}</div>${d?`<div class="def">${d}</div>`:""}</div>`;
+
+const listHTML=()=>{
+ const it=(x)=>`<button class="it" role="option" data-p="${x.ref||x.id}" aria-selected="${(x.ref||x.id)===pick&&!x.ref}"><strong>${x.name}</strong><small>${x.sub}</small></button>`;
+ return `<input class="search" id="q" placeholder="Start…  type to filter" aria-label="Filter">
+ <div class="grp">Local</div>${local.map(it).join("")}
+ <div class="grp">Workflows in flotilla</div>${flo.map(it).join("")}
+ <div class="grp">Recent</div>${recent.map(it).join("")}`;
+};
+
+const formHTML=()=>{
+ const l=local.find(x=>x.id===pick);
+ if(l) return `<h4>${l.name}</h4><p class="desc">${l.desc}</p><div class="fields">${l.fields.map(field).join("")}</div>
+  <div class="foot"><button class="go" tabindex="-1">${l.cta}</button><span class="small muted"><kbd>↵</kbd> · <kbd>Esc</kbd> closes the picker</span></div>`;
+ const f=flo.find(x=>x.id===pick);
+ const conv=f.id==="conv"||f.id==="grill";
+ const typed=f.id==="conv";
+ const msg=typed?"Let's go over the + picker mockup for #4962: what should the first screen show when the convoy is still placing its vessel?":`<span class="ph">${conv?"First message":"What should the crew do?"}</span>`;
+ const inp=f.input?field([f.input[0],f.input[1],"declared by the workflow",1]):"";
+ const cli=`flotilla verb run convoy.start --subject project:flotilla --workflow ${f.wf}${typed?" --agent claude-code:opus --placement b3 --title 'Picker redesign chat'":""} --brief '…'`;
+ return `<h4>${f.name} <span class="chip">workflow <b>${f.wf}</b></span></h4><p class="desc">${f.desc}</p>
+  <div class="comp">${msg}</div>
+  <div class="fields">
+   ${field(["Title",typed?"Picker redesign chat":"","optional · rename any time",1])}
+   ${field(["Project","flotilla","from where + was pressed"])}
+   ${field(["Agent",typed?"claude-code · opus":"Dispatch decides",typed?"last used here":"project's dispatch weights"])}
+   ${field(["Surface",typed?"Agent View":"Dispatch decides","Agent View or Cleat terminal"])}
+   ${field(["Placement",typed?"b3":"Auto",typed?"last used here":"owned hosts"])}
+   ${inp}
+  </div>
+  <div class="more">▸ More pins: needs, promises, account, features</div>
+  <div class="foot"><button class="go" tabindex="-1">Start</button><button class="ghost" tabindex="-1">Copy as command</button><span class="small muted"><kbd>⌘↵</kbd></span></div>
+  <div class="cli mono">${cli}</div>`;
+};
+
+const hdr=(t,sub,edit)=>`<div class="hdr"><span class="t">${edit?`<span class="edit">${t}▏</span>`:t}</span><span class="sub">${sub}</span></div>`;
+
+const screens={
+ local:()=>hdr("New","ephemeral · in flotilla · not saved")+`<div class="content pick"><div class="list" role="listbox">${listHTML()}</div><div class="form">${formHTML()}</div></div>`,
+ conv:()=>screens.local(),
+ prov:()=>hdr("Picker redesign chat ✎","flotilla/convoy:picker-redesign-chat · conversation · claude-code:opus · b3")+`<div class="content prov">
+  <div class="conv"><div class="turn u q">Let's go over the + picker mockup for #4962: what should the first screen show when the convoy is still placing its vessel?<br><small class="muted">Queued: sent as the brief when the crew starts</small></div>
+  <div class="composer"><span>The agent isn't running yet. You can add to the brief or abandon.</span><span>Abandon</span></div></div>
+  <div class="track"><b>Starting</b><ol>
+   <li class="done"><span class="m"></span><div>Admitted<small>convoy.start answered · 0.4s</small></div></li>
+   <li class="done"><span class="m"></span><div>Vessel placed on b3<small>work · container</small></div></li>
+   <li class="now"><span class="m spin"></span><div>Preparing vessel<small>checkout flotilla@main · image cached</small></div></li>
+   <li><span class="m"></span><div>Launching crew<small>coder · claude-code:opus</small></div></li>
+   <li><span class="m"></span><div>Live<small>this pane becomes the Agent View</small></div></li>
+  </ol></div></div>`,
+ live:()=>hdr("Picker redesign chat","flotilla/convoy:picker-redesign-chat · launch coder#1 · live",true)+`<div class="content"><div class="conv">
+  <div class="turn u">Let's go over the + picker mockup for #4962: what should the first screen show when the convoy is still placing its vessel?</div>
+  <div class="tool">Read wheelhouse/CONTEXT.md · Read crates/wheelhouse-core/src/sidebar.rs</div>
+  <div class="turn a">The workspace can exist from the moment <code>convoy.start</code> answers: its subject is the convoy, and its one slot shows the current launch. Until there is a launch, the slot shows the start steps…</div>
+  <div class="composer"><span>Reply…</span><span>claude-code · opus</span></div></div></div>
+  <div class="strip"><span>Tool strip:</span><span class="chip">Conversation</span><span class="chip">Terminal</span><span class="chip">Vessel</span><span class="chip">Logs</span><span class="chip">Settings</span></div>`,
+ roll:()=>hdr("Wheelhouse picker ✎","flotilla/convoy:picker-redesign-chat · launch coder#2 · live")+`<div class="content"><div class="conv">
+  <div class="turn a">…so the slot shows the start steps, then the Agent View.</div>
+  <div class="turn u">Good. Roll it so it picks up the porthole repo.</div>
+  <div class="divider">Relaunched as coder#2 · roll: repository added · thread resumed</div>
+  <div class="turn a">I'm back with porthole checked out next to flotilla. Where were we: the provisioning screen.</div>
+  <div class="composer"><span>Reply…</span><span>claude-code · opus</span></div></div></div>
+  <div class="strip"><span>Tool strip:</span><span class="chip">Conversation</span><span class="chip">Terminal</span><span class="chip">Vessel</span><span class="chip">Logs: earlier launches</span><span class="chip">Settings</span></div>`
+};
+
+const notes={
+ local:[["Where it comes from","+ in the title bar, ⌘N, a group's or project's +, or the palette's New. It always opens this screen; the old instant \"Workspace N\" is the first entry, so + then ↵ still makes one."],["Ephemeral","The sidebar shows a dashed New… row where + was pressed. Nothing is saved until something starts. Esc returns to the workspace you came from."],["Keys","Typing filters the list, ↑↓ move, ↵ starts a local entry, ⌘↵ starts a flotilla one, Tab moves into the form."]],
+ conv:[["Defaults","Project is where + came from (fleet outside any). Agent, surface and placement show \"Dispatch decides\" and \"Auto\" until you choose; this one shows remembered choices."],["Title","Optional. Empty means readers show the convoy's generated name. It is sent as the convoy's title (#4959)."],["One verb","Start calls convoy.start on the project. Copy as command gives the same start for a terminal or an agent."]],
+ prov:[["Same workspace","When convoy.start answers, the picker workspace takes the convoy as its subject. Its row moves to the new title under flotilla with a pulsing dot; no second workspace opens."],["What shows","The queued first message on the left, the start steps on the right, from the convoy's and vessel's status. Failures show here with Retry and Abandon."],["Leaving","You can switch away; the row keeps provisioning. Closing it detaches, as a live subject does today."]],
+ live:[["The surface","The pane is the current launch's surface: the Agent View for a feeder crew, a Cleat terminal for a terminal crew. The steps fold into the tool strip."],["Rename","Click the title, or Workspace Settings → Title. Enter calls convoy.rename; the header and sidebar row change, the address doesn't."],["Messages","A message sent before the rename still reaches the convoy, since it stores the address."]],
+ roll:[["Follows the current launch","A roll or a restart after failure is a new launch (#4957) in the same convoy. The pane moves to it in place, with one divider line; the workspace, its layout and its title stay."],["Earlier launches","Not listed as rows or tabs. Their logs open from Logs in the tool strip through the session-log tools."],["Harness changed","If a roll changes the harness, the divider says a new thread started, and the earlier thread is under Logs."]]
+};
+
+const render=()=>{
+ const mode=state==="conv"?"conv":state;
+ $("#win").innerHTML=`<div class="bar"><span class="dots"><i></i><i></i><i></i></span><span>Wheelhouse</span><span class="plus">+</span></div><div class="body"><div class="side">${side(mode)}</div><div class="main">${screens[state]()}</div></div>`;
+ $("#notes").innerHTML=notes[state].map(([b,t])=>`<div><b>${b}</b>${t}</div>`).join("");
+ document.querySelectorAll(".steps button").forEach(b=>b.setAttribute("aria-pressed",b.dataset.s===state));
+};
+
+document.querySelector(".steps").addEventListener("click",e=>{
+ const b=e.target.closest("button"); if(!b) return;
+ state=b.dataset.s; if(state==="local") pick="ws"; if(state==="conv") pick="conv"; render();
+});
+$("#win").addEventListener("click",e=>{
+ const b=e.target.closest(".it"); if(!b) return;
+ pick=b.dataset.p; state=local.some(x=>x.id===pick)?"local":"conv"; render();
+});
+$("#win").addEventListener("input",e=>{
+ if(e.target.id!=="q") return;
+ const q=e.target.value.toLowerCase();
+ document.querySelectorAll(".it").forEach(b=>b.hidden=q&&!b.textContent.toLowerCase().includes(q));
+});
+render();
+}
+</script>
+</body>
+</html>
