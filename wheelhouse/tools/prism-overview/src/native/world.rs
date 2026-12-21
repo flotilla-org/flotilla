@@ -455,12 +455,20 @@ pub fn submit(
     unsafe { super::step(layer, inputs.tiles(), width, height, texture, pose) }
 }
 
+impl Layer {
+    // Labels can arrive during pipeline compilation. Ray picks and provider
+    // commits require an actual leased image and only consult displayed.
+    fn labels(&self) -> Option<&Snapshot> {
+        self.displayed.as_ref().or(self.startup_labels.as_ref())
+    }
+}
+
 // Resize can also change the layout revision. Retain only an exact
 // occurrence while waiting for the new projection. No hit rights transfer.
 #[no_mangle]
 pub extern "C" fn wh_world_pending_focus(layer: &Layer, group: u64, cluster: u64, item: u64) -> bool {
     let scene = &layer.scene;
-    layer.displayed.as_ref().is_some_and(|s| s.same_view(scene) && !s.compatible(scene)) && scene.contains_mark(group, cluster, item)
+    layer.labels().is_some_and(|s| s.same_view(scene) && !s.compatible(scene)) && scene.contains_mark(group, cluster, item)
 }
 
 impl Scene {
@@ -478,7 +486,7 @@ impl Scene {
 
 #[no_mangle]
 pub extern "C" fn wh_world_pick_generation(layer: &Layer, revision: u64, mode: u32) -> u64 {
-    if layer.displayed.as_ref().is_some_and(|s| s.mode == mode && s.source_revision == revision && s.compatible(&layer.scene)) {
+    if layer.labels().is_some_and(|s| s.mode == mode && s.source_revision == revision && s.compatible(&layer.scene)) {
         layer.scene.generation
     } else {
         0
@@ -504,7 +512,7 @@ pub extern "C" fn wh_world_hit(layer: &Layer, x: f32, y: f32, out: &mut Target) 
 }
 #[no_mangle]
 pub extern "C" fn wh_world_label(layer: &Layer, i: usize, out: &mut Target) -> i32 {
-    let Some(f) = &layer.displayed else { return -1 };
+    let Some(f) = layer.labels() else { return -1 };
     let Some(b) = f.boxes.get(i) else { return -1 };
     let p = b.pivot() + b.rotation * Vec3::Y * (b.max.y - b.min.y + 0.05);
     let Some(q) = view::project(&f.camera, f.aspect, p) else { return 0 };
@@ -516,7 +524,7 @@ pub extern "C" fn wh_world_label(layer: &Layer, i: usize, out: &mut Target) -> i
 // trace a ray per hidden label, or rebuild geometry on camera movement.
 #[no_mangle]
 pub extern "C" fn wh_world_visible(layer: &Layer, i: usize) -> bool {
-    let Some(f) = &layer.displayed else { return false };
+    let Some(f) = layer.labels() else { return false };
     let Some(b) = f.boxes.get(i) else { return false };
     if b.rotation == glam::Quat::IDENTITY && b.cap_radius == 0. {
         return true;

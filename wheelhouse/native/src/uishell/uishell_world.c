@@ -112,23 +112,28 @@ wh_world_ui(RD_WindowState *ws,UIShell_Overview *o,UI_Box *scene,UIShell_Overvie
     if(s->prism_trace){fprintf(stderr,"World mode=%u placements=%llu focus=%.3f yaw=%.3f zoom=%.3f result=%d\n",mode,n,pose.focus,pose.yaw,pose.zoom,result);}
   }
   if(result==1 || result==3){rd_request_frame();}
-  if(!s->world_image_mode){s->overview_cursor.active=0;return 1;}
-  UIShell_PrismDraw *draw=push_array(a,UIShell_PrismDraw,1);
-  draw->image=s->prism_image;
-  draw->local=r2f32p(0,0,dim.x,dim.y);
-  draw->uv=r2f32p(0,0,1,1);
-  ui_box_equip_custom_draw(scene,uishell_prism_draw,draw);
+  if(s->world_image_mode)
+  {
+    UIShell_PrismDraw *draw=push_array(a,UIShell_PrismDraw,1);
+    draw->image=s->prism_image;
+    draw->local=r2f32p(0,0,dim.x,dim.y);
+    draw->uv=r2f32p(0,0,1,1);
+    ui_box_equip_custom_draw(scene,uishell_prism_draw,draw);
+  }
 
   ui_set_next_rect(r2f32p(16,58,dim.x-16,84));
   String8 depth=o->style.axis_z.len?push_str8f(a,"Z  %S",uishell_overview_text(a,o->style.axis_z)):str8_lit("Island groups");
-  ui_labelf("X  %S     Y  %S     %S        Drag to orbit   /   Scroll to zoom",
-    uishell_overview_text(a,o->style.axis_x),uishell_overview_text(a,o->style.axis_y),depth);
+  ui_labelf("X  %S     Y  %S     %S        %s",
+    uishell_overview_text(a,o->style.axis_x),uishell_overview_text(a,o->style.axis_y),depth,
+    s->world_image_mode ? "Drag to orbit   /   Scroll to zoom" : "Preparing 3D…");
   Vec2F32 mouse=sub_2f32(ui_mouse(),o->region.p0);
   WH_WorldTarget hover={0};
   // The worker may still be displaying the previous membership or lens.
   U64 generation=wh_world_pick_generation(s->prism,inputs.revision,mode);
   B32 current=generation!=0;
-  B32 hit=current && wh_world_hit(s->prism,mouse.x/dim.x,mouse.y/dim.y,&hover);
+  if(current && !s->world_image_mode && s->prism_trace && uishell_overview_benchmark.enabled)
+    fprintf(stderr,"World labels frame=%u mode=%u\n",uishell_overview_benchmark.frame,mode);
+  B32 hit=current && s->world_image_mode && wh_world_hit(s->prism,mouse.x/dim.x,mouse.y/dim.y,&hover);
   WH_WorldTarget pointer=hover;
   B32 pointer_hit=hit;
   Rng2F32 *used=push_array(a,Rng2F32,total+n);

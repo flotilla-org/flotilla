@@ -98,6 +98,7 @@ impl Scene {
 enum Delivery {
     Frame(u64, Arc<Texture>, Option<Snapshot>),
     Retry(u64),
+    Labels(u64, Snapshot),
 }
 pub struct Layer {
     replay_switch: bool,
@@ -109,6 +110,7 @@ pub struct Layer {
     pending: Option<Instant>,
     jobs: Arc<SyncSender<Scene>>,
     results: Receiver<Delivery>,
+    startup_labels: Option<Snapshot>,
     displayed: Option<Snapshot>,
     lease: Option<Arc<Texture>>,
 }
@@ -144,6 +146,7 @@ impl Layer {
             pending: None,
             jobs: Arc::new(jobs),
             results,
+            startup_labels: None,
             displayed: None,
             lease: None,
         }
@@ -180,8 +183,16 @@ fn worker(
     let (d, q) = pollster::block_on(adapter.request_device(&Default::default()))?;
     let device_ready = start.elapsed();
     let format = TextureFormat::Rgba8UnormSrgb;
-    let mut renderer = Renderer::new(&d, format);
-    let ready = start.elapsed();
+    let device = d.clone();
+    let delayed = std::env::var_os("WH_PRISM_DELAY_PIPELINES").is_some()
+        && std::env::args_os().any(|a| a.to_string_lossy().starts_with("--overview_benchmark:"));
+    let compiling = thread::Builder::new().name("wheelhouse-prism-pipelines".into()).spawn(move || {
+        if delayed {
+            thread::sleep(std::time::Duration::from_millis(1600));
+        }
+        let renderer = Renderer::new(&device, format);
+        (renderer, start.elapsed())
+    })?;
     let mut first = true;
     let mut mesh = Mesh::default();
     let sun = Sun { direction: v(-0.5, 0.9, 0.35).normalize(), time: 0., speed: 0., shaft: [0.; 4], bend: Default::default() };
@@ -202,7 +213,43 @@ fn worker(
         && std::env::args_os().any(|a| a.to_string_lossy().starts_with("--overview_benchmark:"));
     let mut peer_targets = Targets::<Texture, 6>::default();
     let mut shared = world::SharedPose::default();
-    while let Ok(mut s) = jobs.recv() {
+    let mut project = |stage: &mut world::Stage, mesh: &mut Mesh, s: &Scene| {
+        if s.provider != active {
+            shared.clear();
+            stage.set_provider(s.provider);
+            active = s.provider;
+        }
+        if s.pose.mode == 0 {
+            shared.clear();
+            stage.reset();
+            (flat(mesh, s), None, true)
+        } else {
+            let (frame, changed) = if secondary.is_some() { shared.draw(stage, mesh, s, trace) } else { stage.draw(mesh, s) };
+            (frame.camera, Some(frame), changed)
+        }
+    };
+    // Geometry and label placement are CPU work. Keep one stage through
+    // pipeline compilation and the first upload, including both observers.
+    let mut first_job = None;
+    while !compiling.is_finished() {
+        let Ok(s) = jobs.recv() else { break };
+        if compiling.is_finished() {
+            first_job = Some(s);
+            break;
+        }
+        let out = if s.peer { secondary.as_ref().unwrap() } else { &primary };
+        let response = if s.pose.mode == 0 {
+            Delivery::Retry(s.rev)
+        } else {
+            let (_, Some(snapshot), _) = project(&mut stage, &mut mesh, &s) else { unreachable!() };
+            Delivery::Labels(s.rev, snapshot)
+        };
+        if out.send(response).is_err() && secondary.is_none() {
+            break;
+        }
+    }
+    let (mut renderer, ready) = compiling.join().map_err(|_| "pipeline worker failed")?;
+    for mut s in first_job.into_iter().chain(jobs.iter()) {
         if secondary.is_none() {
             if let Ok(new) = jobs.try_recv() {
                 s = new
@@ -259,29 +306,17 @@ fn worker(
         } else {
             Arc::new(make())
         };
-        if s.provider != active {
-            shared.clear();
-            stage.set_provider(s.provider);
-            active = s.provider;
+        let (cam, snapshot, changed) = project(&mut stage, &mut mesh, &s);
+        if stats && s.pose.mode != 0 && (changed || first) {
+            stage.log_work();
         }
-        let (cam, snapshot, changed) = if s.pose.mode == 0 {
-            shared.clear();
-            stage.reset();
-            (flat(&mut mesh, &s), None, true)
-        } else {
-            let (frame, changed) =
-                if secondary.is_some() { shared.draw(&mut stage, &mut mesh, &s, trace) } else { stage.draw(&mut mesh, &s) };
-            if stats && changed {
-                stage.log_work();
-            }
-            (frame.camera, Some(frame), changed)
-        };
         let mut e = d.create_command_encoder(&Default::default());
-        if changed {
+        if first || changed {
             let mesh = stage.submission(&mesh);
             let before = renderer.dynamic_mesh_bytes();
             let patches = stage.patches();
-            let patched = !stage.reference_updates
+            let patched = !first
+                && !stage.reference_updates
                 && s.pose.mode != 0
                 && !patches.is_empty()
                 && patches.iter().all(|range| renderer.refresh_vertices(&q, range.start, &mesh.vertices[range.clone()]));
@@ -541,6 +576,16 @@ unsafe fn step(layer: &mut Layer, tiles: &[Tile], width: u32, height: u32, textu
         return 1;
     }
     match ready.map_or_else(|| layer.results.try_recv(), Ok) {
+        Ok(Delivery::Labels(rev, snapshot)) => {
+            // No lease or shown revision changes until the actual image arrives.
+            if layer.lease.is_none() && snapshot.compatible(&layer.scene) {
+                layer.startup_labels = Some(snapshot);
+            }
+            if layer.sent == rev {
+                layer.sent = layer.shown;
+            }
+            1
+        }
         Ok(Delivery::Retry(rev)) => {
             if layer.linked {
                 eprintln!("Prism retry peer={} rev={} shown={}", layer.scene.peer, rev, layer.shown);
@@ -560,6 +605,7 @@ unsafe fn step(layer: &mut Layer, tiles: &[Tile], width: u32, height: u32, textu
             {
                 eprintln!("Prism committed {:?} generation={} frame={rev}", layer.scene.provider, layer.scene.generation);
             }
+            layer.startup_labels = None;
             layer.displayed = snapshot;
             if layer.linked && !layer.scene.peer {
                 source::hold(&t);
@@ -753,6 +799,46 @@ mod tests {
         assert_ne!(fresh.0, b_frame.0);
         let resized = draw(&mut b, 20, 256);
         assert_ne!(resized.0, b_frame.0);
+    }
+
+    #[test]
+    fn startup_labels_do_not_commit_a_texture_or_revive_stale_geometry() {
+        for linked in [false, true] {
+            let (jobs, rx) = sync_channel(1);
+            let (tx, results) = sync_channel(1);
+            let mut layer = Layer::new(jobs, results);
+            layer.linked = linked;
+            let tile = Tile { group: 1, cluster: 2, item: 3, ..Default::default() };
+            let draw = |layer: &mut Layer| {
+                let mut raw = ptr::null();
+                let pose = LensState { mode: 1, zoom: 1., ..Default::default() };
+                assert_eq!(unsafe { step(layer, &[tile], 160, 128, &mut raw, pose) }, 1);
+                assert!(raw.is_null());
+                assert!(wh_prism_acquire(layer).is_null());
+                assert_eq!(layer.shown, 0);
+            };
+            let mut stage = world::Stage::default();
+            let mut mesh = Mesh::default();
+            draw(&mut layer);
+            let job = rx.try_recv().unwrap();
+            let (labels, _) = stage.draw(&mut mesh, &job);
+            tx.try_send(Delivery::Labels(job.rev, labels)).unwrap();
+            ALLOCS.set(0);
+            draw(&mut layer);
+            assert_eq!(ALLOCS.get(), 0);
+            assert_eq!(world::wh_world_pick_generation(&layer, 0, 1), job.generation);
+            assert!(layer.displayed.is_none());
+            assert!(!world::wh_world_hit(&layer, 0.5, 0.5, &mut world::Target::default()));
+            draw(&mut layer);
+            let resend = rx.try_recv().unwrap();
+            assert_eq!(job.rev, resend.rev);
+            assert!(layer.replace_motion(job.generation, MotionProvider::Cpu));
+            let (late, _) = stage.draw(&mut mesh, &resend);
+            tx.try_send(Delivery::Labels(resend.rev, late)).unwrap();
+            draw(&mut layer);
+            assert_eq!(world::wh_world_pick_generation(&layer, 0, 1), 0);
+            assert_eq!(rx.try_recv().unwrap().generation, layer.scene.generation);
+        }
     }
 
     #[test]
