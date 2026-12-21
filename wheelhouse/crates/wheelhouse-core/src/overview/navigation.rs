@@ -1,0 +1,167 @@
+//! Per-window spatial camera and gesture ownership. See docs/design/overview-rust.md.
+use super::spatial::{Destination, SpatialInputs};
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct SpatialPose {
+    pub mode: u32,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub zoom: f32,
+    pub focus: f32,
+    pub target: u64,
+    pub branch: u64,
+    pub previous: u64,
+    pub blend: f32,
+}
+
+#[derive(Default)]
+pub struct Navigation {
+    pose: SpatialPose,
+    path: Vec<u64>,
+    last_ms: f64,
+    progress: f32,
+    fitted: bool,
+    revision: u64,
+    press: Option<Press>,
+}
+
+struct Press {
+    yaw: f32,
+    pitch: f32,
+    dragged: bool,
+    selectable: bool,
+}
+
+impl Navigation {
+    pub fn reset(&mut self) {
+        self.path.clear();
+        self.pose.branch = 0;
+        self.pose.previous = 0;
+        self.progress = 1.;
+        self.press = None;
+    }
+
+    pub fn pose(&self) -> SpatialPose {
+        let t = self.progress;
+        SpatialPose { blend: t * t * (3. - 2. * t), ..self.pose }
+    }
+
+    pub fn moving(&self) -> bool {
+        self.progress < 1. || (self.pose.focus != 0. && self.pose.focus != 1.)
+    }
+
+    pub fn advance(&mut self, scene: &SpatialInputs, revision: u64, mode: u32, group: Option<u64>, now_ms: f64, motion: bool) {
+        if self.pose.zoom == 0. {
+            self.pose.zoom = 1.;
+            self.pose.yaw = 0.18;
+            self.pose.pitch = 0.61;
+        }
+        if self.fitted != group.is_some() || group.is_some_and(|g| g != self.pose.target) {
+            self.reset();
+        } else if revision != self.revision || self.pose.mode != mode {
+            self.press = None;
+            // Preserve the longest connected prefix. A matching id beneath a
+            // different parent is a different occurrence.
+            let mut parent = self.pose.target;
+            let mut valid = 0;
+            for &id in &self.path {
+                if !scene.branches().iter().any(|b| b.group == self.pose.target && b.id == id && b.parent == parent) {
+                    break;
+                }
+                parent = id;
+                valid += 1;
+            }
+            if valid != self.path.len() {
+                self.path.truncate(valid);
+                self.pose.branch = self.path.last().copied().unwrap_or(0);
+                self.pose.previous = 0;
+                self.progress = 1.;
+            }
+        }
+        self.pose.mode = mode;
+        self.revision = revision;
+        self.fitted = group.is_some();
+        // Keep the last root during the outward camera move.
+        if let Some(id) = group {
+            self.pose.target = id;
+        }
+        let dt = (now_ms - self.last_ms).clamp(0., 50.) as f32;
+        self.last_ms = now_ms;
+        let target = if self.fitted { 1. } else { 0. };
+        if motion {
+            self.pose.focus += (target - self.pose.focus) * (1. - (-dt * 0.011).exp());
+            self.progress = (self.progress + dt / 320.).min(1.);
+        } else {
+            self.pose.focus = target;
+            self.progress = 1.;
+        }
+        if (target - self.pose.focus).abs() < 0.002 {
+            self.pose.focus = target;
+        }
+    }
+
+    fn transition(&mut self) {
+        self.pose.previous = self.pose.branch;
+        self.pose.branch = self.path.last().copied().unwrap_or(0);
+        self.press = None;
+        self.progress = 0.;
+    }
+
+    pub fn up(&mut self) -> bool {
+        if self.path.pop().is_none() {
+            return false;
+        }
+        self.transition();
+        true
+    }
+
+    pub fn activate(&mut self, scene: &SpatialInputs, group: u64, cluster: u64, item: u64, inspect: bool) -> Option<Destination> {
+        let parent = if self.fitted {
+            if self.pose.target != group {
+                return None;
+            }
+            self.path.last().copied().unwrap_or(group)
+        } else {
+            0
+        };
+        let dest = scene.destination(self.revision, parent, group, cluster, item)?;
+        if let Destination::Branch(id) = dest {
+            if !inspect {
+                self.path.push(id);
+                self.transition();
+            }
+        }
+        Some(dest)
+    }
+
+    pub fn zoom(&mut self, factor: f32) {
+        if factor.is_finite() && factor > 0. {
+            self.pose.zoom = (self.pose.zoom * factor).clamp(0.45, 4.);
+        }
+    }
+
+    pub fn press(&mut self, selectable: bool) {
+        self.press = Some(Press { yaw: self.pose.yaw, pitch: self.pose.pitch, dragged: false, selectable });
+    }
+
+    pub fn drag(&mut self, delta: [f32; 2], size: [f32; 2]) -> bool {
+        let Some(p) = self.press.as_mut() else { return false };
+        if !size.iter().all(|d| d.is_finite() && *d > 0.) || !delta.iter().all(|d| d.is_finite()) {
+            self.press = None;
+            return false;
+        }
+        p.dragged |= delta[0].abs().max(delta[1].abs()) > 4.;
+        if p.dragged {
+            self.pose.yaw = p.yaw - delta[0] * 4. / size[0];
+            self.pose.pitch = (p.pitch + delta[1] * 3. / size[1]).clamp(0.12, 1.45);
+        }
+        p.dragged
+    }
+
+    // Re-pick at release, since camera motion can move the marker under a
+    // stationary pointer. A scope or source change cancels the press.
+    pub fn release(&mut self) -> bool {
+        self.press.take().is_some_and(|p| p.selectable && !p.dragged)
+    }
+}

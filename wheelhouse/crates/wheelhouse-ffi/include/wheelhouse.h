@@ -2105,6 +2105,18 @@ typedef struct {
   uint64_t item;
 } WheelhouseDestination;
 
+typedef struct {
+  uint32_t mode;
+  float yaw;
+  float pitch;
+  float zoom;
+  float focus;
+  uint64_t target;
+  uint64_t branch;
+  uint64_t previous;
+  float blend;
+} WheelhouseSpatialPose;
+
 // A node's Container role, kind and status, and a Tool Run's summary, as a
 // delta's node has them.
 typedef struct {
@@ -2992,6 +3004,16 @@ typedef struct {
   WhTextSegment *segments;
   size_t count;
 } WhTextSegments;
+
+
+
+
+
+
+
+
+
+
 
 
 
@@ -3904,13 +3926,33 @@ uint32_t wheelhouse_presentation_point(WheelhouseCore *h, size_t i, WheelhousePl
 
 uint32_t wheelhouse_spatial_inputs(WheelhouseCore *h, WheelhouseSpatialInputs *out);
 
-uint32_t wheelhouse_spatial_destination(WheelhouseCore *h,
-                                        uint64_t revision,
-                                        uint64_t parent,
-                                        uint64_t group,
-                                        uint64_t cluster,
-                                        uint64_t item,
-                                        WheelhouseDestination *out);
+uint32_t wheelhouse_spatial_activate(WheelhouseCore *h,
+                                     uint64_t revision,
+                                     uint32_t inspect,
+                                     uint64_t group,
+                                     uint64_t cluster,
+                                     uint64_t item,
+                                     WheelhouseDestination *out);
+
+// Advance after refreshing this window's spatial inputs. Returns 2 while animating.
+uint32_t wheelhouse_spatial_camera(WheelhouseCore *h,
+                                   uint32_t mode,
+                                   uint64_t group,
+                                   double now_ms,
+                                   uint32_t motion,
+                                   WheelhouseSpatialPose *out);
+
+uint32_t wheelhouse_spatial_up(WheelhouseCore *h, WheelhouseSpatialPose *out);
+
+uint32_t wheelhouse_spatial_reset(WheelhouseCore *h);
+
+uint32_t wheelhouse_spatial_zoom(WheelhouseCore *h, float factor);
+
+uint32_t wheelhouse_spatial_press(WheelhouseCore *h, uint32_t selectable);
+
+uint32_t wheelhouse_spatial_drag(WheelhouseCore *h, float x, float y, float width, float height);
+
+uint32_t wheelhouse_spatial_release(WheelhouseCore *h);
 
 // Open UTF-8 markdown under 4 GiB; free it with wheelhouse_rich_text_free.
 // NULL with an error on invalid input (a NULL pointer with a length, or 4

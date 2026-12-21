@@ -182,3 +182,81 @@ mod tests {
         assert_eq!(inputs.destination(6, 4, 1, 4, 42), None);
     }
 }
+
+#[cfg(test)]
+mod navigation_tests {
+    use super::*;
+    use crate::overview::navigation::Navigation;
+
+    fn tree() -> SpatialInputs {
+        let mut inputs = SpatialInputs { source: Some((7, true)), ..Default::default() };
+        for (id, parent) in [(1, 0), (2, 1), (3, 2), (4, 2)] {
+            inputs.branches.push(Branch { id, parent, group: 1, layout: 0 });
+        }
+        inputs.tiles.push(Tile { group: 1, cluster: 3, item: 42, ..Default::default() });
+        inputs
+    }
+
+    #[test]
+    fn two_windows_move_inspect_and_recover_independently() {
+        let mut scene = tree();
+        let mut a = Navigation::default();
+        let mut b = Navigation::default();
+        a.advance(&scene, 7, 1, Some(1), 50., true);
+        b.advance(&scene, 7, 2, None, 50., false);
+        assert_eq!(a.activate(&scene, 1, 3, 42, true), Some(Destination::Branch(2)));
+        assert!(!a.up());
+        assert_eq!(a.activate(&scene, 1, 3, 42, false), Some(Destination::Branch(2)));
+        a.advance(&scene, 7, 1, Some(1), 100., true);
+        assert_eq!(a.activate(&scene, 1, 3, 42, false), Some(Destination::Branch(3)));
+        a.press(true);
+        a.advance(&scene, 7, 2, Some(1), 150., true);
+        assert!(!a.release());
+        assert!(a.moving());
+        assert_eq!((a.pose().previous, a.pose().branch), (2, 3));
+        assert!(a.pose().blend > 0. && a.pose().blend < 1.);
+        a.press(true);
+        a.advance(&scene, 7, 2, Some(1), 200., true);
+        assert!(a.release());
+        assert_eq!(a.activate(&scene, 1, 3, 42, false), Some(Destination::Item(42)));
+        assert_eq!(b.activate(&scene, 1, 3, 42, false), Some(Destination::Group(1)));
+        a.press(true);
+        scene.branches.retain(|b| b.id != 3);
+        scene.source = Some((8, true));
+        a.advance(&scene, 8, 2, Some(1), 250., false);
+        assert!(!a.release());
+        assert_eq!(a.pose().branch, 2);
+        assert!(!a.moving());
+        assert_eq!(a.activate(&scene, 1, 3, 42, false), None);
+        assert!(a.up());
+        assert_eq!((a.pose().previous, a.pose().branch), (2, 0));
+        assert!(!a.up());
+        assert!(!b.up());
+        assert_eq!((b.pose().focus, b.pose().branch), (0., 0));
+    }
+
+    #[test]
+    fn dragged_or_stale_input_never_becomes_a_click() {
+        let scene = tree();
+        let mut nav = Navigation::default();
+        nav.advance(&scene, 7, 1, None, 0., true);
+        nav.press(true);
+        assert!(!nav.drag([4., 0.], [100., 100.]));
+        assert!(nav.drag([10., 100.], [100., 100.]));
+        assert_eq!(nav.pose().pitch, 1.45);
+        assert!(nav.drag([0., 0.], [100., 100.]));
+        assert!(!nav.release());
+        nav.press(false);
+        assert!(!nav.release());
+        nav.press(true);
+        nav.advance(&scene, 7, 1, Some(1), 50., true);
+        assert!(!nav.release());
+        nav.zoom(100.);
+        assert_eq!(nav.pose().zoom, 4.);
+        nav.zoom(0.01);
+        assert_eq!(nav.pose().zoom, 0.45);
+        nav.press(true);
+        nav.reset();
+        assert!(!nav.release());
+    }
+}

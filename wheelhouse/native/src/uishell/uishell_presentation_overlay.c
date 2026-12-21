@@ -171,7 +171,7 @@ wh_presentations_overlay(UIShell_Overview *o,UIShell_OverviewMove *move)
                          uishell_overview_text(a,o->style.top),uishell_overview_text(a,f->groups[f->group].heading),
                          (U64)f->groups[f->group].count,wh_world_mode(o) ? str8_lit("3D") : uishell_overview_text(a,o->style.inside));
       WheelhouseCaption active={0};
-      if(fitted && wh_world_mode(o) && wh_world_find(s,s->world_branch,&active))
+      if(fitted && wh_world_mode(o) && wh_world_find(s,s->world_pose.branch,&active))
         label=push_str8f(a,"‹  Up     /     %S",uishell_overview_text(a,active.path));
       if(wh_adjust_cell(6,6,w-12,label,705,!fitted && f->fits_all))
       {if(fitted){move->backs=!wh_world_up(s);}else{move->fits_all=1;}}

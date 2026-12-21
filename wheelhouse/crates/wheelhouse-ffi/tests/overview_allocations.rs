@@ -156,12 +156,24 @@ fn nested_presentation_reads_are_idle() {
         let first = inputs.assume_init_ref().tiles;
         assert!(inputs.assume_init_ref().tile_count > 0);
         eprintln!("spatial projection allocations {load}");
+        let mut pose = std::mem::MaybeUninit::uninit();
+        let busy_camera = allocations(|| {
+            for i in 0..1000 {
+                assert_ne!(wheelhouse_spatial_camera(h, 1, 0, i as f64, 1, pose.as_mut_ptr()), 0);
+                assert_eq!(wheelhouse_spatial_press(h, 1), 1);
+                assert_eq!(wheelhouse_spatial_drag(h, 10., 5., 1200., 900.), 1);
+                assert_eq!(wheelhouse_spatial_release(h), 0);
+            }
+        });
+        eprintln!("1000 spatial gestures {busy_camera} allocations");
+        assert_eq!(busy_camera, 0);
         let quiet = allocations(|| {
             for _ in 0..1000 {
                 assert_eq!(wheelhouse_presentation_row(h, 0, 0, row.as_mut_ptr()), 1);
                 wheelhouse_presentation_caption(h, 0, caption.as_mut_ptr());
                 assert_eq!(wheelhouse_spatial_inputs(h, inputs.as_mut_ptr()), 1);
                 assert_eq!(inputs.assume_init_ref().tiles, first);
+                assert_eq!(wheelhouse_spatial_camera(h, 1, 0, 1000., 1, pose.as_mut_ptr()), 1);
                 wheelhouse_presentation_json(h);
             }
         });

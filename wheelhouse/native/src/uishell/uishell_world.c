@@ -1,7 +1,6 @@
 // Spatial overview bridge. See tools/prism-overview/SPATIAL-COMPOSITION.md.
-typedef struct {U32 mode; F32 yaw,pitch,zoom,focus; U64 target,branch,previous; F32 blend;} WH_WorldPose;
 typedef struct {U64 group,cluster,item; F32 x,y;} WH_WorldTarget;
-extern int wh_world_step(void *,const void *,size_t,U32,U32,void **,WH_WorldPose *,const void *,size_t,U64);
+extern int wh_world_step(void *,const void *,size_t,U32,U32,void **,WheelhouseSpatialPose *,const void *,size_t,U64);
 extern _Bool wh_world_current(void *,U64,U32);
 extern _Bool wh_world_hit(void *,F32,F32,WH_WorldTarget *);
 extern _Bool wh_world_visible(void *,size_t);
@@ -15,14 +14,14 @@ wh_world_group(WheelhouseOverviewFrame *f,U64 id)
 }
 
 internal void
-wh_world_activate(UIShell_Overview *o,UIShell_OverviewMove *move,WH_WorldTarget hit,U64 parent)
+wh_world_activate(UIShell_Overview *o,UIShell_OverviewMove *move,WH_WorldTarget hit)
 {
   WheelhouseDestination dest={0};
   U64 index=wh_world_group(o->frame,hit.group);
-  if(index==max_U64 || !wheelhouse_spatial_destination(o->state->core,o->frame->content_version,
-                                                       parent,hit.group,hit.cluster,hit.item,&dest)){return;}
+  if(index==max_U64 || !wheelhouse_spatial_activate(o->state->core,o->frame->content_version,
+                                                       o->inspector,hit.group,hit.cluster,hit.item,&dest)){return;}
   if(o->inspector){wh_pick_group(o->state,dest.branch?dest.branch:(dest.item?hit.cluster:hit.group));}
-  else if(dest.branch){wh_world_enter(o->state,dest.branch);}
+  else if(dest.branch){wh_world_moved(o->state,dest.branch,o->state->world_pose.branch);}
   else if(dest.item){move->activates=1;move->activate_item=dest.item;}
   else {move->zooms=1;move->zoom_group=index;}
 }
@@ -69,29 +68,17 @@ wh_world_ui(UIShell_Overview *o,UI_Box *scene,UIShell_OverviewMove *move,U32 mod
   Vec2F32 dim=dim_2f32(o->region);
   wh_ensure_prism(s);
   if(!s->prism || dim.x<32 || dim.y<32 || f->group_count>512 || f->tile_count>512 || f->cluster_count>512){return 0;}
-  if(!s->world_zoom){s->world_zoom=1;s->world_pitch=.61f;s->world_yaw=.18f;}
   s->lens_mode=0;
   B32 fitted=f->mode==WHEELHOUSE_OVERVIEW_GROUP && f->group<f->group_count;
-  WheelhouseCaption active={0};
-  if(!fitted || s->world_target!=f->groups[f->group].group_id ||
-     (s->world_branch && (!wh_world_find(s,s->world_branch,&active) || active.group!=f->group)))
-  {s->world_branch=s->world_previous=0;s->world_blend=1;}
-  if(fitted){s->world_target=f->groups[f->group].group_id;}
-  F32 target=fitted ? 1 : 0;
-  F32 dt=Clamp(0.,o->now_ms-s->world_ms,50.);
-  s->world_ms=o->now_ms;
-  s->world_focus=o->motion ? s->world_focus+(target-s->world_focus)*(1-expf(-dt*.011f)) : target;
-  if(fabsf(target-s->world_focus)<.002f){s->world_focus=target;}
-  else {rd_request_frame();}
-  s->world_blend=o->motion ? Min(1.f,s->world_blend+dt/320.f) : 1;
-  if(s->world_blend<1){rd_request_frame();}
-  F32 t=s->world_blend;
-  WH_WorldPose pose={mode,s->world_yaw,s->world_pitch,s->world_zoom,s->world_focus,s->world_target,
-                     s->world_branch,s->world_previous,t*t*(3-2*t)};
   WheelhouseSpatialInputs inputs={0};
   if(!wheelhouse_spatial_inputs(s->core,&inputs) || inputs.revision!=f->content_version){return 0;}
+  U64 group=fitted?f->groups[f->group].group_id:0;
+  U32 camera=wheelhouse_spatial_camera(s->core,mode,group,o->now_ms,o->motion,&s->world_pose);
+  if(!camera){return 0;}
+  if(camera==2){rd_request_frame();}
+  WheelhouseSpatialPose pose=s->world_pose;
   U64 n=inputs.tile_count, total=inputs.branch_count;
-  U64 parent=s->world_branch?s->world_branch:s->world_target;
+  U64 parent=pose.branch?pose.branch:pose.target;
   void *raw=0;
   F32 scale=Min(1.f,2048.f/Max(dim.x,dim.y));
   int result=wh_world_step(s->prism,inputs.tiles,n,dim.x*scale,dim.y*scale,&raw,&pose,inputs.branches,total,inputs.revision);
@@ -131,7 +118,7 @@ wh_world_ui(UIShell_Overview *o,UI_Box *scene,UIShell_OverviewMove *move,U32 mod
     if(ok<0){break;}
     if(!ok || !!t.cluster!=fitted){continue;}
     U64 index=wh_world_group(f,t.group);
-    if(index==max_U64 || (fitted && s->world_target!=t.group)){continue;}
+    if(index==max_U64 || (fitted && pose.target!=t.group)){continue;}
     const WheelhouseOverviewGroup *g=f->groups+index;
     String8 text=push_str8f(a,"%S  ·  %I64u",uishell_overview_text(a,g->heading),(U64)g->count);
     if(t.item)
@@ -156,11 +143,11 @@ wh_world_ui(UIShell_Overview *o,UI_Box *scene,UIShell_OverviewMove *move,U32 mod
     UI_Signal label={0};
     UI_TextAlignment(UI_TextAlign_Center) UI_CornerRadius(5)
       label=ui_buttonf("%S###world_%I64u_%I64u_%I64u",text,t.group,t.cluster,t.item);
-    if(ui_pressed(label)){s->world_press_revision=inputs.revision;}
-    if(ui_clicked(label) && s->world_press_revision==inputs.revision)
+    if(ui_pressed(label)){wheelhouse_spatial_press(s->core,current);}
+    if(ui_clicked(label) && wheelhouse_spatial_release(s->core))
     {
       if(s->prism_trace){fprintf(stderr,"World label group=%llu cluster=%llu item=%llu\n",t.group,t.cluster,t.item);}
-      wh_world_activate(o,move,t,fitted?parent:0);
+      wh_world_activate(o,move,t);
     }
   }
   if(hit && !fitted)
@@ -187,36 +174,20 @@ wh_world_ui(UIShell_Overview *o,UI_Box *scene,UIShell_OverviewMove *move,U32 mod
   }
   for(UI_Event *evt=0;ui_next_event(&evt);)
     if(evt->kind==UI_EventKind_Magnify && contains_2f32(o->region,evt->pos))
-    {s->world_zoom=Clamp(.45f,s->world_zoom*uishell_overview_scale_from_event(evt),4.f);ui_eat_event(evt);rd_request_frame();}
+    {wheelhouse_spatial_zoom(s->core,uishell_overview_scale_from_event(evt));ui_eat_event(evt);rd_request_frame();}
   UI_Signal sig=ui_signal_from_box(scene);
-  if(ui_pressed(sig))
-  {
-    s->lens_drag=v2f32(s->world_yaw,s->world_pitch);
-    s->overview_dragged=0;
-    s->world_press_revision=inputs.revision;
-    s->world_press_parent=parent;
-    s->world_press_mode=current?mode:0;
-  }
+  if(ui_pressed(sig)){wheelhouse_spatial_press(s->core,current);}
   if(ui_dragging(sig))
   {
     Vec2F32 delta=ui_drag_delta();
-    if(Max(abs_f32(delta.x),abs_f32(delta.y))>4){s->overview_dragged=1;}
-    if(s->overview_dragged)
-    {
-      s->world_yaw=s->lens_drag.x-delta.x*4.f/dim.x;
-      s->world_pitch=Clamp(.12f,s->lens_drag.y+delta.y*3.f/dim.y,1.45f);
-      rd_request_frame();
-    }
+    if(wheelhouse_spatial_drag(s->core,delta.x,delta.y,dim.x,dim.y)){rd_request_frame();}
   }
   F32 scroll=sig.scroll_px.y+sig.scroll.y*30.f;
-  if(scroll!=0){s->world_zoom=Clamp(.45f,s->world_zoom*exp(-scroll*.004),4.f);rd_request_frame();}
-  // During a flight the marker can cross the pointer between press and release.
-  // Pick the displayed release pose only while the same scene and scope are active.
-  if(ui_clicked(sig) && !s->overview_dragged && hit && s->world_press_revision==inputs.revision &&
-     s->world_press_parent==parent && s->world_press_mode==mode)
+  if(scroll!=0){wheelhouse_spatial_zoom(s->core,exp(-scroll*.004));rd_request_frame();}
+  if(ui_clicked(sig) && wheelhouse_spatial_release(s->core) && hit)
   {
     if(s->prism_trace){fprintf(stderr,"World hit group=%llu cluster=%llu item=%llu\n",hover.group,hover.cluster,hover.item);}
-    wh_world_activate(o,move,hover,fitted?parent:0);
+    wh_world_activate(o,move,hover);
   }
   return 1;
 }

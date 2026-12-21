@@ -191,7 +191,7 @@ uishell_overview_begin(RD_WindowState *ws, CFG_Node *current, Rng2F32 region, B3
       if(state->book_workspace){uishell_overview_set_view_mode_setting((U32)state->book_row);}
       state->book_first=0;
       state->adjust_pinned=0;
-      state->world_branch=state->world_previous=0;
+      wheelhouse_spatial_reset(state->core);
       state->lens_init=0;
     }
     if(applied && (op==WHEELHOUSE_PRESENTATION_FIELD || op==WHEELHOUSE_PRESENTATION_EARLIER ||
@@ -251,22 +251,17 @@ wh_world_find(UIShell_SidebarState *s,U64 id,WheelhouseCaption *out)
 }
 
 internal void
-wh_world_enter(UIShell_SidebarState *s,U64 id)
+wh_world_moved(UIShell_SidebarState *s,U64 branch,U64 previous)
 {
-  s->world_previous=s->world_branch;
-  s->world_branch=id;
-  s->world_blend=0;
-  if(s->prism_trace){fprintf(stderr,"World branch=%llu previous=%llu\n",id,s->world_previous);}
+  if(s->prism_trace){fprintf(stderr,"World branch=%llu previous=%llu\n",branch,previous);}
   rd_request_frame();
 }
 
 internal B32
 wh_world_up(UIShell_SidebarState *s)
 {
-  if(!s->world_branch){return 0;}
-  WheelhouseCaption cap={0};
-  U64 id=wh_world_find(s,s->world_branch,&cap) ? cap.parent : 0;
-  wh_world_enter(s,id==s->world_target?0:id);
+  if(!wheelhouse_spatial_up(s->core,&s->world_pose)){return 0;}
+  wh_world_moved(s,s->world_pose.branch,s->world_pose.previous);
   return 1;
 }
 #endif
@@ -596,7 +591,7 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
       if(!o->state->book_workspace)
       {
         U32 world=wh_world_mode(o);
-        if(!world){o->state->world_branch=o->state->world_previous=0;}
+        if(!world){wheelhouse_spatial_reset(o->state->core);}
         if(world){summary=wh_world_ui(o,scene_box,&move,world);}
         if(!summary)
         {

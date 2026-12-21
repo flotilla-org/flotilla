@@ -384,10 +384,7 @@ struct UIShell_SidebarState
   void *prism;
   R_Handle prism_image, lens_atlas;
   U32 lens_mode, world_image_mode;
-  F32 world_yaw,world_pitch,world_zoom,world_focus;
-  U64 world_target,world_branch,world_previous;
-  F32 world_blend;
-  F64 world_ms;
+  WheelhouseSpatialPose world_pose;
   B32 lens_enabled, lens_init;
   B32 adjust_open, adjust_init, adjust_saved;
   B32 book_active, book_workspace;
@@ -403,8 +400,6 @@ struct UIShell_SidebarState
   Vec2F32 lens_drag;
   B32 prism_disabled, prism_trace;
   U64 prism_pending_since;
-  U64 world_press_revision, world_press_parent;
-  U32 world_press_mode;
 #endif
   F64 overview_clock_ms;
   U64 overview_clock_frame;

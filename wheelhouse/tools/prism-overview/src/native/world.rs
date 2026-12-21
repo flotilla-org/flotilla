@@ -4,19 +4,7 @@ use glam::{vec3 as v, Vec2, Vec3};
 use prism_world::{Camera, Mesh};
 use std::{ffi::c_void, sync::Arc};
 
-#[repr(C)]
-#[derive(Clone, Copy, Default, PartialEq)]
-pub struct LensState {
-    pub(super) mode: u32,
-    yaw: f32,
-    pitch: f32,
-    zoom: f32,
-    focus: f32,
-    target: u64,
-    branch: u64,
-    previous: u64,
-    blend: f32,
-}
+pub use wheelhouse_core::overview::navigation::SpatialPose as LensState;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct HitBox {
     // Bounds are in world axes before rotation around the bottom centre.

@@ -16,6 +16,7 @@ pub(crate) mod fleet;
 use super::*;
 use binnacle_core::Key;
 use binnacle_group::items::ItemSource;
+use wheelhouse_core::overview::navigation::SpatialPose;
 use wheelhouse_core::overview::spatial::child_layout;
 use wheelhouse_core::overview::{entries, Camera, Facet, GridPacking, Grouping, ItemView, OverviewMode, SceneRect, Subject, ViewMode};
 use wheelhouse_core::subject_source::subject_kind;
@@ -1093,10 +1094,10 @@ pub struct WheelhouseDestination {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn wheelhouse_spatial_destination(
+pub unsafe extern "C" fn wheelhouse_spatial_activate(
     h: *mut WheelhouseCore,
     revision: u64,
-    parent: u64,
+    inspect: u32,
     group: u64,
     cluster: u64,
     item: u64,
@@ -1107,10 +1108,11 @@ pub unsafe extern "C" fn wheelhouse_spatial_destination(
         if revision != h.overview.content_version() {
             return Ok(0);
         }
-        let Some(destination) = h.spatial_inputs.destination(revision, parent, group, cluster, item) else {
+        let out = out.as_mut().ok_or("null destination")?;
+        let Some(destination) = h.navigation.activate(&h.spatial_inputs, group, cluster, item, inspect != 0) else {
             return Ok(0);
         };
-        *out.as_mut().ok_or("null destination")? = match destination {
+        *out = match destination {
             Destination::Group(_) => WheelhouseDestination::default(),
             Destination::Branch(branch) => WheelhouseDestination { branch, item: 0 },
             Destination::Item(item) => WheelhouseDestination { branch: 0, item },
@@ -1118,4 +1120,76 @@ pub unsafe extern "C" fn wheelhouse_spatial_destination(
         Ok(1)
     })
     .unwrap_or(0)
+}
+
+/// Advance after refreshing this window's spatial inputs. Returns 2 while animating.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_spatial_camera(
+    h: *mut WheelhouseCore,
+    mode: u32,
+    group: u64,
+    now_ms: f64,
+    motion: u32,
+    out: *mut SpatialPose,
+) -> u32 {
+    run(h, std::ptr::null_mut(), |h| {
+        let out = out.as_mut().ok_or("null pose")?;
+        if !now_ms.is_finite() || mode == 0 {
+            return Ok(0);
+        }
+        h.navigation.advance(&h.spatial_inputs, h.overview.content_version(), mode, (group != 0).then_some(group), now_ms, motion != 0);
+        *out = h.navigation.pose();
+        Ok(1 + u32::from(h.navigation.moving()))
+    })
+    .unwrap_or(0)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_spatial_up(h: *mut WheelhouseCore, out: *mut SpatialPose) -> u32 {
+    run(h, std::ptr::null_mut(), |h| {
+        let out = out.as_mut().ok_or("null pose")?;
+        if !h.navigation.up() {
+            return Ok(0);
+        }
+        *out = h.navigation.pose();
+        Ok(1)
+    })
+    .unwrap_or(0)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_spatial_reset(h: *mut WheelhouseCore) -> u32 {
+    run(h, std::ptr::null_mut(), |h| {
+        h.navigation.reset();
+        Ok(1)
+    })
+    .unwrap_or(0)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_spatial_zoom(h: *mut WheelhouseCore, factor: f32) -> u32 {
+    run(h, std::ptr::null_mut(), |h| {
+        h.navigation.zoom(factor);
+        Ok(1)
+    })
+    .unwrap_or(0)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_spatial_press(h: *mut WheelhouseCore, selectable: u32) -> u32 {
+    run(h, std::ptr::null_mut(), |h| {
+        h.navigation.press(selectable != 0);
+        Ok(1)
+    })
+    .unwrap_or(0)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_spatial_drag(h: *mut WheelhouseCore, x: f32, y: f32, width: f32, height: f32) -> u32 {
+    run(h, std::ptr::null_mut(), |h| Ok(u32::from(h.navigation.drag([x, y], [width, height])))).unwrap_or(0)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_spatial_release(h: *mut WheelhouseCore) -> u32 {
+    run(h, std::ptr::null_mut(), |h| Ok(u32::from(h.navigation.release()))).unwrap_or(0)
 }
