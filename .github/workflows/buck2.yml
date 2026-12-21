@@ -1,7 +1,8 @@
 name: 'Buck2'
-# The tree's Rust crates built, linted and tested by Buck2 (#4884, #5004): the
-# Rust gates of every project (Format, Clippy and Test, the names the main
-# ruleset requires) and their macOS and Windows checks. See buck2/README.md.
+# The tree built, linted and tested by Buck2 (#4884, #5004): the Rust gates of
+# every project (Format, Clippy and Test, the names the main ruleset requires)
+# and their macOS and Windows checks, and the non-Rust builds and checks as
+# script_tests (buck2/script_test/defs.bzl). See buck2/README.md.
 
 on:
   pull_request:
@@ -20,11 +21,11 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Whether the Wheelhouse jobs on macOS and Windows run. A pull request runs
-  # them when it changes Wheelhouse's inputs (selection.py, as Wheelhouse's own
-  # workflows select it) or the Buck build itself; macOS also needs a
-  # macOS-relevant change or the ci:macos label, as Wheelhouse's macOS job does.
-  # Every other event runs both.
+  # Whether the macOS and Windows jobs run. A pull request runs them when it
+  # changes Wheelhouse's inputs (selection.py, as Wheelhouse's own workflows
+  # selected it), jackstay, luchs or porthole, or the Buck build itself; for
+  # Wheelhouse alone, macOS also needs a macOS-relevant change or the ci:macos
+  # label. Every other event runs both.
   select:
     name: 'Buck2: select'
     runs-on: ubuntu-latest
@@ -59,13 +60,21 @@ jobs:
           if [ "$EVENT" != pull_request ]; then
             buck=true
           elif git diff --name-only HEAD^1 HEAD \
-              | grep -qE '^(\.buckconfig|BUCK|reindeer\.toml|buck2/|toolchains/|third-party/|\.github/workflows/buck2\.yml$)|(^|/)(BUCK|targets\.bzl)$'; then
+              | grep -qE '^(\.buckconfig|BUCK|reindeer\.toml|buck2/|toolchains/|third-party/|\.github/workflows/buck2\.yml$)|(^|/)BUCK$|\.bzl$'; then
             buck=true
           fi
+          # jackstay's viewers, luchs's helper and porthole's helpers build and
+          # run on macOS and Windows alone.
+          native=false
+          if [ "$EVENT" = pull_request ] && git diff --name-only HEAD^1 HEAD | grep -qE '^(jackstay|luchs|porthole)/'; then
+            native=true
+          fi
           windows=false
-          if [ "$SELECTED" = true ] || [ "$buck" = true ]; then windows=true; fi
+          if [ "$SELECTED" = true ] || [ "$buck" = true ] || [ "$native" = true ]; then windows=true; fi
+          macos=$MACOS
+          if [ "$native" = true ]; then macos=true; fi
           echo "windows=$windows" | tee -a "$GITHUB_OUTPUT"
-          echo "macos=$MACOS" | tee -a "$GITHUB_OUTPUT"
+          echo "macos=$macos" | tee -a "$GITHUB_OUTPUT"
       # The commit a change is measured from: a pull request's merge base
       # with main, a push's predecessor.
       - id: base
@@ -124,6 +133,9 @@ jobs:
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
           buck2/regenerate.sh --check
+      # Each pnpm lockfile's package pins (pnpm-lock.bzl) match it; offline.
+      - name: pnpm pins match their lockfiles
+        run: python3 buck2/pnpm_pins.py --check
       # Configures the Windows graph from Linux, on every pull request: no
       # build script runs through an sh_binary, which cmd.exe would read as a
       # batch file, and jackstay has no Linux feature there (#4993).
@@ -131,8 +143,6 @@ jobs:
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
           python3 buck2/check_windows_graph.py
-      - name: Test the timing report's reading of Buck's logs
-        run: python3 -m unittest discover -s buck2 -p test_timing.py
       # The tree's dependency rules, over Cargo's resolution (which Cargo
       # still makes): production graphs free of testkits, the C-free bases
       # (flotilla/ci/build-graph), and rigging free of other projects' crates.
@@ -199,7 +209,6 @@ jobs:
           BASE: ${{ needs.select.outputs.base }}
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
-          echo "BUCK2_SINCE=$(date +%s)" >> "$GITHUB_ENV"
           buck2/affected_tests.py --rust "$BASE" HEAD > "$RUNNER_TEMP/rust.txt"
           echo "Clippy: $(wc -l < "$RUNNER_TEMP/rust.txt") targets against $BASE" >> "$GITHUB_STEP_SUMMARY"
           if [ -s "$RUNNER_TEMP/rust.txt" ]; then
@@ -214,19 +223,6 @@ jobs:
           export PATH="$PWD/.tools/bin:$PATH"
           buck2 cquery 'kind(rust_library, //binnacle:) - filter("--", //binnacle:)' | sed 's/ (.*//; s/$/[doc]/' > "$RUNNER_TEMP/docs.txt"
           buck2 build @"$RUNNER_TEMP/docs.txt"
-      - name: 'Timing: Buck2'
-        if: ${{ !cancelled() && env.BUCK2_SINCE != '' }}
-        run: |
-          export PATH="$PWD/.tools/bin:$PATH"
-          python3 buck2/timing.py --since "$BUCK2_SINCE" --copy-to "$RUNNER_TEMP/buck2-logs" --summary "$GITHUB_STEP_SUMMARY"
-      - name: Upload the Buck2 event logs
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: buck2-event-logs-linux-clippy
-          path: ${{ runner.temp }}/buck2-logs
-          if-no-files-found: ignore
-          retention-days: 14
 
   build-test:
     name: Test
@@ -247,12 +243,14 @@ jobs:
       # the SSH contract tests (drydock, rigging, tender) start a loopback sshd,
       # and Tender's SSH Cleat proof wants it the only one running;
       # //wheelhouse:wheelhouse links X11, GL, EGL, Wayland and FreeType, and
-      # its UI diagnostics run under Xvfb.
+      # its UI diagnostics run under Xvfb; katzensteg's Zig build links libyuv
+      # and Vulkan's loader.
       - name: Install system prerequisites
         run: |
           sudo apt-get update
           sudo apt-get install -y libpipewire-0.3-dev libsdl2-dev libvpx-dev cmake pkg-config openssh-client openssh-server \
-            libx11-dev libxext-dev libxrandr-dev libxrender-dev libgl1-mesa-dev libegl1-mesa-dev libwayland-dev wayland-protocols libfreetype6-dev xvfb xauth
+            libx11-dev libxext-dev libxrandr-dev libxrender-dev libgl1-mesa-dev libegl1-mesa-dev libwayland-dev wayland-protocols libfreetype6-dev xvfb xauth \
+            libyuv-dev libvulkan-dev
           sudo mkdir -p /run/sshd
           sudo systemctl stop ssh.service ssh.socket || true
       - name: Install the pinned Rust toolchain
@@ -263,104 +261,40 @@ jobs:
       - name: No incremental cache
         shell: bash
         run: printf '[flotilla]\nincremental = false\n' >> .buckconfig.local
-      # The merge base with main, or the commit a push follows: what a pull
-      # request builds and tests is what the change between them can affect.
-      - name: Select the targets and tests the change can affect
+      - name: Build every target
+        id: build
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          start=$(date +%s)
+          buck2 build //... --keep-going
+          echo "Build: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
+      # Test targets and the libraries with doctests: a pull request against
+      # its merge base, a push to main against the commit it follows.
+      - name: Select the tests the change can affect
         id: select
         env:
           base: ${{ needs.select.outputs.base }}
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
-          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
-            buck2/affected_tests.py --build "$base" HEAD > "$RUNNER_TEMP/targets.txt"
-            echo "build=$(wc -l < "$RUNNER_TEMP/targets.txt")" >> "$GITHUB_OUTPUT"
-            echo "Selected $(wc -l < "$RUNNER_TEMP/targets.txt") targets to build against $base" >> "$GITHUB_STEP_SUMMARY"
-            # The Wheelhouse diagnostics below run on the app the build made.
-            wheelhouse=false
-            if grep -qx 'root//wheelhouse:wheelhouse' "$RUNNER_TEMP/targets.txt"; then wheelhouse=true; fi
-          else
-            echo "build=all" >> "$GITHUB_OUTPUT"
-            wheelhouse=true
-          fi
-          echo "wheelhouse=$wheelhouse" >> "$GITHUB_OUTPUT"
           buck2/affected_tests.py "$base" HEAD > "$RUNNER_TEMP/tests.txt"
           echo "count=$(wc -l < "$RUNNER_TEMP/tests.txt")" >> "$GITHUB_OUTPUT"
           echo "Selected $(wc -l < "$RUNNER_TEMP/tests.txt") test targets against $base" >> "$GITHUB_STEP_SUMMARY"
-      # Every target on a push to main or a manual run; on a pull request the
-      # targets the change can affect, as the tests are selected.
-      - name: Build the selected targets
-        id: build
-        if: steps.select.outputs.build != '0'
-        run: |
-          export PATH="$PWD/.tools/bin:$PATH"
-          echo "BUCK2_SINCE=$(date +%s)" >> "$GITHUB_ENV"
-          start=$(date +%s)
-          if [[ "${{ steps.select.outputs.build }}" == all ]]; then
-            buck2 build //... --keep-going
-          else
-            buck2 build @"$RUNNER_TEMP/targets.txt" --skip-incompatible-targets --keep-going
-          fi
-          echo "Build: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
-      - name: 'Timing: the build'
-        if: ${{ !cancelled() && steps.build.outcome != 'skipped' }}
-        run: |
-          export PATH="$PWD/.tools/bin:$PATH"
-          python3 buck2/timing.py --since "$BUCK2_SINCE" --copy-to "$RUNNER_TEMP/buck2-logs" --summary "$GITHUB_STEP_SUMMARY"
       - name: Run the selected tests
-        id: test
         if: steps.select.outputs.count != '0'
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
-          echo "BUCK2_SINCE=$(date +%s)" >> "$GITHUB_ENV"
           start=$(date +%s)
           # Buck runs a test binary per core at once; two harness threads each
           # keep a four-core runner near full without starving hegel's
           # 30 s TooSlow health check. CI selects hegel's ci profile, a fixed
           # seed per test, as under Cargo: Buck passes tests no variable itself.
-          buck2 test @"$RUNNER_TEMP/tests.txt" -- --env RUST_TEST_THREADS=2 --env "CI=$CI" --timeout 900
+          # The selection names macOS- and Windows-only tests too; their own
+          # jobs run them.
+          buck2 test --skip-incompatible-targets @"$RUNNER_TEMP/tests.txt" -- --env RUST_TEST_THREADS=2 --env "CI=$CI" --timeout 900
           echo "Tests: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
-      - name: 'Timing: the tests'
-        if: ${{ !cancelled() && steps.test.outcome != 'skipped' }}
-        run: |
-          export PATH="$PWD/.tools/bin:$PATH"
-          python3 buck2/timing.py --since "$BUCK2_SINCE" --copy-to "$RUNNER_TEMP/buck2-logs" --summary "$GITHUB_STEP_SUMMARY"
-      # The Buck-built app where the scripts put theirs, wheelhouse/build/, and
-      # Buck's Cleat where tools/cargo_target.py --cleat-bin finds it, for the
-      # diagnostics that drive a Cleat daemon. They run after the tests, so a
-      # failing test still leaves them to run.
-      - name: 'Wheelhouse: place the Buck-built app and Cleat'
-        id: wheelhouse
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.select.outputs.wheelhouse == 'true' }}
-        run: |
-          export PATH="$PWD/.tools/bin:$PATH"
-          buck2 build //wheelhouse:wheelhouse --out wheelhouse/build/wheelhouse
-          buck2 build //cleat:cleat-bin-cleat --out "$RUNNER_TEMP/cleat-target/debug/cleat"
-          echo "WHEELHOUSE_CLEAT_TARGET_DIR=$RUNNER_TEMP/cleat-target" >> "$GITHUB_ENV"
-      - name: 'Wheelhouse: headless Jackstay viewport geometry'
-        if: ${{ !cancelled() && steps.wheelhouse.outcome == 'success' }}
-        working-directory: wheelhouse
-        run: ./build/wheelhouse --jackstay_geometry_diagnostics
-      - name: 'Wheelhouse: headless terminal clipboard effects'
-        if: ${{ !cancelled() && steps.wheelhouse.outcome == 'success' }}
-        working-directory: wheelhouse
-        run: ./build/wheelhouse --terminal_clipboard_diagnostics
-      - name: 'Wheelhouse: Linux UI diagnostics'
-        if: ${{ !cancelled() && steps.wheelhouse.outcome == 'success' }}
-        working-directory: wheelhouse
-        env:
-          LIBGL_ALWAYS_SOFTWARE: '1'
-        run: python3 ci/run-ui-diagnostics.py --os linux
-      - name: Upload the Buck2 event logs
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: buck2-event-logs-linux
-          path: ${{ runner.temp }}/buck2-logs
-          if-no-files-found: ignore
-          retention-days: 14
 
   wheelhouse-macos:
-    name: 'Buck2: Wheelhouse on macOS'
+    name: 'Buck2: macOS'
     needs: select
     if: needs.select.outputs.macos == 'true'
     runs-on: macos-15
@@ -373,53 +307,24 @@ jobs:
       - name: Install the pinned Rust toolchain
         run: rustc --version
       - run: buck2/fetch-tools.sh
-      - name: Build the bundle and Cleat
-        id: build
+      # jackstay's SDL viewer links Homebrew's SDL2 (jackstay/targets.bzl).
+      - name: Install system prerequisites
+        run: brew install sdl2
+      # Wheelhouse's app, bundle and harnesses, jackstay's viewers, luchs's
+      # Swift helper and porthole's helper bundle: the macOS-compatible
+      # targets of each pattern.
+      - name: Build and test
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
-          echo "BUCK2_SINCE=$(date +%s)" >> "$GITHUB_ENV"
           start=$(date +%s)
-          buck2 build //wheelhouse:wheelhouse //wheelhouse:Wheelhouse.app //cleat:cleat-bin-cleat
-          echo "Wheelhouse build: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
-          buck2 build //wheelhouse:wheelhouse --out wheelhouse/build/wheelhouse
-          buck2 build //wheelhouse:Wheelhouse.app --out wheelhouse/build/Wheelhouse.app
-          buck2 build //cleat:cleat-bin-cleat --out "$RUNNER_TEMP/cleat-target/debug/cleat"
-          echo "WHEELHOUSE_CLEAT_TARGET_DIR=$RUNNER_TEMP/cleat-target" >> "$GITHUB_ENV"
-      - name: 'Timing: the build'
-        if: ${{ !cancelled() && steps.build.outcome != 'skipped' }}
-        run: |
-          export PATH="$PWD/.tools/bin:$PATH"
-          python3 buck2/timing.py --since "$BUCK2_SINCE" --copy-to "$RUNNER_TEMP/buck2-logs" --summary "$GITHUB_STEP_SUMMARY"
-      # As native/build.sh's sign_app_debug signs its build: ad hoc, with the
-      # debug entitlements on the executables.
-      - name: Codesign and verify the bundle
-        working-directory: wheelhouse
-        run: |
-          entitlements=native/src/mac/uishell_debug.entitlements
-          codesign --force --sign - --entitlements "$entitlements" build/wheelhouse
-          codesign --force --sign - --entitlements "$entitlements" build/Wheelhouse.app/Contents/MacOS/wheelhouse
-          codesign --force --sign - build/Wheelhouse.app
-          codesign --verify --deep --strict build/Wheelhouse.app
-      - name: Headless Jackstay viewport geometry
-        working-directory: wheelhouse
-        run: ./build/wheelhouse --jackstay_geometry_diagnostics
-      - name: Headless terminal clipboard effects
-        working-directory: wheelhouse
-        run: ./build/wheelhouse --terminal_clipboard_diagnostics
-      - name: macOS UI diagnostics
-        working-directory: wheelhouse
-        run: python3 ci/run-ui-diagnostics.py --os macos
-      - name: Upload the Buck2 event logs
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: buck2-event-logs-macos
-          path: ${{ runner.temp }}/buck2-logs
-          if-no-files-found: ignore
-          retention-days: 14
+          buck2 build //wheelhouse:Wheelhouse.app //porthole:PortholeHelper
+          # The script tests alone: the Rust tests' macOS job is Buck2's Rust one.
+          tests=$(buck2 uquery 'kind(script_test, //wheelhouse: + //jackstay: + //luchs:)')
+          buck2 test --skip-incompatible-targets $tests
+          echo "Build and test: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
 
   wheelhouse-windows:
-    name: 'Buck2: Wheelhouse on Windows'
+    name: 'Buck2: Windows'
     needs: select
     if: needs.select.outputs.windows == 'true'
     runs-on: windows-2022
@@ -454,43 +359,18 @@ jobs:
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
           python buck2/check_windows_graph.py
-      # The app with the bundled ConPTY and ghostty-vt.dll beside it, in
-      # wheelhouse\build\ where native\build.bat puts its build: the UI
-      # diagnostics (glyph_raster's fonts) and the ConPTY check look there.
-      - name: Build the app
-        id: build
+      # Wheelhouse's app with the bundled ConPTY and its Windows checks
+      # (generated sources against the committed copies, UI diagnostics,
+      # ConPTY), jackstay's D3D11 viewer smoke and porthole's .NET helper.
+      - name: Build and test
         shell: bash
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
-          echo "BUCK2_SINCE=$(date +%s)" >> "$GITHUB_ENV"
           start=$(date +%s)
-          buck2 build //wheelhouse:wheelhouse-windows //wheelhouse:generated
-          echo "Wheelhouse build: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
-          buck2 build //wheelhouse:wheelhouse-windows --out wheelhouse/build
-          buck2 build //wheelhouse:generated --out wheelhouse/native/src
-      - name: 'Timing: the build'
-        if: ${{ !cancelled() && steps.build.outcome != 'skipped' }}
-        shell: bash
-        run: |
-          export PATH="$PWD/.tools/bin:$PATH"
-          python buck2/timing.py --since "$BUCK2_SINCE" --copy-to "$RUNNER_TEMP/buck2-logs" --summary "$GITHUB_STEP_SUMMARY"
-      # Buck's generated sources, copied over native/src, against the committed
-      # copies. Windows is metagen's reference platform.
-      - name: Verify generated sources
-        working-directory: wheelhouse
-        run: python tools/check-generated.py
-      - name: Windows checks against the Buck-built app
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        working-directory: wheelhouse
-        run: python ci/run-windows-checks.py --only jackstay-geometry,ui-diagnostics,ui-diagnostics-preview,conpty-bundled,conpty-inbox
-      - name: Upload the Buck2 event logs
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: buck2-event-logs-windows
-          path: ${{ runner.temp }}/buck2-logs
-          if-no-files-found: ignore
-          retention-days: 14
+          buck2 build //porthole:windows-helper
+          tests=$(buck2 uquery 'kind(script_test, //wheelhouse: + //jackstay: + //porthole:)')
+          buck2 test --skip-incompatible-targets $tests
+          echo "Build and test: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
 
   # The crates each project's macOS jobs checked (buck2/platform_tests.py):
   # Clippy, and the tests a change can affect.
@@ -525,23 +405,9 @@ jobs:
           export PATH="$PWD/.tools/bin:$PATH"
           python3 buck2/platform_tests.py macos --base "$BASE" | tee "$RUNNER_TEMP/selection.txt"
           echo "macOS: $(wc -l < "$RUNNER_TEMP/selection.txt") selected against $BASE" >> "$GITHUB_STEP_SUMMARY"
-          echo "BUCK2_SINCE=$(date +%s)" >> "$GITHUB_ENV"
           start=$(date +%s)
           python3 buck2/platform_tests.py macos --base "$BASE" --run
           echo "macOS: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
-      - name: 'Timing: Buck2'
-        if: ${{ !cancelled() && env.BUCK2_SINCE != '' }}
-        run: |
-          export PATH="$PWD/.tools/bin:$PATH"
-          python3 buck2/timing.py --since "$BUCK2_SINCE" --copy-to "$RUNNER_TEMP/buck2-logs" --summary "$GITHUB_STEP_SUMMARY"
-      - name: Upload the Buck2 event logs
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: buck2-event-logs-rust-macos
-          path: ${{ runner.temp }}/buck2-logs
-          if-no-files-found: ignore
-          retention-days: 14
 
   # The crates each project's Windows jobs checked (buck2/platform_tests.py),
   # and the client on Windows' default main-thread stack.
@@ -604,7 +470,6 @@ jobs:
           BASE: ${{ needs.select.outputs.base }}
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
-          echo "BUCK2_SINCE=$(date +%s)" >> "$GITHUB_ENV"
           start=$(date +%s)
           python buck2/platform_tests.py windows --base "$BASE" --run
           echo "Windows: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
@@ -653,17 +518,3 @@ jobs:
             echo "flotilla status unexpectedly succeeded without a daemon"; exit 1
           fi
           grep -q "no local daemon will be spawned" status.err || { cat status.err; exit 1; }
-      - name: 'Timing: Buck2'
-        if: ${{ !cancelled() && env.BUCK2_SINCE != '' }}
-        shell: bash
-        run: |
-          export PATH="$PWD/.tools/bin:$PATH"
-          python buck2/timing.py --since "$BUCK2_SINCE" --copy-to "$RUNNER_TEMP/buck2-logs" --summary "$GITHUB_STEP_SUMMARY"
-      - name: Upload the Buck2 event logs
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: buck2-event-logs-rust-windows
-          path: ${{ runner.temp }}/buck2-logs
-          if-no-files-found: ignore
-          retention-days: 14
