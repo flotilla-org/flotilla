@@ -107,8 +107,6 @@ pub struct WheelhouseOverviewCluster {
     pub count: usize,
     pub attention: usize,
     pub open: u32,
-    /// Collapsed by hand.
-    pub collapsed: u32,
     /// It holds the window's current workspace.
     pub current: u32,
 }
@@ -300,22 +298,6 @@ pub unsafe extern "C" fn wheelhouse_overview_activate(
         Ok(true)
     })
     .unwrap_or(false) as u32
-}
-
-/// Open a tile's workspace: the camera flies into it. The host also makes it
-/// the window's current workspace, which the next update confirms.
-#[no_mangle]
-pub unsafe extern "C" fn wheelhouse_overview_pick(
-    h: *mut WheelhouseCore,
-    workspace: WorkspaceIdView,
-    now_ms: f64,
-    error_out: *mut *mut c_char,
-) -> u32 {
-    run(h, error_out, |h| {
-        h.overview.pick(workspace.into(), now_ms);
-        Ok(())
-    })
-    .is_some() as u32
 }
 
 /// Rows: slide group `group`'s row by `by` scene units (negative shows what
@@ -587,7 +569,6 @@ pub unsafe extern "C" fn wheelhouse_overview_frame(
                     count: cluster.count,
                     attention: cluster.attention,
                     open: cluster.is_open() as u32,
-                    collapsed: cluster.collapsed as u32,
                     current: cluster.current as u32,
                 })
             })

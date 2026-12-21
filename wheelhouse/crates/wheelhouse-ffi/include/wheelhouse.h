@@ -1948,8 +1948,6 @@ typedef struct {
   size_t count;
   size_t attention;
   uint32_t open;
-  // Collapsed by hand.
-  uint32_t collapsed;
   // It holds the window's current workspace.
   uint32_t current;
 } WheelhouseOverviewCluster;
@@ -3656,13 +3654,6 @@ uint32_t wheelhouse_overview_activate(WheelhouseCore *h,
                                       uint64_t item_id,
                                       double now_ms,
                                       char **error_out);
-
-// Open a tile's workspace: the camera flies into it. The host also makes it
-// the window's current workspace, which the next update confirms.
-uint32_t wheelhouse_overview_pick(WheelhouseCore *h,
-                                  WheelhouseWorkspaceId workspace,
-                                  double now_ms,
-                                  char **error_out);
 
 // Rows: slide group `group`'s row by `by` scene units (negative shows what
 // is further right), within its range.

@@ -352,6 +352,17 @@ uishell_overview_text(Arena *arena, WheelhouseText text)
   return push_str8_copy(arena, str8((U8 *)text.data, text.len));
 }
 
+internal B32
+uishell_overview_activate_item(UIShell_SidebarState *state, UIShell_ControlledSplit *split, U64 item, F64 now_ms)
+{
+  char *error = 0;
+  B32 ok = wheelhouse_overview_activate(state->core, item, now_ms, &error);
+  if(error != 0) { uishell_sidebar_result(state, 0, error); }
+  else if(ok)    { uishell_sidebar_effects(state, split); }
+  uishell_sidebar_refresh(state);
+  return ok;
+}
+
 // The region drawn through the scene: cluster washes, group headings, a
 // summary for each closed cluster and the tiles, each drawn as its Item
 // View (a live preview of its workspace's surface, a card or a chip), and
@@ -777,13 +788,7 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
   }
   if(move.activates)
   {
-    // As a sidebar row's click: the core asks for its node's workspace, or
-    // finds or makes one, and the effects select it.
-    char *error = 0;
-    B32 ok = wheelhouse_overview_activate(o->state->core, move.activate_item, o->now_ms, &error);
-    if(error != 0) { uishell_sidebar_result(o->state, 0, error); }
-    else if(ok)    { uishell_sidebar_effects(o->state, split); }
-    uishell_sidebar_refresh(o->state);
+    B32 ok = uishell_overview_activate_item(o->state, split, move.activate_item, o->now_ms);
     moved = moved || ok;
   }
 

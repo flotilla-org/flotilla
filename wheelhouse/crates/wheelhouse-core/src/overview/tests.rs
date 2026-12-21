@@ -1770,7 +1770,7 @@ fn a_cluster_opens_when_big_enough_and_closes_a_little_smaller() {
 // ---------- item views ----------
 
 /// The view an item draws as is the richest whose smallest size it
-/// reaches, a live preview only with a live workspace; one it already
+/// reaches. One it already
 /// draws as, or a plainer one, is kept down to three quarters of that size,
 /// so a shrinking item steps down one view at a time; and a bigger item
 /// never draws a plainer view.
@@ -1778,18 +1778,16 @@ fn a_cluster_opens_when_big_enough_and_closes_a_little_smaller() {
 fn an_item_draws_the_richest_view_that_fits(tc: TestCase) {
     let width = tc.draw(gs::floats::<f64>().min_value(0.0).max_value(400.0));
     let height = tc.draw(gs::floats::<f64>().min_value(0.0).max_value(250.0));
-    let live = tc.draw(gs::booleans());
     let was = tc.draw(gs::sampled_from(vec![None, Some(ItemView::Chip), Some(ItemView::Card), Some(ItemView::LivePreview)]));
-    let view = ItemView::fitting(width, height, live, was);
+    let view = ItemView::fitting(width, height, was);
     let fits = |v: ItemView, keep: f64| width >= v.min().0 * keep && height >= v.min().1 * keep;
-    assert!(live || view != ItemView::LivePreview);
     let keep = |v: ItemView| if was.is_some_and(|was| was >= v) { 0.75 } else { 1.0 };
     assert!(fits(view, keep(view)), "{view:?} at {width}×{height}");
-    for richer in ItemView::ALL.into_iter().filter(|v| *v > view && (live || *v != ItemView::LivePreview)) {
+    for richer in ItemView::ALL.into_iter().filter(|v| *v > view) {
         assert!(!fits(richer, keep(richer)), "{richer:?} fits {width}×{height} but {view:?} was drawn");
     }
-    let bigger = ItemView::fitting(width * 1.5, height * 1.5, live, None);
-    assert!(bigger >= ItemView::fitting(width, height, live, None));
+    let bigger = ItemView::fitting(width * 1.5, height * 1.5, None);
+    assert!(bigger >= ItemView::fitting(width, height, None));
 }
 
 /// The overview chooses each drawn item's view for the camera it rests at:

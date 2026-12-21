@@ -729,6 +729,32 @@ uishell_overview_diagnostics(CFG_Node *window)
   uishell_overview_end(&o);
   uishell_overview_set_view_mode_setting(WHEELHOUSE_OVERVIEW_ROWS);
   o = uishell_overview_diagnostic_step(ws, 0, b, region); uishell_overview_end(&o);
+#if defined(WHEELHOUSE_ACCESSKIT)
+  // A stale accessibility target is harmless. A drawn one selects through Item Actions.
+  WheelhouseIngressAutomationId target = {0};
+  UIShell_WindowId window_id = uishell_window_id_from_cfg(window);
+  MemoryCopy(target.view.id, window_id.v, sizeof(window_id.v));
+  CFG_ID before = ws->root_controlled_split_selected_workspace_id;
+  MemorySet(target.other, 0xff, sizeof(target.other));
+  uishell_accesskit_open_workspace(&target);
+  OverviewCheck(ws->root_controlled_split_selected_workspace_id == before, "an expired accessibility target leaves the selection alone");
+  o = uishell_overview_diagnostic_step(ws, 1000, b, region);
+  CFG_ID wanted = 0;
+  for(U64 i = 0; i < o.frame->tile_count; i++)
+  {
+    WheelhouseWorkspaceId workspace = o.frame->tiles[i].workspace_id;
+    CFG_ID candidate = uishell_workspace_cfg_id_from_id(uishell_workspace_id_from_core(workspace));
+    if(candidate != 0 && candidate != before)
+    {
+      wanted = candidate;
+      MemoryCopy(target.other, workspace.bytes, sizeof(workspace.bytes));
+      break;
+    }
+  }
+  uishell_overview_end(&o);
+  uishell_accesskit_open_workspace(&target);
+  OverviewCheck(wanted != 0 && ws->root_controlled_split_selected_workspace_id == wanted, "AccessKit activates a drawn workspace");
+#endif
   uishell_sidebar_local_delete_group(window, made_group_id);
   ws->workspace_zoom_open = 0;
   o = uishell_overview_diagnostic_step(ws, 1000, b, region); uishell_overview_end(&o);

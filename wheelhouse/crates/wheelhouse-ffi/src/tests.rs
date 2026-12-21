@@ -1385,7 +1385,16 @@ fn the_overview_reaches_c_and_flies_between_workspaces() {
         assert_eq!(wheelhouse_overview_back(h, 6000.0, &mut error), 1);
         assert_eq!(frame(7000.0).0, WHEELHOUSE_OVERVIEW_OVERVIEW);
         // Picking a tile flies into it; the host's next update confirms it.
-        assert_eq!(wheelhouse_overview_pick(h, second.into(), 7000.0, &mut error), 1);
+        let drawn = wheelhouse_overview_frame(h, 7000.0, &mut error);
+        assert!(!drawn.is_null());
+        let item = slice((*drawn).tiles, (*drawn).tile_count)
+            .unwrap()
+            .iter()
+            .find(|t| WorkspaceId::from(t.workspace_id) == second)
+            .unwrap()
+            .item_id;
+        wheelhouse_overview_frame_free(drawn);
+        assert_eq!(wheelhouse_overview_activate(h, item, 7000.0, &mut error), 1);
         assert_eq!(wheelhouse_overview_update(h, second.into(), 1.6, 7016.0, 1, &mut error), 1);
         assert_eq!(frame(7016.0), (WHEELHOUSE_OVERVIEW_WORKSPACE, 1, 0, 1, false, two(1), other.clone()));
         assert_eq!(frame(9000.0), (WHEELHOUSE_OVERVIEW_WORKSPACE, 0, 1, 1, true, two(1), other.clone()));

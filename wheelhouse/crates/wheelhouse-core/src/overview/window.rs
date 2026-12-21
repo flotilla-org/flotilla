@@ -1061,9 +1061,7 @@ impl OverviewWindow {
             for (tile, rect) in cluster.tiles.iter_mut().zip(&cell.cells) {
                 tile.view = match scale {
                     _ if tile.current => ItemView::LivePreview,
-                    Some(scale) => {
-                        ItemView::fitting(rect.width() * scale, rect.height() * scale, true, self.views.get(&tile.item).copied())
-                    }
+                    Some(scale) => ItemView::fitting(rect.width() * scale, rect.height() * scale, self.views.get(&tile.item).copied()),
                     None => ItemView::LivePreview,
                 };
                 views.insert(tile.item, tile.view);
