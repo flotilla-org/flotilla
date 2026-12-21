@@ -28,3 +28,11 @@ For each step attach commands, source revision, before and after evidence and un
 ## Stacked comparison
 
 The example follows Binnacle links three entries at a time at every depth. It checks every source ID against every leaf using independent membership lookups. This exhaustive comparison belongs in the fixture. In a running window, look up only the focus that changed.
+
+## Saved document checkpoint
+
+The six named cases read the trial's [saved book](../../crates/wheelhouse-core/examples/fourth.json), adapted from revision `2a103f7`. Agents by spend explicitly hides missing spend as in the HTML. The comparison checks each saved field, missing and multi-value policy, kind filter and category order against the page, even where the fixture has no missing data. The other 180 cases supply new combinations to the same Rust resolver.
+
+Resolve a book when the presentation or source schema changes. The caller supplies categorical field keys and the source order key. Binnacle owns the resulting query, paging and focus lookup. The profile resolver returns layout fields and their provenance separately. Only replace a previous resolution on success.
+
+This checkpoint does not change the native window. Live facts, instance persistence by occurrence path, invalid document recovery in the host and comparison with the displayed frame remain to be verified.

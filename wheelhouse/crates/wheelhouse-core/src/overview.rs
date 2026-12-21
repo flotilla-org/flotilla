@@ -14,6 +14,7 @@ mod grid;
 mod items;
 mod logical;
 mod morph;
+pub mod profiles;
 mod scene;
 pub mod scroller;
 mod views;

@@ -1,10 +1,9 @@
 //! Cross-check the Presentations fixture with Binnacle. See tools/check-overview-structure.py.
-use std::io;
+use std::{collections::BTreeMap, io};
+use wheelhouse_core::overview::profiles::{Absence, Book, Level, Multiplicity, Presentation};
 
-use binnacle_core::{Condition, Key, Scalar, SortColumn, SortDirection, Value};
-use binnacle_group::items::{
-    answer, membership, Attribute, Body, Description, GroupBy, GroupKey, Item, ItemField, Missing, Query, Several, Structure,
-};
+use binnacle_core::{Key, Scalar, Value};
+use binnacle_group::items::{answer, membership, Attribute, Body, Description, GroupKey, Item, ItemField, Query};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -16,16 +15,17 @@ struct Row {
 }
 
 #[derive(Deserialize)]
-struct Level {
+struct Grouping {
     by: String,
     order: Vec<String>,
-    many: String,
-    none: String,
+    many: Multiplicity,
+    none: Absence,
 }
 
 #[derive(Deserialize)]
 struct Case {
-    levels: Vec<Level>,
+    name: String,
+    levels: Vec<Grouping>,
     kinds: Vec<String>,
 }
 
@@ -69,11 +69,11 @@ fn walk(desc: &Description, items: &[Item], rows: &[Row], query: Query, out: &mu
         }
     }
     // Independent focus lookup must accept every copy and reject unrelated paths.
-    for i in 0..rows.len() {
+    for (i, row) in rows.iter().enumerate() {
         let id = Key(i as u64);
         let focus = membership(desc, items, &query.structure, id);
         assert!(focus.not_applied.is_empty());
-        assert_eq!(focus.contains(&query.within), ids.contains(&id), "{} at {:?}", rows[i].id, query.within);
+        assert_eq!(focus.contains(&query.within), ids.contains(&id), "{} at {:?}", row.id, query.within);
     }
     let path: Vec<_> = query
         .within
@@ -91,11 +91,11 @@ fn walk(desc: &Description, items: &[Item], rows: &[Row], query: Query, out: &mu
 
 fn main() {
     let Fixture { fields, rows, cases } = serde_json::from_reader(io::stdin()).unwrap();
-    let key = |name: &str| Key(fields.iter().position(|n| n == name).unwrap() as u64);
+    let keys: BTreeMap<_, _> = fields.iter().enumerate().map(|(i, f)| (f.clone(), Key(i as u64))).collect();
     let order = Key(fields.len() as u64);
     let mut desc = Description::default();
     for name in &fields {
-        desc.fields.push(ItemField::new(key(name), name, Attribute::Categorical));
+        desc.fields.push(ItemField::new(keys[name], name, Attribute::Categorical));
     }
     desc.fields.push(ItemField::new(order, "order", Attribute::Continuous));
     let items: Vec<_> = rows
@@ -109,29 +109,36 @@ fn main() {
             item.with_scalar(fields.len(), Some(Scalar::Number(row.order)))
         })
         .collect();
+    let mut book: Book = serde_json::from_str(include_str!("fourth.json")).unwrap();
     for case in cases {
-        let mut structure = Structure::default();
-        if !case.kinds.is_empty() {
-            structure.slicers.push(Condition::one_of(key("kind"), case.kinds.into_iter().map(Value::Text).collect()));
+        let index = book.presentations.iter().position(|p| p.name == case.name);
+        for level in &case.levels {
+            assert_eq!(book.catalog.order[&level.by], level.order);
         }
-        for level in case.levels {
-            structure.levels.push(GroupBy::OrderedField {
-                order: level.order.into_iter().map(Value::Text).collect(),
-                field: key(&level.by),
-                several: match level.many.as_str() {
-                    "each" => Several::Each,
-                    "first" => Several::First,
-                    "mixed" => Several::Mixed,
-                    _ => panic!(),
-                },
-                missing: match level.none.as_str() {
-                    "hide" => Missing::Hide,
-                    "overflow" => Missing::Overflow,
-                    _ => panic!(),
-                },
+        if let Some(i) = index {
+            // A fully populated fixture can mask a wrong missing-value policy.
+            let saved = &book.presentations[i];
+            assert_eq!(saved.kinds, case.kinds);
+            assert_eq!(saved.levels.len(), case.levels.len());
+            for (level, reference) in saved.levels.iter().zip(&case.levels) {
+                assert_eq!((&level.by, &level.many, &level.none), (&reference.by, &reference.many, &reference.none), "{}", case.name);
+            }
+        }
+        let synthetic = index.is_none();
+        let i = index.unwrap_or_else(|| {
+            assert!(case.name.contains('/'), "missing saved presentation {}", case.name);
+            book.presentations.push(Presentation {
+                name: case.name,
+                levels: case.levels.into_iter().map(|l| Level { by: l.by, profile: "Grid".into(), many: l.many, none: l.none }).collect(),
+                members: "Grid".into(),
+                kinds: case.kinds,
             });
+            book.presentations.len() - 1
+        });
+        let structure = book.resolve(i, &keys, order).unwrap().structure;
+        if synthetic {
+            book.presentations.pop();
         }
-        structure.sort.push(SortColumn { key: order, direction: SortDirection::Ascending });
         let mut out = Vec::new();
         walk(&desc, &items, &rows, Query::new(structure), &mut out);
         println!("{}", json!(out));
