@@ -45,13 +45,6 @@ impl EnvironmentId {
         }
     }
 
-    pub fn provisioned_id(&self) -> Option<&str> {
-        match self {
-            Self::Host(_) => None,
-            Self::Provisioned(id) => Some(id),
-        }
-    }
-
     pub(crate) fn qualified_path_component(&self) -> String {
         fn encode(raw: &str) -> String {
             let mut encoded = String::with_capacity(raw.len() * 2);

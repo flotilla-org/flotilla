@@ -1,4 +1,4 @@
-use std::{ffi::OsString, fmt};
+use std::ffi::OsString;
 
 use clap::{Parser, Subcommand};
 use flotilla_protocol::{Command, CommandAction, HostName, RepoSelector};
@@ -6,7 +6,7 @@ use flotilla_protocol::{Command, CommandAction, HostName, RepoSelector};
 use crate::{
     noun::NounCommand,
     resolved::{HostQueryKind, HostResolution, RepoContext},
-    Refinable, Resolved, SubjectArgs,
+    Resolved, SubjectArgs,
 };
 
 // ---------------------------------------------------------------------------
@@ -57,14 +57,10 @@ pub enum HostVerb {
     Route(Box<NounCommand>),
 }
 
-// ---------------------------------------------------------------------------
-// Refinable impl
-// ---------------------------------------------------------------------------
-
-impl Refinable for HostNounPartial {
-    type Refined = HostNoun;
-
-    fn refine(self) -> Result<HostNoun, String> {
+impl HostNounPartial {
+    /// Second parsing stage: clap cannot express host routing in one pass, so the routed
+    /// tokens are parsed as a [`NounCommand`] here.
+    pub fn refine(self) -> Result<HostNoun, String> {
         let subject = self.subjects.resolve()?.map(|subject| subject.value);
         let verb = match self.verb {
             Some(HostVerbPartial::List) => HostVerb::List,
@@ -137,32 +133,6 @@ impl HostNoun {
 // Display
 // ---------------------------------------------------------------------------
 
-impl fmt::Display for HostNounPartial {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "host")?;
-        self.subjects.write(f)?;
-        if let Some(verb) = &self.verb {
-            match verb {
-                HostVerbPartial::List => write!(f, " list")?,
-                HostVerbPartial::Status => write!(f, " status")?,
-                HostVerbPartial::Providers => write!(f, " providers")?,
-                HostVerbPartial::Refresh { repo } => {
-                    write!(f, " refresh")?;
-                    if let Some(r) = repo {
-                        write!(f, " {r}")?;
-                    }
-                }
-                HostVerbPartial::Route(tokens) => {
-                    for token in tokens {
-                        write!(f, " {}", token.to_string_lossy())?;
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -175,7 +145,7 @@ mod tests {
     use super::HostNounPartial;
     use crate::{
         resolved::{HostQueryKind, HostResolution, RepoContext},
-        Refinable, Resolved,
+        Resolved,
     };
 
     fn parse_and_resolve(args: &[&str]) -> Resolved {
@@ -277,30 +247,6 @@ mod tests {
         let partial = HostNounPartial::try_parse_from(["host", "status"]).expect("should parse");
         let refined = partial.refine().expect("should refine");
         assert!(refined.resolve().is_err());
-    }
-
-    #[test]
-    fn host_display_list() {
-        let partial = HostNounPartial::try_parse_from(["host", "list"]).expect("should parse");
-        assert_eq!(format!("{partial}"), "host list");
-    }
-
-    #[test]
-    fn host_display_status() {
-        let partial = HostNounPartial::try_parse_from(["host", "alpha", "status"]).expect("should parse");
-        assert_eq!(format!("{partial}"), "host alpha status");
-    }
-
-    #[test]
-    fn marked_and_explicit_subjects_round_trip() {
-        crate::test_utils::assert_round_trip::<HostNounPartial>(&["host", "@status", "status"]);
-        crate::test_utils::assert_round_trip::<HostNounPartial>(&["host", "--subject", "@status", "status"]);
-    }
-
-    #[test]
-    fn host_display_refresh_with_repo() {
-        let partial = HostNounPartial::try_parse_from(["host", "alpha", "refresh", "my-repo"]).expect("should parse");
-        assert_eq!(format!("{partial}"), "host alpha refresh my-repo");
     }
 
     #[test]

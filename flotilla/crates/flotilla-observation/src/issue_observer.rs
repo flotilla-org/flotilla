@@ -332,19 +332,6 @@ impl IssueRefresher {
         }
     }
 
-    /// A daemon restart has no surviving leaf subscriptions, so locally
-    /// authoritative observations from the previous process are all orphans.
-    pub async fn garbage_collect_orphans(&self) -> Result<(), String> {
-        if self.inner.stopped.load(std::sync::atomic::Ordering::Acquire) {
-            return Ok(());
-        }
-        let reads = &self.inner.reads;
-        for record in reads.issues.local(&reads.namespace).await.map_err(|error| error.to_string())? {
-            reads.issues.delete(&reads.namespace, &record.metadata.name).await.map_err(|error| error.to_string())?;
-        }
-        Ok(())
-    }
-
     #[cfg(test)]
     pub async fn active_demands(&self) -> usize {
         self.inner.active.lock().await.values().map(|refresh| refresh.demands.len()).sum()

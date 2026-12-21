@@ -41,10 +41,6 @@ impl WriterIdentity {
         Self::new(WriterRole::Operator)
     }
 
-    pub fn reconcile_loop() -> Self {
-        Self::new(WriterRole::ReconcileLoop)
-    }
-
     pub fn actuator() -> Self {
         Self::new(WriterRole::Actuator)
     }

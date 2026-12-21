@@ -394,21 +394,6 @@ impl RepositorySpec {
         Ok(self)
     }
 
-    pub fn with_stable_identity_from(mut self, stable: &Self) -> Result<Self, String> {
-        match (&self.identity, &stable.identity) {
-            (
-                RepositoryIdentity::Remote { .. } | RepositoryIdentity::Forge { .. },
-                RepositoryIdentity::Remote { .. } | RepositoryIdentity::Forge { .. },
-            ) => {
-                self.identity = stable.identity.clone();
-                self.remotes = stable.remotes.clone();
-                self.forge = stable.forge.clone();
-                Ok(self)
-            }
-            _ => Err("stable Repository identity can only be applied between remote repositories".to_string()),
-        }
-    }
-
     pub fn live_remote(&self) -> Option<&str> {
         self.remotes.first().map(String::as_str)
     }

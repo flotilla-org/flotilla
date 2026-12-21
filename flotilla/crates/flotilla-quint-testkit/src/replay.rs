@@ -17,7 +17,6 @@ pub const INBOX: &str = "project:replay/role:inbox";
 /// the world keys them: each address's canonical text.
 pub const OWNER: &str = "project:owner";
 pub const NEWER: &str = "project:newer";
-pub const OUTCOME: &str = "project:outcome";
 pub fn moment(ticks: i64) -> Timestamp {
     Timestamp::from_micros(ticks * UNIT)
 }

@@ -8,7 +8,7 @@ use flotilla_protocol::{
     ResourceReadRecord, ResourceRecordProvenance, ResourceRecordType, StepStatus,
 };
 use flotilla_read_surface::{DynamicWatchRequest, ResourceReads};
-use flotilla_resources::{ConditionValue, IntegrationCondition, ResourceProvenance, WatchStart};
+use flotilla_resources::{ResourceProvenance, WatchStart};
 use futures::StreamExt;
 use tokio_util::sync::CancellationToken;
 
@@ -222,21 +222,6 @@ pub fn observed_freshness(observed_at: Option<DateTime<Utc>>, now: DateTime<Utc>
         Some(age) if age < ttl => EvidenceFreshness::Fresh,
         Some(_) => EvidenceFreshness::Stale,
         None => EvidenceFreshness::Missing,
-    }
-}
-
-pub fn explain_condition(condition: &IntegrationCondition, now: DateTime<Utc>, ttl: Duration) -> ExplainedCondition {
-    let observed_at = condition.observed_at.as_deref().and_then(|value| DateTime::parse_from_rfc3339(value).ok()).map(|at| at.to_utc());
-    ExplainedCondition {
-        value: match condition.value {
-            ConditionValue::True => "true",
-            ConditionValue::False => "false",
-            ConditionValue::Unknown => "unknown",
-        }
-        .to_string(),
-        observed_at: condition.observed_at.clone(),
-        freshness: observed_freshness(observed_at, now, ttl),
-        details: condition.details.clone(),
     }
 }
 

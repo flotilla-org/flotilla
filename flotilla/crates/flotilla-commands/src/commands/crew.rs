@@ -2,7 +2,6 @@ use clap::{Args, Parser, Subcommand};
 use flotilla_protocol::{Command, CommandAction, CrewCommandContext, CrewSupervisionAction, StallProposedDisposition, StallReason};
 
 use crate::{
-    quote_value,
     resolved::{HostResolution, RepoContext},
     subject::{is_crew_command_subject, SubjectInterpretation},
     Resolved, SubjectArgs,
@@ -302,72 +301,13 @@ impl CrewNoun {
     }
 }
 
-impl std::fmt::Display for CrewNoun {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "crew")?;
-        self.subjects.write(f)?;
-        for (flag, value) in [
-            ("--crew-id", self.crew_id.as_ref()),
-            ("--namespace", self.namespace.as_ref()),
-            ("--convoy", self.convoy.as_ref()),
-            ("--vessel-ref", self.vessel_ref.as_ref()),
-            ("--vessel", self.vessel.as_ref()),
-            ("--role", self.role.as_ref()),
-            ("--promise", self.promise_args.promise.as_ref()),
-            ("--kind", self.promise_args.kind.as_ref()),
-            ("--reference", self.promise_args.reference.as_ref()),
-            ("--metadata", self.promise_args.metadata.as_ref()),
-        ] {
-            if let Some(value) = value {
-                write!(f, " {flag} {}", quote_value(value))?;
-            }
-        }
-        if let Some(message) = &self.message {
-            write!(f, " --message {}", quote_value(message))?;
-        }
-        if let Some(reason) = &self.reason {
-            write!(f, " --reason {}", quote_value(reason))?;
-        }
-        if let Some(propose) = &self.propose {
-            write!(f, " --propose {}", quote_value(propose))?;
-        }
-        if let Some(disposition) = &self.disposition {
-            write!(f, " --disposition {}", quote_value(disposition))?;
-        }
-        if self.full {
-            write!(f, " --full")?;
-        }
-        if self.force {
-            write!(f, " --force")?;
-        }
-        if let Some(verb) = &self.verb {
-            let (name, message) = match verb {
-                CrewVerb::Handoff { message, .. } => ("handoff", message),
-                CrewVerb::Resume { message } => ("resume", message),
-                CrewVerb::ConvertToFailed { message } => ("convert-to-failed", message),
-                CrewVerb::Escalate { message } => ("escalate", message),
-            };
-            write!(f, " {name} --message {}", quote_value(message))?;
-            if let CrewVerb::Handoff { carries, reassign, .. } = verb {
-                for carry in carries {
-                    write!(f, " --carry {}", quote_value(&carry.to_string()))?;
-                }
-                for promise in reassign {
-                    write!(f, " --reassign {}", quote_value(promise))?;
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use clap::Parser;
     use flotilla_protocol::{CommandAction, CrewCommandContext, StallReason};
 
     use super::CrewNoun;
-    use crate::{test_utils::assert_round_trip, Resolved};
+    use crate::Resolved;
 
     fn action(noun: CrewNoun, ambient_crew_id: Option<&str>) -> CommandAction {
         let resolved = noun.resolve_with_crew_id(ambient_crew_id.map(str::to_string)).expect("resolve crew command");
@@ -377,14 +317,13 @@ mod tests {
         command.action
     }
 
-    // Glue: stalls is fleet-wide even in an ambient crew session; --full round-trips.
+    // Glue: stalls is fleet-wide even in an ambient crew session.
     #[test]
     fn stalls_resolves_without_crew_scope() {
         for full in [false, true] {
             let args = if full { vec!["crew", "stalls", "--full"] } else { vec!["crew", "stalls"] };
             let noun = CrewNoun::try_parse_from(args).expect("parse stalls");
             assert_eq!(action(noun.clone(), Some("ambient-crew")), CommandAction::QueryCrewStalls { full });
-            assert_eq!(CrewNoun::try_parse_from(noun.to_string().split_whitespace()).expect("round-trip"), noun);
         }
         let invalid = CrewNoun::try_parse_from(["crew", "list", "--full"]).expect("parse");
         assert!(invalid.resolve().is_err());
@@ -392,7 +331,7 @@ mod tests {
         assert!(scoped.resolve().expect_err("fleet-wide").contains("does not accept crew selectors"));
     }
 
-    // Glue: the reserved command preserves ambient identity and round-trips.
+    // Glue: the reserved command preserves ambient identity.
     #[test]
     fn capabilities_uses_ambient_identity_and_rejects_completion_options() {
         let noun = CrewNoun::try_parse_from(["crew", "capabilities"]).expect("parse");
@@ -400,7 +339,6 @@ mod tests {
             action(noun.clone(), Some("crew-123")),
             CommandAction::QueryCrewCapabilities { context: CrewCommandContext::builder().crew_id("crew-123".into()).build() }
         );
-        assert_eq!(CrewNoun::try_parse_from(noun.to_string().split_whitespace()).expect("round-trip"), noun);
         let invalid = CrewNoun::try_parse_from(["crew", "capabilities", "--message", "done"]).expect("parse");
         assert!(invalid
             .resolve_with_crew_id(Some("crew-123".into()))
@@ -653,25 +591,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn handoff_with_explicit_context_round_trips() {
-        assert_round_trip::<CrewNoun>(&[
-            "crew",
-            "reviewer",
-            "--namespace",
-            "flotilla",
-            "--convoy",
-            "demo",
-            "--vessel-ref",
-            "demo-implement",
-            "--role",
-            "coder",
-            "handoff",
-            "--message",
-            "review-abc123",
-        ]);
-    }
-
     // Glue: the CLI forwards exactly the shared typed reference and preserves it on round-trip.
     #[test]
     fn handoff_carries_typed_references() {
@@ -683,7 +602,6 @@ mod tests {
         assert_eq!(carries.len(), 1);
         assert_eq!(carries[0].address.as_str(), "project:flotilla/convoy:demo");
         assert_eq!(carries[0].revision.as_str(), "rv-1");
-        assert_round_trip::<CrewNoun>(&args);
         CrewNoun::try_parse_from(["crew", "reviewer", "handoff", "--message", "review", "--carry", "scratch.log"])
             .expect_err("untyped paths are not Message references");
     }
@@ -695,17 +613,11 @@ mod tests {
         let noun = CrewNoun::try_parse_from(args).expect("reassign");
         let CommandAction::CrewHandoff { reassign, .. } = action(noun, Some("crew-123")) else { panic!("handoff action") };
         assert_eq!(reassign, ["recovery-work", "template/pr"]);
-        assert_round_trip::<CrewNoun>(&args);
     }
 
+    // Glue: the three verbs resolve to a promise action.
     #[test]
-    fn marked_and_explicit_subjects_round_trip() {
-        assert_round_trip::<CrewNoun>(&["crew", "@list", "handoff", "--message", "review"]);
-        assert_round_trip::<CrewNoun>(&["crew", "--subject", "@reviewer", "handoff", "--message", "review"]);
-    }
-    // Glue: the three verbs preserve their identifiers, references and metadata.
-    #[test]
-    fn promise_verbs_round_trip() {
+    fn promise_verbs_resolve_to_promise_actions() {
         for args in [
             vec!["crew", "promise", "--promise", "second PR", "--kind", "pr"],
             vec![
@@ -722,7 +634,6 @@ mod tests {
             ],
             vec!["crew", "retract", "--promise", "second PR", "--reason", "scope reduced"],
         ] {
-            assert_round_trip::<CrewNoun>(&args);
             let noun = CrewNoun::try_parse_from(args).unwrap();
             assert!(matches!(action(noun, Some("crew-123")), CommandAction::CrewPromise { .. }));
         }
