@@ -427,26 +427,42 @@ fn plan(
     for (key, wanted) in wanted {
         let mut work = launches.remove(key).unwrap_or_default();
         work.sort_by_key(VesselRecord::launch_number);
-        if let Some(launches) = standing.get(key) {
-            relaunched(&mut plan, key, wanted, &work, launches, now);
+        // A standing work's newest launch is its newest at any home (#4957); any other work's is
+        // its newest here.
+        let standing_work = standing.get(key);
+        let newest = match standing_work {
+            Some(launches) => launches.newest.as_ref(),
+            None => work.last(),
+        };
+        if let Some(launches) = standing_work.filter(|launches| launches.stale()) {
+            // Released where it is live (here, by the stale pass above); once ended, the work's
+            // next launch serves its current crew launch.
+            if launches.newest.as_ref().is_some_and(VesselRecord::ended) {
+                plan.request.push(wanted.request.clone());
+            }
             continue;
         }
-        match work.last() {
+        match newest {
             None => plan.request.push(wanted.request.clone()),
             Some(newest) if !newest.ended() => {
                 // Shim `vessel-unstored-realisation`: a lease placed before its realisation was
-                // stored takes its work's, so its host's cap counts it.
+                // stored takes its work's, so its host's cap counts it. Only a launch held here is
+                // written; a standing work's current launch at another home serves it there.
                 if let (None, Some(realisation)) = (newest.realisation, wanted.request.realisation) {
-                    plan.realise.push((newest.name.clone(), realisation));
+                    if work.iter().any(|record| record.name == newest.name) {
+                        plan.realise.push((newest.name.clone(), realisation));
+                    }
                 }
             }
-            // A failed vessel fails its work; it is not replaced.
+            // A failed vessel fails its work; it is not replaced. A standing work's waits for its
+            // standing role to relaunch it.
             Some(newest) if matches!(newest.reading, LifecycleReading::Failed { .. } | LifecycleReading::GaveUp { .. }) => {}
             Some(newest) if newest.reading == LifecycleReading::Released => plan.request.push(wanted.request.clone()),
             Some(newest) => {
-                // Lost: replaced once the delay for the launches lost in a row has passed, until
+                // Lost: replaced once the delay for the launches lost in a row here (at least the
+                // newest, which a standing work may have lost at another home) has passed, until
                 // the limit of launches lost in a row.
-                let lost = work.iter().rev().take_while(|record| matches!(record.reading, LifecycleReading::Lost { .. })).count();
+                let lost = work.iter().rev().take_while(|record| matches!(record.reading, LifecycleReading::Lost { .. })).count().max(1);
                 if lost >= LOST_LAUNCH_LIMIT {
                     warn!(launch_of = %key.2, lost, "no further launch is requested: every one of the last launches was lost");
                     continue;
@@ -468,62 +484,6 @@ fn plan(
         plan.unwanted.push((record.name, key));
     }
     plan
-}
-
-/// Plans standing work `key`, wanted here, from its launches at every home (`launches`) and those
-/// here (`held`, in launch order). A stale newest launch is released where it is live and replaced
-/// once it has ended; a current one is kept while live, replaced after a loss as any work's is,
-/// and, once failed, waits for the standing role's relaunch. A current launch at another home
-/// serves the work there.
-fn relaunched(
-    plan: &mut Plan,
-    key: &(String, String, String),
-    wanted: &Wanted,
-    held: &[VesselRecord],
-    launches: &WorkLaunches,
-    now: DateTime<Utc>,
-) {
-    let Some(newest) = launches.newest.as_ref() else {
-        plan.request.push(wanted.request.clone());
-        return;
-    };
-    if launches.stale() {
-        // Released where it is live (here, by the stale pass); once ended, its next launch serves.
-        if newest.ended() {
-            plan.request.push(wanted.request.clone());
-        }
-        return;
-    }
-    if !newest.ended() {
-        // Shim `vessel-unstored-realisation`, as for any work's live launch here.
-        if let (None, Some(realisation)) = (newest.realisation, wanted.request.realisation) {
-            if held.iter().any(|record| record.name == newest.name) {
-                plan.realise.push((newest.name.clone(), realisation));
-            }
-        }
-        return;
-    }
-    match &newest.reading {
-        LifecycleReading::Failed { .. } | LifecycleReading::GaveUp { .. } => {}
-        LifecycleReading::Released => plan.request.push(wanted.request.clone()),
-        _ => {
-            // Lost: replaced after the delay for the launches lost in a row, at every home.
-            let lost = held.iter().rev().take_while(|record| matches!(record.reading, LifecycleReading::Lost { .. })).count().max(1);
-            if lost >= LOST_LAUNCH_LIMIT {
-                warn!(launch_of = %key.2, lost, "no further launch is requested: every one of the last launches was lost");
-                return;
-            }
-            let delay = chrono::Duration::from_std(PROVISIONING_RETRY_BACKOFF.delay(lost as u32)).unwrap_or(chrono::Duration::MAX);
-            let due = newest.since.checked_add_signed(delay).unwrap_or(DateTime::<Utc>::MAX_UTC);
-            if due <= now {
-                plan.request.push(wanted.request.clone());
-            } else {
-                plan.next = Some(plan.next.map_or(due, |next| next.min(due)));
-                let convoy = plan.due.entry((key.0.clone(), key.1.clone())).or_insert(due);
-                *convoy = (*convoy).min(due);
-            }
-        }
-    }
 }
 
 #[cfg(test)]

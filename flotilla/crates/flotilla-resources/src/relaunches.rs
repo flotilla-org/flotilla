@@ -109,10 +109,30 @@ pub fn crew_launches(reads: &dyn LifecycleReads, convoy: &str, home: Option<&str
             .keys()
             .map(|work| {
                 let work_launches = WorkLaunches::of(work, &launches, record.relaunches(work));
-                let state = match (work_launches.failed(), work_launches.newest.as_ref()) {
+                // A failed seat fails the crew launch as its failed vessel does, whatever its vessel
+                // reads: the Relaunch edge clears the verdict, so one still held is the current
+                // crew launch's, as the convoy's view reads it.
+                let newest = work_launches.newest.as_ref().filter(|_| !work_launches.stale());
+                // Where the log no longer holds the verdict's time, it came no earlier than the
+                // current launch was requested.
+                let not_before = newest.map_or(record.admitted_at, |newest| newest.requested_at.max(record.admitted_at));
+                let seat_failed = record
+                    .seats
+                    .get(work)
+                    .into_iter()
+                    .flat_map(|seats| seats.values())
+                    .find_map(|seat| seat.failed.as_ref().map(|reason| (seat.failed_at.unwrap_or(not_before), reason.clone())));
+                let state = match (work_launches.failed().or(seat_failed), newest) {
                     (Some((ended_at, reason)), Some(newest)) => CrewLaunchState::Failed {
                         vessel: format!("{}@{}", newest.name, newest.home),
                         requested_at: newest.requested_at,
+                        ended_at,
+                        reason,
+                    },
+                    // A seat failed before its work's vessel launch was requested.
+                    (Some((ended_at, reason)), None) => CrewLaunchState::Failed {
+                        vessel: format!("{}@{}", launch_name(work, work_launches.current()), record.home),
+                        requested_at: ended_at,
                         ended_at,
                         reason,
                     },

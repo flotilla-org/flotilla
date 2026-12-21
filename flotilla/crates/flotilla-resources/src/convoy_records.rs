@@ -68,6 +68,10 @@ impl Ending {
 pub struct SeatRecord {
     /// A supervisor's or operator's Fail verdict, its reason.
     pub failed: Option<String>,
+    /// When that verdict was written, as the launch's log holds it (#4957): a standing role counts
+    /// a failed seat as its crew launch's failure. None without a verdict, or where the log does not
+    /// hold its entry.
+    pub failed_at: Option<DateTime<Utc>>,
     /// Its promises were reassigned to another seat (a handoff).
     pub handed_back: bool,
     /// The open stall AwaitingReply raised about it, any home's.

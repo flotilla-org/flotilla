@@ -29,7 +29,12 @@ struct Standing {
 
 impl Standing {
     async fn start() -> Self {
-        let fleet = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).start().await;
+        Self::start_with("").await
+    }
+
+    /// The role over a fleet whose dummy agent is configured as `agent` (`[dummy_fleet.agent]`).
+    async fn start_with(agent: &str) -> Self {
+        let fleet = TestDaemon::builder().agent(agent).host_direct(true).fearnought(true).tender(true).start().await;
         let kind = host_direct_kind(&fleet).await;
         let mut standing = CrewMix::Coder.workflow(2);
         standing.exit = None;
@@ -185,4 +190,67 @@ async fn a_roll_onto_another_harness_keeps_the_convoy_and_starts_a_new_thread() 
         .collect();
     assert!(continued.is_empty(), "{relaunched} starts a thread of its own, {thread}, which no earlier launch ran: {continued:?}");
     standing.one_open_convoy(&convoy).await;
+}
+
+// Behaviour (#4957): a standing crew member its supervisor fails, while its vessel still runs, is
+// relaunched in the role's one convoy at the cost of a strike, as a failed vessel is: the convoy
+// reads the failed seat as a failed work, and so does the role.
+#[tokio::test(start_paused = true)]
+async fn a_standing_seat_its_supervisor_fails_relaunches_in_the_convoy_with_a_strike() {
+    use flotilla_protocol::CrewSupervisionAction;
+
+    // The crew stalls proposing its failure, which only its supervisor can decide.
+    let standing = Standing::start_with("fail_rate = 1.0").await;
+    standing.declare(vec![standing.repository.key()], "coding=dummy").await;
+    let convoy = standing.active_convoy().await;
+    let stalled = |status: &flotilla_resources::ConvoyStatus| {
+        status
+            .crew_work
+            .get("coder")
+            .and_then(|crew| crew.get("coder"))
+            .is_some_and(|work| work.phase == flotilla_resources::CrewWorkPhase::Stalled)
+    };
+    standing
+        .fleet
+        .wait("the coder stalled", |stalling: &ResourceObject<Convoy>| {
+            stalling.metadata.name == convoy && stalling.status.as_ref().is_some_and(stalled)
+        })
+        .await;
+    let ready = |vessel: &ResourceObject<flotilla_resources::Vessel>| {
+        vessel.spec.convoy_ref == convoy
+            && vessel.status.as_ref().is_some_and(|status| status.phase == flotilla_resources::VesselPhase::Ready)
+    };
+    assert!(standing.fleet.every::<flotilla_resources::Vessel>().await.iter().any(ready), "its vessel still runs");
+
+    let failed = standing
+        .fleet
+        .execute(CommandAction::CrewSupervise {
+            namespace: Some(NAMESPACE.into()),
+            convoy: convoy.clone(),
+            vessel: "coder".into(),
+            role: "coder".into(),
+            operation: CrewSupervisionAction::Fail,
+            message: "Supervisor decision.".into(),
+            actor_crew_id: None,
+        })
+        .await;
+    assert!(!matches!(failed, CommandValue::Error { .. }), "{failed:?}");
+
+    let explain = CommandAction::QueryExplainConvoy { namespace: Some(NAMESPACE.into()), name: convoy.clone() };
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10 * 60);
+    loop {
+        let CommandValue::ConvoyExplanation(explained) = standing.fleet.execute(explain.clone()).await else { panic!("an explanation") };
+        if let Some(relaunch) = explained.launches.iter().find(|launch| launch.why == "failure") {
+            assert!(relaunch.launches.iter().any(|launch| launch == "coder#2"), "the crew's second launch: {:?}", explained.launches);
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "the failed seat was never relaunched: {:?}", explained.launches);
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    standing.one_open_convoy(&convoy).await;
+    // Its relaunched crew may stall again; the first failure is struck either way.
+    let struck = |set: &flotilla_protocol::ResultSet| {
+        set.rows.as_standing_roles().into_iter().flatten().any(|row| row.resource.name == ENSURE && row.strikes >= 1)
+    };
+    standing.fleet.wait_query(flotilla_protocol::QueryId::StandingRoles { scope: None }, struck).await;
 }

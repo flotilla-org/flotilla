@@ -205,6 +205,8 @@ async fn a_launch_reads_its_seats_links_stalls_and_end() {
         record.seats["work"]["coder"],
         SeatRecord {
             failed: Some("it looped".into()),
+            // When its FailSeat was written (#4957).
+            failed_at: Some(time(4)),
             handed_back: false,
             // The stall's evidence, as its record carries it.
             stalled: Some(SeatStall {

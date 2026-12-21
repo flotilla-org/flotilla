@@ -427,6 +427,26 @@ fn written_at(log: &mut dyn ResourceLog, version: u64) -> Result<Option<Timestam
     Ok(log.change(event.change)?.map(|change| change.at))
 }
 
+/// When `seat`'s newest Fail verdict was written, as launch's own `log` holds it: its last FailSeat
+/// entry naming the seat. None where the log holds none (a replica restored from a later
+/// snapshot).
+fn failed_at(log: &mut dyn ResourceLog, seat: &SeatName) -> Result<Option<Timestamp>, StoreError> {
+    let mut at = None;
+    let mut from = 0;
+    loop {
+        let page = log.entries(from, 64)?;
+        let Some(last) = page.last() else { break };
+        from = last.home_seq;
+        for entry in page {
+            let Some(ConvoyEdge::FailSeat(fail)) = entry.arguments::<ConvoyEdge>().transpose()? else { continue };
+            if fail.seat == *seat {
+                at = log.change(entry.change)?.map(|change| change.at).or(at);
+            }
+        }
+    }
+    Ok(at)
+}
+
 /// What launch `convoy`'s own `log` records of its promises beyond its record: each submission's
 /// write time, the Reject, Keep or Retract that settled a submission, and each Retract's reason.
 /// Entries the log does not hold (a replica restored from a later snapshot) leave their values
@@ -657,8 +677,14 @@ fn entry(
             .filter(|promise| promise.owner == name && promise.progress.value == Progress::Kept)
             .map(|promise| time(promise.progress.since))
             .max();
+        // When its Fail verdict was written, read from the log only for a failed seat.
+        let failed_at = match seat.failed {
+            Some(_) => views.history(&identity, |log| failed_at(log, &name))?.map(time),
+            None => None,
+        };
         let record = SeatRecord {
             failed: seat.failed.as_deref().map(String::from),
+            failed_at,
             handed_back,
             stalled: stalls.stall(&subject)?,
             kept_at,
