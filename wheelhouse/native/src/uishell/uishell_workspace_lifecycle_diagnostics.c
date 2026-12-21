@@ -586,9 +586,24 @@ uishell_workspace_lifecycle_diagnostics(CFG_Node *window)
   //- A detached workspace keeps its name reserved: it reopens under it.
   {
     LifecycleCheck(cfg_node_child_from_string(subject, str8_lit("label")) != &cfg_nil_node, "subject workspace has a label");
-    // The name is the core's: the label is native's copy of it.
-    LifecycleCheck(uishell_store_send_name(state, subject, str8_lit("label"), str8_lit("Workspace 1"), 0, 0, 0) &&
-                   str8_match(rd_label_from_cfg(subject), str8_lit("Workspace 1"), 0), "name the subject workspace");
+    // The name is the core's: the label is native's copy of it. A convoy's
+    // is its title (renamed at its home, #4962), so it is published here.
+    {
+      WheelhouseFact titled[4] = {0};
+      String8 keys[4] = {str8_lit("subject.state"), str8_lit("entity.kind"), str8_lit("entity.id"), str8_lit("display.label")};
+      String8 values[4] = {str8_lit("Active"), str8_lit("convoy"), str8_lit(UIShell_FixtureMulti), str8_lit("Workspace 1")};
+      for(U64 i = 0; i < ArrayCount(titled); i++)
+      { titled[i].key = uishell_sidebar_text(keys[i]); titled[i].kind = WHEELHOUSE_FACT_TEXT; titled[i].text = uishell_sidebar_text(values[i]); }
+      LifecycleCheck(uishell_store_send_name(state, subject, str8_lit("label"), str8_zero(), 0, 0, 0), "clear the user's name");
+      LifecycleCheck(wheelhouse_apply_entity(state->core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(str8_lit("convoy")),
+                                            uishell_sidebar_text(str8_lit(UIShell_FixtureMulti)), uishell_sidebar_text(str8_lit("flotilla-tables")), titled, ArrayCount(titled), 0),
+                     "the convoy's title is published");
+      uishell_sidebar_refresh(state);
+      split = uishell_root_controlled_split_from_window(scratch.arena, window);
+      uishell_sidebar_observe(state, &split);
+      uishell_store_read_overlay(state, window, 1);
+    }
+    LifecycleCheck(str8_match(rd_label_from_cfg(subject), str8_lit("Workspace 1"), 0), "name the subject workspace");
     UIShell_RegsScope(.window = window->id, .cfg = subject_id) { uishell_dispatch_window_command(str8_lit("detach_workspace")); }
     CFG_Node *fresh = uishell_new_workspace(window);
     LifecycleCheck(str8_match(subject->string, str8_lit("detached_workspace"), 0) &&

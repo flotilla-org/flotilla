@@ -417,7 +417,8 @@ pub async fn resolve_convoy_record(
 /// Registers the project, convoy and vessel subject tables (#4355): `projects` rows, each addressed
 /// as `project:<name>` and captioned by its display name, and `convoys` rows, each addressed as
 /// [`ConvoyName`] selects it ([`ConvoyIdentity::address`]), so a row's address resolves to that
-/// row's convoy. A convoy's parent is its project's row, and its caption is its role. A `vessels`
+/// row's convoy. A convoy's parent is its project's row, and its caption is its title, else its role
+/// (#4962): a caption column is read only when the one before it is empty, so the title leads. A `vessels`
 /// row is its work's vessel under its convoy's address, which its `convoy` column carries
 /// (#4760), and has no address while its convoy is not read here. None has
 /// a way to open of its own (#4668): a convoy's agents are the `agent_session` rows it parents,
@@ -440,6 +441,7 @@ pub fn register_subjects(registry: &mut flotilla_verbs::VerbRegistry) -> Result<
         address: |document| ConvoyIdentity::of_document(document)?.address(),
         described: &[
             Described::Parent { column: "spec.project_ref", table: PROJECTS, key: "metadata.name" },
+            Described::Role { column: "spec.title", role: "caption" },
             Described::Role { column: "spec.role", role: "caption" },
             Described::Role { column: "status.message", role: "badge" },
         ],
@@ -730,5 +732,21 @@ mod lookup_tests {
         assert_eq!(ConvoyName::parse("lander@"), ConvoyName { project: None, name: "lander" });
         let address: flotilla_address::Address = "project:flotilla/convoy:lander".parse().unwrap();
         assert_eq!(ConvoyName::of(&address), ConvoyName::parse("lander@flotilla"));
+    }
+
+    // Behaviour (#4962): a convoy is captioned by its title, else its role. A reader takes the
+    // first caption that has a value, and the served columns follow the marks' order.
+    #[test]
+    fn a_convoys_caption_is_its_title_before_its_role() {
+        let mut registry = flotilla_verbs::VerbRegistry::new();
+        register_subjects(&mut registry).unwrap();
+        let convoys = registry.subjects().iter().find(|table| table.kind == flotilla_address::Kind::Convoy).expect("convoys");
+        let captions: Vec<&str> = (convoys.described.iter())
+            .filter_map(|mark| match *mark {
+                flotilla_schema::Described::Role { column, role: "caption" } => Some(column),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(captions, ["spec.title", "spec.role"]);
     }
 }

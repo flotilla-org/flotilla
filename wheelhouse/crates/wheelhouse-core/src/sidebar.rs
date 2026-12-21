@@ -11,6 +11,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::item_actions::{Best, Opening};
+use crate::picker::{self, Choices, ConvoyStart};
 use crate::wait::{SlotWait, WaitReason};
 
 use crate::{
@@ -136,6 +137,20 @@ pub enum Intent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mood: Option<String>,
     },
+    /// Start a convoy from the picker in `workspace`, an open subjectless
+    /// one: run `flotilla convoy start` with the name Wheelhouse gives the
+    /// convoy, and name the workspace for it. The workspace waits for the
+    /// convoy (picker.rs; flotilla#4962).
+    StartConvoy {
+        workspace: WorkspaceId,
+        start: ConvoyStart,
+    },
+    /// Hand a picker's workspace on to the convoy it started, once flotilla
+    /// publishes it: the picker's closes and the convoy's opens in its
+    /// place. Refused while the convoy isn't published yet.
+    AdoptStartedConvoy {
+        workspace: WorkspaceId,
+    },
     /// Remove an ended row (lifecycle::CloseKind::Remove): destroy every
     /// workspace on its path, open or kept, so nothing keeps it. Refused
     /// for a subject that hasn't ended, or one no workspace keeps.
@@ -205,6 +220,8 @@ impl Intent {
             Self::SetWorkspaceHome { .. } => "set-workspace-home",
             Self::RenameWorkspace { .. } => "rename-workspace",
             Self::SetWorkspaceMood { .. } => "set-workspace-mood",
+            Self::StartConvoy { .. } => "start-convoy",
+            Self::AdoptStartedConvoy { .. } => "adopt-started-convoy",
             Self::RemoveEnded { .. } => "remove-ended",
             Self::SetLevelShow { .. } => "set-level-show",
             Self::SetLevelSort { .. } => "set-level-sort",
@@ -378,6 +395,17 @@ enum Pending {
     Materialize(EntityRef, MaterializeLatentRequest),
 }
 
+/// A convoy a picker started: its address, what to remember once flotilla
+/// publishes it, and the name to take back if flotilla refuses it.
+#[derive(Debug, Clone)]
+struct Starting {
+    address: String,
+    origin: picker::Origin,
+    kind: picker::Kind,
+    choices: Choices,
+    user_name: Option<String>,
+}
+
 #[derive(Default)]
 pub struct Sidebar {
     state: ControllerState,
@@ -418,6 +446,13 @@ pub struct Sidebar {
     subscriptions: BTreeMap<SubscriptionId, Subscription>,
     next_subscription: u64,
     next_intent: u64,
+    /// Each picker workspace that started a convoy, until flotilla
+    /// publishes the convoy or refuses the start.
+    starting: BTreeMap<WorkspaceId, Starting>,
+    /// Why flotilla refused a picker's last start, until it starts again.
+    start_refusals: BTreeMap<WorkspaceId, String>,
+    /// What the picker remembers, kept in the dashboard record.
+    picker: picker::Memory,
 }
 
 #[derive(Default)]
@@ -947,12 +982,124 @@ impl Sidebar {
         Ok(vec![])
     }
 
+    /// A convoy's workspace is renamed by renaming its convoy (flotilla
+    /// `convoy.rename`, #4959): the title shows on its row once flotilla
+    /// publishes it, and the user's own name goes so that it does.
     fn rename_workspace(&mut self, id: WorkspaceId, name: Option<String>) -> Result<Vec<HostEffect>, String> {
-        if name.is_none() && self.workspace(id)?.subject().is_none() {
+        let subject = self.workspace(id)?.subject().cloned();
+        // A convoy's name is its title, renamed at its home; clearing a name,
+        // or a convoy whose home isn't known yet, stays a name of the user's.
+        let title = name.as_deref().filter(|name| !name.trim().is_empty());
+        if let Some(argv) = subject.as_ref().zip(title).and_then(|(subject, title)| self.state.convoy_rename(subject, title)) {
+            self.with_workspace(id, |record, clock, _, _| Ok::<_, String>(record.set_name(clock, None)))?;
+            return Ok(vec![HostEffect::RunCommand { argv }]);
+        }
+        if name.is_none() && subject.is_none() {
             return Err(format!("workspace {id} has no subject to name it"));
         }
         self.with_workspace(id, |record, clock, _, _| Ok::<_, String>(record.set_name(clock, name)))?;
         Ok(vec![])
+    }
+
+    fn start_convoy(&mut self, id: WorkspaceId, start: ConvoyStart) -> Result<Vec<HostEffect>, String> {
+        start.validate()?;
+        if self.workspace(id)?.subject().is_some() {
+            return Err(format!("workspace {id} has a subject; a start comes from a picker's"));
+        }
+        if self.starting.contains_key(&id) {
+            return Err(format!("workspace {id} has started a convoy already"));
+        }
+        let (order, _) = self.observed_order();
+        if !order.contains(&id) {
+            return Err(format!("workspace {id} is not open"));
+        }
+        let origin = self.picker_origin(id)?;
+        let name = start.name(&id.to_bytes());
+        let label = start.title.clone().filter(|title| !title.trim().is_empty()).unwrap_or_else(|| format!("Starting {name}"));
+        let user_name = self.workspace(id)?.overlay(None).name;
+        self.with_workspace(id, |record, clock, _, _| Ok::<_, String>(record.set_name(clock, Some(label))))?;
+        // Remembered only once flotilla publishes it: a refused start's
+        // choices would refuse the next one too.
+        let starting = Starting {
+            address: start.address(&name),
+            origin,
+            kind: picker::Kind::Workflow(start.workflow.clone()),
+            choices: start.choices.clone(),
+            user_name,
+        };
+        self.starting.insert(id, starting);
+        self.start_refusals.remove(&id);
+        self.invalidate();
+        Ok(vec![HostEffect::RunCommand { argv: start.argv(&name) }])
+    }
+
+    /// Flotilla refused the start the picker in `workspace` made: it stops
+    /// waiting, takes back its name, and says why, so the start can be
+    /// changed and made again.
+    pub fn convoy_start_refused(&mut self, workspace: WorkspaceId, reason: String) {
+        let Some(starting) = self.starting.remove(&workspace) else { return };
+        // A workspace closed meanwhile has no name to take back.
+        let _ = self.with_workspace(workspace, |record, clock, _, _| Ok::<_, String>(record.set_name(clock, starting.user_name)));
+        self.start_refusals.insert(workspace, reason);
+        self.invalidate();
+    }
+
+    /// Why flotilla refused the last start the picker in `workspace` made.
+    /// A host asks each frame the picker shows; it allocates nothing.
+    pub fn start_refusal(&self, workspace: WorkspaceId) -> Option<&str> {
+        self.start_refusals.get(&workspace).map(String::as_str)
+    }
+
+    /// Where the picker in `workspace` was opened: its Workspace Home.
+    pub fn picker_origin(&self, workspace: WorkspaceId) -> Result<picker::Origin, String> {
+        let record = self.workspace(workspace)?;
+        Ok(match lifecycle::effective_home(record, &Groups::of(&self.local)) {
+            // A project row's home is its entity's ID, its address.
+            Some(EffectiveHome::Project(project)) => {
+                picker::Origin::Project(project.strip_prefix("project:").unwrap_or(&project).to_owned())
+            }
+            Some(EffectiveHome::Group(group)) => picker::Origin::Group(group),
+            None => picker::Origin::Outside,
+        })
+    }
+
+    /// What the picker remembers.
+    pub fn picker_memory(&self) -> &picker::Memory {
+        &self.picker
+    }
+
+    /// Remembers that the picker in `workspace` started a local `kind`.
+    pub fn picker_started_local(&mut self, workspace: WorkspaceId, kind: picker::Kind) -> Result<(), String> {
+        let origin = self.picker_origin(workspace)?;
+        self.picker.started(&origin, &kind, None);
+        self.invalidate();
+        Ok(())
+    }
+
+    /// The address of the convoy the picker in `workspace` started, while
+    /// it waits for it.
+    pub fn started_convoy(&self, workspace: WorkspaceId) -> Option<&str> {
+        self.starting.get(&workspace).map(|starting| starting.address.as_str())
+    }
+
+    /// Whether the convoy the picker in `workspace` started is published,
+    /// so [`Intent::AdoptStartedConvoy`] would hand it on. A host asks each
+    /// frame the picker waits; it allocates nothing.
+    pub fn started_convoy_published(&self, workspace: WorkspaceId) -> bool {
+        self.starting.get(&workspace).is_some_and(|starting| self.state.published_entity("convoy", &starting.address).is_some())
+    }
+
+    fn adopt_started_convoy(&mut self, id: WorkspaceId) -> Result<Vec<HostEffect>, String> {
+        let address = &self.starting.get(&id).ok_or_else(|| format!("workspace {id} started no convoy"))?.address;
+        let convoy = self.state.published_entity("convoy", address).ok_or_else(|| format!("{address} isn't published yet"))?;
+        let mut effects = self.close_workspace(id, false)?;
+        if let Some(starting) = self.starting.remove(&id) {
+            self.picker.started(&starting.origin, &starting.kind, Some(&starting.choices));
+        }
+        self.start_refusals.remove(&id);
+        effects.retain(|effect| !matches!(effect, HostEffect::ShowWorkspace { .. }));
+        effects.extend(self.open(convoy, Opening::OwnWorkspace)?);
+        Ok(effects)
     }
 
     fn set_workspace_mood(&mut self, id: WorkspaceId, mood: Option<String>) -> Result<Vec<HostEffect>, String> {
@@ -1194,6 +1341,7 @@ impl Sidebar {
             variables: self.state.placement_variables(),
             views: self.state.level_views().clone(),
             local: self.local.clone(),
+            picker: self.picker.clone(),
         }
     }
 
@@ -1213,6 +1361,7 @@ impl Sidebar {
                     return Err(format!("local entity {:?} has provider {:?}", entity.id, entity.provider));
                 }
                 self.state.restore_dashboard(&state);
+                self.picker = state.picker.clone();
                 let mut patches = Vec::new();
                 for entity in self.local.keys() {
                     if !state.local.contains_key(entity) {
@@ -2199,6 +2348,8 @@ impl Sidebar {
             Intent::SetWorkspaceHome { workspace, edit } => self.set_workspace_home(workspace, edit),
             Intent::RenameWorkspace { workspace, name } => self.rename_workspace(workspace, name.filter(|name| !name.is_empty())),
             Intent::SetWorkspaceMood { workspace, mood } => self.set_workspace_mood(workspace, mood.filter(|mood| !mood.is_empty())),
+            Intent::StartConvoy { workspace, start } => self.start_convoy(workspace, start),
+            Intent::AdoptStartedConvoy { workspace } => self.adopt_started_convoy(workspace),
             Intent::RemoveEnded { entity } => self.remove_ended(&entity),
             Intent::SetLevelShow { key, name, show } => {
                 // What the level offers is read from the evaluation.

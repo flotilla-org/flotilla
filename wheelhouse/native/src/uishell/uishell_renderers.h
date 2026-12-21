@@ -193,6 +193,9 @@ enum
   X(pending, pending, WH_STATE(UIShell_PendingViewState), WH_Content_Page, \
     RD_ViewTrait_Content|RD_ViewTrait_QueryFocus|RD_ViewTrait_LegacyEval, \
     0, WorkspaceRegion, WH_NO_EXPAND, UISHELL_NO_SETTINGS, WH_NO_PLACEHOLDER) \
+  X(picker, picker, WH_STATE(UIShell_PickerViewState), WH_Content_Page, \
+    RD_ViewTrait_Content|RD_ViewTrait_QueryFocus, \
+    0, WorkspaceRegion, WH_NO_EXPAND, UISHELL_NO_SETTINGS, WH_NO_PLACEHOLDER) \
   X(watch, watch, WH_STATE(UIShell_WatchViewState), WH_Content_Page, \
     RD_ViewTrait_Content|RD_ViewTrait_QueryFocus, \
     0, WorkspaceRegion, WH_NO_EXPAND, UISHELL_NO_SETTINGS, WH_NO_PLACEHOLDER) \

@@ -1484,14 +1484,19 @@ uishell_dispatch_window_command(String8 name)
     rd_panel_focus_mark(rd_panel_address(owner, panel));
     scratch_end(scratch);
   }
-  else if(str8_match(name, str8_lit("new_workspace"), 0))
+  else if(str8_match(name, str8_lit("new"), 0) || str8_match(name, str8_lit("new_workspace"), 0))
   {
+    B32 picker = str8_match(name, str8_lit("new"), 0);
     CFG_Node *window = cfg_node_from_id(uishell_regs()->window);
     if(window == &cfg_nil_node)
     {
       window = cfg_node_from_id(rd_state->last_focused_window);
     }
-    if(window != &cfg_nil_node)
+    if(window != &cfg_nil_node && picker)
+    {
+      uishell_picker_open(window, str8_zero(), str8_zero());
+    }
+    else if(window != &cfg_nil_node)
     {
       uishell_new_workspace(window);
     }
