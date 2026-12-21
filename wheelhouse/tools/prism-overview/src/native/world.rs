@@ -17,7 +17,7 @@ pub struct LensState {
     previous: u64,
     blend: f32,
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct HitBox {
     // Bounds are in world axes before rotation around the bottom centre.
     pub rotation: glam::Quat,
@@ -46,6 +46,12 @@ pub(super) struct Snapshot {
 pub(super) struct Stage {
     mode: u32,
     sorted: Vec<Tile>,
+    order: Vec<usize>,
+    beacons: Vec<cast::Beacon>,
+    patch: Box<Mesh>,
+    builds: u64,
+    refreshed: u64,
+    terrain_builds: u64,
     branches: Arc<[Branch]>,
     scratch: cast::Scratch,
     tiles: Vec<Tile>,
@@ -54,6 +60,9 @@ pub(super) struct Stage {
     groups: Vec<u64>,
 }
 impl Stage {
+    pub fn log_work(&self) {
+        eprintln!("World builds={} terrain={} beacons={}", self.builds, self.terrain_builds, self.refreshed);
+    }
     pub fn reset(&mut self) {
         self.mode = 0;
     }
@@ -61,13 +70,40 @@ impl Stage {
         let pose = s.pose;
         let tiles = &s.tiles[..s.len];
         let changed = self.mode != pose.mode || self.tiles != tiles || self.branches != s.branches;
-        if changed {
+        let appearance_only = changed
+            && self.mode == pose.mode
+            && self.branches == s.branches
+            && self.tiles.len() == tiles.len()
+            && self.tiles.iter().zip(tiles).all(|(old, new)| {
+                // A current item lights its whole platform. Closed summaries
+                // have distinct geometry and are rebuilt when they change.
+                old == new || (new.summary_count == 0 && *old == Tile { status: old.status, attention: old.attention, ..*new })
+            });
+        if appearance_only {
+            for beacon in &self.beacons {
+                let i = self.order[beacon.tile];
+                if self.tiles[i] != tiles[i] {
+                    beacon.refresh(&tiles[i], Arc::make_mut(&mut self.boxes), mesh, &mut self.patch);
+                    self.refreshed += 1;
+                }
+            }
+            self.tiles.copy_from_slice(tiles);
+        } else if changed {
+            self.builds += 1;
             self.mode = pose.mode;
             self.branches = s.branches.clone();
             self.tiles.clear();
             self.tiles.extend_from_slice(tiles);
-            self.sorted.clone_from(&self.tiles);
-            self.sorted.sort_unstable_by_key(|t| (t.group, t.cluster, t.item));
+            self.order.clear();
+            self.order.extend(0..tiles.len());
+            self.order.sort_unstable_by_key(|&i| {
+                let t = tiles[i];
+                (t.group, t.cluster, t.item)
+            });
+            self.sorted.clear();
+            self.sorted.extend(self.order.iter().map(|&i| tiles[i]));
+            self.beacons.clear();
+            let mut base = 0;
             self.anchors.clear();
             self.groups.clear();
             mesh.vertices.clear();
@@ -88,8 +124,14 @@ impl Stage {
                 self.anchors.push(p);
                 self.groups.push(t.group);
                 cast::build(mesh, p, group, &mut boxes, &self.branches, &mut self.scratch);
+                for mut b in self.scratch.beacons.drain(..) {
+                    b.tile += base;
+                    self.beacons.push(b);
+                }
+                base += group.len();
             }
             if pose.mode == 2 {
+                self.terrain_builds += 1;
                 terrain::build(mesh, &self.anchors);
             } else {
                 chart(mesh);
@@ -244,6 +286,51 @@ mod tests {
     use crate::native::tests::ALLOCS;
 
     #[test]
+    fn repeated_subjects_patch_only_their_own_slot_on_rotated_decks() {
+        let mut stage = Stage::default();
+        let mut mesh = Mesh::default();
+        let mut scene = Scene::new();
+        scene.pose.mode = 2;
+        scene.update(
+            &[
+                Tile { group: 1, cluster: 3, item: 5, ..Default::default() },
+                Tile { group: 1, cluster: 2, item: 5, ..Default::default() },
+                Tile { group: 1, cluster: 3, item: 7, ..Default::default() },
+            ],
+            1200,
+            900,
+        );
+        scene.branches = Arc::from([
+            Branch { group: 1, id: 1, parent: 0, layout: 3 },
+            Branch { group: 1, id: 2, parent: 1, layout: 3 },
+            Branch { group: 1, id: 3, parent: 1, layout: 3 },
+        ]);
+        let original = stage.draw(&mut mesh, &scene).0;
+        let find = |s: &Snapshot, cluster| *s.boxes.iter().find(|b| b.item == 5 && b.cluster == cluster).unwrap();
+        scene.tiles[0].status = 1;
+        scene.tiles[2].attention = 1;
+        let updated = stage.draw(&mut mesh, &scene).0;
+        assert_eq!(find(&original, 2), find(&updated, 2));
+        assert_ne!(find(&original, 3), find(&updated, 3));
+        let mut full = Mesh::default();
+        let clean = Stage::default().draw(&mut full, &scene).0;
+        assert_eq!(updated.boxes, clean.boxes);
+        assert!(mesh == full);
+        assert_eq!((stage.builds, stage.terrain_builds, stage.refreshed), (1, 1, 2));
+        drop(updated);
+        ALLOCS.set(0);
+        for i in 0..100 {
+            scene.tiles[0].status = i % 3;
+            stage.draw(&mut mesh, &scene);
+        }
+        assert_eq!(ALLOCS.get(), 0);
+        assert_eq!((stage.terrain_builds, stage.refreshed), (1, 102));
+        scene.tiles.swap(0, 1);
+        stage.draw(&mut mesh, &scene);
+        assert_eq!(stage.builds, 2);
+    }
+
+    #[test]
     fn changing_placement_keeps_identity_and_camera_motion_keeps_geometry() {
         let mut stage = Stage::default();
         let mut mesh = Mesh::default();
@@ -278,7 +365,20 @@ mod tests {
             assert!(Arc::ptr_eq(&land.boxes, &new.boxes));
         }
         assert_eq!(ALLOCS.get(), 0);
-        scene.tiles[0].status = 2;
+        let before = land.boxes.to_vec();
+        for (i, status) in [(0, 2), (1, 1), (2, 3), (1, 0)] {
+            scene.tiles[i].status = status;
+            let (snapshot, changed) = stage.draw(&mut mesh, &scene);
+            assert!(changed);
+            let mut full = Mesh::default();
+            let (reference, _) = Stage::default().draw(&mut full, &scene);
+            assert_eq!(snapshot.boxes, reference.boxes);
+            assert!(mesh == full);
+            assert_eq!(&*land.boxes, before);
+        }
+        assert_eq!((stage.builds, stage.terrain_builds, stage.refreshed), (2, 1, 4));
+        scene.tiles[0].current = 1;
         assert!(stage.draw(&mut mesh, &scene).1);
+        assert_eq!(stage.terrain_builds, 2);
     }
 }

@@ -154,9 +154,33 @@ struct Deck {
 #[derive(Default)]
 pub(super) struct Scratch {
     decks: Vec<Deck>,
+    pub(super) beacons: Vec<Beacon>,
+}
+
+pub(super) struct Beacon {
+    pub tile: usize,
+    hit: usize,
+    center: Vec3,
+    vertices: std::ops::Range<usize>,
+    size: f32,
+}
+
+impl Beacon {
+    // Beacon topology is fixed. Keep the exact authored origin (recovering
+    // it from min/max loses precision for small nested placements).
+    pub fn refresh(&self, tile: &Tile, boxes: &mut [HitBox], mesh: &mut Mesh, patch: &mut Mesh) {
+        let hit = &mut boxes[self.hit];
+        patch.vertices.clear();
+        patch.indices.clear();
+        let h = beacon(patch, self.center, self.size, tile, tint(tile.cluster));
+        orient(patch, 0, self.center, hit.rotation);
+        mesh.vertices[self.vertices.clone()].copy_from_slice(&patch.vertices);
+        hit.max.y = self.center.y + h;
+    }
 }
 
 pub(super) fn build(mesh: &mut Mesh, origin: Vec3, tiles: &[Tile], boxes: &mut Vec<HitBox>, branches: &[Branch], scratch: &mut Scratch) {
+    scratch.beacons.clear();
     let Some(first) = tiles.first() else { return };
     let group = first.group;
     let Some(root) = branches.iter().position(|b| b.group == group && b.id == group && b.parent == 0) else { return };
@@ -224,7 +248,7 @@ pub(super) fn build(mesh: &mut Mesh, origin: Vec3, tiles: &[Tile], boxes: &mut V
         }
         let color = tint(branch.id);
         let parent = deck.hit;
-        for (tile, (center, width, depth, rotation)) in members.zip(slots) {
+        for (i, (tile, (center, width, depth, rotation))) in members.zip(slots).enumerate() {
             let before = mesh.vertices.len();
             let size = width.min(depth).min(0.67) * 0.79;
             if tile.summary_count != 0 {
@@ -245,6 +269,7 @@ pub(super) fn build(mesh: &mut Mesh, origin: Vec3, tiles: &[Tile], boxes: &mut V
                 boxes[parent].max.y = center.y + levels as f32 * size * 0.13;
             } else {
                 let height = beacon(mesh, center, size, tile, color);
+                scratch.beacons.push(Beacon { tile: start + i, hit: boxes.len(), center, vertices: before..mesh.vertices.len(), size });
                 boxes.push(HitBox { rotation, ..bounds(center, size, size, height, group, branch.id, tile.item) });
             }
             orient(mesh, before, center, rotation);

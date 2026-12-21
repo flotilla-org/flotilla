@@ -70,6 +70,7 @@ fn worker(jobs: Receiver<Scene>, out: SyncSender<(u64, Texture, Option<Snapshot>
     let mut mesh = Mesh::default();
     let sun = Sun { direction: v(-0.5, 0.9, 0.35).normalize(), time: 0., speed: 0., shaft: [0.; 4], bend: Default::default() };
     let mut stage = world::Stage::default();
+    let stats = std::env::var_os("WH_WORLD_STATS").is_some();
     while let Ok(mut s) = jobs.recv() {
         if let Ok(new) = jobs.try_recv() {
             s = new
@@ -79,6 +80,9 @@ fn worker(jobs: Receiver<Scene>, out: SyncSender<(u64, Texture, Option<Snapshot>
             (flat(&mut mesh, &s), None, true)
         } else {
             let (frame, changed) = stage.draw(&mut mesh, &s);
+            if stats && changed {
+                stage.log_work();
+            }
             (frame.camera, Some(frame), changed)
         };
         let size = Extent3d { width: s.width, height: s.height, depth_or_array_layers: 1 };
