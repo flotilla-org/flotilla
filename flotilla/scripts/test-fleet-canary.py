@@ -436,21 +436,23 @@ class Contract(unittest.TestCase):
             with self.assertRaisesRegex(OSError, 'original setup failure'):
                 real.main()
 
-    # Missing executable artifacts must name the absent binary before launching the real test.
-    def test_missing_cargo_artifact_names_binary(self):
-        script = Path(__file__).with_name('test-fleet-canary.sh').read_text()
-        body = script.split("<<'PYTHON'\n", 1)[1].split('\nPYTHON', 1)[0]
-        for names, missing in [((), 'flotilla'), (('flotilla',), 'flotillad'), (('flotillad',), 'flotilla')]:
-            with self.subTest(names=names), tempfile.TemporaryDirectory() as directory:
-                messages = Path(directory) / 'artifacts.jsonl'
-                messages.write_text('\n'.join(json.dumps({
-                    'reason': 'compiler-artifact', 'target': {'name': name}, 'executable': '/bin/' + name
-                }) for name in names))
-                with patch.object(os.sys, 'argv', ['test', directory, str(messages)]), \
-                        patch.object(subprocess, 'run') as run:
-                    with self.assertRaisesRegex(SystemExit, 'missing cargo artifact: ' + missing):
-                        exec(compile(body, 'Cargo artifact contract', 'exec'), {})
-                    run.assert_not_called()
+    # A missing executable must be named before anything else runs, this suite included.
+    def test_missing_executable_names_binary(self):
+        script = Path(__file__).with_name('test-fleet-canary.sh')
+        for present, missing in [((), 'FLEET_CANARY_FLOTILLA'), (('FLEET_CANARY_FLOTILLA',), 'FLEET_CANARY_FLOTILLAD'),
+                                 (('FLEET_CANARY_FLOTILLAD',), 'FLEET_CANARY_FLOTILLA')]:
+            with self.subTest(present=present), tempfile.TemporaryDirectory() as directory:
+                env = {name: value for name, value in os.environ.items() if not name.startswith('FLEET_CANARY_FLOTILLA')}
+                env.update({name: '/bin/true' for name in present})
+                # A python3 that records being run shows whether the script got past its check.
+                stub = Path(directory) / 'python3'
+                stub.write_text(f'#!/bin/sh\ntouch {directory}/ran\n')
+                stub.chmod(0o755)
+                env['PATH'] = f'{directory}:{env.get("PATH", "/usr/bin:/bin")}'
+                result = subprocess.run(['bash', str(script)], env=env, capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(missing + ' must name the built executable', result.stderr)
+                self.assertFalse((Path(directory) / 'ran').exists())
 
     # No active daemon, service or generation link may be used by the probe.
     # A successful run observes Running before completion and reaps only its own resources.

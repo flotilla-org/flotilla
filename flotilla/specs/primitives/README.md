@@ -177,25 +177,31 @@ No automatic Convoy abandonment is assumed.
 
 ## Fast tier (CI)
 
-Requires Quint **0.33.0**, JDK **21**, and the pinned Rust toolchain. Quint downloads
-Apalache **0.62.1** on its first TLA+ compilation; its jar also contains TLC.
-The runners default `JVM_ARGS` to `-Xmx3g -Xss16m`: expanded typed compositions
-need a larger parser stack (the default stack can fail with an empty INTERNAL
-error). An explicit override should retain an adequate `-Xss` value.
-For example:
+Buck runs the fast tier (#3280) on Linux x86_64, with Quint **0.33.0**, Apalache
+**0.62.1** (whose jar also contains TLC) and a Temurin **21** JRE pinned in
+`toolchains/quint/BUCK`:
 
 ```sh
-# First use only: bootstrap the pinned Apalache distribution before jar preflight.
-export JVM_ARGS="${JVM_ARGS:--Xmx3g -Xss16m}"
-npm exec --yes --package=@informalsystems/quint@0.33.0 -- quint compile specs/primitives/scenarios/convoy_deliver.qnt --target tlaplus --invariant safety > /dev/null
-npm exec --yes --package=@informalsystems/quint@0.33.0 -- specs/primitives/check.sh
+buck2 test //flotilla:quint-scenarios //flotilla:quint-mutants //flotilla:quint-runner-contracts \
+  //flotilla:quint-engine //flotilla:quint-store
 ```
 
-`check.sh` ends by running `store-conformance.sh` on its artifacts: the suites
-that replay graphs and traces through the decided SQLite store. CI runs it as the
-Quint quick tier job (#3280) in two steps, `check.sh --skip-store` and then
-`store-conformance.sh`, each with its own time budget (#3778), whenever these specs, the engine crate, the compiler pin, the workflow or the
-platform classifier change. There is
+Each target runs one part of `check.sh` through `ci/quint/tools.sh`, which puts
+the pinned tools on `PATH`; the parts that compile TLA+ share one Apalache
+server (`ci/quint/with-server.sh`). `quint-scenarios` is the exhaustive safety
+check, `quint-mutants` the mutants. Two build targets feed the conformance
+tests: `quint-traces` (the ITF traces, `check.sh --part traces`) and
+`quint-graphs` (the full graph export, `--part graphs`). `quint-engine`
+(`check.sh --part engine`) and `quint-store` (`store-conformance.sh`, the
+suites that replay graphs and traces through the decided SQLite store) run the
+Buck-built Rust test binaries over them. Buck's selection runs these whenever
+the specs, the scripts or the crates those binaries build from change.
+`check.sh` with no argument runs every formal part by hand, with `quint`,
+`java` and `APALACHE_JAR` set up as `tools.sh` does.
+
+The runners default `JVM_ARGS` to `-Xmx3g -Xss16m`: expanded typed compositions
+need a larger parser stack (the default stack can fail with an empty INTERNAL
+error). An explicit override should retain an adequate `-Xss` value. There is
 one TLC run per scenario for its aggregate safety invariant, not one per property.
 The fast bounds use two named sessions (initial consumer and replacement), two
 fulfillers, one message per scenario, two inbox stream rows, and three race stream

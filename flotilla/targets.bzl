@@ -1,0 +1,162 @@
+"""flotilla's hand-written Buck targets; the generated BUCK calls `targets()`."""
+
+load("//buck2/script_test:defs.bzl", "script_test")
+
+# The Quint specs and the scripts that check them. Run output goes to the
+# ignored build/ directories, which stay out of the inputs.
+_QUINT_SRCS = ["ci/quint/tools.sh", "ci/quint/with-server.sh"]
+_QUINT_SPEC_GLOB = (["specs/primitives/**"], ["specs/primitives/build/**", "specs/primitives/**/_apalache-out/**"])
+
+# toolchains//quint pins these for Linux x86_64, where CI runs the checks.
+_QUINT_TOOLS = {
+    "APALACHE": "$(location toolchains//quint:apalache)",
+    "JRE": "$(location toolchains//quint:jre)",
+    "QUINT": "$(location toolchains//quint:quint)",
+}
+_QUINT_PLATFORM = ["prelude//os:linux", "prelude//cpu:x86_64"]
+
+def _quint_targets():
+    spec_srcs = _QUINT_SRCS + native.glob(_QUINT_SPEC_GLOB[0], exclude = _QUINT_SPEC_GLOB[1])
+
+    # The ITF traces the engine and store backends replay, and each machine's
+    # full reachable graph, which they must follow (check.sh's traces and
+    # graphs parts). Build outputs, so both conformance tests share one run;
+    # a failing simulation or graph export fails their build. Only the traces
+    # and graphs are kept: TLC's state dumps run to a gigabyte.
+    native.genrule(
+        name = "quint-traces",
+        srcs = spec_srcs,
+        out = "traces",
+        env = _QUINT_TOOLS,
+        cmd = "run=`mktemp -d` && trap 'rm -rf \"$run\"' EXIT && QUINT_RUN_DIR=\"$run/run\" ci/quint/tools.sh specs/primitives/check.sh --part traces && mkdir -p \"$OUT\" && cp \"$run\"/run/*.itf.json \"$OUT/\"",
+        target_compatible_with = _QUINT_PLATFORM,
+    )
+    native.genrule(
+        name = "quint-graphs",
+        srcs = spec_srcs,
+        out = "graphs",
+        env = _QUINT_TOOLS,
+        cmd = "run=`mktemp -d` && trap 'rm -rf \"$run\"' EXIT && QUINT_RUN_DIR=\"$run/run\" ci/quint/tools.sh ci/quint/with-server.sh specs/primitives/check.sh --part graphs && mkdir -p \"$OUT\" && cp \"$run\"/run/graphs/*.graph.json \"$OUT/\"",
+        target_compatible_with = _QUINT_PLATFORM,
+    )
+
+    # Fast exhaustive safety: Quint's unit tests, then each scenario's frame
+    # coverage, TLA+ compilation and TLC run.
+    script_test(
+        name = "quint-scenarios",
+        cmd = ["ci/quint/tools.sh", "ci/quint/with-server.sh", "specs/primitives/check.sh", "--part", "scenarios"],
+        srcs = spec_srcs,
+        env = _QUINT_TOOLS,
+        labels = ["quint"],
+        target_compatible_with = _QUINT_PLATFORM,
+    )
+
+    # Each mutation of the specs must produce a safety counterexample.
+    script_test(
+        name = "quint-mutants",
+        cmd = ["ci/quint/tools.sh", "ci/quint/with-server.sh", "specs/primitives/check.sh", "--part", "mutants"],
+        srcs = spec_srcs,
+        env = _QUINT_TOOLS,
+        labels = ["quint"],
+        target_compatible_with = _QUINT_PLATFORM,
+    )
+
+    # The runners' preflight, failure propagation and deep bounds, with the
+    # formal tools stubbed.
+    script_test(
+        name = "quint-runner-contracts",
+        cmd = ["{python}", "specs/primitives/runner-contract-test.py"],
+        srcs = spec_srcs,
+        labels = ["quint"],
+    )
+
+    graphs = {
+        "QUINT_GRAPH_DIR": "$(location :quint-graphs)",
+        "QUINT_TRACE_DIR": "$(location :quint-traces)",
+    }
+
+    # flotilla-state-machines follows each machine's full graph and replays
+    # the traces.
+    script_test(
+        name = "quint-engine",
+        cmd = ["specs/primitives/check.sh", "--part", "engine"],
+        srcs = ["specs/primitives/check.sh"],
+        env = graphs | {
+            "QUINT_TEST_ENGINE_CONFORMANCE": "$(location :flotilla-state-machines-test-conformance)",
+            "QUINT_TEST_ENGINE_REPLAY": "$(location :flotilla-state-machines-test-quint_replay)",
+        },
+        labels = ["quint"],
+        target_compatible_with = _QUINT_PLATFORM,
+    )
+
+    # The same graphs and traces through the decided SQLite store.
+    script_test(
+        name = "quint-store",
+        cmd = ["specs/primitives/store-conformance.sh"],
+        srcs = ["specs/primitives/store-conformance.sh"],
+        env = graphs | {
+            "QUINT_TEST_CREW": "$(location :flotilla-engine-store-test-crew_conformance)",
+            "QUINT_TEST_FOLLOWER": "$(location :flotilla-schema-sqlite-test-quint_replay)",
+            "QUINT_TEST_INBOX": "$(location :flotilla-inbox-test-contract)",
+            "QUINT_TEST_LIFECYCLE": "$(location :flotilla-provisioning-test-lifecycle_conformance)",
+            "QUINT_TEST_MANIFEST_ROOT": "$(location :flotilla-provisioning-test-manifest_root_conformance)",
+        },
+        labels = ["quint"],
+        target_compatible_with = _QUINT_PLATFORM,
+    )
+
+def targets():
+    _quint_targets()
+
+    # scripts/dag-fetch and scripts/dag-compose.
+    script_test(
+        name = "dag-scripts",
+        cmd = ["{python}", "-m", "unittest", "scripts.tests.test_dag_fetch", "scripts.tests.test_dag_compose"],
+        srcs = [
+            "scripts/dag-compose",
+            "scripts/dag-fetch",
+            "scripts/flotilla-tickets-dag.authored.json",
+            "scripts/flotilla-tickets-dag.template.html",
+            "scripts/tests/test_dag_compose.py",
+            "scripts/tests/test_dag_fetch.py",
+        ],
+    )
+
+    script_test(
+        name = "codex-token-refresh",
+        cmd = ["{python}", "-m", "unittest", "scripts.tests.test_codex_token_refresh"],
+        srcs = ["scripts/codex-token-refresh", "scripts/tests/test_codex_token_refresh.py"],
+    )
+
+    # The fleet installer, its canary and follow runners, and the bootstrap
+    # helpers in ci/fleet-candidates; the canary's real-daemon contract runs
+    # the CLI and daemon Buck builds.
+    script_test(
+        name = "fleet-install",
+        cmd = ["scripts/test-fleet-install.sh"],
+        srcs = native.glob(["scripts/**", "ci/fleet-candidates/**"]),
+        env = {
+            "FLEET_CANARY_FLOTILLA": "$(location :flotilla-bin-flotilla)",
+            "FLEET_CANARY_FLOTILLAD": "$(location :flotilla-bin-flotillad)",
+        },
+        target_compatible_with = ["prelude//os:linux"],
+    )
+
+    # The staging lane's scenario and setup-drydock, against stand-in
+    # daemons and engines.
+    script_test(
+        name = "staging-lane",
+        cmd = ["{python}", "-m", "unittest", "scripts.tests.test_staging_scenario", "scripts.tests.test_staging_setup_drydock"],
+        srcs = native.glob(["scripts/staging-lane/**"]) + [
+            "scripts/tests/test_staging_scenario.py",
+            "scripts/tests/test_staging_setup_drydock.py",
+        ],
+        target_compatible_with = ["prelude//os:linux"],
+    )
+
+    # The crew-utilities tea wrapper and the Codex harness pin's hook contract.
+    script_test(
+        name = "crew-image-contracts",
+        cmd = ["ci/crew-image/test-workflow.sh"],
+        srcs = native.glob(["ci/crew-image/**", "stdlib/image-layers/**"]) + ["crates/flotilla-agent/src/adapter.rs"],
+    )
