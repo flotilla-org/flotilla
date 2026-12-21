@@ -49,7 +49,9 @@ pub struct Link {
 }
 
 /// Called once per layout. The same projections drive both the renderer and hit regions.
-pub fn run(mut compose: impl FnMut(&mut Mesh, &[Project<'_>], f32, &mut Camera) -> Result<Vec<Link>, Box<dyn std::error::Error>>) -> Result<(), Box<dyn std::error::Error>> {
+pub fn run(
+    mut compose: impl FnMut(&mut Mesh, &[Project<'_>], f32, &mut Camera) -> Result<Vec<Link>, Box<dyn std::error::Error>>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let out = std::env::args_os().nth(1).expect("output directory");
     let out = Path::new(&out);
     fs::create_dir_all(out)?;
@@ -77,9 +79,7 @@ pub fn run(mut compose: impl FnMut(&mut Mesh, &[Project<'_>], f32, &mut Camera) 
         });
     }
     let layout = overview::logical_layout(&entries, &[], None, &Default::default());
-    let mut projects: Vec<_> = layout.groups.iter().map(|g| Project {
-        name: &g.heading, packages: 0, local: 0, dependencies: 0,
-    }).collect();
+    let mut projects: Vec<_> = layout.groups.iter().map(|g| Project { name: &g.heading, packages: 0, local: 0, dependencies: 0 }).collect();
     for &(_, project, count, local) in info.values() {
         let group = projects.iter_mut().find(|g| g.name == project).unwrap();
         group.packages += 1;
@@ -187,9 +187,7 @@ pub fn run(mut compose: impl FnMut(&mut Mesh, &[Project<'_>], f32, &mut Camera) 
             let fov_y = 0.48;
             let distance = cam.w as f32 * scale * 1.11 / (2. * aspect * (fov_y * 0.5f32).tan());
             let mut camera = Camera { eye: target + v(0., 0.97, -0.24).normalize() * distance, target, fov_y };
-            let targets = if i == 0 {
-                compose(&mut mesh, &projects, aspect, &mut camera)?
-            } else { Vec::new() };
+            let targets = if i == 0 { compose(&mut mesh, &projects, aspect, &mut camera)? } else { Vec::new() };
             let matrix = camera.matrix(aspect);
             let mut marks = vec![];
             for (p, name, project, total, local, group, w, d) in &tips {

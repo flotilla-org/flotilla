@@ -1,4 +1,8 @@
 //! Optional Wheelhouse overview underlay. See prism/README.md.
+mod cast;
+mod terrain;
+mod view;
+mod world;
 use super::slab;
 use glam::{vec3 as v, Vec3};
 use prism_world::{Camera, Mesh, Renderer, Sun};
@@ -9,6 +13,7 @@ use std::{
     thread,
 };
 use wgpu::{hal::api::Metal, Extent3d, Instance, PollType, Texture, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages};
+use world::{HitBox, LensState, Snapshot};
 
 #[repr(C)]
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -20,6 +25,9 @@ pub struct Tile {
     summary_count: u32,
     label_bottom: f32,
     cluster: u64,
+    item: u64,
+    status: u32,
+    axes: [f32; 3],
 }
 const MAX: usize = 512;
 #[derive(Clone)]
@@ -29,10 +37,11 @@ struct Scene {
     width: u32,
     height: u32,
     rev: u64,
+    pose: LensState,
 }
 impl Scene {
     fn new() -> Self {
-        Self { tiles: [Tile::default(); MAX], len: 0, width: 0, height: 0, rev: 0 }
+        Self { tiles: [Tile::default(); MAX], len: 0, width: 0, height: 0, rev: 0, pose: LensState::default() }
     }
     fn update(&mut self, tiles: &[Tile], width: u32, height: u32) {
         if self.width != width || self.height != height || self.tiles[..self.len] != *tiles {
@@ -49,86 +58,30 @@ pub struct Layer {
     sent: u64,
     shown: u64,
     jobs: SyncSender<Scene>,
-    results: Receiver<(u64, Texture)>,
+    results: Receiver<(u64, Texture, Option<Snapshot>)>,
+    displayed: Option<Snapshot>,
     lease: Option<Texture>,
 }
 
-fn worker(jobs: Receiver<Scene>, out: SyncSender<(u64, Texture)>) -> Result<(), Box<dyn std::error::Error>> {
+fn worker(jobs: Receiver<Scene>, out: SyncSender<(u64, Texture, Option<Snapshot>)>) -> Result<(), Box<dyn std::error::Error>> {
     let adapter = pollster::block_on(Instance::default().request_adapter(&Default::default()))?;
     let (d, q) = pollster::block_on(adapter.request_device(&Default::default()))?;
     let format = TextureFormat::Rgba8UnormSrgb;
     let mut renderer = Renderer::new(&d, format);
     let mut mesh = Mesh::default();
     let sun = Sun { direction: v(-0.5, 0.9, 0.35).normalize(), time: 0., speed: 0., shaft: [0.; 4], bend: Default::default() };
+    let mut stage = world::Stage::default();
     while let Ok(mut s) = jobs.recv() {
         if let Ok(new) = jobs.try_recv() {
             s = new
         }
-        let aspect = s.width as f32 / s.height as f32;
-        let h = 9. / aspect.max(1.);
-        let w = h * aspect;
-        mesh.vertices.clear();
-        mesh.indices.clear();
-        slab(&mut mesh, v(0., -0.16, 0.), w * 1.3, h * 1.3, 0.1, v(0.008, 0.016, 0.032), 0.);
-        for t in &s.tiles[..s.len] {
-            let [x, y, r, b] = t.rect;
-            let p = v(((x + r) * 0.5 - 0.5) * w, 0., (0.5 - (y + b) * 0.5) * h);
-            let size = [(r - x) * w, (b - y) * h];
-            // Tint the actual label cell, so split rows never span unrelated tiles.
-            let hue = (t.cluster % 360) as f32 * std::f32::consts::TAU / 360.;
-            let colour = v(hue.cos(), (hue - 2.094).cos(), (hue + 2.094).cos()) * 0.5 + Vec3::splat(0.5);
-            if t.label_bottom > b {
-                let depth = (t.label_bottom - b) * h;
-                slab(
-                    &mut mesh,
-                    p - Vec3::Y * 0.052 - Vec3::Z * ((size[1] + depth) * 0.5),
-                    size[0] * 1.035,
-                    depth,
-                    0.01,
-                    colour * 0.055 + Vec3::splat(0.009),
-                    0.,
-                );
-            }
-            let accent = if t.attention != 0 {
-                v(1., 0.27, 0.03)
-            } else if t.current != 0 {
-                v(0.03, 0.9, 0.68)
-            } else if t.label_bottom > b || t.summary_count > 1 {
-                colour * 0.48
-            } else {
-                [v(0.08, 0.28, 0.6), v(0.32, 0.16, 0.55), v(0.02, 0.32, 0.43)][(t.group % 3) as usize]
-            };
-            // A closed cluster has no child tiles. Expose a bounded stack
-            // at its lower edge, leaving exact counts to the native label.
-            for k in (1..t.summary_count.min(8)).rev() {
-                let z = k as f32 / 8.;
-                slab(
-                    &mut mesh,
-                    p - Vec3::Y * (0.08 + z * 0.04) - Vec3::Z * (size[1] * (0.5 + z * 0.08)),
-                    size[0] * (1. - z * 0.14),
-                    size[1] * 0.035,
-                    0.01,
-                    accent * (1. - z * 0.65),
-                    0.08,
-                );
-            }
-            let active = t.current != 0 || t.attention != 0;
-            let edge = size[1] * if active { 0.048 } else { 0.016 };
-            slab(
-                &mut mesh,
-                p - Vec3::Y * 0.06,
-                size[0] + edge * 2.,
-                size[1] + edge * 2.,
-                0.06,
-                if active { accent } else { accent * 0.28 },
-                if active { 0.55 } else { 0.01 },
-            );
-            // Native chips and summaries can be translucent. Keep the
-            // selection colour on the rim even when no preview covers it.
-            slab(&mut mesh, p + Vec3::Y * 0.001, size[0], size[1], 0.004, v(0.019, 0.024, 0.033) + accent * 0.028, 0.);
-        }
-        let fov_y = 0.45f32;
-        let cam = Camera { eye: v(0., h / (2. * (fov_y * 0.5).tan()), -0.0001), target: Vec3::ZERO, fov_y };
+        let (cam, snapshot, changed) = if s.pose.mode == 0 {
+            stage.reset();
+            (flat(&mut mesh, &s), None, true)
+        } else {
+            let (frame, changed) = stage.draw(&mut mesh, &s);
+            (frame.camera, Some(frame), changed)
+        };
         let size = Extent3d { width: s.width, height: s.height, depth_or_array_layers: 1 };
         let texture = d.create_texture(&TextureDescriptor {
             label: Some("Wheelhouse overview"),
@@ -141,18 +94,88 @@ fn worker(jobs: Receiver<Scene>, out: SyncSender<(u64, Texture)>) -> Result<(), 
             view_formats: &[],
         });
         let mut e = d.create_command_encoder(&Default::default());
-        renderer.prepare(&d, &q, &mut e, &mesh, sun);
+        if changed {
+            renderer.prepare(&d, &q, &mut e, &mesh, sun);
+        }
         if !renderer.redraw(&d, &q, &mut e, &texture.create_view(&Default::default()), [s.width, s.height], cam, false) {
             break;
         }
         q.submit([e.finish()]);
         // Publish only an immutable, finished image. The UI never waits for the GPU.
         d.poll(PollType::wait_indefinitely())?;
-        if out.send((s.rev, texture)).is_err() {
+        if out.send((s.rev, texture, snapshot)).is_err() {
             break;
         }
     }
     Ok(())
+}
+
+fn flat(mesh: &mut Mesh, s: &Scene) -> Camera {
+    let aspect = s.width as f32 / s.height as f32;
+    let h = 9. / aspect.max(1.);
+    let w = h * aspect;
+    mesh.vertices.clear();
+    mesh.indices.clear();
+    slab(mesh, v(0., -0.16, 0.), w * 1.3, h * 1.3, 0.1, v(0.008, 0.016, 0.032), 0.);
+    for t in &s.tiles[..s.len] {
+        let [x, y, r, b] = t.rect;
+        let p = v(((x + r) * 0.5 - 0.5) * w, 0., (0.5 - (y + b) * 0.5) * h);
+        let size = [(r - x) * w, (b - y) * h];
+        // Tint the actual label cell, so split rows never span unrelated tiles.
+        let hue = (t.cluster % 360) as f32 * std::f32::consts::TAU / 360.;
+        let colour = v(hue.cos(), (hue - 2.094).cos(), (hue + 2.094).cos()) * 0.5 + Vec3::splat(0.5);
+        if t.label_bottom > b {
+            let depth = (t.label_bottom - b) * h;
+            slab(
+                mesh,
+                p - Vec3::Y * 0.052 - Vec3::Z * ((size[1] + depth) * 0.5),
+                size[0] * 1.035,
+                depth,
+                0.01,
+                colour * 0.055 + Vec3::splat(0.009),
+                0.,
+            );
+        }
+        let accent = if t.attention != 0 {
+            v(1., 0.27, 0.03)
+        } else if t.current != 0 {
+            v(0.03, 0.9, 0.68)
+        } else if t.label_bottom > b || t.summary_count > 1 {
+            colour * 0.48
+        } else {
+            [v(0.08, 0.28, 0.6), v(0.32, 0.16, 0.55), v(0.02, 0.32, 0.43)][(t.group % 3) as usize]
+        };
+        // A closed cluster has no child tiles. Expose a bounded stack
+        // at its lower edge, leaving exact counts to the native label.
+        for k in (1..t.summary_count.min(8)).rev() {
+            let z = k as f32 / 8.;
+            slab(
+                mesh,
+                p - Vec3::Y * (0.08 + z * 0.04) - Vec3::Z * (size[1] * (0.5 + z * 0.08)),
+                size[0] * (1. - z * 0.14),
+                size[1] * 0.035,
+                0.01,
+                accent * (1. - z * 0.65),
+                0.08,
+            );
+        }
+        let active = t.current != 0 || t.attention != 0;
+        let edge = size[1] * if active { 0.048 } else { 0.016 };
+        slab(
+            mesh,
+            p - Vec3::Y * 0.06,
+            size[0] + edge * 2.,
+            size[1] + edge * 2.,
+            0.06,
+            if active { accent } else { accent * 0.28 },
+            if active { 0.55 } else { 0.01 },
+        );
+        // Native chips and summaries can be translucent. Keep the
+        // selection colour on the rim even when no preview covers it.
+        slab(mesh, p + Vec3::Y * 0.001, size[0], size[1], 0.004, v(0.019, 0.024, 0.033) + accent * 0.028, 0.);
+    }
+    let fov_y = 0.45f32;
+    Camera { eye: v(0., h / (2. * (fov_y * 0.5).tan()), -0.0001), target: Vec3::ZERO, fov_y }
 }
 
 #[no_mangle]
@@ -170,7 +193,7 @@ pub extern "C" fn wh_prism_new() -> *mut Layer {
     {
         return ptr::null_mut();
     }
-    Box::into_raw(Box::new(Layer { scene: Scene::new(), sent: 0, shown: 0, jobs, results, lease: None }))
+    Box::into_raw(Box::new(Layer { scene: Scene::new(), sent: 0, shown: 0, jobs, results, displayed: None, lease: None }))
 }
 
 /// Caller provides an exclusive live layer and a valid tile slice. A returned
@@ -184,8 +207,24 @@ pub unsafe extern "C" fn wh_prism_step(
     height: u32,
     texture: &mut *const c_void,
 ) -> i32 {
+    step(layer, tiles, count, width, height, texture, LensState::default())
+}
+
+unsafe fn step(
+    layer: &mut Layer,
+    tiles: *const Tile,
+    count: usize,
+    width: u32,
+    height: u32,
+    texture: &mut *const c_void,
+    pose: LensState,
+) -> i32 {
     if count == 0 || count > MAX || tiles.is_null() || !(32..=2048).contains(&width) || !(32..=2048).contains(&height) {
         return -1;
+    }
+    if layer.scene.pose != pose {
+        layer.scene.pose = pose;
+        layer.scene.rev += 1;
     }
     layer.scene.update(slice::from_raw_parts(tiles, count), width, height);
     if layer.sent != layer.scene.rev {
@@ -199,12 +238,19 @@ pub unsafe extern "C" fn wh_prism_step(
         return 0;
     }
     match layer.results.try_recv() {
-        Ok((rev, t)) if rev == layer.scene.rev => {
+        Ok((rev, t, snapshot))
+            if rev == layer.scene.rev || (rev > layer.shown && snapshot.as_ref().is_some_and(|p| p.mode == pose.mode)) =>
+        {
+            layer.displayed = snapshot;
             layer.lease = Some(t);
             let Some(raw) = layer.lease.as_ref().and_then(|x| x.as_hal::<Metal>()) else { return -1 };
             *texture = ptr::from_ref(raw.raw_handle()).cast();
             layer.shown = rev;
-            2
+            if rev == layer.scene.rev {
+                2
+            } else {
+                3
+            }
         }
         Err(TryRecvError::Disconnected) => -1,
         _ => 1,
@@ -223,7 +269,7 @@ mod tests {
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::cell::Cell;
     struct Counter;
-    thread_local! {static ALLOCS:Cell<usize>=const{Cell::new(0)};}
+    thread_local! {pub(super) static ALLOCS:Cell<usize>=const{Cell::new(0)};}
     #[global_allocator]
     static ALLOC: Counter = Counter;
     unsafe impl GlobalAlloc for Counter {
@@ -239,7 +285,7 @@ mod tests {
     fn overview_ui_path() {
         let (jobs, rx) = sync_channel(1);
         let (_out, results) = sync_channel(1);
-        let mut layer = Layer { scene: Scene::new(), sent: 0, shown: 0, jobs, results, lease: None };
+        let mut layer = Layer { scene: Scene::new(), sent: 0, shown: 0, jobs, results, displayed: None, lease: None };
         let mut parts = [Tile::default(); 48];
         let step = |l: &mut Layer, tiles: &[Tile]| unsafe { wh_prism_step(l, tiles.as_ptr(), tiles.len(), 1024, 768, &mut ptr::null()) };
         assert_eq!(step(&mut layer, &parts), 1);

@@ -44,3 +44,5 @@ cargo run --locked --release -p prism-overview --example check_shaders
 ```
 
 With Slang 2026.24, the original rect, mesh, blur, composite, finalize and finalize_alpha shaders emitted WGSL and passed Naga 30.0.2 validation with no optional capabilities enabled. The generated mesh vertex locations for position, normal, texcoord and colour were 0, 4, 5, 6. The four transform columns were 7, 1, 2, 3 and the UV remap was 8. Generate or verify the vertex layout against compiler output. Declaration order alone would feed the wrong data. This check covers source translation and module validation only. No driver pipeline, dynamic effects, pixel comparison or performance result follows from it.
+
+The [spatial composition plan](SPATIAL-COMPOSITION.md) describes the next native trial and its acceptance checks.

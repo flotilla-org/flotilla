@@ -1,5 +1,11 @@
 // Native presentation controls. See tools/prism-overview/CONTROL-PARITY.md.
 internal U32
+wh_world_mode(UIShell_Overview *o)
+{
+  return wh_style_is(o->style.top,"scatter3d") ? 1 : wh_style_is(o->style.top,"islands") ? 2 : 0;
+}
+
+internal U32
 wh_document_lens(UIShell_Overview *o,B32 fitted)
 {
   WheelhouseText layout=fitted ? o->style.inside : o->style.top;
@@ -73,7 +79,7 @@ wh_presentations_overlay(UIShell_Overview *o,UIShell_OverviewMove *move)
     {
       if(wh_adjust_cell(6,6,30,str8_lit("‹"),701,0)){wh_queue_edit(s,WHEELHOUSE_PRESENTATION_PREV,0,0);}
       if(wh_adjust_cell(end+4,6,30,str8_lit("›"),702,0)){wh_queue_edit(s,WHEELHOUSE_PRESENTATION_NEXT,0,0);}
-      if(wh_adjust_cell(end+40,6,146,push_str8f(a,"Layout · %S  ▾",uishell_overview_text(a,o->style.top)),703,s->book_menu==2))
+      if(wh_adjust_cell(end+40,6,146,push_str8f(a,fitted ? "Top · %S  ▾" : "Layout · %S  ▾",uishell_overview_text(a,o->style.top)),703,s->book_menu==2))
       {wh_profile_menu(s,0);}
     }
     if(workspace)
@@ -151,17 +157,19 @@ wh_presentations_overlay(UIShell_Overview *o,UIShell_OverviewMove *move)
     UI_Parent(sheet){wh_presentation(o);}
     wh_plate_input(sheet,rect);
   }
-  B32 summary=!workspace && (wh_style_is(o->style.top,"table") || wh_style_is(o->style.top,"scatter") || wh_style_is(o->style.top,"bubbles"));
+  B32 summary=!workspace && (wh_world_mode(o) || wh_style_is(o->style.top,"table") || wh_style_is(o->style.top,"scatter") || wh_style_is(o->style.top,"bubbles"));
   if((fitted || (!summary && (f->zoomable || (!workspace && wh_document_lens(o,0))))) && !o->inspector)
   {
-    F32 w=fitted ? Min(286.f,dim.x-16) : 82;
+    F32 w=fitted ? Min(440.f,dim.x-16) : 82;
     rect=r2f32p(r.x1-w-8,r.y1-50,r.x1-8,r.y1-8);
     UI_Box *nav=wh_plate(rect,"camera");
     UI_Parent(nav)
     {
       String8 label=str8_lit("Fit all");
       if(fitted && f->group<f->group_count)
-        label=push_str8f(a,"‹  %S  /  %S",uishell_overview_text(a,f->groups[f->group].heading),uishell_overview_text(a,o->style.inside));
+        label=push_str8f(a,"‹  Back to %S     /     %S  ·  %I64u items  ·  %S",
+                         uishell_overview_text(a,o->style.top),uishell_overview_text(a,f->groups[f->group].heading),
+                         (U64)f->groups[f->group].count,wh_world_mode(o) ? str8_lit("3D") : uishell_overview_text(a,o->style.inside));
       if(wh_adjust_cell(6,6,w-12,label,705,!fitted && f->fits_all))
       {if(fitted){move->backs=1;}else{move->fits_all=1;}}
     }

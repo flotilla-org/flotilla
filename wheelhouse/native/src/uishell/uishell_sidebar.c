@@ -383,7 +383,10 @@ struct UIShell_SidebarState
 #if WH_PRISM
   void *prism;
   R_Handle prism_image, lens_atlas;
-  U32 lens_mode;
+  U32 lens_mode, world_image_mode;
+  F32 world_yaw,world_pitch,world_zoom,world_focus;
+  U64 world_target;
+  F64 world_ms;
   B32 lens_enabled, lens_init;
   B32 adjust_open, adjust_init, adjust_saved;
   B32 book_active, book_workspace;

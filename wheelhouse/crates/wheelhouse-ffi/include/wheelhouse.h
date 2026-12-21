@@ -2071,12 +2071,14 @@ typedef struct {
   WheelhouseText inside;
   WheelhouseText axis_x;
   WheelhouseText axis_y;
+  WheelhouseText axis_z;
   WheelhouseText description;
   size_t selected;
   size_t count;
 } WheelhousePresentationStyle;
 
 typedef struct {
+  double z;
   double x;
   double y;
   double size;

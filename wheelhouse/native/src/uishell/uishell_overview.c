@@ -281,12 +281,27 @@ uishell_overview_rect(UIShell_Overview *o, WheelhouseOverviewRect r)
 internal B32 wh_spatial_visible(UIShell_Overview *o, const WheelhouseOverviewTile *tile);
 #endif
 
+// Fitting a wide strip can expose every sibling in the camera frustum.
+// Presentation drill-down scopes the scene and its hit targets together.
+internal B32
+wh_group_visible(UIShell_Overview *o,U64 group)
+{
+#if WH_PRISM
+  WheelhouseOverviewFrame *f=o->frame;
+  return !o->catalog || o->state->book_workspace || f->mode!=WHEELHOUSE_OVERVIEW_GROUP ||
+         f->group>=f->group_count || group==f->group;
+#else
+  return 1;
+#endif
+}
+
 // Whether a tile, with its label, is in the region: the scene draws only
 // those. The label is under the tile, so it matters only at the top edge:
 // a tile scrolled off the top still shows while its label does.
 internal B32
 uishell_overview_tile_in_view(UIShell_Overview *o, const WheelhouseOverviewTile *tile)
 {
+  if(!wh_group_visible(o,tile->group)){return 0;}
   Vec2F32 dim = dim_2f32(o->region);
   Rng2F32 rect = uishell_overview_rect(o, tile->rect);
   Rng2F32 label = uishell_overview_rect(o, tile->label);
@@ -445,6 +460,7 @@ uishell_overview_text(Arena *arena, WheelhouseText text)
 internal void wh_pick_group(UIShell_SidebarState *s,U64 id);
 #include "uishell/uishell_spatial.c"
 #include "uishell/uishell_adjust.c"
+#include "uishell/uishell_world.c"
 #endif
 
 internal void
@@ -538,17 +554,22 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
     {
       if(!o->state->book_workspace)
       {
-        U32 lens=wh_document_lens(o,fitted);
-        if(!o->state->lens_init || lens!=o->state->lens_mode || fitted!=o->state->nested_globe)
+        U32 world=wh_world_mode(o);
+        if(world){summary=wh_world_ui(o,scene_box,&move,world);}
+        if(!summary)
         {
-          wh_lens_reset(o->state,lens);
-          o->state->nested_globe=fitted;
-          o->state->lens_init=1;
-          if(lens==2 && fitted){o->state->lens_zoom=1;o->state->lens_pitch=1.1f;}
+          U32 lens=wh_document_lens(o,fitted);
+          if(!o->state->lens_init || lens!=o->state->lens_mode || fitted!=o->state->nested_globe)
+          {
+            wh_lens_reset(o->state,lens);
+            o->state->nested_globe=fitted;
+            o->state->lens_init=1;
+            if(lens==2 && fitted){o->state->lens_zoom=1;o->state->lens_pitch=1.1f;}
+          }
+          spatial=lens!=0;
+          if(spatial){wh_lens_frame(o);}
+          if(!spatial && !fitted){summary=wh_summary(o,&move);}
         }
-        spatial=lens!=0;
-        if(spatial){wh_lens_frame(o);}
-        if(!spatial && !fitted){summary=wh_summary(o,&move);}
       }
       else {o->state->lens_mode=0;}
     }
@@ -582,6 +603,7 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
     wash.w *= rd_hover_alpha(wash, ui_color_from_name(str8_lit("background")), RD_HoverBrightnessStep)*label_alpha;
     for(U64 i = 0; i < f->region_count; i++)
     {
+      if(!wh_group_visible(o,regions[i].group)){continue;}
       Rng2F32 rect = uishell_overview_rect(o, regions[i].rect);
       if(rect.x1 < visible.x0 || rect.x0 > visible.x1 || rect.y1 < visible.y0 || rect.y0 > visible.y1) { continue; }
       ui_set_next_rect(rect);
@@ -595,6 +617,7 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
     //- group headings: clicking one fits the group
     for(U64 i = 0; i < f->group_count; i++)
     {
+      if(!wh_group_visible(o,i)){continue;}
       Rng2F32 rect = uishell_overview_rect(o, groups[i].heading_rect);
       if(rect.x1 < visible.x0 || rect.x0 > visible.x1 || rect.y1 < visible.y0 || rect.y0 > visible.y1) { continue; }
       String8 heading = uishell_overview_text(scratch.arena, groups[i].heading);
@@ -628,6 +651,7 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
       WheelhouseCaption cap={0};
       for(U64 i=0;i<wheelhouse_presentation_caption(o->state->core,i,&cap);i++)
       {
+        if(!wh_group_visible(o,cap.group)){continue;}
         Rng2F32 rect=uishell_overview_rect(o,cap.rect);
         if(rect.y0<40 || dim_2f32(rect).y<ui_top_font_size()*.76f || rect.y1<0 || rect.y0>dim.y){continue;}
         ui_set_next_rect(rect);
@@ -650,6 +674,7 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
     {
       const WheelhouseOverviewCluster *cluster = &clusters[i];
       if(cluster->open) { continue; }
+      if(!wh_group_visible(o,cluster->group)){continue;}
       Rng2F32 rect = uishell_overview_rect(o, cluster->bounds);
       if(rect.x1 < visible.x0 || rect.x0 > visible.x1 || rect.y1 < visible.y0 || rect.y0 > visible.y1) { continue; }
       String8 label = uishell_overview_text(scratch.arena, cluster->label);

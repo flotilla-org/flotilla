@@ -833,8 +833,21 @@ pub unsafe extern "C" fn wheelhouse_presentation_edit(
             WHEELHOUSE_PRESENTATION_INHERIT => b.inherit(group),
             _ => return Err("Unknown presentation edit".into()),
         }
+        // A layout edit can change all positions without changing the inspected placement.
+        let focus = match (op, h.overview.mode()) {
+            (
+                WHEELHOUSE_PRESENTATION_CHOOSE_PROFILE | WHEELHOUSE_PRESENTATION_CHOOSE_LOCAL | WHEELHOUSE_PRESENTATION_INHERIT,
+                OverviewMode::Group(key),
+            ) => Some(key.clone()),
+            _ => None,
+        };
         h.resolved_presentation = ResolvedPresentation::new(b);
         h.overview.set_document(Some(b.draft().clone()), now);
+        if let Some(key) = focus {
+            if let Some(index) = h.overview.layout().groups.iter().position(|g| g.key == key) {
+                h.overview.zoom_group(index, now);
+            }
+        }
         Ok(1)
     })
     .unwrap_or(0)
@@ -919,8 +932,10 @@ pub unsafe extern "C" fn wheelhouse_presentation_name(h: *mut WheelhouseCore, in
 pub(super) struct ResolvedPresentation {
     top: String,
     inside: String,
+    overrides: std::collections::BTreeMap<u64, String>,
     axis_x: String,
     axis_y: String,
+    axis_z: String,
     description: String,
     outer: Vec<String>,
     inner: Vec<String>,
@@ -952,10 +967,19 @@ impl ResolvedPresentation {
         Self {
             outer: doc.catalog.as_ref().map(|c| c.names("groups", "")).unwrap_or_default(),
             inner: doc.catalog.as_ref().map(|c| c.names("members", "")).unwrap_or_default(),
-            top: label("layout"),
+            top: groups.text("projection").unwrap_or_else(|| groups.text("layout").unwrap_or("")).into(),
+            overrides: doc
+                .instances
+                .keys()
+                .filter_map(|&id| {
+                    let local = doc.resolution(1, Some(id));
+                    Some((id, local.text("layout")?.to_owned()))
+                })
+                .collect(),
             inside: members.text("layout").unwrap_or("").into(),
             axis_x: label("bindings.x"),
             axis_y: label("bindings.y"),
+            axis_z: label("bindings.z"),
             description: groups.from.get("layout").cloned().unwrap_or_default(),
         }
     }
@@ -966,6 +990,7 @@ pub struct WheelhousePresentationStyle {
     pub inside: Text,
     pub axis_x: Text,
     pub axis_y: Text,
+    pub axis_z: Text,
     pub description: Text,
     pub selected: usize,
     pub count: usize,
@@ -978,11 +1003,18 @@ pub unsafe extern "C" fn wheelhouse_presentation_style(h: *mut WheelhouseCore, o
         if r.top.is_empty() {
             return Ok(0);
         }
+        let inside = match h.overview.mode() {
+            OverviewMode::Group(key) if !r.overrides.is_empty() => {
+                h.overview.layout().groups.iter().find(|g| &g.key == key).and_then(|g| r.overrides.get(&g.id)).unwrap_or(&r.inside)
+            }
+            _ => &r.inside,
+        };
         *out.as_mut().ok_or("null style")? = WheelhousePresentationStyle {
             top: Text::borrowed(&r.top),
-            inside: Text::borrowed(&r.inside),
+            inside: Text::borrowed(inside),
             axis_x: Text::borrowed(&r.axis_x),
             axis_y: Text::borrowed(&r.axis_y),
+            axis_z: Text::borrowed(&r.axis_z),
             description: Text::borrowed(&r.description),
             selected: book.index(),
             count: book.len(),
@@ -993,6 +1025,7 @@ pub unsafe extern "C" fn wheelhouse_presentation_style(h: *mut WheelhouseCore, o
 }
 #[repr(C)]
 pub struct WheelhousePlotPoint {
+    pub z: f64,
     pub x: f64,
     pub y: f64,
     pub size: f64,
@@ -1005,6 +1038,7 @@ pub unsafe extern "C" fn wheelhouse_presentation_point(h: *mut WheelhouseCore, i
     run(h, std::ptr::null_mut(), |h| {
         let Some(m) = h.overview.metrics().get(i) else { return Ok(0) };
         *out.as_mut().ok_or("null point")? = WheelhousePlotPoint {
+            z: m.z.unwrap_or(f64::NAN),
             x: m.x.unwrap_or(f64::NAN),
             y: m.y.unwrap_or(f64::NAN),
             size: m.size,

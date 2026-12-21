@@ -122,6 +122,7 @@ pub struct Metrics {
     pub prs: Option<f64>,
     pub x: Option<f64>,
     pub y: Option<f64>,
+    pub z: Option<f64>,
     pub size: f64,
 }
 impl Tree {
@@ -225,6 +226,7 @@ impl Tree {
                         prs,
                         x: axis("bindings.x"),
                         y: axis("bindings.y"),
+                        z: axis("bindings.z"),
                         size: axis("bindings.size").unwrap_or(1.),
                     });
                     layout.groups.push(Group {

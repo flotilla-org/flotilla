@@ -33,6 +33,14 @@ personal = Path('local/prism/fourth-user.json')
 custom = '--book' in sys.argv or '--add' in sys.argv
 if interactive and not custom and personal.is_file():
     book = assemble(json.loads(personal.read_text()))
+worlds = json.loads((folder / 'world-profiles.json').read_text())
+for doc in book[1]:
+    for name, profile in worlds.items():
+        doc['catalog']['defs']['groups']['shared'].setdefault(name, profile)
+if '--world' in sys.argv:
+    profile=sys.argv[sys.argv.index('--world')+1]
+    book[0]=0
+    book[1][0]['levels'][0]['profile']=profile
 # Seek the shared source before resolving any presentation.
 offset = int(sys.argv[sys.argv.index('--from-ms')+1]) if '--from-ms' in sys.argv else 0
 if not 0 <= offset <= 360000:

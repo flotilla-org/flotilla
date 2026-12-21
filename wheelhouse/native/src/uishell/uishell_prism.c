@@ -6,7 +6,9 @@ struct UIShell_PrismTile
   U64 group;
   U32 current, attention, summary_count;
   F32 label_bottom;
-  U64 cluster;
+  U64 cluster,item;
+  U32 status;
+  F32 axes[3];
 };
 
 extern void *wh_prism_new(void);
@@ -34,7 +36,7 @@ uishell_prism_retain(void *raw)
   return handle;
 }
 
-typedef struct { R_Handle image; Rng2F32 local; } UIShell_PrismDraw;
+typedef struct { R_Handle image; Rng2F32 local, uv; } UIShell_PrismDraw;
 
 internal UI_BOX_CUSTOM_DRAW(uishell_prism_draw)
 {
@@ -44,15 +46,13 @@ internal UI_BOX_CUSTOM_DRAW(uishell_prism_draw)
   Vec2S32 size = r_size_from_tex2d(*handle);
   DR_Tex2DSampleKindScope(R_Tex2DSampleKind_Linear)
   {
-    dr_img(dst, r2f32p(0, 0, size.x, size.y), *handle, v4f32(1,1,1,1), 0,0,0);
+    dr_img(dst, r2f32p(draw->uv.x0*size.x,draw->uv.y0*size.y,draw->uv.x1*size.x,draw->uv.y1*size.y), *handle, v4f32(1,1,1,1), 0,0,0);
   }
 }
 
 internal void
-uishell_prism_layer(UIShell_Overview *o, Arena *arena, UI_Box *scene)
+wh_ensure_prism(UIShell_SidebarState *s)
 {
-  UIShell_SidebarState *s = o->state;
-  WheelhouseOverviewFrame *f = o->frame;
   if(!s->prism && !s->prism_disabled)
   {
     char *flag = getenv("WHEELHOUSE_PRISM");
@@ -63,6 +63,20 @@ uishell_prism_layer(UIShell_Overview *o, Arena *arena, UI_Box *scene)
       s->prism = wh_prism_new();
     }
     s->prism_disabled = !s->prism;
+  }
+}
+
+internal void
+uishell_prism_layer(UIShell_Overview *o, Arena *arena, UI_Box *scene)
+{
+  UIShell_SidebarState *s = o->state;
+  WheelhouseOverviewFrame *f = o->frame;
+  wh_ensure_prism(s);
+  if(s->world_image_mode)
+  {
+    if(!r_handle_match(s->prism_image,r_handle_zero())) {r_tex2d_release(s->prism_image);}
+    s->prism_image=r_handle_zero();
+    s->world_image_mode=0;
   }
   if(s->prism_disabled || f->tile_count > 512) { return; }
   // The ABI indexes clusters within their group, and stores them in group order.
@@ -163,6 +177,15 @@ uishell_prism_layer(UIShell_Overview *o, Arena *arena, UI_Box *scene)
   }
   UIShell_PrismDraw *draw = push_array(ui_build_arena(), UIShell_PrismDraw, 1);
   draw->image = s->prism_image;
-  draw->local = uishell_overview_rect(o,bounds);
+  // Reuse the complete cached atlas when entering and leaving a group.
+  draw->uv = r2f32p(0,0,1,1);
+  WheelhouseOverviewRect visible = bounds;
+  if(!wh_group_visible(o,max_U64))
+  {
+    visible=f->groups[f->group].bounds;
+    draw->uv=r2f32p((visible.x0-bounds.x0)/w,(visible.y0-bounds.y0)/h,
+                    (visible.x1-bounds.x0)/w,(visible.y1-bounds.y0)/h);
+  }
+  draw->local = uishell_overview_rect(o,visible);
   ui_box_equip_custom_draw(scene, uishell_prism_draw, draw);
 }

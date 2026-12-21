@@ -2,7 +2,7 @@
 
 Coordination lives on [Wheelhouse #976](https://github.com/flotilla-org/wheelhouse/issues/976#issuecomment-7876160050). Read the [intake brief](../../../prism/README.md) for the offline probe and intended boundary.
 
-See [overview boundaries](BOUNDARIES.md) for Binnacle membership, rendering and touch experiments.
+See [3D Scatter and Islands](SPATIAL-COMPOSITION.md#native-implementation-checkpoint) for the native spatial trial and [overview boundaries](BOUNDARIES.md) for Binnacle membership, rendering and touch experiments.
 
 ## Native build on macOS
 
