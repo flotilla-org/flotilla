@@ -5536,6 +5536,7 @@ rust_library(
     deps = [
         "//jackstay:jackstay",
         "//jackstay:jackstay-graph",
+        "//jackstay:jackstay-producer",
         "//third-party:libc",
         "//third-party:serde",
         "//third-party:serde_json",
@@ -5647,6 +5648,7 @@ rust_binary(
     deps = [
         "//jackstay:jackstay",
         "//jackstay:jackstay-graph",
+        "//jackstay:jackstay-producer",
         "//third-party:libc",
         "//third-party:serde",
         "//third-party:serde_json",
@@ -5762,6 +5764,7 @@ rust_binary(
     deps = [
         "//jackstay:jackstay",
         "//jackstay:jackstay-graph",
+        "//jackstay:jackstay-producer",
         "//third-party:libc",
         "//third-party:serde",
         "//third-party:serde_json",

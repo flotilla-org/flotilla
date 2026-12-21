@@ -520,7 +520,9 @@ def optional_dep_ids(p, dep_names):
         if dep["optional"] and dep["name"] in dep_names and dep["kind"] is None:
             want = dep["req"].lstrip("^=~ ")
             for c in everything:
-                if c["name"] == dep["name"] and c["version"].startswith(want):
+                # A workspace member by its directory (its requirement is `*`), a crate by version.
+                ours = dep.get("path") and os.path.dirname(c["manifest_path"]) == dep["path"]
+                if c["name"] == dep["name"] and (ours or (not dep.get("path") and c["version"].startswith(want))):
                     found[c["id"]] = (dep.get("rename") or dep["name"]).replace("-", "_")
     return found
 
