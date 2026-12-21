@@ -7,7 +7,7 @@ use flotilla_protocol::{
     AgentHookEvent, Command, CommandAction, CommandCaller, CommandValue, DaemonEvent, DispatcherError, DispatcherErrorClass, Message,
     RepoSelector, Request, Response,
 };
-use flotilla_resources::{Artifact, TerminalSession};
+use flotilla_resources::{Artifact, Convoy, TerminalSession};
 use flotilla_store::load_metrics::{attributed, caller as reads_caller, inherit_or};
 use tracing::{warn, Instrument};
 
@@ -180,6 +180,23 @@ impl<'a> RequestDispatcher<'a> {
         }
     }
 
+    /// The record names of the convoys of the calling crew's project, which its artifact reads
+    /// are limited to; no other project's artifact is readable by a crew until principals exist
+    /// (#3457). An artifact whose convoy record is gone is in no project.
+    async fn crew_project_convoys(&self, caller: &flotilla_protocol::CallerCrew) -> Result<std::collections::BTreeSet<String>, DispatcherError> {
+        let convoys = self.daemon.resource_reads().listed::<Convoy>().listed(&caller.namespace).await.map_err(|error| error.to_string())?;
+        let project = convoys
+            .iter()
+            .find(|convoy| convoy.object.metadata.name == caller.convoy)
+            .map(|convoy| convoy.object.spec.project_ref.clone())
+            .ok_or("the calling crew's convoy is not readable")?;
+        Ok(convoys
+            .into_iter()
+            .filter(|convoy| convoy.object.spec.project_ref == project)
+            .map(|convoy| convoy.object.metadata.name)
+            .collect())
+    }
+
     async fn dispatch_request_artifact_put(&self, id: u64, request: Request) -> Message {
         let Request::ArtifactPut { kind, subject, summary, media_type, source_path } = request else {
             return Message::error_response(id, "ArtifactPut request selected the wrong handler");
@@ -276,6 +293,19 @@ impl<'a> RequestDispatcher<'a> {
             let service = ArtifactService { artifacts: &*artifacts, terminals: &*terminals, blobs: blobs.as_ref(), namespace: &namespace };
             let stores = self.daemon.config_store().load_daemon_config()?.blob_stores;
             let artifact = service.artifact_for_reference(&reference).await?;
+            if let Some(caller) = self.caller.crew.as_ref() {
+                // A crew reads an artifact of its own project, named by its address.
+                let outside = || {
+                    DispatcherError::new(
+                        DispatcherErrorClass::Forbidden,
+                        format!("artifact `{reference}` is outside this crew's project"),
+                    )
+                };
+                let artifact = artifact.as_ref().ok_or_else(outside)?;
+                if !self.crew_project_convoys(caller).await?.contains(&artifact.spec.convoy) {
+                    return Err(outside());
+                }
+            }
             let view_url =
                 artifact.as_ref().and_then(|artifact| flotilla_config::artifact_view_url(&artifact.spec, &stores)).or_else(|| {
                     crate::blobs::BlobDigest::parse(&reference)
@@ -325,7 +355,11 @@ impl<'a> RequestDispatcher<'a> {
             let (artifacts, terminals) = (reads.listed::<Artifact>(), reads.listed::<TerminalSession>());
             let namespace = self.daemon.provisioning_namespace().await;
             let service = ArtifactService { artifacts: &*artifacts, terminals: &*terminals, blobs: blobs.as_ref(), namespace: &namespace };
-            let items = service.list(convoy.as_deref(), kind.as_deref(), subject.as_deref()).await?;
+            let mut items = service.list(convoy.as_deref(), kind.as_deref(), subject.as_deref()).await?;
+            if let Some(caller) = self.caller.crew.as_ref() {
+                let project = self.crew_project_convoys(caller).await?;
+                items.retain(|item| project.contains(&item.spec.convoy));
+            }
             let stores = self.daemon.config_store().load_daemon_config()?.blob_stores;
             let items = items
                 .into_iter()

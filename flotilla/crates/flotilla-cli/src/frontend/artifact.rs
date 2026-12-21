@@ -9,8 +9,13 @@ pub async fn run_artifact_command(cli: &Cli, command: ArtifactSubCommand, format
     #[cfg(unix)]
     if let Some(seat) = super::verbs::crew_seat() {
         if let Some(answer) = crew_artifact(cli, &command, &seat).await {
-            let answer = answer.map_err(|error| color_eyre::eyre::eyre!(error))?;
-            print_answer(answer, format)?;
+            match answer.map_err(|error| color_eyre::eyre::eyre!(error))? {
+                Response::ArtifactGet { size, view_url } => {
+                    let ArtifactSubCommand::Get { reference, output } = command else { unreachable!("a get answered") };
+                    print_get(&output.unwrap_or_else(|| default_output(&reference)), size, view_url, &reference, format);
+                }
+                answer => print_answer(answer, format)?,
+            }
             return Ok(());
         }
     }
@@ -40,32 +45,43 @@ pub async fn run_artifact_command(cli: &Cli, command: ArtifactSubCommand, format
             print_answer(Response::ArtifactPut { address, digest, view_url }, format)?;
         }
         ArtifactSubCommand::Get { reference, output } => {
-            let path = output.unwrap_or_else(|| PathBuf::from(reference.rsplit('/').next().unwrap_or(&reference)));
+            let path = output.unwrap_or_else(|| default_output(&reference));
             let destination = if path.is_absolute() { path.clone() } else { std::env::current_dir()?.join(&path) };
             let (size, view_url) =
                 daemon.artifact_get(reference.clone(), destination).await.map_err(|error| color_eyre::eyre::eyre!(error))?;
-            match format {
-                OutputFormat::Json => {
-                    let mut value = serde_json::json!({"path": path, "size": size, "address": reference});
-                    if let Some(url) = view_url {
-                        value["view_url"] = url.into();
-                    }
-                    println!("{value}");
-                }
-                OutputFormat::Human => {
-                    println!("{}\n{reference}", path.display());
-                    if let Some(url) = view_url {
-                        println!("{url}");
-                    }
-                }
-            }
+            print_get(&path, size, view_url, &reference, format);
         }
-        ArtifactSubCommand::List { convoy, kind, about } => {
+        ArtifactSubCommand::List { convoy, kind, about, project } => {
+            if project.is_some() {
+                return Err(color_eyre::eyre::eyre!("--project lists a crew's project; an operator lists with --convoy"));
+            }
             let items = daemon.artifact_list(convoy, kind, about).await.map_err(|error| color_eyre::eyre::eyre!(error))?;
             print_answer(Response::ArtifactList { items }, format)?;
         }
     }
     Ok(())
+}
+
+fn default_output(reference: &str) -> PathBuf {
+    PathBuf::from(reference.rsplit('/').next().unwrap_or(reference))
+}
+
+fn print_get(path: &std::path::Path, size: u64, view_url: Option<String>, reference: &str, format: OutputFormat) {
+    match format {
+        OutputFormat::Json => {
+            let mut value = serde_json::json!({"path": path, "size": size, "address": reference});
+            if let Some(url) = view_url {
+                value["view_url"] = url.into();
+            }
+            println!("{value}");
+        }
+        OutputFormat::Human => {
+            println!("{}\n{reference}", path.display());
+            if let Some(url) = view_url {
+                println!("{url}");
+            }
+        }
+    }
 }
 
 /// The media type a file's extension says.
@@ -101,19 +117,38 @@ async fn crew_artifact(
             let summary = summary.iter().cloned().collect();
             crew_verbs::artifact_put(seat, kind, about.as_deref().unwrap_or_default(), &summary, media_type(file), &path)
         }
-        ArtifactSubCommand::List { convoy, kind, about } => {
-            if convoy.as_ref().is_some_and(|convoy| convoy != &seat.convoy) {
-                return Some(Err("a crew lists its own convoy's artifacts".into()));
+        ArtifactSubCommand::List { convoy, kind, about, project } => {
+            // Listing a project, or another convoy of it, is the crew's project read; the
+            // default is its own convoy's.
+            if project.is_none() && convoy.as_ref().is_none_or(|convoy| convoy == &seat.convoy) {
+                crew_verbs::artifact_list(seat, kind.as_deref(), about.as_deref())
+            } else {
+                let seat = seated(cli, seat, project.is_none()).await;
+                seat.and_then(|seat| {
+                    crew_verbs::project_artifacts(&seat, project.as_deref(), convoy.as_deref(), kind.as_deref(), about.as_deref())
+                })
             }
-            crew_verbs::artifact_list(seat, kind.as_deref(), about.as_deref())
         }
-        ArtifactSubCommand::Get { .. } => return None,
+        ArtifactSubCommand::Get { reference, output } => {
+            let path = output.clone().unwrap_or_else(|| default_output(reference));
+            seated(cli, seat, true).await.and_then(|seat| crew_verbs::artifact_get(&seat, reference, &path))
+        }
     };
     let answer = async {
         let call = call?;
         crew_verbs::response(super::verbs::crew_invoke(cli, call.verb, &call.invocation()).await?)
     };
     Some(answer.await)
+}
+
+/// `seat` with its project read when `needed`: a call on the crew's project names it.
+#[cfg(unix)]
+async fn seated(cli: &Cli, seat: &flotilla_client::crew_verbs::Seat, needed: bool) -> Result<flotilla_client::crew_verbs::Seat, String> {
+    if needed {
+        super::verbs::with_project(cli, seat.clone()).await
+    } else {
+        Ok(seat.clone())
+    }
 }
 
 /// Prints an artifact put's or listing's answer.
