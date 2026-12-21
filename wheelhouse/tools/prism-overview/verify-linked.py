@@ -97,6 +97,13 @@ def check(linked):
     log = (root/'output.log').read_text()
     if 'Prism lost' in log or 'panicked' in log or log.count('Prism startup_us') != (1 if linked else 2):
         raise ValueError(f'{root} worker count or loss')
+    # Phase 2 returns to the flat view after both scripted gestures. A
+    # worker starting after that boundary never offered a target to press.
+    startup = re.search(r'^Prism startup_us ', log, re.M)
+    flat = re.search(r'^Prism frame=(\d+) ', log, re.M)
+    if startup and flat and flat.start() < startup.start() and 'Spatial press ' not in log:
+        costs = re.findall(r'^Prism startup_us .*?pipelines=(\d+)', log, re.M)
+        raise ValueError(f'{root} no spatial press before flat frame {flat[1]}, first worker ready too late, pipeline us {costs}')
     commits = re.findall(r'Prism committed (\w+) generation=(\d+)', log)
     if [m for m, _ in commits] != ['Cpu']*2 + ['Resident']*2 + ['Cpu']*2 or len(set(g for _, g in commits)) != 6:
         raise ValueError(f'{root} unexpected replacements {commits}')
