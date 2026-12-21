@@ -1385,7 +1385,16 @@ fn the_overview_reaches_c_and_flies_between_workspaces() {
         assert_eq!(wheelhouse_overview_back(h, 6000.0, &mut error), 1);
         assert_eq!(frame(7000.0).0, WHEELHOUSE_OVERVIEW_OVERVIEW);
         // Picking a tile flies into it; the host's next update confirms it.
-        assert_eq!(wheelhouse_overview_pick(h, second.into(), 7000.0, &mut error), 1);
+        let drawn = wheelhouse_overview_frame(h, 7000.0, &mut error);
+        assert!(!drawn.is_null());
+        let item = slice((*drawn).tiles, (*drawn).tile_count)
+            .unwrap()
+            .iter()
+            .find(|t| WorkspaceId::from(t.workspace_id) == second)
+            .unwrap()
+            .item_id;
+        wheelhouse_overview_frame_free(drawn);
+        assert_eq!(wheelhouse_overview_activate(h, item, 7000.0, &mut error), 1);
         assert_eq!(wheelhouse_overview_update(h, second.into(), 1.6, 7016.0, 1, &mut error), 1);
         assert_eq!(frame(7016.0), (WHEELHOUSE_OVERVIEW_WORKSPACE, 1, 0, 1, false, two(1), other.clone()));
         assert_eq!(frame(9000.0), (WHEELHOUSE_OVERVIEW_WORKSPACE, 0, 1, 1, true, two(1), other.clone()));
@@ -1504,6 +1513,61 @@ fn a_table_resizes_for_new_metrics() {
 // region and its release slide a long row; past its end the frame has the
 // stretch drawn in and says how far, and is flying while it springs back.
 // A press says whether it caught something.
+// The frame names what it draws: each tile its item, each cluster and
+// group by an id that holds from frame to frame, with the content version
+// moving only when what is drawn does (a pan doesn't; a new current tile
+// does). Activating a tile asks for its workspace as its sidebar row would.
+#[test]
+fn the_overview_frame_names_its_items_and_activating_one_focuses_it() {
+    unsafe {
+        let mut error = ptr::null_mut();
+        let h = create("");
+        let (first, second) = (WorkspaceId::from_bytes([1; 16]), WorkspaceId::from_bytes([2; 16]));
+        let workspaces = [
+            WorkspaceInput { id: first.into(), position: 0, name: text("one"), selected: 1 },
+            WorkspaceInput { id: second.into(), position: 1, name: text("two"), selected: 0 },
+        ];
+        assert_eq!(wheelhouse_observe(h, workspaces.as_ptr(), 2, ptr::null(), 0, &mut error), 1);
+        assert_eq!(wheelhouse_overview_update(h, first.into(), 1.6, 0.0, 1, &mut error), 1);
+        assert_eq!(wheelhouse_overview_open(h, 0.0, &mut error), 1);
+        type Ids = (u64, Vec<(u64, u32, WorkspaceId)>, Vec<(u64, usize, u32)>, Vec<u64>);
+        let read = |now: f64| -> Ids {
+            let frame = wheelhouse_overview_frame(h, now, &mut ptr::null_mut());
+            let f = &*frame;
+            let tiles = slice(f.tiles, f.tile_count).unwrap().iter().map(|t| (t.item_id, t.view, t.workspace_id.into())).collect();
+            let clusters = slice(f.clusters, f.cluster_count).unwrap().iter().map(|c| (c.cluster_id, c.count, c.open)).collect();
+            let groups = slice(f.groups, f.group_count).unwrap().iter().map(|g| g.group_id).collect();
+            let ids = (f.content_version, tiles, clusters, groups);
+            wheelhouse_overview_frame_free(frame);
+            ids
+        };
+        let at_rest = read(5000.0);
+        let (version, tiles, clusters, groups) = at_rest.clone();
+        assert_eq!(groups, vec![u64::MAX], "the workspaces nothing places");
+        assert_eq!(tiles.len(), 2);
+        assert_eq!(clusters.iter().map(|c| (c.1, c.2)).collect::<Vec<_>>(), vec![(1, 1), (1, 1)], "each its own open cluster");
+        assert!(tiles.iter().all(|t| t.1 == WHEELHOUSE_ITEM_VIEW_LIVE_PREVIEW));
+        let ids: BTreeSet<u64> = tiles.iter().map(|t| t.0).chain(clusters.iter().map(|c| c.0)).collect();
+        assert_eq!(ids.len(), 2, "a workspace's item is its cluster's");
+        // Panning moves the camera, not what is drawn.
+        assert_eq!(wheelhouse_overview_pan(h, 0.0, 0.1, &mut error), 1);
+        assert_eq!(read(6000.0), at_rest);
+        let two = tiles.iter().find(|t| t.2 == second).unwrap().0;
+        assert_eq!(wheelhouse_overview_activate(h, two, 6000.0, &mut error), 1);
+        let effects = wheelhouse_effects_take(h, &mut error);
+        assert_eq!(wheelhouse_effects_count(effects), 1);
+        let mut effect = MaybeUninit::<EffectView>::uninit();
+        assert_eq!(wheelhouse_effects_get(effects, 0, effect.as_mut_ptr()), 1);
+        let effect = effect.assume_init();
+        assert_eq!((effect.kind, WorkspaceId::from(effect.workspace_id)), (WHEELHOUSE_EFFECT_FOCUS, second));
+        wheelhouse_effects_release(effects);
+        assert!(read(6000.0).0 > version, "the current tile changed, which is drawn");
+        assert_eq!(wheelhouse_overview_activate(h, 12345, 6000.0, &mut error), 0, "no such item");
+        assert!(error.is_null());
+        wheelhouse_destroy(h);
+    }
+}
+
 #[test]
 fn the_overviews_drags_reach_c() {
     unsafe {
