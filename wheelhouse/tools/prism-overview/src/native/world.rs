@@ -706,6 +706,7 @@ mod tests {
             let (mut reference, mut bind) = (Mesh::default(), Mesh::default());
             let mut held = None;
             let mut previous = None;
+            let mut terrain = None;
             for (branch, blend, status) in
                 [(0, 0., 0), (2, 0.35, 0), (2, 1., 0), (4, 0.7, 0), (4, 0.9, 1), (4, 1., 1), (0, 1., 1), (0, 1., 2)]
             {
@@ -741,6 +742,9 @@ mod tests {
                 }
                 let coast = &out.assemblies.get(out.assemblies.resolve("coast").unwrap()).unwrap().source;
                 assert!(Arc::ptr_eq(coast, &gpu.coast.source()));
+                let original = terrain.get_or_insert_with(|| coast.clone());
+                assert!(Arc::ptr_eq(coast, original));
+                assert_eq!(gpu.terrain_builds, 1);
                 assert!(mounted.source.vertices.is_empty() && mounted.source.indices.is_empty());
                 assert_eq!(coast.vertices, reference.vertices[body.vertices.len()..]);
                 assert_eq!(body.indices, reference.indices[..body.indices.len()]);
