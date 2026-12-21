@@ -1,2 +1,3 @@
-# Formatting uses the stable compiler pin in rust-toolchain.toml (#5004).
 max_width = 140
+imports_granularity = "Crate"
+group_imports = "StdExternalCrate"

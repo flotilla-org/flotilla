@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # The monorepo tree's per-project gate (#4791): whether PROJECT's jobs run for
-# this event, and whether its macOS jobs run, as step outputs `selected` and
-# `macos`. Pull requests are selected from their changed files; every other
-# event (a main or staging push, a merge group or a manual run) runs every
-# project and every macOS job.
+# this event, its packages, and whether its macOS jobs run, as step outputs
+# `selected`, `packages` and `macos`. Pull requests are selected from their
+# changed files; every other event (a main or staging push, a merge group or a
+# manual run) runs every project and every macOS job.
 #
 # On a pull request, macOS jobs run for macOS-relevant changes (selection.py's
 # macos()), or when PR names a pull request carrying the ci:macos or ci:full

@@ -1,5 +1,6 @@
 import unittest
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -302,6 +303,128 @@ class CommandContract(unittest.TestCase):
                                               "--metadata", str(metadata), "--explain"], text=True)
             self.assertIn("hegel.toml: dependents of hegeltest", output)
 
+    def test_runner_preserves_selection_in_every_phase_and_rejects_invalid_arguments(self):
+        # Process-boundary fake: capture Cargo invocations without compiling.
+        # Full and partial runs must compile, execute, and run doctests in order.
+        with tempfile.TemporaryDirectory() as directory:
+            cargo = Path(directory) / "cargo"
+            log = Path(directory) / "calls"
+            captured = Path(directory) / "metadata.json"
+            captured.write_text(json.dumps(graph({})))
+            cargo.write_text('#!/bin/sh\nif [ "$1" = metadata ]; then cat "$METADATA"; exit 0; fi\nprintf "%s\\n" "$*" >> "$CALLS"\ncase "$*" in *"nextest run"*) [ -z "$FAIL_RUN" ] || exit 7;; esac\n')
+            cargo.chmod(0o755)
+            fake_guard(directory, log)
+            env = dict(os.environ, PATH=directory + os.pathsep + os.environ["PATH"], CALLS=str(log), METADATA=str(captured))
+            runner = str(Path(__file__).with_name("run.sh"))
+            for selection, expected in (("all", "--workspace"), ("-p leaf -p root", "-p leaf -p root")):
+                log.write_text("")
+                subprocess.run(["bash", runner, selection], env=env, check=True, capture_output=True)
+                calls = log.read_text().splitlines()
+                # The build-graph guard and its tests run first, and only when all are selected.
+                guard = [call for call in calls if call.startswith("guard ")]
+                calls = [call for call in calls if not call.startswith("guard ")]
+                if selection == "all":
+                    self.assertEqual(len(guard), 2)
+                    self.assertIn("test_check.py", guard[0])
+                    self.assertIn("check.py", guard[1])
+                    self.assertTrue(log.read_text().startswith("guard "))
+                else:
+                    self.assertEqual(guard, [])
+                self.assertEqual(len(calls), 3)
+                self.assertTrue(all(expected in call and "--locked" in call for call in calls))
+                self.assertIn("nextest run", calls[0])
+                self.assertIn("--no-run", calls[0])
+                self.assertNotIn("--no-run", calls[1])
+                self.assertIn("test --doc", calls[2])
+            log.write_text("")
+            result = subprocess.run(["bash", runner, "all"], env=dict(env, FAIL_RUN="yes"), capture_output=True)
+            # Compilation fails early; a run-only failure is exercised below.
+            self.assertEqual(result.returncode, 7)
+            cargo.write_text('#!/bin/sh\nif [ "$1" = metadata ]; then cat "$METADATA"; exit 0; fi\nprintf "%s\\n" "$*" >> "$CALLS"\ncase "$*" in *--no-run*) exit 0;; *"nextest run"*) exit 7;; esac\n')
+            log.write_text("")
+            result = subprocess.run(["bash", runner, "all"], env=env, capture_output=True)
+            self.assertEqual(result.returncode, 7)
+            self.assertIn("test --doc", log.read_text().splitlines()[-1])
+            # An empty selection succeeds at once, without invoking Cargo.
+            log.write_text("")
+            result = subprocess.run(["bash", runner, "none"], env=dict(env, FAIL_RUN="yes"), capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("No Rust test inputs changed", result.stdout)
+            self.assertEqual(log.read_text(), "")
+            for invalid in ("", "--workspace", "-p", "-p leaf --exclude root", "-p $(whoami)", "none -p leaf"):
+                log.write_text("")
+                result = subprocess.run(["bash", runner, invalid], env=env, capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertTrue(result.stderr, "invalid selections must explain the refusal")
+                self.assertEqual(log.read_text(), "")
+
+def fake_guard(directory, log):
+    """A python3 that records runs of the build-graph guard and runs everything else."""
+    python = Path(directory) / "python3"
+    python.write_text(f'#!/bin/sh\ncase "$*" in *build-graph*) printf "guard %s\\n" "$*" >> "{log}"; exit 0;; esac\n'
+                      f'exec "{sys.executable}" "$@"\n')
+    python.chmod(0o755)
+
+
+class DoctestContract(unittest.TestCase):
+    def test_only_enabled_library_targets_are_selected(self):
+        # Explicit finite generator covers every Cargo library kind, binaries,
+        # disabled doctests, duplicate names and empty/unknown selections.
+        spec = importlib.util.spec_from_file_location("affected_doctests", Path(__file__).with_name("doctests.py"))
+        docs = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(docs)
+        for kind in sorted(docs.LIBRARY_KINDS | {"bin", "example", "test"}):
+            for enabled in (False, True):
+                metadata = graph({})
+                metadata["packages"][0]["targets"] = [{"kind": [kind], "doctest": enabled}]
+                expected = ["root"] if enabled and kind in docs.LIBRARY_KINDS else []
+                self.assertEqual(docs.packages_with_doctests(metadata, ["root", "root"]), expected)
+                self.assertEqual(docs.packages_with_doctests(metadata, []), [])
+        with self.assertRaises(KeyError):
+            docs.packages_with_doctests(metadata, ["missing"])
+
+    def test_runner_with_real_binary_only_and_mixed_packages(self):
+        # Cargo boundary scenario: exercise actual metadata and doctest commands
+        # in a dependency-free workspace. Only nextest compilation/execution is
+        # faked: this regression concerns Cargo's real explicit --doc selection.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "Cargo.toml").write_text('[workspace]\nmembers = ["bin", "library", "disabled"]\nresolver = "2"\n')
+            for name, library, enabled in (("bin", False, False), ("library", True, True), ("disabled", True, False)):
+                package = root / name
+                (package / "src").mkdir(parents=True)
+                manifest = f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2021"\n'
+                if library:
+                    manifest += f'[lib]\ndoctest = {str(enabled).lower()}\n'
+                (package / "Cargo.toml").write_text(manifest)
+                (package / "src" / ("lib.rs" if library else "main.rs")).write_text(
+                    '/// ```\n/// assert_eq!(2 + 2, 4);\n/// ```\npub fn demo() {}\n' if library else 'fn main() {}\n')
+            subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=root, check=True, capture_output=True)
+            before = subprocess.run(["cargo", "test", "--doc", "-p", "bin", "--locked"], cwd=root, capture_output=True)
+            self.assertNotEqual(before.returncode, 0)
+            self.assertIn(b"no library targets", before.stderr)
+            import shutil
+            real_cargo = shutil.which("cargo")
+            fake_bin = root / "fake-bin"
+            fake_bin.mkdir()
+            cargo = fake_bin / "cargo"
+            cargo.write_text('#!/bin/sh\ncase "$*" in *"nextest run"*) exit 0;; esac\nPATH="$CARGO_ORIGINAL_PATH" exec "$REAL_CARGO" "$@"\n')
+            cargo.chmod(0o755)
+            fake_guard(fake_bin, root / "guard-calls")
+            env = dict(os.environ, PATH=str(fake_bin) + os.pathsep + os.environ["PATH"], REAL_CARGO=real_cargo, CARGO_ORIGINAL_PATH=os.environ["PATH"],
+                       CARGO_TARGET_DIR=str(root / "target"))
+            runner = str(Path(__file__).with_name("run.sh").resolve())
+            for selection, has_docs in (("-p bin", False), ("-p bin -p disabled", False),
+                                        ("-p bin -p library", True), ("all", True)):
+                result = subprocess.run(["bash", runner, selection], cwd=root, env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("doctest_seconds=", result.stderr)
+                if has_docs:
+                    self.assertIn("1 passed", result.stdout)
+                else:
+                    self.assertIn("No selected packages", result.stdout)
+
+
 
 # The monorepo tree (#4791): each project in its own top-level directory, one workspace.
 TREE_PACKAGES = {
@@ -334,7 +457,7 @@ def tree():
 class TreeGate(unittest.TestCase):
     def selected(self, changed):
         metadata = tree()
-        return {project for project in TREE_PROJECTS if module.gate(metadata, changed, project, projects=TREE_PROJECTS)}
+        return {project for project in TREE_PROJECTS if module.gate(metadata, changed, project, projects=TREE_PROJECTS)[0]}
 
     def test_non_pull_request_events_run_every_project(self):
         self.assertEqual(self.selected(None), TREE_PROJECTS)
@@ -375,7 +498,7 @@ class TreeGate(unittest.TestCase):
             with self.subTest(files=files):
                 self.assertEqual(self.selected(files), expected)
         reads = module.Reads(set(), {"flotilla/docs/ledger.md": {"flotilla-core"}})
-        self.assertTrue(module.gate(tree(), ["flotilla/docs/ledger.md"], "flotilla", reads, TREE_PROJECTS))
+        self.assertTrue(module.gate(tree(), ["flotilla/docs/ledger.md"], "flotilla", reads, TREE_PROJECTS)[0])
 
     def macos(self, changed, diff=""):
         metadata = tree()
@@ -442,6 +565,12 @@ class TreeGate(unittest.TestCase):
         metadata = tree()
         self.assertEqual(select(metadata, ["cleat/hegel.toml"]), "-p cleat")
         self.assertEqual(select(metadata, ["flotilla/hegel.toml"]), "-p flotilla -p flotilla-core")
+
+    def test_gate_names_the_projects_packages(self):
+        metadata = tree()
+        self.assertEqual(module.gate(metadata, ["README.md"], "flotilla", projects=TREE_PROJECTS),
+                         (False, "-p flotilla -p flotilla-core"))
+        self.assertEqual(module.gate(metadata, None, "katzensteg", projects=TREE_PROJECTS), (True, ""))
 
     def test_restrict_narrows_a_selection_to_one_project(self):
         metadata = tree()

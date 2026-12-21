@@ -21,6 +21,7 @@ jobs:
       pull-requests: read  # the ci:macos label, read live
     outputs:
       selected: ${{ steps.gate.outputs.selected }}
+      packages: ${{ steps.gate.outputs.packages }}
       macos: ${{ steps.gate.outputs.macos }}
     defaults:
       run:
@@ -35,6 +36,39 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           GH_TOKEN: ${{ github.token }}
         run: bash flotilla/ci/affected/select-project.sh fearnought
+
+  rust:
+    name: 'fearnought: Rust / ${{ matrix.os }}'
+    needs: select
+    if: needs.select.outputs.selected == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # The client has Unix-socket and named-pipe paths.
+        # macOS only when the select job says so (always on main and staging).
+        os: ${{ fromJSON(needs.select.outputs.macos == 'true' && '["ubuntu-latest", "macos-latest", "windows-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
+    defaults:
+      run:
+        working-directory: fearnought
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/fearnought/target  # <project>/target, from any directory (#4791)
+    steps:
+      - uses: actions/checkout@v4
+      # The workspace arrives with flotilla-org/wheelhouse#782; until then these steps skip.
+      - name: Install the pinned toolchain
+        if: hashFiles('Cargo.toml') != ''
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Format
+        if: hashFiles('Cargo.toml') != '' && runner.os == 'Linux'
+        run: cargo fmt ${{ needs.select.outputs.packages }} --check
+      - name: Clippy
+        if: hashFiles('Cargo.toml') != ''
+        run: cargo clippy ${{ needs.select.outputs.packages }} --all-targets --locked -- -D warnings
+      - name: Test
+        if: hashFiles('Cargo.toml') != ''
+        run: cargo test ${{ needs.select.outputs.packages }} --locked
 
   feeders:
     name: 'fearnought: Feeders'

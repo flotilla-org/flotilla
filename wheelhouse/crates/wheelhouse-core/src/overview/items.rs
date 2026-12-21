@@ -27,19 +27,24 @@ pub const ITEM_PARENT: Key = Key(2);
 pub const ITEM_ORDER: Key = Key(3);
 /// `open` when it has a live workspace.
 pub const ITEM_OPEN: Key = Key(4);
+/// `attention` when its live workspace wants it.
+pub const ITEM_ATTENTION: Key = Key(5);
 
-const FIELDS: [(&str, Attribute); 5] = [
+const FIELDS: [(&str, Attribute); 6] = [
     ("id", Attribute::Categorical),
     ("local group", Attribute::Categorical),
     ("parent", Attribute::Categorical),
     ("order", Attribute::Continuous),
     ("open", Attribute::Categorical),
+    ("attention", Attribute::Categorical),
 ];
 
 /// [`ITEM_LOCAL_GROUP`]'s value for the workspaces nothing places.
 pub const OTHER: &str = "other";
 /// [`ITEM_OPEN`]'s value.
 pub const OPEN: &str = "open";
+/// [`ITEM_ATTENTION`]'s value.
+pub const ATTENTION: &str = "attention";
 
 /// A workspace subject the sidebar may not show: its entity, its parent's
 /// and its label.
@@ -72,12 +77,13 @@ pub struct Open {
 }
 
 /// The overview's items, described, with each one's binnacle reading.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct OverviewItems {
     pub description: Description,
     pub items: Vec<OverviewItem>,
     pub read: Vec<Item>,
     by_id: BTreeMap<ItemId, usize>,
+    by_workspace: BTreeMap<WorkspaceId, ItemId>,
 }
 
 /// An id for another item of the same subject: a second live workspace of
@@ -92,6 +98,23 @@ fn another(id: ItemId, salt: &[u8]) -> ItemId {
 }
 
 impl OverviewItems {
+    /// The items of `entries` and `subjects`: each workspace once, at its
+    /// deepest place in the sidebar (the first, among equals), so one the
+    /// sidebar also lists flat, under attention say, is placed by its
+    /// hierarchy.
+    pub fn from_entries(entries: &[OverviewEntry], subjects: &[Subject]) -> Self {
+        let mut chosen: BTreeMap<WorkspaceId, usize> = BTreeMap::new();
+        for (index, entry) in entries.iter().enumerate() {
+            let deeper = chosen.get(&entry.workspace_id).is_none_or(|&at| entry.path.len() > entries[at].path.len());
+            if deeper {
+                chosen.insert(entry.workspace_id, index);
+            }
+        }
+        let mut order: Vec<usize> = chosen.into_values().collect();
+        order.sort_unstable();
+        OverviewItems::new(entries, &order, subjects)
+    }
+
     /// The items of `entries` (each workspace once, at its first deepest
     /// place, as chosen) and of `subjects`. A placed item's parent is the
     /// node above it in the sidebar, below any local sections; a subject
@@ -146,6 +169,7 @@ impl OverviewItems {
                 if own {
                     item.order = Some(index);
                     item.open = Some(Open { workspace_id: entry.workspace_id, presented: entry.presented.clone() });
+                    out.by_workspace.insert(entry.workspace_id, id);
                 }
                 parent = Some(id);
             }
@@ -174,6 +198,11 @@ impl OverviewItems {
     pub fn get(&self, id: ItemId) -> Option<&OverviewItem> {
         self.by_id.get(&id).map(|&at| &self.items[at])
     }
+
+    /// The item open in `workspace`.
+    pub fn open_in(&self, workspace: WorkspaceId) -> Option<ItemId> {
+        self.by_workspace.get(&workspace).copied()
+    }
 }
 
 impl OverviewItem {
@@ -187,6 +216,7 @@ impl OverviewItem {
             .with_values(ITEM_ORDER.0 as usize, order.map(|order| text(&order.to_string())))
             .with_scalar(ITEM_ORDER.0 as usize, order.map(Scalar::Number))
             .with_values(ITEM_OPEN.0 as usize, self.open.as_ref().map(|_| text(OPEN)))
+            .with_values(ITEM_ATTENTION.0 as usize, self.open.as_ref().filter(|open| open.presented.attention).map(|_| text(ATTENTION)))
             .with_related(0, self.parent)
     }
 }
@@ -204,7 +234,7 @@ pub fn default_structure() -> Structure {
             },
             GroupBy::FirstOf { alternatives: vec![GroupBy::ancestor(ITEM_PARENT, 1), GroupBy::field(ITEM_ID)], missing: Missing::Overflow },
         ],
-        values: vec![AggregateValue::new(Some(ITEM_ORDER), "minimum")],
+        values: vec![AggregateValue::new(Some(ITEM_ORDER), "minimum"), AggregateValue::new(Some(ITEM_ATTENTION), "count")],
         order: GroupOrder { by: OrderBy::Value(0), direction: SortDirection::Ascending },
         sort: vec![SortColumn { key: ITEM_ORDER, direction: SortDirection::Ascending }],
     }

@@ -22,6 +22,7 @@ jobs:
       pull-requests: read  # the ci:macos label, read live
     outputs:
       selected: ${{ steps.gate.outputs.selected }}
+      packages: ${{ steps.gate.outputs.packages }}
       macos: ${{ steps.gate.outputs.macos }}
     defaults:
       run:

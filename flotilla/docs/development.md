@@ -2,27 +2,38 @@
 
 ## Rust tests
 
-CI builds and tests with Buck2 (`buck2.yml`, #5004; see "CI gates" in
-`../buck2/README.md`). Run the same locally from the tree's root:
+Install the CI-pinned nextest version locally:
 
 ```bash
-buck2/fetch-tools.sh && export PATH="$PWD/.tools/bin:$PATH"
-buck2 test //flotilla:flotilla-core-unittest     # one target; //flotilla: for every one
-buck2/affected_tests.py "$(git merge-base origin/main HEAD)" HEAD   # what CI tests on this change
+cargo install cargo-nextest --version 0.9.149 --locked
 ```
 
-A library with doctests runs them as part of `buck2 test` of the library. Cargo
-works too (`cargo test -p <package> --locked`), but can resolve features
-differently from Buck's build, so a local Cargo pass is not a CI guarantee.
+[Prebuilt nextest binaries](https://nexte.st/docs/installation/pre-built-binaries/)
+avoid compiling the runner. Run affected packages locally with
+`cargo nextest run -p <package> --locked` and, for packages with a library,
+`cargo test --doc -p <package> --locked`. Nextest does not run doctests.
+`ci/affected/run.sh 'all'` runs the full workspace with separate compile, test
+and doctest timings; CI uses that full selection on main and stack top layers,
+and when `ci:full` is set.
 
-On a pull request, CI tests the targets that depend on a changed file (Buck's
-`rdeps` over the file's owners). A change to Buck's configuration, `.cargo/`,
-the toolchains, `buck2/` or `third-party/` selects every target; a changed
-`<project>/BUCK` selects every target above that project. Pushes to main test
-against the previous commit.
+On other pull requests, `ci/affected/selection.py` maps the changed files to a
+selection:
 
-`ci/affected/selection.py` still decides which projects' own workflows run
-(`select-project.sh`), and coverage reads flotilla's packages from it.
+- Workspace-wide inputs select every package: `Cargo.lock`, any `Cargo.toml`,
+  `rust-toolchain.toml`, `ci/toolchain/`, `.cargo/`, `.config/nextest.toml`,
+  `ci/affected/`, `.github/workflows/ci.yml` and the `flotilla-build-features*`
+  crates.
+- A file in a package selects that package and its dependents.
+- A repository file outside every package selects the packages that read it,
+  found by scanning Rust string literals (`#[path]`, `include_str!`,
+  `concat!(env!("CARGO_MANIFEST_DIR"), "/../../...")`, workspace-root joins).
+  Files a library reads for its dependents, such as `hegel.toml`, are listed in
+  `LIBRARY_READS`. `python3 ci/affected/selection.py --explain` prints the map.
+- Any other file selects nothing. When nothing is selected, the Test job skips
+  the cache, the nextest install and compilation, and reports success.
+
+Rust source outside every package that no literal reaches selects the whole
+workspace, since a computed path may still compile it.
 
 ## Load benchmarks
 
