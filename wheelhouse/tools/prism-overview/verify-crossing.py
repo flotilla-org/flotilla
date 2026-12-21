@@ -30,7 +30,9 @@ def run(root, release, audit):
         # The worker may still be showing the platform at the old release time.
         if actions != [down[2:]]:
             raise ValueError(f'Platform action did not target the original press {actions}')
-    elif up[-1] != '6175916007546398613' or actions or 'World branch=' in tail:
+    # Camera motion can sweep several markers across the point. Any nonzero
+    # workspace in this cluster must cancel a press begun on its platform.
+    elif up[-1] == '0' or actions or 'World branch=' in tail:
         raise ValueError(f'Expected a cancelled crossing, observed {down} {up} {actions}')
     print(root.name, down, up, actions)
 
