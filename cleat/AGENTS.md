@@ -2,7 +2,7 @@
 
 ## Test Command Defaults
 
-Run these from `cleat/`, as CI does (`.github/workflows/cleat-ci.yml` at the tree root). The tree has one Cargo workspace at its root, so `--workspace` would cover every project in it; CI scopes each command to cleat's packages:
+Run these from `cleat/`. CI runs the same gates under Buck2 (`.github/workflows/buck2.yml` at the tree root; see "CI gates" in `buck2/README.md`). The tree has one Cargo workspace at its root, so `--workspace` would cover every project in it; scope each command to cleat's packages:
 
 ```bash
 pkgs=($(python3 ../flotilla/ci/affected/selection.py --all --project cleat))  # -p cleat -p terminal-screen

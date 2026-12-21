@@ -74,7 +74,7 @@ The projects' own workflows keep what is not a Rust gate:
 
 | Project | Workflows | What they run |
 |---|---|---|
-| binnacle | `binnacle-ci.yml` | `web/`: pnpm typecheck, tests and Playwright |
+| binnacle | `binnacle-ci.yml` | `web/`'s end-to-end tests in Firefox and WebKit, on main, nightly and with `full-e2e`; the rest of `web/` is Buck targets |
 | cleat | none | the Ghostty terminfo check is `//cleat:terminfo` |
 | drydock | `drydock-tools-image.yml` | the tools image; the TypeScript host and OpenAPI checks are Buck tests |
 | fearnought | none | the feeders are `//fearnought:feeder-tests` |

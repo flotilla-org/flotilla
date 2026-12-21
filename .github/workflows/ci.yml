@@ -149,7 +149,6 @@ jobs:
       - name: Test platform CI contracts
         if: steps.filter.outputs.run == 'true'
         run: |
-          ci/platform-changes/test-classify.sh
           python3 -m unittest discover -s ci/affected -p test_selection.py
           ci/toolchain/test-pin.sh
           python3 -m pip install -r ci/toolchain/requirements.txt
