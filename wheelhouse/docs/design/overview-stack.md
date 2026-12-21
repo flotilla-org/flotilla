@@ -2,6 +2,10 @@
 
 Working branch `codex/overview-976-stack`. Keep the commits together while proving the [Rust ownership](overview-rust.md) and [Prism](prism-engine.md) plans. Choose review boundaries after the behaviour settles.
 
+## Current base
+
+Both frame prerequisites have landed. #4973 merged as `dc23312`, tree-identical to `ef03985`. Merge `5de3d36` resolved six duplicate-history conflicts. The resulting tree equals `c4d5a62`. The full binary diff against each corresponding base has SHA-256 `47db0e435fc79099eef08fed44daeaae4595d6fff33047a4705dfbe25df3af93`. Reproduce with `git diff --binary dc23312 5de3d36 | shasum -a 256`. The diff includes the mechanical Prism intake, generated shaders and Buck metadata. Keep those distinguishable from behaviour when cutting reviews. No new PRs yet.
+
 ## Baselines and comparisons
 
 * The stack starts at #4973 (`5288e86`) on the revised #4955 (`3a1e4d8`). The conflict in the original planning snapshot has been reconciled. Neither PR needs the optional renderer.
@@ -70,6 +74,34 @@ See [live benchmark commands](../validation/overview-performance.md). These runs
 
 * Default Rows showed five of 16 final markers even without Prism. In the signed reveal trial, the first two final markers triggered Grid. All 16 then arrived and the app went idle. The maximum active frame after first paint was 43.71 ms. Earlier always-visible 16-tile trials reached 50.73 and 88.59 ms, above the 50 ms limit.
 * The 48-tile test started with 48 live previews. At 900×600 it retained one live preview and 47 chips. Returning to 1200×800 left those chips below the threshold for promotion. The original test timed out with one final marker and stale placements. Returning to 1540×980 restored all 48 live previews, received all final markers, cleared the images and went idle. All seven checkpoints passed with a 45.39 ms maximum active frame after first paint. These are different viewport tests. The original failure remains reproducible.
+
+## Profiles and flat atlas
+
+`cb9f643` shares the profile book envelope, the level schema and Binnacle grouping rule between the HTML checker and the native document loader. The reference accepts arbitrary source field names. The native host binds the fields it can actually supply and preserves its legacy ancestry rules. All 186 membership cases matched, as did 192 signed captures and 5,830 traced atlas submissions against the retained Rust baseline.
+
+`4849442` removes the native copy of the Prism tile struct and the C per-tile conversion. Wheelhouse Rust consumes the original frame’s backing vectors directly. The C caller must pass the original frame allocation while it is alive. It still uses the public records for UI, labels and native preview composition. This path still packs a fixed buffer and copies worker jobs. The optional worker still has a 512-part limit. Wall and Globe still project pages in the native host.
+
+The signed release at `4849442` matched all 24 action traces, 192 images and 5,830 per-frame atlas submissions at `cb9f643` (228 tree, 175 world, 5,427 fourth). P95 after phase zero changed from 10.32 to 10.47 ms for tree, 10.20 to 11.44 ms for world and 10.36 to 11.61 ms for fourth. The second replay overlapped a debug build. Treat these as loaded measurements. The following preview demand fix was verified separately.
+
+`c4d5a62` fixes repeated workspace demand. A hidden or chip occurrence can precede a visible live copy. The new ordinary native diagnostic failed before the change and passed after it. Two non-live copies still request nothing. A signed debug build including the optional renderer also passed sidebar and preview diagnostics, including the final Jackstay publication. The diagnostic uses two placements copied from the real switching view. It does not drive two independent windows.
+
+To compare detail choices between two traced signed suites and check memory per process, run from wheelhouse.
+
+```sh
+python3 tools/prism-overview/compare-replays.py --atlas "$before" "$after"
+WH_MEASURE_FOOTPRINT=1 WH_PRISM_POOL=0 python3 tools/prism-overview/windows.py local/fresh
+WH_MEASURE_FOOTPRINT=1 WH_PRISM_POOL=1 python3 tools/prism-overview/windows.py local/reused
+```
+
+Four signed release runs alternated fresh, pooled, pooled, fresh. The readable and fit processes ran together and the cards process ran afterwards. Each process had 48 scripted sources. The macOS process peak includes renderer and host, with no attribution to individual GPU allocations.
+
+| View | Fresh peak MiB | Pooled peak MiB |
+|---|---:|---:|
+| Readable 1200×800 | 539.65, 551.61 | 534.11, 537.14 |
+| Fit 480×340 | 304.61, 304.42 | 315.69, 313.47 |
+| Cards 1100×750 | 515.34, 532.08 | 493.67, 504.47 |
+
+All 11,320 atlas records matched the pre-migration windows reference. Of 96 whole-window captures, 52 matched byte for byte. Every difference in the other 44 was confined to title-bar rows 4–25, consistent with active window changes. The content below that region matched in all 96. The checker still requires whole-frame equality for the single-window suites. Two runs per mode do not establish a general memory advantage.
 
 ## Open work
 
