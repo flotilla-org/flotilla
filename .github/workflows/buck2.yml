@@ -330,7 +330,11 @@ jobs:
           buck2 build //porthole:PortholeHelper
           # The script tests alone: the Rust tests' macOS job is Buck2's Rust one.
           tests=$(buck2 uquery 'kind(script_test, //wheelhouse: + //jackstay: + //luchs:)')
-          buck2 test --skip-incompatible-targets $tests
+          buck2 build --skip-incompatible-targets $tests
+          # One at a time, as wheelhouse-build.yml's steps ran them: the UI
+          # diagnostics count frames against the clock, and a test per core
+          # starved them (18 builds where a lone run makes 31).
+          buck2 test -j 1 --skip-incompatible-targets $tests
           echo "Build and test: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
 
   wheelhouse-windows:
