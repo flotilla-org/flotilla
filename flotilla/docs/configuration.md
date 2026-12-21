@@ -18,7 +18,52 @@ fleets: Tender says who may connect, and the fleet is flotilla's boundary on top
 another fleet's door is ignored, with one `debug` line naming that fleet. A charter whose
 `FleetDesignation` names another fleet, or none, is refused whole before anything is applied:
 its ManifestRoot names both fleets as its source failure, and the host reports a `Fleet`
-condition until a revision names this host's fleet.
+condition until a revision names this host's fleet. A charter whose designation names no homes
+is refused in the same way.
+
+## The fleet's homes and people
+
+The charter's `FleetDesignation` lists who reaches the fleet's front doors, by Tender instance
+fingerprint (`tender identity` prints an instance's):
+
+```yaml
+apiVersion: flotilla.work/v1
+kind: FleetDesignation
+metadata:
+  name: fleet
+spec:
+  fleet: changedirection
+  project: cd-map
+  homes: [<b0's instance fingerprint>]
+  people:
+    - name: james
+      instances: [<james's studio fingerprint>]
+    - name: robert
+      instances: [<kiwi's fingerprint>]
+```
+
+- A **home** is a fleet daemon that holds fleet state. Homes follow and call each other through
+  their front doors as hosts.
+- A **person** is a principal with a name, independent of machines. Each of their **instances** is
+  a Tender identity (one OS account on one machine) acting for them.
+
+Each home's front door is published to the homes and every person's instances, and to no one
+else in the Trusted Group. When the list changes, the door is published again to the new list:
+someone taken out loses their Binding, and is refused on their next call.
+
+On the main socket a home is a host caller, and a person's instance is that person. Their
+commands run with the full control of the fleet every listed person has, and a convoy they
+start records them as its starter. The connection's spans and each command's record show
+`james via <instance>`, the instance as the Trusted Group names it. Any other Tender caller is
+refused, naming its fingerprint. Messages to `principal:operator` wait in the fleet's person
+inbox: any connected person lists them with `flotilla message inbox`, and the first to
+acknowledge one takes it.
+
+An instance is listed once, as one home or one person's, and a person once; each instance is 64
+lowercase hex digits. `flotilla resource apply` refuses a designation that breaks either rule.
+
+Until a host holds a designation that lists homes, its door is published to the whole Trusted
+Group and every member is admitted as a host, as before (shim `undesignated-front-door`).
 
 ## Repo tracking
 
