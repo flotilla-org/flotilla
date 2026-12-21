@@ -40,7 +40,9 @@ adjust = replay('adjust', [(110, 1056, 349), (144, 1150, 58), (151, 1052, 636), 
 assert f'cluster={convoy} item=0' in adjust and 'Presentation op=18 row=2 applied=1' in adjust
 assert not route(adjust)
 # Click the marker during approach and its label once the camera settles.
-marker = replay('item', deep + [(170, 1000, 645)])
+# The older 170→172 gesture starts on a platform and ends on a marker.
+# verify-crossing.py retains that input and requires cancellation.
+marker = replay('item', deep + [(172, 1000, 645)])
 label = replay('settled', [(t+30, x, y) for t, x, y in deep] + [(226, 1000, 645)], 120)
 assert route(marker) == route(label) == descent
 target = f'group=4814543161596953905 cluster={kind} item=6175916007546398613'

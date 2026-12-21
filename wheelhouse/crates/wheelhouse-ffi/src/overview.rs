@@ -1234,8 +1234,16 @@ pub unsafe extern "C" fn wheelhouse_spatial_zoom(h: *mut WheelhouseCore, factor:
     .unwrap_or(0)
 }
 
+fn trace_pick(edge: &str, pick: SpatialPick) {
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *TRACE.get_or_init(|| std::env::var_os("WHEELHOUSE_PRISM_TRACE").is_some()) {
+        eprintln!("Spatial {edge} generation={} group={} cluster={} item={}", pick.generation, pick.group, pick.cluster, pick.item);
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_spatial_begin_pick(h: *mut WheelhouseCore, pick: SpatialPick) -> u32 {
+    trace_pick("press", pick);
     run(h, std::ptr::null_mut(), |h| {
         h.navigation.press((pick.generation != 0).then_some(pick));
         Ok(1)
@@ -1250,6 +1258,7 @@ pub unsafe extern "C" fn wheelhouse_spatial_drag(h: *mut WheelhouseCore, x: f32,
 
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_spatial_finish_pick(h: *mut WheelhouseCore, pick: SpatialPick) -> u32 {
+    trace_pick("release", pick);
     run(h, std::ptr::null_mut(), |h| Ok(u32::from(h.navigation.release((pick.generation != 0).then_some(pick))))).unwrap_or(0)
 }
 
