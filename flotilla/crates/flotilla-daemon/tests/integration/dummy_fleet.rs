@@ -2294,6 +2294,45 @@ fn resume_with(name: &str, prompt: &str) -> CommandAction {
     }
 }
 
+// Behaviour (#4795): an operator's brief to a crew in the middle of a turn is queued as the crew's
+// pending follow-up, visible on the convoy while the turn runs, and is typed into the crew once and
+// settles; the harness takes a prompt typed mid-turn when its turn ends, as Claude Code does.
+#[tokio::test(start_paused = true)]
+async fn a_brief_to_a_working_crew_waits_visibly_and_is_delivered_once() {
+    let fleet = TestDaemon::builder().change_request("merge_after_ms = 86400000\n").agent("turn_delay_ms = 60000").start().await;
+    let name = idle_coder(&fleet).await;
+    // A first brief starts a turn, and the crew's session reads working.
+    let turns = fleet.counts().turns_received;
+    let first = fleet.execute(resume_with(&name, "Operator note: carry on.")).await;
+    assert!(!matches!(first, CommandValue::Error { .. }), "{first:?}");
+    let working = |session: &ResourceObject<TerminalSession>| {
+        session.spec.role == "coder"
+            && session
+                .status
+                .as_ref()
+                .and_then(|status| status.attention.as_ref())
+                .is_some_and(|attention| attention.state == flotilla_resources::TerminalAttentionState::Working)
+    };
+    fleet.wait("the coder's session working", working).await;
+
+    let second = fleet.execute(resume_with(&name, "Operator note: and then this.")).await;
+    assert!(matches!(second, CommandValue::ConvoyBriefQueued { .. }), "{second:?}");
+    let pending = |pending: bool| {
+        convoy(&name, move |status| {
+            status.crew_work.values().flat_map(|crew| crew.get("coder")).any(|state| state.pending_follow_up.is_some() == pending)
+        })
+    };
+    fleet.wait("the brief pending on the convoy", pending(true)).await;
+
+    fleet.wait("the pending brief continued", pending(false)).await;
+    let message = fleet.wait_row("the queued brief received", "message", "", |row| {
+        row.get("body").map(serde_json::Value::to_string).is_some_and(|body| body.contains("and then this"))
+            && row.get("state").and_then(serde_json::Value::as_str) == Some("Settled")
+    });
+    message.await;
+    assert_eq!(fleet.counts().turns_received, turns + 2, "each brief was typed once: {:?}", fleet.counts());
+}
+
 // Behaviour (#4795): an operator's brief to a crew idle at its prompt, long past its last turn,
 // starts its turn: the brief is typed into the crew once, and its message settles received.
 #[tokio::test(start_paused = true)]
@@ -2329,21 +2368,7 @@ async fn a_brief_to_an_idle_crew_whose_screen_refuses_every_turn_says_why_it_wai
     let first = fleet.execute(resume("Operator note: carry on.")).await;
     assert!(matches!(first, CommandValue::ConvoyBriefQueued { .. }), "{first:?}");
 
-    // Explain names the refusals as what blocks delivery to the crew, beside the waiting brief.
-    let explain = CommandAction::QueryExplainConvoy { namespace: Some(NAMESPACE.into()), name: name.clone() };
     let refused = |text: &str| text.contains("refused") && text.contains("selector");
-    tokio::time::timeout(Duration::from_secs(60), async {
-        loop {
-            let CommandValue::ConvoyExplanation(explained) = fleet.execute(explain.clone()).await else { panic!("an explanation") };
-            if explained.crew_deliveries.iter().any(|delivery| delivery.obstruction.as_deref().is_some_and(refused)) {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    })
-    .await
-    .expect("explain names the refused turns");
-
     // Past the bound of refusals in a row, the crew's vessel needs a person, and says why.
     let needs_a_person = |set: &flotilla_protocol::result_set::ResultSet| {
         set.rows.as_convoys().is_some_and(|rows| {
@@ -2354,6 +2379,15 @@ async fn a_brief_to_an_idle_crew_whose_screen_refuses_every_turn_says_why_it_wai
         })
     };
     fleet.wait_query(flotilla_protocol::result_set::QueryId::Convoys { scope: None }, needs_a_person).await;
+
+    // Explain names the refusals as what blocks delivery to the crew, beside the waiting brief.
+    let explain = CommandAction::QueryExplainConvoy { namespace: Some(NAMESPACE.into()), name: name.clone() };
+    let CommandValue::ConvoyExplanation(explained) = fleet.execute(explain).await else { panic!("an explanation") };
+    assert!(
+        explained.crew_deliveries.iter().any(|delivery| delivery.obstruction.as_deref().is_some_and(refused)),
+        "explain names the refused turns: {:?}",
+        explained.crew_deliveries
+    );
 
     // A further resume answers why its brief waits.
     let second = fleet.execute(resume("Operator note: are you there?")).await;
