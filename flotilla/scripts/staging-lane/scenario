@@ -6,6 +6,8 @@ through ssh, as an operator would. Nothing polls: each wait is `flotilla wait`, 
 followed by a watch from its cursor, and each has a deadline. Steps:
 
 1. this daemon answers and names its local Host;
+   drydockd answers on its socket here, and a vessel is launched through one of its Docker Engine
+   instances and destroyed again;
 2. the peer's Host is replicated here, and this Host there (replication both ways);
 3. the dummy fleet is seeded once, by the seed host: the dummy catalog without its standing
    governor; each host whose crews run on itself (with a shared forge, every host) applies the
@@ -21,11 +23,13 @@ every step passed.
 """
 import argparse
 import datetime
+import http.client
 import json
 import math
 import os
 import selectors
 import shlex
+import socket
 import subprocess
 import sys
 import tempfile
@@ -33,6 +37,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from urllib.parse import quote
 
 LANE = Path.home() / "staging-lane"
 FLOTILLA = str(Path.home() / ".local/bin/flotilla")
@@ -42,6 +47,9 @@ TEMPLATE = "dummy-coder"
 CATALOG_KIND = "dummy-crews"
 ROLE_LABEL = "flotilla.work/role"
 ENV = {**os.environ, "FLOTILLA_CONTAINED_HOST_DAEMON": "1"}
+# drydockd's API socket, which drydockd.socket holds (fleet-install).
+DRYDOCK_SOCKET = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "drydock/run/drydock.sock"
+DRYDOCK_ENGINE_MODULE = "docker_engine"
 
 
 class StepFailed(Exception):
@@ -164,6 +172,37 @@ class Watch:
                     return item
 
 
+class UnixConnection(http.client.HTTPConnection):
+    def __init__(self, path, timeout):
+        super().__init__("localhost", timeout=timeout)
+        self.socket_path = path
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(str(self.socket_path))
+
+
+def drydock(method, path, deadline, body=None):
+    """One call to drydockd's API on its socket, answered by the deadline."""
+    limit = deadline - time.monotonic()
+    if limit <= 0:
+        raise StepFailed(f"drydockd {method} {path}: not by the deadline")
+    connection = UnixConnection(DRYDOCK_SOCKET, limit)
+    try:
+        payload = None if body is None else json.dumps(body).encode()
+        connection.request(method, path, body=payload, headers={"Content-Type": "application/json"} if payload else {})
+        response = connection.getresponse()
+        text = response.read().decode(errors="replace")
+    except OSError as error:
+        raise StepFailed(f"drydockd does not answer on {DRYDOCK_SOCKET}: {error}") from error
+    finally:
+        connection.close()
+    if response.status >= 300:
+        raise StepFailed(f"drydockd {method} {path}: {response.status} {text.strip()[-600:]}")
+    return json.loads(text) if text.strip() else None
+
+
 def named(name):
     return lambda item: item["metadata"]["name"] == name
 
@@ -203,6 +242,23 @@ class Scenario:
         _, out, _ = self.here.run("--version")
         self.version = out.strip()
         return f"{self.host} ({self.version})"
+
+    def drydockd(self):
+        """A vessel launched through drydockd's API, with the launch defaults of a Docker Engine
+        instance it declares, then destroyed. drydockd starts on the socket's first connection."""
+        declarations = drydock("GET", "/v1/providers", self.deadline)
+        engines = [item["provider"] for item in declarations if item.get("module") == DRYDOCK_ENGINE_MODULE]
+        if not engines:
+            raise StepFailed(f"drydockd declares no {DRYDOCK_ENGINE_MODULE} instance: "
+                             f"{', '.join(item['provider'] + ' (' + item.get('module', '?') + ')' for item in declarations) or 'none'}")
+        provider = engines[0]
+        vessel = drydock("POST", f"/v1/providers/{quote(provider, safe='')}/launch", self.deadline, {})
+        self.drydock_vessel = {"provider": vessel.get("provider"), "id": vessel.get("id"), "state": vessel.get("state")}
+        if vessel.get("provider") != provider or not vessel.get("id"):
+            raise StepFailed(f"drydockd launched on {provider} and answered {json.dumps(vessel)[:600]}")
+        drydock("DELETE", f"/v1/providers/{quote(provider, safe='')}/environments/{quote(vessel['id'], safe='')}", self.deadline)
+        self.drydock_vessel["destroyed"] = True
+        return f"vessel {vessel['id']} launched on {provider} through drydockd, then destroyed"
 
     def replication(self):
         self.peer_host = self.local_host(self.there)
@@ -362,7 +418,7 @@ class Scenario:
         passed = False
         diagnosis = None
         try:
-            for name, function in (("daemon", self.daemon), ("replication", self.replication), ("seed", self.seed),
+            for name, function in (("daemon", self.daemon), ("drydockd", self.drydockd), ("replication", self.replication), ("seed", self.seed),
                                    ("dispatch", self.dispatch), ("lands", self.lands), ("peer-replica", self.peer_replica)):
                 self.step(name, function)
             passed = True
@@ -379,6 +435,7 @@ class Scenario:
             "steps": self.steps,
             "convoy": getattr(self, "convoy", None),
             "launch": self.launch,
+            "drydock_vessel": getattr(self, "drydock_vessel", None),
             "convoy_status": getattr(self, "convoy_record", None),
             "diagnosis": diagnosis,
         }

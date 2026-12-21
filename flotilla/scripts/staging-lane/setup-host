@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Prepare this host for the staging lane: the daemon configuration a lane daemon runs with (a dummy
 # fleet, no real forge or credential), the follower's configuration (follow the channel on Forgejo
-# like any fleet host, run the scenario after each install) and the lane's own settings.
+# like any fleet host, run the scenario after each install), the lane's own settings, and drydockd's
+# configuration, this user's rootless Docker Engine as its instance (`setup-drydock`).
 # Installs nothing: run the first install afterwards, as docs/staging-lane.md says.
 #
 # Usage:
@@ -122,4 +123,5 @@ command -v systemctl >/dev/null && systemctl --user daemon-reload 2>/dev/null ||
 shared_json=""
 if [[ -n $shared ]]; then shared_json=$(printf ', "shared_forge": {"endpoint_url": "%s", "token_path": "%s"}' "$shared" "$shared_token"); fi
 printf '{"name": "%s", "peer": "%s", "seed": %s, "crews": "%s"%s}\n' "$name" "$peer" "$seed" "$crews" "$shared_json" >"$lane/lane.json"
+"$(dirname "$0")/setup-drydock" --lane "$lane/lane.json"
 echo "setup-host: $name configured (peer $peer, seed $seed, crews on $crews${shared:+, shared forge $shared}, channel ${source_dir:-on Forgejo}${owner:+, packages from $owner})"

@@ -78,6 +78,9 @@ pub struct DashboardState {
     /// Local sections, groups and refs, with their facts.
     #[serde(with = "pairs")]
     pub local: BTreeMap<EntityRef, BTreeMap<String, MetadataValue>>,
+    /// What the picker remembers (flotilla#4962).
+    #[serde(default)]
+    pub picker: crate::picker::Memory,
 }
 
 /// The least needed to draw a row with no facts.
@@ -187,6 +190,13 @@ mod tests {
                         (".position".into(), MetadataValue::Integer(12)),
                     ]),
                 )]),
+                picker: {
+                    use crate::picker::{Choices, Kind, Memory, Origin};
+                    let mut memory = Memory::default();
+                    let choices = Choices { agent: Some("claude-code:opus".into()), ..Choices::default() };
+                    memory.started(&Origin::Project("p".into()), &Kind::Workflow(Some("task".into())), Some(&choices));
+                    memory
+                },
             },
             sidebar: Some(SidebarArrangement {
                 owned: true,

@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
+import http.server
 import importlib.machinery
 import importlib.util
 import json
 from pathlib import Path
+import socketserver
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -30,6 +33,107 @@ class FakeDaemon:
         return 0, "", ""
 
 
+class FakeDrydockd(socketserver.UnixStreamServer):
+    """drydockd's API on a Unix socket: it declares `providers`, launches one vessel per call and
+    records every request."""
+
+    def __init__(self, path, providers):
+        self.providers = providers
+        self.requests = []
+        self.vessels = set()
+        super().__init__(str(path), Handler)
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def answer(self, status, body=None):
+        data = b"" if body is None else json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        self.server.requests.append(("GET", self.path))
+        self.answer(200, self.server.providers) if self.path == "/v1/providers" else self.answer(404, {"error": "not found"})
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        self.server.requests.append(("POST", self.path))
+        provider = self.path.split("/")[3]
+        vessel = f"{provider}-vessel-{len(self.server.requests)}"
+        self.server.vessels.add(vessel)
+        self.answer(200, {"id": vessel, "provider": provider, "state": {"state": "running"}, "egress": {"policy": "open"}})
+
+    def do_DELETE(self):
+        self.server.requests.append(("DELETE", self.path))
+        self.server.vessels.discard(self.path.rsplit("/", 1)[1])
+        self.answer(204)
+
+    def log_message(self, *_):
+        pass
+
+
+def engine(name):
+    return {"provider": name, "module": "docker_engine"}
+
+
+class Drydockd(unittest.TestCase):
+    """The scenario's drydockd step, run through `Scenario.run` with the convoy steps stood in for."""
+
+    def run_lane(self, providers=None, calls=0):
+        """`calls` is how many requests the run makes of drydockd, each answered in turn."""
+        with tempfile.TemporaryDirectory() as home:
+            socket_path = Path(home, "drydock.sock")
+            server = serving = None
+            if providers is not None:
+                server = FakeDrydockd(socket_path, providers)
+                serving = threading.Thread(target=lambda: [server.handle_request() for _ in range(calls)])
+                serving.start()
+            try:
+                with patch.object(scenario, "LANE", Path(home)), patch.object(scenario, "DRYDOCK_SOCKET", socket_path):
+                    run = scenario.Scenario({"name": "b3", "peer": "b5"}, "g", 60)
+                    noop = lambda: "ok"
+                    with patch.object(run, "daemon", noop), patch.object(run, "replication", noop), \
+                            patch.object(run, "seed", noop), patch.object(run, "dispatch", noop), \
+                            patch.object(run, "lands", noop), patch.object(run, "peer_replica", noop):
+                        passed = run.run()
+                    result = json.loads(next(Path(home, "results").glob("*.json")).read_text())
+            finally:
+                if server:
+                    serving.join()
+                    server.server_close()
+        return passed, result, server
+
+    def step(self, result):
+        return next(step for step in result["steps"] if step["step"] == "drydockd")
+
+    def test_lane_fails_without_drydockd(self):
+        passed, result, _ = self.run_lane()
+        self.assertFalse(passed)
+        self.assertFalse(self.step(result)["passed"])
+        self.assertIn("drydockd does not answer on", self.step(result)["detail"])
+        self.assertNotIn("replication", [step["step"] for step in result["steps"]])
+
+    def test_lane_fails_when_drydockd_declares_no_docker_engine(self):
+        passed, result, server = self.run_lane([{"provider": "daytona", "module": "daytona"}], calls=1)
+        self.assertFalse(passed)
+        self.assertIn("declares no docker_engine instance: daytona (daytona)", self.step(result)["detail"])
+        self.assertEqual(server.requests, [("GET", "/v1/providers")])
+
+    def test_vessel_is_launched_through_drydockd_and_destroyed(self):
+        passed, result, server = self.run_lane([{"provider": "daytona", "module": "daytona"}, engine("staging-b3-docker")], calls=3)
+        self.assertTrue(passed, result)
+        vessel = result["drydock_vessel"]
+        self.assertEqual(vessel["provider"], "staging-b3-docker")
+        self.assertTrue(vessel["destroyed"])
+        self.assertEqual(server.requests, [
+            ("GET", "/v1/providers"),
+            ("POST", "/v1/providers/staging-b3-docker/launch"),
+            ("DELETE", f"/v1/providers/staging-b3-docker/environments/{vessel['id']}"),
+        ])
+        self.assertEqual(server.vessels, set())
+
+
 class FailedRun(unittest.TestCase):
     def run_failing(self):
         here = FakeDaemon()
@@ -41,7 +145,8 @@ class FailedRun(unittest.TestCase):
             def lands():
                 run.launch = "launch-1"
                 raise scenario.StepFailed("dummy crew stalled")
-            with patch.object(run, 'daemon', lambda: "b5"), patch.object(run, 'replication', lambda: "r"), \
+            with patch.object(run, 'daemon', lambda: "b5"), patch.object(run, 'drydockd', lambda: "v"), \
+                    patch.object(run, 'replication', lambda: "r"), \
                     patch.object(run, 'seed', lambda: "s"), patch.object(run, 'dispatch', lambda: "d"), \
                     patch.object(run, 'lands', lands):
                 passed = run.run()
@@ -67,7 +172,8 @@ class FailedRun(unittest.TestCase):
             def dispatch():
                 run.launch = "launch-1"
                 return "ok"
-            with patch.object(run, 'daemon', noop), patch.object(run, 'replication', noop), patch.object(run, 'seed', noop), \
+            with patch.object(run, 'daemon', noop), patch.object(run, 'drydockd', noop), \
+                    patch.object(run, 'replication', noop), patch.object(run, 'seed', noop), \
                     patch.object(run, 'dispatch', dispatch), patch.object(run, 'lands', noop), patch.object(run, 'peer_replica', noop):
                 self.assertTrue(run.run())
         self.assertEqual(here.calls, [])

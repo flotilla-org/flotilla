@@ -5,6 +5,7 @@ pub mod admission_actions;
 pub mod agent_draw;
 pub mod convoy_admission;
 pub mod convoy_ensure;
+pub mod convoy_title;
 pub mod dispatch_missions;
 pub mod homes;
 pub mod image_build;

@@ -12,7 +12,8 @@ use crate::{Address, Kind};
 /// - usage account: `usage-<sha256 prefix of provider and account>`;
 /// - project, convoy and host: their name;
 /// - checkout: its name, which reads its latest launch (`<name>#<n>`);
-/// - agent session: its id, the name of its AgentSession record.
+/// - agent session: its id, the name of its AgentSession record;
+/// - message: its address, the name the engine's Message record carries (#5002).
 ///
 /// A standing convoy's address names its role while its record is `convoy-<uuid>` or
 /// `ensure-<hash>`, so a convoy address needs the role-and-project lookup
@@ -26,7 +27,7 @@ use crate::{Address, Kind};
 /// convoy today.
 pub fn record_name(address: &Address) -> Option<String> {
     match address.kind() {
-        Kind::ChangeRequest | Kind::Issue => Some(address.as_str().to_owned()),
+        Kind::ChangeRequest | Kind::Issue | Kind::Message => Some(address.as_str().to_owned()),
         Kind::Artifact => {
             let convoy = address.get(Kind::Convoy)?;
             let role = address.get(Kind::Role)?;
@@ -53,7 +54,6 @@ pub fn record_name(address: &Address) -> Option<String> {
         | Kind::Provider
         | Kind::Vessel
         | Kind::Role
-        | Kind::Message
         | Kind::Forge
         | Kind::Repo
         | Kind::Comment
@@ -111,6 +111,12 @@ mod tests {
         let host = Address::root(Kind::Host, "host-a").expect("host address");
         assert_eq!(record_name(&host).as_deref(), Some("host-a"));
         assert_eq!(record_name(&host.child(Kind::Provider, "docker").expect("provider")), None);
+        // The engine names a message by its address under its inbox.
+        let message = Address::project("flotilla")
+            .and_then(|project| project.child(Kind::Role, "operator"))
+            .and_then(|inbox| inbox.child(Kind::Message, "message-abc"))
+            .expect("message");
+        assert_eq!(record_name(&message).as_deref(), Some("project:flotilla/role:operator/message:message-abc"));
         let usage = Address::usage("Claude", " Team@Example.com ").expect("usage");
         assert_eq!(record_name(&usage), Some(legacy_usage_name("claude", "team@example.com")));
     }

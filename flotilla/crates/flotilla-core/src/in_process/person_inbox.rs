@@ -1,12 +1,22 @@
 //! The person consumer's inbox through the CLI (#3938): the messages waiting
 //! in every person role's inbox, and the acknowledgement or answer that is a
 //! person's receipt. Listing a message writes nothing.
+//!
+//! The message verbs (#5002) send, acknowledge and answer as their caller: a
+//! person as the person consumer, from the role they hold, and a crew as its
+//! own session, from its own seat or the inbox the message was addressed to.
 
+use flotilla_address::Address;
+use flotilla_crew::{crew_ops::MessageAttribution, verbs::MessageSend};
 use flotilla_daemon_api::action_events::ActionEvents;
+use flotilla_engine_messages::Taker;
 use flotilla_messaging::{Intent, IntentReference};
+use flotilla_protocol::CommandCaller;
 use flotilla_protocol::{Command, CommandAction, CommandValue, PersonInboxItem, PersonInboxResponse};
+use flotilla_resources::Convoy;
 use flotilla_resources::MessageRelation;
 use flotilla_state_machines::machines::message::{Expectation, MessageBody};
+use flotilla_state_machines::{machines::message::Message, Resource};
 
 use super::InProcessDaemon;
 use flotilla_engine_messages::view::record_name;
@@ -64,35 +74,116 @@ impl InProcessDaemon {
             }
             CommandAction::PersonAnswer { message, body, .. } => {
                 let original = primitives.acknowledge(&namespace, message).await?;
-                let original = original.spec();
                 // The person answers as the role the message was addressed to, back to its sender.
-                let references = original
-                    .references
-                    .iter()
-                    .map(|reference| {
-                        let revision = flotilla_address::Revision::new(reference.revision.clone()).map_err(|error| error.to_string())?;
-                        let mut answered = IntentReference::new(reference.address.clone(), revision);
-                        answered.subject = reference.subject;
-                        Ok(answered)
-                    })
-                    .collect::<Result<Vec<_>, String>>()?;
-                let mut reply = Intent::new(original.inbox.clone(), original.sender.clone(), MessageRelation::Supervisor, body.clone());
-                reply.references = references;
-                reply.in_reply_to = Some(message.clone());
-                reply.principal = primitives.person_holding(&namespace, &original.inbox).await?;
-                let name = flotilla_address::message_record_name(reply.inbox.as_str(), reply.sender.as_str(), &format!("answer:{message}"));
-                // One answer per message: repeating it is a no-op, and a different one is refused
-                // rather than dropped by the engine's keyed admission.
-                if let Some(sent) = primitives.find_stored(&name, &reply.inbox).await.map_err(|error| error.to_string())? {
-                    if !matches!(sent.resource.spec().body.value(), MessageBody::Text(text) if *text == reply.body) {
-                        return Err(format!("message `{message}` was already answered as `{name}`; one answer per message"));
-                    }
-                    return Ok(CommandValue::Ok);
-                }
-                self.publish_message(&namespace, &name, &reply).await?;
-                Ok(CommandValue::Ok)
+                let principal = primitives.person_holding(&namespace, &original.spec().inbox).await?;
+                self.reply(&namespace, &original, message, body, principal).await.map(|_| CommandValue::Ok)
             }
             _ => Err("a person action selected the wrong handler".into()),
         }
+    }
+}
+
+impl InProcessDaemon {
+    /// The namespace a message verb acts in for `caller`: a crew's own, else this host's.
+    async fn message_namespace(&self, caller: &CommandCaller) -> String {
+        match &caller.crew {
+            Some(crew) => crew.namespace.clone(),
+            None => self.provisioning_namespace().await,
+        }
+    }
+
+    /// Who `caller` takes a message as: a crew as its own session, anyone else as the person.
+    fn taker(caller: &CommandCaller) -> Taker {
+        match &caller.crew {
+            Some(crew) => Taker::Crew { session: crew.crew_id.clone() },
+            None => Taker::Person,
+        }
+    }
+
+    /// `message.send` (#5002): `send`'s text to the crew member of its convoy in `namespace` that
+    /// its vessel and role select, from `caller`: a crew from its own seat, anyone else from the
+    /// role they hold in the convoy's project. Named from its invocation. The message's address.
+    pub async fn message_send(&self, caller: &CommandCaller, namespace: &str, send: &MessageSend) -> Result<Address, String> {
+        let sender = match &caller.crew {
+            Some(crew) => {
+                let own = self
+                    .resource_reads()
+                    .keyed::<Convoy>()
+                    .get(&crew.namespace, &crew.convoy)
+                    .await
+                    .map_err(|error| format!("the sending crew's convoy `{}` is not read here: {error}", crew.convoy))?;
+                MessageAttribution::seat(&own.spec.project_ref, &crew.convoy, &crew.role)
+            }
+            None => MessageAttribution::operator(Some(&caller.principal_ref)),
+        };
+        let attribution = MessageAttribution { invocation: Some(send.invocation.clone()), ..sender };
+        let target = (send.vessel.as_deref(), send.role.as_deref());
+        self.crew.send_message(namespace, &send.convoy, &send.text, target, attribution, send.expects_reply).await
+    }
+
+    /// `message.acknowledge` (#5002): `caller`'s receipt of `message`, which must be addressed to
+    /// an inbox the caller holds: a person role's for a person, the crew's seat or the standing
+    /// role it holds for a crew.
+    pub async fn message_acknowledge(&self, caller: &CommandCaller, message: &Address) -> Result<(), String> {
+        let namespace = self.message_namespace(caller).await;
+        self.message_primitives().acknowledge_as(&namespace, message, &Self::taker(caller)).await.map(drop)
+    }
+
+    /// `message.answer` (#5002): `caller`'s receipt of `message`, then `text` as its reply, sent
+    /// from the inbox it was addressed to back to its sender. One answer per message: repeating it
+    /// is a no-op, and a different one is refused. The reply's address.
+    pub async fn message_answer(&self, caller: &CommandCaller, message: &Address, text: &str) -> Result<Address, String> {
+        if text.trim().is_empty() {
+            return Err("an answer needs text".into());
+        }
+        let namespace = self.message_namespace(caller).await;
+        let primitives = self.message_primitives();
+        let original = primitives.acknowledge_as(&namespace, message, &Self::taker(caller)).await?;
+        let principal = match &caller.crew {
+            Some(_) => None,
+            None => primitives.person_holding(&namespace, &original.spec().inbox).await?,
+        };
+        self.reply(&namespace, &original, message.name(), text, principal).await
+    }
+
+    /// Sends `body` as the one answer to `original`, whose record name is `message`: from the
+    /// inbox it was addressed to, back to its sender, with its references, and as `principal`
+    /// when a person answers. The reply's address.
+    async fn reply(
+        &self,
+        namespace: &str,
+        original: &Resource<Message>,
+        message: &str,
+        body: &str,
+        principal: Option<String>,
+    ) -> Result<Address, String> {
+        let primitives = self.message_primitives();
+        let original = original.spec();
+        let references = original
+            .references
+            .iter()
+            .map(|reference| {
+                let revision = flotilla_address::Revision::new(reference.revision.clone()).map_err(|error| error.to_string())?;
+                let mut answered = IntentReference::new(reference.address.clone(), revision);
+                answered.subject = reference.subject;
+                Ok(answered)
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let mut reply = Intent::new(original.inbox.clone(), original.sender.clone(), MessageRelation::Supervisor, body.to_owned());
+        reply.references = references;
+        reply.in_reply_to = Some(message.to_owned());
+        reply.principal = principal;
+        let name = flotilla_address::message_record_name(reply.inbox.as_str(), reply.sender.as_str(), &format!("answer:{message}"));
+        let address = Address::message(&reply.inbox, &name).map_err(|error| error.to_string())?;
+        // One answer per message: repeating it is a no-op, and a different one is refused
+        // rather than dropped by the engine's keyed admission.
+        if let Some(sent) = primitives.find_stored(&name, &reply.inbox).await.map_err(|error| error.to_string())? {
+            if !matches!(sent.resource.spec().body.value(), MessageBody::Text(text) if *text == reply.body) {
+                return Err(format!("message `{message}` was already answered as `{name}`; one answer per message"));
+            }
+            return Ok(address);
+        }
+        self.publish_message(namespace, &name, &reply).await?;
+        Ok(address)
     }
 }

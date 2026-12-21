@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use flotilla_core::{in_process::InProcessDaemon, owner_calls::Called};
-use flotilla_crew::verbs::ConvoyCommands;
+use flotilla_crew::verbs::{ConvoyCommands, MessageCall};
 use flotilla_protocol::{
     call::CommandCall,
     verbs::{Invocation, Invoked},
@@ -60,6 +60,26 @@ impl ConvoyCommands for RoutedCommands {
             artifacts: reads.queried(),
             bodies: self.daemon.artifact_bodies().await,
         })
+    }
+
+    /// A message verb, run here as the caller (#5002).
+    async fn message(&self, caller: &CommandCaller, call: MessageCall) -> Result<serde_json::Value, String> {
+        match call {
+            MessageCall::Send(send) => {
+                let namespace = match &send.namespace {
+                    Some(namespace) => namespace.clone(),
+                    None => self.daemon.provisioning_namespace().await,
+                };
+                let message = self.daemon.message_send(caller, &namespace, &send).await?;
+                Ok(flotilla_crew::verbs::sent(&message))
+            }
+            MessageCall::Acknowledge { message } => {
+                self.daemon.message_acknowledge(caller, &message).await.map(|()| serde_json::Value::Null)
+            }
+            MessageCall::Answer { message, text } => {
+                self.daemon.message_answer(caller, &message, &text).await.map(|reply| flotilla_crew::verbs::answered(&reply))
+            }
+        }
     }
 }
 

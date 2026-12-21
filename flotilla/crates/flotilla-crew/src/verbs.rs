@@ -14,6 +14,9 @@
 //! stalled seat (`convoy.supervise`) and reads its project (`project.explain`,
 //! `project.dispatch_board`, `project.dispatch_queue`, `project.fleet`, `project.stalls`). Each
 //! answers with the command's value, as JSON, so a client prints it as it printed the command's.
+//!
+//! The message verbs (`message.send`, `message.acknowledge`, `message.answer`, #5002) send and
+//! take messages as their caller, a crew as itself.
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -25,8 +28,10 @@ use serde_json::Value;
 flotilla_verbs::baked!();
 
 mod crew;
+mod message;
 mod wait;
 
+pub use message::{answered, sent, MessageCall, MessageSend};
 pub use wait::{WaitReads, DEFAULT_WAIT, LONGEST_WAIT};
 
 /// Runs a convoy's command as a caller at the convoy's home, where the verb runs.
@@ -46,6 +51,12 @@ pub trait ConvoyCommands: Send + Sync {
     /// The convoys, their artifacts and the artifacts' bodies, read here, for `convoy.wait`.
     async fn wait_reads(&self) -> Result<WaitReads, String> {
         Err("no convoys are read here".into())
+    }
+
+    /// What a message verb came to, run as `caller` here (#5002): its answer, or its refusal.
+    async fn message(&self, caller: &CommandCaller, call: MessageCall) -> Result<Value, String> {
+        let _ = (caller, call);
+        Err("no messages are served here".into())
     }
 }
 
@@ -92,7 +103,8 @@ pub fn register_verbs(registry: &mut VerbRegistry, commands: Arc<dyn ConvoyComma
     registry.register(ResumeConvoy { commands: Arc::clone(&commands) })?;
     registry.register(StartConvoy { commands: Arc::clone(&commands) })?;
     registry.register(wait::WaitConvoys { commands: Arc::clone(&commands) })?;
-    crew::register(registry, commands)?;
+    crew::register(registry, Arc::clone(&commands))?;
+    message::register(registry, commands)?;
     registry.present(flotilla_verbs::presentations(VERBS))
 }
 
@@ -189,6 +201,11 @@ struct Start {
     account: Option<String>,
     /// Features added to the model draw, comma-separated.
     features: Option<String>,
+    /// What people call the convoy; without one, the brief cut short (#4962).
+    title: Option<String>,
+    /// Which session shapes the draw keeps; without one, the dispatch weights' default.
+    #[param(options("cli", "agent-view", "any"))]
+    surface: Option<String>,
     /// The whole start, as the command's intent (#4967): its issues, change request, branch,
     /// inputs and the rest the parameters above do not say. The parameters given above replace
     /// its fields; its project is the subject and its key the invocation.
@@ -254,6 +271,12 @@ impl Start {
         }
         if self.features.is_some() {
             intent.features = entries(&self.features).map(str::to_owned).collect();
+        }
+        if let Some(title) = given(&self.title) {
+            intent.title = Some(title);
+        }
+        if let Some(surface) = given(&self.surface) {
+            intent.surface = Some(surface);
         }
         Ok(intent)
     }
@@ -386,5 +409,32 @@ mod tests {
         assert!(matches!(answer(Err("the daemon stopped".into())), Err(Failure::Failed(_))));
         let abandoned = CommandValue::ConvoyAbandoned { name: "fix".into() };
         assert_eq!(answer(Ok(abandoned.clone())), Ok(abandoned));
+    }
+
+    fn start(title: Option<&str>, surface: Option<&str>) -> Start {
+        Start {
+            brief: "Talk over the picker".into(),
+            name: None,
+            workflow: None,
+            agent: None,
+            needs: None,
+            placement: None,
+            promises: None,
+            account: None,
+            features: None,
+            title: title.map(Into::into),
+            surface: surface.map(Into::into),
+            intent: None,
+        }
+    }
+
+    // Behaviour: a start's title and surface reach the intent as given; blank ones are left out,
+    // so admission's own defaults apply (#4962).
+    #[test]
+    fn a_starts_title_and_surface_reach_its_intent() {
+        let given = start(Some("Picker chat"), Some("agent-view")).intent("flotilla", "inv-1").expect("an intent");
+        assert_eq!((given.title.as_deref(), given.surface.as_deref()), (Some("Picker chat"), Some("agent-view")));
+        let blank = start(Some("  "), Some("")).intent("flotilla", "inv-2").expect("an intent");
+        assert_eq!((blank.title, blank.surface), (None, None));
     }
 }

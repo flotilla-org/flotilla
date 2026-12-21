@@ -7,6 +7,8 @@
 //! - `project`: the project its convoy works in.
 //! - `supervised`: a convoy or project of the project it currently supervises, as stall
 //!   supervision of that project is routed to its seat ([`supervised_project`]).
+//! - `inbox`: a message addressed to an inbox its session holds here, its seat or the standing
+//!   role it holds, as role routing reads them (#5002).
 //!
 //! A refusal names why, and the route answers `403 unauthorized` naming the subject. A call
 //! forwarded by another host is checked at the host the crew called, which reads the same
@@ -60,6 +62,7 @@ impl Subjects<'_> {
                 self.convoy_allows(grants, &convoy).await
             }
             Kind::Project => self.project_allows(grants, subject.name()).await,
+            Kind::Message => self.message_allows(grants, subject).await,
             kind => Err(format!("a crew reaches no {kind} subject")),
         }
     }
@@ -80,6 +83,7 @@ impl Subjects<'_> {
                     Some(_) => "foreign project",
                     None => "not the project's current supervisor",
                 },
+                CrewGrant::Inbox => continue,
             };
             reasons.push(reason);
         }
@@ -97,11 +101,25 @@ impl Subjects<'_> {
                     Some(_) => "not this crew's project",
                     None => "not the project's current supervisor",
                 },
-                CrewGrant::Own | CrewGrant::Started => continue,
+                CrewGrant::Own | CrewGrant::Started | CrewGrant::Inbox => continue,
             };
             reasons.push(reason);
         }
         Err(refusal(grants, reasons))
+    }
+
+    /// A message is reached through `inbox` alone: it is addressed to an inbox this crew's
+    /// session holds here, its seat or the standing role it holds, as role routing reads them.
+    async fn message_allows(&self, grants: &[CrewGrant], message: &Address) -> Result<(), String> {
+        if !grants.contains(&CrewGrant::Inbox) {
+            return Err("a crew reaches a message only in its own inbox".into());
+        }
+        let inbox = message.parent().ok_or("a message is under its inbox")?;
+        let inboxes = self.daemon.message_primitives().crew_inboxes(&self.crew.namespace, &self.crew.crew_id).await?;
+        if inboxes.contains(&inbox) {
+            return Ok(());
+        }
+        Err("not addressed to this crew's seat or inbox".into())
     }
 
     /// Whether `convoy` was started by this crew's seat, or from a convoy it started, to any

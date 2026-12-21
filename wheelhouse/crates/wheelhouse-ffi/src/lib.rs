@@ -9,7 +9,10 @@ use std::{
     ffi::{c_char, CString},
     panic::{catch_unwind, AssertUnwindSafe},
     ptr,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
 };
 use wheelhouse_core::item_actions::{primary_action, ItemAction};
 use wheelhouse_core::subject_source::{subject_kind, SubjectVerb};
@@ -37,6 +40,7 @@ pub mod dock;
 pub mod documents;
 pub mod lifecycle;
 pub mod overview;
+pub mod picker;
 pub mod rich_text;
 pub mod slots;
 pub mod stream;
@@ -158,6 +162,12 @@ pub struct WheelhouseCore {
     /// sidebar revision it was read at: an open menu asks every frame.
     level_menu: Vec<wheelhouse_core::sidebar::LevelMenuItem>,
     level_menu_at: Option<(String, u64)>,
+    /// What the last picker call lent out.
+    picker_project: String,
+    picker_choices: wheelhouse_core::picker::Choices,
+    /// Each picker start whose command failed, and why, until the picker
+    /// next asks after its start.
+    start_failures: Arc<Mutex<Vec<(WorkspaceId, String)>>>,
 }
 impl Handle for WheelhouseCore {
     const NAME: &'static str = "sidebar";
@@ -291,6 +301,9 @@ pub unsafe extern "C" fn wheelhouse_create(config_kdl: *const u8, len: usize, er
             overview_subjects: None,
             level_menu: vec![],
             level_menu_at: None,
+            picker_project: String::new(),
+            picker_choices: Default::default(),
+            start_failures: Default::default(),
         })),
         Err(message) => {
             if !error_out.is_null() {
@@ -1356,9 +1369,10 @@ pub unsafe extern "C" fn wheelhouse_copy_subject_url(h: *mut WheelhouseCore, ent
     })
     .is_some() as u32
 }
-/// Start `argv` and leave it to finish, reporting a failure on stderr, which
-/// is all a host that asked for no completion can be told.
-pub(crate) fn spawn_detached(argv: &[String]) -> Result<(), String> {
+/// Start `argv` and leave it to finish. A failure is reported on stderr and
+/// its reason (what the command said there) handed to `failed`, on the
+/// thread that waits for it.
+pub(crate) fn spawn_reporting(argv: &[String], failed: impl FnOnce(String) + Send + 'static) -> Result<(), String> {
     let (program, args) = argv.split_first().ok_or("empty command")?;
     let child = std::process::Command::new(program)
         .args(args)
@@ -1368,10 +1382,17 @@ pub(crate) fn spawn_detached(argv: &[String]) -> Result<(), String> {
         .spawn()
         .map_err(|e| format!("cannot run {program}: {e}"))?;
     let line = argv.join(" ");
-    std::thread::spawn(move || match child.wait_with_output() {
-        Ok(output) if output.status.success() => {}
-        Ok(output) => eprintln!("wheelhouse: `{line}` failed: {}", String::from_utf8_lossy(&output.stderr).trim()),
-        Err(e) => eprintln!("wheelhouse: `{line}` could not be waited on: {e}"),
+    std::thread::spawn(move || {
+        let reason = match child.wait_with_output() {
+            Ok(output) if output.status.success() => return,
+            Ok(output) => match String::from_utf8_lossy(&output.stderr).trim() {
+                "" => format!("exited with {}", output.status),
+                said => said.to_owned(),
+            },
+            Err(e) => format!("could not be waited on: {e}"),
+        };
+        eprintln!("wheelhouse: `{line}` failed: {reason}");
+        failed(reason);
     });
     Ok(())
 }

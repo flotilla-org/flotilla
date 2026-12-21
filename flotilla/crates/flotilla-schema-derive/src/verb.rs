@@ -66,7 +66,8 @@ fn verb_attrs(input: &DeriveInput) -> syn::Result<VerbAttrs> {
                     Some("started") => quote!(Started),
                     Some("project") => quote!(Project),
                     Some("supervised") => quote!(Supervised),
-                    _ => return Err(grant.error("a crew grant is own, started, project or supervised")),
+                    Some("inbox") => quote!(Inbox),
+                    _ => return Err(grant.error("a crew grant is own, started, project, supervised or inbox")),
                 };
                 crew.push(quote!(::flotilla_verbs::CrewGrant::#variant));
                 Ok(())
