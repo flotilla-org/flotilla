@@ -1,10 +1,10 @@
 @echo off
-rem Runs the checks the Windows CI jobs run (ci\windows-checks.toml): builds with
-rem `native\build wheelhouse meta`, then the tests, keeping going after a failure,
-rem and prints a summary. Exits non-zero if any check failed. Arguments pass
-rem through to ci\run-windows-checks.py, e.g.
-rem   native\check_windows --group unit
-rem   native\check_windows --skip build
+rem Runs the Windows unit checks (ci\windows-checks.toml) that //wheelhouse:windows-unit
+rem runs in CI, keeping going after a failure, and prints a summary. Exits
+rem non-zero if any check failed. The checks against the built app are Buck
+rem tests (native_checks.bzl). Arguments pass through to
+rem ci\run-windows-checks.py, e.g.
+rem   native\check_windows --skip pins
 rem   native\check_windows --list
 rem Sets up the Visual Studio C++ environment first when cl.exe is not on PATH.
 setlocal

@@ -10,7 +10,7 @@ that adding a diagnostic needs no workflow edit.
 | `ui-diagnostics.toml` | The UI diagnostics each OS runs, in order. |
 | `run-ui-diagnostics.py` | Runs the Linux or macOS list; prints the Windows names. |
 | `check-ui-diagnostics-migration.py` | One-off check that the list matches the workflow lines it replaced (#236). |
-| `windows-checks.toml` | The checks the Windows jobs in `build.yml` run, in order. |
+| `windows-checks.toml` | The Windows unit checks `//wheelhouse:windows-unit` runs, in order. |
 | `run-windows-checks.py` | Runs them, keeping going after a failure; `native\check_windows.bat` calls it. |
 | `test_pins.py`, `test_run_ui_diagnostics.py`, `test_run_windows_checks.py` | Tests for the above (`python3 ci/test_pins.py`). |
 
@@ -23,7 +23,7 @@ Cleat, Jackstay and Binnacle are directories of this tree, and the build jobs bu
 the `../cleat` and `../jackstay` beside `wheelhouse/`, so no revision needs bumping to
 move one: change the sibling directory in the same PR. `pins.toml` still names a Cleat
 and a Jackstay commit, and `pins.py` still exports them to `$GITHUB_ENV` as `CLEAT_REV`
-and `JACKSTAY_REV`, but no step of `wheelhouse-build.yml` reads those variables, so they
+and `JACKSTAY_REV`, but no workflow step reads those variables, so they
 do not select what is built. Cargo takes `binnacle-core`, `binnacle-ffi` and
 `binnacle-memory` (with the `binnacle-described*`, `binnacle-format` and
 `binnacle-testkit` crates) from `binnacle/` as path dependencies. Tool versions (Zig,
@@ -77,38 +77,33 @@ macOS) are their own Buck tests in `native_checks.bzl`.
 
 ## Windows checks
 
-`windows-checks.toml` lists what the Windows jobs run, once, and both CI and
-local runs read it, so the two cannot drift apart:
+`windows-checks.toml` lists the Windows unit checks, which need no build,
+once, and both CI and local runs read it, so the two cannot drift apart:
 
 ```bat
 native\check_windows                                 :: everything, locally
-python ci/run-windows-checks.py --group unit         :: the daily-driver job's Windows leg
-call native\check_windows.bat --group native         :: the native job's Windows leg
+python ci/run-windows-checks.py --group unit         :: what //wheelhouse:windows-unit runs
 ```
 
-The "native" group builds with `native\build.bat wheelhouse`, then runs the
-Jackstay check, which Buck can't build for Windows yet. The other checks
-against the built app (generated sources, the UI diagnostics, ConPTY
-packaging, ingress and the other harnesses) are Buck tests in
-`native_checks.bzl`, run against `//wheelhouse:wheelhouse-windows`. The "unit"
-group runs the Python unit checks, which need no build. The runner keeps
+The checks against the built app (generated sources, the UI diagnostics,
+ConPTY packaging, ingress, Jackstay and the other harnesses) are Buck tests
+in `native_checks.bzl`, run against `//wheelhouse:wheelhouse-windows`
+(`buck2 test //wheelhouse:` on Windows). The runner keeps
 going after a failure, skips a check whose `needs` failed, prints a summary
 and exits 1 if anything failed. In GitHub Actions it folds each check's
 output into a log group and annotates failures. `--skip`, `--only` and
 `--list` choose and print checks.
 
-To add a Windows check, add an entry where it should run:
+To add a Windows unit check, add an entry where it should run:
 
 ```toml
 [[check]]
-name = "table-startup"
-group = "native"
-run = ["python", "tools/test-table-startup.py"]
-env = { WHEELHOUSE_TEST_BINARY = "build/wheelhouse" }
-needs = ["build"]
+name = "pins"
+group = "unit"
+run = ["python", "ci/test_pins.py"]
 ```
 
+A check against the built app is a Buck test in `native_checks.bzl` instead.
 See the header of `windows-checks.toml` for the keys. `test_run_windows_checks.py`
-checks that each group runs once on Windows, from a `build.yml` step or a
-Windows-only Buck target (the unit group: `//wheelhouse:windows-unit` in
-`checks.bzl`), and that no other `build.yml` step runs a listed script there.
+checks that each group runs once on Windows, from one Windows-only Buck target
+(`//wheelhouse:windows-unit` in `checks.bzl`).

@@ -2,14 +2,14 @@
 """Run the Windows CI checks in ci/windows-checks.toml.
 
     native\\check_windows                          # every check (sets up MSVC first)
-    python ci/run-windows-checks.py --group unit  # the daily-driver job's checks
-    python ci/run-windows-checks.py --skip build  # the rest, against an existing build
+    python ci/run-windows-checks.py --group unit  # what //wheelhouse:windows-unit runs
+    python ci/run-windows-checks.py --skip pins   # all but one
     python ci/run-windows-checks.py --list        # print the checks without running them
 
 Runs each selected check in file order from the repository root and keeps
 going after a failure. A check whose `needs` did not pass is skipped with the
 reason. Prints a summary and
-exits 1 if any check failed. build.yml's Windows jobs run the same list.
+exits 1 if any check failed.
 Standard library only (3.11+, for tomllib).
 """
 
@@ -26,7 +26,9 @@ import tomllib
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DEFAULT_LIST = ROOT / "ci" / "windows-checks.toml"
 FORMAT = 1
-GROUPS = ("unit", "native")
+# The checks against the built app, once the "native" group, are Buck tests
+# (native_checks.bzl).
+GROUPS = ("unit",)
 NAME = re.compile(r"[a-z][a-z0-9-]*")
 ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 KEYS = {"name", "group", "run", "env", "needs"}

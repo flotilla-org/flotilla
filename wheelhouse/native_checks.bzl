@@ -1,5 +1,6 @@
-"""Wheelhouse's native app checks under Buck2 (#5004): what wheelhouse-build.yml's
-native job ran against the app native/build.sh built, now against Buck's app.
+"""Wheelhouse's native app checks under Buck2 (#5004): what the native job of the
+former wheelhouse-build.yml ran against the app native/build.sh and build.bat
+built, now against Buck's app.
 
 targets.bzl's `targets()` calls `native_checks()`.
 
@@ -46,7 +47,8 @@ def _puts(pairs):
 
 def native_checks(build):
     """`build`: what targets.bzl builds the app with (stage, headers,
-    c_flags, linux_includes, linux_link, macos_link, windows_app_files)."""
+    c_flags, linux_includes, linux_link, macos_link, windows_link,
+    windows_app_files)."""
 
     # --- what the tests run ---------------------------------------------------
     native.genrule(
@@ -147,30 +149,41 @@ def native_checks(build):
 
     # --- Jackstay media and input --------------------------------------------------
     # Wheelhouse's consumer against Jackstay's reference source and navigation
-    # producer, over Local Endpoints. Windows still builds its own with cl
-    # (the native job's check), for want of Buck's d3d11_source and a Windows
-    # input source.
+    # producer, over Local Endpoints; on Windows also against Jackstay's
+    # d3d11_source (import, and read back on an adapter mismatch or without a
+    # renderer device).
     native.cxx_binary(
         name = "jackstay-session-harness",
         srcs = ["tools/test-jackstay-session.c"],
         headers = build.headers,
         header_namespace = "",
-        compiler_flags = build.c_flags + ["-O0", "-DBUILD_DEBUG=1"],
+        compiler_flags = build.c_flags + select({
+            "DEFAULT": ["-O0", "-DBUILD_DEBUG=1"],
+            "prelude//os:windows": ["/Od", "/DBUILD_DEBUG=1"],
+        }),
         linker_flags = select({
             "prelude//os:linux": build.linux_link,
             "prelude//os:macos": build.macos_link,
+            # Rust std's libraries, for the statically linked Jackstay.
+            "prelude//os:windows": build.windows_link,
         }),
         link_style = "static_pic",
         deps = ["//jackstay:jackstay-c"],
-        compatible_with = UNIX,
+        compatible_with = UNIX + WINDOWS,
     )
+    jackstay_cmd = ["{python}", "tools/test-jackstay.py",
+                    "--consumer", "$(location :jackstay-session-harness)",
+                    "--source", "$(location //jackstay:capture-input-source)",
+                    "--navigation", "$(location //jackstay:producer-example-navigation)"]
     _run(
         "jackstay",
-        _on_display(["{python}", "tools/test-jackstay.py", "--ui-binary", APP,
-                     "--consumer", "$(location :jackstay-session-harness)",
-                     "--source", "$(location //jackstay:capture-input-source)",
-                     "--navigation", "$(location //jackstay:producer-example-navigation)"]),
-        UNIX,
+        select({
+            "DEFAULT": ["xvfb-run", "-a"] + jackstay_cmd + ["--ui-binary", APP],
+            "prelude//os:macos": jackstay_cmd + ["--ui-binary", APP],
+            "prelude//os:windows": jackstay_cmd + ["--ui-binary", APP_EXE,
+                                                   "--d3d11-source", "$(location //jackstay:d3d11-source)"],
+        }),
+        UNIX + WINDOWS,
         srcs = ["tools/test-jackstay.py", "tools/cargo_target.py"],
         env = SOFTWARE_GL,
     )

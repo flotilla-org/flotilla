@@ -76,13 +76,11 @@ terminal-glyph diagnostic fails, naming the missing family, on a host without it
 After `native\build wheelhouse meta`, `python tools/check-generated.py` fails if committed
 metagen output is stale.
 
-To run what Windows CI runs, use `native\check_windows`. It builds with `native\build
-wheelhouse meta`, then runs the checks listed in `ci/windows-checks.toml` in order. It keeps
-going after a failure, prints a pass/fail summary at the end, and exits non-zero if anything
-failed. It sets up the Visual Studio C++ environment itself if `cl.exe` is not on `PATH`.
-`--skip build` reruns the checks against an existing build, `--group unit` runs only the
-Python unit checks, and `--list` prints the checks without running them. CI runs the same list (see
-`ci/README.md`).
+Windows CI runs `buck2 test //wheelhouse:`: the checks against the built app are Buck
+tests (`native_checks.bzl`). `native\check_windows` runs the Python unit checks listed in
+`ci/windows-checks.toml` in order, as `//wheelhouse:windows-unit` does. It keeps going after
+a failure, prints a pass/fail summary at the end, and exits non-zero if anything failed.
+`--list` prints the checks without running them (see `ci/README.md`).
 
 Terminal panes on Windows need Cleat's bundled ConPTY: the inbox ConPTY drops Kitty
 graphics. `native/build.bat` runs the Cleat checkout's `tools\prepare-conpty.ps1`, which fetches

@@ -6,7 +6,9 @@ platform. On macOS/Linux the input and recovery checks also run against an
 absolute socket path, the form existing path-bound publications use.
 On Windows it also runs Jackstay's d3d11_source against the D3D11 paths
 (import, and read back on an adapter mismatch or without a renderer device).
-On Windows run this from a Visual Studio developer prompt (cl on PATH).
+Buck's //wheelhouse:jackstay passes every program built; otherwise they are
+built here with Cargo and a C compiler (on Windows, from a Visual Studio
+developer prompt, cl on PATH).
 """
 
 import argparse
@@ -295,12 +297,15 @@ parser.add_argument("--macos-service", help="also test native media with an unav
 parser.add_argument("--consumer", type=Path, help="tools/test-jackstay-session.c, built")
 parser.add_argument("--source", type=Path, help="Jackstay's capture-viewer input_source.c, built")
 parser.add_argument("--navigation", type=Path, help="jackstay-producer's navigation example, built")
+parser.add_argument("--d3d11-source", type=Path, help="Jackstay's d3d11_source example, built (Windows)")
 args = parser.parse_args()
 if args.macos_service and sys.platform != "darwin":
     parser.error("--macos-service requires macOS and a backend-macos Jackstay build")
-built = [args.consumer, args.source, args.navigation]
-if any(built) and (not all(built) or WINDOWS):
-    parser.error("--consumer, --source and --navigation go together, on macOS and Linux")
+built = [args.consumer, args.source, args.navigation] + ([args.d3d11_source] if WINDOWS else [])
+if any(built) and not all(built):
+    parser.error("--consumer, --source and --navigation go together, with --d3d11-source on Windows")
+if args.d3d11_source and not WINDOWS:
+    parser.error("--d3d11-source is for Windows")
 
 if not all(built):
     override = os.environ.get("WHEELHOUSE_JACKSTAY_TARGET_DIR")
@@ -322,7 +327,7 @@ with tempfile.TemporaryDirectory(prefix="wh-js-", dir=None if WINDOWS else "/tmp
         for mode in ("input", "recovery"):
             run(consumer, source, mode, work / mode)
     else:
-        d3d11_source = build_d3d11_source()
+        d3d11_source = args.d3d11_source.resolve() if args.d3d11_source else build_d3d11_source()
         for mode in ("d3d11-import", "d3d11-mismatch", "d3d11-readback"):
             run_d3d11(consumer, d3d11_source, mode, f"wh-js-{os.getpid()}-{mode}")
 print("All Jackstay session acceptance checks passed")

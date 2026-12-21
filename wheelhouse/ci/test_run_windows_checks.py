@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for ci/run-windows-checks.py, ci/windows-checks.toml and the
-build.yml steps that run them.
+"""Tests for ci/run-windows-checks.py, ci/windows-checks.toml and the Buck
+target that runs them.
 
 Standard library only; runs on any OS. The runner is pointed at lists of
 `python -c` checks, so nothing is built.
@@ -20,19 +20,9 @@ CI = pathlib.Path(__file__).resolve().parent
 ROOT = CI.parent
 RUNNER = CI / "run-windows-checks.py"
 CHECKED_IN = CI / "windows-checks.toml"
-# build.yml in Wheelhouse's own repository; in the monorepo tree (flotilla-org/flotilla#4791)
-# the stage-1 tool moves it to the tree's root as wheelhouse-build.yml. Its jobs
-# move to Buck targets (#5004), so it may be gone.
-BUILD_YML = next(
-    (path
-     for path in (
-         ROOT / ".github" / "workflows" / "build.yml",
-         ROOT.parent / ".github" / "workflows" / "wheelhouse-build.yml",
-     )
-     if path.is_file()),
-    None,
-)
 # The Buck targets that run a group on Windows (checks.bzl's windows-unit).
+# No workflow runs the list: wheelhouse-build.yml's Windows jobs became Buck
+# targets (#5004).
 BUCK_FILES = sorted(ROOT.glob("*.bzl"))
 
 
@@ -128,16 +118,6 @@ class Runner(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.ran(), ["uses-build"])
 
-    def test_group_selects_its_checks_in_file_order(self):
-        entries = (
-            check("a", self.logs("a"), group="native"),
-            check("b", self.logs("b"), group="unit"),
-            check("c", self.logs("c"), group="native"),
-        )
-        result = self.run_list(*entries, args=["--group", "native"])
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(self.ran(), ["a", "c"])
-
     def test_env_applies_to_its_check_only(self):
         probe = f"import os; open({str(self.log)!r}, 'a').write(os.environ.get('WINDOWS_CHECK_PROBE', '-') + chr(10))"
         result = self.run_list(
@@ -193,40 +173,17 @@ class CheckedInList(unittest.TestCase):
 
     def test_ci_runs_each_group_on_windows_once(self):
         # CI runs the list itself, so the list and the jobs cannot drift apart:
-        # a Windows step of build.yml, or a Windows-only Buck target.
-        steps = re.split(r"\n      - ", BUILD_YML.read_text(encoding="utf-8")) if BUILD_YML else []
+        # one Windows-only Buck target per group.
+        groups = load_runner().GROUPS
         targets = [target for path in BUCK_FILES
                    for target in re.split(r"\n    \w[\w.]*\(\n", path.read_text(encoding="utf-8"))]
-        for group, command in (
-            ("unit", "python ci/run-windows-checks.py --group unit"),
-            ("native", r"call native\check_windows.bat --group native"),
-        ):
+        self.assertEqual(sorted({entry["group"] for entry in self.checks}), sorted(groups))
+        for group in groups:
             with self.subTest(group=group):
-                matching = [step for step in steps if command in step]
-                for step in matching:
-                    self.assertIn("if: runner.os == 'Windows'", step)
                 buck = [target for target in targets if f'"--group", "{group}"' in target]
                 for target in buck:
                     self.assertIn('target_compatible_with = ["prelude//os:windows"]', target)
-                self.assertEqual(len(matching) + len(buck), 1,
-                                 f"no single build.yml step or Buck target runs the {group} group")
-
-    def test_build_yml_runs_no_listed_script_on_windows_besides(self):
-        # A listed script's other build.yml steps must not run on Windows;
-        # there it would run twice, and the two could diverge.
-        if BUILD_YML is None:
-            self.skipTest("no build.yml")
-        workflow = BUILD_YML.read_text(encoding="utf-8")
-        scripts = {word for entry in self.checks for word in entry["run"] if re.search(r"\.(py|ps1|bat)$", word)}
-        not_windows = ("if: runner.os != 'Windows'", "if: runner.os == 'Linux'", "if: runner.os == 'macOS'")
-        for step in re.split(r"\n      - ", workflow):
-            if "run-windows-checks.py" in step or "check_windows.bat" in step:
-                continue
-            for script in scripts:
-                if script in step or script.replace("/", "\\") in step:
-                    with self.subTest(script=script):
-                        self.assertTrue(any(condition in step for condition in not_windows),
-                                        f"this build.yml step runs {script} on Windows too:\n{step}")
+                self.assertEqual(len(buck), 1, f"no single Buck target runs the {group} group")
 
 
 if __name__ == "__main__":

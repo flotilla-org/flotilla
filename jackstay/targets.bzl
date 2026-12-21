@@ -194,7 +194,30 @@ def targets():
         macos_link = ["-framework", "AppKit", "-lobjc", "-framework", "QuartzCore"],
     )
     _c_program(name = "cpu-setup-smoke", srcs = ["tests/cpu_setup_smoke.c"], defines = ["_POSIX_C_SOURCE=200809L", "_DARWIN_C_SOURCE"])
-    _c_program(name = "capture-input-source", srcs = ["src/input_source.c"], defines = ["_DARWIN_C_SOURCE"])
+    # The input source on Windows too, for Wheelhouse's Jackstay acceptance
+    # test there (abi-zig-windows-input-source compiles it for Windows).
+    native.cxx_binary(
+        name = "capture-input-source",
+        srcs = [VIEWER_DIR + "src/input_source.c"],
+        headers = _viewer_headers(),
+        header_namespace = "",
+        compiler_flags = select({
+            "DEFAULT": C_FLAGS + WARNINGS + ["-D_DARWIN_C_SOURCE"],
+            "prelude//os:windows": ["/std:c11", "/W4", "/WX"],
+        }),
+        linker_flags = select({
+            "DEFAULT": [],
+            # Rust std's native libraries, as for capture-viewer-d3d11.
+            "prelude//os:windows": ["kernel32.lib", "ntdll.lib", "userenv.lib", "ws2_32.lib", "dbghelp.lib"],
+        }),
+        link_style = "static_pic",
+        deps = [":jackstay-c"] + select({
+            "DEFAULT": [":native-libs"],
+            "prelude//os:windows": [],
+        }),
+        compatible_with = UNIX + ["prelude//os:windows"],
+        visibility = ["PUBLIC"],
+    )
     _c_program(name = "handshake-source-fixture", srcs = ["tests/handshake_source.c"])
     _c_program(name = "audio-contract", srcs = ["tests/audio.c", "src/viewer_audio.c"], sdl = True)
     _c_program(name = "audio-source-fixture", srcs = ["tests/audio_source.c"], defines = ["_DARWIN_C_SOURCE"])
@@ -313,6 +336,8 @@ def targets():
         edition = "2024",
         deps = [":jackstay", "//third-party:windows"],
         target_compatible_with = ["prelude//os:windows"],
+        # Wheelhouse's Jackstay acceptance test serves its D3D11 modes from it.
+        visibility = ["PUBLIC"],
     )
 
     # The workflow's `smoke-viewer.ps1 -Frames 30`, on the runner's default

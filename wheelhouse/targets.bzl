@@ -485,5 +485,6 @@ def targets():
         linux_includes = LINUX_SYSTEM_INCLUDES,
         linux_link = linux_link + LINUX_LIBS,
         macos_link = MACOS_LINK_FLAGS,
+        windows_link = MSVC_LINK_FLAGS,
         windows_app_files = WINDOWS_APP_FILES,
     ))
