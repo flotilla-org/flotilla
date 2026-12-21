@@ -1341,6 +1341,7 @@ fn format_person_inbox_human(inbox: &flotilla_protocol::PersonInboxResponse) -> 
 
 /// Format a `CommandValue` as a short human-readable string.
 pub(crate) fn format_command_result(result: &flotilla_protocol::commands::CommandValue) -> String {
+    use crate::frontend::session_log;
     use flotilla_protocol::commands::CommandValue;
     match result {
         CommandValue::Ok => "ok".to_string(),
@@ -1486,10 +1487,8 @@ pub(crate) fn format_command_result(result: &flotilla_protocol::commands::Comman
         CommandValue::CrewList(crew) => format_crew_list_human(crew),
         CommandValue::PersonInbox(inbox) => format_person_inbox_human(inbox),
         CommandValue::DaemonLogs { lines } => lines.join("\n"),
-        CommandValue::SessionLogs { streams } => crate::frontend::session_log::listing(streams),
-        CommandValue::SessionLog(page) => {
-            format!("{}{}", crate::frontend::session_log::text(page), crate::frontend::session_log::next(page))
-        }
+        CommandValue::SessionLogs { streams } => session_log::listing(streams),
+        CommandValue::SessionLog(page) => format!("{}{}", session_log::text(page), session_log::next(page)),
         CommandValue::ProjectExplanation(explanation) => serde_json::to_string_pretty(explanation).expect("serialize project explanation"),
         CommandValue::ConvoyExplanation(explanation) => format_convoy_explanation_human(explanation),
         CommandValue::ResourceRead(response) => {

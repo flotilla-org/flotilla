@@ -92,7 +92,7 @@ pub async fn read_page(store: &dyn ObjectStore, key: &StreamKey, from: Cursor, m
     let mut parts: Vec<Part> = Vec::new();
     let (mut read, mut next) = (0, from);
     let mut pending = chunks.range(from..).peekable();
-    while let Some((&at, location)) = pending.next() {
+    for (&at, location) in pending.by_ref() {
         let (header, body) = fetch(store, location).await?;
         // A chunk follows the last one read in its generation, or opens the next generation; the
         // first read is at the cursor, or opens the generation after the cursor's.
