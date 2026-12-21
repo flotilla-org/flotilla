@@ -183,7 +183,10 @@ impl<'a> RequestDispatcher<'a> {
     /// The record names of the convoys of the calling crew's project, which its artifact reads
     /// are limited to; no other project's artifact is readable by a crew until principals exist
     /// (#3457). An artifact whose convoy record is gone is in no project.
-    async fn crew_project_convoys(&self, caller: &flotilla_protocol::CallerCrew) -> Result<std::collections::BTreeSet<String>, DispatcherError> {
+    async fn crew_project_convoys(
+        &self,
+        caller: &flotilla_protocol::CallerCrew,
+    ) -> Result<std::collections::BTreeSet<String>, DispatcherError> {
         let convoys = self.daemon.resource_reads().listed::<Convoy>().listed(&caller.namespace).await.map_err(|error| error.to_string())?;
         let project = convoys
             .iter()
@@ -294,15 +297,21 @@ impl<'a> RequestDispatcher<'a> {
             let stores = self.daemon.config_store().load_daemon_config()?.blob_stores;
             let artifact = service.artifact_for_reference(&reference).await?;
             if let Some(caller) = self.caller.crew.as_ref() {
-                // A crew reads an artifact of its own project, named by its address.
+                // A crew reads an artifact of its own project, named by its address or by the
+                // digest of the body of one.
                 let outside = || {
-                    DispatcherError::new(
-                        DispatcherErrorClass::Forbidden,
-                        format!("artifact `{reference}` is outside this crew's project"),
-                    )
+                    DispatcherError::new(DispatcherErrorClass::Forbidden, format!("artifact `{reference}` is outside this crew's project"))
                 };
-                let artifact = artifact.as_ref().ok_or_else(outside)?;
-                if !self.crew_project_convoys(caller).await?.contains(&artifact.spec.convoy) {
+                let project = self.crew_project_convoys(caller).await?;
+                let inside = match artifact.as_ref() {
+                    Some(artifact) => project.contains(&artifact.spec.convoy),
+                    None => service
+                        .list(None, None, None)
+                        .await?
+                        .iter()
+                        .any(|item| item.spec.digest == reference && project.contains(&item.spec.convoy)),
+                };
+                if !inside {
                     return Err(outside());
                 }
             }

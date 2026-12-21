@@ -493,7 +493,8 @@ async fn a_crew_reads_its_projects_artifacts_and_no_other_projects() {
     std::fs::write(&evidence, body).expect("evidence");
     let put = |seat: &Seat| crew_verbs::artifact_put(seat, "review-round", "round-1", &Default::default(), "text/markdown", &evidence);
     let answer = |invoked| crew_verbs::response(invoked);
-    let Response::ArtifactPut { address, .. } = answer(call(&fixture.guest, &own, &put(&seat(OWN.convoy, "flotilla")).unwrap()).await.unwrap()).unwrap()
+    let Response::ArtifactPut { address, .. } =
+        answer(call(&fixture.guest, &own, &put(&seat(OWN.convoy, "flotilla")).unwrap()).await.unwrap()).unwrap()
     else {
         panic!("a put answers its address")
     };
@@ -501,7 +502,9 @@ async fn a_crew_reads_its_projects_artifacts_and_no_other_projects() {
     // The crew of another convoy of the project lists it, and gets identical bytes.
     let second_seat = seat(SECOND.convoy, "flotilla");
     let list = crew_verbs::project_artifacts(&second_seat, Some("flotilla"), None, Some("review-round"), None).unwrap();
-    let Response::ArtifactList { items } = answer(call(&fixture.guest, &second, &list).await.unwrap()).unwrap() else { panic!("a listing") };
+    let Response::ArtifactList { items } = answer(call(&fixture.guest, &second, &list).await.unwrap()).unwrap() else {
+        panic!("a listing")
+    };
     assert_eq!(items.len(), 1, "{items:?}");
     assert_eq!(format!("artifact/{}", items[0]["metadata"]["name"].as_str().unwrap()), address);
     let fetched = fixture._home.path().join("fetched.md");
@@ -527,7 +530,9 @@ async fn a_crew_reads_its_projects_artifacts_and_no_other_projects() {
     // this one's, and cannot name this project.
     let foreign_seat = seat(FOREIGN.convoy, "other");
     let list = crew_verbs::project_artifacts(&foreign_seat, Some("other"), None, None, None).unwrap();
-    let Response::ArtifactList { items } = answer(call(&fixture.guest, &foreign, &list).await.unwrap()).unwrap() else { panic!("a listing") };
+    let Response::ArtifactList { items } = answer(call(&fixture.guest, &foreign, &list).await.unwrap()).unwrap() else {
+        panic!("a listing")
+    };
     assert!(items.is_empty(), "{items:?}");
     let named = crew_verbs::project_artifacts(&foreign_seat, Some("flotilla"), None, None, None).unwrap();
     let refused = call(&fixture.guest, &foreign, &named).await.expect_err("another project's listing is refused");

@@ -208,11 +208,7 @@ pub fn project_artifacts(
     kind: Option<&str>,
     about: Option<&str>,
 ) -> Result<CrewCall, String> {
-    Ok(CrewCall::new(
-        "project.artifacts",
-        project_address(seat, project)?,
-        json!({ "convoy": convoy, "kind": kind, "about": about }),
-    ))
+    Ok(CrewCall::new("project.artifacts", project_address(seat, project)?, json!({ "convoy": convoy, "kind": kind, "about": about })))
 }
 
 /// `artifact get` of an artifact of the crew's project, written to `path` where the crew runs.
