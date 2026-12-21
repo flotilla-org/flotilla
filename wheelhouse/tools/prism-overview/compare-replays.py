@@ -26,7 +26,9 @@ def read(root, suites):
             log = (folder / 'output.log').read_text()
             if 'panicked' in log or 'applied=0' in log:
                 raise ValueError(f'Invalid replay in {folder}')
-            events = re.findall(r'^(?:World (?:hit|branch=|label)|Presentation op=).*$', log, re.M)
+            # Worker diagnostics can be mid-write when the UI reports an action.
+            # Keep the entire action even when it follows a partial stats line.
+            events = re.findall(r'(?:World (?:hit|branch=|label)|Presentation op=).*$', log, re.M)
             cases[folder.relative_to(root)] = (frames, events, atlas_trace(log))
     return cases
 
