@@ -1,4 +1,5 @@
 //! Resolve field overrides for saved presentations. See docs/design/overview-acceptance.md.
+use super::document::{Arrangement, Document};
 use binnacle_core::{Condition, Key, SortColumn, SortDirection, Value as Fact};
 use binnacle_group::items::{GroupBy, Missing, Several, Structure};
 
@@ -38,6 +39,22 @@ impl Resolution {
     }
 }
 impl Catalog {
+    pub(super) fn group_by(&self, name: &str, field: Key, many: &Multiplicity, none: &Absence) -> GroupBy {
+        GroupBy::OrderedField {
+            field,
+            order: self.order.get(name).into_iter().flatten().cloned().map(Fact::Text).collect(),
+            several: match many {
+                Multiplicity::Each => Several::Each,
+                Multiplicity::First => Several::First,
+                Multiplicity::Mixed => Several::Mixed,
+            },
+            missing: match none {
+                Absence::Overflow => Missing::Overflow,
+                Absence::Hide => Missing::Hide,
+            },
+        }
+    }
+
     fn table(&self, target: &str, kind: &str) -> &Value {
         let table = &self.defs[target];
         if target != "item" {
@@ -172,25 +189,29 @@ impl Book {
         let mut levels = Vec::new();
         for (i, level) in doc.levels.iter().enumerate() {
             levels.push(style(if i == 0 { "groups" } else { "members" }, &level.profile)?);
-            structure.levels.push(GroupBy::OrderedField {
-                field: field(&level.by)?,
-                order: self.catalog.order.get(&level.by).into_iter().flatten().cloned().map(Fact::Text).collect(),
-                several: match level.many {
-                    Multiplicity::Each => Several::Each,
-                    Multiplicity::First => Several::First,
-                    Multiplicity::Mixed => Several::Mixed,
-                },
-                missing: match level.none {
-                    Absence::Overflow => Missing::Overflow,
-                    Absence::Hide => Missing::Hide,
-                },
-            });
+            structure.levels.push(self.catalog.group_by(&level.by, field(&level.by)?, &level.many, &level.none));
         }
         structure.sort.push(SortColumn { key: order, direction: SortDirection::Ascending });
         Ok(Resolved { structure, levels, members: style("members", &doc.members)? })
     }
 }
 
+impl Document {
+    pub fn resolution(&self, i: usize, group: Option<u64>) -> Resolution {
+        let name = self.levels.get(i).map_or(&self.members, |l| &l.profile);
+        let Some(catalog) = &self.catalog else { return Resolution::default() };
+        let area = Setting { profile: Some(name.clone()), edits: self.edits.get(&i).cloned().unwrap_or_default() };
+        let instance = Setting { profile: group.and_then(|g| self.instances.get(&g)).cloned(), edits: Default::default() };
+        catalog.resolve(if i == 0 { "groups" } else { "members" }, "", &area, &instance)
+    }
+    pub fn arrangement(&self, i: usize, group: Option<u64>) -> Option<Arrangement> {
+        if self.catalog.is_some() {
+            return serde_json::from_value(self.resolution(i, group).values.remove("layout")?).ok();
+        }
+        let name = group.and_then(|g| self.instances.get(&g)).unwrap_or_else(|| self.levels.get(i).map_or(&self.members, |l| &l.profile));
+        self.profiles.get(name).copied()
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

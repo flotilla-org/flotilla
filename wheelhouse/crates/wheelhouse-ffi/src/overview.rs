@@ -11,10 +11,13 @@
 //! In rows every tile is 1 high; in a grid the largest are. A point
 //! (x, y) of the scene is at region.x0 + (x - view.x0) / (view.x1 - view.x0)
 //! * region width across, and likewise down.
+#[cfg(feature = "overview-fleet")]
+pub(crate) mod fleet;
 use super::*;
 use binnacle_core::Key;
 use binnacle_group::items::ItemSource;
-use wheelhouse_core::overview::{entries, Camera, GridPacking, ItemView, OverviewMode, SceneRect, Subject, ViewMode};
+use wheelhouse_core::overview::document::Arrangement;
+use wheelhouse_core::overview::{entries, Camera, Facet, GridPacking, Grouping, ItemView, OverviewMode, SceneRect, Subject, ViewMode};
 use wheelhouse_core::subject_source::subject_kind;
 
 /// The overview's mode: the current workspace is open.
@@ -222,11 +225,24 @@ pub unsafe extern "C" fn wheelhouse_overview_update(
             h.overview_revision = None;
         }
         let snapshot = h.sidebar.snapshot_shared();
+        #[cfg(feature = "overview-fleet")]
+        if h.activity.advance(now_ms) {
+            h.overview_revision = None;
+        }
         if h.overview_revision == Some(snapshot.revision) {
             h.overview.update_unchanged(current(current_workspace), aspect, now_ms);
         } else {
+            let input = entries(&snapshot.surface);
+            #[cfg(feature = "overview-fleet")]
+            let (input, closed) = {
+                let mut input = input;
+                let closed = fleet::apply(&mut h.overview, &mut input, &mut h.activity, now_ms)?;
+                (input, closed)
+            };
             h.overview_revision = Some(snapshot.revision);
-            h.overview.update(entries(&snapshot.surface), current(current_workspace), aspect, now_ms);
+            h.overview.update(input, current(current_workspace), aspect, now_ms);
+            #[cfg(feature = "overview-fleet")]
+            fleet::collapse(&mut h.overview, &closed, now_ms);
         }
         Ok(())
     })
@@ -293,6 +309,17 @@ pub unsafe extern "C" fn wheelhouse_overview_activate(
         let Some(tile) = h.overview.item(Key(item_id)) else { return Ok(false) };
         let intent = Sidebar::placement_intent(&tile.key, &primary_action(subject_kind(&tile.entity)), &tile.entity);
         let workspace = tile.workspace_id;
+        // The benchmark substitutes presentation paths. Dispatch the real sidebar placement.
+        #[cfg(feature = "overview-fleet")]
+        let intent = if tile.entity.provider == "fleet" && std::env::var_os("WH_PROTOTYPE_FLEET").is_some() {
+            let mut source = entries(&h.sidebar.snapshot_shared().surface);
+            let Some(leaf) = source.iter_mut().find(|row| row.workspace_id == workspace).and_then(|row| row.path.pop()) else {
+                return Ok(false);
+            };
+            Sidebar::placement_intent(&leaf.key, &primary_action(subject_kind(&leaf.entity)), &leaf.entity)
+        } else {
+            intent
+        };
         h.effects.extend(h.sidebar.dispatch(intent)?);
         h.overview.pick(workspace, now_ms);
         Ok(true)
@@ -520,7 +547,7 @@ pub unsafe extern "C" fn wheelhouse_overview_frame(
                     group: t.group,
                     cluster: t.cluster,
                     rect: t.rect.into(),
-                    label: t.label.into(),
+                    label: if tile.show_label { t.label } else { SceneRect::default() }.into(),
                     title: Text::borrowed(&tile.title),
                     kind: Text::borrowed(&tile.kind),
                     status: text(&tile.presented.status),
@@ -626,4 +653,397 @@ pub unsafe extern "C" fn wheelhouse_overview_frame(
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_overview_frame_free(frame: *mut WheelhouseOverviewFrame) {
     take::<_, FrameKeep>(frame)
+}
+
+pub const WHEELHOUSE_FACET_TREE: u32 = 0;
+pub const WHEELHOUSE_FACET_KIND: u32 = 1;
+pub const WHEELHOUSE_FACET_STATUS: u32 = 2;
+pub const WHEELHOUSE_FACET_ATTENTION: u32 = 3;
+pub const WHEELHOUSE_DETAIL_INHERIT: u32 = 3;
+
+fn overview_facet(code: u32) -> Result<Facet, String> {
+    match code {
+        WHEELHOUSE_FACET_TREE => Ok(Facet::Hierarchy),
+        WHEELHOUSE_FACET_KIND => Ok(Facet::Kind),
+        WHEELHOUSE_FACET_STATUS => Ok(Facet::Status),
+        WHEELHOUSE_FACET_ATTENTION => Ok(Facet::Attention),
+        _ => Err(format!("unknown overview facet {code}")),
+    }
+}
+
+fn overview_detail(code: u32) -> Result<ItemView, String> {
+    match code {
+        WHEELHOUSE_ITEM_VIEW_CHIP => Ok(ItemView::Chip),
+        WHEELHOUSE_ITEM_VIEW_CARD => Ok(ItemView::Card),
+        WHEELHOUSE_ITEM_VIEW_LIVE_PREVIEW => Ok(ItemView::LivePreview),
+        _ => Err(format!("unknown item detail {code}")),
+    }
+}
+
+/// Select two WHEELHOUSE_FACET_* levels and a WHEELHOUSE_ITEM_VIEW_* ceiling.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_overview_present(
+    h: *mut WheelhouseCore,
+    outer: u32,
+    inner: u32,
+    detail: u32,
+    now_ms: f64,
+    error_out: *mut *mut c_char,
+) -> u32 {
+    run(h, error_out, |h| {
+        let grouping = Grouping { outer: overview_facet(outer)?, inner: overview_facet(inner)? };
+        h.overview.present(grouping, overview_detail(detail)?, now_ms);
+        Ok(())
+    })
+    .is_some() as u32
+}
+
+/// A group's WHEELHOUSE_ITEM_VIEW_* ceiling or WHEELHOUSE_DETAIL_INHERIT.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_overview_detail(h: *mut WheelhouseCore, group_id: u64) -> u32 {
+    run(h, std::ptr::null_mut(), |h| {
+        Ok(match h.overview.detail_override(group_id) {
+            None => WHEELHOUSE_DETAIL_INHERIT,
+            Some(ItemView::Chip) => WHEELHOUSE_ITEM_VIEW_CHIP,
+            Some(ItemView::Card) => WHEELHOUSE_ITEM_VIEW_CARD,
+            Some(ItemView::LivePreview) => WHEELHOUSE_ITEM_VIEW_LIVE_PREVIEW,
+        })
+    })
+    .unwrap_or(WHEELHOUSE_DETAIL_INHERIT)
+}
+
+/// Set a group ceiling or remove it with WHEELHOUSE_DETAIL_INHERIT.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_overview_set_detail(
+    h: *mut WheelhouseCore,
+    group_id: u64,
+    detail: u32,
+    now_ms: f64,
+    error_out: *mut *mut c_char,
+) -> u32 {
+    run(h, error_out, |h| {
+        let cap = if detail == WHEELHOUSE_DETAIL_INHERIT { None } else { Some(overview_detail(detail)?) };
+        h.overview.override_detail(group_id, cap, now_ms);
+        Ok(())
+    })
+    .is_some() as u32
+}
+
+use wheelhouse_core::overview::document::{Book, Field};
+
+#[repr(C)]
+pub struct WheelhousePresentationRow {
+    pub title: Text,
+    pub profile: Text,
+    pub count: usize,
+    pub edited: u32,
+}
+fn child_layout(profile: Option<Arrangement>) -> u32 {
+    match profile {
+        Some(Arrangement::Strip) => 1,
+        Some(Arrangement::Globe) => 3,
+        Some(Arrangement::Wall) => 4,
+        Some(Arrangement::Rows | Arrangement::Table) => 2,
+        _ => 0,
+    }
+}
+#[repr(C)]
+pub struct WheelhouseCaption {
+    pub parent: u64,
+    pub children_layout: u32,
+    pub id: u64,
+    pub depth: usize,
+    pub path: Text,
+    pub text: Text,
+    pub rect: WheelhouseOverviewRect,
+    pub group: usize,
+}
+
+pub const WHEELHOUSE_PRESENTATION_WORKSPACES: u32 = 15;
+pub const WHEELHOUSE_PRESENTATION_RESUME: u32 = 16;
+pub const WHEELHOUSE_PRESENTATION_CHOOSE_LOCAL: u32 = 18;
+pub const WHEELHOUSE_PRESENTATION_CHOOSE_PROFILE: u32 = 17;
+pub const WHEELHOUSE_PRESENTATION_SELECT: u32 = 14;
+pub const WHEELHOUSE_PRESENTATION_LOAD: u32 = 1;
+pub const WHEELHOUSE_PRESENTATION_NEXT: u32 = 2;
+pub const WHEELHOUSE_PRESENTATION_PREV: u32 = 3;
+pub const WHEELHOUSE_PRESENTATION_REVERT: u32 = 4;
+pub const WHEELHOUSE_PRESENTATION_UPDATE: u32 = 5;
+pub const WHEELHOUSE_PRESENTATION_COPY: u32 = 6;
+pub const WHEELHOUSE_PRESENTATION_ADD: u32 = 7;
+pub const WHEELHOUSE_PRESENTATION_REMOVE: u32 = 8;
+pub const WHEELHOUSE_PRESENTATION_EARLIER: u32 = 9;
+pub const WHEELHOUSE_PRESENTATION_FIELD: u32 = 10;
+pub const WHEELHOUSE_PRESENTATION_PROFILE: u32 = 11;
+pub const WHEELHOUSE_PRESENTATION_LOCAL: u32 = 12;
+pub const WHEELHOUSE_PRESENTATION_INHERIT: u32 = 13;
+
+/// Apply before borrowing the overview frame. Failed loads leave the previous book intact.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_presentation_edit(
+    h: *mut WheelhouseCore,
+    op: u32,
+    row: usize,
+    group: u64,
+    json: Text,
+    now: f64,
+    error: *mut *mut c_char,
+) -> u32 {
+    run(h, error, |h| {
+        if op == WHEELHOUSE_PRESENTATION_LOAD {
+            h.presentation_book = Some(Book::read(json.borrow()?)?);
+        }
+        let b = h.presentation_book.as_mut().ok_or("No presentation")?;
+        match op {
+            WHEELHOUSE_PRESENTATION_LOAD | WHEELHOUSE_PRESENTATION_RESUME => {}
+            WHEELHOUSE_PRESENTATION_WORKSPACES => {
+                h.overview.set_document(None, now);
+                return Ok(1);
+            }
+            WHEELHOUSE_PRESENTATION_CHOOSE_LOCAL => {
+                if !h.overview.layout().groups.iter().any(|g| g.id == group) && !h.overview.captions().iter().any(|c| c.id == group) {
+                    return Err("Group no longer visible".into());
+                }
+                let name = h.resolved_presentation.inner.get(row).ok_or("Unknown member profile")?;
+                b.choose_local(group, name)?;
+            }
+            WHEELHOUSE_PRESENTATION_CHOOSE_PROFILE => {
+                let name = h.resolved_presentation.choices(row).get(group as usize).ok_or("Unknown profile")?;
+                b.choose_profile(row, name)?;
+            }
+            WHEELHOUSE_PRESENTATION_SELECT => b.jump(row),
+            WHEELHOUSE_PRESENTATION_NEXT => b.select(true),
+            WHEELHOUSE_PRESENTATION_PREV => b.select(false),
+            WHEELHOUSE_PRESENTATION_REVERT => b.revert(),
+            WHEELHOUSE_PRESENTATION_UPDATE => b.save(false),
+            WHEELHOUSE_PRESENTATION_COPY => b.save(true),
+            WHEELHOUSE_PRESENTATION_ADD => b.add(),
+            WHEELHOUSE_PRESENTATION_REMOVE => b.remove(row),
+            WHEELHOUSE_PRESENTATION_EARLIER => b.earlier(row),
+            WHEELHOUSE_PRESENTATION_FIELD => b.field(row),
+            WHEELHOUSE_PRESENTATION_PROFILE => b.profile(row, None),
+            WHEELHOUSE_PRESENTATION_LOCAL => b.profile(row, Some(group)),
+            WHEELHOUSE_PRESENTATION_INHERIT => b.inherit(group),
+            _ => return Err("Unknown presentation edit".into()),
+        }
+        // A layout edit can change all positions without changing the inspected placement.
+        let focus = match (op, h.overview.mode()) {
+            (
+                WHEELHOUSE_PRESENTATION_CHOOSE_PROFILE | WHEELHOUSE_PRESENTATION_CHOOSE_LOCAL | WHEELHOUSE_PRESENTATION_INHERIT,
+                OverviewMode::Group(key),
+            ) => Some(key.clone()),
+            _ => None,
+        };
+        h.resolved_presentation = ResolvedPresentation::new(b);
+        h.overview.set_document(Some(b.draft().clone()), now);
+        if let Some(key) = focus {
+            if let Some(index) = h.overview.layout().groups.iter().position(|g| g.key == key) {
+                h.overview.zoom_group(index, now);
+            }
+        }
+        Ok(1)
+    })
+    .unwrap_or(0)
+}
+
+/// Borrowed until the next edit. SIZE_MAX reads the presentation, level count reads members.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_presentation_row(
+    h: *mut WheelhouseCore,
+    row: usize,
+    group: u64,
+    out: *mut WheelhousePresentationRow,
+) -> u32 {
+    run(h, std::ptr::null_mut(), |h| {
+        let Some(b) = h.presentation_book.as_ref() else { return Ok(0) };
+        let d = b.draft();
+        let (title, profile) = if row == usize::MAX {
+            (d.name.as_str(), d.instances.get(&group).map(String::as_str).unwrap_or(""))
+        } else if let Some(l) = d.levels.get(row) {
+            (
+                match l.by {
+                    Field::Project => "Project",
+                    Field::Convoy => "Convoy",
+                    Field::Status => "Status",
+                    Field::Kind => "Kind",
+                    Field::Attention => "Attention",
+                    Field::Host => "Host",
+                    Field::Spend => "Spend",
+                },
+                l.profile.as_str(),
+            )
+        } else {
+            ("Items", d.members.as_str())
+        };
+        *out.as_mut().ok_or("null row")? = WheelhousePresentationRow {
+            title: Text::borrowed(title),
+            profile: Text::borrowed(profile),
+            count: d.levels.len(),
+            edited: b.changed() as u32,
+        };
+        Ok(1)
+    })
+    .unwrap_or(0)
+}
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_presentation_json(h: *mut WheelhouseCore) -> Text {
+    run(h, std::ptr::null_mut(), |h| Ok(Text::borrowed(h.presentation_book.as_ref().map(Book::encoded).unwrap_or(""))))
+        .unwrap_or(Text::borrowed(""))
+}
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_presentation_caption(h: *mut WheelhouseCore, i: usize, out: *mut WheelhouseCaption) -> usize {
+    run(h, std::ptr::null_mut(), |h| {
+        let labels = h.overview.captions();
+        if let (Some(c), Some(out)) = (labels.get(i), out.as_mut()) {
+            *out = WheelhouseCaption {
+                parent: c.parent,
+                children_layout: child_layout(c.children_layout),
+                id: c.id,
+                depth: c.depth,
+                path: Text::borrowed(&c.path),
+                text: Text::borrowed(&c.text),
+                rect: c.rect.into(),
+                group: c.group,
+            };
+        }
+        Ok(labels.len())
+    })
+    .unwrap_or(0)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_presentation_name(h: *mut WheelhouseCore, index: usize, selected: *mut u32) -> Text {
+    run(h, std::ptr::null_mut(), |h| {
+        let Some(b) = h.presentation_book.as_ref() else { return Ok(Text::borrowed("")) };
+        if let Some(s) = selected.as_mut() {
+            *s = (b.index() == index) as u32;
+        }
+        Ok(Text::borrowed(b.names().nth(index).unwrap_or("")))
+    })
+    .unwrap_or(Text::borrowed(""))
+}
+
+#[derive(Default)]
+pub(super) struct ResolvedPresentation {
+    top: String,
+    inside: String,
+    overrides: std::collections::BTreeMap<u64, String>,
+    axis_x: String,
+    axis_y: String,
+    axis_z: String,
+    description: String,
+    outer: Vec<String>,
+    inner: Vec<String>,
+}
+/// Borrowed until the next presentation edit. Empty past the last choice.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_presentation_choice(h: *mut WheelhouseCore, level: usize, index: usize) -> Text {
+    run(h, std::ptr::null_mut(), |h| {
+        let names = h.resolved_presentation.choices(level);
+        Ok(Text::borrowed(names.get(index).map_or("", String::as_str)))
+    })
+    .unwrap_or(Text::borrowed(""))
+}
+
+impl ResolvedPresentation {
+    fn choices(&self, level: usize) -> &[String] {
+        if level == 0 {
+            &self.outer
+        } else {
+            &self.inner
+        }
+    }
+
+    fn new(book: &Book) -> Self {
+        let doc = book.draft();
+        let groups = doc.resolution(0, None);
+        let members = doc.resolution(1, None);
+        let label = |s: &str| groups.text(s).unwrap_or("").to_string();
+        Self {
+            outer: doc.catalog.as_ref().map(|c| c.names("groups", "")).unwrap_or_default(),
+            inner: doc.catalog.as_ref().map(|c| c.names("members", "")).unwrap_or_default(),
+            top: groups.text("projection").unwrap_or_else(|| groups.text("layout").unwrap_or("")).into(),
+            overrides: doc
+                .instances
+                .keys()
+                .filter_map(|&id| {
+                    let local = doc.resolution(1, Some(id));
+                    Some((id, local.text("layout")?.to_owned()))
+                })
+                .collect(),
+            inside: members.text("layout").unwrap_or("").into(),
+            axis_x: label("bindings.x"),
+            axis_y: label("bindings.y"),
+            axis_z: label("bindings.z"),
+            description: groups.from.get("layout").cloned().unwrap_or_default(),
+        }
+    }
+}
+#[repr(C)]
+pub struct WheelhousePresentationStyle {
+    pub top: Text,
+    pub inside: Text,
+    pub axis_x: Text,
+    pub axis_y: Text,
+    pub axis_z: Text,
+    pub description: Text,
+    pub selected: usize,
+    pub count: usize,
+}
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_presentation_style(h: *mut WheelhouseCore, out: *mut WheelhousePresentationStyle) -> u32 {
+    run(h, std::ptr::null_mut(), |h| {
+        let Some(book) = h.presentation_book.as_ref() else { return Ok(0) };
+        let r = &h.resolved_presentation;
+        if r.top.is_empty() {
+            return Ok(0);
+        }
+        let inside = match h.overview.mode() {
+            OverviewMode::Group(key) if !r.overrides.is_empty() => {
+                h.overview.layout().groups.iter().find(|g| &g.key == key).and_then(|g| r.overrides.get(&g.id)).unwrap_or(&r.inside)
+            }
+            _ => &r.inside,
+        };
+        *out.as_mut().ok_or("null style")? = WheelhousePresentationStyle {
+            top: Text::borrowed(&r.top),
+            inside: Text::borrowed(inside),
+            axis_x: Text::borrowed(&r.axis_x),
+            axis_y: Text::borrowed(&r.axis_y),
+            axis_z: Text::borrowed(&r.axis_z),
+            description: Text::borrowed(&r.description),
+            selected: book.index(),
+            count: book.len(),
+        };
+        Ok(1)
+    })
+    .unwrap_or(0)
+}
+#[repr(C)]
+pub struct WheelhousePlotPoint {
+    pub children_layout: u32,
+    pub z: f64,
+    pub x: f64,
+    pub y: f64,
+    pub size: f64,
+    pub spend: f64,
+    pub prs: f64,
+    pub revenue: f64,
+}
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_presentation_point(h: *mut WheelhouseCore, i: usize, out: *mut WheelhousePlotPoint) -> u32 {
+    run(h, std::ptr::null_mut(), |h| {
+        let Some(m) = h.overview.metrics().get(i) else { return Ok(0) };
+        *out.as_mut().ok_or("null point")? = WheelhousePlotPoint {
+            children_layout: child_layout(m.children_layout),
+            z: m.z.unwrap_or(f64::NAN),
+            x: m.x.unwrap_or(f64::NAN),
+            y: m.y.unwrap_or(f64::NAN),
+            size: m.size,
+            spend: m.spend.unwrap_or(f64::NAN),
+            prs: m.prs.unwrap_or(f64::NAN),
+            revenue: m.revenue.unwrap_or(f64::NAN),
+        };
+        Ok(1)
+    })
+    .unwrap_or(0)
 }

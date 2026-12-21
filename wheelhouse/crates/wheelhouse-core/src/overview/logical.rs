@@ -3,12 +3,13 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use binnacle_core::{Condition, Key, Value};
-use binnacle_group::items::{answer, Body, GroupKey as BGroupKey, ItemId, Query};
+use binnacle_core::{Key, Value};
+use binnacle_group::items::{answer, membership, Body, GroupKey as BGroupKey, ItemId, Query};
 use binnacle_group::Figure;
 
-use super::items::{default_structure, OverviewItems, Subject, ITEM_ID};
+use super::items::{Facet, Grouping, OverviewItems, Subject};
 use super::views::ItemView;
+use crate::subject_source::subject_id;
 
 use crate::presentation::{PlacementNode, PresentationState, Presented, SurfaceSnapshot, UNPLACED_WORKSPACES_SECTION};
 use crate::{EntityRef, PlacementKey, WorkspaceId};
@@ -121,8 +122,8 @@ pub struct Cluster {
     pub current: bool,
     /// Its members once opened, in sidebar order; none until then.
     pub tiles: Vec<Tile>,
-    open: bool,
-    members: Query,
+    pub(super) open: bool,
+    pub(super) members: Query,
 }
 
 impl Cluster {
@@ -149,6 +150,7 @@ pub struct Tile {
     pub workspace_id: WorkspaceId,
     /// What tells the workspace apart in its group: its own node's label.
     pub title: String,
+    pub show_label: bool,
     /// The kind of the entity its node presents.
     pub kind: String,
     pub presented: Presented,
@@ -169,6 +171,7 @@ fn tiles(items: &OverviewItems, query: &Query, current: Option<WorkspaceId>) -> 
                 key: member.key.clone(),
                 workspace_id: open.workspace_id,
                 title: member.label.clone(),
+                show_label: true,
                 kind: member.entity.kind.clone(),
                 presented: open.presented.clone(),
                 current: Some(open.workspace_id) == current,
@@ -178,11 +181,11 @@ fn tiles(items: &OverviewItems, query: &Query, current: Option<WorkspaceId>) -> 
         .collect()
 }
 
-fn whole(items: &OverviewItems, query: &Query) -> Body {
+pub(super) fn whole(items: &OverviewItems, query: &Query) -> Body {
     answer(&items.description, &items.read, &query.clone().page(0..u64::MAX)).body
 }
 
-fn count(figure: Option<&Figure>) -> usize {
+pub(super) fn count(figure: Option<&Figure>) -> usize {
     match figure {
         Some(Figure::Count(n)) => *n as usize,
         _ => 0,
@@ -190,48 +193,71 @@ fn count(figure: Option<&Figure>) -> usize {
 }
 
 /// The overview's logical layout over `items`, through its Structure
-/// ([`default_structure`]), with no cluster opened. A local group is a
+/// (the default grouping), with no cluster opened. A local group is a
 /// group, like a project: the local sections above it only arrange the
 /// sidebar. Groups and clusters keep sidebar order. A cluster in
 /// `collapsed` is collapsed unless it holds `current`.
 pub fn closed_layout(items: &OverviewItems, current: Option<WorkspaceId>, collapsed: &BTreeSet<PlacementKey>) -> LogicalLayout {
-    let structure = default_structure();
+    grouped_layout(items, current, collapsed, Grouping::default())
+}
+
+// A category is a presentation location. Only its leaf tiles are actionable subjects.
+fn category(facet: Facet, parent: u64, key: &BGroupKey) -> (EntityRef, String) {
+    let (value, label) = match key {
+        BGroupKey::Value(Value::Text(v)) => {
+            (format!("value/{v}"), if facet == Facet::Attention { "Needs attention".to_owned() } else { v.clone() })
+        }
+        _ => ("missing".to_owned(), if facet == Facet::Attention { "No alert".to_owned() } else { format!("No {}", facet.name()) }),
+    };
+    (EntityRef::new("overview-category", facet.name(), format!("{parent}/{value}")), label)
+}
+
+pub(super) fn grouped_layout(
+    items: &OverviewItems,
+    current: Option<WorkspaceId>,
+    collapsed: &BTreeSet<PlacementKey>,
+    grouping: Grouping,
+) -> LogicalLayout {
+    let structure = grouping.structure();
     let item_of = |key: &BGroupKey| match key {
         BGroupKey::Item(id) => items.get(*id),
         BGroupKey::Value(Value::Text(id)) => id.parse().ok().and_then(|id| items.get(Key(id))),
         _ => None,
     };
-    // Where the current workspace is: its group and cluster keys.
-    let current_path = current.and_then(|current| items.open_in(current)).and_then(|id| {
-        let mut only = structure.clone();
-        only.slicers.push(Condition::one_of(ITEM_ID, vec![Value::Text(id.0.to_string())]));
-        let Body::Groups(groups) = whole(items, &Query::new(only)) else { return None };
-        let group = groups.groups.into_iter().next()?;
-        let Body::Groups(clusters) = whole(items, &group.members) else { return None };
-        Some((group.key, clusters.groups.into_iter().next()?.key))
-    });
+    let focus =
+        current.and_then(|workspace| items.open_in(workspace)).map(|id| membership(&items.description, &items.read, &structure, id));
 
     let mut layout = LogicalLayout::default();
     let Body::Groups(groups) = whole(items, &Query::new(structure)) else { return layout };
     for group in groups.groups {
-        let head = item_of(&group.key);
+        let head = (grouping.outer == Facet::Hierarchy).then(|| item_of(&group.key)).flatten();
         let (id, key, heading) = match (&group.key, head) {
             (BGroupKey::Item(_), Some(head)) => (head.id.0, GroupKey { head: Some(head.entity.clone()) }, head.label.clone()),
+            _ if grouping.outer != Facet::Hierarchy => {
+                let (entity, label) = category(grouping.outer, 0, &group.key);
+                (subject_id(&entity).0, GroupKey { head: Some(entity) }, label)
+            }
             _ => (OTHER_GROUP_ID, GroupKey { head: None }, OTHER_WORKSPACES.to_owned()),
         };
         let mut clusters = vec![];
         let Body::Groups(inner) = whole(items, &group.members) else { continue };
         for cluster in inner.groups {
-            let Some(item) = item_of(&cluster.key) else { continue };
-            let holds_current = current_path.as_ref().is_some_and(|(g, c)| *g == group.key && *c == cluster.key);
+            let (cluster_id, placement, label, is_group_head) = if grouping.inner != Facet::Hierarchy && grouping.inner != grouping.outer {
+                let (entity, label) = category(grouping.inner, id, &cluster.key);
+                (subject_id(&entity), PlacementKey::Subject(entity), label, false)
+            } else {
+                let Some(item) = item_of(&cluster.key) else { continue };
+                (item.id, item.key.clone(), item.label.clone(), head.is_some_and(|head| head.id == item.id))
+            };
+            let holds_current = focus.as_ref().is_some_and(|m| m.contains(&cluster.members.within));
             clusters.push(Cluster {
-                id: item.id,
-                key: item.key.clone(),
-                is_group_head: key.head.is_some() && head.is_some_and(|head| head.id == item.id),
-                label: item.label.clone(),
+                id: cluster_id,
+                collapsed: !holds_current && collapsed.contains(&placement),
+                key: placement,
+                is_group_head,
+                label,
                 count: cluster.count as usize,
                 attention: count(cluster.aggregates.get(1)),
-                collapsed: !holds_current && collapsed.contains(&item.key),
                 current: holds_current,
                 tiles: vec![],
                 open: false,

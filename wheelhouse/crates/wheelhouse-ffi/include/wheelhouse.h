@@ -522,6 +522,52 @@ typedef struct BinnacleGrid BinnacleGrid;
 // A grid packing: a treemap, a rectangle per group by its tile count.
 #define WHEELHOUSE_OVERVIEW_TREEMAP 1
 
+#define WHEELHOUSE_FACET_TREE 0
+
+#define WHEELHOUSE_FACET_KIND 1
+
+#define WHEELHOUSE_FACET_STATUS 2
+
+#define WHEELHOUSE_FACET_ATTENTION 3
+
+#define WHEELHOUSE_DETAIL_INHERIT 3
+
+#define WHEELHOUSE_PRESENTATION_WORKSPACES 15
+
+#define WHEELHOUSE_PRESENTATION_RESUME 16
+
+#define WHEELHOUSE_PRESENTATION_CHOOSE_LOCAL 18
+
+#define WHEELHOUSE_PRESENTATION_CHOOSE_PROFILE 17
+
+#define WHEELHOUSE_PRESENTATION_SELECT 14
+
+#define WHEELHOUSE_PRESENTATION_LOAD 1
+
+#define WHEELHOUSE_PRESENTATION_NEXT 2
+
+#define WHEELHOUSE_PRESENTATION_PREV 3
+
+#define WHEELHOUSE_PRESENTATION_REVERT 4
+
+#define WHEELHOUSE_PRESENTATION_UPDATE 5
+
+#define WHEELHOUSE_PRESENTATION_COPY 6
+
+#define WHEELHOUSE_PRESENTATION_ADD 7
+
+#define WHEELHOUSE_PRESENTATION_REMOVE 8
+
+#define WHEELHOUSE_PRESENTATION_EARLIER 9
+
+#define WHEELHOUSE_PRESENTATION_FIELD 10
+
+#define WHEELHOUSE_PRESENTATION_PROFILE 11
+
+#define WHEELHOUSE_PRESENTATION_LOCAL 12
+
+#define WHEELHOUSE_PRESENTATION_INHERIT 13
+
 // A node's content, new or changed: read it with wheelhouse_rich_delta_node.
 #define WHEELHOUSE_RICH_OP_UPSERT 0
 
@@ -2001,6 +2047,46 @@ typedef struct {
   uint32_t zoomable;
   uint32_t fits_all;
 } WheelhouseOverviewFrame;
+
+typedef struct {
+  WheelhouseText title;
+  WheelhouseText profile;
+  size_t count;
+  uint32_t edited;
+} WheelhousePresentationRow;
+
+typedef struct {
+  uint64_t parent;
+  uint32_t children_layout;
+  uint64_t id;
+  size_t depth;
+  WheelhouseText path;
+  WheelhouseText text;
+  WheelhouseOverviewRect rect;
+  size_t group;
+} WheelhouseCaption;
+
+typedef struct {
+  WheelhouseText top;
+  WheelhouseText inside;
+  WheelhouseText axis_x;
+  WheelhouseText axis_y;
+  WheelhouseText axis_z;
+  WheelhouseText description;
+  size_t selected;
+  size_t count;
+} WheelhousePresentationStyle;
+
+typedef struct {
+  uint32_t children_layout;
+  double z;
+  double x;
+  double y;
+  double size;
+  double spend;
+  double prs;
+  double revenue;
+} WheelhousePlotPoint;
 
 // A node's Container role, kind and status, and a Tool Run's summary, as a
 // delta's node has them.
@@ -3748,6 +3834,52 @@ WheelhouseOverviewFrame *wheelhouse_overview_frame(WheelhouseCore *h,
                                                    char **error_out);
 
 void wheelhouse_overview_frame_free(WheelhouseOverviewFrame *frame);
+
+// Select two WHEELHOUSE_FACET_* levels and a WHEELHOUSE_ITEM_VIEW_* ceiling.
+uint32_t wheelhouse_overview_present(WheelhouseCore *h,
+                                     uint32_t outer,
+                                     uint32_t inner,
+                                     uint32_t detail,
+                                     double now_ms,
+                                     char **error_out);
+
+// A group's WHEELHOUSE_ITEM_VIEW_* ceiling or WHEELHOUSE_DETAIL_INHERIT.
+uint32_t wheelhouse_overview_detail(WheelhouseCore *h, uint64_t group_id);
+
+// Set a group ceiling or remove it with WHEELHOUSE_DETAIL_INHERIT.
+uint32_t wheelhouse_overview_set_detail(WheelhouseCore *h,
+                                        uint64_t group_id,
+                                        uint32_t detail,
+                                        double now_ms,
+                                        char **error_out);
+
+// Apply before borrowing the overview frame. Failed loads leave the previous book intact.
+uint32_t wheelhouse_presentation_edit(WheelhouseCore *h,
+                                      uint32_t op,
+                                      size_t row,
+                                      uint64_t group,
+                                      WheelhouseText json,
+                                      double now,
+                                      char **error);
+
+// Borrowed until the next edit. SIZE_MAX reads the presentation, level count reads members.
+uint32_t wheelhouse_presentation_row(WheelhouseCore *h,
+                                     size_t row,
+                                     uint64_t group,
+                                     WheelhousePresentationRow *out);
+
+WheelhouseText wheelhouse_presentation_json(WheelhouseCore *h);
+
+size_t wheelhouse_presentation_caption(WheelhouseCore *h, size_t i, WheelhouseCaption *out);
+
+WheelhouseText wheelhouse_presentation_name(WheelhouseCore *h, size_t index, uint32_t *selected);
+
+// Borrowed until the next presentation edit. Empty past the last choice.
+WheelhouseText wheelhouse_presentation_choice(WheelhouseCore *h, size_t level, size_t index);
+
+uint32_t wheelhouse_presentation_style(WheelhouseCore *h, WheelhousePresentationStyle *out);
+
+uint32_t wheelhouse_presentation_point(WheelhouseCore *h, size_t i, WheelhousePlotPoint *out);
 
 // Open UTF-8 markdown under 4 GiB; free it with wheelhouse_rich_text_free.
 // NULL with an error on invalid input (a NULL pointer with a length, or 4

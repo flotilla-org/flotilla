@@ -118,3 +118,49 @@ fn an_idle_overview_update_allocates_nothing() {
         wheelhouse_destroy(h);
     }
 }
+
+#[test]
+fn presentation_updates_do_not_rebuild_identical_choices() {
+    unsafe {
+        let (h, current) = sidebar();
+        let mut error = ptr::null_mut();
+        update(h, current, 1.0);
+        let busy = allocations(|| assert_eq!(wheelhouse_overview_present(h, 1, 2, 1, 2.0, &mut error), 1));
+        let quiet = allocations(|| {
+            for i in 0..1000 {
+                assert_eq!(wheelhouse_overview_present(h, 1, 2, 1, 3.0 + i as f64, &mut error), 1);
+                assert_eq!(wheelhouse_overview_detail(h, 0), WHEELHOUSE_DETAIL_INHERIT);
+            }
+        });
+        assert_eq!(quiet, 0);
+        assert!(busy > 0);
+        eprintln!("1000 reapplications {quiet}, regroup {busy}");
+        wheelhouse_destroy(h);
+    }
+}
+
+#[test]
+fn nested_presentation_reads_are_idle() {
+    unsafe {
+        let (h, current) = sidebar();
+        let mut error = ptr::null_mut();
+        update(h, current, 1.0);
+        wheelhouse_overview_set_view_mode(h, WHEELHOUSE_OVERVIEW_GRID, 2.0, &mut error);
+        let book = text(include_str!("../../../tools/prism-overview/presentations.json"));
+        let busy =
+            allocations(|| assert_eq!(wheelhouse_presentation_edit(h, WHEELHOUSE_PRESENTATION_LOAD, 0, 0, book, 3.0, &mut error), 1));
+        let mut row = std::mem::MaybeUninit::uninit();
+        let mut caption = std::mem::MaybeUninit::uninit();
+        let quiet = allocations(|| {
+            for _ in 0..1000 {
+                assert_eq!(wheelhouse_presentation_row(h, 0, 0, row.as_mut_ptr()), 1);
+                wheelhouse_presentation_caption(h, 0, caption.as_mut_ptr());
+                wheelhouse_presentation_json(h);
+            }
+        });
+        eprintln!("nested load {busy}, 1000 reads {quiet}");
+        assert_eq!(quiet, 0);
+        assert!(busy > 0);
+        wheelhouse_destroy(h);
+    }
+}
