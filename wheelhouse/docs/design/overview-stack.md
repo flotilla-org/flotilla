@@ -49,6 +49,28 @@ After #4955 merged, the tree of its squash `d0ca149` exactly matched the old bas
 * `2ad57f6` links the optional macOS renderer inside wheelhouse-ffi. The C shell gets a count and revision for budgeting. The adapter receives records directly from Rust. Check the signed binary with `otool -L build/wheelhouse`. It links wheelhouse_ffi with no separate prism_overview dependency. The ordinary Cargo dependency tree for wheelhouse-ffi excludes Prism and wgpu. Flat rendering still uses the previous C submission. Worker jobs still copy a fixed tile array.
 * Each checkpoint matched the retained Rust baseline across 192/192 captures and 24 action sequences. This preserves the earlier 59-pixel difference against the original trial. P95 after phase zero for tree/world/fourth was 10430/11619/11595 µs for the controller and 10291/10615/11028 µs for direct submission. These loaded timings cannot establish a performance improvement.
 
+## Native fallback and Metal target lifetime
+
+The ordinary build exposed 25 diagnostic failures when workspace tile keys changed. `ce597d8` keeps plain workspace IDs and scopes repeated copies by stable group and cluster. Native sidebar diagnostics passed again in both the ordinary build and the optional build with Prism disabled. Preview diagnostics included the Jackstay final publication check.
+
+`b8ca5ac` lets each worker reuse up to six render targets with `WH_PRISM_POOL=1`. The host and each outstanding Metal command retain the frame through completion. The worker can only overwrite a uniquely owned frame. Exhaustion defers work. This is opt-in. Six 2048² RGBA targets alone can cost 96 MiB per worker. Memory under sustained resize and multiple native windows still needs measuring.
+
+Run from wheelhouse with a signed Prism release and a new output directory.
+
+```sh
+python3 tools/prism-overview/verify-targets.py local/targets
+cargo test --locked -p prism-overview --lib held_frames_survive -- --ignored --nocapture
+```
+
+Five world trials created 41 targets cumulatively across sizes and workers and reused them 244 times, without exhaustion. All 40 images matched the unpooled path. The separate Metal test held six frames, exercised retry, resize and worker replacement and retained a second worker's frame. Native window trials used independent processes. The larger comparison matched 192 images. One input trace split a worker statistics line. The raw log contained the expected hit. `4965ea3` writes each statistics record together.
+
+## Live terminal demand
+
+See [live benchmark commands](../validation/overview-performance.md). These runs use isolated Cleat terminals with generated content. They exercise native preview demand. They do not establish spatial texture publication.
+
+* Default Rows showed five of 16 final markers even without Prism. In the signed reveal trial, the first two final markers triggered Grid. All 16 then arrived and the app went idle. The maximum active frame after first paint was 43.71 ms. Earlier always-visible 16-tile trials reached 50.73 and 88.59 ms, above the 50 ms limit.
+* The 48-tile test started with 48 live previews. At 900×600 it retained one live preview and 47 chips. Returning to 1200×800 left those chips below the threshold for promotion. The original test timed out with one final marker and stale placements. Returning to 1540×980 restored all 48 live previews, received all final markers, cleared the images and went idle. All seven checkpoints passed with a 45.39 ms maximum active frame after first paint. These are different viewport tests. The original failure remains reproducible.
+
 ## Open work
 
-Confirm profile persistence and removal during motion with two native windows. Check real previews, accessibility, fallback and the non-Prism path on the combined branch. Keep provider extraction, explicit texture completion, grant-scoped attachment and runtime replacement separate from this evidence. Orbit remains pinned. No production Tide publisher or presentation scheduling experiment is included.
+Confirm profile persistence and removal during motion with two native windows. Check accessibility, keyboard navigation and live previews on each route. Review detail thresholds across a resize cycle. Keep provider extraction, grant-scoped attachment and runtime replacement separate from this evidence. Orbit remains pinned. No production Tide publisher or presentation scheduling experiment is included.
