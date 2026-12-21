@@ -145,7 +145,7 @@ async fn starting_agent_replaces_a_pool_session_left_by_a_previous_daemon_runtim
     let (daemon, pool) = crew_daemon_with_process_runner(Arc::clone(&config)).await;
     let current_socket = temp.path().join("current-daemon.sock");
     daemon.set_daemon_socket_path(current_socket.clone()).await;
-    let local_registry = probe_local_provider_registry(&daemon, &config).await.expect("crew provider registry");
+    let local_registry = probe_local_provider_registry(&daemon, &config).await.expect("crew provider registry").0;
     let profile = build_local_profile(&daemon, &local_registry).await.expect("local profile");
     engine_environments(&daemon);
     let state = Arc::new(ControllerRuntimeState::new(
@@ -237,7 +237,7 @@ async fn terminal_teardown_kills_a_persisted_session_after_runtime_restart() {
     std::fs::write(config_path.join("daemon.toml"), "machine_id = \"dinghy-test\"\n").expect("daemon config");
     let config = Arc::new(ConfigStore::with_base(config_path));
     let (daemon, pool) = crew_daemon_with_process_runner(Arc::clone(&config)).await;
-    let local_registry = probe_local_provider_registry(&daemon, &config).await.expect("crew provider registry");
+    let local_registry = probe_local_provider_registry(&daemon, &config).await.expect("crew provider registry").0;
     let profile = build_local_profile(&daemon, &local_registry).await.expect("local profile");
     engine_environments(&daemon);
     let runtime = TerminalControllerRuntime {
@@ -287,7 +287,7 @@ async fn codex_interactive_prompt_is_observed_as_needing_input() {
     std::fs::write(config_path.join("daemon.toml"), "machine_id = \"dinghy-test\"\n").expect("daemon config");
     let config = Arc::new(ConfigStore::with_base(config_path));
     let (daemon, pool) = crew_daemon(Arc::clone(&config)).await;
-    let local_registry = probe_local_provider_registry(&daemon, &config).await.expect("crew provider registry");
+    let local_registry = probe_local_provider_registry(&daemon, &config).await.expect("crew provider registry").0;
     let profile = build_local_profile(&daemon, &local_registry).await.expect("local profile");
     let central = temp.path().join(".config/flotilla/credentials/codex-central/auth.json");
     std::fs::create_dir_all(central.parent().expect("central credential directory")).expect("central credential directory");
@@ -441,7 +441,7 @@ async fn terminal_teardown_skips_a_session_absent_from_the_pool() {
     std::fs::write(config_path.join("daemon.toml"), "machine_id = \"dinghy-test\"\n").expect("daemon config");
     let config = Arc::new(ConfigStore::with_base(config_path));
     let (daemon, pool) = crew_daemon_with_process_runner(Arc::clone(&config)).await;
-    let local_registry = probe_local_provider_registry(&daemon, &config).await.expect("crew provider registry");
+    let local_registry = probe_local_provider_registry(&daemon, &config).await.expect("crew provider registry").0;
     let profile = build_local_profile(&daemon, &local_registry).await.expect("local profile");
     engine_environments(&daemon);
     let runtime = TerminalControllerRuntime {
@@ -479,7 +479,7 @@ async fn an_exit_receipt_whose_checkout_is_already_removed_is_removed() {
     std::fs::write(config_path.join("daemon.toml"), "machine_id = \"dinghy-test\"\n").expect("daemon config");
     let config = Arc::new(ConfigStore::with_base(config_path));
     let (daemon, _pool) = crew_daemon_with_process_runner(Arc::clone(&config)).await;
-    let local_registry = probe_local_provider_registry(&daemon, &config).await.expect("crew provider registry");
+    let local_registry = probe_local_provider_registry(&daemon, &config).await.expect("crew provider registry").0;
     let profile = build_local_profile(&daemon, &local_registry).await.expect("local profile");
     engine_environments(&daemon);
     let runtime = TerminalControllerRuntime {
@@ -530,7 +530,7 @@ async fn terminal_teardown_lets_a_typed_engine_turn_settle_for_its_receipt() {
         std::fs::write(config_path.join("daemon.toml"), "machine_id = \"dinghy-test\"\n").expect("daemon config");
         let config = Arc::new(ConfigStore::with_base(config_path));
         let (daemon, pool) = crew_daemon_with_process_runner(Arc::clone(&config)).await;
-        let local_registry = probe_local_provider_registry(&daemon, &config).await.expect("crew provider registry");
+        let local_registry = probe_local_provider_registry(&daemon, &config).await.expect("crew provider registry").0;
         let profile = build_local_profile(&daemon, &local_registry).await.expect("local profile");
         engine_environments(&daemon);
         let runtime = TerminalControllerRuntime {
@@ -629,7 +629,7 @@ async fn host_direct_claude_code_launches_with_http_hooks_while_flotillad_listen
                     .with(EnvironmentAssertion::binary("claude", "/tools/claude")),
             )
             .expect("crew environment bag");
-        let local_registry = probe_local_provider_registry(&daemon, &config).await.expect("crew provider registry");
+        let local_registry = probe_local_provider_registry(&daemon, &config).await.expect("crew provider registry").0;
         let profile = build_local_profile(&daemon, &local_registry).await.expect("local profile");
         // #3907: even the daemon host's own Claude crew runs only in its bound home.
         daemon

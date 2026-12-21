@@ -112,6 +112,8 @@ TEST_RUN_ENV = {
         "FEARNOUGHT_TEST_BIN": "$(location //fearnought:fearnought-bin-fearnought)",
         "FEARNOUGHT_TEST_FEEDER_BIN": "$(location //fearnought:fearnought-bin-fearnought-test-feeder)",
         "FEARNOUGHT_TEST_FEEDERS": "$(location //fearnought:feeders)/feeders",
+        "DRYDOCKD_TEST_BIN": "$(location //drydock:drydock-bin-drydockd)",
+        "DRYDOCK_TEST_HOST_BIN": "$(location //drydock:drydock-host-bin-drydock-host)",
     },
     "flotilla-forge-github": {"RIGGING_PROCESS_SOURCE": "$(location //rigging:rigging-process-source)/crates/rigging-process/src/lib.rs"},
     "flotilla-schema": {"FLOTILLA_SCHEMA_UI_DIAGNOSTICS": "$(location :flotilla-schema-compile-fail)"},

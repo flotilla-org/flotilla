@@ -5,16 +5,17 @@
                             [--crew scripted|<agent>] [--until provisioned|attached|landed]
                             [--guest-tools DIR]
 
-Builds flotillad, flotilla, the vessel CLI, drydock-agent and drydock-host
-(debug, in this checkout's target directory), starts one flotillad with its
-own config dir, state dir and socket, serves issues and pull requests from the
+Builds flotillad, flotilla, the vessel CLI, drydock-agent, drydockd and
+drydock-host (debug, in this checkout's target directory), starts one drydockd
+and one flotillad driving it, each with its own config dir, state dir and socket, serves issues and pull requests from the
 fake forge (#3374), starts one convoy on a fixed trial issue and waits for the
 chosen end point. Every phase is printed; the first failure is printed with
 its message. Everything is torn down afterwards, the provider's environments
 included, and checked to be gone, also when interrupted.
 
---provider-config is a drydock.toml as an operator writes it, with any number
-of `[providers.NAME]` tables; --provider names the trial's instance when there
+--provider-config is a drydock.toml as an operator writes it for drydockd, with
+any number of `[providers.NAME]` tables (a `[flotilla]` table, as flotilla's
+drydock.toml had, is moved to the trial daemon's daemon.toml); --provider names the trial's instance when there
 is more than one. Placement is set up as an operator does: a FulfilmentKind
 on this host naming that instance and the image. Without a config, drydock's
 `local` module runs the vessel as a child process on this machine. This script
@@ -104,19 +105,9 @@ def cargo_target_dir():
     return Path(metadata['target_directory'])
 
 
-def drydock_pin():
-    # Cargo.toml declares drydock by branch; the lockfile holds the one commit.
-    text = (REPO / 'Cargo.lock').read_text()
-    pin = re.search(r'^name = "drydock-host"\nversion = "[^"]+"\nsource = "git\+([^?#"]+)\?[^#"]*#([0-9a-f]{40})"$', text, re.M)
-    if not pin:
-        raise TrialFailure('Cargo.lock must lock drydock-host to one git commit')
-    return pin.groups()
-
-
 def build(target, log, guest):
     """Debug builds in the checkout's own target directory, so reruns are incremental.
     The guest binaries are built only when this host builds the guest tools."""
-    git, rev = drydock_pin()
     # Cargo resolves features per invocation; combining these packages trips it.
     guest_steps = [['cargo', 'build', '--locked', '-p', 'flotilla-cli', '--bin', 'flotilla-vessel'],
                    ['cargo', 'build', '--locked', '-p', 'drydock-agent', '--bin', 'drydock-agent']]
@@ -124,24 +115,22 @@ def build(target, log, guest):
         ['cargo', 'build', '--locked', '--bin', 'flotilla', '--bin', 'flotillad'],
         *(guest_steps if guest else []),
         ['cargo', 'build', '--locked', '-p', 'flotilla-fake-forge', '--bin', 'flotilla-fake-forge'],
-        # drydock-host is only a dev-dependency here, which cargo cannot build as a
-        # package; install it from the locked commit. Each commit builds apart: cargo
-        # takes a git package built at another commit as fresh.
-        ['cargo', 'install', '--locked', '--debug', '--git', git, '--rev', rev, '--root', str(target / f'trial-fleet/drydock-host/{rev}'),
-         '--target-dir', str(target / f'trial-fleet/drydock-host/{rev}/build'), '--bin', 'drydock-host', 'drydock-host'],
+        ['cargo', 'build', '--locked', '-p', 'drydock', '--bin', 'drydockd'],
+        ['cargo', 'build', '--locked', '-p', 'drydock-host', '--bin', 'drydock-host'],
     ]
     for step in steps:
         log.write(f'$ {" ".join(step)}\n')
         log.flush()
         if subprocess.run(step, cwd=REPO, stdout=log, stderr=log).returncode:
             raise TrialFailure(f'build failed: {" ".join(step)} (see {log.name})')
+    rev = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=REPO, check=True, text=True, stdout=subprocess.PIPE).stdout.strip()
     typescript = typescript_host(target / f'trial-fleet/drydock-host-typescript/{rev}', log)
     return {
         'drydock-host-typescript': typescript,
         'flotilla': target / 'debug/flotilla', 'flotillad': target / 'debug/flotillad',
         'flotilla-vessel': target / 'debug/flotilla-vessel', 'drydock-agent': target / 'debug/drydock-agent',
         'flotilla-fake-forge': target / 'debug/flotilla-fake-forge',
-        'drydock-host': target / f'trial-fleet/drydock-host/{rev}/bin/drydock-host',
+        'drydockd': target / 'debug/drydockd', 'drydock-host': target / 'debug/drydock-host',
     }
 
 
@@ -189,7 +178,7 @@ def typescript_host(destination, log):
 COREPACK = '0.36.0'
 
 
-# drydock finds `drydock-host-typescript` beside flotillad; the wrapper finds its tree from there.
+# drydockd finds `drydock-host-typescript` beside itself; the wrapper finds its tree from there.
 TYPESCRIPT_WRAPPER = """#!/bin/sh
 here="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)"
 exec node "$here/../share/flotilla/drydock-host-typescript/dist/main.js" "$@"
@@ -233,7 +222,7 @@ def stage_generation(root, binaries, tools, guest_tools=None):
     generation = root / 'generation'
     (generation / 'bin').mkdir(parents=True)
     (generation / 'lib').mkdir()
-    for name in ('flotilla', 'flotillad', 'drydock-host', 'flotilla-fake-forge'):
+    for name in ('flotilla', 'flotillad', 'drydockd', 'drydock-host', 'flotilla-fake-forge'):
         link_or_copy(binaries[name], generation / 'bin' / name)
     shutil.copytree(binaries['drydock-host-typescript'], generation / 'share/flotilla/drydock-host-typescript')
     wrapper = generation / 'bin/drydock-host-typescript'
@@ -283,33 +272,42 @@ def adopt_guest_tools(generation, source):
 TRIAL_DRYDOCK = {'scope': 'drydock:trial', 'name': 'drydock/api'}
 
 
-def named_drydock(path, text, parsed):
-    """The drydock.toml text naming its drydockd's publication, and that publication: the
-    file's own `[flotilla] publication`, else the trial's."""
-    integration = parsed.get('flotilla')
-    if isinstance(integration, dict) and isinstance(integration.get('publication'), dict):
-        return text, integration['publication']
-    if integration is not None:
-        raise TrialFailure(f'{path}: its [flotilla] table names no publication = {{ scope = "...", name = "..." }}')
-    publication = f'flotilla.publication = {{ scope = "{TRIAL_DRYDOCK["scope"]}", name = "{TRIAL_DRYDOCK["name"]}" }}\n'
-    return publication + text, TRIAL_DRYDOCK
+def named_drydock(path, text, socket):
+    """drydockd's configuration, the trial daemon.toml's `[drydock]` table naming that drydockd
+    at `socket`, and the publication it is named by: a `[flotilla] publication`, else the trial's.
+    A `[flotilla]` table is flotilla's, moved out of drydockd's configuration as fleet-install moves it."""
+    sys.path.insert(0, str(REPO / 'ci/fleet-candidates'))
+    sys.dont_write_bytecode = True
+    import generation_validation
+    try:
+        drydock, daemon, _ = generation_validation.split_legacy_drydock(text, str(socket))
+    except generation_validation.ValidationError as error:
+        raise TrialFailure(f'{path}: {error}') from None
+    if drydock is None:
+        raise TrialFailure(f'{path}: name at least one [providers.NAME] table')
+    named = daemon['drydockd'][0]
+    named.setdefault('publication', TRIAL_DRYDOCK)
+    daemon_table = generation_validation.toml_document({'drydock': daemon}) + '\n'
+    return drydock, daemon_table, named['publication']
 
 
 def provider_config(path, root, instance=None, image=None, composed=False):
-    """The drydock.toml the trial daemon reads, the trial's provider instance and
-    the image its placement names (--image, else the provider table's own; None
-    for the composed image), and the publication naming its drydockd."""
+    """drydockd's configuration, the `[drydock]` table of the trial daemon's daemon.toml, the
+    trial's provider instance and the image its placement names (--image, else the provider
+    table's own; None for the composed image), and the publication naming its drydockd."""
+    socket = root / 'drydock/run/drydock.sock'
     if path is None:
         text = (f'[providers.local]\nmodule = "local"\nimage = "{LOCAL_IMAGE}"\n'
                 f'settings = {{ root = "{root / "vessels"}", agent = "{root / "generation/bin/drydock-agent"}" }}\n')
-        text, drydock = named_drydock('local', text, {})
-        return text, 'local', image or LOCAL_IMAGE, root / 'vessels', drydock
+        text, daemon, drydock = named_drydock('local', text, socket)
+        return text, daemon, 'local', image or LOCAL_IMAGE, root / 'vessels', drydock
     text = Path(path).read_text()
     try:
         parsed = tomllib.loads(text)
     except tomllib.TOMLDecodeError as error:
         raise TrialFailure(f'{path}: {error}') from error
-    text, drydock = named_drydock(path, text, parsed)
+    text, daemon, drydock = named_drydock(path, text, socket)
+    parsed = tomllib.loads(text)
     providers = parsed.get('providers')
     if not isinstance(providers, dict) or not providers:
         raise TrialFailure(f'{path}: name at least one [providers.NAME] table')
@@ -328,7 +326,7 @@ def provider_config(path, root, instance=None, image=None, composed=False):
         local_root = Path(((table.get('settings') or {}).get('root')) or '')
         if not local_root.is_absolute():
             raise TrialFailure(f'{path}: a local provider needs an absolute settings.root to be checked at teardown')
-    return text, name, image, local_root, drydock
+    return text, daemon, name, image, local_root, drydock
 
 
 def image_cache_config(path):
@@ -475,6 +473,7 @@ class Trial:
         self.log = log
         self.socket = root / 'config/run/flotilla.sock'
         self.daemon = None
+        self.drydockd = None
         self.forge_process = None
         self.local_root = None
         self.host_filesystem = False
@@ -574,7 +573,7 @@ class Trial:
         deadline = time.monotonic() + (timeout or self.args.timeout)
         last = 'no evidence yet'
         while time.monotonic() < deadline:
-            for process, name in ((self.daemon, 'flotillad'), (self.forge_process, 'fake forge')):
+            for process, name in ((self.daemon, 'flotillad'), (self.drydockd, 'drydockd'), (self.forge_process, 'fake forge')):
                 if process is not None and process.poll() is not None:
                     raise TrialFailure(f'{what}: {name} exited with status {process.returncode}')
             try:
@@ -602,10 +601,10 @@ class Trial:
         (config / 'run').mkdir(parents=True)
         for directory in ('state', 'home', 'cleat'):
             (self.root / directory).mkdir()
-        text, self.instance, self.image, self.local_root, self.drydock = provider_config(self.args.provider_config, self.root,
-                                                                           self.args.provider, self.args.image,
-                                                                           composed=self.cache is not None)
-        (config / 'drydock.toml').write_text(text)
+        text, drydock_table, self.instance, self.image, self.local_root, self.drydock = provider_config(
+            self.args.provider_config, self.root, self.args.provider, self.args.image, composed=self.cache is not None)
+        (self.root / 'drydock/run').mkdir(parents=True, mode=0o700)
+        (self.root / 'drydock/drydock.toml').write_text(text)
         # macOS has no /etc/machine-id; each trial is its own machine anyway.
         # The fleet's 20 GiB floor guards a host's own vessels; a trial vessel is throwaway.
         daemon = f'fleet = "trial"\nmachine_id = "trial-fleet-{self.root.name}"\n[admission]\nfree_space_floor_gib = 2\n'
@@ -619,8 +618,27 @@ class Trial:
                        f'endpoint_url = "{forge["url"]}/github"\ntoken_path = "{forge["token"]}"\nca_path = "{forge["ca"]}"\n')
             # Clones of the trial repository's forge URL read the local bare repository.
             gitconfig = f'[url "{(self.root / "upstream.git").as_uri()}"]\n\tinsteadOf = {FORGE_SERVICE}/{TRIAL_REPOSITORY}\n' + gitconfig
-        (config / 'daemon.toml').write_text(daemon)
+        (config / 'daemon.toml').write_text(daemon + drydock_table)
         (self.root / 'gitconfig').write_text(gitconfig)
+
+    def start_drydockd(self, log):
+        """drydockd beside the trial daemon, as fleet-install runs it, pushing the staged guest agent."""
+        generation = self.root / 'generation'
+        api = self.root / 'drydock/run/drydock.sock'
+        env = {**self.environment(),
+               'DRYDOCK_AGENT_BIN_LINUX_AMD64': str(generation / 'share/flotilla/guest-tools/linux-amd64/bin/drydock-agent')}
+        self.drydockd = subprocess.Popen(
+            [str(generation / 'bin/drydockd'), '--config', str(self.root / 'drydock/drydock.toml'), '--socket', str(api)],
+            env=env, cwd='/', stdout=log, stderr=log, start_new_session=True)
+
+        def answers():
+            with socket.socket(socket.AF_UNIX) as probe:
+                try:
+                    probe.connect(str(api))
+                except OSError as error:
+                    raise TrialFailure(f'{api}: {error}') from None
+            return True
+        self.wait('drydockd answers', answers, timeout=60)
 
     def start_daemon(self, log):
         self.daemon = subprocess.Popen(
@@ -865,14 +883,9 @@ class Trial:
                                                                  if not name.startswith('host-direct-')], timeout=180)
             except (TrialFailure, OSError) as error:
                 problems.append(f'convoy teardown: {error}')
-        for process in (self.daemon, self.forge_process):
+        for process in (self.daemon, self.drydockd, self.forge_process):
             stop(process)
         problems.extend(sweep(self.root))
-        # Drydock's sockets live beside, not below, the state directory (sun_path).
-        digest = hashlib.sha256(str(self.root / 'state').encode()).hexdigest()[:16]
-        shutil.rmtree(f'/tmp/flotilla-drydock-{digest}', ignore_errors=True)
-        if Path(f'/tmp/flotilla-drydock-{digest}').exists():
-            problems.append(f'drydock run directory /tmp/flotilla-drydock-{digest} left behind')
         left = [path for path in vessel_state(self.convoys, self.environments) if path.exists()] if self.host_filesystem else []
         if left:
             for path in left:
@@ -975,7 +988,8 @@ def run(args):
     log_dir.mkdir()
     reached, failure = None, None
     with (log_dir / 'build.log').open('w') as build_log, (log_dir / 'commands.log').open('w') as commands_log, \
-            (log_dir / 'flotillad.log').open('w') as daemon_log, (log_dir / 'forge.log').open('w') as forge_log:
+            (log_dir / 'flotillad.log').open('w') as daemon_log, (log_dir / 'forge.log').open('w') as forge_log, \
+            (log_dir / 'drydockd.log').open('w') as drydockd_log:
         trial = Trial(args, root, clock, commands_log)
         try:
             guest = args.guest_tools is None
@@ -984,6 +998,7 @@ def run(args):
             if trial.real is None:
                 trial.step('fake forge', lambda: trial.start_forge(forge_log))
             trial.configure()
+            trial.step('drydockd', lambda: trial.start_drydockd(drydockd_log))
             trial.step('flotillad', lambda: trial.start_daemon(daemon_log))
             trial.step(f'provider {trial.instance}', trial.provider_ready)
             trial.step('trial project', trial.seed_project)

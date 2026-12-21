@@ -58,6 +58,9 @@ class BootstrapValidationTests(unittest.TestCase):
         with self.assertRaises(validation.ValidationError):
             validation.validate_produced_payload(self.root)
         host.chmod(0o755)
+        with self.assertRaisesRegex(validation.ValidationError, "missing executable bin/drydockd"):
+            validation.validate_produced_payload(self.root)
+        self.write_binary("drydockd")
         with self.assertRaisesRegex(validation.ValidationError, "missing executable bin/tender"):
             validation.validate_produced_payload(self.root)
         self.write_tender()
@@ -74,6 +77,7 @@ class BootstrapValidationTests(unittest.TestCase):
         host.parent.mkdir()
         host.write_bytes(b"host")
         host.chmod(0o755)
+        self.write_binary("drydockd")
         self.write_typescript_host()
         with self.assertRaisesRegex(validation.ValidationError, "missing executable bin/tender"):
             validation.validate_produced_payload(self.root)
@@ -83,11 +87,29 @@ class BootstrapValidationTests(unittest.TestCase):
         self.write_tender()
         validation.validate_produced_payload(self.root)
 
+    # drydockd runs as its own service beside flotillad: every new generation ships it, and a
+    # rollback target built before it still validates.
+    def test_drydockd_is_required_at_production_and_optional_at_consumption(self):
+        self.assertNotIn("bin/drydockd", validation.REQUIRED_PAYLOAD)
+        for platform in validation.PLATFORMS:
+            self.assertTrue(validation.allowed_payload("bin/drydockd", platform))
+        self.write_binary("drydock-host")
+        self.write_tender()
+        self.write_typescript_host()
+        self.write_binary("drydockd", mode=0o644)
+        with self.assertRaisesRegex(validation.ValidationError, "missing executable bin/drydockd"):
+            validation.validate_produced_payload(self.root)
+        self.write_binary("drydockd")
+        validation.validate_produced_payload(self.root)
+
     def write_tender(self, mode=0o755):
-        tender = self.root / "bin" / "tender"
-        tender.parent.mkdir(exist_ok=True)
-        tender.write_bytes(b"tender")
-        tender.chmod(mode)
+        self.write_binary("tender", mode)
+
+    def write_binary(self, name, mode=0o755):
+        binary = self.root / "bin" / name
+        binary.parent.mkdir(exist_ok=True)
+        binary.write_bytes(name.encode())
+        binary.chmod(mode)
 
     # Siblings (#4249) are read from `flotilla`'s allowlist, shipped exactly at production, accepted
     # on every platform at consumption, and never confused with the Linux vessel CLI.
@@ -112,6 +134,7 @@ class BootstrapValidationTests(unittest.TestCase):
         host.parent.mkdir()
         host.write_bytes(b"host")
         host.chmod(0o755)
+        self.write_binary("drydockd")
         self.write_tender()
         self.write_typescript_host()
         with self.assertRaisesRegex(validation.ValidationError, "missing executable bin/flotilla-table"):

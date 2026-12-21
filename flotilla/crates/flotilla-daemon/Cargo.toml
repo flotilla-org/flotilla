@@ -101,7 +101,6 @@ subtle = {workspace = true}
 
 [target.'cfg(unix)'.dependencies]
 drydock.workspace = true
-drydock-protocol.workspace = true
 flotilla-drydock = {workspace = true}
 
 libc = {workspace = true, features = ["extra_traits"]}
@@ -154,6 +153,7 @@ rigging-process = {workspace = true}
 
 [target.'cfg(unix)'.dev-dependencies]
 drydock-host.workspace = true
+drydock-protocol.workspace = true
 tender.workspace = true
 purser.workspace = true
 

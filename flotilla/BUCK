@@ -6603,14 +6603,12 @@ rust_library(
     ] + select({
         "prelude//os:macos": [
             "//drydock:drydock",
-            "//drydock:drydock-protocol",
             "//flotilla:flotilla-drydock",
             "//third-party:libc",
         ],
         "prelude//os:windows": [],
         "DEFAULT": [
             "//drydock:drydock",
-            "//drydock:drydock-protocol",
             "//flotilla:flotilla-drydock",
             "//third-party:libc",
         ],
@@ -6804,6 +6802,8 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-daemon",
+        "DRYDOCKD_TEST_BIN": "$(location //drydock:drydock-bin-drydockd)",
+        "DRYDOCK_TEST_HOST_BIN": "$(location //drydock:drydock-host-bin-drydock-host)",
         "FEARNOUGHT_TEST_BIN": "$(location //fearnought:fearnought-bin-fearnought)",
         "FEARNOUGHT_TEST_FEEDERS": "$(location //fearnought:feeders)/feeders",
         "FEARNOUGHT_TEST_FEEDER_BIN": "$(location //fearnought:fearnought-bin-fearnought-test-feeder)",
@@ -7001,6 +7001,8 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-daemon",
+        "DRYDOCKD_TEST_BIN": "$(location //drydock:drydock-bin-drydockd)",
+        "DRYDOCK_TEST_HOST_BIN": "$(location //drydock:drydock-host-bin-drydock-host)",
         "FEARNOUGHT_TEST_BIN": "$(location //fearnought:fearnought-bin-fearnought)",
         "FEARNOUGHT_TEST_FEEDERS": "$(location //fearnought:feeders)/feeders",
         "FEARNOUGHT_TEST_FEEDER_BIN": "$(location //fearnought:fearnought-bin-fearnought-test-feeder)",
@@ -7198,6 +7200,8 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-daemon",
+        "DRYDOCKD_TEST_BIN": "$(location //drydock:drydock-bin-drydockd)",
+        "DRYDOCK_TEST_HOST_BIN": "$(location //drydock:drydock-host-bin-drydock-host)",
         "FEARNOUGHT_TEST_BIN": "$(location //fearnought:fearnought-bin-fearnought)",
         "FEARNOUGHT_TEST_FEEDERS": "$(location //fearnought:feeders)/feeders",
         "FEARNOUGHT_TEST_FEEDER_BIN": "$(location //fearnought:fearnought-bin-fearnought-test-feeder)",
@@ -7395,6 +7399,8 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-daemon",
+        "DRYDOCKD_TEST_BIN": "$(location //drydock:drydock-bin-drydockd)",
+        "DRYDOCK_TEST_HOST_BIN": "$(location //drydock:drydock-host-bin-drydock-host)",
         "FEARNOUGHT_TEST_BIN": "$(location //fearnought:fearnought-bin-fearnought)",
         "FEARNOUGHT_TEST_FEEDERS": "$(location //fearnought:feeders)/feeders",
         "FEARNOUGHT_TEST_FEEDER_BIN": "$(location //fearnought:fearnought-bin-fearnought-test-feeder)",
@@ -7592,6 +7598,8 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-daemon",
+        "DRYDOCKD_TEST_BIN": "$(location //drydock:drydock-bin-drydockd)",
+        "DRYDOCK_TEST_HOST_BIN": "$(location //drydock:drydock-host-bin-drydock-host)",
         "FEARNOUGHT_TEST_BIN": "$(location //fearnought:fearnought-bin-fearnought)",
         "FEARNOUGHT_TEST_FEEDERS": "$(location //fearnought:feeders)/feeders",
         "FEARNOUGHT_TEST_FEEDER_BIN": "$(location //fearnought:fearnought-bin-fearnought-test-feeder)",
@@ -7789,6 +7797,8 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-daemon",
+        "DRYDOCKD_TEST_BIN": "$(location //drydock:drydock-bin-drydockd)",
+        "DRYDOCK_TEST_HOST_BIN": "$(location //drydock:drydock-host-bin-drydock-host)",
         "FEARNOUGHT_TEST_BIN": "$(location //fearnought:fearnought-bin-fearnought)",
         "FEARNOUGHT_TEST_FEEDERS": "$(location //fearnought:feeders)/feeders",
         "FEARNOUGHT_TEST_FEEDER_BIN": "$(location //fearnought:fearnought-bin-fearnought-test-feeder)",
@@ -7986,6 +7996,8 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-daemon",
+        "DRYDOCKD_TEST_BIN": "$(location //drydock:drydock-bin-drydockd)",
+        "DRYDOCK_TEST_HOST_BIN": "$(location //drydock:drydock-host-bin-drydock-host)",
         "FEARNOUGHT_TEST_BIN": "$(location //fearnought:fearnought-bin-fearnought)",
         "FEARNOUGHT_TEST_FEEDERS": "$(location //fearnought:feeders)/feeders",
         "FEARNOUGHT_TEST_FEEDER_BIN": "$(location //fearnought:fearnought-bin-fearnought-test-feeder)",

@@ -43,7 +43,7 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
     std::fs::write(config_path.join("daemon.toml"), "machine_id = \"dinghy-test\"\n").expect("daemon config");
     let config = Arc::new(ConfigStore::with_base(config_path));
     let (daemon, pool) = crew_daemon(Arc::clone(&config)).await;
-    let local_registry = probe_local_provider_registry(&daemon, &config).await.expect("crew provider registry");
+    let local_registry = probe_local_provider_registry(&daemon, &config).await.expect("crew provider registry").0;
     assert!(local_registry.agent_adapters.get("codex").is_some());
     assert!(local_registry.agent_adapters.get("claude-code").is_some());
     let profile = build_local_profile(&daemon, &local_registry).await.expect("local profile");
@@ -454,7 +454,7 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
     let (convoys, terminals) = (surface.listed::<Convoy>(), surface.listed::<TerminalSession>());
     let host_ref = daemon.local_host_id().expect("local host id after restart").to_string();
     daemon.set_repository_inspector(Arc::new(CheckoutOf { repository: repository.clone(), host_ref })).await;
-    let local_registry = probe_local_provider_registry(&daemon, &config).await.expect("crew provider registry after restart");
+    let local_registry = probe_local_provider_registry(&daemon, &config).await.expect("crew provider registry after restart").0;
     let profile = build_local_profile(&daemon, &local_registry).await.expect("local profile after restart");
     // Composing provisioning serves the engine's terminal sessions; the controllers start later.
     let provisioning = engine_provisioning(&daemon).await;
