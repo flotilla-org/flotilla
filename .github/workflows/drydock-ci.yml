@@ -30,16 +30,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash flotilla/ci/affected/select-project.sh drydock
 
+  # drydock's Rust crates are linted and tested by Buck2 on Linux, macOS and
+  # Windows (buck2.yml, #5004); the TypeScript host and the OpenAPI document
+  # stay here until they move under Buck too.
   rust:
-    name: 'drydock: rust'
+    name: 'drydock: TypeScript host and OpenAPI'
     needs: select
     if: needs.select.outputs.selected == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: drydock
-    env:
-      CARGO_TARGET_DIR: ${{ github.workspace }}/drydock/target  # <project>/target, from any directory (#4791)
     steps:
       - uses: actions/checkout@v4
       # The remaining steps skip until the first crate lands (drydock#7).
@@ -47,22 +48,6 @@ jobs:
         id: workspace
         run: |
           if [ -f ../Cargo.toml ]; then echo "present=true" >> "$GITHUB_OUTPUT"; else echo "present=false" >> "$GITHUB_OUTPUT"; fi
-      # The transport crate's SSH contract tests start a disposable loopback sshd.
-      - name: Install SSH test prerequisites
-        if: steps.workspace.outputs.present == 'true'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y openssh-client openssh-server
-          sudo mkdir -p /run/sshd
-      - name: Install pinned Rust
-        if: steps.workspace.outputs.present == 'true'
-        run: rustup show
-      - if: steps.workspace.outputs.present == 'true'
-        run: cargo fmt ${{ needs.select.outputs.packages }} -- --check
-      - if: steps.workspace.outputs.present == 'true'
-        run: cargo clippy ${{ needs.select.outputs.packages }} --all-targets --locked -- -D warnings
-      - if: steps.workspace.outputs.present == 'true'
-        run: cargo test ${{ needs.select.outputs.packages }} --locked
       - name: Install TypeScript companion runtime
         if: steps.workspace.outputs.present == 'true'
         uses: actions/setup-node@v4
@@ -78,11 +63,6 @@ jobs:
           corepack pnpm --dir hosts/typescript install --frozen-lockfile
           corepack pnpm --dir hosts/typescript check
           corepack pnpm --dir hosts/typescript pack:companion
-      - name: Test compile-time tools selection with fixture metadata
-        if: steps.workspace.outputs.present == 'true'
-        env:
-          DRYDOCK_TOOLS_IMAGE: registry.example/test/drydock-tools@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-        run: cargo test --locked -p drydock --test cli
       - if: steps.workspace.outputs.present == 'true'
         uses: actions/setup-python@v5
         with:
@@ -92,41 +72,3 @@ jobs:
         run: |
           python -m pip install openapi-spec-validator==0.7.2
           python -m openapi_spec_validator openapi.json
-  # The agent is to run on macOS too; only its crate is covered here.
-  agent-macos:
-    name: 'drydock: agent-macos'
-    needs: select
-    if: needs.select.outputs.selected == 'true' && needs.select.outputs.macos == 'true'
-    runs-on: macos-latest
-    timeout-minutes: 30
-    defaults:
-      run:
-        working-directory: drydock
-    env:
-      CARGO_TARGET_DIR: ${{ github.workspace }}/drydock/target  # <project>/target, from any directory (#4791)
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install pinned Rust
-        run: rustup show
-      - run: cargo clippy -p drydock-agent --all-targets --locked -- -D warnings
-      - run: cargo test -p drydock-agent --locked
-  # The Hyper-V module and the named-pipe transport build only on Windows.
-  # GitHub's Windows runners have no nested Hyper-V, so live checks stay manual.
-  windows:
-    name: 'drydock: windows'
-    needs: select
-    if: needs.select.outputs.selected == 'true'
-    runs-on: windows-latest
-    timeout-minutes: 45
-    defaults:
-      run:
-        working-directory: drydock
-    env:
-      CARGO_TARGET_DIR: ${{ github.workspace }}/drydock/target  # <project>/target, from any directory (#4791)
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install pinned Rust
-        run: rustup show
-      - run: cargo clippy -p drydock-host -p drydock -p drydock-client --bins --lib --tests --locked -- -D warnings
-      - run: cargo test -p drydock-host --locked --lib hyperv
-      - run: cargo test -p drydock-host --locked --test transport

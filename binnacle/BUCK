@@ -36,6 +36,7 @@ rust_library(
     ],
     named_deps = {},
     doctests = False,
+    rustdoc_flags = ["-Dwarnings"],
     incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
@@ -841,6 +842,7 @@ rust_library(
     ],
     named_deps = {},
     doctests = True,
+    rustdoc_flags = ["-Dwarnings"],
     incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
@@ -1056,6 +1058,7 @@ rust_library(
     deps = [],
     named_deps = {},
     doctests = False,
+    rustdoc_flags = ["-Dwarnings"],
     incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
@@ -3223,6 +3226,7 @@ rust_library(
     ],
     named_deps = {},
     doctests = True,
+    rustdoc_flags = ["-Dwarnings"],
     incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
@@ -4364,6 +4368,7 @@ rust_library(
     ],
     named_deps = {},
     doctests = False,
+    rustdoc_flags = ["-Dwarnings"],
     incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
@@ -4519,6 +4524,7 @@ rust_library(
     ],
     named_deps = {},
     doctests = False,
+    rustdoc_flags = ["-Dwarnings"],
     incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
@@ -4875,6 +4881,7 @@ rust_library(
     ],
     named_deps = {},
     doctests = False,
+    rustdoc_flags = ["-Dwarnings"],
     incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
@@ -5280,6 +5287,7 @@ rust_library(
     ],
     named_deps = {},
     doctests = False,
+    rustdoc_flags = ["-Dwarnings"],
     incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
@@ -6749,6 +6757,7 @@ rust_library(
     ],
     named_deps = {},
     doctests = False,
+    rustdoc_flags = ["-Dwarnings"],
     incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
@@ -7111,6 +7120,7 @@ rust_library(
     ],
     named_deps = {},
     doctests = False,
+    rustdoc_flags = ["-Dwarnings"],
     incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
@@ -8074,6 +8084,7 @@ rust_library(
     }),
     named_deps = {},
     doctests = False,
+    rustdoc_flags = ["-Dwarnings"],
     incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
@@ -11659,6 +11670,7 @@ rust_library(
     ],
     named_deps = {},
     doctests = True,
+    rustdoc_flags = ["-Dwarnings"],
     incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
@@ -11926,6 +11938,7 @@ rust_library(
     ],
     named_deps = {},
     doctests = False,
+    rustdoc_flags = ["-Dwarnings"],
     incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )

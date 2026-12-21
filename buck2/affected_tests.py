@@ -15,7 +15,9 @@ fixture), so it selects every test above its project, as a changed BUCK does.
 Renames are read as a deletion and an addition, so a file moved out of a glob
 counts as deleted from its old project.
 
-`--all` prints every test target.
+`--all` prints every test target. `--rust` before either form prints the
+first-party Rust targets (libraries, binaries, tests) instead, which
+buck2.yml's Clippy job checks (buck2/lint.py).
 
 Run it from the tree's root with buck2 on PATH; <base> and <head> are any Git
 revisions (for a pull request, `git merge-base origin/main HEAD` and HEAD).
@@ -72,11 +74,19 @@ def affected(base, head, template):
     return tests
 
 
+# Every first-party Rust target, for Clippy (buck2/lint.py).
+RUST = 'kind("rust_library|rust_binary|rust_test", {}) - //third-party/...'
+
+
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--all"]:
-        selected = uquery(TESTS.format("//..."))
-    elif len(sys.argv) == 3:
-        selected = main(sys.argv[1], sys.argv[2])
+    args = sys.argv[1:]
+    template = TESTS
+    if args[:1] == ["--rust"]:
+        template, args = RUST, args[1:]
+    if args == ["--all"]:
+        selected = uquery(template.format("//..."))
+    elif len(args) == 2:
+        selected = affected(args[0], args[1], template)
     else:
         sys.exit(__doc__)
     for target in sorted(selected):

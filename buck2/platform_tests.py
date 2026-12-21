@@ -29,6 +29,7 @@ import subprocess
 import sys
 import tempfile
 
+sys.dont_write_bytecode = True  # no __pycache__ in the tree
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import affected_tests  # noqa: E402
 
@@ -39,7 +40,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PLATFORMS = {
     "macos": {
         "clippy": [
-            "cleat--no-vt", "drydock-agent", "//jackstay:", "//luchs:", "//porthole:",
+            "cleat--no-vt", "drydock-agent", "//fearnought:", "//jackstay:", "//luchs:", "//porthole:",
         ],
         "build": [],
         "test": [
@@ -80,8 +81,10 @@ PLATFORMS = {
         ],
         "build": [
             # rigging's Windows job checked every target; flotilla's built the
-            # client and checked the TUI.
+            # client, checked the TUI, and checked these libraries' Windows
+            # paths from Linux.
             "//rigging:", "//flotilla:flotilla-bin-flotilla", "flotilla-tui",
+            "flotilla-resources", "flotilla-protocol", "flotilla-paths", "flotilla-daemon-api",
         ],
         "test": [
             "cleat", "terminal-screen",
@@ -90,6 +93,12 @@ PLATFORMS = {
             ("//cleat:cleat--no-vt-test-attach_existing", []),
             ("//drydock:drydock-host-unittest", ["hyperv"]),
             ("//drydock:drydock-host-test-transport", []),
+            # Tender's Local Endpoints on named pipes, and pairing over the sshd
+            # rigging/ci/tender/windows.ps1 provisions (TENDER_TEST_SSH).
+            "rigging-stream", "rigging-http-serve", "rigging-paths", "tender-types",
+            ("//rigging:tender-unittest", []),
+            ("//rigging:tender-test-daemon", []),
+            ("//rigging:tender-test-bindings", []),
             "//fearnought:", "//jackstay:", "//luchs:", "//porthole:", "//wheelhouse:",
             ("//flotilla:flotilla-client-unittest", ["windows_tests::", "endpoint::", "reconnect::tests::"]),
             ("//flotilla:flotilla-cli-unittest", ["cli::args::tests::", "terminal::tests::", "remote_connector_keeps_viewer_locality"]),
@@ -101,6 +110,10 @@ PLATFORMS = {
 }
 
 RUST = 'kind("rust_library|rust_binary|rust_test", {})'
+
+# Variables a provisioning step sets for the tests (Buck's test runner passes
+# none from the caller's environment).
+PASS_ENV = ["TENDER_TEST_SSH"]
 
 
 def packages():
@@ -207,6 +220,9 @@ def main():
         if build:
             status |= run(["buck2", "build", "--keep-going", argfile("build", build)])
         executor = ["--", "--timeout", "900"]
+        for name in PASS_ENV:
+            if os.environ.get(name):
+                executor += ["--env", f"{name}={os.environ[name]}"]
         if tests:
             status |= run(["buck2", "test", "--keep-going", argfile("tests", tests), *executor])
         for target, filters in filtered:

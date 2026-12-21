@@ -1,6 +1,7 @@
 name: 'Buck2'
-# The tree's Rust crates built and tested by Buck2 (#4884), beside the cargo
-# jobs until Buck2 matches them. See buck2/README.md.
+# The tree's Rust crates built, linted and tested by Buck2 (#4884, #5004): the
+# Rust gates of every project (Format, Clippy and Test, the names the main
+# ruleset requires) and their macOS and Windows checks. See buck2/README.md.
 
 on:
   pull_request:
@@ -33,10 +34,15 @@ jobs:
     outputs:
       windows: ${{ steps.buck.outputs.windows }}
       macos: ${{ steps.buck.outputs.macos }}
+      base: ${{ steps.base.outputs.base }}
+      rust-macos: ${{ steps.platforms.outputs.macos }}
+      rust-windows: ${{ steps.platforms.outputs.windows }}
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          # The merge base with main, or the commit a push follows, selects
+          # what the Rust jobs check.
+          fetch-depth: 0
       - id: gate
         env:
           EVENT: ${{ github.event_name }}
@@ -60,6 +66,50 @@ jobs:
           if [ "$SELECTED" = true ] || [ "$buck" = true ]; then windows=true; fi
           echo "windows=$windows" | tee -a "$GITHUB_OUTPUT"
           echo "macos=$MACOS" | tee -a "$GITHUB_OUTPUT"
+      # The commit a change is measured from: a pull request's merge base
+      # with main, a push's predecessor.
+      - id: base
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            base=$(git merge-base "origin/$BASE_REF" HEAD)
+          else
+            base=$(git rev-parse HEAD^)
+          fi
+          echo "base=$base" | tee -a "$GITHUB_OUTPUT"
+      - name: Install the pinned Rust toolchain
+        run: rustc --version
+      - run: buck2/fetch-tools.sh
+      # Whether the Rust jobs on macOS and Windows have anything to check
+      # (buck2/platform_tests.py), configured for that OS from here. On a pull
+      # request macOS also needs the ci:macos or ci:full label, or a change
+      # that names macOS, as the projects' macOS jobs did.
+      - id: platforms
+        env:
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ steps.base.outputs.base }}
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          windows=$(python3 buck2/platform_tests.py windows --base "$BASE" --any)
+          macos=$(python3 buck2/platform_tests.py macos --base "$BASE" --any)
+          if [ "$macos" = true ] && [ "$EVENT" = pull_request ]; then
+            macos=false
+            if ! labels=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name'); then
+              macos=true
+            elif printf '%s\n' "$labels" | grep -qxE 'ci:(macos|full)'; then
+              macos=true
+            elif git diff --name-only "$BASE" HEAD | grep -qiE '(mac|darwin|apple|swift|\.plist$|\.entitlements$|\.mm?$)|^(\.buckconfig|BUCK|reindeer\.toml|rust-toolchain\.toml|Cargo\.lock|buck2/|toolchains/|third-party/|\.github/workflows/buck2\.yml$)'; then
+              macos=true
+            elif git diff "$BASE" HEAD -- '*.rs' | grep -E '^[-+]' | grep -qE 'target_os *= *"(macos|ios)"|target_vendor *= *"apple"'; then
+              macos=true
+            fi
+          fi
+          echo "windows=$windows" | tee -a "$GITHUB_OUTPUT"
+          echo "macos=$macos" | tee -a "$GITHUB_OUTPUT"
 
   fresh:
     name: 'Buck2: generated files'
@@ -81,9 +131,85 @@ jobs:
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
           python3 buck2/check_windows_graph.py
+      # The tree's dependency rules, over Cargo's resolution (which Cargo
+      # still makes): production graphs free of testkits, the C-free bases
+      # (flotilla/ci/build-graph), and rigging free of other projects' crates.
+      - name: Check the workspace build graph
+        run: |
+          python3 -m unittest discover -s flotilla/ci/build-graph -p test_check.py
+          python3 flotilla/ci/build-graph/check.py
+      - name: No project dependencies in rigging
+        working-directory: rigging
+        run: python3 ci/no_project_deps.py
+
+  fmt:
+    name: Format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned Rust toolchain
+        run: rustc --version
+      - run: buck2/fetch-tools.sh
+      # Every crate, each a cached rustfmt action: about a second each.
+      - name: Check Rust formatting
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          python3 buck2/lint.py fmt
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: flotilla/ci/git-boundary/requirements.txt
+      - name: Check Git operation boundary
+        working-directory: flotilla
+        run: |
+          python -m pip install -r ci/git-boundary/requirements.txt
+          python -m unittest discover -s ci/git-boundary -p test_check.py
+          python ci/git-boundary/check.py
+
+  clippy:
+    name: Clippy
+    needs: select
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # As build-test: what the build scripts of the linted crates link.
+      - name: Install system prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libpipewire-0.3-dev libsdl2-dev libvpx-dev pkg-config \
+            libx11-dev libxext-dev libxrandr-dev libxrender-dev libgl1-mesa-dev libegl1-mesa-dev libwayland-dev wayland-protocols libfreetype6-dev
+      - name: Install the pinned Rust toolchain
+        run: rustc --version
+      - run: buck2/fetch-tools.sh
+      # `cargo clippy --all-targets -- -D warnings` over every target the
+      # change can affect, feature variants included.
+      - name: Clippy over the affected targets
+        env:
+          BASE: ${{ needs.select.outputs.base }}
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          buck2/affected_tests.py --rust "$BASE" HEAD > "$RUNNER_TEMP/rust.txt"
+          echo "Clippy: $(wc -l < "$RUNNER_TEMP/rust.txt") targets against $BASE" >> "$GITHUB_STEP_SUMMARY"
+          if [ -s "$RUNNER_TEMP/rust.txt" ]; then
+            start=$(date +%s)
+            python3 buck2/lint.py clippy "@$RUNNER_TEMP/rust.txt"
+            echo "Clippy: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      # binnacle's documentation, with rustdoc's warnings as errors
+      # (`rustdoc_flags`, buck2/gen_first_party.py's DOCUMENTED).
+      - name: binnacle documentation
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          buck2 cquery 'kind(rust_library, //binnacle:) - filter("--", //binnacle:)' | sed 's/ (.*//; s/$/[doc]/' > "$RUNNER_TEMP/docs.txt"
+          buck2 build @"$RUNNER_TEMP/docs.txt"
 
   build-test:
-    name: 'Buck2: build and selected tests'
+    name: Test
+    needs: select
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -93,7 +219,8 @@ jobs:
           # the tests.
           fetch-depth: 0
       # jackstay's backend links PipeWire, SDL2 and libvpx found by pkg-config;
-      # the SSH contract tests (drydock, rigging, tender) start a loopback sshd;
+      # the SSH contract tests (drydock, rigging, tender) start a loopback sshd,
+      # and Tender's SSH Cleat proof wants it the only one running;
       # //wheelhouse:wheelhouse links X11, GL, EGL, Wayland and FreeType, and
       # its UI diagnostics run under Xvfb.
       - name: Install system prerequisites
@@ -102,6 +229,7 @@ jobs:
           sudo apt-get install -y libpipewire-0.3-dev libsdl2-dev libvpx-dev cmake pkg-config openssh-client openssh-server \
             libx11-dev libxext-dev libxrandr-dev libxrender-dev libgl1-mesa-dev libegl1-mesa-dev libwayland-dev wayland-protocols libfreetype6-dev xvfb xauth
           sudo mkdir -p /run/sshd
+          sudo systemctl stop ssh.service ssh.socket || true
       - name: Install the pinned Rust toolchain
         run: rustc --version
       - run: buck2/fetch-tools.sh
@@ -112,17 +240,14 @@ jobs:
           start=$(date +%s)
           buck2 build //... --keep-going
           echo "Build: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
+      # Test targets and the libraries with doctests: a pull request against
+      # its merge base, a push to main against the commit it follows.
       - name: Select the tests the change can affect
         id: select
+        env:
+          base: ${{ needs.select.outputs.base }}
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
-          # A pull request against its merge base; a push to main against the
-          # commit it follows.
-          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
-            base=$(git merge-base "origin/${{ github.base_ref }}" HEAD)
-          else
-            base=$(git rev-parse HEAD^)
-          fi
           buck2/affected_tests.py "$base" HEAD > "$RUNNER_TEMP/tests.txt"
           echo "count=$(wc -l < "$RUNNER_TEMP/tests.txt")" >> "$GITHUB_OUTPUT"
           echo "Selected $(wc -l < "$RUNNER_TEMP/tests.txt") test targets against $base" >> "$GITHUB_STEP_SUMMARY"
@@ -265,3 +390,111 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         working-directory: wheelhouse
         run: python ci/run-windows-checks.py --only jackstay-geometry,ui-diagnostics,ui-diagnostics-preview,conpty-bundled,conpty-inbox
+
+  # The crates each project's macOS jobs checked (buck2/platform_tests.py):
+  # Clippy, and the tests a change can affect.
+  rust-macos:
+    name: 'Buck2: Rust on macOS'
+    needs: select
+    if: needs.select.outputs.rust-macos == 'true'
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      # jackstay-net's vp9 variant links libvpx found by pkg-config.
+      - name: Install system prerequisites
+        run: brew install libvpx pkg-config
+      - name: Install the pinned Rust toolchain
+        run: rustc --version
+      - run: buck2/fetch-tools.sh
+      - name: Clippy and tests
+        env:
+          BASE: ${{ needs.select.outputs.base }}
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          python3 buck2/platform_tests.py macos --base "$BASE" | tee "$RUNNER_TEMP/selection.txt"
+          echo "macOS: $(wc -l < "$RUNNER_TEMP/selection.txt") selected against $BASE" >> "$GITHUB_STEP_SUMMARY"
+          start=$(date +%s)
+          python3 buck2/platform_tests.py macos --base "$BASE" --run
+          echo "macOS: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
+
+  # The crates each project's Windows jobs checked (buck2/platform_tests.py),
+  # and the client on Windows' default main-thread stack.
+  rust-windows:
+    name: 'Buck2: Rust on Windows'
+    needs: select
+    if: needs.select.outputs.rust-windows == 'true'
+    runs-on: windows-2022
+    timeout-minutes: 120
+    env:
+      # As wheelhouse-windows: keep Git Bash from rewriting `//target` as a path.
+      MSYS2_ARG_CONV_EXCL: "//"
+    steps:
+      - name: Check out without line-ending conversion, with long paths
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install the pinned Rust toolchain
+        shell: bash
+        run: rustc --version
+      - run: buck2/fetch-tools.sh
+        shell: bash
+      - name: Select what the change can affect
+        id: selection
+        shell: bash
+        env:
+          BASE: ${{ needs.select.outputs.base }}
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          python buck2/platform_tests.py windows --base "$BASE" | tee "$RUNNER_TEMP/selection.txt"
+          echo "Windows: $(wc -l < "$RUNNER_TEMP/selection.txt") selected against $BASE" >> "$GITHUB_STEP_SUMMARY"
+          if grep -q '^test root//rigging:tender' "$RUNNER_TEMP/selection.txt"; then
+            echo "tender=true" >> "$GITHUB_OUTPUT"
+          fi
+      # sshd for Tender's pairing test, named to the tests in TENDER_TEST_SSH.
+      - name: Provision sshd for Tender
+        if: steps.selection.outputs.tender == 'true'
+        shell: pwsh
+        run: rigging/ci/tender/windows.ps1
+      - name: Clippy, builds and tests
+        shell: bash
+        env:
+          BASE: ${{ needs.select.outputs.base }}
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          start=$(date +%s)
+          python buck2/platform_tests.py windows --base "$BASE" --run
+          echo "Windows: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
+      - name: sshd's log
+        if: failure() && steps.selection.outputs.tender == 'true'
+        shell: pwsh
+        run: Get-Content (Join-Path $env:ProgramData 'ssh\logs\sshd.log') -Tail 300
+      # Building is not enough: unoptimised clap frames once overflowed the
+      # main thread before `main` did anything (#2588). Without a daemon
+      # endpoint, `status` must fail cleanly rather than spawn one; the grep
+      # matches the refusal in flotilla-client's Windows `connect_unix_message_session`.
+      - name: Run the client on Windows' default 1 MiB main-thread stack
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          if ! grep -q '^build root//flotilla:flotilla-bin-flotilla$' "$RUNNER_TEMP/selection.txt"; then
+            echo "The change cannot affect the client."; exit 0
+          fi
+          buck2 build //flotilla:flotilla-bin-flotilla --out "$RUNNER_TEMP/flotilla.exe"
+          "$RUNNER_TEMP/flotilla.exe" --version
+          if "$RUNNER_TEMP/flotilla.exe" status 2> status.err; then
+            echo "flotilla status unexpectedly succeeded without a daemon"; exit 1
+          fi
+          grep -q "no local daemon will be spawned" status.err || { cat status.err; exit 1; }

@@ -75,7 +75,8 @@ EXTRA_DEPS = {"cleat": {"ghostty-vt": ["//cleat/ghostty:ghostty-vt"]}}
 # package's targets, `<package>--<variant>...`, with features removed from or
 # added to every platform's, and the optional dependencies those enable.
 # `platforms` limits a variant to the hosts that have what it links; `tests`,
-# when given, names the only integration tests it has (no unit tests).
+# when given, names the only integration tests it has (no unit tests);
+# `buildscript_env` sets variables for its build script.
 VARIANTS = {
     "cleat": {"no-vt": {"remove": ["ghostty-vt"]}},
     "jackstay": {"no-backend": {"remove": ["backend-linux", "backend-macos", "backend-windows"]}},
@@ -86,6 +87,11 @@ VARIANTS = {
     "rigging-http-client": {"no-default": {"remove": ["default", "tls"], "tests": []}},
     # The real-SSH Cleat proof (rigging-tender-ssh-cleat.yml before #5004).
     "tender": {"ssh-cleat-proof": {"add": ["ssh-cleat-proof"], "platforms": ["linux"], "tests": ["ssh_cleat"]}},
+    # A tools image named at compile time, as a release names the published one.
+    "drydock": {"tools-image-fixture": {
+        "buildscript_env": {"DRYDOCK_TOOLS_IMAGE": "registry.example/test/drydock-tools@sha256:" + "a" * 64},
+        "tests": ["cli"],
+    }},
 }
 # Crates whose build script's link directives Buck replaces with EXTRA_DEPS.
 BUILDSCRIPT_LINKS_BY_BUCK = {"cleat"}
@@ -139,6 +145,10 @@ TEST_RUN_ENV = {
     # The SSH proof drives the tree's Cleat, as rigging/ci/tender/build-cleat.sh built it.
     "tender--ssh-cleat-proof": {"TENDER_TEST_CLEAT": "$(location //cleat:cleat-bin-cleat)"},
 }
+# Projects whose libraries' documentation CI builds (`[doc]`), with rustdoc's
+# warnings as errors, as `RUSTDOCFLAGS=-D warnings cargo doc --no-deps` did.
+DOCUMENTED = {"binnacle"}
+
 # Files of a project that another project's tests read, as a filegroup.
 EXPORTED_FILES = {
     "fearnought": {"feeders": ["feeders/**"]},
@@ -670,7 +680,7 @@ buildscript_run(
     buildscript_rule = {q(':' + name + '-build-script-in-crate')},
     manifest_files = {manifest},
     features = {features},
-    env = {fmt_dict({k: q(v) for k, v in env.items() if k != 'CARGO_MANIFEST_DIR'} | BUILDSCRIPT_ENV.get(pkg, {}), raw=True)},
+    env = {fmt_dict({k: q(v) for k, v in env.items() if k != 'CARGO_MANIFEST_DIR'} | BUILDSCRIPT_ENV.get(pkg, {}) | {k: q(v) for k, v in spec.get("buildscript_env", {}).items()}, raw=True)},
     version = {q(p['version'])},
     rustc_link_lib = {pkg not in BUILDSCRIPT_LINKS_BY_BUCK},
     rustc_link_search = {pkg not in BUILDSCRIPT_LINKS_BY_BUCK},{variant_compat}
@@ -750,6 +760,8 @@ buildscript_run(
         # `cargo test` runs a library's doctests unless it sets `doctest = false`;
         # `buck2 test` runs them as the library's test (`[doc]`).
         doctests = "\n    doctests = %s," % (lt.get("doctest", True) and has_doctests(crate_dir))
+        if proj in DOCUMENTED and not variant:
+            doctests += '\n    rustdoc_flags = ["-Dwarnings"],'
         target("rust_library", name, lt, plain, named, lib_srcs, dict(env, CARGO_CRATE_NAME=lt["name"].replace("-", "_")),
                ("\n    proc_macro = True," if proc else "") + doctests + incremental)
         if lt.get("test", True) and "tests" not in spec:
