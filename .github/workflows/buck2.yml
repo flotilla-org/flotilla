@@ -272,8 +272,9 @@ jobs:
           start=$(date +%s)
           # Buck runs a test binary per core at once; two harness threads each
           # keep a four-core runner near full without starving hegel's
-          # 30 s TooSlow health check.
-          buck2 test @"$RUNNER_TEMP/tests.txt" -- --env RUST_TEST_THREADS=2 --timeout 900
+          # 30 s TooSlow health check. CI selects hegel's ci profile, a fixed
+          # seed per test, as under Cargo: Buck passes tests no variable itself.
+          buck2 test @"$RUNNER_TEMP/tests.txt" -- --env RUST_TEST_THREADS=2 --env "CI=$CI" --timeout 900
           echo "Tests: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
       # The Buck-built app where the scripts put theirs, wheelhouse/build/, and
       # Buck's Cleat where tools/cargo_target.py --cleat-bin finds it, for the

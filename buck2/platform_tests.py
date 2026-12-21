@@ -112,7 +112,8 @@ RUST = 'kind("rust_library|rust_binary|rust_test", {})'
 
 # Variables a provisioning step sets for the tests: Buck's test runner passes
 # them neither from the caller's environment nor from its daemon's.
-PASS_ENV = ["TENDER_TEST_SSH"]
+# CI selects hegel's ci profile (a fixed seed per test), as under Cargo.
+PASS_ENV = ["CI", "TENDER_TEST_SSH"]
 
 def packages():
     graph = json.load(open(os.path.join(ROOT, "buck2", "workspace-graph.json")))
