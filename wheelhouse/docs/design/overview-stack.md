@@ -10,6 +10,54 @@ passing suite at one cut does not certify later cuts.
 ## Current base
 
 The combined trial is on `codex/overview-976-stack`. Reviews are local.
+The refresh through `323f20a` includes main `fd28fda`. Merge `86dfd17`
+kept both the incoming picker and the projection FFI tests and regenerated
+the shared header. Start both review lines with `39855b2`. Regeneration
+on upstream alone already changed picker test flags and format roots.
+The combined branch carries that Buck correction too.
+
+| Local review | Tip | Depends on |
+|---|---|---|
+| Grouping → profiles → navigation | `e5adbba` → `0aa28e4` → `d03bf7f` | Buck correction |
+| Engine → display | `47e87a4` → `352e058` | Buck correction |
+| Adapter → optional host | `06525f7` → `7bcf545` | Navigation and engine |
+| Interaction and retained motion | `be31c1b` and `13da89c` | Host, independently |
+| Reconciliation | `8838ba2` | Interaction, retained motion and display |
+| Reassembled with later trials | `8aa4717` | Reconciliation |
+
+All eleven cuts passed diff and Buck regeneration checks. Each ran its
+focused Cargo tests or, for display, the surface-map and compute-vertices
+feature check. Host and subsequent cuts also checked the generated header.
+The reassembled tree matched `323f20a` exactly. Nine focused Buck targets,
+Clippy, formatting, independent core, wasm core and the Prism feature
+script passed on the combined checkout.
+
+Signed release `14941089af7b` passed sidebar and preview diagnostics.
+The [worker loss replay](#worker-loss-during-a-press) matched 40/40 pairs.
+All 80 captured frames were byte-identical to the pre-refresh run. This
+rechecked scripted interaction in the native application. The larger
+192-frame comparison below belongs to the earlier base.
+
+<details>
+<summary>One upstream failure in the broad Wheelhouse Cargo run</summary>
+
+1,129 passed, one failed and 13 were ignored. Growth moved the reading
+anchor from a block to a footer in `a_view_follows_a_growing_conversation`.
+The same input failed on detached upstream `fd28fda` with only the
+following attribute added to the test in
+`wheelhouse/crates/wheelhouse-rich-text/src/conversation_tests.rs`.
+
+```rust
+#[hegel::reproduce_failure("AXicxVVbCoQwDEzS3bos+Cl4f/BMXkelglRCjGmiPx0wj8aZoZkQAP7bkQuMBbAAGAErSOoCthwCANUpbCa5DJiMk4Fn3Q7fAJJ9NPKxouIjqflk7R3o1uTZjJ06G7uQcYh8VzFFTCoYCvyudZdAyvy0yWF1j1WAxtZsrI+bJRDwHXYbb5CeNYpzeaAA9fASuN43VLHuLuVsz8fI0hfof0VKcV1EjdSl654R2+kAWo+5UzetPXxaFwvSZBSN")]
+```
+
+Run `cargo test --locked -p wheelhouse-rich-text --lib a_view_follows_a_growing_conversation`.
+The overview stack leaves that test and crate unchanged.
+
+</details>
+
+### Earlier base at 095454d
+
 Merge `19f7c27` brought in `095454d`. The [Buck2 migration](https://github.com/flotilla-org/flotilla/pull/5009)
 removed the job running [optional Prism checks](../../ci/check-prism.sh).
 The refreshed host keeps upstream Buck jobs and selects a separate macOS
