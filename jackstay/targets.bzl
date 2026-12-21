@@ -279,7 +279,10 @@ def targets():
         _check(
             "viewer-" + contract,
             ["$(location :{})".format(contract)],
-            30 if contract == "audio-contract" else 10,
+            # CTest gave the audio contract 30 s on an otherwise idle runner;
+            # beside a test per core one run took longer (8 s and 13 s in two
+            # others).
+            90 if contract == "audio-contract" else 10,
             env = {} if contract == "audio-contract" else dummy,
         )
 
