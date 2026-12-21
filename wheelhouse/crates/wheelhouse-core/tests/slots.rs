@@ -12,6 +12,7 @@ use wheelhouse_core::suggested_layout::{AgentOpensAs, Axis, CommandLine, Content
 use wheelhouse_core::target_resolution::PortableResolution;
 use wheelhouse_core::versioned::CommitError;
 use wheelhouse_core::workspace::WorkspaceRecord;
+use wheelhouse_core::workspace_sync::{Follows, SyncTab, WorkspaceSync};
 use wheelhouse_core::{EntityRef, MetadataPatch, MetadataValue, MetadataValueUpdate, Sidebar};
 
 /// A patch setting `facts` on `subject` and unsetting `unset`.
@@ -172,6 +173,79 @@ fn slots_follow_the_layout_and_arrangements_reconcile() {
     imported.generation = live.generation;
     assert_eq!(imported, live);
     assert_eq!(fresh.export_record(&name).unwrap(), record);
+}
+
+/// One sync of a changed workspace: Views' specs to their slots, closed tabs'
+/// slots removed, the document committed (flotilla#5058). The core's
+/// per-tab rule is checked against the native store's in
+/// `workspace_sync::tests`.
+#[test]
+fn a_sync_sets_slots_removes_closed_ones_and_commits() {
+    let mut sidebar = session(layout("1", vec![command_slot("a", "top"), command_slot("b", "make")], &["a", "b"]));
+    let generation = sidebar.arrangement(worker()).unwrap().generation;
+    sidebar.set_arrangement(worker(), row(vec![tabs("1", &["a"]), tabs("2", &["b"])]), generation).unwrap();
+    let shell = |line: &str| ViewSpec {
+        content: Content::Local(LocalRecipe::Command { line: CommandLine::Shell(line.into()), cwd: None }),
+        presentation: None,
+        role: None,
+    };
+    let tab = |key: &str, spec: Option<ViewSpec>| SyncTab { key: key.into(), spec: spec.map(Ok), docked: false, overridden: false };
+    let socket = |_: &str, _: &str| None;
+    // The user closed b's tab, and a new View, u:1, opened beside a. Nothing
+    // was placed and no space changed: the host has nothing to follow. The
+    // provider's a follows it, and b's slot is a provider's, so it is
+    // tombstoned.
+    let doc = row(vec![tabs("1", &["a", "u:1"])]);
+    let sync = WorkspaceSync {
+        tabs: vec![tab("a", Some(shell("top"))), tab("u:1", Some(shell("htop")))],
+        seen: ["a", "b"].map(String::from).into(),
+        doc: doc.clone(),
+        expected: None,
+    };
+    let synced = sidebar.sync_workspace(worker(), &sync, &socket).unwrap();
+    assert_eq!(synced.follows, [Follows::Yes, Follows::No]);
+    assert!(synced.errors.is_empty());
+    assert!(synced.commit.unwrap().is_ok());
+    assert_eq!(synced.arrangement.doc, doc);
+    assert!(!synced.follow);
+    assert_eq!(keys(&sidebar), ["a", "u:1"]);
+
+    // An override of a detaches it; a stale generation is committed over.
+    // Slots this host never saw tabbed stay: u:2, added since, is placed,
+    // and the host follows.
+    sidebar.set_slot(worker(), "u:2", shell("btop"), RebindPolicy::Replace).unwrap();
+    let mut overridden = tab("a", Some(shell("top -d 1")));
+    overridden.overridden = true;
+    let sync = WorkspaceSync {
+        tabs: vec![overridden, tab("u:1", Some(shell("htop")))],
+        seen: ["a", "u:1"].map(String::from).into(),
+        doc,
+        expected: Some(1),
+    };
+    let synced = sidebar.sync_workspace(worker(), &sync, &socket).unwrap();
+    assert_eq!(synced.follows, [Follows::No, Follows::No]);
+    assert!(synced.commit.unwrap().is_ok());
+    assert!(synced.follow);
+    assert_eq!(synced.arrangement.doc.tabs(), ["a", "u:1", "u:2"]);
+    assert!(sidebar.slots(worker()).unwrap()[0].detached);
+
+    // A spec the core can't take stops the sync before anything is removed
+    // or committed.
+    let generation = sidebar.arrangement(worker()).unwrap().generation;
+    let sync = WorkspaceSync {
+        tabs: vec![tab("u:3", None), SyncTab { spec: Some(Err("unusable".into())), ..tab("u:1", None) }],
+        seen: ["u:2"].map(String::from).into(),
+        doc: row(vec![tabs("1", &["a", "u:1"])]),
+        expected: None,
+    };
+    let synced = sidebar.sync_workspace(worker(), &sync, &socket).unwrap();
+    assert_eq!(synced.follows, [Follows::Unchanged, Follows::No]);
+    assert_eq!(synced.errors, ["unusable"]);
+    assert!(synced.commit.is_none());
+    assert_eq!(sidebar.arrangement(worker()).unwrap().generation, generation);
+    assert_eq!(keys(&sidebar), ["a", "u:1", "u:2"]);
+    // A workspace the core doesn't know fails.
+    assert!(sidebar.sync_workspace("01920a6b-0000-7000-8000-000000000000".parse().unwrap(), &sync, &socket).is_err());
 }
 
 #[test]

@@ -51,6 +51,7 @@ pub mod wait;
 pub mod workspace;
 mod workspace_id;
 pub mod workspace_layout;
+pub mod workspace_sync;
 pub use host::tab_workspace_id;
 pub use workspace_id::WorkspaceId;
 
