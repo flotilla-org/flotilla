@@ -16,6 +16,7 @@ jobs:
       pull-requests: read  # the ci:macos label, read live
     outputs:
       selected: ${{ steps.gate.outputs.selected }}
+      packages: ${{ steps.gate.outputs.packages }}
       macos: ${{ steps.gate.outputs.macos }}
     defaults:
       run:
@@ -50,11 +51,44 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-      # luchs's crate is formatted, linted and tested by Buck2 on Linux, macOS
-      # and Windows (buck2.yml, #5004). The CEF builder test and the macOS
-      # helper stay here until they move under Buck too.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.98.0'
+          components: rustfmt
+      - run: cargo +1.98.0 fmt ${{ needs.select.outputs.packages }} --check
       - run: python3 scripts/test-cef-builder.py
+      - run: cargo +stable build ${{ needs.select.outputs.packages }} --locked
+      - run: cargo +stable test ${{ needs.select.outputs.packages }} --locked
+      - run: cargo +stable clippy ${{ needs.select.outputs.packages }} --all-targets --locked -- -D warnings
       - if: runner.os == 'macOS'
         run: scripts/build-helper.sh
       - if: runner.os == 'macOS'
         run: scripts/test-helper.sh
+
+  windows:
+    name: 'luchs: windows'
+    needs: select
+    if: needs.select.outputs.selected == 'true'
+    runs-on: windows-2022
+    defaults:
+      run:
+        working-directory: luchs
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/luchs/target  # <project>/target, from any directory (#4791)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.98.0'
+          components: rustfmt
+      # Fake helpers run under `python`; Windows has no `python3` executable.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: cargo +1.98.0 fmt ${{ needs.select.outputs.packages }} --check
+      - run: cargo +stable build ${{ needs.select.outputs.packages }} --locked
+      - run: cargo +stable test ${{ needs.select.outputs.packages }} --locked
+      - run: cargo +stable clippy ${{ needs.select.outputs.packages }} --all-targets --locked -- -D warnings

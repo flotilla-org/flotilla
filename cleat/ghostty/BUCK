@@ -43,10 +43,6 @@ python_bootstrap_binary(
     main = "build.py",
 )
 
-# A fixed Zig target for Linux, `-c flotilla.ghostty_zig_target=x86_64-linux-gnu.2.36`
-# for a candidate (flotilla/ci/fleet-candidates/build-candidate.sh); empty is the host's.
-ZIG_TARGET = read_config("flotilla", "ghostty_zig_target", "")
-
 # Linux and macOS link the static library; Windows the DLL, which goes beside
 # the executable (//wheelhouse:wheelhouse-windows).
 genrule(
@@ -68,28 +64,9 @@ genrule(
     }),
     default_outs = ["."],
     cmd = select({
-        "DEFAULT": "$(exe :build)" + (" --target " + ZIG_TARGET if ZIG_TARGET else ""),
+        "DEFAULT": "$(exe :build)",
         "prelude//os:windows": "$(exe :build) --windows",
     }),
-    visibility = ["PUBLIC"],
-)
-
-python_bootstrap_binary(
-    name = "terminfo-compiler",
-    main = "terminfo.py",
-)
-
-# Cleat's xterm-ghostty terminfo directory, from the same pinned source (Linux
-# and macOS; the host's `tic`), which candidates package.
-genrule(
-    name = "terminfo",
-    srcs = {
-        "emitter": "//cleat:ghostty-terminfo-emitter",
-        "src": ":ghostty-src",
-        "zig": "toolchains//:zig-dist",
-    },
-    out = "terminfo",
-    cmd = "$(exe :terminfo-compiler)",
     visibility = ["PUBLIC"],
 )
 

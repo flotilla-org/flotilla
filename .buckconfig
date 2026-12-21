@@ -40,13 +40,8 @@ ignore = .git, target, .tools, buck-out
 # (buck2/gen_first_party.py). Stamp a release build with
 #   -c flotilla.tree_commit=$(git rev-parse HEAD)
 # An unstamped build names the all-zero tree commit. The binaries' build id is
-# digested from their sources, led by the stamped commit (`buck` unstamped).
-# `release = true` builds Cargo's release profile (toolchains/BUCK);
-# `ghostty_zig_target` fixes libghostty-vt's Zig target (cleat/ghostty/BUCK).
-# `incremental = false` turns off rustc's incremental cache, whose actions
-# cannot run or cache remotely.
+# always digested from their sources. `incremental = false` turns off rustc's
+# incremental cache, whose actions cannot run or cache remotely.
 [flotilla]
 tree_commit =
-release =
-ghostty_zig_target =
 incremental = true

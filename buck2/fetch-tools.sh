@@ -46,44 +46,18 @@ pins() {
   esac
 }
 
-check_sha256() {
-  if command -v sha256sum >/dev/null 2>&1; then
-    echo "$1  $2" | sha256sum --check --quiet -
-  else
-    echo "$1  $2" | shasum -a 256 --check --quiet -
-  fi
-}
-
-# Where no zstd is installed, buck2/unzstd.c is built from zstd's pinned
-# source with the host's C compiler (cc), once.
-ZSTD_RELEASE=1.5.7
-ZSTD_SOURCE_SHA256=eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3
 unzstd_to() {
   if command -v zstd >/dev/null 2>&1; then
     zstd -q -d -f "$1" -o "$2"
-    return
+  elif command -v uv >/dev/null 2>&1; then
+    uv run -q --no-project --with zstandard python3 -I -c '
+import sys, zstandard
+with open(sys.argv[1], "rb") as i, open(sys.argv[2], "wb") as o:
+    zstandard.ZstdDecompressor().copy_stream(i, o)' "$1" "$2"
+  else
+    echo "fetch-tools: need zstd or uv to unpack $1" >&2
+    exit 1
   fi
-  local unzstd="$bin/unzstd" stamp="$bin/.unzstd.sha256"
-  if [[ ! -x "$unzstd" || ! -f "$stamp" || "$(cat "$stamp")" != "$ZSTD_SOURCE_SHA256" ]]; then
-    if ! command -v cc >/dev/null 2>&1; then
-      echo "fetch-tools: need zstd or a C compiler (cc) to unpack $1" >&2
-      exit 1
-    fi
-    local src
-    src="$(mktemp -d)"
-    curl --fail --location --silent --show-error --retry 3 --output "$src/zstd.tar.gz" \
-      "https://github.com/facebook/zstd/releases/download/v$ZSTD_RELEASE/zstd-$ZSTD_RELEASE.tar.gz"
-    check_sha256 "$ZSTD_SOURCE_SHA256" "$src/zstd.tar.gz"
-    tar -xzf "$src/zstd.tar.gz" -C "$src"
-    local lib="$src/zstd-$ZSTD_RELEASE/lib"
-    cc -O2 -DZSTD_DISABLE_ASM -I"$lib" -o "$src/unzstd" "$root/buck2/unzstd.c" \
-      "$lib"/common/*.c "$lib"/decompress/*.c
-    mv "$src/unzstd" "$unzstd"
-    echo "$ZSTD_SOURCE_SHA256" > "$stamp"
-    rm -rf "$src"
-    echo "fetch-tools: unzstd built from zstd $ZSTD_RELEASE" >&2
-  fi
-  "$unzstd" "$1" "$2"
 }
 
 while read -r name url digest; do
@@ -93,7 +67,11 @@ while read -r name url digest; do
   fi
   tmp="$(mktemp -d)"
   curl --fail --location --silent --show-error --retry 3 --output "$tmp/$name.zst" "$url"
-  check_sha256 "$digest" "$tmp/$name.zst"
+  if command -v sha256sum >/dev/null 2>&1; then
+    echo "$digest  $tmp/$name.zst" | sha256sum --check --quiet -
+  else
+    echo "$digest  $tmp/$name.zst" | shasum -a 256 --check --quiet -
+  fi
   unzstd_to "$tmp/$name.zst" "$tmp/$name"
   chmod +x "$tmp/$name"
   mv "$tmp/$name" "$bin/$name"

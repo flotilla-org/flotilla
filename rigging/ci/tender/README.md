@@ -1,31 +1,31 @@
 # Cleat through Tender over real SSH
 
-The proof of [flotilla-org/flotilla#2562](https://github.com/flotilla-org/flotilla/issues/2562)
-is the Buck test `//rigging:tender--ssh-cleat-proof-test-ssh_cleat`: Tender's
-`ssh_cleat` test built with its `ssh-cleat-proof` feature, on Linux only
-(`VARIANTS` in `buck2/gen_first_party.py`). It drives the tree's own Cleat,
-`//cleat:cleat-bin-cleat` built with Ghostty VT, which Buck builds as a
-dependency of the test and names in `TENDER_TEST_CLEAT`. `buck2.yml`'s Test job
-runs it on a pull request or push whose change can reach Tender or Cleat
-(`buck2/affected_tests.py`), with OpenSSH installed and the system sshd
-stopped (#5004).
+`.github/workflows/tender-ssh-cleat.yml` implements [flotilla-org/flotilla#2562](https://github.com/flotilla-org/flotilla/issues/2562).
+It runs on pull requests and pushes to `main` that touch Tender, `rigging-ssh`,
+`rigging-stream`, this directory, the toolchain pin or the workflow, and on
+manual dispatch. On Ubuntu 24.04 it installs OpenSSH, stops the system sshd and
+runs `build-cleat.sh`, which builds cleat `00c072b207dc943f6c93fe3b6b09abaa257695a6`
+with its pinned Rust, Zig (checksum verified) and Ghostty revisions and a static
+Ghostty VT library. It then runs clippy for Tender with `ssh-cleat-proof`, the
+real-sshd Forward test and the cleat proof below. The uploaded provenance
+artifact records source revisions, toolchain configuration, binary
+version/hash and installed OpenSSH package versions.
 
-Normal tests run the local Unix socket adapter contracts and one real-sshd
-Forward smoke test, which needs OpenSSH client and server as `rigging-ssh`'s
-contract suite does. Missing tools fail the test rather than silently skipping
-coverage.
+Normal workspace tests run the local Unix socket adapter contracts and one
+real-sshd Forward smoke test, which needs OpenSSH client and server as
+`rigging-ssh`'s contract suite does. The cleat proof is a separate Linux test
+target behind `ssh-cleat-proof`; missing tools fail the provisioned job rather
+than silently skipping coverage.
 
-To reproduce with OpenSSH client and server:
+To reproduce with OpenSSH client/server and a functional pinned cleat:
 
 ```sh
-# Use the default TMPDIR; do not point it at a long checkout-local directory.
+# Use default TMPDIR; do not point at a long checkout-local directory.
 unset TMPDIR
-buck2 test //rigging:tender-test-ssh_adapter -- --test-arg forward_carries_contract_and_reclaims_after_route_replacement
-buck2 test //rigging:tender--ssh-cleat-proof-test-ssh_cleat
+export TENDER_TEST_CLEAT=/absolute/path/to/cleat
+cargo test -p tender --locked --test ssh_adapter forward_carries_contract_and_reclaims_after_route_replacement
+cargo test -p tender --locked --features ssh-cleat-proof --test ssh_cleat -- --nocapture
 ```
-
-A Cleat provisioned by hand (`TENDER_TEST_CLEAT` under Cargo, with
-`--features ssh-cleat-proof`) must be built with Ghostty VT.
 
 `TENDER_TEST_SSHD` optionally selects an absolute path to sshd. Nothing uses
 production hosts or keys: the fixture binds loopback only, creates ephemeral
@@ -58,18 +58,16 @@ and clean up processes.
 
 ## Tender on Windows
 
-`buck2.yml`'s `rust-windows` job runs `windows.ps1` on a disposable Windows
-runner when the change can reach rigging, then runs the Local Endpoint tests of
-`rigging-stream`, `rigging-http-serve`, `rigging-paths` and `tender-types`, and
-Tender's library, daemon and Binding tests, under Buck
-(`buck2/platform_tests.py`). The script installs and starts OpenSSH for
-Windows' sshd if the runner lacks it, authorizes a fresh key for this
-administrator account, makes Git Bash sshd's shell, writes an ssh_config alias,
-`tender-peer`, for `localhost`, and names it to the tests in
-`TENDER_TEST_SSH=tender-peer`, with OpenSSH for Windows' `ssh` first on PATH.
-The pairing test pairs two daemons over the alias, which runs the far `tender`
-through sshd. No link is held over it: OpenSSH for Windows' sshd cannot carry a
-stream-local channel to a named pipe, since it checks the connection as if it
-were a socket. When a test fails, the job prints the tail of sshd's log. The
-script rewrites sshd's configuration and this account's ssh_config, so never
-run it on a machine you keep.
+The `windows-check` job in `.github/workflows/ci.yml` runs `windows.ps1` on a
+disposable Windows runner, after compiling the workspace. The script installs
+and starts OpenSSH for Windows' sshd if the runner lacks it, authorizes a fresh
+key for this administrator account, makes Git Bash sshd's shell, and writes an
+ssh_config alias, `tender-peer`, for `localhost`. It then runs the Local
+Endpoint tests of `rigging-stream`, `rigging-http-serve`, `rigging-paths` and
+`tender-types`, and Tender's library, daemon and Binding tests, with
+`TENDER_TEST_SSH=tender-peer` for the pairing test. That test pairs two
+daemons over the alias, which runs the far `tender` through sshd. No link is
+held over it: OpenSSH for Windows' sshd cannot carry a stream-local channel
+to a named pipe, since it checks the connection as if it were a socket. When
+a test fails, the script prints the tail of sshd's log. It rewrites sshd's configuration and this account's ssh_config, so never run it
+on a machine you keep.
