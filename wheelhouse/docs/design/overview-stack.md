@@ -15,11 +15,13 @@ The combined trial is on `codex/overview-976-stack`. Review the portable stack i
 | --- | --- | --- |
 | [#5043](https://github.com/flotilla-org/flotilla/pull/5043) | main | Membership and category order |
 | [#5051](https://github.com/flotilla-org/flotilla/pull/5051) | #5043 | Documents and nested grouping |
-| [#5053](https://github.com/flotilla-org/flotilla/pull/5053) | #5051 | Per-window navigation, summaries and safe clicks |
+| [#5053](https://github.com/flotilla-org/flotilla/pull/5053) | #5051 | Hold for adapter. Per-window navigation and safe clicks |
 
-After each merge, retarget the next draft and verify its diff against main. The published navigation cut includes the newer pick identity API. Use it in place of the local navigation rehearsal below. The Binnacle grouping and Wheelhouse core overview source at `cfb696b` match `6e91573`. Preserve the allocation tests and portable guide when bringing later adapters forward. Other cuts below remain local rehearsals.
+Retarget and recheck each dependent draft after its base lands. The grouping and profile changes can proceed before Prism. At `e6c1880` the 186 fourth-pass comparisons use the window's document compiler, with one shared catalogue encoding. Core passed 574 tests with seven skipped, and the separate overview run including the Node fixture passed all 55. The nested item profile regression also passed in the combined trial at `56f7a42` (65 overview tests). These are Rust and fixture checks. The native application has not been replayed at this revision.
 
-The current combined branch includes main `3953619` at `d2f99af`. Its tree matches the independent reassembly on `codex/r976-ba2-panel-traffic`. The main update changed only two test files for Wheelhouse tables. The three portable draft diffs matched their originals exactly after trial merges with this main. Both table action allocation tests and Buck regeneration passed.
+Keep navigation `ee861af` with its first reader before landing. Its 62 overview tests and five allocation tests passed. The combined experiment still needs an explicit adapter for the narrower tile record, the native fallback controls that still call the facet and detail APIs, and the old saved presentation format. Move migration to the host, preserve user edits and replay persistence, independent windows and ordinary fallback before switching. Keep summary layouts with the hosts that use them. Do not replace the trial core wholesale.
+
+The combined branch includes main `3953619` at `d2f99af`. Rehearsing all three updated draft merges against that main changed only the same two Wheelhouse table test files. The leaf fix matches independent reassembly `5fb454f`. Earlier cuts below are local rehearsals.
 
 ### Earlier rehearsal
 
