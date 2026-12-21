@@ -1709,14 +1709,17 @@ fn opening_a_cluster_moves_nothing(tc: TestCase) {
     let entries = draw_entries(&tc);
     let options = draw_options(&tc);
     let items = OverviewItems::from_entries(&entries, &[]);
-    let closed = scene(&closed_layout(&items, None, &BTreeSet::new()), &options, &BTreeMap::new());
-    let open = scene(&logical_layout(&entries, &[], None, &BTreeSet::new()), &options, &BTreeMap::new());
+    let closed = closed_layout(&items, None, &BTreeSet::new());
+    let open = logical_layout(&entries, &[], None, &BTreeSet::new());
+    assert!(closed.clusters().all(|(_, _, c)| !c.is_open()));
+    assert!(open.clusters().all(|(_, _, c)| c.is_open()));
+    let closed = scene(&closed, &options, &BTreeMap::new());
+    let open = scene(&open, &options, &BTreeMap::new());
     let first_of = |s: &Scene| {
         let mut seen = BTreeSet::new();
         s.tiles.iter().filter(|t| seen.insert((t.group, t.cluster))).cloned().collect::<Vec<_>>()
     };
     assert_eq!(closed.tiles, first_of(&open), "closed, each cluster shows its first tile");
-    assert!(closed.clusters.iter().all(|c| !c.open) && open.clusters.iter().all(|c| c.open));
     let cells = |s: &Scene| s.clusters.iter().map(|c| (c.group, c.cluster, c.cells.clone())).collect::<Vec<_>>();
     assert_eq!(cells(&closed), cells(&open));
     assert_eq!(closed.groups, open.groups);
@@ -1766,4 +1769,34 @@ fn a_cluster_opens_when_big_enough_and_closes_a_little_smaller() {
     assert_eq!(at(&mut window, 0.7), vec![0], "closed below, but for the current one");
     assert_eq!(at(&mut window, 0.9), vec![0], "not opened again until readable");
     assert_eq!(at(&mut window, 1.01), all);
+}
+
+fn cluster_fleet(clusters: u64, members: u64) -> OverviewWindow {
+    let entries = (0..clusters * members)
+        .map(|i| {
+            entry(
+                "tree",
+                vec![
+                    segment("project", entity("project", 0)),
+                    segment("convoy", entity("convoy", i / members)),
+                    segment("vessel", entity("vessel", i)),
+                ],
+                i + 1,
+            )
+        })
+        .collect();
+    let mut window = OverviewWindow::default();
+    window.update(entries, Some(tab_workspace_id(1)), 1.6, 0.0);
+    window
+}
+
+#[test]
+fn every_workspace_has_a_tile_before_summaries_are_available() {
+    for (clusters, members) in [(65, 2), (2, 121)] {
+        let window = cluster_fleet(clusters, members);
+        assert_eq!(window.scene().clusters.len(), clusters as usize);
+        let visible: BTreeSet<_> = window.scene().tiles.iter().map(|t| t.workspace_id).collect();
+        assert_eq!(visible.len(), (clusters * members) as usize);
+        assert!(visible.contains(&tab_workspace_id(clusters * members)));
+    }
 }

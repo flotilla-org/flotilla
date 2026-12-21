@@ -148,7 +148,6 @@ pub struct SceneCluster {
     pub key: PlacementKey,
     /// Each slot's tile rect, in order.
     pub cells: Vec<SceneRect>,
-    pub open: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -223,7 +222,7 @@ pub fn scene(layout: &LogicalLayout, options: &SceneOptions, slides: &BTreeMap<G
                         cells.push(rect);
                         x += tw + gap;
                     }
-                    out.clusters.push(SceneCluster { group: gi, cluster: ci, key: cluster.key.clone(), cells, open: cluster.is_open() });
+                    out.clusters.push(SceneCluster { group: gi, cluster: ci, key: cluster.key.clone(), cells });
                     let outline = OUTLINE_W * tw;
                     regions.push(if cluster.is_group_head || cluster.slots() == 0 {
                         vec![]
@@ -296,13 +295,7 @@ pub fn scene(layout: &LogicalLayout, options: &SceneOptions, slides: &BTreeMap<G
                         }
                     }
                     regions.push(region);
-                    out.clusters.push(SceneCluster {
-                        group: gi,
-                        cluster: ci,
-                        key: cluster.key.clone(),
-                        cells: placed,
-                        open: cluster.is_open(),
-                    });
+                    out.clusters.push(SceneCluster { group: gi, cluster: ci, key: cluster.key.clone(), cells: placed });
                 }
                 out.groups.push(SceneGroup { key: group.key.clone(), heading, bounds, regions, slide: 0.0, slide_min: 0.0 });
             }

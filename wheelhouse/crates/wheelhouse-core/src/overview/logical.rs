@@ -98,8 +98,6 @@ pub struct Cluster {
     pub key: PlacementKey,
     /// The cluster is the group head's own workspace, not a subtree under it.
     pub is_group_head: bool,
-    /// Its label: the node it groups by.
-    pub label: String,
     /// Its items open in a workspace.
     pub count: usize,
     /// How many of those want attention.
@@ -207,7 +205,6 @@ pub fn closed_layout(items: &OverviewItems, current: Option<WorkspaceId>, collap
             clusters.push(Cluster {
                 key: item.key.clone(),
                 is_group_head: key.head.is_some() && head.is_some_and(|head| head.id == item.id),
-                label: item.label.clone(),
                 count: cluster.count as usize,
                 attention: count(cluster.aggregates.get(1)),
                 collapsed: !holds_current && collapsed.contains(&item.key),
