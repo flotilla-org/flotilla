@@ -291,6 +291,32 @@ async fn a_branch_layer_change_builds_a_new_identity() {
     assert!(bare.build.expect("bare build").layers.iter().all(|layer| layer.layer != "app-native"));
 }
 
+// A project selecting the shipped `node` and `postgres` layers resolves them, beside the
+// agent runtime, with no layer of its own: `flotilla image check` composes the stdlib.
+#[tokio::test]
+async fn a_project_selecting_node_and_postgres_resolves_both_stdlib_layers() {
+    let (resources, branches, builder) = fixture().await;
+    let project = resources.keyed::<Project>().get(NS, PROJECT).await.expect("project");
+    let mut spec = project.spec.clone();
+    spec.image = Some(ImageSelection { base: None, layers: vec!["node".into(), "postgres".into()] });
+    resources
+        .keyed::<Project>()
+        .update(
+            NS,
+            &InputMeta::builder().name(PROJECT.into()).annotations(project.metadata.annotations.clone()).build(),
+            &project.metadata.resource_version,
+            spec,
+        )
+        .await
+        .expect("select layers");
+
+    let report = check(&resources, &branches, &builder, &request("no-layer")).await;
+    assert!(report.refusals.is_empty(), "{report:?}");
+    let layers = report.build.expect("build").layers;
+    let stdlib = layers.iter().filter(|layer| layer.source == "stdlib").map(|layer| layer.layer.as_str()).collect::<Vec<_>>();
+    assert!(stdlib.contains(&"node") && stdlib.contains(&"postgres"), "{layers:?}");
+}
+
 // A recipe failure keeps every layer's probe in the build log and names the
 // failing layer, with the failure class and reason. Re-checking the same
 // identity reuses that build and its result: nothing is retried.
