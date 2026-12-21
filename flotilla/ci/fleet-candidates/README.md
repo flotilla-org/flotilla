@@ -36,10 +36,13 @@ and flotilla's directory has no `.git` of its own.
   `<tree>/drydock`. A tree commit whose `.buckconfig` sets
   `ghostty_zig_target` builds them with Buck2 (#5004):
   `buck2 build -c flotilla.release=true -c flotilla.tree_commit=<sha>
-  -c flotilla.ghostty_zig_target=x86_64-linux-gnu.2.36` on Linux, each
-  output copied under its Cargo name into `buck-release/release/`; libghostty-vt
-  is linked statically, and Buck fetches Zig's packages by digest instead of
-  from the lab mirror. An older tree commit builds with
+  -c flotilla.ghostty_zig_target=x86_64-linux-gnu.2.36 -c flotilla.ghostty_shared=true`
+  on Linux, each output copied under its Cargo name into `buck-release/release/`.
+  On Linux Cleat links Ghostty's shared `libghostty-vt.so.0`, shipped in `lib/`
+  as the guest layers declare; on Darwin it is linked statically. Buck fetches
+  Zig's packages by digest instead of from the lab mirror. Before packaging,
+  `generation_validation.py guest-members` checks the Linux bundle holds every
+  member `stdlib/guest-layers` declares. An older tree commit builds with
   `cargo build --locked --release -p …` in the tree's one workspace (binaries
   in its target directory, `CARGO_TARGET_DIR` when set), so a rollback to it
   still builds. The manifests keep their

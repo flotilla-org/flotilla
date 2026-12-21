@@ -333,7 +333,9 @@ if [[ "$builder" == buck ]]; then
   buck_config=(-c flotilla.release=true -c "flotilla.tree_commit=$flotilla_sha" -c flotilla.incremental=false)
   if [[ "$platform" == linux-x86_64-gnu2.36 ]]; then
     # The bundle's glibc and Zig's default Linux version range, not this builder's kernel (S4).
-    buck_config+=(-c flotilla.ghostty_zig_target=x86_64-linux-gnu.2.36)
+    # Cleat loads libghostty-vt.so.0 from lib/, as the guest tools declare
+    # (stdlib/guest-layers), so it links Ghostty's shared library.
+    buck_config+=(-c flotilla.ghostty_zig_target=x86_64-linux-gnu.2.36 -c flotilla.ghostty_shared=true)
   fi
   # Each output's Cargo name, beside the target that builds it.
   outputs=(
@@ -348,7 +350,8 @@ if [[ "$builder" == buck ]]; then
     outputs+=("flotilla-$sibling=//flotilla:flotilla-$sibling-bin-flotilla-$sibling")
   done
   if [[ "$platform" == linux-* ]]; then
-    outputs+=(flotilla-vessel=//flotilla:flotilla-cli-bin-flotilla-vessel drydock-agent=//drydock:drydock-agent-bin-drydock-agent)
+    outputs+=(flotilla-vessel=//flotilla:flotilla-cli-bin-flotilla-vessel drydock-agent=//drydock:drydock-agent-bin-drydock-agent
+      libghostty-vt.so.0='//cleat/ghostty:ghostty-vt-install[shared]')
   fi
   rm -rf "$target_dir"
   mkdir -p "$target_dir/release"
@@ -489,7 +492,7 @@ done
 install -m 0755 "$cleat_binary" "$bundle/bin/cleat"
 package_cleat_terminfo "$cleat_terminfo" "$bundle"
 
-# Buck links libghostty-vt statically: no library to ship or point the binary at.
+# Buck links libghostty-vt statically on Darwin: no library to ship or point the binary at.
 if [[ "$builder" == cargo && "$platform" == darwin-aarch64 && -f "$cleat_root/.tools/ghostty-install/lib/$ghostty_library" ]]; then
   install -m 0755 "$cleat_root/.tools/ghostty-install/lib/$ghostty_library" "$bundle/lib/$ghostty_library"
 fi
@@ -497,7 +500,11 @@ fi
 if [[ "$platform" == linux-x86_64-gnu2.36 ]]; then
   dependency="$(patchelf --print-needed "$bundle/bin/cleat" | awk '/^libghostty-vt\.so/{print; exit}')"
   if [[ -n "$dependency" ]]; then
-    ghostty_source="$cleat_root/.tools/ghostty-install/lib/$dependency"
+    if [[ "$builder" == buck ]]; then
+      ghostty_source="$target_dir/release/$dependency"
+    else
+      ghostty_source="$cleat_root/.tools/ghostty-install/lib/$dependency"
+    fi
     if [[ ! -f "$ghostty_source" ]]; then
       ghostty_source="$cleat_root/.tools/ghostty-install/lib/$ghostty_library"
     fi
@@ -526,6 +533,11 @@ else
   else
     rm -f "$bundle/lib/$ghostty_library"
   fi
+fi
+
+# Every member the guest layers declare, laid out, before anything is packaged.
+if [[ "$platform" == linux-x86_64-gnu2.36 ]]; then
+  python3 "$(dirname "${BASH_SOURCE[0]}")/generation_validation.py" guest-members "$bundle" "$flotilla_root/stdlib/guest-layers"
 fi
 
 cp "$flotilla_root/scripts/fleet-install" "$bundle/install.sh"

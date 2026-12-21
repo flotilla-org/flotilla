@@ -47,8 +47,13 @@ python_bootstrap_binary(
 # for a candidate (flotilla/ci/fleet-candidates/build-candidate.sh); empty is the host's.
 ZIG_TARGET = read_config("flotilla", "ghostty_zig_target", "")
 
-# Linux and macOS link the static library; Windows the DLL, which goes beside
-# the executable (//wheelhouse:wheelhouse-windows).
+# Linux's shared library in place of the static one,
+# `-c flotilla.ghostty_shared=true` for a Linux candidate: its guest tools ship
+# Cleat loading lib/libghostty-vt.so.0 (flotilla/stdlib/guest-layers).
+SHARED = read_config("flotilla", "ghostty_shared", "") == "true"
+
+# Linux and macOS link the static library (Linux candidates the shared one);
+# Windows the DLL, which goes beside the executable (//wheelhouse:wheelhouse-windows).
 genrule(
     name = "ghostty-vt-install",
     srcs = {
@@ -57,6 +62,9 @@ genrule(
     } | {"pkg/" + name + (".tgz" if url.endswith(".tgz") else ".tar.gz"): ":zigpkg-" + name for (name, url, _) in ZIG_PACKAGES},
     outs = select({
         "DEFAULT": {
+            "include": ["include"],
+            "shared": ["lib/libghostty-vt.so.0"],
+        } if SHARED else {
             "include": ["include"],
             "static": ["lib/libghostty-vt.a"],
         },
@@ -68,7 +76,7 @@ genrule(
     }),
     default_outs = ["."],
     cmd = select({
-        "DEFAULT": "$(exe :build)" + (" --target " + ZIG_TARGET if ZIG_TARGET else ""),
+        "DEFAULT": "$(exe :build)" + (" --target " + ZIG_TARGET if ZIG_TARGET else "") + (" --shared" if SHARED else ""),
         "prelude//os:windows": "$(exe :build) --windows",
     }),
     visibility = ["PUBLIC"],
@@ -96,11 +104,11 @@ genrule(
 prebuilt_cxx_library(
     name = "ghostty-vt",
     static_lib = select({
-        "DEFAULT": ":ghostty-vt-install[static]",
+        "DEFAULT": None if SHARED else ":ghostty-vt-install[static]",
         "prelude//os:windows": None,
     }),
     shared_lib = select({
-        "DEFAULT": None,
+        "DEFAULT": ":ghostty-vt-install[shared]" if SHARED else None,
         "prelude//os:windows": ":ghostty-vt-install[dll]",
     }),
     import_lib = select({
@@ -109,8 +117,12 @@ prebuilt_cxx_library(
     }),
     header_dirs = [":ghostty-vt-install[include]"],
     preferred_linkage = select({
-        "DEFAULT": "static",
+        "DEFAULT": "shared" if SHARED else "static",
         "prelude//os:windows": "shared",
+    }),
+    soname = select({
+        "DEFAULT": "libghostty-vt.so.0" if SHARED else None,
+        "prelude//os:windows": None,
     }),
     # libghostty-vt's C++ parts (simdutf, highway) need the C++ runtime; the
     # Windows DLL carries Zig's own.
