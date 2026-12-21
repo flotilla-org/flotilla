@@ -35,6 +35,7 @@ if interactive and not custom and personal.is_file():
     book = assemble(json.loads(personal.read_text()))
 worlds = json.loads((folder / 'world-profiles.json').read_text())
 for doc in book[1]:
+    doc["catalog"]["defs"]["members"].setdefault("shared", {}).setdefault("Wall", {"layout": "wall"})
     for name, profile in worlds.items():
         doc['catalog']['defs']['groups']['shared'].setdefault(name, profile)
 if '--world' in sys.argv:

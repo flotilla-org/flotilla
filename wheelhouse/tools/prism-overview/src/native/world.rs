@@ -19,11 +19,21 @@ pub struct LensState {
 }
 #[derive(Clone, Copy, Debug)]
 pub(super) struct HitBox {
+    // Bounds are in world axes before rotation around the bottom centre.
+    pub rotation: glam::Quat,
+    pub cap_radius: f32,
     pub min: Vec3,
     pub max: Vec3,
     pub group: u64,
     pub cluster: u64,
     pub item: u64,
+}
+impl HitBox {
+    pub fn pivot(&self) -> Vec3 {
+        let mut p = (self.min + self.max) * 0.5;
+        p.y = self.min.y;
+        p
+    }
 }
 pub(super) struct Snapshot {
     pub mode: u32,
@@ -94,7 +104,7 @@ impl Stage {
                 if let Some(base) = self.boxes.iter().find(|b| b.group == pose.target && b.cluster == branch && b.item == 0) {
                     let span = base.max - base.min;
                     scale = (span.x / 1.8).max(span.z / 1.35).clamp(0.035, 1.);
-                    center = (base.min + base.max) * 0.5 + Vec3::Y * scale * 0.38;
+                    center = base.pivot() + base.rotation * Vec3::Y * (span.y * 0.5 + scale * 0.38);
                 }
             }
             let mut cam = view::camera(aspect, pose.yaw, pose.pitch, pose.zoom, if target.is_some() { pose.focus } else { 0. }, center);
@@ -196,11 +206,25 @@ pub extern "C" fn wh_world_hit(layer: &Layer, x: f32, y: f32, out: &mut Target) 
 pub extern "C" fn wh_world_label(layer: &Layer, i: usize, out: &mut Target) -> i32 {
     let Some(f) = &layer.displayed else { return -1 };
     let Some(b) = f.boxes.get(i) else { return -1 };
-    let mut p = (b.min + b.max) * 0.5;
-    p.y = b.max.y + 0.05;
+    let p = b.pivot() + b.rotation * Vec3::Y * (b.max.y - b.min.y + 0.05);
     let Some(q) = view::project(&f.camera, f.aspect, p) else { return 0 };
     *out = Target { group: b.group, cluster: b.cluster, item: b.item, x: q.x, y: q.y };
     1
+}
+
+// Called only after the shell resolves the inspected branch. Do not
+// trace a ray per hidden label, or rebuild geometry on camera movement.
+#[no_mangle]
+pub extern "C" fn wh_world_visible(layer: &Layer, i: usize) -> bool {
+    let Some(f) = &layer.displayed else { return false };
+    let Some(b) = f.boxes.get(i) else { return false };
+    if b.rotation == glam::Quat::IDENTITY && b.cap_radius == 0. {
+        return true;
+    }
+    let tip = b.pivot() + b.rotation * Vec3::Y * (b.max.y - b.min.y + b.cap_radius);
+    !f.boxes.iter().enumerate().any(|(j, other)| {
+        j != i && (b.item != 0 || other.group != b.group) && view::entry(f.camera.eye, tip - f.camera.eye, other).is_some()
+    })
 }
 
 #[cfg(test)]

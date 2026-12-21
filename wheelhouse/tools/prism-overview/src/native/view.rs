@@ -48,7 +48,28 @@ pub(super) fn pick(cam: &Camera, aspect: f32, xy: Vec2, boxes: &[HitBox]) -> Opt
     boxes.iter().enumerate().filter_map(|(i, b)| entry(start, delta, b).map(|t| (i, t))).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i)
 }
 
-fn entry(start: Vec3, delta: Vec3, b: &HitBox) -> Option<f32> {
+pub(super) fn entry(start: Vec3, delta: Vec3, b: &HitBox) -> Option<f32> {
+    let (start, delta) = if b.rotation == glam::Quat::IDENTITY {
+        (start, delta)
+    } else {
+        let pivot = b.pivot();
+        let inv = b.rotation.conjugate();
+        (pivot + inv * (start - pivot), inv * delta)
+    };
+    // Intersect the upper half of the cap in the deck frame. Use
+    // closest approach to avoid subtracting two large squared distances.
+    if b.cap_radius > 0. && delta.length_squared() > 0. {
+        let center = b.pivot() + Vec3::Y * (b.max.y - b.min.y);
+        let rel = start - center;
+        let t = -rel.dot(delta) / delta.length_squared();
+        let chord2 = b.cap_radius * b.cap_radius - (rel + t * delta).length_squared();
+        if chord2 >= 0. {
+            let hit = t - (chord2 / delta.length_squared()).sqrt();
+            if (0.0..=1.).contains(&hit) && rel.y + hit * delta.y >= 0. {
+                return Some(hit);
+            }
+        }
+    }
     let mut near = 0.0_f32;
     let mut far = 1.0_f32;
     for i in 0..3 {
@@ -74,7 +95,15 @@ mod tests {
     use super::*;
 
     fn cube(p: Vec3, radius: f32) -> HitBox {
-        HitBox { min: p - Vec3::splat(radius), max: p + Vec3::splat(radius), group: 1, cluster: 2, item: 3 }
+        HitBox {
+            cap_radius: 0.,
+            rotation: glam::Quat::IDENTITY,
+            min: p - Vec3::splat(radius),
+            max: p + Vec3::splat(radius),
+            group: 1,
+            cluster: 2,
+            item: 3,
+        }
     }
 
     #[test]
@@ -108,6 +137,20 @@ mod tests {
         let tiny = cube(p, 0.02);
         let large = cube(p + (p - cam.eye).normalize() * 0.2, 0.5);
         assert_eq!(pick(&cam, 1.6, xy, &[tiny, large]), Some(1));
+    }
+
+    #[test]
+    fn rotated_support_and_cap_occlude_objects_behind_them() {
+        let mut b = cube(Vec3::ZERO, 0.5);
+        b.rotation = glam::Quat::from_rotation_z(0.9);
+        b.cap_radius = 0.4;
+        let up = b.rotation * Vec3::Y;
+        let origin = b.pivot() + up * 2.;
+        let hit = entry(origin, -up * 2., &b).unwrap();
+        assert!((hit - 0.3).abs() < 1e-5);
+        assert!(entry(origin + Vec3::Z * 0.6, -up * 2., &b).is_none());
+        b.cap_radius = 0.;
+        assert!((entry(origin, -up * 2., &b).unwrap() - 0.5).abs() < 1e-5);
     }
 
     #[test]

@@ -760,6 +760,8 @@ pub struct WheelhousePresentationRow {
 fn child_layout(profile: Option<Arrangement>) -> u32 {
     match profile {
         Some(Arrangement::Strip) => 1,
+        Some(Arrangement::Globe) => 3,
+        Some(Arrangement::Wall) => 4,
         Some(Arrangement::Rows | Arrangement::Table) => 2,
         _ => 0,
     }

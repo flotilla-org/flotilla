@@ -4,6 +4,7 @@ typedef struct {U64 id,parent,group; U32 layout;} WH_Branch;
 typedef struct {U64 group,cluster,item; F32 x,y;} WH_WorldTarget;
 extern int wh_world_step(void *,UIShell_PrismTile *,size_t,U32,U32,void **,WH_WorldPose *,WH_Branch *,size_t);
 extern _Bool wh_world_hit(void *,F32,F32,WH_WorldTarget *);
+extern _Bool wh_world_visible(void *,size_t);
 extern int wh_world_label(void *,size_t,WH_WorldTarget *);
 
 internal U64
@@ -175,7 +176,7 @@ wh_world_ui(UIShell_Overview *o,UI_Box *scene,UIShell_OverviewMove *move,U32 mod
       text=uishell_overview_text(a,cap.text);
     }
     F32 x=t.x*dim.x,y=t.y*dim.y+(t.cluster ? 15 : 12);
-    if(y<72 || y>dim.y-28){continue;}
+    if(y<72 || y>dim.y-28 || !wh_world_visible(s->prism,i)){continue;}
     F32 w=Clamp(60.f,fnt_dim_from_tag_size_string(ui_top_font(),ui_top_font_size(),0,0,text).x+20.f,200.f);
     if(labels>=total+n || !wh_world_label_place(dim,v2f32(x,y),w,!!t.item,used,labels)){continue;}
     labels++;

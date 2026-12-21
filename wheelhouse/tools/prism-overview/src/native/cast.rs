@@ -1,7 +1,7 @@
 //! Shared Scatter and terrain platforms. See SPATIAL-COMPOSITION.md.
 use super::{Branch, HitBox, Tile};
 use crate::{quad, slab};
-use glam::{vec3 as v, Vec3};
+use glam::{vec3 as v, Quat, Vec3};
 use prism_world::Mesh;
 
 const HULL: Vec3 = v(0.034, 0.064, 0.114);
@@ -40,8 +40,33 @@ fn shell(mesh: &mut Mesh, p: Vec3, w: f32, d: f32, cut: f32, bands: &[(f32, f32,
     }
 }
 
+// In local space each slot carries a tangent frame. A child can use any
+// arrangement regardless of how its parent was placed.
+fn orient(mesh: &mut Mesh, start: usize, pivot: Vec3, rotation: Quat) {
+    if rotation == Quat::IDENTITY {
+        return;
+    }
+    for vertex in &mut mesh.vertices[start..] {
+        let p = pivot + rotation * (Vec3::from_slice(&vertex.position) - pivot);
+        let n = rotation * Vec3::from_slice(&vertex.normal);
+        vertex.position[..3].copy_from_slice(&p.to_array());
+        vertex.normal[..3].copy_from_slice(&n.to_array());
+    }
+}
+
+fn dome(mesh: &mut Mesh, deck: Deck, radius: f32, hue: Vec3) {
+    let start = mesh.vertices.len();
+    let mut rings = [(0., 0., Vec3::ZERO, 0.); 8];
+    for (i, ring) in rings.iter_mut().enumerate() {
+        let (y, r) = ((i + 1) as f32 * 1.51 / 8.).sin_cos();
+        *ring = (radius * y, r, HULL + hue * 0.19, 0.12);
+    }
+    shell(mesh, deck.top, 2. * radius, 2. * radius, 0.586 * radius, &rings);
+    orient(mesh, start, deck.top, deck.rotation);
+}
+
 // Centre an incomplete last row, keeping the same spacing as full rows.
-fn cells(n: usize, layout: u32, w: f32, d: f32) -> impl Iterator<Item = (Vec3, f32, f32)> {
+fn cells(n: usize, layout: u32, w: f32, d: f32) -> impl Iterator<Item = (Vec3, f32, f32, Quat)> {
     let cols = match layout {
         1 => n,
         2 => 1,
@@ -56,13 +81,33 @@ fn cells(n: usize, layout: u32, w: f32, d: f32) -> impl Iterator<Item = (Vec3, f
         let across = cols.min(n - row * cols);
         let x = (i % cols) as f32 - (across - 1) as f32 * 0.5;
         let z = row as f32 - (rows - 1) as f32 * 0.5;
-        (v(x * dx, 0., z * dz), dx, dz)
+        match layout {
+            3 => {
+                // Equal area on a spherical cap. Keep the underside clear
+                // for the supporting deck and its ancestors.
+                let r = w.min(d) * 0.47;
+                let up = 1. - 0.77 * i as f32 / n as f32;
+                let (s, c) = (i as f32 * std::f32::consts::PI * (3. - 5_f32.sqrt())).sin_cos();
+                let normal = v(s, 0., c) * (1. - up * up).sqrt() + Vec3::Y * up;
+                let side = (r * 1.45 / (n as f32).sqrt()).max(0.001);
+                (normal * r, side, side, Quat::from_rotation_arc(Vec3::Y, normal))
+            }
+            4 => {
+                // A concave bank, with the back tiers above the front.
+                let theta = x * 1.8 / cols as f32;
+                let r = w / 1.8;
+                let rise = (rows - 1 - row) as f32 * dz * 0.65;
+                let p = v(r * theta.sin(), rise, z * dz + (1. - theta.cos()) * r);
+                (p, dx * 0.87, dz * 0.84, Quat::from_rotation_y(-theta) * Quat::from_rotation_x(0.48))
+            }
+            _ => (v(x * dx, 0., z * dz), dx, dz, Quat::IDENTITY),
+        }
     })
 }
 
 fn bounds(p: Vec3, w: f32, d: f32, h: f32, group: u64, cluster: u64, item: u64) -> HitBox {
     let half = v(w, 0., d) * 0.5;
-    HitBox { min: p - half, max: p + half + Vec3::Y * h, group, cluster, item }
+    HitBox { cap_radius: 0., rotation: Quat::IDENTITY, min: p - half, max: p + half + Vec3::Y * h, group, cluster, item }
 }
 
 fn beacon(mesh: &mut Mesh, p: Vec3, size: f32, tile: &Tile, hue: Vec3) -> f32 {
@@ -98,6 +143,7 @@ fn beacon(mesh: &mut Mesh, p: Vec3, size: f32, tile: &Tile, hue: Vec3) -> f32 {
 
 #[derive(Clone, Copy)]
 struct Deck {
+    rotation: Quat,
     branch: usize,
     hit: usize,
     top: Vec3,
@@ -134,7 +180,14 @@ pub(super) fn build(mesh: &mut Mesh, origin: Vec3, tiles: &[Tile], boxes: &mut V
 
     let decks = &mut scratch.decks;
     decks.clear();
-    decks.push(Deck { branch: root, hit: boxes.len() - 1, top: origin + Vec3::Y * 0.19, width: 1.57, depth: 1.03 });
+    decks.push(Deck {
+        rotation: Quat::IDENTITY,
+        branch: root,
+        hit: boxes.len() - 1,
+        top: origin + Vec3::Y * 0.19,
+        width: 1.57,
+        depth: 1.03,
+    });
     let mut cursor = 0;
     while cursor < decks.len() {
         let deck = decks[cursor];
@@ -151,22 +204,28 @@ pub(super) fn build(mesh: &mut Mesh, origin: Vec3, tiles: &[Tile], boxes: &mut V
             continue;
         }
         let (width, depth) = if child_count == 0 { (deck.width * 0.85, deck.depth * 0.82) } else { (deck.width, deck.depth) };
-        let mut slots = cells(count, branch.layout, width, depth);
-        for ((index, child), (offset, w, d)) in children.zip(&mut slots) {
+        if branch.layout == 3 {
+            boxes[deck.hit].cap_radius = width.min(depth) * 0.47;
+            dome(mesh, deck, boxes[deck.hit].cap_radius, tint(branch.id));
+        }
+        let mut slots = cells(count, branch.layout, width, depth)
+            .map(|(offset, w, d, q)| (deck.top + deck.rotation * offset, w, d, (deck.rotation * q).normalize()));
+        for ((index, child), (p, w, d, rotation)) in children.zip(&mut slots) {
             let color = tint(child.id);
-            let p = deck.top + offset;
+            let before = mesh.vertices.len();
             // A chain of single-child decks gains height without continually
             // reducing the usable area of its last tier.
             let (w, d) = if count == 1 && deck.branch != root { (w, d) } else { (w * 0.94, d * 0.91) };
             let h = 0.11f32.min(w.min(d) * 0.36);
             shell(mesh, p, w, d, w.min(d) * 0.12, &[(h * 0.7, 1., color, 0.61), (h, 0.94, HULL + 0.23 * color, 0.)]);
-            decks.push(Deck { branch: index, hit: boxes.len(), top: p + Vec3::Y * h, width: w, depth: d });
-            boxes.push(bounds(p, w, d, h, group, child.id, 0));
+            orient(mesh, before, p, rotation);
+            decks.push(Deck { rotation, branch: index, hit: boxes.len(), top: p + rotation * Vec3::Y * h, width: w, depth: d });
+            boxes.push(HitBox { rotation, ..bounds(p, w, d, h, group, child.id, 0) });
         }
         let color = tint(branch.id);
         let parent = deck.hit;
-        for (tile, (offset, width, depth)) in members.zip(slots) {
-            let center = deck.top + offset;
+        for (tile, (center, width, depth, rotation)) in members.zip(slots) {
+            let before = mesh.vertices.len();
             let size = width.min(depth).min(0.67) * 0.79;
             if tile.summary_count != 0 {
                 // Keep closed stacks pickable as a single cluster.
@@ -186,8 +245,9 @@ pub(super) fn build(mesh: &mut Mesh, origin: Vec3, tiles: &[Tile], boxes: &mut V
                 boxes[parent].max.y = center.y + levels as f32 * size * 0.13;
             } else {
                 let height = beacon(mesh, center, size, tile, color);
-                boxes.push(bounds(center, size, size, height, group, branch.id, tile.item));
+                boxes.push(HitBox { rotation, ..bounds(center, size, size, height, group, branch.id, tile.item) });
             }
+            orient(mesh, before, center, rotation);
         }
     }
 }
