@@ -20,6 +20,8 @@ struct UIShell_OverviewBenchmark
   RD_FrameMetrics shell_metrics;
   UIShell_TerminalMetrics terminal_metrics;
   CFG_ID owners[111], views[111];
+  CFG_ID first_window, peer_window, peer_owners[111], peer_views[111];
+  Vec2F32 pointers[2];
   String8 directory;
   FILE *metrics;
 };

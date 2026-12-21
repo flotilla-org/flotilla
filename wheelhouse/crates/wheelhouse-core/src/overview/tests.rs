@@ -2131,3 +2131,42 @@ fn spatial_inputs_account_for_closed_members_and_keep_repeated_occurrences_disti
         Some(Destination::Item(right.item))
     );
 }
+
+#[test]
+fn concurrent_edits_preserve_other_documents_and_conflicting_drafts() {
+    use super::document::Book;
+    let original = Book::read(include_str!("../../examples/fourth.json")).unwrap();
+    let mut first = original.clone();
+    let mut second = original.clone();
+    first.add();
+    first.save(false);
+    second.jump(1);
+    second.add();
+    second.save_against(false, first.encoded()).unwrap();
+    let mut merged = Book::read(second.encoded()).unwrap();
+    assert_eq!(merged.draft(), second.draft());
+    merged.jump(0);
+    assert_eq!(merged.draft(), first.draft());
+
+    let mut stale = original.clone();
+    stale.save_against(false, second.encoded()).unwrap();
+    assert_eq!(stale.draft(), first.draft());
+    assert_eq!(stale.len(), original.len());
+
+    let mut conflicting = original.clone();
+    conflicting.add();
+    conflicting.add();
+    let local = conflicting.draft().clone();
+    assert!(conflicting.save_against(false, "invalid").is_err());
+    assert_eq!(conflicting.draft(), &local);
+    assert_eq!(conflicting.encoded(), original.encoded());
+    conflicting.save_against(false, stale.encoded()).unwrap();
+    assert_eq!(conflicting.index(), original.len());
+    assert_eq!(conflicting.draft().levels, local.levels);
+    conflicting.jump(0);
+    assert_eq!(conflicting.draft(), first.draft());
+    conflicting.jump(1);
+    assert_eq!(conflicting.draft(), second.draft());
+    first.save_against(true, conflicting.encoded()).unwrap();
+    assert_eq!(first.len(), original.len() + 2);
+}

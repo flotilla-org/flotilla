@@ -438,6 +438,29 @@ impl Book {
     pub fn revert(&mut self) {
         self.draft = self.saved[self.index].clone();
     }
+    /// Other windows can update or append entries while this one edits a draft.
+    /// The native editor never reorders or removes saved documents. If the slot
+    /// changed under an edit, preserve the local version as a separate copy.
+    pub fn save_against(&mut self, copy: bool, current: &str) -> Result<(), String> {
+        if current.is_empty() || current == self.encoded {
+            self.save(copy);
+            return Ok(());
+        }
+        let latest = Self::read(current)?;
+        let slot = latest.saved.get(self.index);
+        let diverged = slot != self.saved.get(self.index);
+        let mut append = copy || slot.is_none();
+        if !append && diverged {
+            if self.changed() {
+                append = slot != Some(&self.draft);
+            } else {
+                self.draft = latest.saved[self.index].clone();
+            }
+        }
+        self.saved = latest.saved;
+        self.save(append);
+        Ok(())
+    }
     pub fn save(&mut self, copy: bool) {
         if copy {
             self.index = self.saved.len();

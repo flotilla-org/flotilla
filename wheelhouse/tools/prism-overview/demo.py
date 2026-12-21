@@ -10,7 +10,10 @@ root.mkdir(exist_ok=True, parents=True)
 (root / 'dashboard').mkdir()
 (root / 'dashboard/id').write_text('benchmark')
 (root / 'presentation').mkdir()
-(root / 'presentation/benchmark.wheelhouse').write_text('window:\n{\n size: 1540 980\n}\n')
+window = 'window:\n{\n size: 1540 980\n}\n'
+if '--peer' in sys.argv:
+    window += 'window:\n{\n pos: 105 100\n size: 1540 980\n}\n'
+(root / 'presentation/benchmark.wheelhouse').write_text(window)
 (root / 'project').write_text('')
 (root / 'user').write_text('overview_view_mode: grid\noverview_grid_packing: shelves\noverview_readable_tile_width: 0\n')
 if '--restore-user' in sys.argv:
@@ -55,6 +58,10 @@ for at, subject, status in data['changes']:
         facts[subject]['status'] = status
 env = dict(os.environ,WHEELHOUSE_PRISM='1', WHEELHOUSE_PRISM_SURFACE='flat',
            WH_PROTOTYPE_FLEET="[]", WH_FOURTH_SOURCE=json.dumps(data['facts']), WH_PRESENTATIONS=json.dumps(book))
+if '--peer' in sys.argv:
+    env['WH_PEER_INPUT'] = sys.argv[sys.argv.index('--peer') + 1]
+else:
+    env.pop('WH_PEER_INPUT', None)
 env.pop('WH_OVERVIEW_ADJUST',None)
 env.pop('WH_FOURTH_UPDATES',None)
 if '--live' in sys.argv or (interactive and '--freeze' not in sys.argv):

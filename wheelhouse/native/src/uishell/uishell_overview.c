@@ -190,7 +190,11 @@ uishell_overview_begin(RD_WindowState *ws, CFG_Node *current, Rng2F32 region, B3
   {
     U32 op=state->book_pending;
     state->book_pending=0;
-    B32 applied=wheelhouse_presentation_edit(state->core,op,state->book_row,state->book_local,(WheelhouseText){0},o.now_ms,0);
+    B32 saving=op==WHEELHOUSE_PRESENTATION_UPDATE || op==WHEELHOUSE_PRESENTATION_COPY;
+    CFG_Node *user=saving ? cfg_node_child_from_string(cfg_node_root(),str8_lit("user")) : &cfg_nil_node;
+    WheelhouseText latest={0};
+    if(saving){latest=uishell_sidebar_text(cfg_node_child_from_string(user,str8_lit("overview_documents"))->first->string);}
+    B32 applied=wheelhouse_presentation_edit(state->core,op,state->book_row,state->book_local,latest,o.now_ms,0);
     if(applied && (op==WHEELHOUSE_PRESENTATION_SELECT || op==WHEELHOUSE_PRESENTATION_NEXT ||
                    op==WHEELHOUSE_PRESENTATION_PREV || op==WHEELHOUSE_PRESENTATION_RESUME ||
                    op==WHEELHOUSE_PRESENTATION_WORKSPACES))
@@ -205,9 +209,8 @@ uishell_overview_begin(RD_WindowState *ws, CFG_Node *current, Rng2F32 region, B3
     if(applied && (op==WHEELHOUSE_PRESENTATION_FIELD || op==WHEELHOUSE_PRESENTATION_EARLIER ||
                    op==WHEELHOUSE_PRESENTATION_REMOVE || op==WHEELHOUSE_PRESENTATION_REVERT))
     {state->adjust_pinned=0;}
-    if(applied && (op==WHEELHOUSE_PRESENTATION_UPDATE || op==WHEELHOUSE_PRESENTATION_COPY))
+    if(applied && saving)
     {
-      CFG_Node *user=cfg_node_child_from_string(cfg_node_root(),str8_lit("user"));
       WheelhouseText book=wheelhouse_presentation_json(state->core);
       if(user!=&cfg_nil_node){cfg_node_new_replace(rd_state->cfg,cfg_node_child_from_string_or_alloc(rd_state->cfg,user,str8_lit("overview_documents")),str8((U8 *)book.data,book.len));}
     }

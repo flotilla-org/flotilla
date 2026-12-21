@@ -88,7 +88,13 @@ uishell_overview_benchmark_window(RD_WindowState *ws)
   UIShell_OverviewBenchmark *b = &uishell_overview_benchmark;
   if(!b->enabled) { return; }
   CFG_Node *window = cfg_node_from_id(ws->cfg_id);
-  if(!b->initialized)
+  B32 peer=b->initialized && ws->cfg_id!=b->first_window;
+  CFG_ID *owners=peer ? b->peer_owners : b->owners;
+  CFG_ID *views=peer ? b->peer_views : b->views;
+  if(peer && (!getenv("WH_PEER_INPUT") || b->live || b->interactive ||
+              (b->peer_window && ws->cfg_id!=b->peer_window)))
+  { fprintf(stderr,"unexpected benchmark window\n"); abort_self(2); }
+  if(!b->initialized || (peer && !b->peer_window))
   {
     // Refuse existing workspace content rather than mutating a user's layout.
     if(cfg_node_child_from_string(window, str8_lit("workspace")) != &cfg_nil_node ||
@@ -101,10 +107,12 @@ uishell_overview_benchmark_window(RD_WindowState *ws)
       CFG_Node *view = rd_fixture_view(panel, str8_lit("terminal"), b->command, 1);
       rd_panel_focus_mark(panel);
       cfg_node_new(rd_state->cfg, view, b->live ? str8_lit("overview_live") : str8_lit("overview_fixture"));
-      b->owners[i] = owner->id; b->views[i] = view->id;
+      owners[i] = owner->id; views[i] = view->id;
     }
     ws->root_controlled_split_initialized = 1;
-    ws->root_controlled_split_selected_workspace_id = b->owners[0];
+    ws->root_controlled_split_selected_workspace_id = owners[0];
+    if(peer) { b->peer_window=ws->cfg_id; }
+    else { b->first_window=ws->cfg_id; }
     b->initialized = 1;
     if(b->live || (b->interactive && getenv("WH_PROTOTYPE_FLEET"))) { ws->workspace_zoom_open = 1; }
   }
@@ -115,8 +123,8 @@ uishell_overview_benchmark_window(RD_WindowState *ws)
     {
       b->live_phase = phase;
       ws->workspace_zoom_open = phase != 2;
-      if(phase == 1) { ws->root_controlled_split_selected_workspace_id = b->owners[b->count-1]; }
-      if(phase == 3) { ws->root_controlled_split_selected_workspace_id = b->owners[0]; }
+      if(phase == 1) { ws->root_controlled_split_selected_workspace_id = owners[b->count-1]; }
+      if(phase == 3) { ws->root_controlled_split_selected_workspace_id = owners[0]; }
 #if OS_MAC
       if(phase == 4 || phase == 5)
       {
@@ -130,10 +138,12 @@ uishell_overview_benchmark_window(RD_WindowState *ws)
   if(b->interactive) { return; }
 #if WH_PRISM
   // Optional input replay in the isolated benchmark only. Frame, kind, x, y, scroll.
-  char *events=getenv("WH_SPATIAL_INPUT");
+  char *events=getenv(peer ? "WH_PEER_INPUT" : "WH_SPATIAL_INPUT");
+  rd_state->frame_replay.inject_input=0;
   if(events)
   {
     rd_state->frame_replay.inject_input=1;
+    rd_state->frame_replay.mouse=b->pointers[peer];
     rd_state->frame_replay.events=(UI_EventList){0};
     while(events && *events)
     {
@@ -141,7 +151,7 @@ uishell_overview_benchmark_window(RD_WindowState *ws)
       if(sscanf(events,"%u %c %f %f %f",&frame,&kind,&x,&y,&dy)!=5) {abort_self(2);}
       if(b->frame==frame)
       {
-        rd_state->frame_replay.mouse=v2f32(x,y);
+        rd_state->frame_replay.mouse=b->pointers[peer]=v2f32(x,y);
         UI_Event event={.pos=v2f32(x,y),.timestamp_us=1000000+frame*16667};
         if(kind=='s'){event.kind=UI_EventKind_Scroll;event.delta_2f32.y=dy;}
         else if(kind=='z'){event.kind=UI_EventKind_Magnify;event.delta_2f32.x=dy;}
@@ -158,7 +168,7 @@ uishell_overview_benchmark_window(RD_WindowState *ws)
   {
     if(b->frame == 32 || b->frame == 36)
     {
-      ws->root_controlled_split_selected_workspace_id = b->owners[b->frame == 32 ? Min(1, b->count-1) : b->count/2];
+      ws->root_controlled_split_selected_workspace_id = owners[b->frame == 32 ? Min(1, b->count-1) : b->count/2];
       ws->workspace_zoom_open = 0;
     }
     if(b->frame == 34 || b->frame == 39) { ws->workspace_zoom_open = 1; }
@@ -168,8 +178,8 @@ uishell_overview_benchmark_window(RD_WindowState *ws)
   {
     // These are the same state changes made by overview activation/selection.
     ws->workspace_zoom_open = (phase == 1 || phase == 2 || phase >= 4);
-    if(phase == 2) { ws->root_controlled_split_selected_workspace_id = b->owners[b->count-1]; }
-    if(phase == 4) { ws->root_controlled_split_selected_workspace_id = b->owners[0]; }
+    if(phase == 2) { ws->root_controlled_split_selected_workspace_id = owners[b->count-1]; }
+    if(phase == 4) { ws->root_controlled_split_selected_workspace_id = owners[0]; }
 #if OS_MAC
     if(phase == 5 || phase == 6)
     {
@@ -185,7 +195,7 @@ uishell_overview_benchmark_feed(CFG_Node *view, UIShell_TerminalCellCache *cache
 {
   UIShell_OverviewBenchmark *b = &uishell_overview_benchmark;
   U32 id = 0;
-  for(; id < b->count && b->views[id] != view->id; id++) {}
+  for(; id < b->count && b->views[id] != view->id && b->peer_views[id] != view->id; id++) {}
   if(id == b->count) { return; }
   U32 kind = b->busy ? 3 : id % 4;
   // Static, cursor-only at 2 Hz, row update at 10 Hz, scrolling at 30 Hz.
@@ -286,6 +296,16 @@ uishell_overview_benchmark_end(void)
   if(!b->enabled || !b->initialized) { return; }
   U64 elapsed = now_time_us()-b->shell_metrics.begin_us;
   RD_WindowState *ws = rd_state->first_window_state;
+  RD_WindowState *peer = &rd_nil_window_state;
+  if(b->peer_window)
+  {
+    for(RD_WindowState *w=ws; w!=&rd_nil_window_state; w=w->order_next)
+    {
+      if(w->cfg_id==b->first_window) { ws=w; }
+      if(w->cfg_id==b->peer_window) { peer=w; }
+    }
+    if(peer==&rd_nil_window_state || ws->cfg_id!=b->first_window) { abort_self(2); }
+  }
   if(ws == &rd_nil_window_state)
   {
     if(b->interactive) { fclose(b->metrics); b->metrics = 0; b->enabled = 0; return; }
@@ -404,21 +424,24 @@ uishell_overview_benchmark_end(void)
   }
   if(b->screenshots && (phase_checkpoint || (!b->live && (b->frame == 31 || b->frame == 33 || b->frame == 37))))
   {
-    Temp scratch=scratch_begin(0,0);
-    R_Readback rb=uishell_overview_benchmark_readback(scratch.arena, ws);
-    if(rb.format != R_Tex2DFormat_BGRA8 || rb.data.size != (U64)rb.size.x*rb.size.y*4)
-    { fprintf(stderr,"benchmark checkpoint readback failed\n"); abort_self(2); }
-    U64 count=(U64)rb.size.x*rb.size.y;
-    U8 *rgb=push_array_no_zero(scratch.arena,U8,count*3);
-    for(U64 i=0;i<count;i++) { rgb[3*i]=rb.data.str[4*i+2]; rgb[3*i+1]=rb.data.str[4*i+1]; rgb[3*i+2]=rb.data.str[4*i]; }
-    String8List output={0};
-    str8_list_push(scratch.arena,&output,push_str8f(scratch.arena,"P6\n%i %i\n255\n",rb.size.x,rb.size.y));
-    str8_list_push(scratch.arena,&output,str8(rgb,count*3));
-    String8 path = phase_checkpoint ? push_str8f(scratch.arena,"%S/phase-%u.ppm",b->directory,phase) :
-                                     push_str8f(scratch.arena,"%S/frame-%u.ppm",b->directory,b->frame);
-    if(!write_data_list_to_file_path(path,output))
-    { fprintf(stderr,"benchmark checkpoint write failed\n"); abort_self(2); }
-    scratch_end(scratch);
+    for(U32 n=0; n<1+(peer!=&rd_nil_window_state && phase_checkpoint); n++)
+    {
+      Temp scratch=scratch_begin(0,0);
+      R_Readback rb=uishell_overview_benchmark_readback(scratch.arena, n ? peer : ws);
+      if(rb.format != R_Tex2DFormat_BGRA8 || rb.data.size != (U64)rb.size.x*rb.size.y*4)
+      { fprintf(stderr,"benchmark checkpoint readback failed\n"); abort_self(2); }
+      U64 count=(U64)rb.size.x*rb.size.y;
+      U8 *rgb=push_array_no_zero(scratch.arena,U8,count*3);
+      for(U64 i=0;i<count;i++) { rgb[3*i]=rb.data.str[4*i+2]; rgb[3*i+1]=rb.data.str[4*i+1]; rgb[3*i+2]=rb.data.str[4*i]; }
+      String8List output={0};
+      str8_list_push(scratch.arena,&output,push_str8f(scratch.arena,"P6\n%i %i\n255\n",rb.size.x,rb.size.y));
+      str8_list_push(scratch.arena,&output,str8(rgb,count*3));
+      String8 path = phase_checkpoint ? push_str8f(scratch.arena,"%S/%sphase-%u.ppm",b->directory,n ? "peer-" : "",phase) :
+                                       push_str8f(scratch.arena,"%S/frame-%u.ppm",b->directory,b->frame);
+      if(!write_data_list_to_file_path(path,output))
+      { fprintf(stderr,"benchmark checkpoint write failed\n"); abort_self(2); }
+      scratch_end(scratch);
+    }
   }
   b->frame++;
   if(!b->interactive && b->frame==8*b->phase_frames)

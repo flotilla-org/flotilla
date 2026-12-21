@@ -807,8 +807,9 @@ pub unsafe extern "C" fn wheelhouse_presentation_edit(
             WHEELHOUSE_PRESENTATION_NEXT => b.select(true),
             WHEELHOUSE_PRESENTATION_PREV => b.select(false),
             WHEELHOUSE_PRESENTATION_REVERT => b.revert(),
-            WHEELHOUSE_PRESENTATION_UPDATE => b.save(false),
-            WHEELHOUSE_PRESENTATION_COPY => b.save(true),
+            WHEELHOUSE_PRESENTATION_UPDATE | WHEELHOUSE_PRESENTATION_COPY => {
+                b.save_against(op == WHEELHOUSE_PRESENTATION_COPY, json.borrow()?)?;
+            }
             WHEELHOUSE_PRESENTATION_ADD => b.add(),
             WHEELHOUSE_PRESENTATION_REMOVE => b.remove(row),
             WHEELHOUSE_PRESENTATION_EARLIER => b.earlier(row),
