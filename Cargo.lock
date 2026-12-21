@@ -11506,6 +11506,7 @@ dependencies = [
  "fearnought",
  "fearnought-client",
  "hegeltest 0.49.2",
+ "prism-overview",
  "serde_json",
  "tender-types",
  "tokio",

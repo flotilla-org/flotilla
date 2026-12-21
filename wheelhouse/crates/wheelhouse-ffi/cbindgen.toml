@@ -96,3 +96,6 @@ include = ["wheelhouse-text", "wheelhouse-core"]
 
 [fn]
 sort_by = "None"
+
+[defines]
+"feature = prism" = "WH_PRISM"

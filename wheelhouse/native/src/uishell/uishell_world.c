@@ -1,6 +1,5 @@
 // Spatial overview bridge. See tools/prism-overview/SPATIAL-COMPOSITION.md.
 typedef struct {U64 group,cluster,item; F32 x,y;} WH_WorldTarget;
-extern int wh_world_step(void *,const void *,size_t,U32,U32,void **,WheelhouseSpatialPose *,const void *,size_t,U64);
 extern _Bool wh_world_current(void *,U64,U32);
 extern _Bool wh_world_hit(void *,F32,F32,WH_WorldTarget *);
 extern _Bool wh_world_visible(void *,size_t);
@@ -81,7 +80,7 @@ wh_world_ui(UIShell_Overview *o,UI_Box *scene,UIShell_OverviewMove *move,U32 mod
   U64 parent=pose.branch?pose.branch:pose.target;
   void *raw=0;
   F32 scale=Min(1.f,2048.f/Max(dim.x,dim.y));
-  int result=wh_world_step(s->prism,inputs.tiles,n,dim.x*scale,dim.y*scale,&raw,&pose,inputs.branches,total,inputs.revision);
+  int result=wheelhouse_spatial_render(s->core,s->prism,dim.x*scale,dim.y*scale,(const void **)&raw);
   if(result<0){return 0;}
   if(result>=2)
   {

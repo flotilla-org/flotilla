@@ -23,7 +23,7 @@ WHEELHOUSE_PRISM=1 WHEELHOUSE_PRISM_TRACE=1 python3 tools/benchmark-overview-liv
   --output "$out/live" --count 16 --transitions --fit-grid --screenshots
 ```
 
-Omit WHEELHOUSE_PRISM at launch for the original draw path. Omit WHEELHOUSE_PRISM_BUILD at build time to remove the dynamic library dependency. The build links from this local target directory. Keep the worktree in place.
+Omit WHEELHOUSE_PRISM at launch for the original draw path. Omit WHEELHOUSE_PRISM_BUILD at build time to leave the optional GPU crates out of wheelhouse-ffi. The macOS opt-in build links the adapter into the same library as the overview owner. Run `otool -L build/wheelhouse` and confirm there is no separate prism_overview library. Keep the worktree in place.
 
 For active frame timings, use the same binary without readback. The two runs should be sequential and on the same display.
 

@@ -14,6 +14,7 @@ use std::{
     thread,
 };
 use wgpu::{hal::api::Metal, Extent3d, Instance, PollType, Texture, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages};
+pub use world::submit;
 use world::{HitBox, LensState, Snapshot};
 
 pub use wheelhouse_core::overview::spatial::{Branch, Tile};
@@ -210,26 +211,21 @@ pub unsafe extern "C" fn wh_prism_step(
     height: u32,
     texture: &mut *const c_void,
 ) -> i32 {
-    step(layer, tiles, count, width, height, texture, LensState::default())
+    if tiles.is_null() || count > MAX {
+        return -1;
+    }
+    step(layer, slice::from_raw_parts(tiles, count), width, height, texture, LensState::default())
 }
 
-unsafe fn step(
-    layer: &mut Layer,
-    tiles: *const Tile,
-    count: usize,
-    width: u32,
-    height: u32,
-    texture: &mut *const c_void,
-    pose: LensState,
-) -> i32 {
-    if count == 0 || count > MAX || tiles.is_null() || !(32..=2048).contains(&width) || !(32..=2048).contains(&height) {
+unsafe fn step(layer: &mut Layer, tiles: &[Tile], width: u32, height: u32, texture: &mut *const c_void, pose: LensState) -> i32 {
+    if tiles.is_empty() || tiles.len() > MAX || !(32..=2048).contains(&width) || !(32..=2048).contains(&height) {
         return -1;
     }
     if layer.scene.pose != pose {
         layer.scene.pose = pose;
         layer.scene.rev += 1;
     }
-    layer.scene.update(slice::from_raw_parts(tiles, count), width, height);
+    layer.scene.update(tiles, width, height);
     if layer.sent != layer.scene.rev {
         match layer.jobs.try_send(layer.scene.clone()) {
             Ok(()) => layer.sent = layer.scene.rev,
@@ -242,7 +238,7 @@ unsafe fn step(
     }
     match layer.results.try_recv() {
         Ok((rev, t, snapshot))
-            if rev == layer.scene.rev || (rev > layer.shown && snapshot.as_ref().is_some_and(|p| p.mode == pose.mode)) =>
+            if rev == layer.scene.rev || (rev > layer.shown && snapshot.as_ref().is_some_and(|p| p.compatible(&layer.scene))) =>
         {
             layer.displayed = snapshot;
             layer.lease = Some(t);

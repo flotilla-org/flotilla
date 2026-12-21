@@ -1056,13 +1056,10 @@ pub unsafe extern "C" fn wheelhouse_presentation_point(h: *mut WheelhouseCore, i
     .unwrap_or(0)
 }
 
-/// Read-only spatial records shared with the Prism adapter. Borrowed until
-/// the next spatial read on this window or destruction of the core.
+/// Native label budget and identity. Scene records remain in Rust.
 #[repr(C)]
 pub struct WheelhouseSpatialInputs {
-    pub tiles: *const std::ffi::c_void,
     pub tile_count: usize,
-    pub branches: *const std::ffi::c_void,
     pub branch_count: usize,
     pub revision: u64,
 }
@@ -1073,9 +1070,7 @@ pub unsafe extern "C" fn wheelhouse_spatial_inputs(h: *mut WheelhouseCore, out: 
         let inputs = &mut h.spatial_inputs;
         inputs.refresh(&h.overview, !h.resolved_presentation.axis_z.is_empty());
         *out.as_mut().ok_or("null spatial inputs")? = WheelhouseSpatialInputs {
-            tiles: inputs.tiles().as_ptr().cast(),
             tile_count: inputs.tiles().len(),
-            branches: inputs.branches().as_ptr().cast(),
             branch_count: inputs.branches().len(),
             revision: h.overview.content_version(),
         };
@@ -1134,7 +1129,7 @@ pub unsafe extern "C" fn wheelhouse_spatial_camera(
 ) -> u32 {
     run(h, std::ptr::null_mut(), |h| {
         let out = out.as_mut().ok_or("null pose")?;
-        if !now_ms.is_finite() || mode == 0 {
+        if !now_ms.is_finite() || mode == 0 || h.spatial_inputs.revision() != Some(h.overview.content_version()) {
             return Ok(0);
         }
         h.navigation.advance(&h.spatial_inputs, h.overview.content_version(), mode, (group != 0).then_some(group), now_ms, motion != 0);
@@ -1192,4 +1187,28 @@ pub unsafe extern "C" fn wheelhouse_spatial_drag(h: *mut WheelhouseCore, x: f32,
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_spatial_release(h: *mut WheelhouseCore) -> u32 {
     run(h, std::ptr::null_mut(), |h| Ok(u32::from(h.navigation.release()))).unwrap_or(0)
+}
+
+/// Submit through the optional macOS Prism worker. The caller retains any
+/// returned Metal texture before the next call. A negative result requests fallback.
+#[cfg(all(target_os = "macos", feature = "prism"))]
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_spatial_render(
+    h: *mut WheelhouseCore,
+    layer: *mut std::ffi::c_void,
+    width: u32,
+    height: u32,
+    texture: *mut *const std::ffi::c_void,
+) -> i32 {
+    use prism_overview::{submit, Layer};
+    run(h, std::ptr::null_mut(), |h| {
+        let layer = layer.cast::<Layer>().as_mut().ok_or("null layer")?;
+        let texture = texture.as_mut().ok_or("null texture")?;
+        let revision = h.overview.content_version();
+        if !h.navigation.matches_revision(revision) || h.spatial_inputs.revision() != Some(revision) {
+            return Ok(-1);
+        }
+        Ok(submit(layer, &h.spatial_inputs, width, height, texture, h.navigation.pose(), revision))
+    })
+    .unwrap_or(-1)
 }

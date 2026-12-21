@@ -153,7 +153,7 @@ fn nested_presentation_reads_are_idle() {
         let mut caption = std::mem::MaybeUninit::uninit();
         let mut inputs = std::mem::MaybeUninit::uninit();
         let load = allocations(|| assert_eq!(wheelhouse_spatial_inputs(h, inputs.as_mut_ptr()), 1));
-        let first = inputs.assume_init_ref().tiles;
+        let first = inputs.assume_init_ref().revision;
         assert!(inputs.assume_init_ref().tile_count > 0);
         eprintln!("spatial projection allocations {load}");
         let mut pose = std::mem::MaybeUninit::uninit();
@@ -172,7 +172,7 @@ fn nested_presentation_reads_are_idle() {
                 assert_eq!(wheelhouse_presentation_row(h, 0, 0, row.as_mut_ptr()), 1);
                 wheelhouse_presentation_caption(h, 0, caption.as_mut_ptr());
                 assert_eq!(wheelhouse_spatial_inputs(h, inputs.as_mut_ptr()), 1);
-                assert_eq!(inputs.assume_init_ref().tiles, first);
+                assert_eq!(inputs.assume_init_ref().revision, first);
                 assert_eq!(wheelhouse_spatial_camera(h, 1, 0, 1000., 1, pose.as_mut_ptr()), 1);
                 wheelhouse_presentation_json(h);
             }

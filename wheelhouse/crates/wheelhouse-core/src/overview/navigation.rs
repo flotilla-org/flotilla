@@ -47,12 +47,17 @@ impl Navigation {
         SpatialPose { blend: t * t * (3. - 2. * t), ..self.pose }
     }
 
+    pub fn matches_revision(&self, revision: u64) -> bool {
+        self.pose.mode != 0 && self.revision == revision
+    }
+
     pub fn moving(&self) -> bool {
         self.progress < 1. || (self.pose.focus != 0. && self.pose.focus != 1.)
     }
 
     pub fn advance(&mut self, scene: &SpatialInputs, revision: u64, mode: u32, group: Option<u64>, now_ms: f64, motion: bool) {
         if self.pose.zoom == 0. {
+            self.progress = 1.;
             self.pose.zoom = 1.;
             self.pose.yaw = 0.18;
             self.pose.pitch = 0.61;

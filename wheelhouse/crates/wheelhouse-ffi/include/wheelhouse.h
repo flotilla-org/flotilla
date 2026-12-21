@@ -2088,12 +2088,9 @@ typedef struct {
   double revenue;
 } WheelhousePlotPoint;
 
-// Read-only spatial records shared with the Prism adapter. Borrowed until
-// the next spatial read on this window or destruction of the core.
+// Native label budget and identity. Scene records remain in Rust.
 typedef struct {
-  const void *tiles;
   size_t tile_count;
-  const void *branches;
   size_t branch_count;
   uint64_t revision;
 } WheelhouseSpatialInputs;
@@ -3953,6 +3950,16 @@ uint32_t wheelhouse_spatial_press(WheelhouseCore *h, uint32_t selectable);
 uint32_t wheelhouse_spatial_drag(WheelhouseCore *h, float x, float y, float width, float height);
 
 uint32_t wheelhouse_spatial_release(WheelhouseCore *h);
+
+#if defined(WH_PRISM)
+// Submit through the optional macOS Prism worker. The caller retains any
+// returned Metal texture before the next call. A negative result requests fallback.
+int32_t wheelhouse_spatial_render(WheelhouseCore *h,
+                                  void *layer,
+                                  uint32_t width,
+                                  uint32_t height,
+                                  const void **texture);
+#endif
 
 // Open UTF-8 markdown under 4 GiB; free it with wheelhouse_rich_text_free.
 // NULL with an error on invalid input (a NULL pointer with a length, or 4

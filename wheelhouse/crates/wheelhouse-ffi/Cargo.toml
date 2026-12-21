@@ -8,6 +8,7 @@ license = "MIT OR Apache-2.0"
 crate-type = ["rlib", "staticlib", "cdylib"]
 
 [features]
+prism = ["dep:prism-overview"]
 overview-fleet = ["json"]
 default = ["json"]
 json = ["dep:serde_json"]
@@ -25,6 +26,9 @@ binnacle-ffi.workspace = true
 wheelhouse-text.workspace = true
 tender-types.workspace = true
 serde_json = {workspace = true, optional = true}
+
+[target.'cfg(target_os = "macos")'.dependencies]
+prism-overview = { path = "../../tools/prism-overview", optional = true }
 
 [dev-dependencies]
 wheelhouse-testkit.workspace = true

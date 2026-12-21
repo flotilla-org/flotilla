@@ -43,6 +43,9 @@ pub struct SpatialInputs {
 }
 
 impl SpatialInputs {
+    pub fn revision(&self) -> Option<u64> {
+        self.source.map(|(revision, _)| revision)
+    }
     pub fn tiles(&self) -> &[Tile] {
         &self.tiles
     }

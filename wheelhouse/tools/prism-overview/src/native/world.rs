@@ -3,6 +3,7 @@ use super::{cast, slab, terrain, view, Branch, Layer, Scene, Tile};
 use glam::{vec3 as v, Vec2, Vec3};
 use prism_world::{Camera, Mesh};
 use std::{ffi::c_void, sync::Arc};
+use wheelhouse_core::overview::spatial::SpatialInputs;
 
 pub use wheelhouse_core::overview::navigation::SpatialPose as LensState;
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -25,10 +26,16 @@ impl HitBox {
 }
 pub(super) struct Snapshot {
     source_revision: u64,
+    extent: [u32; 2],
     pub mode: u32,
     pub camera: Camera,
     aspect: f32,
     boxes: Arc<[HitBox]>,
+}
+impl Snapshot {
+    pub(super) fn compatible(&self, scene: &Scene) -> bool {
+        self.mode == scene.pose.mode && self.extent == [scene.width, scene.height] && self.source_revision == scene.source_revision
+    }
 }
 #[derive(Default)]
 pub(super) struct Stage {
@@ -148,7 +155,17 @@ impl Stage {
             camera.eye = from.eye.lerp(camera.eye, pose.blend);
             camera.target = from.target.lerp(camera.target, pose.blend);
         }
-        (Snapshot { source_revision: s.source_revision, mode: self.mode, camera, aspect, boxes: self.boxes.clone() }, changed)
+        (
+            Snapshot {
+                source_revision: s.source_revision,
+                extent: [s.width, s.height],
+                mode: self.mode,
+                camera,
+                aspect,
+                boxes: self.boxes.clone(),
+            },
+            changed,
+        )
     }
 }
 
@@ -193,37 +210,35 @@ fn marker(m: &mut Mesh, p: Vec3, placed: Vec3) {
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn wh_world_step(
+/// Submit the window's retained projection. Only owned scene data goes to
+/// the worker. The texture lease lasts until the next accepted result.
+pub fn submit(
     layer: &mut Layer,
-    tiles: *const Tile,
-    count: usize,
+    inputs: &SpatialInputs,
     width: u32,
     height: u32,
     texture: &mut *const c_void,
-    pose: &LensState,
-    branches: *const Branch,
-    branch_count: usize,
+    pose: LensState,
     source_revision: u64,
 ) -> i32 {
-    if branches.is_null() || branch_count == 0 {
+    if inputs.branches().is_empty() {
         return -1;
     }
     if layer.scene.source_revision != source_revision {
         layer.scene.source_revision = source_revision;
         layer.scene.rev += 1;
     }
-    let nodes = std::slice::from_raw_parts(branches, branch_count);
+    let nodes = inputs.branches();
     if layer.scene.branches.as_ref() != nodes {
         layer.scene.branches = Arc::from(nodes);
         layer.scene.rev += 1;
     }
-    super::step(layer, tiles, count, width, height, texture, *pose)
+    unsafe { super::step(layer, inputs.tiles(), width, height, texture, pose) }
 }
 
 #[no_mangle]
 pub extern "C" fn wh_world_current(layer: &Layer, revision: u64, mode: u32) -> bool {
-    layer.displayed.as_ref().is_some_and(|s| s.mode == mode && s.source_revision == revision)
+    layer.displayed.as_ref().is_some_and(|s| s.mode == mode && s.source_revision == revision && s.compatible(&layer.scene))
 }
 
 #[repr(C)]
@@ -272,6 +287,24 @@ pub extern "C" fn wh_world_visible(layer: &Layer, i: usize) -> bool {
 mod tests {
     use super::*;
     use crate::native::tests::ALLOCS;
+
+    #[test]
+    fn pending_camera_frames_are_usable_only_with_matching_viewport_and_content() {
+        let mut scene = Scene::new();
+        scene.update(&[Tile::default()], 1200, 800);
+        scene.pose.mode = 1;
+        let (shown, _) = Stage::default().draw(&mut Mesh::default(), &scene);
+        scene.pose.yaw += 0.2;
+        assert!(shown.compatible(&scene));
+        scene.width = 600;
+        assert!(!shown.compatible(&scene));
+        scene.width = 1200;
+        scene.pose.mode = 2;
+        assert!(!shown.compatible(&scene));
+        scene.pose.mode = 1;
+        scene.source_revision += 1;
+        assert!(!shown.compatible(&scene));
+    }
 
     #[test]
     fn repeated_subjects_patch_only_their_own_slot_on_rotated_decks() {

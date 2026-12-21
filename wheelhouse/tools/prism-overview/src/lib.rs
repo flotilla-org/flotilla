@@ -247,4 +247,6 @@ pub fn run(
 
 #[cfg(target_os = "macos")]
 mod native;
+#[cfg(target_os = "macos")]
+pub use native::{submit, Layer};
 pub mod surface;
