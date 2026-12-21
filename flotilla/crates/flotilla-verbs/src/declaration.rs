@@ -69,10 +69,13 @@ pub enum CrewGrant {
     /// A convoy or project of the project the crew currently supervises: stall supervision of
     /// that project is routed to the crew's seat.
     Supervised,
+    /// A message addressed to an inbox the crew's session holds (#5002): its seat, or the
+    /// project's standing role it holds.
+    Inbox,
 }
 
 impl CrewGrant {
-    pub const ALL: [CrewGrant; 4] = [CrewGrant::Own, CrewGrant::Started, CrewGrant::Project, CrewGrant::Supervised];
+    pub const ALL: [CrewGrant; 5] = [CrewGrant::Own, CrewGrant::Started, CrewGrant::Project, CrewGrant::Supervised, CrewGrant::Inbox];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -80,6 +83,7 @@ impl CrewGrant {
             CrewGrant::Started => "started",
             CrewGrant::Project => "project",
             CrewGrant::Supervised => "supervised",
+            CrewGrant::Inbox => "inbox",
         }
     }
 }
