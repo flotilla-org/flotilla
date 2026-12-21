@@ -13,7 +13,8 @@ pub fn launcher(harness: &str) -> Option<&'static dyn Launcher> {
     [&CLAUDE_CODE as &'static dyn Launcher, &CODEX, &DUMMY].into_iter().find(|launcher| launcher.harness() == harness)
 }
 
-fn session_logs(harness: &str) -> Option<&'static dyn SessionLogs> {
+/// The session logs `harness`'s connector declares, where it declares them.
+pub fn session_logs(harness: &str) -> Option<&'static dyn SessionLogs> {
     static CLAUDE_CODE: ClaudeCode = ClaudeCode;
     static CODEX: Codex = Codex;
     static DUMMY: Dummy = Dummy;
@@ -28,13 +29,6 @@ fn session_logs(harness: &str) -> Option<&'static dyn SessionLogs> {
 /// The session log of `harness` at `version`, where its connector recorded that version's.
 pub fn session_log(harness: &str, version: &str) -> Option<&'static dyn SessionLog> {
     session_logs(harness)?.session_log(version)
-}
-
-/// The session log of `harness` at `version` where that is known and recorded, else of its newest
-/// recorded version: how a transcript whose version is unknown is read.
-pub fn session_log_or_latest(harness: &str, version: Option<&str>) -> Option<&'static dyn SessionLog> {
-    let logs = session_logs(harness)?;
-    Some(version.and_then(|version| logs.session_log(version)).unwrap_or_else(|| logs.latest()))
 }
 
 /// The home `harness` keeps its session logs under, run with the variables `environment` gives,

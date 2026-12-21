@@ -879,7 +879,8 @@ impl SessionLogReader {
     /// The turns of the seat's thread as the first fleet store holding its log has it, read as
     /// its harness's newest recorded version writes them.
     async fn shipped_turns(&self, seat: &SeatThread) -> Result<Vec<flotilla_agent_connector::Turn>, String> {
-        let log = flotilla_protocol::agent_choice::session_log_or_latest(&seat.harness, None)
+        let log = flotilla_protocol::agent_choice::session_logs(&seat.harness)
+            .map(|logs| logs.latest())
             .ok_or_else(|| format!("harness {} declares no session log", seat.harness))?;
         let key = stream_key(&seat.harness, &seat.thread)?;
         for (_, store) in &self.stores {
