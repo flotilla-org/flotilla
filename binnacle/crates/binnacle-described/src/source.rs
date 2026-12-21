@@ -2195,7 +2195,8 @@ fn verb_action(catalogue: &rigging_verbs::Catalogue, verb: &rigging_verbs::Verb)
     }
     for param in catalogue.params(&verb.name) {
         let ty = match param.ty.as_str() {
-            "string" | "text" => ParamType::Text,
+            // A JSON parameter is typed as its text (flotilla-org/flotilla#4967).
+            "string" | "text" | "json" => ParamType::Text,
             "integer" | "number" => ParamType::Number,
             "bool" => ParamType::Boolean,
             "enum" => ParamType::Enum(param.options.clone().unwrap_or_default()),
