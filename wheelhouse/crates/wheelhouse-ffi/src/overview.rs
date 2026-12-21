@@ -971,8 +971,8 @@ impl ResolvedPresentation {
         let members = doc.resolution(1, None);
         let label = |s: &str| groups.text(s).unwrap_or("").to_string();
         Self {
-            outer: doc.catalog.as_ref().map(|c| c.names("groups", "")).unwrap_or_default(),
-            inner: doc.catalog.as_ref().map(|c| c.names("members", "")).unwrap_or_default(),
+            outer: doc.catalog.as_ref().map(|c| c.layout_names("groups")).unwrap_or_default(),
+            inner: doc.catalog.as_ref().map(|c| c.layout_names("members")).unwrap_or_default(),
             top: groups.text("projection").unwrap_or_else(|| groups.text("layout").unwrap_or("")).into(),
             overrides: doc
                 .instances

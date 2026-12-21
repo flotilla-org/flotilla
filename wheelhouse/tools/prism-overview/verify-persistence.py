@@ -8,6 +8,12 @@ import sys
 
 root = Path(sys.argv[1]).resolve()
 subprocess.run(['codesign', '--verify', 'build/wheelhouse'], check=True)
+root.mkdir(parents=True, exist_ok=True)
+fixture = json.loads(Path('crates/wheelhouse-core/examples/fourth.json').read_text())
+future = {'layout': 'unsupported-layout'}
+for target in ('groups', 'members'):
+    fixture['catalog']['defs'][target]['user']['Future'] = future
+(root / 'extended.json').write_text(json.dumps(fixture))
 adjust = (1150, 58)
 add = (1468, 160)
 copy = (1268, 58)
@@ -20,6 +26,8 @@ def replay(name, seed, clicks, operations):
     args = [sys.executable, Path(__file__).with_name('demo.py'), run, '--check-reference']
     if seed:
         args.extend(['--restore-user', root / seed / 'user'])
+    else:
+        args.extend(['--book', root / 'extended.json'])
     events = ';'.join(f'{105 + i * 15 + delta} {kind} {x} {y} 0'
                       for i, (x, y) in enumerate(clicks)
                       for delta, kind in [(0, 'p'), (2, 'r')])
@@ -33,6 +41,9 @@ def replay(name, seed, clicks, operations):
     selected, docs = json.loads(json.loads(saved))
     if selected != 6 or len(docs) != 7 or docs[selected]['name'] != 'Presentation 7':
         raise ValueError(f'{name} unexpected presentation selection {selected}')
+    for target in ('groups', 'members'):
+        if docs[selected]['catalog']['defs'][target]['user'].get('Future') != future:
+            raise ValueError(f'{name} dropped the unsupported {target} definition')
     return docs
 
 

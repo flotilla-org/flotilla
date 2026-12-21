@@ -272,3 +272,35 @@ fn mark_focus_tracks_occurrences_without_allocations() {
         );
     }
 }
+
+#[test]
+fn profile_picker_caches_only_choices_the_editor_can_reopen() {
+    let book = text(
+        r#"{
+        "selected":0,
+        "presentations":[{"name":"Overview","levels":[{"by":"project","profile":"Grid"}],"members":"Rows"}],
+        "catalog":{"order":{},"defaults":{},"defs":{
+            "groups":{"shared":{"Future":{"layout":"unknown"},"Grid":{"layout":"grid"}}},
+            "members":{"shared":{"Future":{"layout":"unknown"},"Rows":{"layout":"rows"}}}
+        }}
+    }"#,
+    );
+    unsafe {
+        let (h, current) = sidebar();
+        update(h, current, 1.0);
+        let mut error = ptr::null_mut();
+        assert_eq!(wheelhouse_presentation_edit(h, WHEELHOUSE_PRESENTATION_LOAD, 0, 0, book, 2.0, &mut error), 1);
+        let idle = allocations(|| {
+            for _ in 0..1000 {
+                for (level, name) in [(0, "Grid"), (1, "Rows")] {
+                    let first = wheelhouse_presentation_choice(h, level, 0);
+                    assert_eq!(first.len, name.len());
+                    assert_eq!(std::slice::from_raw_parts(first.data, first.len), name.as_bytes());
+                    assert_eq!(wheelhouse_presentation_choice(h, level, 1).len, 0);
+                }
+            }
+        });
+        assert_eq!(idle, 0);
+        wheelhouse_destroy(h);
+    }
+}
