@@ -167,5 +167,13 @@ fn outcomes_read_back_as_the_result() {
         "convoy:a: done\nconvoy:b: not applicable: `.status.phase != Landed` does not hold\nconvoy:c: refused: not started by this crew\nconvoy:d: failed: gone"
     );
     assert_eq!(mixed["structuredContent"]["outcomes"][1]["condition"], ".status.phase != Landed");
+    // Each status but done is an error on its own.
+    for outcome in [
+        Outcome::not_applicable("convoy:b".into(), ".status.phase != Landed".into()),
+        Outcome::refused("convoy:c".into(), "no".into()),
+        Outcome::failed("convoy:d".into(), "gone".into()),
+    ] {
+        assert_eq!(result(&invoked(vec![Outcome::done("convoy:a".into(), None), outcome.clone()]))["isError"], true, "{outcome:?}");
+    }
     assert_eq!(result(&invoked(vec![]))["isError"], true, "no outcome is no success");
 }
