@@ -129,6 +129,20 @@ Run `bash wheelhouse/ci/check-prism.sh` on macOS. This checks the ordinary C bri
 
 From wheelhouse run `python3 tools/prism-overview/verify-persistence.py "$(mktemp -d)"` with the signed fleet build. Three separate launches with 111 synthetic sources passed at `30c3c3a`. Save copy added a seventh presentation with three levels. The second launch read the first user file and updated that copy to four levels. The third added a fifth level, reverted, then saved. The final document matched the four-level version and the other six presentations were unchanged. Each launch copied its predecessor's settings into a fresh sandbox. This does not establish concurrent-window behaviour.
 
+## Same-process windows and changing membership
+
+From wheelhouse in the signed fleet build, run each with a new directory.
+
+```sh
+python3 tools/prism-overview/verify-peers.py "$(mktemp -d)"
+python3 tools/prism-overview/verify-persistence.py "$(mktemp -d)"
+python3 tools/prism-overview/verify-removal.py "$(mktemp -d)"
+```
+
+At `a62bdd0`, two native windows in one process independently edited Overview and Convoys by host. Both edits survived the second save. A second pair edited the same presentation differently. The later save selected a seventh document and preserved the three-level and four-level versions. Three single-window restarts still passed. Settings are reconciled at save time. This relies on the editor only updating and appending documents. It does not broadcast profile changes to idle windows or coordinate writes between processes.
+
+At `97c967e`, a regrouping event moved the synthetic subjects into replacement convoys. The number of branches fell from 95 to 43. During descent on frame 144 and return on frame 156, the signed app kept project 4814543161596953905 and dropped the missing endpoint on the first new revision. The former return path kept referring to a popped branch. A core regression case reproduced this before the fix and checks removal, reparenting and unchanged ancestry. The signed removal replay exercises one window. It checks computed poses, not compositor timing or hardware input.
+
 ## Open work
 
-Confirm independent profile editing and removal during motion with two native windows in one process. Check accessibility, keyboard navigation and live previews on each route. Review detail thresholds across a resize cycle. Keep provider extraction, grant-scoped attachment and runtime replacement separate from this evidence. Orbit remains pinned. No production Tide publisher or presentation scheduling experiment is included.
+Check accessibility, keyboard navigation and live previews on each route. Review detail thresholds across a resize cycle. Keep provider extraction, grant-scoped attachment and runtime replacement separate from this evidence. Orbit remains pinned. No production Tide publisher or presentation scheduling experiment is included.
