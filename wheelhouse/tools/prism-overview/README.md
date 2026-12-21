@@ -126,7 +126,7 @@ Use Flat, Wall or Globe at top right. Drag the empty region or a panel, scroll o
 
 The design reference is the Wall and Globe presets in docs/design/presentations-prototype.html. The native trial uses the smaller overview-grid-prototype.html population and Grid with Shelves. This checks navigation and identity across presentations. There is no pixel parity claim for the 111-item HTML scene.
 
-The Rust surface module accepts rectangle proportions, index, count and camera. The native host chooses a project per panel, or clusters when a single group has several. It builds one texture atlas per window (2048 pixels on the long side) from the Prism layer and Wheelhouse's workspace previews. The existing Metal mesh pass samples those regions on a curved wall or tangent panels around a sphere. Picking inverts the same matrix and compares depth before testing the original tile rectangles. Grouping stays in Wheelhouse. No additional rendering device per panel.
+The Rust projector chooses a project per panel, or clusters when a single group has several. The shell shares one frame of projected bounds, clipping and transforms across preview demand, drawing and depth-aware picking. It builds one texture atlas per window (2048 pixels on the long side) from the Prism layer and Wheelhouse's workspace previews. The existing Metal mesh pass samples those regions on a curved wall or tangent panels around a sphere. Picking inverts the same matrix and compares depth before testing the original tile rectangles. Grouping stays in Wheelhouse. No additional rendering device per panel.
 
 Reproduce the interaction captures in a fresh directory. Coordinates refer to the 1540 by 980 fixture. Inspect phase-1.ppm, phase-4.ppm, output.log and frames.csv.
 
@@ -218,3 +218,18 @@ Limits of this trial include the following.
 - Native item rendering has Chip, Card and Live. A requested Tile currently falls back to Card. Compact rows use a kind initial and a status symbol. A dense unzoomed row can truncate captions.
 - Globe members use the native spatial viewer after drilling in. Multiple simultaneous miniature globes, a general nested scatter/bubble layout, cluster tint and all the prototype's item renderers remain open. The top-level bubble arrangement is preliminary. Grid placement backs unsupported nested spatial arrangements.
 - Group controls and click targets use the standard shell widgets. Group instances can be adjusted at the first level. The complete field provenance inspector, named editing, live source integration, accessibility and touchscreen checks are outstanding.
+
+### Replay panel and summary changes
+
+Run from wheelhouse using the signed release with both build flags enabled. Collect the reference first, rebuild the candidate, then compare using separate output folders. Run one suite at a time to keep title-bar focus stable.
+
+```sh
+export WHEELHOUSE_PRISM=1 WH_PRISM_POOL=1
+python3 tools/prism-overview/verify-panels.py "$before/panels"
+python3 tools/prism-overview/verify-summaries.py "$before/summaries"
+# After rebuilding
+python3 tools/prism-overview/verify-panels.py "$after/panels" --reference "$before/panels"
+python3 tools/prism-overview/verify-summaries.py "$after/summaries" --reference "$before/summaries"
+```
+
+Each script checks six launches and 48 full-window captures. Append `--audit` to check existing captures without launching. The panels use the 32-terminal fixture. The summaries use 111 synthetic sources with status then host grouping, both at rest and after selecting a group.
