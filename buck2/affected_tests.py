@@ -27,7 +27,9 @@ import sys
 
 # Paths whose change can alter every target.
 GLOBAL = (".buckconfig", ".cargo/", ".buckroot", ".buckversion", "reindeer.toml", "rust-toolchain.toml", "toolchains/", "buck2/", "third-party/", "BUCK")
-TESTS = 'kind("rust_test", {})'
+# Every test rule: rust_test, and the sh_test, python_test and other test rules
+# the projects' targets.bzl declare.
+TESTS = 'kind("_test$", {})'
 
 
 def git(*args):
