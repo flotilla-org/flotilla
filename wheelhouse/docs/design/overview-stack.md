@@ -19,9 +19,48 @@ The combined trial is on `codex/overview-976-stack`. Review the portable stack i
 
 Retarget and recheck each dependent draft after its base lands. The grouping and profile changes can proceed before Prism. At `5f72d3f` the generator exercises Binnacle category order with repeated and missing ranks. All 67 grouping tests and Clippy passed. The profile draft now runs the HTML placement reference in ordinary Rust tests. At `5fba27e` core passed 575 tests with six skipped. After moving spatial bindings to the navigation draft, `5cc26e6` passed all 55 overview tests, four allocation tests, Clippy and 186 browser comparisons. Profile load and open measured 3,859 allocations and 1,000 steady scene reads measured zero. These are local checks. The nested item profile regression also passed in the combined trial at `56f7a42` (65 overview tests). See the [signed leaf replay](#signed-leaf-replay) for the corresponding native check.
 
-Keep navigation `c682cb4` with its first reader before landing. Its 62 overview tests and five allocation tests passed. The combined experiment still needs an explicit adapter for the narrower tile record, the native fallback controls that still call the facet and detail APIs, and the remaining private and ancestry-based presentation formats. [Shared catalogue saves](#shared-catalogue-saves) now interoperate with the portable reader. Keep the older reader available for the other cases. Keep summary layouts with the hosts that use them. Do not replace the trial core wholesale.
+Keep navigation `c682cb4` with its first reader before landing. Its 62 overview tests and five allocation tests passed. The [combined adapter](#flat-and-spatial-tile-ownership) now consumes the narrower tile. Resolve the native fallback controls that still call the facet and detail APIs, plus the remaining private and ancestry-based presentation formats, before replacing the broader trial implementation. [Shared catalogue saves](#shared-catalogue-saves) now interoperate with the portable reader. Keep the older reader available for the other cases. Keep summary layouts with the hosts that use them. Do not replace the trial core wholesale.
 
-The combined branch includes main `3953619` at `d2f99af`. All three refreshed drafts merge cleanly in memory against that main. The combined host still uses its own broader facts and projection records. The leaf fix matches independent reassembly `5fb454f`. Earlier cuts below are local rehearsals.
+The combined branch includes main `c5d7dc8` at `f853075`. The independent reassembly at `3f750f2` matches that tree. All three refreshed drafts merge cleanly in memory against that main. The combined host still uses its own broader facts and projection records. The leaf fix matches independent reassembly `5fb454f`. Earlier cuts below are local rehearsals.
+
+### Flat and spatial tile ownership
+
+On the combined trial at `ea94a2c`, the core spatial record matches the one in #5053. A renderer that wants the atlas rectangle or label bottom uses the adapter's `FlatTile`. The native flat ABI retains the 72-byte record. The Rust spatial stream uses 56 bytes per occurrence on arm64 macOS. At the 512-tile limit a full spatial copy falls from 36,864 to 28,672 bytes. The shared slot still reserves room for the larger variant. This reduces bytes copied on spatial content changes, with no claim of a smaller slot or a faster frame.
+
+| Reader in the combined branch | Responsibility |
+| --- | --- |
+| [Native world](../../native/src/uishell/uishell_world.c) | Send input and window dimensions. Use the generation of the displayed pick. |
+| [Wheelhouse FFI](../../crates/wheelhouse-ffi/src/overview.rs) | Refresh spatial inputs, advance the camera, validate press and release, resolve activation, focus and detail targets. Keep the records in Rust. |
+| [Worker queue](../../tools/prism-overview/src/native/tiles.rs) | One immutable batch per request. A queued spatial frame retains its type and contents when a newer request goes flat. |
+| [World consumer](../../tools/prism-overview/src/native/world.rs) | Check the source revision and viewport before updating the branch table. Use only spatial records for occurrence matching, posing and picking. |
+
+The controller still differs from the draft in two revision checks and the richer ordinary-branch iterator used to look up labels. This adapter lives on the trial branch. Keep #5053 held until the landing change includes its readers and the spatial scope has been agreed.
+
+The 39 ordinary release tests and five explicit local Metal tests passed. The queue test holds old batches through a projection change and then alternates 100 submissions without allocating. The offscreen five-observer test compared 31 views across seven poses. Its dynamic traffic was 7,579,248 bytes versus 53,272,320 for independent preparation.
+
+The combined core passed 64 overview tests plus the separately invoked Node fixture. All seven FFI allocation tests passed with `prism,overview-fleet` enabled. Initial spatial projection took two allocations, 1,000 gestures took zero and an ordinary busy overview update took 949.
+
+Reproduce from Wheelhouse using a fresh output directory per signed build. Enable the fleet and Prism build flags, then run the following commands with the directory in `out`.
+
+```sh
+export WH_PRISM_PREPARE=1 WH_PRISM_POOL=1
+python3 -B tools/prism-overview/fleet.py "$out" flat
+python3 -B tools/prism-overview/verify-motion.py "$out"
+```
+
+With the old and new directories in `before` and `after`, compare the two motion providers separately.
+
+```sh
+python3 -B tools/prism-overview/compare-replays.py --flat --atlas "$before" "$after"
+for mode in 1 gpu
+do
+  python3 -B tools/prism-overview/compare-replays.py --tree "$before/pair-$mode" "$after/pair-$mode"
+done
+```
+
+The signed baseline `352f26926c45` loaded FFI `64db7348a667`. The signed candidate `200164427cbc` loaded FFI `d494e124cc3b`. Both used generated fleet data. All 482 flat atlas submissions and 104 phase captures matched across builds. Flat frame p95 was 11.85 → 11.99 ms, CPU lift 10.88 → 10.20 ms and resident lift 10.98 → 10.11 ms. These are single runs with concurrent compilation. They establish parity on the sampled frames, not a throughput improvement.
+
+A separate baseline run without early preparation produced 47 of 48 identical CPU versus GPU images. The second Up transition differed at `return/phase-1` despite matching actions. The cause remains open. The comparator now reports asynchronous label readiness separately from label activations. A changed activation ID in a copied trace still failed comparison.
 
 ### Shared catalogue saves
 
