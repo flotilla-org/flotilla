@@ -1261,7 +1261,7 @@ def require_payload_file(root, relative):
 # bytes, this module, or the installed tools beside it do not match, before it
 # publishes or signs anything (#4862).
 RELEASE_TOOLS = ("generation_validation.py", "lab-fleet-promote", "lab-fleet-promote-follow",
-                 "lab-fleet-finalize-darwin", "lab-darwin-sign", "lab-release-bootstrap")
+                 "lab-fleet-finalize-darwin", "lab-darwin-sign", "lab-release-bootstrap", "lab-fleet-publish")
 
 
 def release_tool_digests(directory):
@@ -1854,6 +1854,29 @@ def _generation_run(generation):
     return int(re.search(r"-r(\d+)-", generation).group(1))
 
 
+def next_channel(previous, name, flotilla, generations):
+    """The channel document naming GENERATIONS after PREVIOUS (None for a new channel), and whether
+    that moves it: a channel already naming them stays as it is, and one naming a later run for a
+    platform is never moved back."""
+    if previous is not None and previous["generations"] == generations:
+        return previous, False
+    if previous is not None:
+        for platform, entry in previous["generations"].items():
+            if platform in generations and _generation_run(entry["generation"]) > _generation_run(generations[platform]["generation"]):
+                raise ValidationError(
+                    f"channel {name} names {entry['generation']} for {platform}, from a later run than "
+                    f"{generations[platform]['generation']}; not moving it back"
+                )
+    document = {
+        "schema": CHANNEL_SCHEMA,
+        "channel": name,
+        "sequence": 1 if previous is None else previous["sequence"] + 1,
+        "flotilla": flotilla,
+        "generations": generations,
+    }
+    return validate_channel(document, name), True
+
+
 def commit_channel(repository, branch, name, deploy_key, known_hosts, flotilla, generations, committer):
     """Moves channel NAME to GENERATIONS with the next sequence, as one commit pushed to REPOSITORY.
 
@@ -1885,24 +1908,10 @@ def commit_channel(repository, branch, name, deploy_key, known_hosts, flotilla, 
                 previous = validate_channel(json.loads(path.read_bytes()), name)
             except (ValidationError, ValueError) as error:
                 raise ValidationError(f"the committed channel {name} is invalid: {error}") from error
-        if previous is not None and previous["generations"] == generations:
+        document, moved = next_channel(previous, name, flotilla, generations)
+        if not moved:
             print(f"channel {name} already names these generations at sequence {previous['sequence']}")
             return previous["sequence"]
-        if previous is not None:
-            for platform, entry in previous["generations"].items():
-                if platform in generations and _generation_run(entry["generation"]) > _generation_run(generations[platform]["generation"]):
-                    raise ValidationError(
-                        f"channel {name} names {entry['generation']} for {platform}, from a later run than "
-                        f"{generations[platform]['generation']}; not moving it back"
-                    )
-        document = {
-            "schema": CHANNEL_SCHEMA,
-            "channel": name,
-            "sequence": 1 if previous is None else previous["sequence"] + 1,
-            "flotilla": flotilla,
-            "generations": generations,
-        }
-        validate_channel(document, name)
         path.parent.mkdir(exist_ok=True)
         path.write_text(json.dumps(document, indent=2) + "\n")
         git(["add", str(path.relative_to(checkout))], cwd=checkout)
@@ -2176,7 +2185,8 @@ class Websocket:
                     message += payload
                     if first & 0x80:
                         return message.decode()
-        except TimeoutError:
+        # socket.timeout: on Python 3.9 (macOS's system python3) it is not yet TimeoutError.
+        except socket.timeout:
             if message:
                 raise ValidationError("the relay stream stalled inside a message") from None
             return None

@@ -120,10 +120,6 @@ def sha256_of(path):
     return digest.hexdigest()
 
 
-def run_number(generation):
-    return int(re.search(r"-r(\d+)-", generation).group(1))
-
-
 def fetch_generation(args, reader, generation, platforms, directory):
     """Fetches the generation's manifest and each platform's archive, verified; returns {file: path}."""
     package = f"{args.package_url.rstrip('/')}/{args.package_owner}/generic/{PACKAGE_NAME}/{generation}"
@@ -174,20 +170,10 @@ def publish(args):
         relay.expect("PUT", f"/admin/store/generations/{generation}", (200, 201), json.dumps({"files": index}).encode())
 
     previous = relay.channel(args.to)
-    if previous is not None:
-        for platform, entry in previous["generations"].items():
-            incoming = lab["generations"].get(platform)
-            if incoming and run_number(entry["generation"]) > run_number(incoming["generation"]):
-                raise PublishError(f"channel {args.to} names {entry['generation']} for {platform}, from a later run than "
-                                   f"{incoming['generation']}; not moving it back")
-    if previous is not None and previous["generations"] == lab["generations"]:
-        document, replaces = previous, previous["sequence"]
-        print(f"channel {args.to} already names these generations at sequence {previous['sequence']}; notifying its followers again")
-    else:
-        replaces = 0 if previous is None else previous["sequence"]
-        document = {"schema": validation.CHANNEL_SCHEMA, "channel": args.to, "sequence": replaces + 1,
-                    "flotilla": lab["flotilla"], "generations": lab["generations"]}
-        validation.validate_channel(document, args.to)
+    document, moving = validation.next_channel(previous, args.to, lab["flotilla"], lab["generations"])
+    replaces = 0 if previous is None else previous["sequence"]
+    if not moving:
+        print(f"channel {args.to} already names these generations at sequence {replaces}; notifying its followers again")
     status, content = relay.request("PUT", f"/admin/channels/{args.to}", json.dumps({"replaces": replaces, "channel": document}).encode())
     if status == 412:
         raise PublishError(f"channel {args.to} moved while publishing ({content.decode(errors='replace').strip()}); run again")
