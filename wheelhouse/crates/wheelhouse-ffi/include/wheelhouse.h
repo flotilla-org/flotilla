@@ -2620,6 +2620,36 @@ typedef struct {
   size_t count;
 } WheelhouseStrip;
 
+// A cell's text and its WHEELHOUSE_TABLE_ALIGN_*.
+typedef struct {
+  WheelhouseText text;
+  uint32_t align;
+} WheelhouseTableCell;
+
+// The text of a block of cells and their headers, borrowed from the
+// table until the next wheelhouse_table_window on it or
+// wheelhouse_table_free: cells holds rows_len*cols_len cells row by row,
+// row_headers and col_headers one header per item. An item without a key
+// has empty text, as does every cell in its row or column.
+typedef struct {
+  const WheelhouseTableCell *cells;
+  const WheelhouseText *row_headers;
+  const WheelhouseText *col_headers;
+  size_t rows_len;
+  size_t cols_len;
+  // Moves each time the text is read anew; the same while the window
+  // returns what it returned before.
+  uint64_t fills;
+} WheelhouseTableWindow;
+
+// One item a host shows on an axis, as its binnacle Snapshot's strip has
+// it: has_key is 0 while the Table Source has not filled its Position.
+typedef struct {
+  uint64_t key;
+  uint64_t position;
+  uint32_t has_key;
+} WheelhouseTableItem;
+
 // What the host's find bar says, as of the last wheelhouse_table_frame.
 typedef struct {
   // 1 while a Find Query is in force; the rest is zero while not.
@@ -4596,6 +4626,18 @@ WheelhouseText wheelhouse_table_header(WheelhouseTable *table,
                                        uint32_t axis,
                                        uint64_t key,
                                        uint64_t position);
+
+// The text of the cells where rows_len rows cross cols_len columns, and
+// of those items' headers, in one call for a frame: read anew only when
+// the items or the table's data changed since the last call, so a frame
+// where nothing changed reads and allocates nothing. Valid until the next
+// wheelhouse_table_window on table or wheelhouse_table_free; NULL
+// arrays with zero lengths for a NULL table or NULL items.
+WheelhouseTableWindow wheelhouse_table_window(WheelhouseTable *table,
+                                              const WheelhouseTableItem *rows,
+                                              size_t rows_len,
+                                              const WheelhouseTableItem *cols,
+                                              size_t cols_len);
 
 // What the find bar says about the Find Query in force: the count, counted
 // once until the query or the data changes, and where the last step landed.
