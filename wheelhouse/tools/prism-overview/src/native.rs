@@ -467,6 +467,66 @@ mod tests {
     }
     #[test]
     #[ignore = "needs two Metal workers and a local GPU"]
+    fn late_worker_frame_cannot_displace_a_held_lease_or_reset_a_peer() {
+        use std::time::{Duration, Instant};
+        fn view() -> Box<Layer> {
+            let raw = wh_prism_new_pooled();
+            assert!(!raw.is_null());
+            let mut layer = unsafe { Box::from_raw(raw) };
+            assert!(layer.replace_motion(layer.requested_motion().0, MotionProvider::Cpu));
+            layer
+        }
+        fn tick(layer: &mut Layer, yaw: f32) -> i32 {
+            let pose = LensState { mode: 1, zoom: 1., yaw, ..Default::default() };
+            let tile = Tile { group: 1, cluster: 2, item: 3, ..Default::default() };
+            unsafe { step(layer, &[tile], 160, 128, &mut ptr::null(), pose) }
+        }
+        fn present(layer: &mut Layer, yaw: f32) {
+            let start = Instant::now();
+            loop {
+                match tick(layer, yaw) {
+                    2 => break,
+                    1 if start.elapsed() < Duration::from_secs(10) => thread::sleep(Duration::from_millis(2)),
+                    other => panic!("worker failed to deliver, status {other}"),
+                }
+            }
+            assert!(layer.displayed.as_ref().unwrap().compatible(&layer.scene));
+        }
+
+        let (mut a, mut b) = (view(), view());
+        present(&mut a, 0.);
+        present(&mut b, 0.25);
+        let peer = b.requested_motion();
+        let initial = a.requested_motion().0;
+        let lease = a.lease.clone().unwrap();
+        let shown = a.shown;
+        assert!(a.replace_motion(initial, MotionProvider::Resident));
+        assert_eq!(tick(&mut a, 0.), 1);
+        let late = a.results.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(matches!(&late, Delivery::Frame(rev, _, Some(snapshot)) if *rev == a.scene.rev && snapshot.compatible(&a.scene)));
+        present(&mut b, 0.75);
+        assert_eq!(b.requested_motion(), peer);
+        assert!(!a.replace_motion(peer.0, MotionProvider::Cpu));
+        assert!(a.replace_motion(a.requested_motion().0, MotionProvider::Cpu));
+
+        // Deliver the old response first through the normal collection path.
+        let (tx, mut staged) = sync_channel(1);
+        tx.send(late).unwrap();
+        std::mem::swap(&mut a.results, &mut staged);
+        assert_eq!(tick(&mut a, 0.), 1);
+        assert!(matches!(a.results.try_recv(), Err(TryRecvError::Empty)));
+        std::mem::swap(&mut a.results, &mut staged);
+        assert_eq!(a.shown, shown);
+        assert!(Arc::ptr_eq(a.lease.as_ref().unwrap(), &lease));
+        assert_eq!(a.displayed.as_ref().unwrap().generation, initial);
+        present(&mut a, 0.);
+        assert_ne!(a.displayed.as_ref().unwrap().generation, initial);
+        assert!(!Arc::ptr_eq(a.lease.as_ref().unwrap(), &lease));
+        assert_eq!(tick(&mut b, 0.75), 0);
+    }
+
+    #[test]
+    #[ignore = "needs two Metal workers and a local GPU"]
     fn held_frames_survive_exhaustion_resize_and_worker_replacement() {
         use std::time::{Duration, Instant};
 
