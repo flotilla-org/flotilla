@@ -32,10 +32,8 @@ impl ConvoyCommands for RoutedCommands {
 
     /// An artifact's put or listing, served as the request route serves a client's: a crew's
     /// file is read where the crew runs.
-    async fn request(&self, caller: &CommandCaller, request: Request) -> Result<Response, String> {
-        if !matches!(request, Request::ArtifactPut { .. } | Request::ArtifactList { .. }) {
-            return Err("a verb's request is an artifact's put or listing".into());
-        }
+    async fn artifact(&self, caller: &CommandCaller, call: flotilla_crew::verbs::ArtifactCall) -> Result<Response, String> {
+        let request = Request::from(call);
         let dispatcher = RequestDispatcher::new_with_caller(
             &self.daemon,
             &self.router,

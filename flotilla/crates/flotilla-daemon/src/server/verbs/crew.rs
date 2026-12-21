@@ -24,10 +24,6 @@ use flotilla_verbs::{CrewGrant, VerbDeclaration};
 
 use super::invoke::Policy;
 
-/// The deepest `started_by` chain followed: deeper than any start tree a fleet grows, and short
-/// enough that a cycle in damaged records ends.
-const STARTED_DEPTH: usize = 64;
-
 /// The crew policy over this daemon's records.
 pub(crate) struct CrewPolicy {
     pub daemon: Arc<InProcessDaemon>,
@@ -114,7 +110,8 @@ impl Subjects<'_> {
     async fn started(&self, convoy: &ReadResourceObject<Convoy>) -> Result<bool, String> {
         let mut seen = BTreeSet::from([convoy.object.metadata.name.clone()]);
         let mut current = convoy.object.clone();
-        for _ in 0..STARTED_DEPTH {
+        // Followed to any depth: a convoy seen twice is a cycle in damaged records, and ends it.
+        loop {
             if current.metadata.name == self.crew.convoy {
                 return Ok(false);
             }
@@ -136,7 +133,6 @@ impl Subjects<'_> {
                 Err(error) => return Err(error.to_string()),
             }
         }
-        Ok(false)
     }
 
     async fn convoy(&self, address: &Address) -> Result<Option<ReadResourceObject<Convoy>>, String> {

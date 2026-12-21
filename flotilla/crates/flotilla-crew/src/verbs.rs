@@ -32,11 +32,38 @@ pub trait ConvoyCommands: Send + Sync {
     /// such as the daemon stopping.
     async fn run(&self, caller: &CommandCaller, action: CommandAction) -> Result<CommandValue, String>;
 
-    /// What a client `request` other than a command (an artifact's put or listing) came to,
-    /// served as `caller` here. `Err` is the request's refusal.
-    async fn request(&self, caller: &CommandCaller, request: flotilla_protocol::Request) -> Result<flotilla_protocol::Response, String> {
-        let _ = (caller, request);
-        Err("no client requests are served here".into())
+    /// What an artifact's put or listing came to, served as `caller` here, as a client's request
+    /// for it is. `Err` is its refusal.
+    async fn artifact(&self, caller: &CommandCaller, call: ArtifactCall) -> Result<flotilla_protocol::Response, String> {
+        let _ = (caller, call);
+        Err("no artifacts are served here".into())
+    }
+}
+
+/// An artifact's put or listing a seat verb asks for (#4967): the only client requests a verb
+/// makes, so the port serves no other.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ArtifactCall {
+    /// Puts the file at `source_path`, read where the calling crew runs.
+    Put {
+        kind: String,
+        subject: String,
+        summary: std::collections::BTreeMap<String, Value>,
+        media_type: String,
+        source_path: std::path::PathBuf,
+    },
+    /// Lists `convoy`'s artifacts, of `kind` and about `subject` when given.
+    List { convoy: String, kind: Option<String>, subject: Option<String> },
+}
+
+impl From<ArtifactCall> for flotilla_protocol::Request {
+    fn from(call: ArtifactCall) -> Self {
+        match call {
+            ArtifactCall::Put { kind, subject, summary, media_type, source_path } => {
+                Self::ArtifactPut { kind, subject, summary, media_type, source_path }
+            }
+            ArtifactCall::List { convoy, kind, subject } => Self::ArtifactList { convoy: Some(convoy), kind, subject },
+        }
     }
 }
 
