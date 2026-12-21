@@ -158,9 +158,11 @@ What those scripts read from Git or Cargo under Cargo comes from Buck instead:
 |---|---|---|
 | `flotilla`, `flotilla-tui`, `flotilla-table` build id | `cargo tree`, `git log`, a hash of the sources | `FLOTILLA_BUILD_ID_FILE`: `//flotilla:flotilla-build-id`, a digest of the sources the binaries compile and the lock |
 | `flotilla-resources` stdlib source tokens | `cargo tree`, `git log` | `FLOTILLA_TREE_COMMIT` from `-c flotilla.tree_commit=<sha>` (all zeros unstamped) and `FLOTILLA_TREE_DIRECTORIES` from the generator |
-| `cleat` build identity | `git log`, `git status` | `CLEAT_STAMP_GIT_SHA` from `-c flotilla.tree_commit=<sha>` (all zeros unstamped, so a drain has a revision to compare), `CLEAT_STAMP_GIT_DIRTY=unknown` |
+| `cleat` build identity | `git log`, `git status` | `CLEAT_STAMP_GIT_SHA` from `-c flotilla.tree_commit=<sha>` (all zeros unstamped, so a drain has a revision to compare), `CLEAT_STAMP_GIT_DIRTY` from `-c flotilla.tree_dirty=true\|false` (`unknown` unstamped) |
+| every build script's `PROFILE` | Cargo | `release` under `-c flotilla.release=true`, otherwise `debug` |
 
-A release built by Buck stamps the commit: `buck2 build -c flotilla.tree_commit=$(git rev-parse HEAD) ...`.
+A release built by Buck stamps the commit and whether the checkout has edits:
+`buck2 build -c flotilla.tree_commit=$(git rev-parse HEAD) -c flotilla.tree_dirty=false ...`.
 Changing the stamp reruns only the scripts that read it.
 
 Under Buck no first-party build script runs Cargo or Git. `in_crate.py` puts a refusing `cargo` and
@@ -274,13 +276,15 @@ buck2/ci_usage.py --pr 5009                         # CI wall time and runner mi
 
 ```sh
 buck2 build -c flotilla.release=true -c flotilla.tree_commit=$(git rev-parse HEAD) \
-  -c flotilla.incremental=false //flotilla:flotilla-bin-flotilla
+  -c flotilla.tree_dirty=false -c flotilla.incremental=false //flotilla:flotilla-bin-flotilla
 ```
 
 builds Cargo's release profile, stamped with the commit, which also leads the binaries' build
 id (`wire=<commit[:12]>+<digest>`). `flotilla/ci/fleet-candidates/build-candidate.sh` builds a
-candidate this way, adding `-c flotilla.ghostty_zig_target=x86_64-linux-gnu.2.36` on Linux;
-Cleat links libghostty-vt statically, and `//cleat/ghostty:terminfo` is its terminfo.
+candidate this way, with `tree_dirty` from the checkout's `git status`, adding
+`-c flotilla.ghostty_zig_target=x86_64-linux-gnu.2.36 -c flotilla.ghostty_shared=true` on Linux,
+where Cleat loads `lib/libghostty-vt.so.0` as the guest tools declare. Elsewhere Cleat links
+libghostty-vt statically. `//cleat/ghostty:terminfo` is its terminfo.
 
 ## rust-analyzer
 
@@ -313,9 +317,10 @@ What a trial on `//flotilla/...` (827 crates; about a second to generate) showed
 
 `.buckconfig`'s `[flotilla]` section:
 
-- `tree_commit`: the stamp above.
+- `tree_commit`, `tree_dirty`: the stamps above.
 - `release = true`: Cargo's release profile (`toolchains/BUCK`).
 - `ghostty_zig_target`: libghostty-vt's Zig target; empty is the host's.
+- `ghostty_shared = true`: Cleat links libghostty-vt's shared library (`cleat/ghostty/BUCK`).
 - `incremental = true`: rustc's incremental cache for first-party crates, as Cargo's dev
   profile uses. Such actions run only locally and are not cached remotely; a
   remote-execution build sets `-c flotilla.incremental=false`.
