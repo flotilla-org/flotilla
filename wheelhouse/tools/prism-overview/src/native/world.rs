@@ -115,6 +115,11 @@ impl Stage {
         self.mode = 0;
     }
     pub fn draw(&mut self, mesh: &mut Mesh, s: &Scene) -> (Snapshot, bool) {
+        let frame = self.advance(mesh, s);
+        let p = s.pose;
+        (frame.observe([s.width, s.height], p.yaw, p.pitch, p.zoom, p.focus), frame.changed)
+    }
+    fn advance(&mut self, mesh: &mut Mesh, s: &Scene) -> PosedFrame {
         self.patches.clear();
         let pose = s.pose;
         let tiles = &s.tiles[..s.len];
@@ -236,8 +241,28 @@ impl Stage {
         if moved || was_resident || self.scratch.motion.as_ref().is_some_and(|m| m.submission().is_some()) {
             self.patches.clear();
         }
-        let aspect = s.width as f32 / s.height as f32;
         let target = self.groups.iter().position(|&g| g == pose.target).map(|i| self.anchors[i] + Vec3::Y * 0.45);
+        PosedFrame { generation: s.generation, source_revision: s.source_revision, pose, target, boxes, changed: changed || moved }
+    }
+}
+
+// A second observer can vary the lens but cannot change the branch animation
+// or step it again. Each displayed snapshot retains the corresponding pick map.
+struct PosedFrame {
+    generation: u64,
+    source_revision: u64,
+    pose: LensState,
+    target: Option<Vec3>,
+    boxes: Arc<[HitBox]>,
+    changed: bool,
+}
+
+impl PosedFrame {
+    fn observe(&self, extent: [u32; 2], yaw: f32, pitch: f32, zoom: f32, focus: f32) -> Snapshot {
+        let aspect = extent[0] as f32 / extent[1] as f32;
+        let pose = self.pose;
+        let target = self.target;
+        let boxes = &self.boxes;
         let shot = |branch| {
             let mut center = target.unwrap_or_default();
             let mut scale = 1.;
@@ -248,8 +273,17 @@ impl Stage {
                     center = base.pivot() + base.rotation * Vec3::Y * (span.y * 0.5 + scale * 0.38);
                 }
             }
-            let mut cam = view::camera(aspect, pose.yaw, pose.pitch, pose.zoom, if target.is_some() { pose.focus } else { 0. }, center);
-            cam.eye = cam.target + (cam.eye - cam.target) * (1. + (scale - 1.) * pose.focus);
+            // Scaling an already interpolated distance can push a visible
+            // target out of frame midway. Blend the two fitted eyes instead.
+            if target.is_some() && scale != 1. && focus > 0. && focus < 1. {
+                let wide = view::camera(aspect, yaw, pitch, zoom, 0., center);
+                let mut close = view::camera(aspect, yaw, pitch, zoom, 1., center);
+                close.eye = wide.eye.lerp(close.target + (close.eye - close.target) * scale, focus);
+                close.target = wide.target.lerp(close.target, focus);
+                return close;
+            }
+            let mut cam = view::camera(aspect, yaw, pitch, zoom, if target.is_some() { focus } else { 0. }, center);
+            cam.eye = cam.target + (cam.eye - cam.target) * (1. + (scale - 1.) * focus);
             cam
         };
         let mut camera = shot(pose.branch);
@@ -258,20 +292,17 @@ impl Stage {
             camera.eye = from.eye.lerp(camera.eye, pose.blend);
             camera.target = from.target.lerp(camera.target, pose.blend);
         }
-        (
-            Snapshot {
-                generation: s.generation,
-                target: pose.target,
-                branch: pose.branch,
-                source_revision: s.source_revision,
-                extent: [s.width, s.height],
-                mode: self.mode,
-                camera,
-                aspect,
-                boxes,
-            },
-            changed || moved,
-        )
+        Snapshot {
+            generation: self.generation,
+            target: pose.target,
+            branch: pose.branch,
+            source_revision: self.source_revision,
+            extent,
+            mode: pose.mode,
+            camera,
+            aspect,
+            boxes: boxes.clone(),
+        }
     }
 }
 
@@ -932,3 +963,6 @@ mod tests {
         assert!(mesh == full);
     }
 }
+
+#[cfg(test)]
+mod observers;
