@@ -11,6 +11,9 @@ use wheelhouse_core::{
 pub(crate) struct Activity {
     facts: Vec<wheelhouse_core::overview::Facts>,
     start_ms: f64,
+    // The optional benchmark driver can release a batch independently of
+    // the presentation clock. Never poll the filesystem on normal frames.
+    move_gate: Option<std::path::PathBuf>,
     moves: std::collections::VecDeque<(u64, String, Option<String>)>,
     pending: std::collections::VecDeque<(u64, String, String)>,
 }
@@ -24,6 +27,12 @@ impl Activity {
                 changed |= f.status != status;
                 f.status = status;
             }
+        }
+        if let Some(gate) = &self.move_gate {
+            if !gate.is_file() {
+                return changed;
+            }
+            self.move_gate = None;
         }
         while self.moves.front().is_some_and(|(ms, _, _)| now_ms - self.start_ms >= *ms as f64) {
             let (_, id, convoy) = self.moves.pop_front().unwrap();
@@ -49,6 +58,7 @@ pub(super) fn apply(
                 activity.pending = serde_json::from_str(&events).map_err(|e| e.to_string())?;
             }
             if let Ok(moves) = env::var("WH_FOURTH_MOVES") {
+                activity.move_gate = env::var_os("WH_FOURTH_MOVE_GATE").map(Into::into);
                 activity.moves = serde_json::from_str(&moves).map_err(|e| e.to_string())?;
             }
             activity.facts = serde_json::from_str(&data).map_err(|e| e.to_string())?;

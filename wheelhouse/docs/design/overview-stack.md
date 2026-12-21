@@ -1446,3 +1446,11 @@ Combined trial `6e91573`, reassembly `f656d1f`. This experiment stays on the hos
 The same projected demand drives preview requests and workspace builds. The current workspace stays live. Allow for filtering at atlas edges and keep the existing two-step grace period. Cull only outside the viewport or when a single closer opaque convex patch covers all corners. Limit the search to 32 blockers. Keep ties, visible slivers and uncertain multi-panel occlusions. A preliminary unbounded run regressed one timing window. These numbers establish less work on this fixture, with no general frame-rate claim.
 
 Recheck a saved pair with `python3 wheelhouse/tools/prism-overview/verify-preview-demand.py RUN_DIRECTORY --audit`. Real terminal freshness, grant loss and curved surfaces remain separate checks. The current Globe uses tangent panels.
+
+## Held clicks during independent membership delivery
+
+From wheelhouse, build with `WHEELHOUSE_PRISM_BUILD=1 WHEELHOUSE_FLEET_BUILD=1 bash native/build.sh wheelhouse release`, then run `python3 -B tools/prism-overview/verify-held-pick.py NEW_DIRECTORY`. The signed binary 266f4cc4fdd0 linked de896bbfb983. The test uses 111 generated workspaces in Expedition. An external process watches the pointer trace and releases a queued batch on its own clock. Only this opt-in fleet fixture checks for the file.
+
+The unchanged long click entered the convoy. With the pointer held still, replacement arrived at frame 139. During descent it arrived at frames 144 and 150 in separate runs, with previous blends 0.3018 and 0.7545. All three revisions kept the fitted project and cleared the invalid path. Release activated nothing. A new click entered the replacement once in each run. Frames are observations. The check requires an actual change between the two pointer edges, including a transition in progress for the moving cases.
+
+This tests timing at the application boundary with synthetic pointer events. It leaves real service delivery and physical input open. The ordinary overview allocation test with overview-fleet measured zero across 1,000 idle updates in each state and 949 for the busy update. The file gate was absent in the allocation test.
