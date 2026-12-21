@@ -105,7 +105,10 @@ fn worker(jobs: Receiver<Scene>, out: SyncSender<Delivery>, pooled: bool) -> Res
                 continue;
             };
             if stats {
-                eprintln!("Prism targets created={} reused={} busy={}", targets.created, targets.reused, targets.busy);
+                // C input traces share this descriptor. Emit the complete line in one write.
+                use std::io::Write;
+                let line = format!("Prism targets created={} reused={} busy={}\n", targets.created, targets.reused, targets.busy);
+                let _ = std::io::stderr().write_all(line.as_bytes());
             }
             image
         } else {
