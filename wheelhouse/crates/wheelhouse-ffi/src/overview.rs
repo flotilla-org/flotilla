@@ -1516,7 +1516,18 @@ pub unsafe extern "C" fn wheelhouse_panel_targets(
         }
         let panels = std::slice::from_raw_parts(panels, projection.count);
         for (i, tile) in tiles.iter().enumerate() {
-            let index = if projection.uses_clusters != 0 { tile.cluster } else { tile.group };
+            let index = if projection.uses_clusters != 0 {
+                // Cluster numbers restart in each group. An off-branch tile
+                // can fit entirely inside the projected sibling's bounds.
+                let owner = projection.first_cluster.checked_add(tile.cluster).and_then(|i| clusters.get(i));
+                if !owner.is_some_and(|c| c.group == tile.group && c.cluster == tile.cluster) {
+                    output.add(i).write(WheelhouseOverviewRect { x0: 0., y0: 0., x1: 0., y1: 0. });
+                    continue;
+                }
+                tile.cluster
+            } else {
+                tile.group
+            };
             let result = panels.get(index).filter(|p| p.visible != 0).and_then(|p| {
                 let rect = tile.rect;
                 target(&p.clip, p.bounds, [rect.x0 as f32, rect.y0 as f32, rect.x1 as f32, rect.y1 as f32], |at| {

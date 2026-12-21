@@ -336,6 +336,7 @@ uishell_overview_benchmark_end(void)
     U64 count=0;
     WheelhouseIngressPlacementNode *nodes=uishell_placement_walk(ws,&count);
     U32 visible=0,selected=0,focused=0,marks=0;
+    char *copies=(!b->interactive && !b->live) ? getenv("WH_BENCH_COPIES") : 0;
     WheelhouseIngressPlacementNode *mark=0;
     WheelhouseIngressPlacementNode *candidate=0;
     CFG_ID wanted=0;
@@ -346,6 +347,8 @@ uishell_overview_benchmark_end(void)
       {
         if(!n->name.len || !n->id.view.key.len || !(n->x1>n->x0 && n->y1>n->y0)){abort_self(2);}
         marks++;
+        if(copies && (b->frame==169 || b->frame==440 || b->frame==529))
+          fprintf(stderr,"Occurrence frame=%u key=%.*s\n",b->frame,(int)n->id.view.key.len,(char *)n->id.view.key.data);
         if(n->state&WHEELHOUSE_PLACEMENT_FOCUSED)
         {
           if(mark){abort_self(2);}
@@ -374,6 +377,19 @@ uishell_overview_benchmark_end(void)
     if(marks)
       fprintf(stderr,"Mark frame=%u visible=%u focus=%.*s\n",b->frame,marks,
               mark ? (int)mark->id.view.key.len : 0,mark ? (char *)mark->id.view.key.data : "");
+    // Send a real key from the other branch, then its visible counterpart.
+    if(copies && (b->frame==442 || b->frame==529))
+    {
+      char *key=getenv(b->frame==442 ? "WH_BENCH_SIBLING" : "WH_BENCH_CURRENT");
+      if(key)
+      {
+        if(!mark){abort_self(2);}
+        WheelhouseAccessKitAction action={.route=WHEELHOUSE_ACCESSKIT_ACTIVATE_MARK,.node=mark->id};
+        action.node.view.key=uishell_ingress_text(str8_cstring(key));
+        fprintf(stderr,"Occurrence request=%u key=%s\n",b->frame,key);
+        uishell_accesskit_route(0,&action);
+      }
+    }
     if(!b->interactive && !b->live && getenv("WH_BENCH_MARK") && (b->frame==391 || b->frame==399))
     {
       if(!mark){abort_self(2);}

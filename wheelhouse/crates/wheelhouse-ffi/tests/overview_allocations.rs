@@ -188,12 +188,26 @@ fn nested_presentation_reads_are_idle() {
 #[cfg(all(target_os = "macos", feature = "prism"))]
 #[test]
 fn projected_workspace_targets_allocate_nothing_during_motion() {
+    measure_projection(false);
+}
+
+#[cfg(all(target_os = "macos", feature = "prism"))]
+#[test]
+fn nested_workspace_targets_allocate_nothing_during_motion() {
+    measure_projection(true);
+}
+
+#[cfg(all(target_os = "macos", feature = "prism"))]
+fn measure_projection(nested: bool) {
     use std::mem::MaybeUninit;
     unsafe {
         let (h, current) = sidebar();
         let mut error = ptr::null_mut();
         update(h, current, 1.);
         assert_eq!(wheelhouse_overview_open(h, 2., &mut error), 1);
+        if nested {
+            assert_eq!(wheelhouse_overview_zoom_group(h, 0, 3000., &mut error), 1);
+        }
         let frame = wheelhouse_overview_frame(h, 5000., &mut error);
         assert!(!frame.is_null() && (*frame).tile_count > 0);
         let mut panels = vec![WheelhousePanel::default(); (*frame).group_count.max((*frame).cluster_count)];
@@ -208,7 +222,7 @@ fn projected_workspace_targets_allocate_nothing_during_motion() {
                     assert_eq!(
                         wheelhouse_project_panels(
                             frame,
-                            0,
+                            u32::from(nested),
                             mode,
                             1.6,
                             yaw,
@@ -229,6 +243,9 @@ fn projected_workspace_targets_allocate_nothing_during_motion() {
                     visible += targets.iter().filter(|r| r.x1 > r.x0).count();
                 }
             });
+            if nested {
+                assert_eq!(projection.assume_init_ref().uses_clusters, 1);
+            }
             assert!(visible > 0);
             assert_eq!(count, 0);
         }

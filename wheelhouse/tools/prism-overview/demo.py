@@ -23,7 +23,11 @@ if '--restore-user' in sys.argv:
     (root / 'user').write_bytes(Path(sys.argv[sys.argv.index('--restore-user')+1]).read_bytes())
 folder = Path(__file__).parent
 data = json.loads(subprocess.check_output(['node',folder / 'fourth.mjs']))
-if '--occurrences' in sys.argv:
+if '--mirror-hosts' in sys.argv:
+    # Every workspace is present under both parents.
+    for fact in data['facts']:
+        fact['hosts'] = ['port', 'starboard']
+elif '--occurrences' in sys.argv:
     # Repeated placements of the same 111 workspaces through Binnacle.
     count = int(sys.argv[sys.argv.index('--occurrences')+1])
     if not len(data['facts']) <= count <= 1024:
