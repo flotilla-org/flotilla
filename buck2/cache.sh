@@ -111,6 +111,10 @@ case "$command" in
     mkdir -p "$(dirname "$config")"
     # `capabilities = false`: a cache-only server answers no capabilities call.
     # Uploads: the prelude leaves most Rust actions to `default_allow_cache_upload`.
+    # `materializations = all`: a hit's outputs are fetched when it hits, not when
+    # an action first reads them. A full cache evicts as it is written, and a blob
+    # fetched late can be gone: CI's warm build lost wasm_bindgen's rlib between
+    # the hit and the test link that read it 15 minutes later (E0463).
     printf '%s\n' \
       "# Written by buck2/cache.sh start; removed by buck2/cache.sh stop." \
       "[buck2_re_client]" \
@@ -121,6 +125,7 @@ case "$command" in
       "capabilities = false" \
       "[buck2]" \
       "default_allow_cache_upload = true" \
+      "materializations = all" \
       "[flotilla]" \
       "action_cache = true" \
       "cache_salt = $key" \
