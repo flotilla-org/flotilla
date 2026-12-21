@@ -312,6 +312,7 @@ impl TerminalRecord {
                 occupancy: observation.occupancy,
                 daemon_unreachable: observation.daemon_unreachable,
                 delivery_unconfirmed_since: observation.delivery_unconfirmed_since,
+                delivery_refusals: observation.delivery_refusals,
                 environment_unavailable: self.environment_unavailable(environment),
             }),
         }
@@ -437,6 +438,8 @@ pub struct TerminalObservation {
     pub codex_native_hooks: bool,
     /// When the turn this home typed and holds unconfirmed was submitted (#3108).
     pub delivery_unconfirmed_since: Option<DateTime<Utc>>,
+    /// The turns this home offered in a row that the terminal refused untyped (#4795).
+    pub delivery_refusals: Option<crate::DeliveryRefusals>,
 }
 
 impl TerminalObservation {
