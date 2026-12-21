@@ -56,12 +56,15 @@ def main():
     parser.add_argument('after', type=Path)
     parser.add_argument('--atlas', action='store_true', help='require per-frame atlas detail parity with Prism tracing enabled')
     selection = parser.add_mutually_exclusive_group()
+    selection.add_argument('--world', action='store_true', help='compare verify-world alone')
     selection.add_argument('--tree', action='store_true', help='compare verify-tree alone')
     selection.add_argument('--lift', action='store_true', help='compare verify-tree against WH_WORLD_LIFT=1 WH_WORLD_STATS=1')
     selection.add_argument('--spatial', action='store_true', help='compare verify-world and verify-activity together')
     args = parser.parse_args()
     suites = {'world': 5, 'activity': 1} if args.spatial else {'tree': 6, 'world': 5, 'fourth': 13}
-    if args.tree or args.lift:
+    if args.world:
+        suites = {"world": 5}
+    elif args.tree or args.lift:
         suites = {"tree": 6}
     before, after = read(args.before, suites), read(args.after, suites)
     if before.keys() != after.keys():

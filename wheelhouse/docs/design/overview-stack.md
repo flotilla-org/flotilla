@@ -398,7 +398,73 @@ that work through review twice.
 | 6 · Retained rendering | On 4, review worker sharing, platform instancing, pose updates and partial upload proofs separately from input changes. | Repeat the same camera paths against cold rebuilds. Check memory and submission counters. |
 | 7 · Optional display | On 3, isolate the display and deformation features with their consumer tests. | Compare Tide and Orbit against the selected source. Keep the experimental publisher outside the default build. |
 
-Only the first review has been reconstructed and tested independently here.
-The remaining rows describe dependencies. Cross-cutting commits need extraction
-by contract, especially the adapter and generated manifests. Keep provider
+The rehearsal below tests the proposed boundaries. Keep provider
 extraction and runtime replacement as separate follow-ups to the engine plan.
+
+## Reassembly rehearsal on a2707ae
+
+The review sequence above is now a local Git rehearsal. The original stack
+through ee7d56c is the reference. Its merge with upstream a2707ae and the
+reassembled commit 8cae4d1 both produced tree
+`10e2e675adc465d33e404a1a96c891d031d5a952`. This covers all 246 changed
+files, including the generated shaders and lockfiles. It establishes source
+identity. Each intermediate build still needs its own checks.
+
+The local refs share the prefix `codex/overview-976-`. Keep the two
+independent starting points separate. The adapter joins them after the
+portable navigation work. Interaction and retained rendering can then
+proceed independently. The display change needs only the engine.
+
+| Review unit | Parent | Local tip | Evidence from that cut |
+|---|---|---|---|
+| grouping | a2707ae | 2efe2f9 | 67 Binnacle tests |
+| profiles | grouping | 4e51eb9 | 1,073 Wheelhouse tests passed, 10 ignored. The separate Node placement check and 186 Chrome comparisons passed. Clippy, wasm, C headers, independent core and generated Buck files passed. |
+| navigation | profiles | d8f6dfb | 361 core library tests passed, four ignored. Node placement check, wasm and Clippy passed. No Prism dependency. |
+| engine | a2707ae | 98f9870 | Import at 6b9e832 matched 9cb37f0 under prism/crates. Minimal tests passed 27 with five ignored. Performance tests passed 83 with 19 ignored. Core built for wasm. Slang 2026.24 reproduced all seven shader files. |
+| adapter | navigation + engine | 34fbac6 | 18 tests passed, one GPU test ignored. The Cargo dependency graph showed no active world features. |
+| host | adapter | b7e2f0c | Generated C headers, minimal feature checks, performance all-target check and five optional FFI overview tests passed. All 40 signed spatial frames matched the complete stack. |
+| interaction | host | fe306cd | 21 AccessKit, 103 ingress and five optional overview checks passed, including 1,000 allocation-free reads of both picker lists. |
+| retained | host | 388c466 | 23 tests passed. The separately invoked Metal test held frames through pool exhaustion, resize and worker replacement. |
+| display | engine | dfbcf2e | Both display variants passed the stationary observer test on Metal. Five lenses matched individual submissions. All eleven shaders regenerated identically. |
+| reassembled | interaction + retained + display | 8cae4d1 | Restores the Tide probes, feature checks and shared notes. Buck regeneration passed. |
+
+With the local refs available, check for omissions from the repository root.
+
+```sh
+expected=$(git merge-tree --write-tree ee7d56c a2707ae) &&
+git diff --exit-code "$expected" 8cae4d1 &&
+test "$expected" = "$(git rev-parse '8cae4d1^{tree}')"
+```
+
+### Spatial parity at the host cut
+
+Run the signed optional release at each revision with the same window size
+and backing scale. Use a fresh output root for each build.
+
+```sh
+# From wheelhouse, once on b7e2f0c with out=$host and once on ee7d56c with out=$stack
+codesign --verify build/wheelhouse
+python3 tools/prism-overview/verify-world.py "$out/world"
+# From this revision
+python3 tools/prism-overview/compare-replays.py --world "$host" "$stack"
+```
+
+Both runs selected group 4814543161596953905 in Scatter and Islands with
+111 synthetic workspaces. The action traces and 40 full-window images
+matched byte for byte across the five cases, including drag, zoom, return,
+updates and resize. Frame timing varied substantially under load. This is
+a visual and interaction comparison only. Physical touch and VoiceOver
+remain unchecked.
+
+### Saved definitions across different clients
+
+A catalogue can include layouts unknown to this editor. A failing regression
+test showed that choosing an unsupported layout allowed a save that the
+same host could no longer load. The picker now resolves the winning definition
+before offering it, including when a user entry shadows a built-in or shared
+name. Unknown definitions still round-trip. The signed stack passed three
+launches with additional unsupported layouts in the group and member
+catalogues, plus the independent and conflicting two-window saves. These
+used synthetic workspaces. The earlier rich-text counterexample still
+reproduces on upstream with the saved input even though this fresh run of
+the generated tests passed.
