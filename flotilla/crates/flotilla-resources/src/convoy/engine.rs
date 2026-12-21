@@ -107,6 +107,20 @@ pub struct CrewRelaunch {
     pub launches: Vec<String>,
 }
 
+/// The disposition a convoy ended by a person or by its own crew is delivered with (#4958).
+pub const ENDED_DISPOSITION: &str = "ended";
+
+/// Who ends a convoy as delivered (#4958), which decides the promises the end may retract.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConvoyEnder {
+    /// An operator, or a supervisor acting with an operator's authority: every open promise is
+    /// retracted.
+    Operator { principal: String },
+    /// The convoy's own crew member, by its vessel and role: only the promises its seat may
+    /// retract as their owner.
+    Crew { vessel: String, role: String },
+}
+
 /// The engine-first Convoy writer, in the old shape.
 #[async_trait]
 pub trait EngineConvoys: Send + Sync {
@@ -174,6 +188,13 @@ pub trait EngineConvoys: Send + Sync {
 
     /// An operator's abandonment, with a reason.
     async fn abandon(&self, convoy: &ResourceObject<Convoy>, principal: &str, reason: &str) -> Result<(), String>;
+
+    /// Ends `convoy` as delivered, with disposition [`ENDED_DISPOSITION`] (#4958): an operator's
+    /// end retracts every promise still open, with `reason`, and retires the duties holding
+    /// delivery; a crew's end retracts only what its own seat may retract, and refuses, naming
+    /// them, while anything else is open. A convoy already delivered is left as it is; an
+    /// abandoned one refuses.
+    async fn end_delivered(&self, convoy: &ResourceObject<Convoy>, ender: &ConvoyEnder, reason: &str) -> Result<(), String>;
 
     /// A reap: `convoy` is abandoned if it is open, and retired in this call when nothing holds
     /// it, so a read after the reap does not list it. One still held retires as its holds release;
@@ -537,6 +558,9 @@ mod tests {
             unreachable!()
         }
         async fn abandon(&self, _: &ResourceObject<Convoy>, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        async fn end_delivered(&self, _: &ResourceObject<Convoy>, _: &ConvoyEnder, _: &str) -> Result<(), String> {
             Ok(())
         }
         async fn delete(&self, _: &ResourceObject<Convoy>, _: &str) -> Result<BTreeSet<String>, String> {

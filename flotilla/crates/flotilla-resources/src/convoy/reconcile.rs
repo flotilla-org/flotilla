@@ -23,6 +23,12 @@ pub fn is_ensured(convoy: &ResourceObject<Convoy>) -> bool {
     convoy.metadata.annotations.contains_key(ENSURED_FROM_ANNOTATION)
 }
 
+/// Whether an ensure keeps `convoy` existing: it carries the ensure it was admitted or adopted
+/// under, or the annotation naming it. Standing is a property of the convoy, not its workflow.
+pub fn is_standing(convoy: &ResourceObject<Convoy>) -> bool {
+    is_ensured(convoy) || convoy.status.as_ref().is_some_and(|status| status.ensure_admission.is_some())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SettlementMode {

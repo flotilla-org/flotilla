@@ -516,9 +516,7 @@ pub fn normalize_project_spec(mut spec: ProjectSpec) -> Result<ProjectSpec, Stri
             }
         }
     }
-    if spec.repositories.is_empty() {
-        return Err("project must reference at least one repository".to_string());
-    }
+    // A project may hold no repositories (#4958): its convoys are admitted with no checkout.
     for repository in &mut spec.repositories {
         if repository.repo.0.trim().is_empty() {
             return Err("project repository ref cannot be empty".to_string());
@@ -778,6 +776,13 @@ mod tests {
         let error = normalize_project_spec(spec).expect_err("duplicate repository must fail");
         assert!(error.contains("aliases `ghostty` and `ghostty-ops`"), "{error}");
         assert!(error.contains("repository repo-key"), "{error}");
+    }
+
+    // Behaviour (#4958): a project may hold no repositories; its convoys are admitted with none.
+    #[test]
+    fn a_project_with_no_repositories_normalizes() {
+        let spec = ProjectSpec::builder().display_name("Chats".to_string()).repositories(Vec::new()).build();
+        assert!(normalize_project_spec(spec).expect("a project with no repositories").repositories.is_empty());
     }
 }
 

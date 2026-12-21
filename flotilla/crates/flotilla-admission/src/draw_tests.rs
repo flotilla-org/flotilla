@@ -8,9 +8,9 @@ use std::sync::Arc;
 
 use flotilla_protocol::{AgentOverride, ConvoyStartIntent};
 use flotilla_resources::{
-    dispatch_weights::FLEET_WEIGHTS, CrewSource, CrewSpec, DispatchWeights, DispatchWeightsSpec, FeatureSource, HarnessWeights, InputMeta,
-    PrincipalRef, Project, ProjectRepositorySpec, ProjectSpec, Repository, RepositorySpec, ResolvedSetting, Selector, VesselRequirement,
-    Weight, WorkflowTemplate, WorkflowTemplateSpec,
+    dispatch_weights::FLEET_WEIGHTS, CrewSource, CrewSpec, DispatchSurface, DispatchWeights, DispatchWeightsSpec, FeatureSource,
+    HarnessWeights, InputMeta, PrincipalRef, Project, ProjectRepositorySpec, ProjectSpec, Repository, RepositorySpec, ResolvedSetting,
+    Selector, VesselRequirement, Weight, WorkflowTemplate, WorkflowTemplateSpec,
 };
 
 use crate::convoy_admission::{handler_contract_fixture, register_host_direct_kind_with, HandlerContractFixture, PreparedConvoyAdmission};
@@ -41,11 +41,16 @@ fn weights() -> DispatchWeightsSpec {
 }
 
 async fn fixture(weights: Option<DispatchWeightsSpec>, capability: &str) -> HandlerContractFixture {
-    fixture_with(weights, Selector::for_capability(capability)).await
+    fixture_with(weights, Selector::for_capability(capability), None).await
 }
 
-/// A fixture whose workflow's one agent role selects with `selector`.
-async fn fixture_with(weights: Option<DispatchWeightsSpec>, selector: Selector) -> HandlerContractFixture {
+/// A fixture whose workflow's one agent role selects with `selector`, drawn for the workflow's own
+/// `surface` when it names one.
+async fn fixture_with(
+    weights: Option<DispatchWeightsSpec>,
+    selector: Selector,
+    surface: Option<DispatchSurface>,
+) -> HandlerContractFixture {
     let fixture = handler_contract_fixture().await;
     flotilla_engine_messages_testkit::designate_fleet(fixture.engine.reads(), "flotilla").await;
     // A host whose crews can run every harness the weights name, at any version admission asks.
@@ -79,6 +84,7 @@ async fn fixture_with(weights: Option<DispatchWeightsSpec>, selector: Selector) 
         .expect("repository");
     let agent = CrewSource::Agent { selector, prompt: Some("work".into()), brief_template: None };
     let workflow = WorkflowTemplateSpec::builder()
+        .maybe_surface(surface)
         .vessels(vec![VesselRequirement::builder()
             .name("work".into())
             .crew(vec![CrewSpec::builder().role("coder".into()).source(agent).build()])
@@ -205,6 +211,19 @@ async fn agent_view_never_yields_tui_and_drops_a_model_with_no_harness_left() {
     assert!(logs.contains("no harness left runs it in the agent-view surface"), "{logs}");
 }
 
+// Behaviour (#4958): a workflow naming its own surface, as a conversation names the agent view, is
+// drawn for it; `--surface` still overrides it.
+#[tokio::test(start_paused = true)]
+async fn a_workflows_own_surface_steers_the_draw_unless_the_start_names_one() {
+    let fixture = fixture_with(Some(weights()), Selector::for_capability("review"), Some(DispatchSurface::AgentView)).await;
+    for seed in 0..8 {
+        let own = selector(&admit(&fixture, seed, &intent(&[], None)).await.expect("admitted"));
+        assert!(matches!(own.shape.as_deref(), Some("feeder" | "app-server")), "{own:?}");
+        let pinned = selector(&admit(&fixture, seed, &intent(&[], Some("cli"))).await.expect("admitted"));
+        assert!(!matches!(pinned.shape.as_deref(), Some("feeder" | "app-server")), "{pinned:?}");
+    }
+}
+
 // `--agent` pins the capability exactly as before: nothing is drawn, and the choice is recorded
 // at the override layer without a probability.
 #[tokio::test(start_paused = true)]
@@ -267,7 +286,7 @@ async fn a_role_with_nothing_left_to_draw_is_refused_unless_agent_pins_it() {
 #[tokio::test(start_paused = true)]
 async fn a_pinned_model_reaches_the_drawn_harness_in_its_spelling() {
     let pinned = |model: &str| Selector { model: Some(model.into()), ..Selector::for_capability("code") };
-    let fixture = fixture_with(Some(weights()), pinned("strong")).await;
+    let fixture = fixture_with(Some(weights()), pinned("strong"), None).await;
     let mut harnesses = std::collections::BTreeSet::new();
     for seed in 0..16 {
         let prepared = admit(&fixture, seed, &intent(&[], None)).await.expect("admitted");
@@ -283,7 +302,7 @@ async fn a_pinned_model_reaches_the_drawn_harness_in_its_spelling() {
     }
     assert_eq!(harnesses.len(), 2, "both harnesses running `strong` are drawn: {harnesses:?}");
 
-    let fixture = fixture_with(Some(weights()), pinned("gpt-strong")).await;
+    let fixture = fixture_with(Some(weights()), pinned("gpt-strong"), None).await;
     for seed in 0..16 {
         let chosen = selector(&admit(&fixture, seed, &intent(&[], None)).await.expect("admitted"));
         assert_eq!((chosen.adapter.as_deref(), chosen.model.as_deref()), (Some("codex"), Some("gpt-strong")), "seed {seed}");
@@ -292,7 +311,7 @@ async fn a_pinned_model_reaches_the_drawn_harness_in_its_spelling() {
     // Pinning harness and shape as well changes nothing about the spelling, and nothing is
     // recorded as drawn.
     let whole = Selector { adapter: Some("dummy".into()), shape: Some("tui".into()), ..pinned("strong") };
-    let fixture = fixture_with(Some(weights()), whole).await;
+    let fixture = fixture_with(Some(weights()), whole, None).await;
     let prepared = admit(&fixture, 5, &intent(&[], None)).await.expect("admitted");
     let chosen = selector(&prepared);
     assert_eq!(
