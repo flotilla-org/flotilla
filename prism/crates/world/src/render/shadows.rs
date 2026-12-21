@@ -262,16 +262,8 @@ impl Renderer {
         ) || changed;
         #[cfg(feature = "equipment")]
         let changed = {
-            self.contacts.clear();
-            self.contacts.push(mesh.panel_contacts);
-            self.contacts
-                .extend(mesh.assemblies.iter().map(|m| m.contacts));
-            upload(
-                d,
-                q,
-                &mut self.receivers,
-                bytemuck::cast_slice(&self.contacts),
-            ) || changed
+            super::receivers::update(d, q, &mut self.receivers, &mut self.contacts, mesh).0
+                || changed
         };
         if !self.resize_facing(d, !mesh.pairs.is_empty()) && !changed {
             return;

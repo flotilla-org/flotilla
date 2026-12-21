@@ -72,6 +72,10 @@ macro_rules! world_shader {
 mod plan;
 #[cfg(all(test, feature = "performance"))]
 mod race_test;
+#[cfg(all(test, feature = "equipment"))]
+mod receiver_tests;
+#[cfg(feature = "equipment")]
+mod receivers;
 #[cfg(test)]
 mod resolve_test;
 mod shadows;

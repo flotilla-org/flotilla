@@ -95,6 +95,11 @@ impl<T> Instances<T> {
         self.entries.iter().map(|entry| &entry.2)
     }
 
+    /// Pair immutable values with lifetime IDs in the same order as the draw list.
+    pub fn entries(&self) -> impl ExactSizeIterator<Item = (InstanceId, &T)> {
+        self.entries.iter().map(|(id, _, value)| (*id, value))
+    }
+
     pub fn entries_mut(&mut self) -> impl ExactSizeIterator<Item = (InstanceId, &mut T)> {
         self.entries.iter_mut().map(|(id, _, value)| (*id, value))
     }
