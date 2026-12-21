@@ -1,5 +1,6 @@
 //! Optional Wheelhouse overview underlay. See prism/README.md.
 mod cast;
+mod motion;
 mod targets;
 mod terrain;
 mod view;
@@ -109,6 +110,9 @@ fn worker(jobs: Receiver<Scene>, out: SyncSender<Delivery>, pooled: bool) -> Res
     let mut mesh = Mesh::default();
     let sun = Sun { direction: v(-0.5, 0.9, 0.35).normalize(), time: 0., speed: 0., shaft: [0.; 4], bend: Default::default() };
     let mut stage = world::Stage::default();
+    if std::env::var("WH_WORLD_LIFT").as_deref() == Ok("1") {
+        stage.enable_motion();
+    }
     // Three host retirement slots plus displayed, awaiting collection and drawing.
     let mut targets = Targets::<Texture, 6>::default();
     let stats = std::env::var_os("WH_WORLD_STATS").is_some();

@@ -153,6 +153,7 @@ struct Deck {
 
 #[derive(Default)]
 pub(super) struct Scratch {
+    pub motion: Option<super::motion::Motion>,
     decks: Vec<Deck>,
     pub(super) beacons: Vec<Beacon>,
     pub(super) platform: Option<Platform>,
@@ -253,6 +254,9 @@ pub(super) fn build(mesh: &mut Mesh, origin: Vec3, tiles: &[Tile], boxes: &mut V
     let start = mesh.vertices.len();
     let current = tiles.iter().any(|t| t.current != 0);
     platform(mesh, origin, group, current);
+    if let Some(m) = &mut scratch.motion {
+        m.attach(boxes.len(), None, mesh, start);
+    }
     scratch.platform = Some(Platform { origin, current, vertices: start..mesh.vertices.len(), tiles: 0..tiles.len() });
     boxes.push(bounds(origin, 1.79, 1.3, 0.204, group, 0, 0));
 
@@ -284,7 +288,11 @@ pub(super) fn build(mesh: &mut Mesh, origin: Vec3, tiles: &[Tile], boxes: &mut V
         let (width, depth) = if child_count == 0 { (deck.width * 0.85, deck.depth * 0.82) } else { (deck.width, deck.depth) };
         if branch.layout == 3 {
             boxes[deck.hit].cap_radius = width.min(depth) * 0.47;
+            let before = mesh.vertices.len();
             dome(mesh, deck, boxes[deck.hit].cap_radius, tint(branch.id));
+            if let Some(m) = &mut scratch.motion {
+                m.attach(deck.hit, None, mesh, before);
+            }
         }
         let mut slots = cells(count, branch.layout, width, depth)
             .map(|(offset, w, d, q)| (deck.top + deck.rotation * offset, w, d, (deck.rotation * q).normalize()));
@@ -297,6 +305,9 @@ pub(super) fn build(mesh: &mut Mesh, origin: Vec3, tiles: &[Tile], boxes: &mut V
             let h = 0.11f32.min(w.min(d) * 0.36);
             shell(mesh, p, w, d, w.min(d) * 0.12, &[(h * 0.7, 1., color, 0.61), (h, 0.94, HULL + 0.23 * color, 0.)]);
             orient(mesh, before, p, rotation);
+            if let Some(m) = &mut scratch.motion {
+                m.attach(boxes.len(), Some(deck.hit), mesh, before);
+            }
             decks.push(Deck { rotation, branch: index, hit: boxes.len(), top: p + rotation * Vec3::Y * h, width: w, depth: d });
             boxes.push(HitBox { rotation, ..bounds(p, w, d, h, group, child.id, 0) });
         }
@@ -316,6 +327,9 @@ pub(super) fn build(mesh: &mut Mesh, origin: Vec3, tiles: &[Tile], boxes: &mut V
             };
             scratch.beacons.push(Beacon { tile: start + i, hit, center, rotation, vertices: before..mesh.vertices.len(), size });
             orient(mesh, before, center, rotation);
+            if let Some(m) = &mut scratch.motion {
+                m.attach(hit.unwrap_or(parent), Some(parent), mesh, before);
+            }
         }
     }
 }

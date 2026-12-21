@@ -60,7 +60,14 @@ pub(super) struct Stage {
     groups: Vec<u64>,
 }
 impl Stage {
+    pub fn enable_motion(&mut self) {
+        self.scratch.motion = Some(Default::default());
+        self.reset();
+    }
     pub fn log_work(&self) {
+        if let Some(m) = &self.scratch.motion {
+            eprintln!("World motion={}", m.updates);
+        }
         eprintln!("World builds={} terrain={} beacons={} rails={}", self.builds, self.terrain_builds, self.refreshed, self.rails);
     }
     // Ranges are valid only until the next draw. Empty means full preparation.
@@ -106,6 +113,9 @@ impl Stage {
                             moved = true;
                         }
                     }
+                    if let Some(m) = &mut self.scratch.motion {
+                        m.replace(mesh, &beacon.vertices);
+                    }
                     self.patches.push(beacon.vertices.clone());
                     self.refreshed += 1;
                 }
@@ -116,6 +126,9 @@ impl Stage {
             }
             self.tiles.copy_from_slice(tiles);
         } else if changed {
+            if let Some(m) = &mut self.scratch.motion {
+                m.reset();
+            }
             self.builds += 1;
             self.mode = pose.mode;
             self.branches = s.branches.clone();
@@ -169,13 +182,18 @@ impl Stage {
             }
             self.boxes = boxes.into();
         }
+        let (boxes, moved) =
+            if let Some(m) = &mut self.scratch.motion { m.apply(mesh, &self.boxes, pose, changed) } else { (self.boxes.clone(), false) };
+        if moved {
+            self.patches.clear();
+        }
         let aspect = s.width as f32 / s.height as f32;
         let target = self.groups.iter().position(|&g| g == pose.target).map(|i| self.anchors[i] + Vec3::Y * 0.45);
         let shot = |branch| {
             let mut center = target.unwrap_or_default();
             let mut scale = 1.;
             if branch != 0 {
-                if let Some(base) = self.boxes.iter().find(|b| b.group == pose.target && b.cluster == branch && b.item == 0) {
+                if let Some(base) = boxes.iter().find(|b| b.group == pose.target && b.cluster == branch && b.item == 0) {
                     let span = base.max - base.min;
                     scale = (span.x / 1.8).max(span.z / 1.35).clamp(0.035, 1.);
                     center = base.pivot() + base.rotation * Vec3::Y * (span.y * 0.5 + scale * 0.38);
@@ -192,15 +210,8 @@ impl Stage {
             camera.target = from.target.lerp(camera.target, pose.blend);
         }
         (
-            Snapshot {
-                source_revision: s.source_revision,
-                extent: [s.width, s.height],
-                mode: self.mode,
-                camera,
-                aspect,
-                boxes: self.boxes.clone(),
-            },
-            changed,
+            Snapshot { source_revision: s.source_revision, extent: [s.width, s.height], mode: self.mode, camera, aspect, boxes },
+            changed || moved,
         )
     }
 }
@@ -323,6 +334,75 @@ pub extern "C" fn wh_world_visible(layer: &Layer, i: usize) -> bool {
 mod tests {
     use super::*;
     use crate::native::tests::ALLOCS;
+    #[test]
+    fn nested_motion_carries_displayed_picks_and_restores_edited_geometry() {
+        let mut scene = Scene::new();
+        scene.pose.mode = 2;
+        scene.pose.target = 1;
+        scene.pose.focus = 1.;
+        scene.pose.zoom = 1.;
+        scene.pose.pitch = 0.7;
+        scene.update(
+            &[Tile { group: 1, cluster: 4, item: 5, ..Default::default() }, Tile { group: 1, cluster: 3, item: 5, ..Default::default() }],
+            1200,
+            900,
+            &mut [],
+        );
+        scene.branches = Arc::from([
+            Branch { group: 1, id: 1, parent: 0, layout: 0 },
+            Branch { group: 1, id: 2, parent: 1, layout: 0 },
+            Branch { group: 1, id: 3, parent: 1, layout: 0 },
+            Branch { group: 1, id: 4, parent: 2, layout: 0 },
+        ]);
+        let mut stage = Stage::default();
+        stage.enable_motion();
+        let mut mesh = Mesh::default();
+        let rest = stage.draw(&mut mesh, &scene).0;
+        scene.pose.branch = 2;
+        scene.pose.blend = 0.7;
+        let mid = stage.draw(&mut mesh, &scene).0;
+        let find = |s: &Snapshot, cluster, item| *s.boxes.iter().find(|b| b.cluster == cluster && b.item == item).unwrap();
+        let delta = |cluster, item| find(&mid, cluster, item).pivot() - find(&rest, cluster, item).pivot();
+        assert!(delta(2, 0).y > 0.01);
+        assert!(delta(4, 5).abs_diff_eq(delta(2, 0), 1e-6));
+        assert_eq!(delta(3, 5), Vec3::ZERO);
+        let check = |s: &Snapshot| {
+            let b = find(s, 4, 5);
+            let xy = view::project(&s.camera, s.aspect, (b.min + b.max) * 0.5).unwrap().truncate();
+            assert_eq!(s.boxes[view::pick(&s.camera, s.aspect, xy, &s.boxes).unwrap()], b);
+        };
+        check(&mid);
+        scene.pose.previous = 2;
+        scene.pose.branch = 4;
+        scene.pose.blend = 1.;
+        let deep = stage.draw(&mut mesh, &scene).0;
+        check(&deep);
+        let parent = find(&deep, 2, 0);
+        assert!(find(&deep, 4, 5).min.y - find(&mid, 4, 5).min.y > parent.min.y - find(&mid, 2, 0).min.y);
+        Arc::make_mut(&mut scene.tiles)[0].status = 1;
+        let edited = stage.draw(&mut mesh, &scene).0;
+        check(&mid);
+        check(&edited);
+        let mut rebuilt = Stage::default();
+        rebuilt.enable_motion();
+        let mut full = Mesh::default();
+        assert_eq!(rebuilt.draw(&mut full, &scene).0.boxes, edited.boxes);
+        assert!(full == mesh);
+        drop(deep);
+        ALLOCS.set(0);
+        for i in 0..100 {
+            scene.pose.blend = (i % 10) as f32 * 0.1;
+            let (frame, _) = stage.draw(&mut mesh, &scene);
+            assert_eq!(find(&frame, 2, 0), parent);
+        }
+        assert_eq!(ALLOCS.get(), 0);
+        scene.pose.previous = 0;
+        scene.pose.branch = 0;
+        let restored = stage.draw(&mut mesh, &scene).0;
+        assert_eq!(Stage::default().draw(&mut full, &scene).0.boxes, restored.boxes);
+        assert!(full == mesh);
+        assert_eq!((stage.builds, stage.terrain_builds), (1, 1));
+    }
 
     #[test]
     fn pending_camera_frames_are_usable_only_with_matching_viewport_and_content() {

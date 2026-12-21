@@ -188,3 +188,22 @@ A dry merge of `81deb96` against upstream `03e1452` was clean. The two commits s
 ## Open work
 
 Check accessibility, keyboard navigation and live previews on each route. Review detail thresholds across a resize cycle. Keep provider extraction, grant-scoped attachment and runtime replacement separate from this evidence. Orbit remains pinned. No production Tide publisher or presentation scheduling experiment is included.
+
+## Retained motion in nested spatial views
+
+Run the following from wheelhouse with three different output roots. Capture the reference on e19d0b4 first.
+
+```sh
+WH_PRISM_POOL=1 python3 tools/prism-overview/verify-tree.py "$before/tree"
+# After rebuilding and verifying the signed release
+WH_PRISM_POOL=1 python3 tools/prism-overview/verify-tree.py "$after/tree"
+WH_PRISM_POOL=1 WH_WORLD_LIFT=1 WH_WORLD_STATS=1 python3 tools/prism-overview/verify-tree.py "$lift/tree"
+python3 tools/prism-overview/compare-replays.py --tree "$before" "$after"
+python3 tools/prism-overview/compare-replays.py --lift "$before" "$lift"
+```
+
+The native worker uses the existing navigation blend for the departure and destination paths. Their common ancestors stay raised. A parent contributes displacement along its own local up axis. Each dense node belongs to one structural revision and inherits its parent's world displacement. A node can own several separate vertex ranges. The displayed hit map, camera target and mesh use the same displacement. Returned frames keep their own immutable hit maps. A status edit replaces the affected rest positions before applying motion. Repeated movement uses those rest positions to avoid accumulating drift.
+
+All 48 default images matched. Lift changed phase 1 in return, curve and curve-islands. The other 45 images, all six action logs and frame sizes matched. The moving marker and settled label both resolved to item 6175916007546398613. Post-startup frame p95 was 10327 µs before, 10254 µs default and 10274 µs lifted. These include event waits and mostly stationary frames. They do not measure GPU cost in isolation. The CPU test also checks a repeated item in a sibling, a status change under motion, an earlier held frame and 100 warmed pose changes without allocations.
+
+This is a translation experiment in the optional client. The lift distance is 24% of the shorter footprint dimension to scale with nested decks. Geometry movement still invokes full GPU preparation. The immutable position copy excludes terrain and chart geometry. Repeated occurrences still have separate vertex ranges. Shared GPU models, arbitrary rigid motion and reusable engine ownership remain open in P2.

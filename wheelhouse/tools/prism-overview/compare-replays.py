@@ -55,9 +55,14 @@ def main():
     parser.add_argument('before', type=Path)
     parser.add_argument('after', type=Path)
     parser.add_argument('--atlas', action='store_true', help='require per-frame atlas detail parity with Prism tracing enabled')
-    parser.add_argument('--spatial', action='store_true', help='compare verify-world and verify-activity together')
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument('--tree', action='store_true', help='compare verify-tree alone')
+    selection.add_argument('--lift', action='store_true', help='compare verify-tree against WH_WORLD_LIFT=1 WH_WORLD_STATS=1')
+    selection.add_argument('--spatial', action='store_true', help='compare verify-world and verify-activity together')
     args = parser.parse_args()
     suites = {'world': 5, 'activity': 1} if args.spatial else {'tree': 6, 'world': 5, 'fourth': 13}
+    if args.tree or args.lift:
+        suites = {"tree": 6}
     before, after = read(args.before, suites), read(args.after, suites)
     if before.keys() != after.keys():
         raise ValueError('Replay cases differ')
@@ -105,6 +110,20 @@ def main():
         report_updates(args.before, before)
         if not report_updates(args.after, after):
             raise ValueError('No partial submissions observed in the candidate')
+    if args.lift:
+        # Only the second capture is inside the nested navigation sequence.
+        # A marker click can already have returned us to the overview.
+        for name in after:
+            log = (args.after / name / 'output.log').read_text()
+            moves = re.findall(r'^World motion=(\d+)', log, re.M)
+            if not moves or (int(moves[-1]) > 0) != (name.name != 'adjust'):
+                raise ValueError(f'Unexpected motion counters in {name}')
+        if any(not image.endswith('/phase-1.ppm') or '/adjust/' in image for image in changed):
+            raise ValueError(f'Unexpected changes outside motion: {changed}')
+        if 'tree/curve/phase-1.ppm' not in changed or 'tree/curve-islands/phase-1.ppm' not in changed:
+            raise ValueError(f'Expected visible motion in both placement modes: {changed}')
+        print('Navigation matched. Lift changed', changed)
+        return
     if changed:
         raise SystemExit('Inspect differing images\n' + '\n'.join(changed))
 
