@@ -22,8 +22,7 @@ Already upstream are [grouping](https://github.com/flotilla-org/flotilla/pull/49
 [lazy groups](https://github.com/flotilla-org/flotilla/pull/4955) and the
 [resolved frame](https://github.com/flotilla-org/flotilla/pull/4973).
 Keep the upstream budget and frame. Exclude their earlier trial equivalents.
-Review the two additional Binnacle changes separately for membership and
-category order. Keep the private Tide launcher out of this line.
+Review the [three portable drafts](overview-stack.md#current-base) before the host adapter. Keep the private Tide launcher out of this line.
 
 ## Ownership after the Rust migration
 
@@ -126,7 +125,7 @@ start a remote process or grant terminal access.
 | W3 · Direct spatial path working | Rust supplies the worker snapshot. Shared payloads replaced the inline tile array. Panel demand and drawing share a projection. | Trace remaining caption lookups and native copies. Check occurrence IDs, ordering, measurements and allocations across ordinary and optional builds before deleting any translation. |
 | W4 · Controller working, timing open | Per-window camera, branch removal and reparenting, drag cancellation and reduced motion have coverage. | The [signed crossing check](overview-stack.md#moving-targets-and-linked-replacement) passed. [A press spanning worker replacement](overview-stack.md#worker-loss-during-a-press) was cancelled with the original target under the pointer. The [sibling activation and resize replay](overview-stack.md#repeated-workspaces-and-clipping) passed. Check a held press during a simultaneous membership change under independent clocks. |
 | W5 · Optional host tested | The signed host cut matched the complete stack in [40 spatial frames](overview-stack.md#spatial-parity-at-the-host-cut). Expedition and Orrery exercise nested layouts. | Feature checks restored on 095454d. All three suites passed on the linked trial with matching inputs. [Disabling and restoring Prism across launches](overview-stack.md#interrupted-access-to-prism) preserved the document and 16 frames. [Worker replacement](overview-stack.md#worker-loss-during-a-press) passed in an open window. Test real device loss and sleep. |
-| W6 · Route migration partial | Panel projection, summary marks, world navigation, keyboard and AccessKit actions have signed fixture coverage. | Close the route checklist below before retiring each old path. |
+| W6 · Route migration partial | Panel projection, summary marks, world navigation, keyboard and AccessKit actions have signed fixture coverage. | Check [projected preview demand](overview-stack.md#w6-projected-preview-demand) and close the route checklist below before retiring each old path. |
 
 ### Remaining route checks
 

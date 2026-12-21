@@ -9,7 +9,15 @@ passing suite at one cut does not certify later cuts.
 
 ## Current base
 
-The combined trial is on `codex/overview-976-stack`. Reviews are local.
+The combined trial is on `codex/overview-976-stack`. Review the portable stack in order.
+
+| Draft | Base | Review focus |
+| --- | --- | --- |
+| [#5043](https://github.com/flotilla-org/flotilla/pull/5043) | main | Membership and category order |
+| [#5051](https://github.com/flotilla-org/flotilla/pull/5051) | #5043 | Documents and nested grouping |
+| [#5053](https://github.com/flotilla-org/flotilla/pull/5053) | #5051 | Per-window navigation, summaries and safe clicks |
+
+After each merge, retarget the next draft and verify its diff against main. The published navigation cut includes the newer pick identity API. Use it in place of the local navigation rehearsal below. The Binnacle grouping and Wheelhouse core overview source at `cfb696b` match `6e91573`. Preserve the allocation tests and portable guide when bringing later adapters forward. Other cuts below remain local rehearsals.
 
 Use the local `codex/r976-ba2-*` branches on main `ba2b880`. The base
 is main itself. Its generated Wheelhouse BUCK file already matches the
@@ -1423,3 +1431,18 @@ catalogues, plus the independent and conflicting two-window saves. These
 used synthetic workspaces. The earlier rich-text counterexample still
 reproduces on upstream with the saved input even though this fresh run of
 the generated tests passed.
+
+## W6 projected preview demand
+
+Combined trial `6e91573`, reassembly `f656d1f`. This experiment stays on the host side of the review boundary. The signed host e943dbe1c8e1 and library 82afb7da017a ran a generated 32-workspace fleet with and without `WH_BENCH_ALL_PREVIEWS`. All 16 captures, input actions and 1,440 placement frames matched.
+
+| Lens and frame | Requests before → after | Workspace builds before → after | Build p95 µs before → after |
+| --- | --- | --- | --- |
+| Wall 135 | 10 → 2 | 11 → 3 | 10712 → 10104 |
+| Wall 390 | 5 → 4 | 6 → 5 | 10402 → 10322 |
+| Globe 135 | 14 → 9 | 14 → 10 | 10670 → 10623 |
+| Globe 390 | 14 → 7 | 14 → 8 | 11309 → 10503 |
+
+The same projected demand drives preview requests and workspace builds. The current workspace stays live. Allow for filtering at atlas edges and keep the existing two-step grace period. Cull only outside the viewport or when a single closer opaque convex patch covers all corners. Limit the search to 32 blockers. Keep ties, visible slivers and uncertain multi-panel occlusions. A preliminary unbounded run regressed one timing window. These numbers establish less work on this fixture, with no general frame-rate claim.
+
+Recheck a saved pair with `python3 wheelhouse/tools/prism-overview/verify-preview-demand.py RUN_DIRECTORY --audit`. Real terminal freshness, grant loss and curved surfaces remain separate checks. The current Globe uses tangent panels.
