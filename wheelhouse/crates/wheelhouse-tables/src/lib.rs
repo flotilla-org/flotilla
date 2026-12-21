@@ -580,6 +580,7 @@ impl Table {
     pub fn tick(&mut self, grid: &mut Grid, now: Duration) -> Option<Duration> {
         if self.due.is_some_and(|due| due <= now) {
             self.revision += 1;
+            self.due = None;
         }
         let note = self.note.as_mut().and_then(|note| {
             let until = *note.until.get_or_insert(now + NOTE);
@@ -589,7 +590,11 @@ impl Table {
             self.note = None;
         }
         let wake = self.tick_kind(grid, now);
-        self.due = wake.map(|wake| now + wake);
+        // A time already said stands: frames in between don't put it off.
+        self.due = match (self.due, wake.map(|wake| now + wake)) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         match (note, wake) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),

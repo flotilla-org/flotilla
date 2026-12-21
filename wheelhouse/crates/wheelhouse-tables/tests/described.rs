@@ -128,6 +128,23 @@ fn rows_arrive_under_their_described_headers_and_wake_the_host() {
     assert_eq!(host.table.cell(rows[1], id).align, wheelhouse_tables::Align::Right);
 }
 
+/// A table that shows relative dates changes by itself as time passes: its
+/// revision, which tells a host to read its text again, moves at the time
+/// its tick said, and not before, with no data coming.
+#[test]
+fn relative_dates_move_the_revision_when_the_table_said() {
+    let fake = fake();
+    let mut host = Host::open(&link(&fake, "crews"));
+    host.until("rows", |h| h.ids().len() == 10);
+    let now = Duration::from_secs(100);
+    let wake = host.table.tick(&mut host.grid, now).expect("relative dates wake the host");
+    let at = host.table.revision();
+    host.table.tick(&mut host.grid, now + wake / 2);
+    assert_eq!(host.table.revision(), at, "not yet");
+    host.table.tick(&mut host.grid, now + wake);
+    assert!(host.table.revision() > at, "when it said");
+}
+
 #[test]
 fn a_host_that_has_not_looked_is_woken_once() {
     let fake = fake();
