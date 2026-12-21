@@ -1,8 +1,11 @@
 # Buck2 over the tree's Rust crates
 
-Stage 2 of the monorepo plan (#4791, #4884): Buck2 builds and tests every Rust crate in the
-tree, beside Cargo. Cargo only resolves and fetches: the root `Cargo.toml` and `Cargo.lock`
-stay the source of truth, and the Buck files are generated from them.
+Stage 2 of the monorepo plan (#4791, #4884, #5004): Buck2 builds and tests every Rust crate in
+the tree, and CI's Rust gates (format, Clippy, tests on Linux, macOS and Windows) and the
+fleet candidates run under it. Cargo resolves and fetches: the root `Cargo.toml` and
+`Cargo.lock` stay the source of truth, and the Buck files are generated from them. Cargo still
+builds for coverage and benchmarks (`coverage.yml`), for a candidate of a commit older than
+Buck's release settings, and for whoever prefers it locally.
 
 ## Quick start
 
@@ -197,7 +200,7 @@ Cargo's way:
 | Test needs | Under Cargo | Under Buck |
 |---|---|---|
 | another package's binary (drydock's agent and host, Fearnought) | `cargo build -p`, or beside the test | `DRYDOCK_TEST_AGENT_BIN`, `DRYDOCK_TEST_HOST_BIN`, `FEARNOUGHT_TEST_BIN`, ... |
-| an example (`binnacle-tables`) | `cargo build --example` | `BINNACLE_TABLES_EXAMPLE`, a `<package>-example-<name>` target (`EXAMPLES`) |
+| an example (`binnacle-tables`) | `cargo build --example` | `BINNACLE_TABLES_EXAMPLE`, a `<package>-example-<name>` target (every example and bench has one) |
 | a static library (`libbinnacle_ffi.a`) | above `deps/` | `BINNACLE_FFI_STATICLIB`, the library's `[staticlib]` (built without PIC, so the C program links `-no-pie`) |
 | another project's files (Fearnought's feeders, rigging-process's source) | beside the crate | a filegroup (`EXPORTED_FILES`) |
 | the dependency graph, binary targets, package directories | `cargo tree`, `cargo metadata` | `FLOTILLA_WORKSPACE_GRAPH`: [workspace-graph.json](workspace-graph.json) |
@@ -236,6 +239,49 @@ Inside a Cleat session, run Buck from an environment without the session's `CLEA
 variables (a new daemon inherits them), as `cleat/CLAUDE.md` says for Cargo:
 `buck2 kill; env -u CLEAT_SESSION -u CLEAT_DAEMON -u CLEAT_OUTPUT_DAEMON -u CLEAT_RUNTIME_DIR buck2 test ...`.
 
+## CI gates
+
+`buck2.yml` runs these; each runs locally as written.
+
+```sh
+buck2/lint.py fmt                                  # rustfmt, one cached check per crate
+buck2/lint.py clippy //cleat: flotilla-core        # Clippy, -D warnings; patterns, packages or @file
+buck2/affected_tests.py --rust "$(git merge-base origin/main HEAD)" HEAD   # what Clippy checks on a PR
+buck2/platform_tests.py macos --base origin/main   # what the macOS job would run; --run runs it
+buck2/ci_usage.py --pr 5009                         # CI wall time and runner minutes per commit
+```
+
+- **Format**: `<pkg>-rustfmt`'s `[check]` runs the stable toolchain's rustfmt over the crate's
+  target roots with its project's `rustfmt.toml`. Every project formats on stable (#5004).
+- **Clippy**: the prelude's `[clippy.txt]` of every library, binary and test target. Each
+  target carries its crate's `[lints]` (or the workspace's) and Cargo's `--check-cfg`, so
+  rustc and Clippy warn as under Cargo, and its project's `clippy.toml`
+  (`clippy_configuration`). binnacle's libraries also build `[doc]` with `-D warnings`.
+- **Doctests**: a library with doctests (a code block in its sources) has `doctests = True`;
+  `buck2 test` of the library runs them, and `affected_tests.py` selects it.
+- **Feature variants**: a crate built with other features than the tree's resolution is a
+  second set of targets, `<pkg>--<variant>-...` (`VARIANTS` in `gen_first_party.py`): cleat
+  without Ghostty VT, jackstay without backends, jackstay-net with VP9,
+  rigging-http-client without TLS, Tender's SSH Cleat proof, and drydock with a tools image
+  named at compile time. A variant can be limited to some platforms and some tests.
+- **macOS and Windows**: `platform_tests.py` holds, per OS, the Clippy, build and test
+  selection the projects' own jobs ran there (`PLATFORMS`), narrowed on a pull request to what
+  the change can affect. A `(target, [filters])` entry runs only the named tests.
+- **Repository checks**: the Git boundary (Format), and the build graph and rigging's
+  project dependencies (generated files).
+
+## Release builds
+
+```sh
+buck2 build -c flotilla.release=true -c flotilla.tree_commit=$(git rev-parse HEAD) \
+  -c flotilla.incremental=false //flotilla:flotilla-bin-flotilla
+```
+
+builds Cargo's release profile, stamped with the commit, which also leads the binaries' build
+id (`wire=<commit[:12]>+<digest>`). `flotilla/ci/fleet-candidates/build-candidate.sh` builds a
+candidate this way, adding `-c flotilla.ghostty_zig_target=x86_64-linux-gnu.2.36` on Linux;
+Cleat links libghostty-vt statically, and `//cleat/ghostty:terminfo` is its terminfo.
+
 ## rust-analyzer
 
 ```sh
@@ -268,6 +314,8 @@ What a trial on `//flotilla/...` (827 crates; about a second to generate) showed
 `.buckconfig`'s `[flotilla]` section:
 
 - `tree_commit`: the stamp above.
+- `release = true`: Cargo's release profile (`toolchains/BUCK`).
+- `ghostty_zig_target`: libghostty-vt's Zig target; empty is the host's.
 - `incremental = true`: rustc's incremental cache for first-party crates, as Cargo's dev
   profile uses. Such actions run only locally and are not cached remotely; a
   remote-execution build sets `-c flotilla.incremental=false`.
