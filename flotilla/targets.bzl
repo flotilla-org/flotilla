@@ -15,6 +15,9 @@ _QUINT_TOOLS = {
 }
 _QUINT_PLATFORM = ["prelude//os:linux", "prelude//cpu:x86_64"]
 
+# check.sh lists eight scenarios: two to a shard.
+_QUINT_SCENARIO_SHARDS = 4
+
 def _quint_targets():
     spec_srcs = _QUINT_SRCS + native.glob(_QUINT_SPEC_GLOB[0], exclude = _QUINT_SPEC_GLOB[1])
 
@@ -41,14 +44,25 @@ def _quint_targets():
     )
 
     # Fast exhaustive safety: Quint's unit tests, then each scenario's frame
-    # coverage, TLA+ compilation and TLC run.
-    script_test(
-        name = "quint-scenarios",
-        cmd = ["ci/quint/tools.sh", "ci/quint/with-server.sh", "specs/primitives/check.sh", "--part", "scenarios"],
-        srcs = spec_srcs,
-        env = _QUINT_TOOLS,
-        target_compatible_with = _QUINT_PLATFORM,
-    )
+    # coverage, TLA+ compilation and TLC run. Whole, the part takes 11 to 15
+    # minutes on a busy runner, against the job's 900 s test timeout, so it
+    # runs as shards (check.sh --shard), each its own target.
+    for shard in range(_QUINT_SCENARIO_SHARDS):
+        script_test(
+            name = "quint-scenarios-{}".format(shard),
+            cmd = [
+                "ci/quint/tools.sh",
+                "ci/quint/with-server.sh",
+                "specs/primitives/check.sh",
+                "--part",
+                "scenarios",
+                "--shard",
+                "{}/{}".format(shard, _QUINT_SCENARIO_SHARDS),
+            ],
+            srcs = spec_srcs,
+            env = _QUINT_TOOLS,
+            target_compatible_with = _QUINT_PLATFORM,
+        )
 
     # Each mutation of the specs must produce a safety counterexample.
     script_test(

@@ -182,14 +182,16 @@ Buck runs the fast tier (#3280) on Linux x86_64, with Quint **0.33.0**, Apalache
 `toolchains/quint/BUCK`:
 
 ```sh
-buck2 test //flotilla:quint-scenarios //flotilla:quint-mutants //flotilla:quint-runner-contracts \
+buck2 test //flotilla:quint-scenarios-0 //flotilla:quint-scenarios-1 //flotilla:quint-scenarios-2 \
+  //flotilla:quint-scenarios-3 //flotilla:quint-mutants //flotilla:quint-runner-contracts \
   //flotilla:quint-engine //flotilla:quint-store
 ```
 
 Each target runs one part of `check.sh` through `ci/quint/tools.sh`, which puts
 the pinned tools on `PATH`; the parts that compile TLA+ share one Apalache
-server (`ci/quint/with-server.sh`). `quint-scenarios` is the exhaustive safety
-check, `quint-mutants` the mutants. Two build targets feed the conformance
+server (`ci/quint/with-server.sh`). `quint-scenarios-0` to `-3` are the
+exhaustive safety check, a quarter of the scenarios each (`--shard K/4`; the
+first also runs the Quint unit tests), and `quint-mutants` the mutants. Two build targets feed the conformance
 tests: `quint-traces` (the ITF traces, `check.sh --part traces`) and
 `quint-graphs` (the full graph export, `--part graphs`). `quint-engine`
 (`check.sh --part engine`) and `quint-store` (`store-conformance.sh`, the

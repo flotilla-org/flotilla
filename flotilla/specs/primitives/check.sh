@@ -3,7 +3,7 @@
 # --part engine, the full-graph conformance and ITF replay against flotilla-state-machines
 # (store-conformance.sh runs the store-backed suites). Buck runs each part as a target
 # (flotilla/targets.bzl's quint-*), with its pinned Quint, JRE and Apalache (ci/quint/tools.sh).
-# Usage: check.sh [--part {scenarios|traces|graphs|engine|mutants|contracts}]
+# Usage: check.sh [--part {scenarios|traces|graphs|engine|mutants|contracts}] [--shard K/N]
 # Without --part, every part but engine runs. Generated files stay beneath build/, or in
 # $QUINT_RUN_DIR when it is set.
 # The engine part reads traces from $QUINT_TRACE_DIR and graphs from $QUINT_GRAPH_DIR (the
@@ -14,16 +14,31 @@ server=()
 if [ -n "${QUINT_SERVER_ENDPOINT:-}" ]; then
   server=(--server-endpoint "$QUINT_SERVER_ENDPOINT")
 fi
+usage='usage: check.sh [--part {scenarios|traces|graphs|engine|mutants|contracts}] [--shard K/N]'
 part=all
-case "${1:-}" in
-  --part)
-    part=${2:-}
-    case "$part" in scenarios|traces|graphs|engine|mutants|contracts) ;;
-      *) echo "usage: check.sh --part {scenarios|traces|graphs|engine|mutants|contracts}" >&2; exit 2 ;;
-    esac ;;
-  "") ;;
-  *) echo "usage: check.sh [--part {scenarios|traces|graphs|engine|mutants|contracts}]" >&2; exit 2 ;;
-esac
+# --shard K/N (scenarios only): shard K of N, 0-based, runs every Nth scenario from the Kth,
+# and shard 0 also runs the Quint unit tests, so Buck can run the part as N targets at once.
+shard=0
+shards=1
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --part)
+      part=${2:-}
+      case "$part" in scenarios|traces|graphs|engine|mutants|contracts) ;;
+        *) echo "$usage" >&2; exit 2 ;;
+      esac
+      shift 2 ;;
+    --shard)
+      [[ "${2:-}" =~ ^([0-9]+)/([1-9][0-9]*)$ ]] && (( BASH_REMATCH[1] < BASH_REMATCH[2] )) || { echo "$usage" >&2; exit 2; }
+      shard=${BASH_REMATCH[1]}
+      shards=${BASH_REMATCH[2]}
+      shift 2 ;;
+    *) echo "$usage" >&2; exit 2 ;;
+  esac
+done
+if [ "$shards" -ne 1 ] && [ "$part" != scenarios ]; then
+  echo "--shard applies to --part scenarios only" >&2; exit 2
+fi
 # Expanded typed compositions exceed the JVM's default parser stack.
 export JVM_ARGS="${JVM_ARGS:--Xmx3g -Xss16m}"
 cd "$(dirname "$0")"
@@ -65,10 +80,14 @@ step_log() {
 }
 scenarios=(agent_activity convoy_deliver inbox_delivery message_race service_delivery machine_edges admission_placement reply_exchange)
 if [[ "$part" = all || "$part" = scenarios ]]; then
-  quint test tests/stream_properties.qnt --backend typescript
-  quint test tests/lifecycle_endings.qnt --backend typescript
-  quint test tests/manifest_root_rules.qnt --backend typescript
-  for scenario in "${scenarios[@]}"; do
+  if [ "$shard" -eq 0 ]; then
+    quint test tests/stream_properties.qnt --backend typescript
+    quint test tests/lifecycle_endings.qnt --backend typescript
+    quint test tests/manifest_root_rules.qnt --backend typescript
+  fi
+  for i in "${!scenarios[@]}"; do
+    (( i % shards == shard )) || continue
+    scenario=${scenarios[$i]}
     # Assignment coverage is mandatory even for branches unreachable at depth one.
     # Simulation/typecheck alone can silently lose an unassigned world variable.
     step_log "$run/$scenario.frames.log" quint verify ${server[@]+"${server[@]}"} "scenarios/$scenario.qnt" --invariant safety --max-steps 1
