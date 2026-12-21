@@ -334,7 +334,7 @@ def tree():
 class TreeGate(unittest.TestCase):
     def selected(self, changed):
         metadata = tree()
-        return {project for project in TREE_PROJECTS if module.gate(metadata, changed, project, projects=TREE_PROJECTS)[0]}
+        return {project for project in TREE_PROJECTS if module.gate(metadata, changed, project, projects=TREE_PROJECTS)}
 
     def test_non_pull_request_events_run_every_project(self):
         self.assertEqual(self.selected(None), TREE_PROJECTS)
@@ -375,7 +375,7 @@ class TreeGate(unittest.TestCase):
             with self.subTest(files=files):
                 self.assertEqual(self.selected(files), expected)
         reads = module.Reads(set(), {"flotilla/docs/ledger.md": {"flotilla-core"}})
-        self.assertTrue(module.gate(tree(), ["flotilla/docs/ledger.md"], "flotilla", reads, TREE_PROJECTS)[0])
+        self.assertTrue(module.gate(tree(), ["flotilla/docs/ledger.md"], "flotilla", reads, TREE_PROJECTS))
 
     def macos(self, changed, diff=""):
         metadata = tree()
@@ -442,12 +442,6 @@ class TreeGate(unittest.TestCase):
         metadata = tree()
         self.assertEqual(select(metadata, ["cleat/hegel.toml"]), "-p cleat")
         self.assertEqual(select(metadata, ["flotilla/hegel.toml"]), "-p flotilla -p flotilla-core")
-
-    def test_gate_names_the_projects_packages(self):
-        metadata = tree()
-        self.assertEqual(module.gate(metadata, ["README.md"], "flotilla", projects=TREE_PROJECTS),
-                         (False, "-p flotilla -p flotilla-core"))
-        self.assertEqual(module.gate(metadata, None, "katzensteg", projects=TREE_PROJECTS), (True, ""))
 
     def test_restrict_narrows_a_selection_to_one_project(self):
         metadata = tree()
