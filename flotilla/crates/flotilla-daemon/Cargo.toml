@@ -138,6 +138,7 @@ axum = {workspace = true, features = ["http1", "tokio", "json"]}
 tower = {workspace = true, features = ["util"]}
 bytes = {workspace = true}
 flotilla-core = {workspace = true}
+flotilla-mcp = {workspace = true}
 flotilla-protocol = {workspace = true}
 flotilla-resources = {workspace = true}
 flotilla-test-support = {workspace = true}
