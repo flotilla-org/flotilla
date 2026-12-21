@@ -24,7 +24,7 @@ impl Resource for FleetDesignation {
         if let Some(cache) = &spec.image_cache {
             cache.validate().map_err(ResourceError::invalid)?;
         }
-        Ok(())
+        spec.validate_members().map_err(ResourceError::invalid)
     }
 }
 
@@ -39,6 +39,77 @@ pub struct FleetDesignationSpec {
     /// Optional shared OCI cache; ADR 0047 default may retire after one roll.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_cache: Option<ImageCacheBinding>,
+    /// The fleet's homes, by Tender instance fingerprint: the daemons that hold fleet state, each
+    /// a host caller of the others' front doors (#4981). A charter naming none is refused, as one
+    /// naming no fleet is; absent and empty are the same.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub homes: Vec<String>,
+    /// The fleet's people, each with the Tender instances that act for them: a caller from one of
+    /// them is that person, with the full control of the fleet any person has (#4981).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub people: Vec<FleetPerson>,
+}
+
+/// One person of the fleet: a principal with a name, independent of machines, and the Tender
+/// instances (one OS account on one machine each) that act for them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FleetPerson {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub instances: Vec<String>,
+}
+
+/// Who a Tender instance is to the fleet, as its designation lists it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FleetMember<'a> {
+    /// A home of the fleet: another fleet daemon.
+    Home,
+    /// One of the person's instances.
+    Person(&'a str),
+}
+
+impl FleetDesignationSpec {
+    /// What `instance`, a Tender instance fingerprint, is to the fleet; `None` for a stranger.
+    pub fn member(&self, instance: &str) -> Option<FleetMember<'_>> {
+        if self.homes.iter().any(|home| home == instance) {
+            return Some(FleetMember::Home);
+        }
+        self.people
+            .iter()
+            .find(|person| person.instances.iter().any(|listed| listed == instance))
+            .map(|person| FleetMember::Person(&person.name))
+    }
+
+    /// Every instance the designation lists: its homes, then each person's instances.
+    pub fn instances(&self) -> impl Iterator<Item = &str> {
+        self.homes.iter().chain(self.people.iter().flat_map(|person| person.instances.iter())).map(String::as_str)
+    }
+
+    /// Each fingerprint is an instance key's: 64 lowercase hex digits. No instance is listed
+    /// twice, as a home and a person's or as two people's, and no person twice.
+    fn validate_members(&self) -> Result<(), String> {
+        let mut seen = std::collections::BTreeSet::new();
+        for instance in self.instances() {
+            if instance.len() != 64 || !instance.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)) {
+                return Err(format!(
+                    "FleetDesignation instance `{instance}` is not a Tender instance fingerprint (64 lowercase hex digits)"
+                ));
+            }
+            if !seen.insert(instance) {
+                return Err(format!("FleetDesignation lists instance `{instance}` twice; an instance is one home or one person's"));
+            }
+        }
+        let mut names = std::collections::BTreeSet::new();
+        for person in &self.people {
+            if person.name.is_empty() || !person.name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')) {
+                return Err(format!("FleetDesignation person `{}` needs a name of letters, digits, `.`, `_` and `-`", person.name));
+            }
+            if !names.insert(person.name.as_str()) {
+                return Err(format!("FleetDesignation lists person `{}` twice", person.name));
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Stored)]
@@ -62,5 +133,58 @@ impl ImageCacheBinding {
             return Err("image cache needs a registry/repository and declared pull/push credential references".into());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec(homes: &[&str], people: &[(&str, &[&str])]) -> FleetDesignationSpec {
+        FleetDesignationSpec {
+            fleet: Some("lab".into()),
+            project: "fleet".into(),
+            image_cache: None,
+            homes: homes.iter().map(|home| (*home).to_owned()).collect(),
+            people: people
+                .iter()
+                .map(|(name, instances)| FleetPerson {
+                    name: (*name).to_owned(),
+                    instances: instances.iter().map(|instance| (*instance).to_owned()).collect(),
+                })
+                .collect(),
+        }
+    }
+
+    fn validated(spec: &FleetDesignationSpec) -> Result<(), String> {
+        let meta = InputMeta::builder().name(FLEET_DESIGNATION_NAME.into()).build();
+        FleetDesignation::validate_spec(&meta, spec).map_err(|error| error.to_string())
+    }
+
+    // Behaviour (#4981): an instance belongs to one home or one person, and a person is listed
+    // once; each instance is a Tender fingerprint. A designation listing someone twice, or an
+    // instance that is no fingerprint, is refused naming it.
+    #[hegel::test(test_cases = 50)]
+    fn a_designation_lists_each_instance_and_person_once(tc: hegel::TestCase) {
+        use hegel::generators as gs;
+        let (home, studio, kiwi) = ("a".repeat(64), "b".repeat(64), "c".repeat(64));
+        let valid = spec(&[&home], &[("james", &[&studio]), ("robert", &[&kiwi])]);
+        assert_eq!(validated(&valid), Ok(()));
+        assert_eq!(valid.member(&home), Some(FleetMember::Home));
+        assert_eq!(valid.member(&kiwi), Some(FleetMember::Person("robert")));
+        assert_eq!(valid.member(&"d".repeat(64)), None);
+
+        let refused = match tc.draw(gs::integers::<usize>().max_value(4)) {
+            0 => (spec(&[&home], &[("james", &[&home])]), home.clone()),
+            1 => (spec(&[&home], &[("james", &[&studio]), ("robert", &[&studio])]), studio.clone()),
+            2 => (spec(&[&home, &home], &[]), home.clone()),
+            3 => (spec(&[&home], &[("james", &[]), ("james", &[&kiwi])]), "james".to_owned()),
+            _ => {
+                let short = home[..tc.draw(gs::integers::<usize>().max_value(63))].to_owned();
+                (spec(&[&home], &[("james", &[&short])]), short)
+            }
+        };
+        let error = validated(&refused.0).expect_err("refused");
+        assert!(error.contains(&format!("`{}`", refused.1)), "{error}");
     }
 }

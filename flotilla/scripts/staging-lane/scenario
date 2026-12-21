@@ -224,7 +224,8 @@ class Scenario:
         applied = []
         if seeding or own_kind:
             with tempfile.TemporaryDirectory(prefix="lane-catalog.") as directory:
-                result = subprocess.run([self.catalog_emitter(), "--host-ref", self.host, "--out-dir", directory],
+                result = subprocess.run([self.catalog_emitter(), "--host-ref", self.host, "--out-dir", directory,
+                                         "--fleet", "staging"],
                                         capture_output=True, text=True, timeout=60)
                 if result.returncode:
                     raise StepFailed(f"dummy-fleet-catalog failed: {result.stderr.strip()}")

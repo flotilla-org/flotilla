@@ -262,7 +262,7 @@ sessions in no vessel is published under that instance's own scope, `tender/<fin
 plus `cleat/<home>/<daemon>`, where the home is the node id of the daemon running them. The
 `terminal_session` table names each session's publication: a vessel's scope and name, or for
 a session in no vessel the name alone, whose scope a viewer reads from the home's front door
-(`flotilla/http/<home>`) Binding, which that same instance publishes. A viewer reaches the daemon at that Binding's path
+(`flotilla/http/<fleet>/<home>`) Binding, which that same instance publishes. A viewer reaches the daemon at that Binding's path
 (`tender path <scope> <name>`). Only Trusted Group members are admitted, so pair the
 flotillad account's instance with the person's machines once, as above, running
 `tender trust pair` as the account flotillad runs as (for a service account, for example

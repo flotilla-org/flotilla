@@ -187,7 +187,7 @@ pub use environment::{
 };
 pub use error::{FinalizerWaitReason, ResourceError};
 pub use field_ownership::{FieldOwnershipViolation, WriterIdentity, WriterRole};
-pub use fleet_designation::{FleetDesignation, FleetDesignationSpec, FLEET_DESIGNATION_NAME};
+pub use fleet_designation::{FleetDesignation, FleetDesignationSpec, FleetMember, FleetPerson, FLEET_DESIGNATION_NAME};
 pub use flotilla_protocol::{provider::PublicationId, PrincipalRef, ResourceRef};
 pub use forge::{Forge, ForgeKind, ForgeSpec};
 pub use fulfilment_kind::{FulfilmentCostClass, FulfilmentGrant, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation};

@@ -76,7 +76,7 @@ impl Host {
         let host = Self { root: tempfile::Builder::new().prefix("fd-config.").tempdir_in("/tmp").expect("host directory") };
         std::fs::create_dir_all(host.config()).expect("config directory");
         std::fs::create_dir_all(host.root.path().join("home")).expect("home");
-        std::fs::write(host.config().join("daemon.toml"), "host_name = \"config-check\"\nmachine_id = \"config-check\"\n")
+        std::fs::write(host.config().join("daemon.toml"), "fleet = \"lab\"\nhost_name = \"config-check\"\nmachine_id = \"config-check\"\n")
             .expect("daemon.toml");
         host
     }
@@ -152,6 +152,22 @@ fn check_config_refuses_a_drydock_instance_named_like_a_built_in_provider() {
     std::fs::remove_file(host.config().join("drydock.toml")).expect("remove drydock.toml");
     let accepted = host.flotillad(&["--check-config"]);
     assert!(accepted.status.success(), "{accepted:?}");
+}
+
+// A host names its fleet (#4980): without the key, the check and a start each refuse, saying the
+// key is missing, and the start writes no store.
+#[test]
+fn a_daemon_toml_without_a_fleet_is_refused_naming_the_key() {
+    let host = Host::new();
+    std::fs::write(host.config().join("daemon.toml"), "host_name = \"config-check\"\nmachine_id = \"config-check\"\n")
+        .expect("daemon.toml");
+    for arguments in [&["--check-config"][..], &["--timeout", "1"]] {
+        let refused = host.flotillad(arguments);
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+        let refusal = String::from_utf8(refused.stderr).expect("UTF-8 error");
+        assert!(refusal.contains("daemon.toml has no `fleet` key"), "{refusal}");
+    }
+    assert!(host.store().is_empty(), "the refused start wrote a store");
 }
 
 // A start refused on config refuses before it writes to the store, so the previous generation can

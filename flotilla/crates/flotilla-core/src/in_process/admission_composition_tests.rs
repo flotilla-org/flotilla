@@ -160,7 +160,7 @@ async fn admission_cascade_precedence_and_dispatch_are_frozen() {
         .apply(
             "flotilla",
             flotilla_store::kind_ports::ApplyMeta::of(&InputMeta::builder().name("fleet".into()).build()),
-            FleetDesignationSpec { fleet: None, project: "fleet".into(), image_cache: None },
+            FleetDesignationSpec { fleet: None, project: "fleet".into(), image_cache: None, homes: Vec::new(), people: Vec::new() },
         )
         .await
         .expect("designation");

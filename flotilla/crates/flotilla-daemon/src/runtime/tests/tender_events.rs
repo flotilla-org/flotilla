@@ -39,7 +39,7 @@ async fn a_binding_of_another_homes_front_door_tells_that_home() {
     let socket = dir.path().join("there.sock");
     let _listener = UnixListener::bind(&socket).expect("there's main socket");
     let door = PublishEndpoint {
-        id: PublicationId { scope: there.scope().await, name: front_door_publication_name("there-node") },
+        id: PublicationId { scope: there.scope().await, name: front_door_publication_name("lab", "there-node") },
         label: Label(FRONT_DOOR_PUBLICATION_LABEL.to_owned()),
         display: String::new(),
         endpoint: socket,
@@ -63,7 +63,7 @@ async fn a_binding_of_another_homes_front_door_tells_that_home() {
     )
     .await;
     let replication = Arc::new(Replication::new(daemon, Default::default(), Arc::default()));
-    let following = spawn_door_changes(here.paths.runtime.clone(), doors, Arc::clone(&replication));
+    let following = spawn_door_changes(here.paths.runtime.clone(), "lab".to_owned(), doors, Arc::clone(&replication));
 
     // Each trusts the other, as an operator joins two hosts: there's door admits its Trusted Group.
     for (truster, trusted, name) in [(&here, &there, "there"), (&there, &here, "here")] {

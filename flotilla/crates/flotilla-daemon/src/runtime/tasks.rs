@@ -417,21 +417,30 @@ pub(super) async fn run_checkout_archive_gc(archive_sweep: CheckoutArchiveSweep)
     }
 }
 
+/// What this host's manifest reconciler reads: its declared source, the fleet the charter must
+/// name (#4980), and the private cache an unbound root fetches into.
+pub(super) struct ManifestSource {
+    pub(super) manifests: flotilla_config::ResourceManifestsConfig,
+    pub(super) fleet: Option<String>,
+    pub(super) follow_cache: std::path::PathBuf,
+}
+
 pub(super) fn spawn_manifest_reconciler_task(
     daemon: Arc<InProcessDaemon>,
     namespace: String,
-    manifests: flotilla_config::ResourceManifestsConfig,
-    follow_cache: std::path::PathBuf,
+    source: ManifestSource,
     interval: Duration,
     supervision: ControllerSupervision,
     runtime_health: RuntimeHealth,
 ) -> JoinHandle<()> {
+    let ManifestSource { manifests, fleet, follow_cache } = source;
     tokio::spawn(async move {
         supervise_controller("manifest", supervision, runtime_health, move || {
             let daemon = Arc::clone(&daemon);
             let namespace = namespace.clone();
             let manifests = manifests.clone();
             let follow_cache = follow_cache.clone();
+            let fleet = fleet.clone();
             async move {
                 let roots = daemon.manifest_roots();
                 materialize_bound_manifest_root(&*roots, &namespace, &manifests).await.map_err(ResourceError::other)?;
@@ -446,6 +455,7 @@ pub(super) fn spawn_manifest_reconciler_task(
                     .with_binding(manifests.binding)
                     .with_vcs(vcs)
                     .with_follow_cache(follow_cache)
+                    .with_fleet(fleet)
                     .run(interval)
                     .await
             }
