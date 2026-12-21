@@ -360,6 +360,13 @@ time. With them, CI's 6 GiB cache evicted every entry before the next run read i
 10336). The lane's 40 GiB cache passes no limit, as its release rlibs run up to 60 MiB.
 `buck2 log show` gives each action's `output_size` for choosing a limit.
 
+Test binaries never come from the cache. Each generated `rust_test` requires
+`//buck2/platforms:uncached`, which only an execution platform's uncached variant (local, no
+cache) carries. The prelude compiles `env!("CARGO_MANIFEST_DIR")` as the crate's source links
+in buck-out, which only the compile makes, so a cached test binary could not read its fixtures.
+A test's proc-macros are configured for that variant too, but they run on the cached platform,
+so a warm build reuses them. A cold build compiles them twice.
+
 - CI (`buck2.yml`'s Linux job) restores main's cache (GitHub's Actions cache, keyed by the
   salt), and a push to main saves the next one and drops the one it replaces. Pull requests
   read main's and save none, as the repository's caches share 10 GB. A pull request builds the
