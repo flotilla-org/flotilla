@@ -141,7 +141,8 @@ async fn a_conversation_lands_when_its_promise_is_kept() {
 }
 
 // Behaviour (#4958): a project with no repositories is registered, and a conversation in it is
-// admitted with no repositories and no checkout; the operator ends it.
+// admitted with no repositories and no checkout; the operator ends it, and ending it again is done
+// and changes nothing.
 #[tokio::test(start_paused = true)]
 async fn a_conversation_runs_in_a_project_with_no_repositories() {
     let fleet = TestDaemon::builder().start().await;
@@ -151,8 +152,11 @@ async fn a_conversation_runs_in_a_project_with_no_repositories() {
     assert!(active.spec.repositories.is_empty(), "{:?}", active.spec.repositories);
     let checkouts = fleet.list::<flotilla_resources::Checkout>().await;
     assert!(checkouts.iter().all(|checkout| !checkout.metadata.name.contains(&name)), "no checkout is requested: {checkouts:?}");
-    let ended = fleet.execute(CommandAction::ConvoyEnd { namespace: Some(NAMESPACE.into()), name: name.clone(), reason: None }).await;
-    assert_eq!(ended, CommandValue::Ok);
+    let end = || fleet.execute(CommandAction::ConvoyEnd { namespace: Some(NAMESPACE.into()), name: name.clone(), reason: None });
+    assert_eq!(end().await, CommandValue::Ok);
+    assert_eq!(landed(&fleet, &name).await.as_deref(), Some("ended"));
+    // Ending it again is done and changes nothing.
+    assert_eq!(end().await, CommandValue::Ok);
     assert_eq!(landed(&fleet, &name).await.as_deref(), Some("ended"));
 }
 
@@ -203,6 +207,8 @@ async fn an_ensure_declared_for_an_ad_hoc_conversation_adopts_it() {
         .await;
     let status = adopted.status.expect("status");
     assert_eq!(status.ensure_admission.map(|ensure| ensure.role), Some("keeper".to_owned()), "it carries the ensure");
+    // Its ensure keeps it now, so it freezes no claim exit: kept promises no longer land it.
+    assert_eq!(status.workflow_snapshot.expect("the frozen workflow").exit, None);
     assert!(!status.phase.is_terminal(), "{:?}", status.phase);
     // The role finds the adopted convoy as its own: a roll finds nothing to change in it.
     let rolled = fleet.execute(CommandAction::ConvoyEnsureRoll { namespace: NAMESPACE.into(), name: "keeper".into() }).await;
