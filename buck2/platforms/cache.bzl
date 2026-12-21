@@ -13,10 +13,12 @@
 # platform properties and so into its key: another toolchain misses rather than
 # reusing a different compiler's output.
 #
-# An action whose outputs pass 24 MiB is not written: those are mostly test
-# binaries, 27 of the 44 GiB a `//...` build writes but under a seventh of its
-# action time, and with them the cache outgrows its cap and evicts each entry
-# before the next run reads it.
+# With `flotilla.cache_upload_limit_mib` (buck2/cache.sh --upload-limit) an
+# action whose outputs pass that many MiB is not written. CI sets 24: test
+# binaries are 27 of the 44 GiB a `//...` build writes but under a seventh of
+# its action time, and with them its 6 GiB cache evicts each entry before the
+# next run reads it. The lane's cache has room for its release rlibs (up to
+# 60 MiB), so it sets none.
 #
 # These values are read when the platform is configured, so buck2/cache.sh sets
 # them in a user-level config (~/.buckconfig.d/), which Buck reads with the
@@ -36,7 +38,7 @@ def _host_execution_platform_impl(ctx: AnalysisContext) -> list[Provider]:
             remote_enabled = False,
             remote_cache_enabled = True,
             allow_cache_uploads = True,
-            max_cache_upload_mebibytes = 24,
+            max_cache_upload_mebibytes = int(ctx.attrs.cache_upload_limit_mib) if ctx.attrs.cache_upload_limit_mib else None,
             remote_execution_properties = {"flotilla-cache-salt": ctx.attrs.cache_salt},
             use_windows_path_separators = ctx.attrs.use_windows_path_separators,
         )
@@ -70,7 +72,8 @@ host_execution_platform = rule(
     impl = _host_execution_platform_impl,
     attrs = {
         "action_cache": attrs.bool(default = _read_bool("flotilla", "action_cache")),
-        "cache_salt": attrs.string(default = read_root_config("flotilla", "cache_salt", "")),        "cpu_configuration": attrs.dep(providers = [ConfigurationInfo], default = host_configuration.cpu),
+        "cache_salt": attrs.string(default = read_root_config("flotilla", "cache_salt", "")),
+        "cache_upload_limit_mib": attrs.string(default = read_root_config("flotilla", "cache_upload_limit_mib", "")),        "cpu_configuration": attrs.dep(providers = [ConfigurationInfo], default = host_configuration.cpu),
         "os_configuration": attrs.dep(providers = [ConfigurationInfo], default = host_configuration.os),
         "use_windows_path_separators": attrs.bool(default = host_info().os.is_windows),
     },

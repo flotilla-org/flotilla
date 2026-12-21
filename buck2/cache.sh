@@ -12,9 +12,11 @@
 #       library) and the TEXT and FILE contents (the Rust toolchain pin, the
 #       image, the installed packages), which name what an action's key does
 #       not: a different salt misses instead of reusing another toolchain's output
-#   buck2/cache.sh start --dir DIR [--max-size GIB] [--salt TEXT]... [--salt-file FILE]...
+#   buck2/cache.sh start --dir DIR [--max-size GIB] [--upload-limit MIB] [--salt TEXT]... [--salt-file FILE]...
 #       start the server over DIR (default 10 GiB, least recently used evicted,
-#       port 9092 on 127.0.0.1) and write ~/.buckconfig.d/flotilla-action-cache
+#       port 9092 on 127.0.0.1) and write ~/.buckconfig.d/flotilla-action-cache;
+#       with --upload-limit, an action whose outputs pass MIB is not written
+#       (CI's cap is smaller than its test binaries; see buck2/README.md)
 #   buck2/cache.sh stop --dir DIR
 #       stop the server, flushing DIR, print what it holds, and remove the config
 #
@@ -34,11 +36,12 @@ tools="${BUCK2_CACHE_TOOLS:-$root/.tools/bin}"
 
 command=${1:-}
 shift || true
-dir="" max_size=10 port=9092 salts=()
+dir="" max_size=10 upload_limit="" port=9092 salts=()
 while (($#)); do
   case "$1" in
     --dir) dir=${2:?}; shift 2 ;;
     --max-size) max_size=${2:?}; shift 2 ;;
+    --upload-limit) upload_limit=${2:?}; shift 2 ;;
     --salt) salts+=("text:${2?}"); shift 2 ;;
     --salt-file) salts+=("file:${2:?}"); shift 2 ;;
     *) die "unknown argument $1" ;;
@@ -87,6 +90,7 @@ case "$command" in
   start)
     [[ -n $dir ]] || die "start needs --dir"
     [[ $max_size =~ ^[1-9][0-9]*$ ]] || die "--max-size takes whole GiB"
+    [[ -z $upload_limit || $upload_limit =~ ^[1-9][0-9]*$ ]] || die "--upload-limit takes whole MiB"
     mkdir -p "$dir"
     dir="$(cd "$dir" && pwd)"
     if [[ -f $dir/bazel-remote.pid ]] && kill -0 "$(cat "$dir/bazel-remote.pid")" 2>/dev/null; then
@@ -119,7 +123,8 @@ case "$command" in
       "default_allow_cache_upload = true" \
       "[flotilla]" \
       "action_cache = true" \
-      "cache_salt = $key" >"$config"
+      "cache_salt = $key" \
+      ${upload_limit:+"cache_upload_limit_mib = $upload_limit"} >"$config"
     echo "buck2/cache.sh: action cache over $dir ($(du -sh "$dir/cas" 2>/dev/null | cut -f1), at most ${max_size} GiB), salt $key"
     ;;
   stop)

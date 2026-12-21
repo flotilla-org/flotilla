@@ -290,7 +290,7 @@ jobs:
           key: ${{ steps.cache-key.outputs.prefix }}${{ github.run_id }}
           restore-keys: ${{ steps.cache-key.outputs.prefix }}
       - name: Start the action cache
-        run: buck2/cache.sh start --dir /mnt/buck2-action-cache --max-size 6 --salt "${{ steps.cache-key.outputs.salt }}"
+        run: buck2/cache.sh start --dir /mnt/buck2-action-cache --max-size 6 --upload-limit 24 --salt "${{ steps.cache-key.outputs.salt }}"
       # The merge base with main, or the commit a push follows: what a pull
       # request builds and tests is what the change between them can affect.
       - name: Select the targets and tests the change can affect
