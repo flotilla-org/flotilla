@@ -265,6 +265,58 @@ async fn a_set_held_at_different_homes_runs_nowhere() {
     assert_eq!(statuses(&invoked), [Status::Done]);
 }
 
+/// A verb run where the caller connects, as an artifact's put is.
+#[derive(Verb, Deserialize, Serialize)]
+#[verb(name = "convoy.peek", subject = "convoy", effect = "read", here)]
+struct Peek {}
+
+/// Refuses every caller on `AWAY`.
+struct NotAway;
+
+#[async_trait::async_trait]
+impl Policy for NotAway {
+    async fn allows(&self, _: &CommandCaller, _: &str, _: &flotilla_verbs::VerbDeclaration, subject: &Address) -> Result<(), String> {
+        if subject.as_str() == AWAY {
+            Err("not away".into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+// Behaviour: a verb declared to run where the caller connects runs at the daemon the caller
+// reached even when its subject is held at another home, where the caller's files and session
+// are not (#4967: a crew's artifact put on b5's smoke convoy, homed on another host, found no
+// crew session there). Its subject is still checked against the caller first. Any other verb
+// on that subject runs at the subject's home.
+#[tokio::test]
+async fn a_verb_run_here_is_not_passed_to_its_subjects_home() {
+    let mut registry = VerbRegistry::new();
+    registry.register(echo::<Peek>()).unwrap();
+    registry.register(echo::<Tag>()).unwrap();
+    registry
+        .present([
+            Presentation { picks: Picks::Each, ..Presentation::new("convoy.peek") },
+            Presentation { picks: Picks::Each, ..Presentation::new("convoy.tag") },
+        ])
+        .unwrap();
+    let catalog = Catalog::new(registry, &Rows);
+    let verbs = Verbs { catalog, subjects: Arc::new(RowsAndAway), policy: Arc::new(AllowAll), homes: Arc::new(Running) };
+
+    let here = call(&verbs, "convoy.peek", &[AWAY], json!({})).await.unwrap();
+    assert_eq!(statuses(&here), [Status::Done]);
+    assert_eq!(here.outcomes[0].result, Some(json!({"subjects": [AWAY], "params": {}})), "run here, by this daemon's handler");
+
+    let there = call(&verbs, "convoy.tag", &[AWAY], json!({"count": 1})).await.unwrap();
+    assert_eq!(statuses(&there), [Status::Done]);
+    assert_eq!(there.outcomes[0].result, None, "run at its home, which answers with nothing");
+
+    let Verbs { catalog, .. } = verbs;
+    let refusing = Verbs { catalog, subjects: Arc::new(RowsAndAway), policy: Arc::new(NotAway), homes: Arc::new(Running) };
+    let refused = call(&refusing, "convoy.peek", &[AWAY], json!({})).await;
+    assert!(matches!(refused, Err(Refusal::Unauthorized { ref subject, .. }) if subject == AWAY), "{refused:?}");
+}
+
 /// Refuses every caller on `OTHER`.
 struct NotOther;
 

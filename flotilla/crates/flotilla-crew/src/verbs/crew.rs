@@ -235,7 +235,7 @@ impl SeatCommand for Handoff {
 
 /// Puts a file where the calling crew runs as an artifact of its convoy, read through its vessel.
 #[derive(Verb, serde::Deserialize)]
-#[verb(name = "artifact.put", subject = "convoy", effect = "write", result = "artifact", crew(own))]
+#[verb(name = "artifact.put", subject = "convoy", effect = "write", result = "artifact", crew(own), here)]
 struct PutArtifact {
     kind: String,
     /// What the artifact is about; a decision ledger is about its convoy.
@@ -262,7 +262,7 @@ impl SeatCommand for PutArtifact {
 
 /// The calling crew's convoy's artifacts.
 #[derive(Verb, serde::Deserialize)]
-#[verb(name = "convoy.artifacts", subject = "convoy", effect = "read", idempotent, crew(own))]
+#[verb(name = "convoy.artifacts", subject = "convoy", effect = "read", idempotent, crew(own), here)]
 struct Artifacts {
     kind: Option<String>,
     about: Option<String>,

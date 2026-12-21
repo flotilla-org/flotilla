@@ -235,6 +235,20 @@ impl Verbs {
                         outcomes.insert(subject, *outcome);
                     }
                 },
+                // A verb run where the caller connects (an artifact's, reading the crew's file and
+                // session here) is not passed to the subject's home: only the record it names is
+                // read from the subject, already checked against the caller.
+                Held::At(_) if arrival == Arrival::Client && entry.declaration.here => match named(namespace, address) {
+                    Some(row) => match check(entry, address, row) {
+                        Ok(subject) => ready.push(subject),
+                        Err(outcome) => {
+                            outcomes.insert(subject, *outcome);
+                        }
+                    },
+                    None => {
+                        outcomes.insert(subject.clone(), Outcome::failed(subject, format!("`{address}` names no record")));
+                    }
+                },
                 Held::At(home) if arrival == Arrival::Client => away.entry(home).or_default().push(address.clone()),
                 Held::At(home) => {
                     let named = self.homes.name(&home).await;
@@ -310,6 +324,16 @@ impl Verbs {
             })
             .collect()
     }
+}
+
+/// The row of a subject held at another home, for a verb run here: the record it names and
+/// its namespace, which is all such a verb reads of it.
+fn named(namespace: &str, address: &Address) -> Option<Row> {
+    let record = flotilla_address::record_name(address)?;
+    Some(Row::from([
+        ("metadata.name".to_owned(), Value::String(record)),
+        ("metadata.namespace".to_owned(), Value::String(namespace.to_owned())),
+    ]))
 }
 
 /// The subject held here with its current row, once `when` holds of it.

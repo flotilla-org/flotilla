@@ -2404,6 +2404,7 @@ fn crew_verb(name: &'static str, subject: flotilla_address::Kind, grants: &[flot
         set: false,
         result: None,
         crew: grants.to_vec(),
+        here: false,
         params: Vec::new(),
     }
 }

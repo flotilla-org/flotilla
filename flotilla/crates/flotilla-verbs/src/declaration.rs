@@ -158,6 +158,11 @@ pub struct VerbDeclaration {
     pub result: Option<Kind>,
     /// The ways a crew caller may reach the verb's subjects; empty for a verb only the user runs.
     pub crew: Vec<CrewGrant>,
+    /// Whether the verb runs at the daemon the caller reached, wherever its subject is homed,
+    /// rather than at the subject's home: it reads what lies where the caller runs, such as an
+    /// artifact's file and the calling crew's session (#4967). The route still checks the
+    /// subject against the caller first.
+    pub here: bool,
     pub params: Vec<ParamDeclaration>,
 }
 
