@@ -668,6 +668,8 @@ mod tests {
 
     fn convoy_spec() -> ConvoySpec {
         ConvoySpec {
+            started_by: None,
+            title: None,
             continuation: None,
             subjects: Vec::new(),
             role: String::new(),

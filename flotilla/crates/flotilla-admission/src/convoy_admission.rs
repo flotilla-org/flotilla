@@ -36,7 +36,7 @@ use flotilla_resources::address::{record_name, remote_change_request_address};
 use flotilla_resources::checkout_path::checkout_path;
 use flotilla_resources::convoy::engine::{split_launch, standing_name, EngineConvoyPath};
 use flotilla_resources::convoy::reconcile::{admitted_snapshot, SnapshotRefusal};
-use flotilla_resources::convoy_address::{convoy_address, convoy_record_name};
+use flotilla_resources::convoy_address::{convoy_address, convoy_invocation_record_name, convoy_record_name};
 use flotilla_resources::discovered_checkouts::DiscoveredCheckouts;
 use flotilla_resources::ReadResourceList;
 use flotilla_resources::{
@@ -144,6 +144,11 @@ pub struct ConvoyAdmission {
     fulfilment_decider: Arc<dyn FulfilmentDecider>,
     /// The engine's convoys, which admission reserves and creates launches on.
     convoys: EngineConvoyPath,
+    /// One lock per invocation id a start is keyed by, held across its admission, so repeats of
+    /// one invocation on this home are admitted one after another and the later finds the
+    /// earlier's launch (#4968).
+    #[builder(default)]
+    invocations: std::sync::Mutex<HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
 }
 
 /// Decisions use one explicit inventory per participating kind. Runtime
@@ -641,6 +646,21 @@ impl ConvoyAdmission {
         intent: &flotilla_protocol::ConvoyStartIntent,
         dispatching_principal_ref: &PrincipalRef,
     ) -> Result<(String, String, Option<ConvoyNaming>, Vec<String>), String> {
+        // A start keyed by an invocation reserves under a name the invocation fixes, and a repeat
+        // answers with the launch the first admitted, admitting nothing (#4968).
+        let keyed = match intent.invocation.as_deref().filter(|invocation| !invocation.is_empty()) {
+            Some(invocation) => {
+                let launch_of = convoy_invocation_record_name(namespace, &intent.project_ref, invocation);
+                Some((self.invocation_lock(&launch_of).lock_owned().await, launch_of))
+            }
+            None => None,
+        };
+        if let Some((_, launch_of)) = &keyed {
+            if let Some(existing) = self.invoked_launch(namespace, launch_of).await? {
+                let address = convoy_address(&existing.spec.role, &existing.spec.project_ref);
+                return Ok((existing.metadata.name, address, None, Vec::new()));
+            }
+        }
         let mut admission = self.prepare_convoy_admission(namespace, intent, dispatching_principal_ref).await?;
         let inventory = convoy_admission_inventory(
             &*self.kinds.convoys,
@@ -650,7 +670,8 @@ impl ConvoyAdmission {
             self.prepared_brief_query(namespace, &admission).await?,
         )
         .await?;
-        admission.name = self.reserve_launch(&convoy_record_name()).await?;
+        let launch_of = keyed.as_ref().map_or_else(convoy_record_name, |(_, launch_of)| launch_of.clone());
+        admission.name = self.reserve_launch(&launch_of).await?;
         let bindings = self
             .choose_account_bindings(
                 namespace,
@@ -718,6 +739,21 @@ impl ConvoyAdmission {
         name: &str,
         bundle: ConvoySnapshotBundle<'_>,
     ) -> Result<(), String> {
+        self.write_launch(namespace, name, bundle, LaunchCommit::Admit).await.map(|_| ())
+    }
+
+    /// Writes what admission froze for launch `name` (its briefs, workflow and placement
+    /// snapshots, image builds) and commits it as `commit` says: admitted as a reserved launch, or
+    /// a standing convoy's crew relaunched in place under its configuration (#4957), which returns
+    /// the crew launches it started. The snapshots of a launch never admitted are released; a
+    /// refused relaunch leaves its convoy's as they were.
+    async fn write_launch(
+        &self,
+        namespace: &str,
+        name: &str,
+        bundle: ConvoySnapshotBundle<'_>,
+        commit: LaunchCommit<'_>,
+    ) -> Result<Vec<String>, String> {
         let ConvoySnapshotBundle {
             spec,
             workflow,
@@ -754,7 +790,16 @@ impl ConvoyAdmission {
             }
             let created = crate::image_build::demand_planned_builds(Arc::clone(&self.lifecycle_reads), image_builds).await?;
             let seed = ConvoyStatus { placement_decision, naming, ensure_admission: ensure.cloned(), ..ConvoyStatus::default() };
-            let result = self.admit_launch(namespace, name, spec, workflow, seed, annotations).await;
+            let convoy = self.launch_object(namespace, name, spec, workflow, seed, annotations)?;
+            let result = match commit {
+                LaunchCommit::Admit => self.convoys.admit_reserved(&convoy).await.map(|()| Vec::new()),
+                LaunchCommit::Relaunch { reason } => {
+                    let works: Vec<String> = workflow.vessels.iter().map(|vessel| vessel.name.clone()).collect();
+                    self.convoys
+                        .relaunch(&convoy, &works, flotilla_resources::convoy::engine::RelaunchCause::Roll, reason, Some(&convoy))
+                        .await
+                }
+            };
             if result.is_err() {
                 crate::image_build::withdraw_demanded_builds(Arc::clone(&self.lifecycle_reads), &created).await;
             }
@@ -762,8 +807,8 @@ impl ConvoyAdmission {
         }
         .await;
         // The snapshots written for a launch never admitted are its to release: no convoy's
-        // teardown will.
-        if let Err(error) = &result {
+        // teardown will. A relaunched convoy's teardown releases its own.
+        if let (Err(error), LaunchCommit::Admit) = (&result, commit) {
             let collector = flotilla_store::PreparedSnapshotGarbageCollector::new(
                 Arc::clone(&self.kinds.convoys),
                 Arc::clone(&self.kinds.workflow_templates),
@@ -779,14 +824,37 @@ impl ConvoyAdmission {
 
     /// Reserves the next launch of `launch_of` on the engine. The launch's name keys everything
     /// admission writes for it; a reservation never admitted is a gap in the launch numbers.
+    /// The lock serializing starts keyed by `launch_of`'s invocation on this home.
+    fn invocation_lock(&self, launch_of: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.invocations.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        if let Some(lock) = locks.get(launch_of).and_then(std::sync::Weak::upgrade) {
+            return lock;
+        }
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        locks.insert(launch_of.to_owned(), Arc::downgrade(&lock));
+        lock
+    }
+
+    /// The launch of `launch_of` this home admitted, if any: a repeat of an invocation's start.
+    /// A launch reserved by an attempt that was then refused was never created, so it is no
+    /// answer, and the repeat admits afresh.
+    async fn invoked_launch(&self, namespace: &str, launch_of: &str) -> Result<Option<ResourceObject<ResourceConvoy>>, String> {
+        let launches = self.kinds.convoys.local(namespace).await.map_err(|error| error.to_string())?;
+        Ok(launches
+            .into_iter()
+            .filter(|convoy| split_launch(&convoy.metadata.name).is_some_and(|(of, _)| of == launch_of))
+            .min_by_key(|convoy| convoy.spec.generation))
+    }
+
     pub async fn reserve_launch(&self, launch_of: &str) -> Result<String, String> {
         self.convoys.reserve(launch_of).await
     }
 
-    /// Admits reserved launch `name` on the engine as admission froze it: `spec` at the launch's
-    /// number, the workflow snapshot frozen from `workflow`, the status `seed` and the
-    /// `annotations` naming what admission wrote for it. Nothing else is written for the launch.
-    async fn admit_launch(
+    /// Launch `name` as admission froze it: `spec` at the launch's number, the workflow snapshot
+    /// frozen from `workflow`, the status `seed` and the `annotations` naming what admission wrote
+    /// for it. Nothing else is written for the launch.
+    fn launch_object(
         &self,
         namespace: &str,
         name: &str,
@@ -794,7 +862,7 @@ impl ConvoyAdmission {
         workflow: &WorkflowTemplateSpec,
         seed: ConvoyStatus,
         annotations: BTreeMap<String, String>,
-    ) -> Result<(), String> {
+    ) -> Result<ResourceObject<flotilla_resources::Convoy>, String> {
         let (_, generation) = split_launch(name).ok_or_else(|| format!("`{name}` names no reserved launch"))?;
         let workflow_snapshot = admitted_snapshot(name, namespace, spec, workflow).map_err(|refusal| match refusal {
             SnapshotRefusal::Invalid(errors) => format!("workflow `{}` is invalid: {errors:?}", spec.workflow_ref),
@@ -822,7 +890,7 @@ impl ConvoyAdmission {
             spec,
             status: Some(ConvoyStatus { workflow_snapshot: Some(workflow_snapshot), ..seed }),
         };
-        self.convoys.admit_reserved(&convoy).await
+        Ok(convoy)
     }
 
     async fn prepared_brief_query(&self, namespace: &str, admission: &PreparedConvoyAdmission) -> Result<Option<StoreQuery>, String> {
@@ -1273,6 +1341,64 @@ impl ConvoyAdmission {
         self.accounts.open(namespace, bindings).await?;
         Ok(admission.name)
     }
+
+    /// Rolls standing convoy `convoy` onto `admission`, prepared from its ensure's configuration
+    /// now (#4957): what admission freezes is written under the convoy's own name, and its crew is
+    /// relaunched in place under it, for the `changes` listed. Returns the crew launches started.
+    pub async fn roll_ensured_convoy(
+        &self,
+        namespace: &str,
+        ensure: &ResourceObject<ConvoyEnsure>,
+        convoy: &str,
+        mut admission: PreparedConvoyAdmission,
+        annotations: BTreeMap<String, String>,
+        changes: &str,
+    ) -> Result<Vec<String>, String> {
+        let inventory = convoy_admission_inventory(
+            &*self.kinds.convoys,
+            namespace,
+            &admission.spec,
+            Some(&ensure.metadata.name),
+            self.prepared_brief_query(namespace, &admission).await?,
+        )
+        .await?;
+        admission.name = convoy.to_owned();
+        let bindings = self
+            .choose_account_bindings(
+                namespace,
+                &admission.name,
+                &admission.spec,
+                &admission.workflow,
+                AdmittedPlacements {
+                    vessels: &admission.vessel_placements,
+                    convoy: admission.placement_kind.as_ref().zip(admission.placement_decision.as_ref()),
+                },
+                &[],
+            )
+            .await?;
+        let launches = self
+            .write_launch(
+                namespace,
+                &admission.name,
+                ConvoySnapshotBundle {
+                    evidence: BriefEvidence { definitions: &admission.evidence, convoys: &inventory },
+                    spec: &admission.spec,
+                    workflow: &admission.workflow,
+                    placement: admission.placement_kind.as_ref(),
+                    placement_decision: admission.placement_decision.clone(),
+                    vessel_placements: Some(&admission.vessel_placements),
+                    image_builds: &admission.image_builds,
+                    adopted_checkout: None,
+                    naming: admission.naming.clone(),
+                    ensure: Some(&ensure.spec),
+                    provenance: annotations,
+                },
+                LaunchCommit::Relaunch { reason: changes },
+            )
+            .await?;
+        self.accounts.open(namespace, bindings).await?;
+        Ok(launches)
+    }
 }
 
 impl ConvoyAdmission {
@@ -1306,6 +1432,8 @@ impl ConvoyAdmission {
             Err(message) => return CommandValue::Error { message },
         };
         let spec = ConvoySpec {
+            started_by: None,
+            title: None,
             continuation: None,
             workflow_ref: workflow_ref.to_string(),
             role: role.to_string(),
@@ -3272,6 +3400,8 @@ impl AdmissionReadContext<'_> {
             None => None,
         };
         let spec = ConvoySpec {
+            title: intent.title.clone().filter(|title| !title.trim().is_empty()),
+            started_by: intent.started_by.clone(),
             continuation,
             workflow_ref,
             role,
@@ -3816,6 +3946,15 @@ struct BriefEvidence<'a> {
 enum BriefReadSource<'a> {
     Load,
     Prepared(BriefEvidence<'a>),
+}
+
+/// How [`ConvoyAdmission::write_launch`] commits what admission froze.
+#[derive(Clone, Copy)]
+enum LaunchCommit<'a> {
+    /// Admitted as its reserved launch.
+    Admit,
+    /// A standing convoy's roll: its crew relaunched in place under it, for what changed.
+    Relaunch { reason: &'a str },
 }
 
 struct ConvoySnapshotBundle<'a> {

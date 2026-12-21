@@ -39,6 +39,8 @@ pub enum ConvoyVerb {
     Link(ConvoyLinkArgs),
     /// Unlink a discovered subject and suppress automatic rediscovery
     Unlink(ConvoyUnlinkArgs),
+    /// Give a convoy a title, or an empty one to remove it; its name and address never change
+    Rename(ConvoyRenameArgs),
     /// Abandon a convoy; its teardown archives any work its checkouts hold
     Abandon(ConvoyAbandonArgs),
     /// Close a crew's account binding and open a new one; its harness restarts on it and continues its conversation
@@ -61,6 +63,12 @@ pub struct ConvoyExplainArgs {
 pub struct ConvoyLinkArgs {
     pub name: String,
     pub reference: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, clap::Args)]
+pub struct ConvoyRenameArgs {
+    pub name: String,
+    pub title: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, clap::Args)]
@@ -189,6 +197,10 @@ pub struct ConvoyStartArgs {
     /// dispatch weights' default applies without it
     #[arg(long = "surface", value_parser = ["cli", "agent-view", "any"])]
     pub surface: Option<String>,
+    /// What people call the convoy; `convoy rename` changes it later. The name and address
+    /// never change
+    #[arg(long)]
+    pub title: Option<String>,
     /// Create the convoy without attaching the caller to its first crew session
     #[arg(long, conflicts_with = "attach")]
     pub no_attach: bool,
@@ -395,6 +407,16 @@ impl ConvoyNoun {
                 repo: RepoContext::None,
                 host: HostResolution::Local,
             }),
+            ConvoyVerb::Rename(ConvoyRenameArgs { name, title }) => Ok(Resolved::NeedsContext {
+                command: Command {
+                    node_id: None,
+                    provisioning_target: None,
+                    context_repo: None,
+                    action: CommandAction::ConvoyRename { namespace: None, name, title },
+                },
+                repo: RepoContext::None,
+                host: HostResolution::Local,
+            }),
             ConvoyVerb::Unlink(ConvoyUnlinkArgs { name, reference }) => Ok(Resolved::NeedsContext {
                 command: Command {
                     node_id: None,
@@ -480,6 +502,7 @@ impl ConvoyNoun {
                     skills,
                     features,
                     surface,
+                    title,
                     no_attach,
                     attach,
                 } = *args;
@@ -544,6 +567,9 @@ impl ConvoyNoun {
                                 account_pins,
                                 features,
                                 surface,
+                                invocation: None,
+                                title,
+                                started_by: None,
                             }),
                         },
                     },
@@ -569,6 +595,8 @@ impl ConvoyNoun {
                             context_repo: None,
                             action: CommandAction::ConvoyStart {
                                 intent: Box::new(ConvoyStartIntent {
+                                    started_by: None,
+                                    title: None,
                                     continuation: None,
                                     standing_role: None,
                                     namespace: None,
@@ -591,6 +619,7 @@ impl ConvoyNoun {
                                     account_pins: Vec::new(),
                                     features: Vec::new(),
                                     surface: None,
+                                    invocation: None,
                                 }),
                             },
                         },
@@ -662,6 +691,9 @@ impl std::fmt::Display for ConvoyNoun {
             ConvoyVerb::Unlink(ConvoyUnlinkArgs { name, reference }) => {
                 write!(f, " unlink {} {}", quote_value(name), quote_value(reference))?;
             }
+            ConvoyVerb::Rename(ConvoyRenameArgs { name, title }) => {
+                write!(f, " rename {} {}", quote_value(name), quote_value(title))?;
+            }
             ConvoyVerb::Abandon(ConvoyAbandonArgs { name, reason }) => {
                 write!(f, " abandon {} --reason {}", quote_value(name), quote_value(reason))?;
             }
@@ -713,10 +745,14 @@ impl std::fmt::Display for ConvoyNoun {
                     skills,
                     features,
                     surface,
+                    title,
                     no_attach,
                     attach,
                 } = args.as_ref();
                 write!(f, " start --project {}", quote_value(project))?;
+                if let Some(title) = title {
+                    write!(f, " --title {}", quote_value(title))?;
+                }
                 if let Some(branch) = continue_branch {
                     write!(f, " --continue-branch {}", quote_value(branch))?;
                 }
@@ -892,6 +928,20 @@ mod tests {
             RepoContext::None,
             HostResolution::Local,
         );
+    }
+
+    #[test]
+    fn convoy_rename_resolves_and_round_trips() {
+        let rename = parse(&["convoy", "rename", "work#3", "Title with spaces"]).resolve().expect("rename command");
+        crate::test_utils::assert_needs_context(
+            rename,
+            CommandAction::ConvoyRename { namespace: None, name: "work#3".into(), title: "Title with spaces".into() },
+            RepoContext::None,
+            HostResolution::Local,
+        );
+        assert_round_trip::<ConvoyNoun>(&["convoy", "rename", "work#3", "Title with spaces"]);
+        assert_round_trip::<ConvoyNoun>(&["convoy", "rename", "work#3", ""]);
+        assert_round_trip::<ConvoyNoun>(&["convoy", "start", "--project", "flotilla", "--title", "A title"]);
     }
 
     #[test]
@@ -1258,6 +1308,8 @@ mod tests {
             resolved,
             CommandAction::ConvoyStart {
                 intent: Box::new(ConvoyStartIntent {
+                    started_by: None,
+                    title: None,
                     continuation: None,
                     standing_role: None,
                     namespace: None,
@@ -1283,6 +1335,7 @@ mod tests {
                     account_pins: Vec::new(),
                     features: Vec::new(),
                     surface: None,
+                    invocation: None,
                 }),
             },
             RepoContext::None,
@@ -1300,6 +1353,8 @@ mod tests {
             resolved,
             CommandAction::ConvoyStart {
                 intent: Box::new(ConvoyStartIntent {
+                    started_by: None,
+                    title: None,
                     continuation: None,
                     standing_role: None,
                     namespace: None,
@@ -1322,6 +1377,7 @@ mod tests {
                     account_pins: Vec::new(),
                     features: Vec::new(),
                     surface: None,
+                    invocation: None,
                 }),
             },
             RepoContext::None,
@@ -1337,6 +1393,8 @@ mod tests {
             resolved,
             CommandAction::ConvoyStart {
                 intent: Box::new(ConvoyStartIntent {
+                    started_by: None,
+                    title: None,
                     continuation: None,
                     standing_role: None,
                     namespace: None,
@@ -1359,6 +1417,7 @@ mod tests {
                     account_pins: Vec::new(),
                     features: Vec::new(),
                     surface: None,
+                    invocation: None,
                 }),
             },
             RepoContext::None,
@@ -1383,6 +1442,8 @@ mod tests {
             resolved,
             CommandAction::ConvoyStart {
                 intent: Box::new(ConvoyStartIntent {
+                    started_by: None,
+                    title: None,
                     continuation: None,
                     standing_role: None,
                     namespace: None,
@@ -1405,6 +1466,7 @@ mod tests {
                     account_pins: Vec::new(),
                     features: Vec::new(),
                     surface: None,
+                    invocation: None,
                 }),
             },
             RepoContext::None,
@@ -1474,6 +1536,8 @@ mod tests {
             command.action,
             CommandAction::ConvoyStart {
                 intent: Box::new(ConvoyStartIntent {
+                    started_by: None,
+                    title: None,
                     continuation: None,
                     standing_role: None,
                     namespace: None,
@@ -1496,6 +1560,7 @@ mod tests {
                     account_pins: Vec::new(),
                     features: Vec::new(),
                     surface: None,
+                    invocation: None,
                 }),
             }
         );

@@ -537,7 +537,13 @@ async fn a_missing_fleet_designation_waits_and_delivery_resumes_when_it_arrives(
     tokio::time::sleep(Duration::from_secs(1)).await;
     let conditions = host_conditions(&fleet).await;
     assert!(conditions.iter().all(|c| !c.condition_type.starts_with("Controller/")), "no controller exhausted its budget: {conditions:?}");
-    let designation = FleetDesignationSpec { fleet: Some("lab".into()), project: "fleet".into(), image_cache: None };
+    let designation = FleetDesignationSpec {
+        fleet: Some("lab".into()),
+        project: "fleet".into(),
+        image_cache: None,
+        homes: Vec::new(),
+        people: Vec::new(),
+    };
     fleet.apply::<FleetDesignation>(FLEET_DESIGNATION_NAME, designation).await;
     fleet.wait("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
     fleet
@@ -638,6 +644,67 @@ async fn an_operator_resumes_and_abandons_convoys_through_their_verbs() {
     fleet.wait("Abandoned", in_phase(&abandoned, ConvoyPhase::Abandoned)).await;
 }
 
+/// The convoys of the `task` workflow the fleet holds.
+async fn task_convoys(fleet: &TestDaemon) -> Vec<ResourceObject<Convoy>> {
+    fleet.list::<Convoy>().await.into_iter().filter(|convoy| convoy.spec.workflow_ref == flotilla_resources::TASK_WORKFLOW).collect()
+}
+
+// Behaviour (#4968): a start through `convoy.start` with only a brief (and the fleet's one harness) admits a `task` convoy, whose
+// one worker owes one report and no PR; the convoy lands once the worker submits the Markdown report
+// it put. The same invocation sent again answers with the same convoy and admits no second one.
+#[tokio::test(start_paused = true)]
+async fn a_start_with_only_a_brief_lands_its_task_on_the_report() {
+    let fleet = TestDaemon::builder().start().await;
+    let directory = tempfile::Builder::new().prefix("fv-").tempdir_in("/tmp").expect("socket directory");
+    let socket = directory.path().join("flotilla.sock");
+    let _serving = fleet.serve_socket(&socket);
+    let project = format!("project:{}", catalog::FLEET_PROJECT);
+    // The brief and the agent alone: the dummy fleet runs only its dummy harness, which a real
+    // start draws from the dispatch weights.
+    let params = serde_json::json!({
+        "brief": format!("Find where X is decided; report file:line.\n{SCRIPT_LINE_PREFIX} reporter"),
+        "agent": flotilla_dummy_fleet::DUMMY_AGENT_ADAPTER,
+        "placement": DUMMY_FULFILMENT_KIND,
+    });
+    let start = || flotilla_daemon_testkit::front_door::invoke_verb_as(&socket, "convoy.start", &project, params.clone(), "start-1");
+    let (status, answer) = start().await;
+    assert_eq!((status, &answer["outcomes"][0]["status"]), (200, &serde_json::json!("done")), "convoy.start: {answer}");
+    let address = answer["outcomes"][0]["result"]["convoy"].as_str().expect("the convoy's address").to_owned();
+    assert!(address.starts_with(&format!("{project}/convoy:")), "{address}");
+    let [convoy] = task_convoys(&fleet).await.try_into().expect("one task convoy");
+    let landed = fleet.wait("Landed", in_phase(&convoy.metadata.name, ConvoyPhase::Landed)).await;
+    let promises = promises(&fleet, &landed.metadata.name, "work", "worker").await;
+    let kinds: Vec<_> = promises.iter().map(|promise| (promise.kind, promise.state)).collect();
+    assert_eq!(kinds, [(flotilla_resources::promises::PromiseKind::Report, flotilla_resources::promises::PromiseState::Kept)]);
+    assert_eq!(fleet.counts().change_requests_opened, 0, "a task opens no PR");
+
+    let (status, again) = start().await;
+    assert_eq!((status, &again["outcomes"][0]["status"]), (200, &serde_json::json!("done")), "convoy.start again: {again}");
+    assert_eq!(again["outcomes"][0]["result"]["convoy"].as_str(), Some(address.as_str()), "the same convoy answers");
+    assert_eq!(task_convoys(&fleet).await.len(), 1, "a repeated invocation admits no second convoy");
+}
+
+// Behaviour (#4968): a start needing what no candidate offers is refused, the refusal naming the
+// need, and no convoy is left queued for it.
+#[tokio::test(start_paused = true)]
+async fn a_start_needing_what_no_candidate_offers_is_refused_with_its_reason() {
+    let fleet = TestDaemon::builder().start().await;
+    let directory = tempfile::Builder::new().prefix("fv-").tempdir_in("/tmp").expect("socket directory");
+    let socket = directory.path().join("flotilla.sock");
+    let _serving = fleet.serve_socket(&socket);
+    let project = format!("project:{}", catalog::FLEET_PROJECT);
+    let params = serde_json::json!({
+        "brief": "Train the model.",
+        "agent": flotilla_dummy_fleet::DUMMY_AGENT_ADAPTER,
+        "needs": "hardware:gpu",
+    });
+    let (status, answer) = flotilla_daemon_testkit::front_door::invoke_verb(&socket, "convoy.start", &project, params).await;
+    assert_eq!((status, &answer["outcomes"][0]["status"]), (200, &serde_json::json!("refused")), "convoy.start: {answer}");
+    let reason = answer["outcomes"][0]["reason"].as_str().unwrap_or_default();
+    assert!(reason.contains("gpu"), "the refusal names the need: {answer}");
+    assert!(task_convoys(&fleet).await.is_empty(), "nothing is queued for the refused start");
+}
+
 // Behaviour: a resume names its message from the caller's invocation, so the same
 // invocation sent again, before or after a restart, finds the message it sent: the crew receives
 // one turn from it, and each send answers without error.
@@ -667,8 +734,8 @@ async fn a_repeated_resume_invocation_delivers_one_message() {
     assert_eq!(fleet.counts().turns_received, turns + 1, "the invocation's one turn reached the crew");
 }
 
-// A standing Ensure binds an admitted convoy. Abandoning that convoy must let
-// the same Ensure admit a fresh generation.
+// Behaviour (#4957): a standing role keeps its one convoy until a person abandons it; then the
+// role admits a new convoy under a new name, and the abandoned one stays ended.
 #[tokio::test(start_paused = true)]
 async fn a_standing_ensure_readmits_after_abandon() {
     use flotilla_resources::ConvoyEnsure;
@@ -730,14 +797,17 @@ async fn a_standing_ensure_readmits_after_abandon() {
         .metadata
         .name;
     fleet.wait("the next generation admitted", convoy(&second, open)).await;
+    let ended = fleet.get::<Convoy>(&first).await.expect("the abandoned convoy");
+    assert_eq!(ended.status.map(|status| status.phase), Some(ConvoyPhase::Abandoned), "the abandoned convoy stays ended");
+    assert_eq!(generations_of(&fleet, "engine-standing").await.len(), 2, "one new admission, beside the abandoned convoy");
 }
 
-// Behaviour (#4851 O6): rolling a standing role admits its next generation on the same branch
-// while the old generation's worktree of it is still being removed. Git keeps one worktree per
-// branch (as the dummy VCS does), so the new checkout waits for the old one's removal: no
-// generation fails, and the next one runs.
+// Behaviour (#4851 O6, #4957): rolling a standing role relaunches its crew in the same convoy on
+// the same branch. The convoy keeps its checkout of the branch (Git keeps one worktree per branch,
+// as the dummy VCS does), so the relaunched vessel is served by it: nothing fails, no second convoy
+// is admitted, and the crew's next launch runs.
 #[tokio::test(start_paused = true)]
-async fn rolling_a_standing_role_waits_for_the_old_generations_worktree_and_fails_no_generation() {
+async fn rolling_a_standing_role_relaunches_its_crew_in_the_same_convoy() {
     use flotilla_resources::{ConvoyEnsure, Project, ProjectRepositorySpec};
 
     let fleet = TestDaemon::builder().start().await;
@@ -776,39 +846,41 @@ async fn rolling_a_standing_role_waits_for_the_old_generations_worktree_and_fail
         }
     };
     declare("rolled-workflow").await;
-    let first = fleet.wait("the first generation", |convoy: &ResourceObject<Convoy>| ensured_from(convoy, "rolled-governor")).await;
+    let first = fleet.wait("the role's convoy", |convoy: &ResourceObject<Convoy>| ensured_from(convoy, "rolled-governor")).await;
     let first = first.metadata.name;
-    fleet.wait("the first generation Active", in_phase(&first, ConvoyPhase::Active)).await;
+    fleet.wait("the convoy Active", in_phase(&first, ConvoyPhase::Active)).await;
+    let ready = |vessel: &ResourceObject<flotilla_resources::Vessel>| {
+        vessel.spec.convoy_ref == first
+            && vessel.status.as_ref().is_some_and(|status| status.phase == flotilla_resources::VesselPhase::Ready)
+    };
+    let launched = fleet.wait("the crew's vessel ready", ready).await.metadata.name;
 
     declare("rolled-workflow-next").await;
     let rolled = fleet.execute(CommandAction::ConvoyEnsureRoll { namespace: NAMESPACE.into(), name: "rolled-governor".into() }).await;
-    assert!(!matches!(rolled, CommandValue::Error { .. }), "{rolled:?}");
-    let second = fleet
-        .wait("the rolled generation", |next: &ResourceObject<Convoy>| ensured_from(next, "rolled-governor") && next.metadata.name != first)
-        .await
-        .metadata
-        .name;
-    fleet.wait("the rolled generation Active", in_phase(&second, ConvoyPhase::Active)).await;
-    let generation = second.split_once('#').map_or(second.as_str(), |(_, n)| n).to_owned();
+    let CommandValue::ResourceReconciled { message, .. } = &rolled else { panic!("a roll: {rolled:?}") };
+    assert!(message.starts_with(&format!("ConvoyEnsure/rolled-governor relaunched convoy {first} in place as launch ")), "{message}");
+    assert!(message.contains("#2: "), "the crew's second launch, with what changed: {message}");
+    finish_roll(&fleet, &first, &launched).await;
+}
+
+/// Waits for standing convoy `first`'s rolled crew to run in it on a vessel launched in place of
+/// `launched`, and checks no other convoy was admitted and nothing failed.
+async fn finish_roll(fleet: &TestDaemon, first: &str, launched: &str) {
+    let explain = CommandAction::QueryExplainConvoy { namespace: Some(NAMESPACE.into()), name: first.to_owned() };
+    let CommandValue::ConvoyExplanation(explained) = fleet.execute(explain).await else { panic!("an explanation") };
+    let why: Vec<&str> = explained.launches.iter().map(|launch| launch.why.as_str()).collect();
+    assert_eq!(why, ["admitted", "roll"], "{:?}", explained.launches);
     fleet
-        .wait("the rolled generation's checkout settled", |checkout: &ResourceObject<flotilla_resources::Checkout>| {
-            checkout.metadata.name.contains(&format!("#{generation}-"))
-                && checkout.status.as_ref().is_some_and(|status| status.phase != flotilla_resources::CheckoutPhase::Pending)
+        .wait("the rolled crew's vessel ready", |vessel: &ResourceObject<flotilla_resources::Vessel>| {
+            vessel.spec.convoy_ref == first
+                && vessel.metadata.name != launched
+                && vessel.status.as_ref().is_some_and(|status| status.phase == flotilla_resources::VesselPhase::Ready)
         })
         .await;
-    let generations = generations_of(&fleet, "rolled-governor").await;
-    let failed = generations
-        .iter()
-        .filter(|convoy| convoy.status.as_ref().is_some_and(|status| status.phase == ConvoyPhase::Failed))
-        .map(|convoy| (convoy.metadata.name.clone(), convoy.status.as_ref().and_then(|status| status.message.clone())))
-        .collect::<Vec<_>>();
-    assert!(failed.is_empty(), "no generation fails on its checkout: {failed:?}");
-    assert_eq!(
-        generations.len(),
-        2,
-        "the roll admits one generation: {:?}",
-        generations.iter().map(|g| &g.metadata.name).collect::<Vec<_>>()
-    );
+    let convoys = generations_of(fleet, "rolled-governor").await;
+    assert_eq!(convoys.iter().map(|convoy| convoy.metadata.name.as_str()).collect::<Vec<_>>(), [first], "the roll keeps the one convoy");
+    let status = convoys[0].status.as_ref().expect("status");
+    assert_eq!(status.phase, ConvoyPhase::Active, "{:?}", status.message);
 }
 
 // Behaviour (#4818): a role is unique only within its project, while a repository may be a member
@@ -1482,12 +1554,13 @@ async fn acted_on_each_turn_once(fleet: &TestDaemon, name: &str) {
     assert_eq!(kept.len(), 1, "one change-request promise: {kept:?}");
 }
 
-// Behaviour (#3824 layer 8b): a standing convoy whose
-// generation fails three times is held, and the hold is an attention from the standing
-// role in its project's operator inbox. The person sees it in `message inbox`;
-// acknowledging it releases the hold, and the next generation is admitted.
+// Behaviour (#3824 layer 8b, #4957): a standing role keeps its one convoy. A crew launch whose
+// vessel fails is a strike; once its backoff passes the crew is relaunched in the same convoy, and
+// at the third strike the role is held, its convoy open with no crew running. The hold is an
+// attention from the standing role in its project's operator inbox; the person sees it in
+// `message inbox`, and acknowledging it resumes the crew in the same convoy.
 #[tokio::test(start_paused = true)]
-async fn acknowledging_a_standing_convoys_hold_admits_its_next_generation() {
+async fn a_failing_standing_crew_relaunches_in_its_convoy_until_held_and_resumes_on_acknowledgement() {
     use flotilla_charter::ops_entry::{
         MATERIALIZED_PROJECT_ANNOTATION, SOURCE_COMMIT_ANNOTATION, SOURCE_ENTRY_PATH_ANNOTATION, SOURCE_REPOSITORY_ANNOTATION,
     };
@@ -1533,13 +1606,15 @@ async fn acknowledging_a_standing_convoys_hold_admits_its_next_generation() {
         presents_as: None,
         agent_overrides: Vec::new(),
     };
-    // Each generation fails before provisioning, as the vendor refuses it: a strike. An operator's
-    // abandon would not be one (decision 78(3)).
+    // Each crew launch fails before provisioning, as the vendor refuses its vessel: a strike. An
+    // operator's abandon would not be one (decision 78(3)).
     fleet.vendor().refuse_provisioning(true);
     apply_annotated::<ConvoyEnsure>(&fleet, "quartermaster", &annotations, ensure).await;
 
-    let generations = || generations_of(&fleet, "quartermaster");
-    // Each ended generation waits out its backoff.
+    let convoys = || generations_of(&fleet, "quartermaster");
+    let convoy = fleet.wait("the role's convoy", |convoy: &ResourceObject<Convoy>| ensured_from(convoy, "quartermaster")).await;
+    let convoy = convoy.metadata.name;
+    // Each failed launch waits out its backoff, then relaunches in the convoy.
     let held = |set: &flotilla_protocol::ResultSet| {
         set.rows
             .as_standing_roles()
@@ -1547,8 +1622,16 @@ async fn acknowledging_a_standing_convoys_hold_admits_its_next_generation() {
             .flatten()
             .any(|row| row.resource.name == "quartermaster" && row.hold == Some(StandingRoleHold::RestartLimit))
     };
-    fleet.wait_query(flotilla_protocol::QueryId::StandingRoles { scope: None }, held).await;
-    assert_eq!(generations().await.len(), 3, "three failed generations, then the hold");
+    let set = fleet.wait_query(flotilla_protocol::QueryId::StandingRoles { scope: None }, held).await;
+    let role = set.rows.as_standing_roles().into_iter().flatten().find(|row| row.resource.name == "quartermaster").expect("the role");
+    assert_eq!((role.strikes, role.convoy_ref.as_deref()), (3, Some(convoy.as_str())), "three failed launches hold the role on its convoy");
+    let held_convoys = convoys().await;
+    assert_eq!(held_convoys.len(), 1, "the role keeps one convoy");
+    assert!(held_convoys[0].status.as_ref().is_some_and(|status| !status.phase.is_terminal()), "the held convoy stays open");
+    let explain = CommandAction::QueryExplainConvoy { namespace: Some(NAMESPACE.into()), name: convoy.clone() };
+    let CommandValue::ConvoyExplanation(explained) = fleet.execute(explain.clone()).await else { panic!("an explanation") };
+    let why: Vec<&str> = explained.launches.iter().map(|launch| launch.why.as_str()).collect();
+    assert_eq!(why, ["admitted", "failure", "failure"], "each failure before the hold relaunched the crew: {:?}", explained.launches);
 
     let inbox = CommandAction::PersonInbox { namespace: Some(NAMESPACE.into()) };
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
@@ -1566,18 +1649,34 @@ async fn acknowledging_a_standing_convoys_hold_admits_its_next_generation() {
     // The charter declares no role the person holds, so the hold is in their own inbox (#4720).
     assert_eq!(item.inbox, "fleet:lab/role:operator");
     assert_eq!(item.expects, "nothing");
-    // Past the backoff the next generation would have waited.
+    // Past the backoff the next launch would have waited.
     tokio::time::sleep(Duration::from_secs(10 * 60)).await;
-    assert_eq!(generations().await.len(), 3, "the hold holds until a person acknowledges it");
+    let CommandValue::ConvoyExplanation(explained) = fleet.execute(explain.clone()).await else { panic!("an explanation") };
+    assert_eq!(explained.launches.len(), 3, "the hold holds until a person acknowledges it");
 
     fleet.vendor().refuse_provisioning(false);
     let acknowledged =
         fleet.execute(CommandAction::PersonAcknowledge { namespace: Some(NAMESPACE.into()), message: item.message.clone() }).await;
     assert_eq!(acknowledged, CommandValue::Ok);
-    // Released, the role restarts after its ordinary backoff.
+    // Released, the crew relaunches in the same convoy and runs.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10 * 60);
+    loop {
+        let CommandValue::ConvoyExplanation(explained) = fleet.execute(explain.clone()).await else { panic!("an explanation") };
+        if explained.launches.last().is_some_and(|launch| launch.why == "relaunch") {
+            let resumed = &explained.launches.last().expect("the resume").launches;
+            assert!(resumed.len() == 1 && resumed[0].ends_with("#4"), "the crew's fourth launch: {resumed:?}");
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "the acknowledged hold never resumed the crew: {:?}", explained.launches);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
     fleet
-        .wait("the next generation", |next: &ResourceObject<Convoy>| ensured_from(next, "quartermaster") && next.spec.generation > 3)
+        .wait("the resumed crew running", |convoy: &ResourceObject<Convoy>| {
+            convoy.metadata.name == held_convoys[0].metadata.name
+                && convoy.status.as_ref().is_some_and(|status| status.phase == ConvoyPhase::Active)
+        })
         .await;
+    assert_eq!(convoys().await.len(), 1, "resumed, the role still keeps one convoy");
     let CommandValue::PersonInbox(listing) = fleet.execute(inbox).await else { panic!("a person inbox") };
     assert!(listing.items.iter().all(|left| left.message != item.message), "an acknowledged hold waits no more");
 }
@@ -1585,7 +1684,7 @@ async fn acknowledging_a_standing_convoys_hold_admits_its_next_generation() {
 /// Applies Project `project` over the catalog repository, whose charter declares `held` roles
 /// held by `principal:operator`, and creates convoy `name` in it, whose ladder ends at
 /// `principal:operator`: its record name.
-async fn stalling_convoy_in(fleet: &TestDaemon, project: &str, held: &[&str], name: &str) -> String {
+pub(crate) async fn stalling_convoy_in(fleet: &TestDaemon, project: &str, held: &[&str], name: &str) -> String {
     use flotilla_resources::{Project, ProjectRepositoryRole, ProjectRepositorySpec, RoleDefinition, SupervisionTarget};
 
     let forge = catalog::forge(&catalog_forge_url(fleet).await);
@@ -2165,4 +2264,149 @@ async fn a_crew_of_a_project_bound_at_a_subpath_starts_at_the_checkout_root_and_
         vec![vec!["services/api".to_string()]],
         "the convoy carries the subpath its brief names"
     );
+}
+
+/// Admits a coder that submits its PR, then waits idle at its prompt for one more turn, as a crew
+/// shepherding its PR does; returns its convoy's name once the PR is open.
+async fn idle_coder(fleet: &TestDaemon) -> String {
+    let mut workflow = CrewMix::Coder.workflow(LONG_RUNNER_TURNS);
+    // The coder submits its PR, then waits idle at its prompt for one more turn: shepherding.
+    for crew in &mut workflow.roles {
+        let flotilla_resources::CrewSource::Agent { prompt: Some(prompt), .. } = &mut crew.source else { panic!("a dummy agent") };
+        let mut script = CrewScript::from_brief(prompt, LONG_RUNNER_TURNS).expect("the coder's script");
+        let CrewScript::Coder { awaited_turns, .. } = &mut script else { panic!("a coder") };
+        *awaited_turns = 1;
+        *prompt = format!("Dummy crew `{}`.\n{SCRIPT_LINE_PREFIX} {}", crew.role, script.render());
+    }
+    // Idle at its prompt is not stalled here: the crew is waiting on the world, as a shepherding crew does.
+    let ladder = flotilla_resources::StallNudgePolicy::builder().max_per_episode(1).idle_grace_seconds(86400).build();
+    workflow.stall_nudges.insert("coder/coder".into(), ladder);
+    fleet.apply::<WorkflowTemplate>("idle-coder", workflow).await;
+    let name = create_through_admission(fleet, "idle-coder-0", "idle-coder").await;
+    fleet.wait("the coder's PR", |_: &ResourceObject<Convoy>| fleet.counts().change_requests_opened == 1).await;
+    name
+}
+
+/// An operator's resume of convoy `name` with `prompt`.
+fn resume_with(name: &str, prompt: &str) -> CommandAction {
+    CommandAction::ConvoyResume {
+        invocation: None,
+        namespace: Some(NAMESPACE.into()),
+        name: name.into(),
+        prompt: prompt.into(),
+        vessel: None,
+        role: None,
+        reopen: false,
+    }
+}
+
+// Behaviour (#4795): an operator's brief to a crew in the middle of a turn is queued as the crew's
+// pending follow-up, visible on the convoy while the turn runs, and is typed into the crew once and
+// settles; the harness takes a prompt typed mid-turn when its turn ends, as Claude Code does.
+#[tokio::test(start_paused = true)]
+async fn a_brief_to_a_working_crew_waits_visibly_and_is_delivered_once() {
+    let fleet = TestDaemon::builder().change_request("merge_after_ms = 86400000\n").agent("turn_delay_ms = 60000").start().await;
+    let name = idle_coder(&fleet).await;
+    // A first brief starts a turn, and the crew's session reads working.
+    let turns = fleet.counts().turns_received;
+    let first = fleet.execute(resume_with(&name, "Operator note: carry on.")).await;
+    assert!(!matches!(first, CommandValue::Error { .. }), "{first:?}");
+    let working = |session: &ResourceObject<TerminalSession>| {
+        session.spec.role == "coder"
+            && session
+                .status
+                .as_ref()
+                .and_then(|status| status.attention.as_ref())
+                .is_some_and(|attention| attention.state == flotilla_resources::TerminalAttentionState::Working)
+    };
+    fleet.wait("the coder's session working", working).await;
+
+    let pending = |pending: bool| {
+        convoy(&name, move |status| {
+            status.crew_work.values().flat_map(|crew| crew.get("coder")).any(|state| state.pending_follow_up.is_some() == pending)
+        })
+    };
+    // The brief may be continued soon after it is queued, so the convoy is watched from before
+    // the resume: the wait subscribes while the resume waits a virtual millisecond.
+    let (second, _) = tokio::join!(
+        async {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            fleet.execute(resume_with(&name, "Operator note: and then this.")).await
+        },
+        fleet.wait("the brief pending on the convoy", pending(true)),
+    );
+    assert!(matches!(second, CommandValue::ConvoyBriefQueued { .. }), "{second:?}");
+
+    fleet.wait("the pending brief continued", pending(false)).await;
+    let message = fleet.wait_row("the queued brief received", "message", "", |row| {
+        row.get("body").map(serde_json::Value::to_string).is_some_and(|body| body.contains("and then this"))
+            && row.get("state").and_then(serde_json::Value::as_str) == Some("Settled")
+    });
+    message.await;
+    assert_eq!(fleet.counts().turns_received, turns + 2, "each brief was typed once: {:?}", fleet.counts());
+}
+
+// Behaviour (#4795): an operator's brief to a crew idle at its prompt, long past its last turn,
+// starts its turn: the brief is typed into the crew once, and its message settles received.
+#[tokio::test(start_paused = true)]
+async fn a_brief_to_a_crew_idle_at_its_prompt_starts_its_turn() {
+    let fleet = TestDaemon::builder().change_request("merge_after_ms = 86400000\n").start().await;
+    let name = idle_coder(&fleet).await;
+    // Idle for an hour: its idle reading is long stale, as on feta.
+    tokio::time::sleep(Duration::from_secs(3600)).await;
+    let turns = fleet.counts().turns_received;
+    let sent = fleet.execute(resume_with(&name, "Operator note: carry on.")).await;
+    assert!(!matches!(sent, CommandValue::Error { .. }), "{sent:?}");
+    fleet.wait("the brief typed into the crew", |_: &ResourceObject<Convoy>| fleet.counts().turns_received > turns).await;
+    let message = fleet.wait_row("the brief received", "message", "", |row| {
+        row.get("body").map(serde_json::Value::to_string).is_some_and(|body| body.contains("carry on"))
+            && row.get("state").and_then(serde_json::Value::as_str) == Some("Settled")
+    });
+    message.await;
+    assert_eq!(fleet.counts().turns_received, turns + 1, "the brief was typed once: {:?}", fleet.counts());
+}
+
+// Behaviour (#4795): an operator's brief to a crew idle at its prompt, whose screen never lets the
+// composer read empty, waits, but not in silence. The dummy terminal refuses every guarded send
+// `not-matched`, as cleat refused each turn while Claude Code's feedback survey sat under an idle
+// crew's composer. Nothing is typed. Explain says why delivery to the crew is blocked. Once the
+// bounded row of refusals has passed, the crew's vessel row needs a person and names the refusals.
+// A further resume answers why its brief waits.
+#[tokio::test(start_paused = true)]
+async fn a_brief_to_an_idle_crew_whose_screen_refuses_every_turn_says_why_it_waits() {
+    let fleet = TestDaemon::builder().change_request("merge_after_ms = 86400000\n").terminal("refusal_rate = 1.0").start().await;
+    let name = idle_coder(&fleet).await;
+    let turns = fleet.counts().turns_received;
+    let resume = |prompt: &str| resume_with(&name, prompt);
+    let first = fleet.execute(resume("Operator note: carry on.")).await;
+    assert!(matches!(first, CommandValue::ConvoyBriefQueued { .. }), "{first:?}");
+
+    let refused = |text: &str| text.contains("refused") && text.contains("selector");
+    // Past the bound of refusals in a row, the crew's vessel needs a person, and says why.
+    let needs_a_person = |set: &flotilla_protocol::result_set::ResultSet| {
+        set.rows.as_convoys().is_some_and(|rows| {
+            rows.iter().filter(|row| row.resource.name == name).flat_map(|row| &row.vessels).any(|vessel| {
+                vessel.surface_state == flotilla_protocol::result_set::SurfaceState::NeedsYou
+                    && vessel.message.as_deref().is_some_and(refused)
+            })
+        })
+    };
+    fleet.wait_query(flotilla_protocol::result_set::QueryId::Convoys { scope: None }, needs_a_person).await;
+
+    // Explain names the refusals as what blocks delivery to the crew, beside the waiting brief.
+    let explain = CommandAction::QueryExplainConvoy { namespace: Some(NAMESPACE.into()), name: name.clone() };
+    let CommandValue::ConvoyExplanation(explained) = fleet.execute(explain).await else { panic!("an explanation") };
+    assert!(
+        explained.crew_deliveries.iter().any(|delivery| delivery.obstruction.as_deref().is_some_and(refused)),
+        "explain names the refused turns: {:?}",
+        explained.crew_deliveries
+    );
+
+    // A further resume answers why its brief waits.
+    let second = fleet.execute(resume("Operator note: are you there?")).await;
+    let CommandValue::ConvoyBriefQueued { waiting: Some(waiting), .. } = &second else {
+        panic!("the resume says why it waits: {second:?}")
+    };
+    assert!(refused(waiting), "{waiting}");
+    assert_eq!(fleet.counts().turns_received, turns, "nothing was typed: {:?}", fleet.counts());
 }

@@ -1,0 +1,457 @@
+"""Wheelhouse's native app under Buck2 (#4944); the generated BUCK calls `targets()`.
+
+    //wheelhouse:wheelhouse          the native app (Linux, macOS, Windows)
+    //wheelhouse:Wheelhouse.app      the macOS bundle, unsigned
+    //wheelhouse:wheelhouse-windows  wheelhouse.exe with the bundled ConPTY beside it
+    //wheelhouse:metagen-out         metagen's generated sources
+    //wheelhouse:shaders             tools/generate-shaders.py's outputs
+
+native/build.sh and native/build.bat build the same app with Cargo; they stay
+until Buck has run beside them for a while. The Rust crates (wheelhouse-ffi,
+cleat, jackstay, ...) link into the executable as Rust libraries rather than
+as the DLLs and shared objects the scripts build.
+"""
+
+STAGE = "$(exe //buck2:stage)"
+
+# The commit the app reports (BUILD_GIT_HASH), from -c flotilla.tree_commit=.
+TREE_COMMIT = read_config("flotilla", "tree_commit", "") or "unknown"
+
+# A Linux host whose X11, GL, FreeType and Wayland development files are
+# unpacked under a directory rather than installed in /usr names it here.
+LINUX_SYSROOT = read_config("wheelhouse", "linux_sysroot", "")
+
+def native_tree(files, overrides = {}):
+    """native/src paths as include paths ("base/base_inc.h"), so the unity
+    build's quoted includes resolve inside one tree; `overrides` puts generated
+    outputs in place of the committed copies."""
+    tree = {f.removeprefix("native/src/"): f for f in files}
+    tree.update(overrides)
+    return tree
+
+# native/build.sh's gcc_common, less its -I flags.
+GCC_FLAGS = [
+    "-g",
+    "-D_GNU_SOURCE",
+    "-Wno-unknown-warning-option",
+    "-Wall",
+    "-Wno-missing-braces",
+    "-Wno-unused-function",
+    "-Wno-attributes",
+    "-Wno-unused-value",
+    "-Wno-unused-variable",
+    "-Wno-unused-local-typedef",
+    "-Wno-deprecated-declarations",
+    "-Wno-unused-but-set-variable",
+    "-Wno-compare-distinct-pointer-types",
+    "-D_USE_MATH_DEFINES",
+    "-Dstrdup=_strdup",
+    "-Dgnu_printf=printf",
+]
+
+# native/build.sh's clang_common, less its -I flags.
+CLANG_FLAGS = [
+    "-g",
+    "-D_GNU_SOURCE",
+    "-Wno-unknown-warning-option",
+    "-Wall",
+    "-Wno-missing-braces",
+    "-Wno-unused-function",
+    "-Wno-writable-strings",
+    "-Wno-unused-value",
+    "-Wno-unused-variable",
+    "-Wno-unused-local-typedef",
+    "-Wno-deprecated-register",
+    "-Wno-deprecated-declarations",
+    "-Wno-unused-but-set-variable",
+    "-Wno-single-bit-bitfield-constant-conversion",
+    "-Wno-compare-distinct-pointer-types",
+    "-Wno-initializer-overrides",
+    "-Wno-incompatible-pointer-types-discards-qualifiers",
+    "-Wno-for-loop-analysis",
+    "-Xclang",
+    "-flto-visibility-public-std",
+    "-D_USE_MATH_DEFINES",
+    "-Dstrdup=_strdup",
+    "-Dgnu_printf=printf",
+]
+
+# native/build.bat's cl_common, less its /I flags.
+MSVC_FLAGS = ["/nologo", "/FC", "/Z7", "/Zc:preprocessor", "/utf-8"]
+
+def _hash_flags(prefix):
+    return [
+        '{}DBUILD_GIT_HASH="{}"'.format(prefix, TREE_COMMIT[:12]),
+        '{}DBUILD_GIT_HASH_FULL="{}"'.format(prefix, TREE_COMMIT),
+    ]
+
+# Debug, as the scripts build without `release`.
+DEBUG_FLAGS = select({
+    "DEFAULT": ["-O0", "-DBUILD_DEBUG=1"],
+    "prelude//os:windows": ["/Od", "/Ob1", "/DBUILD_DEBUG=1"],
+})
+
+C_FLAGS = select({
+    "DEFAULT": GCC_FLAGS + _hash_flags("-"),
+    # native/build.sh compiles everything as Objective-C on macOS.
+    "prelude//os:macos": CLANG_FLAGS + _hash_flags("-") + ["-x", "objective-c"],
+    "prelude//os:windows": MSVC_FLAGS + _hash_flags("/"),
+})
+
+LINUX_SYSTEM_INCLUDES = (
+    ["-isystem", LINUX_SYSROOT + "/usr/include"] if LINUX_SYSROOT else []
+) + ["-isystem", LINUX_SYSROOT + "/usr/include/freetype2"]
+
+LINUX_LIBS = ["-lpthread", "-lm", "-lrt", "-ldl"]
+
+# native/build.sh's macOS link line.
+MACOS_LINK_FLAGS = [
+    "-lpthread",
+    "-lm",
+    "-framework",
+    "Cocoa",
+    "-framework",
+    "Security",
+    "-framework",
+    "Metal",
+    "-framework",
+    "QuartzCore",
+    "-framework",
+    "IOSurface",
+    "-framework",
+    "CoreText",
+    "-framework",
+    "CoreGraphics",
+    "-framework",
+    "CoreFoundation",
+    # Named by Rust crates' #[link] attributes (sysinfo's objc2-io-kit,
+    # system-configuration). Where the scripts link those crates into a
+    # cdylib rustc adds them; here clang links the Rust libraries itself.
+    "-framework",
+    "IOKit",
+    "-framework",
+    "SystemConfiguration",
+]
+
+# native/build.bat's cl_link; the system libraries come from the sources'
+# #pragma comment(lib, ...).
+MSVC_LINK_FLAGS = [
+    "/MANIFEST:EMBED",
+    "/INCREMENTAL:NO",
+    "/noexp",
+    "/nocoffgrpinfo",
+    "/opt:ref",
+    "/opt:icf",
+    # Rust std's native libraries (`rustc --print native-static-libs` on
+    # x86_64-pc-windows-msvc, less msvcrt, which std's objects name
+    # themselves). The scripts link the Rust crates as DLLs, which carry them;
+    # here link.exe links the Rust libraries and must name them.
+    "kernel32.lib",
+    "ntdll.lib",
+    "userenv.lib",
+    "ws2_32.lib",
+    "dbghelp.lib",
+]
+
+# metagen finds the tree from its own location (<project>/build/metagen) and
+# writes each layer's generated/ folder in place.
+METAGEN_OUTPUTS = [
+    "draw/generated/draw.meta.c",
+    "draw/generated/draw.meta.h",
+    "eval/generated/eval.meta.c",
+    "eval/generated/eval.meta.h",
+    "render/d3d11/generated/render_d3d11.meta.c",
+    "render/d3d11/generated/render_d3d11.meta.h",
+    "render/generated/render.meta.c",
+    "render/generated/render.meta.h",
+    "render/opengl/generated/render_opengl.meta.c",
+    "render/opengl/generated/render_opengl.meta.h",
+    "shell/generated/shell.embed.meta.c",
+    "shell/generated/shell.meta.c",
+    "shell/generated/shell.meta.h",
+    "text/generated/text.meta.c",
+    "text/generated/text.meta.h",
+    "ui/generated/ui.meta.c",
+    "ui/generated/ui.meta.h",
+    "uishell/generated/uishell.meta.c",
+    "uishell/generated/uishell.meta.h",
+    "window_manager/generated/window_manager.meta.c",
+    "window_manager/generated/window_manager.meta.h",
+]
+
+SHADER_NAMES = ["blur", "composite", "finalize", "finalize_alpha", "mesh", "rect"]
+EFFECT_NAMES = ["crt"]
+SHADER_EXTS = ["vert", "frag", "vs.hlsl", "fs.hlsl", "vs.metal", "fs.metal"]
+SHADER_OUTPUTS = (
+    ["shaders/generated/%s.%s" % (n, e) for n in SHADER_NAMES for e in SHADER_EXTS] +
+    ["shaders/generated/core_shaders_%s.h" % t for t in ["glsl", "hlsl", "msl"]] +
+    ["shaders/generated/shader_layouts.h"] +
+    ["effects/generated/%s.%s" % (n, e) for n in EFFECT_NAMES for e in SHADER_EXTS] +
+    ["effects/generated/effects_embed.h"]
+)
+
+SIDEBAR_FIXTURE = "uishell/generated/sidebar_fixture.h"
+
+# tools/wayland-include.py's outputs, Linux only.
+WAYLAND_PROTOCOLS = ["wayland", "xdg-shell", "xdg-decoration-unstable-v1", "cursor-shape-v1", "tablet-v2"]
+WAYLAND_OUTPUTS = ["wayland_protocols/%s-protocol.%s" % (n, e) for n in WAYLAND_PROTOCOLS for e in ["h", "c"]]
+
+# Every generated file, by its path under native/src, so check-generated.py
+# can compare Buck's with the committed copies (:generated).
+GENERATED = (
+    {f: ":metagen-out[%s]" % f for f in METAGEN_OUTPUTS} |
+    {f: ":shaders[%s]" % f for f in SHADER_OUTPUTS} |
+    {SIDEBAR_FIXTURE: ":sidebar-fixture[%s]" % SIDEBAR_FIXTURE}
+)
+
+def _collect(outputs):
+    return " ".join(["--collect " + f for f in outputs])
+
+def targets():
+    # Every source the unity build includes is a "header": the build is one
+    # translation unit that #includes .c files by path from native/src.
+    native_sources = native.glob(
+        ["native/src/**/*.c", "native/src/**/*.h", "native/src/**/*.mdesk"],
+        exclude = ["native/src/**/generated/**"],
+    )
+
+    # --- metagen ------------------------------------------------------------
+    native.cxx_binary(
+        name = "metagen",
+        srcs = ["native/src/metagen/metagen_main.c"],
+        headers = native_tree(native_sources),
+        header_namespace = "",
+        compiler_flags = C_FLAGS + select({
+            "DEFAULT": ["-O0", "-DBUILD_DEBUG=1"],
+            "prelude//os:windows": ["/Od", "/DBUILD_DEBUG=1"],
+        }),
+        linker_flags = select({
+            "DEFAULT": [],
+            "prelude//os:linux": LINUX_LIBS,
+        }),
+        link_style = "static",
+    )
+
+    native.genrule(
+        name = "metagen-out",
+        # The fonts and icon shell.mdesk embeds (@embed_file "../data/...").
+        srcs = native.glob(["native/src/**/*.mdesk", "data/*.ttf", "data/*.png", "data/*.ico"]),
+        outs = {f: [f] for f in METAGEN_OUTPUTS},
+        default_outs = METAGEN_OUTPUTS,
+        cmd = " ".join([
+            STAGE,
+            "--put $(exe :metagen)=build/metagen.exe",
+            "--cwd build",
+            "--collect-root native/src",
+            _collect(METAGEN_OUTPUTS),
+            "-- {tree}/build/metagen.exe",
+        ]),
+        visibility = ["PUBLIC"],
+    )
+
+    # --- shaders --------------------------------------------------------------
+    # tools/generate-shaders.py with its pinned tools (toolchains//:slang,
+    # toolchains//:spirv-cross), which it checks, as one action.
+    native.genrule(
+        name = "shaders",
+        srcs = native.glob(["native/src/shaders/*.slang", "native/src/effects/*.slang"]) + [
+            "tools/generate-shaders.py",
+            "tools/check-shader-reflection.py",
+        ],
+        outs = {f: [f] for f in SHADER_OUTPUTS},
+        default_outs = SHADER_OUTPUTS,
+        cmd = " ".join([
+            STAGE,
+            "--path SLANGC=$(location toolchains//:slang)/bin/slangc",
+            "--path SPIRV_CROSS=$(exe toolchains//:spirv-cross)",
+            "--mkdir native/src/shaders/generated",
+            "--mkdir native/src/effects/generated",
+            "--mkdir tmp",
+            "--collect-root native/src",
+            _collect(SHADER_OUTPUTS),
+            "-- {python} {tree}/tools/generate-shaders.py",
+        ]),
+        visibility = ["PUBLIC"],
+    )
+
+    # --- the other generated sources --------------------------------------------
+    native.genrule(
+        name = "sidebar-fixture",
+        srcs = native.glob(["data/sidebar/**"]) + ["tools/embed-sidebar-fixture.py"],
+        outs = {SIDEBAR_FIXTURE: [SIDEBAR_FIXTURE]},
+        default_outs = [SIDEBAR_FIXTURE],
+        cmd = " ".join([
+            STAGE,
+            "--mkdir native/src/uishell/generated",
+            "--collect-root native/src",
+            "--collect " + SIDEBAR_FIXTURE,
+            "-- {python} {tree}/tools/embed-sidebar-fixture.py",
+        ]),
+    )
+
+    # The Wayland window manager's protocol code, from the host's protocol XML
+    # and wayland-scanner, as native/build.sh makes it.
+    native.genrule(
+        name = "wayland-protocols",
+        srcs = ["tools/wayland-include.py"],
+        outs = {f: [f] for f in WAYLAND_OUTPUTS},
+        default_outs = WAYLAND_OUTPUTS,
+        cmd = " ".join([
+            STAGE,
+            "--collect-root build/generated",
+            _collect(WAYLAND_OUTPUTS),
+            "-- {python} {tree}/tools/wayland-include.py",
+        ]),
+        target_compatible_with = ["prelude//os:linux"],
+    )
+
+    # Every generated source as one directory laid out as native/src, for
+    # comparing with the committed copies (tools/check-generated.py).
+    native.genrule(
+        name = "generated",
+        srcs = GENERATED,
+        out = "src",
+        cmd = "$(exe //buck2:stage) --collect-root . " + _collect(GENERATED.keys()) + " -- {python} -c pass",
+        visibility = ["PUBLIC"],
+    )
+
+    # --- the native app -------------------------------------------------------
+    native.cxx_library(
+        name = "rust-c",
+        exported_headers = {
+            "accesskit.h": "crates/wheelhouse-accesskit/include/accesskit.h",
+            "ingress.h": "crates/wheelhouse-ingress/include/ingress.h",
+            "wheelhouse.h": "crates/wheelhouse-ffi/include/wheelhouse.h",
+        },
+        header_namespace = "",
+        exported_deps = [
+            ":wheelhouse-ffi",
+            ":wheelhouse-ingress",
+            ":wheelhouse-accesskit",
+            ":wheelhouse-git-watcher",
+            "//cleat:cleat-c",
+            "//jackstay:jackstay-c",
+            "//binnacle:binnacle-c",
+        ],
+    )
+
+    # data/logo.rc: the executable's icon and manifest (build.bat's rc step).
+    # link.exe gets the .res itself, as build.bat gives it, not the prelude's
+    # windows_resource object: link converts every .res in one cvtres run with
+    # the manifest /MANIFEST:EMBED makes, while a cvtres object beside that
+    # manifest is refused (LNK1241) or, writable, left in a second .rsrc
+    # (LNK4078) where the loader never reads the manifest, and the app fails
+    # to start without Common Controls 6 (0xC0000138).
+    native.genrule(
+        name = "logo",
+        srcs = ["data/logo.rc", "data/logo.ico"],
+        out = "logo.res",
+        # msvc_tools' rc.bat names its paths from the project root, which a
+        # genrule's directory is not: run_msvc_tool and rc.exe's json instead.
+        cmd_exe = "$(exe prelude//toolchains/msvc:run_msvc_tool) $(location prelude//toolchains/msvc:msvc_tools[rc.exe][json]) /nologo /fo %OUT% %SRCDIR%\\data\\logo.rc",
+        target_compatible_with = ["prelude//os:windows"],
+    )
+
+    native.export_file(
+        name = "natvis",
+        src = "native/src/natvis/base.natvis",
+    )
+
+    # The host libraries native/build.sh links, as a dependency so they come
+    # after the objects that use them on ld's left-to-right search.
+    native.cxx_library(
+        name = "system-libs",
+        exported_linker_flags = select({
+            "DEFAULT": [],
+            "prelude//os:linux": [
+                "-lX11",
+                "-lXext",
+                "-lXrandr",
+                "-lXrender",
+                "-lGL",
+                "-lEGL",
+                "-lfreetype",
+            ] + LINUX_LIBS,
+        }),
+    )
+
+    native.cxx_binary(
+        name = "wheelhouse",
+        srcs = ["buck2/uishell_unity.c", "buck2/shell_embed_unity.c"],
+        headers = select({
+            "DEFAULT": native_tree(native_sources, GENERATED),
+            "prelude//os:linux": native_tree(native_sources, GENERATED | {f: ":wayland-protocols[%s]" % f for f in WAYLAND_OUTPUTS}),
+        }),
+        header_namespace = "",
+        compiler_flags = C_FLAGS + DEBUG_FLAGS + select({
+            "DEFAULT": ["-DWHEELHOUSE_JACKSTAY=1", "-DWHEELHOUSE_ACCESSKIT=1"],
+            "prelude//os:windows": ["/DWHEELHOUSE_JACKSTAY=1", "/DWHEELHOUSE_ACCESSKIT=1"],
+        }) + select({
+            "DEFAULT": [],
+            "prelude//os:linux": LINUX_SYSTEM_INCLUDES,
+        }),
+        linker_flags = select({
+            "prelude//os:linux": [
+                "-L" + LINUX_SYSROOT + "/usr/lib/x86_64-linux-gnu",
+                "-Wl,-rpath-link," + LINUX_SYSROOT + "/usr/lib/x86_64-linux-gnu",
+            ] if LINUX_SYSROOT else [],
+            "prelude//os:macos": MACOS_LINK_FLAGS,
+            "prelude//os:windows": MSVC_LINK_FLAGS + ["/NATVIS:$(location :natvis)", "$(location :logo)"],
+        }),
+        # PIC: gcc links a PIE by default.
+        link_style = "static_pic",
+        deps = [":rust-c", ":system-libs"],
+        visibility = ["PUBLIC"],
+    )
+
+    # --- macOS: the bundle and the Swift driver --------------------------------
+    # native/build.sh's `bundle`. Signing stays a local step, as build.sh's
+    # sign_app_debug does it:
+    #   codesign --force --sign - --entitlements native/src/mac/uishell_debug.entitlements \
+    #     Wheelhouse.app/Contents/MacOS/wheelhouse && codesign --force --sign - Wheelhouse.app
+    native.genrule(
+        name = "Wheelhouse.app",
+        srcs = ["native/src/mac/uishell_Info.plist", "native/src/mac/uishell.icns"],
+        out = "Wheelhouse.app",
+        cmd = " && ".join([
+            "mkdir -p $OUT/Contents/MacOS $OUT/Contents/Resources",
+            "cp $SRCDIR/native/src/mac/uishell_Info.plist $OUT/Contents/Info.plist",
+            "cp $SRCDIR/native/src/mac/uishell.icns $OUT/Contents/Resources/wheelhouse.icns",
+            "cp $(location :wheelhouse) $OUT/Contents/MacOS/wheelhouse",
+            "chmod +x $OUT/Contents/MacOS/wheelhouse",
+        ]),
+        target_compatible_with = ["prelude//os:macos"],
+        visibility = ["PUBLIC"],
+    )
+
+    # The Jackstay native-surface driver tools/test-jackstay-native.py
+    # compiles, unoptimised as that script builds it.
+    native.genrule(
+        name = "jackstay-native-driver",
+        srcs = ["tools/jackstay-native-driver.swift"],
+        out = "jackstay-native-driver",
+        cmd = "/usr/bin/xcrun swiftc $SRCDIR/tools/jackstay-native-driver.swift -o $OUT",
+        target_compatible_with = ["prelude//os:macos"],
+    )
+
+    # --- Windows: the bundled ConPTY beside the executable ---------------------
+    # Cleat loads conpty.dll only from the host executable's directory, and
+    # only with OpenConsole.exe beside it; otherwise panes fall back to the
+    # inbox ConPTY, which drops Kitty graphics (cleat ADR 0006).
+    native.genrule(
+        name = "wheelhouse-windows",
+        out = "wheelhouse",
+        cmd = " ".join([
+            STAGE,
+            "--put $(location :wheelhouse)=wheelhouse.exe",
+            "--put $(location //cleat:conpty)/runtimes/win-x64/native/conpty.dll=conpty.dll",
+            "--put $(location //cleat:conpty)/build/native/runtimes/x64/OpenConsole.exe=OpenConsole.exe",
+            "--put $(location //cleat:conpty-licence)=conpty-LICENSE.txt",
+            # Cleat links Ghostty's DLL on Windows, as native/build.bat copies it.
+            "--put $(location //cleat/ghostty:ghostty-vt-install[dll])=ghostty-vt.dll",
+            "--collect wheelhouse.exe --collect conpty.dll --collect OpenConsole.exe --collect conpty-LICENSE.txt --collect ghostty-vt.dll",
+            "-- {python} -c pass",
+        ]),
+        target_compatible_with = ["prelude//os:windows"],
+        visibility = ["PUBLIC"],
+    )

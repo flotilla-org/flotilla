@@ -191,6 +191,8 @@ impl App {
             TableIntent::StartConvoy { namespace, project, issue } => {
                 self.proto_commands.push(self.command(CommandAction::ConvoyStart {
                     intent: Box::new(ConvoyStartIntent {
+                        started_by: None,
+                        title: None,
                         continuation: None,
                         standing_role: None,
                         namespace: Some(namespace),
@@ -213,6 +215,7 @@ impl App {
                         account_pins: Vec::new(),
                         features: Default::default(),
                         surface: Default::default(),
+                        invocation: None,
                     }),
                 }));
             }
@@ -222,6 +225,8 @@ impl App {
                 for issue in issues {
                     let command = self.command(CommandAction::ConvoyStart {
                         intent: Box::new(ConvoyStartIntent {
+                            started_by: None,
+                            title: None,
                             continuation: None,
                             standing_role: None,
                             namespace: Some(namespace.clone()),
@@ -244,6 +249,7 @@ impl App {
                             account_pins: Vec::new(),
                             features: Default::default(),
                             surface: Default::default(),
+                            invocation: None,
                         }),
                     });
                     let pending_ctx = PendingActionContext::project_issue_start(
@@ -263,6 +269,8 @@ impl App {
                 let issue_count = issues.len();
                 self.proto_commands.push(self.command(CommandAction::ConvoyStart {
                     intent: Box::new(ConvoyStartIntent {
+                        started_by: None,
+                        title: None,
                         continuation: None,
                         standing_role: None,
                         namespace: Some(namespace),
@@ -285,6 +293,7 @@ impl App {
                         account_pins: Vec::new(),
                         features: Default::default(),
                         surface: Default::default(),
+                        invocation: None,
                     }),
                 }));
                 if let Some(index) = self.views.find(&address) {

@@ -182,6 +182,7 @@ def verify_baseline(report):
 
 
 REGISTRY_CREDENTIAL = 'lab-forgejo-registry-pull'
+CANARY_FLEET = 'fleet-canary'
 CANARY_HOST_NAME = 'fleet-canary'
 
 
@@ -397,7 +398,8 @@ class Canary:
         config = self.root / 'config/daemon.toml'
         # A caller may seed settings first, as the real-daemon contract does; they are kept.
         existing = config.read_text() if config.exists() else ''
-        config.write_text(f'host_name = "{CANARY_HOST_NAME}"\n{existing}')
+        # The probe is a fleet of its own, so no fleet host follows its front door (#4980).
+        config.write_text(f'fleet = "{CANARY_FLEET}"\nhost_name = "{CANARY_HOST_NAME}"\n{existing}')
         docker_vessels(self.host_home, self.root / 'config')
         with (self.root / 'daemon.log').open('w') as log:
             self.daemon = self.commands.start([

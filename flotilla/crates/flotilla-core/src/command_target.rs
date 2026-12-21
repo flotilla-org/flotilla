@@ -87,6 +87,7 @@ impl InProcessDaemon {
             A::ConvoyStart { .. } | A::ConvoyCreate { .. } => TargetReason::Admission,
             A::ConvoyLink { .. }
             | A::ConvoyUnlink { .. }
+            | A::ConvoyRename { .. }
             | A::ConvoyAbandon { .. }
             | A::ConvoyRebind { .. }
             | A::ConvoyResume { .. }
@@ -131,6 +132,8 @@ impl InProcessDaemon {
             | A::QueryCrewList { .. }
             | A::PersonInbox { .. }
             | A::QueryDaemonLogs { .. }
+            | A::QuerySessionLogs { .. }
+            | A::QuerySessionLog { .. }
             | A::QueryExplainConvoy { .. }
             | A::QueryResourceList { .. }
             | A::QueryManifestRoots { .. }

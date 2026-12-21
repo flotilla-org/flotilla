@@ -119,9 +119,22 @@ pub struct RuntimeOptions {
     /// The stores session logs ship to, by location, in place of the `[[blob_stores]]` S3
     /// stores: a harness's in-memory store.
     pub session_log_stores: Option<Vec<(String, Arc<dyn object_store::ObjectStore>)>>,
+    /// What `[[notify.ntfy]]` pushes are published through, in place of the host's own HTTP
+    /// client: a harness's stand-in for ntfy.
+    pub push_http: Option<PushHttp>,
     /// Where following other homes' logs is counted (#3206).
     #[builder(default)]
     pub replication_metrics: Arc<flotilla_store::load_metrics::ReplicationLoadMetrics>,
+}
+
+/// The HTTP client `[[notify.ntfy]]` pushes are published through (#4961).
+#[derive(Clone)]
+pub struct PushHttp(pub Arc<dyn flotilla_provider_runtime::HttpClient>);
+
+impl std::fmt::Debug for PushHttp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PushHttp")
+    }
 }
 
 impl Default for RuntimeOptions {
@@ -138,6 +151,7 @@ impl Default for RuntimeOptions {
             hook_endpoint: None,
             tender_runtime: None,
             session_log_stores: None,
+            push_http: None,
             replication_metrics: Arc::default(),
             // Codex only proactively refreshes within 5 minutes of expiry; a
             // central login's access token lives far longer than that, so a
@@ -199,19 +213,30 @@ impl DaemonRuntime {
         let daemon_work: Arc<dyn ProcessComponent> = Arc::new(DaemonWork(Arc::downgrade(&daemon)));
         // Messages reach another home at its front door, through this account's Tender.
         let tender = options.tender_runtime.clone().unwrap_or_else(|| Err("this daemon runs without Tender".to_owned()));
+        let daemon_config = config.load_daemon_config()?;
+        // A host reaching Tender names its fleet: its front door is published under it, and only
+        // its fleet's doors are followed and called (#4980). `flotillad` refuses a start without it.
+        let named_fleet = match &tender {
+            Ok(_) => Some(daemon_config.fleet()?.to_owned()),
+            Err(_) => daemon_config.fleet.clone(),
+        };
+        if let Some(named) = &named_fleet {
+            daemon.set_fleet_name(named.clone())?;
+        }
+        let fleet = named_fleet.clone().unwrap_or_default();
         daemon.install_owner_calls(Arc::new(front_door_call::FrontDoorCalls::new(
             &daemon,
-            Arc::new(front_door_call::TenderDoors::new(&daemon, tender)),
+            Arc::new(front_door_call::TenderDoors::new(&daemon, tender, fleet.clone())),
         )))?;
         phase("set_provisioning_namespace", daemon.set_provisioning_namespace(options.namespace.clone())).await;
         let aggregator_projection_state = phase("aggregator_projection_state", daemon.aggregator_projection_state()).await;
-        let daemon_config = config.load_daemon_config()?;
         // ADR 0064 (#3108): the provisioning lifecycles run on the decided store, beside the
         // Message path the daemon opened over it.
         let (provisioning, lifecycle_followers) = open_provisioning_lifecycles(&daemon).await?;
         daemon.require_lifecycle_reads_installed()?;
         let manifests = daemon_config.manifests;
         let relay = daemon_config.relay;
+        let ntfy = daemon_config.notify.ntfy;
         let forge_default_branches = crate::dummy_fleet::dummy_forge_default_branches(daemon_config.dummy_fleet.as_ref());
         let blob_store = Arc::new(TieredBlobStore::from_config(config.state_dir().as_path(), &daemon_config.blob_stores)?);
         phase(
@@ -297,7 +322,8 @@ impl DaemonRuntime {
         // The main socket, published through Tender once the controllers start, and withdrawn by a clean stop.
         let front_door = options.tender_runtime.clone().zip(daemon_socket_path.clone()).map(|(runtime, socket)| {
             let tender = tender_link::TenderLink::new(runtime, runtime_health.clone());
-            Arc::new(front_door_publication::FrontDoorPublisher::new(tender, socket, daemon.node_id().to_string()))
+            let members = crate::fleet_members::FleetMembers::new(Arc::clone(&daemon));
+            Arc::new(front_door_publication::FrontDoorPublisher::new(tender, socket, fleet.clone(), daemon.node_id().to_string(), members))
         });
         // Every other home's log is followed through its front door, as this account's Tender binds it.
         let replication = matches!(options.tender_runtime, Some(Ok(_)))
@@ -442,6 +468,17 @@ impl DaemonRuntime {
         if let Some(relay) = relay {
             tasks.push(crate::event_relay::spawn(Arc::clone(&daemon), relay, config.state_dir().as_path().to_path_buf())?);
         }
+        let push_http = options.push_http.clone().map(|PushHttp(http)| http);
+        if let Some(pushes) = crate::notify::spawn(
+            &daemon,
+            options.namespace.clone(),
+            ntfy,
+            push_http,
+            config.base_path().as_path(),
+            config.state_dir().as_path(),
+        )? {
+            tasks.push(pushes);
+        }
         for ssh in &ssh_profiles {
             tasks.push(spawn_ssh_fulfilment_probe_task(Arc::clone(&daemon), options.namespace.clone(), ssh.clone()));
             let daemon = Arc::clone(&daemon);
@@ -511,8 +548,11 @@ impl DaemonRuntime {
                 tasks.push(spawn_manifest_reconciler_task(
                     Arc::clone(&daemon),
                     options.namespace.clone(),
-                    manifests,
-                    crate::resource_manifest::manifest_follow_cache(config.state_dir().as_path()),
+                    tasks::ManifestSource {
+                        manifests,
+                        fleet: named_fleet.clone(),
+                        follow_cache: crate::resource_manifest::manifest_follow_cache(config.state_dir().as_path()),
+                    },
                     MANIFEST_RECONCILE_INTERVAL,
                     options.controller_supervision.clone(),
                     runtime_health.clone(),
@@ -603,6 +643,7 @@ impl DaemonRuntime {
                     state: Arc::clone(&state),
                     manifests,
                     local_root: profile.host_id.clone(),
+                    fleet: named_fleet.clone(),
                 })),
             )
             .await;
@@ -630,6 +671,7 @@ impl DaemonRuntime {
                 .runtime_health(runtime_health)
                 .maybe_front_door(front_door.clone())
                 .maybe_replication(replication)
+                .fleet(fleet)
                 .build(),
         ));
 
@@ -655,6 +697,8 @@ struct StartupRestoration {
     front_door: Option<Arc<front_door_publication::FrontDoorPublisher>>,
     /// The following of other homes' logs, when the daemon has Tender to find their doors.
     replication: Option<Arc<Replication>>,
+    /// This host's fleet, whose front doors alone are followed.
+    fleet: String,
     /// The credential delivery controller, once its start pass has run.
     #[builder(skip)]
     credential_delivery: std::sync::Mutex<Option<CredentialDelivery>>,
@@ -768,6 +812,7 @@ impl StartupRestoration {
             let doors = state.door_changes.clone();
             controller_tasks.push(AbortOnDropHandle::new(tender_events::spawn_door_changes(
                 runtime.clone(),
+                self.fleet.clone(),
                 doors,
                 Arc::clone(replication),
             )));
@@ -1789,22 +1834,54 @@ async fn open_provisioning_lifecycles(
     ))
 }
 
-/// The harness thread launch `launch` of a crew continues (#4742): the one its newest earlier
-/// launch was identified with, where `harness`'s connector says its `shape` resumes. None starts
-/// a new thread, as an unreadable record does: a crew is never kept from launching by it.
+/// The sessions of crew launch `launch` aboard vessel launch `vessel` and of its earlier
+/// launches, oldest first: its session, `<..>-<vessel>-<role>`, as named aboard each launch of its
+/// work in its convoy held here up to `vessel`. Its own session alone where those cannot be read.
+fn session_lineage(reads: &dyn flotilla_resources::lifecycle_reads::LifecycleReads, launch: &str, vessel: &str) -> Vec<String> {
+    let Some((session, _)) = launch.rsplit_once('#') else { return Vec::new() };
+    let own = vec![session.to_owned()];
+    if vessel.is_empty() || !session.contains(vessel) {
+        return own;
+    }
+    let launches = reads.vessels().and_then(|vessels| {
+        let Some(record) = vessels.get(vessel, None)? else { return Ok(Vec::new()) };
+        vessels.launches(&record.convoy, &record.convoy_home, &record.launch_of, None)
+    });
+    let launches = match launches {
+        Ok(launches) => launches,
+        Err(error) => {
+            warn!(%launch, %error, "the crew's earlier vessel launches could not be read; its own session's launches are its earlier ones");
+            return own;
+        }
+    };
+    let Some(at) = launches.iter().position(|record| record.name == vessel) else { return own };
+    launches[..=at].iter().map(|record| session.replacen(vessel, &record.name, 1)).collect()
+}
+
+/// The harness thread launch `launch` of a crew aboard vessel launch `vessel` continues (#4742):
+/// the one its newest earlier launch was identified with, where `harness`'s connector says its
+/// `shape` resumes. Its earlier launches include those aboard its work's earlier vessel launches
+/// in its convoy, as a standing convoy relaunched in place runs them (#4957). None starts a new
+/// thread, as an unreadable record does: a crew is never kept from launching by it.
 async fn earlier_thread(
     daemon: &InProcessDaemon,
     harness: &str,
     shape: &str,
     launch: &str,
+    vessel: &str,
 ) -> Option<flotilla_agent::adapter::ResumedThread> {
     let launcher = flotilla_protocol::agent_choice::launcher(harness)?;
     if !launcher.resumes(&flotilla_agent_connector::ShapeId::new(shape)) {
         return None;
     }
     let sessions = Arc::clone(daemon.message_primitives().sessions());
-    let (named, recorded) = (launch.to_owned(), harness.to_owned());
-    let found = tokio::task::spawn_blocking(move || sessions.earlier_thread(&named, &recorded)).await;
+    let reads = daemon.lifecycle_reads();
+    let (named, recorded, vessel) = (launch.to_owned(), harness.to_owned(), vessel.to_owned());
+    let found = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
+        let lineage = session_lineage(&*reads, &named, &vessel);
+        sessions.earlier_thread_in(&lineage, &named, &recorded)
+    }))
+    .await;
     let earlier = match found {
         Ok(Ok(earlier)) => earlier?,
         Ok(Err(error)) => {
@@ -1835,7 +1912,7 @@ fn feeder_sessions(daemon: &Arc<InProcessDaemon>) -> flotilla_provisioning::engi
     let reads = daemon.lifecycle_reads();
     Arc::new(move |launch, request| {
         let now = flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now());
-        sessions.ensure_crew(launch, reads.vessels()?, Some(&request.vessel), &request.role, now)
+        sessions.ensure_crew(launch, reads.as_ref(), Some(&request.vessel), &request.role, now)
     })
 }
 

@@ -10,6 +10,10 @@
     - .status.phase != Abandoned
     - .status.phase != Ended
   confirm: "Abandon {metadata.name}? Uncommitted work may be lost."
+- verb: convoy.rename
+  label: Rename convoy
+  help: Give the convoy a title; its name and address stay
+  picks: one
 - verb: convoy.resume
   label: Resume convoy
   help: Send the crew a prompt
@@ -18,3 +22,8 @@
   params:
     vessel:
       pick_where: convoy == row.subject
+- verb: convoy.start
+  label: Start convoy
+  help: Start a convoy in the project from a brief
+  key: s
+  picks: one

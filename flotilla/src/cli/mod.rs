@@ -5,6 +5,7 @@ mod resource;
 mod sibling;
 mod table;
 mod tui;
+mod verb;
 mod web;
 
 pub(crate) use daemon::{run_daemon, run_daemon_bridge, run_daemon_dev_mode, run_daemon_stop};
@@ -18,4 +19,5 @@ pub(crate) use resource::{dispatch, run_artifact_command, run_control_command, r
 pub(crate) use sibling::handoff_exit_status;
 pub(crate) use table::run_table_command;
 pub(crate) use tui::run_tui;
+pub(crate) use verb::run_verb_command;
 pub(crate) use web::run_web_command;

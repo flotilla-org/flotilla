@@ -19,6 +19,48 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Whether the Wheelhouse jobs on macOS and Windows run. A pull request runs
+  # them when it changes Wheelhouse's inputs (selection.py, as Wheelhouse's own
+  # workflows select it) or the Buck build itself; macOS also needs a
+  # macOS-relevant change or the ci:macos label, as Wheelhouse's macOS job does.
+  # Every other event runs both.
+  select:
+    name: 'Buck2: select'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read  # the ci:macos label, read live
+    outputs:
+      windows: ${{ steps.buck.outputs.windows }}
+      macos: ${{ steps.buck.outputs.macos }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: gate
+        env:
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash flotilla/ci/affected/select-project.sh wheelhouse
+      - id: buck
+        env:
+          EVENT: ${{ github.event_name }}
+          SELECTED: ${{ steps.gate.outputs.selected }}
+          MACOS: ${{ steps.gate.outputs.macos }}
+        run: |
+          buck=false
+          if [ "$EVENT" != pull_request ]; then
+            buck=true
+          elif git diff --name-only HEAD^1 HEAD \
+              | grep -qE '^(\.buckconfig|BUCK|reindeer\.toml|buck2/|toolchains/|third-party/|\.github/workflows/buck2\.yml$)|(^|/)(BUCK|targets\.bzl)$'; then
+            buck=true
+          fi
+          windows=false
+          if [ "$SELECTED" = true ] || [ "$buck" = true ]; then windows=true; fi
+          echo "windows=$windows" | tee -a "$GITHUB_OUTPUT"
+          echo "macos=$MACOS" | tee -a "$GITHUB_OUTPUT"
+
   fresh:
     name: 'Buck2: generated files'
     runs-on: ubuntu-latest
@@ -32,6 +74,13 @@ jobs:
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
           buck2/regenerate.sh --check
+      # Configures the Windows graph from Linux, on every pull request: no
+      # build script runs through an sh_binary, which cmd.exe would read as a
+      # batch file, and jackstay has no Linux feature there (#4993).
+      - name: Check the Windows build graph
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          python3 buck2/check_windows_graph.py
 
   build-test:
     name: 'Buck2: build and selected tests'
@@ -44,16 +93,20 @@ jobs:
           # the tests.
           fetch-depth: 0
       # jackstay's backend links PipeWire, SDL2 and libvpx found by pkg-config;
-      # the SSH contract tests (drydock, rigging, tender) start a loopback sshd.
+      # the SSH contract tests (drydock, rigging, tender) start a loopback sshd;
+      # //wheelhouse:wheelhouse links X11, GL, EGL, Wayland and FreeType, and
+      # its UI diagnostics run under Xvfb.
       - name: Install system prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install -y libpipewire-0.3-dev libsdl2-dev libvpx-dev cmake pkg-config openssh-client openssh-server
+          sudo apt-get install -y libpipewire-0.3-dev libsdl2-dev libvpx-dev cmake pkg-config openssh-client openssh-server \
+            libx11-dev libxext-dev libxrandr-dev libxrender-dev libgl1-mesa-dev libegl1-mesa-dev libwayland-dev wayland-protocols libfreetype6-dev xvfb xauth
           sudo mkdir -p /run/sshd
       - name: Install the pinned Rust toolchain
         run: rustc --version
       - run: buck2/fetch-tools.sh
       - name: Build every target
+        id: build
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
           start=$(date +%s)
@@ -83,3 +136,132 @@ jobs:
           # 30 s TooSlow health check.
           buck2 test @"$RUNNER_TEMP/tests.txt" -- --env RUST_TEST_THREADS=2 --timeout 900
           echo "Tests: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
+      # The Buck-built app where the scripts put theirs, wheelhouse/build/, and
+      # Buck's Cleat where tools/cargo_target.py --cleat-bin finds it, for the
+      # diagnostics that drive a Cleat daemon. They run after the tests, so a
+      # failing test still leaves them to run.
+      - name: 'Wheelhouse: place the Buck-built app and Cleat'
+        id: wheelhouse
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          buck2 build //wheelhouse:wheelhouse --out wheelhouse/build/wheelhouse
+          buck2 build //cleat:cleat-bin-cleat --out "$RUNNER_TEMP/cleat-target/debug/cleat"
+          echo "WHEELHOUSE_CLEAT_TARGET_DIR=$RUNNER_TEMP/cleat-target" >> "$GITHUB_ENV"
+      - name: 'Wheelhouse: headless Jackstay viewport geometry'
+        if: ${{ !cancelled() && steps.wheelhouse.outcome == 'success' }}
+        working-directory: wheelhouse
+        run: ./build/wheelhouse --jackstay_geometry_diagnostics
+      - name: 'Wheelhouse: headless terminal clipboard effects'
+        if: ${{ !cancelled() && steps.wheelhouse.outcome == 'success' }}
+        working-directory: wheelhouse
+        run: ./build/wheelhouse --terminal_clipboard_diagnostics
+      - name: 'Wheelhouse: Linux UI diagnostics'
+        if: ${{ !cancelled() && steps.wheelhouse.outcome == 'success' }}
+        working-directory: wheelhouse
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: python3 ci/run-ui-diagnostics.py --os linux
+
+  wheelhouse-macos:
+    name: 'Buck2: Wheelhouse on macOS'
+    needs: select
+    if: needs.select.outputs.macos == 'true'
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install the pinned Rust toolchain
+        run: rustc --version
+      - run: buck2/fetch-tools.sh
+      - name: Build the bundle and Cleat
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          start=$(date +%s)
+          buck2 build //wheelhouse:wheelhouse //wheelhouse:Wheelhouse.app //cleat:cleat-bin-cleat
+          echo "Wheelhouse build: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
+          buck2 build //wheelhouse:wheelhouse --out wheelhouse/build/wheelhouse
+          buck2 build //wheelhouse:Wheelhouse.app --out wheelhouse/build/Wheelhouse.app
+          buck2 build //cleat:cleat-bin-cleat --out "$RUNNER_TEMP/cleat-target/debug/cleat"
+          echo "WHEELHOUSE_CLEAT_TARGET_DIR=$RUNNER_TEMP/cleat-target" >> "$GITHUB_ENV"
+      # As native/build.sh's sign_app_debug signs its build: ad hoc, with the
+      # debug entitlements on the executables.
+      - name: Codesign and verify the bundle
+        working-directory: wheelhouse
+        run: |
+          entitlements=native/src/mac/uishell_debug.entitlements
+          codesign --force --sign - --entitlements "$entitlements" build/wheelhouse
+          codesign --force --sign - --entitlements "$entitlements" build/Wheelhouse.app/Contents/MacOS/wheelhouse
+          codesign --force --sign - build/Wheelhouse.app
+          codesign --verify --deep --strict build/Wheelhouse.app
+      - name: Headless Jackstay viewport geometry
+        working-directory: wheelhouse
+        run: ./build/wheelhouse --jackstay_geometry_diagnostics
+      - name: Headless terminal clipboard effects
+        working-directory: wheelhouse
+        run: ./build/wheelhouse --terminal_clipboard_diagnostics
+      - name: macOS UI diagnostics
+        working-directory: wheelhouse
+        run: python3 ci/run-ui-diagnostics.py --os macos
+
+  wheelhouse-windows:
+    name: 'Buck2: Wheelhouse on Windows'
+    needs: select
+    if: needs.select.outputs.windows == 'true'
+    runs-on: windows-2022
+    timeout-minutes: 120
+    env:
+      # Git Bash rewrites a leading // as a Windows path, so `//wheelhouse:...`
+      # reached Buck2 as `/wheelhouse:...`. Exclude only arguments that start
+      # with //: MSYS_NO_PATHCONV also stopped /tmp paths being converted for
+      # native programs such as curl in buck2/fetch-tools.sh.
+      MSYS2_ARG_CONV_EXCL: "//"
+    steps:
+      # LF in the working tree, as Buck's generators write it, so the committed
+      # generated sources compare byte for byte.
+      # Long paths too: Buck2 fetches the prelude cell with git, and some of its
+      # files are past Windows' 260-character limit.
+      - name: Check out without line-ending conversion, with long paths
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install the pinned Rust toolchain
+        shell: bash
+        run: rustc --version
+      - run: buck2/fetch-tools.sh
+        shell: bash
+      # The same check as on Linux, against the host's own configuration.
+      - name: Check the Windows build graph
+        shell: bash
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          python buck2/check_windows_graph.py
+      # The app with the bundled ConPTY and ghostty-vt.dll beside it, in
+      # wheelhouse\build\ where native\build.bat puts its build: the UI
+      # diagnostics (glyph_raster's fonts) and the ConPTY check look there.
+      - name: Build the app
+        id: build
+        shell: bash
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          start=$(date +%s)
+          buck2 build //wheelhouse:wheelhouse-windows //wheelhouse:generated
+          echo "Wheelhouse build: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
+          buck2 build //wheelhouse:wheelhouse-windows --out wheelhouse/build
+          buck2 build //wheelhouse:generated --out wheelhouse/native/src
+      # Buck's generated sources, copied over native/src, against the committed
+      # copies. Windows is metagen's reference platform.
+      - name: Verify generated sources
+        working-directory: wheelhouse
+        run: python tools/check-generated.py
+      - name: Windows checks against the Buck-built app
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: wheelhouse
+        run: python ci/run-windows-checks.py --only jackstay-geometry,ui-diagnostics,ui-diagnostics-preview,conpty-bundled,conpty-inbox

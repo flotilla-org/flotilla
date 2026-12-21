@@ -11,6 +11,14 @@
 //! - `RetireDuty`, `AddSeat`, `Resupervise`, `RetireSeat`, `FailSeat`,
 //!   `Link`, `Unlink` and `Abandon`: those edges, their authority
 //!   reading `authorised`.
+//! - `ReplaceSeat(seat)`: the [`ReplaceSeat`] edge.
+//! - `Relaunch{seats, configuration}`: the [`Relaunch`] edge, its seats in order,
+//!   with a fixed cause ([`RelaunchCause::Failure`]) and reason, which no rule
+//!   reads. `Configured({seats, retire})` is a [`Configuration`] whose new
+//!   seats are the spec's in order (as [`seat_of`] takes them) and whose
+//!   retired seats are the spec's; its workflow, admission document and kinds
+//!   are fixed and it holds no branches, none of which the spec models.
+//!   `Unconfigured` is none.
 //! - `Deliver`: the `deliver` edge, with its disposition.
 //! - `Retire(holds)`: the `retire` edge; `Read(set)` puts the set in the
 //!   world, and `Unread` leaves it absent.
@@ -47,10 +55,10 @@
 use flotilla_schema::{Frozen, Text, Timestamp};
 use flotilla_state_machines::{
     machines::convoy::{
-        Abandon, AbandonCause, AddSeat, AdmittedPromise, Authority, Convoy, ConvoyRefusal, ConvoyRequest, ConvoySpec, ConvoyState, Declare,
-        Deliver, Duty, DutyId, DutyScope, FailSeat, Keep, Link, LinkSource, MemoryConvoyWorld, Priority, Progress, PromiseId, PromiseKinds,
-        PromiseSource, Reassign, Reject, ReplaceSeat, Resupervise, Retire, RetireDuty, RetireSeat, Retract, Seat, SeatName, Submit, Terms,
-        Unlink,
+        Abandon, AbandonCause, AddSeat, AdmissionBytes, AdmittedPromise, Authority, Configuration, Convoy, ConvoyRefusal, ConvoyRequest,
+        ConvoySpec, ConvoyState, Declare, Deliver, Duty, DutyId, DutyScope, FailSeat, Keep, Link, LinkSource, MemoryConvoyWorld, Priority,
+        Progress, PromiseId, PromiseKinds, PromiseSource, Reassign, Reject, Relaunch, RelaunchCause, ReplaceSeat, Resupervise, Retire,
+        RetireDuty, RetireSeat, Retract, Seat, SeatName, Submit, Terms, Unlink,
     },
     Home, Ref, Resource, WriteError,
 };
@@ -224,6 +232,8 @@ fn request_of(request: &Value) -> ConvoyRequest {
     let mut seats: Vec<Seat> = named(&request["seats"]).into_iter().map(|(name, v)| seat_of(name, v)).collect();
     seats.sort_by_key(|seat| seat.parent.is_some());
     ConvoyRequest {
+        started_by: None,
+        title: None,
         branches: Vec::new(),
         role: String::new(),
         launch_of: LAUNCH_OF.into(),
@@ -507,6 +517,29 @@ impl Conformance for ConvoyConformance {
                 outcome(home.apply(&name, fail, &world, at))
             }
             "ReplaceSeat" => outcome(home.apply(&name, ReplaceSeat(seat(o)), &world, at)),
+            "Relaunch" => {
+                let configuration = match tag(&o["configuration"]) {
+                    "Unconfigured" => None,
+                    _ => {
+                        let c = payload(&o["configuration"]);
+                        Some(Configuration {
+                            workflow_ref: "w".into(),
+                            admission: Frozen::new(AdmissionBytes::new(Vec::new())).expect("freeze"),
+                            kinds: kinds(),
+                            seats: list(&c["seats"]).iter().map(|new| seat_of(text(&new["seat"]), new)).collect(),
+                            retire: list(&c["retire"]).iter().map(seat).collect(),
+                            branches: Vec::new(),
+                        })
+                    }
+                };
+                let relaunch = Relaunch {
+                    seats: list(&o["seats"]).iter().map(seat).collect(),
+                    cause: RelaunchCause::Failure,
+                    reason: "relaunched".into(),
+                    configuration,
+                };
+                outcome(home.apply(&name, relaunch, &world, at))
+            }
             "Link" => {
                 let link = Link { subject: address(&o["subject"]), source: link_source_of(&o["source"]), by, authority };
                 outcome(home.apply(&name, link, &world, at))

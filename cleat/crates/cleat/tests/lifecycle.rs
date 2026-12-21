@@ -851,7 +851,10 @@ fn read_verbs_do_not_revive_dead_generations() {
             .create(Some("alpha".into()), Some(VtEngineKind::Passthrough), None, Some("printf sentinel; sleep 30".into()), true)
             .expect("create recorded session");
         cleat::platform::daemon::terminate_session_daemon_if_expected(temp.path(), DEFAULT_DAEMON_NAME);
-        wait_until("daemon exit", || UnixStream::connect(session_socket_path(temp.path(), "alpha")).is_err());
+        wait_until("daemon exit", || {
+            UnixStream::connect(session_socket_path(temp.path(), "alpha")).is_err()
+                && !cleat::platform::daemon::is_session_daemon_alive(temp.path(), DEFAULT_DAEMON_NAME)
+        });
 
         let command = Cli::try_parse_from(args).unwrap_or_else(|err| panic!("parse {verb}: {err}"));
         let result = cli::execute(command, &service);
@@ -5720,7 +5723,10 @@ fn a_dead_daemons_sessions_keep_their_names() {
         .create(Some(name.into()), Some(VtEngineKind::Passthrough), None, Some("printf sentinel; sleep 30".into()), true)
         .expect("create recorded session");
     cleat::platform::daemon::terminate_session_daemon_if_expected(temp.path(), DEFAULT_DAEMON_NAME);
-    wait_until("daemon exit", || UnixStream::connect(session_socket_path(temp.path(), name)).is_err());
+    wait_until("daemon exit", || {
+        UnixStream::connect(session_socket_path(temp.path(), name)).is_err()
+            && !cleat::platform::daemon::is_session_daemon_alive(temp.path(), DEFAULT_DAEMON_NAME)
+    });
 
     for args in [&["cleat", "list", "--json"][..], &["cleat", "list", "--all", "--json"]] {
         let listed: Vec<SessionInfo> = serde_json::from_str(&run(&service, args).expect("list").expect("list output")).expect("parse list");

@@ -1,8 +1,9 @@
 # Support for the generated first-party BUCK files (buck2/gen_first_party.py).
 
-sh_binary(
+# Runs a first-party build script in its crate's directory (in_crate.py).
+python_bootstrap_binary(
     name = "in-crate",
-    main = "in-crate.sh",
+    main = "in_crate.py",
     visibility = ["PUBLIC"],
 )
 
@@ -20,5 +21,13 @@ constraint_setting(name = "compile-fail")
 constraint_value(
     name = "compile-fail-case",
     constraint_setting = ":compile-fail",
+    visibility = ["PUBLIC"],
+)
+
+# Runs a generator that expects the source tree around it, in a genrule
+# (wheelhouse/targets.bzl).
+python_bootstrap_binary(
+    name = "stage",
+    main = "stage.py",
     visibility = ["PUBLIC"],
 )

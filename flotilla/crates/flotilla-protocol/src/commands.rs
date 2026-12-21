@@ -457,6 +457,19 @@ pub struct ExplainedFeature {
     pub source: String,
 }
 
+/// One launch of a standing convoy's crew, as `convoy explain` shows it (#4957).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExplainedLaunch {
+    /// The crew launches it started, `<work>#<n>`.
+    pub launches: Vec<String>,
+    pub at: chrono::DateTime<chrono::Utc>,
+    /// `admitted`, `roll`, `failure` or `relaunch` (a person resumed a held role).
+    pub why: String,
+    /// What a roll changed, or the failure a relaunch answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConvoyExplanation {
     /// Invalid tracker capability labels skipped during admission.
@@ -486,6 +499,10 @@ pub struct ConvoyExplanation {
     /// each role's model and harness draw (#4783).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub features: Vec<ExplainedFeature>,
+    /// A standing convoy's crew launches, oldest first (#4957): its admission's, then each
+    /// relaunch in place. Additive: absent from an older build's explanation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub launches: Vec<ExplainedLaunch>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub environment_observations: std::collections::BTreeMap<String, crate::environment::EnvironmentRuntimeObservation>,
     pub namespace: String,
@@ -664,6 +681,59 @@ pub struct ExplainedArtifact {
     pub view_url: Option<String>,
 }
 
+/// One thread's session log as the fleet's stores hold it (#4960): what `flotilla session-log list`
+/// shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionLogListing {
+    /// The harness, as the log's stream key names it.
+    pub harness: String,
+    /// The harness's own id for the thread.
+    pub thread: String,
+    /// The convoy and role whose session ran the thread, where a session this host holds names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub convoy: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    /// How many generations the stream has: one per launch that wrote to the thread.
+    pub generations: u64,
+    /// When its first and its last chunk were shipped.
+    pub first: chrono::DateTime<chrono::Utc>,
+    pub last: chrono::DateTime<chrono::Utc>,
+    /// Its newest generation is closed: that launch writes no more to it.
+    pub closed: bool,
+}
+
+/// A page of one thread's shipped session log (#4960), from a cursor: what
+/// `flotilla session-log read` prints.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionLogPage {
+    pub harness: String,
+    pub thread: String,
+    /// The cursor this page starts at, `<generation>.<seq>`.
+    pub from: String,
+    /// The cursor the next page starts at.
+    pub next: String,
+    /// The store held more than this page when it was read.
+    pub more: bool,
+    pub parts: Vec<SessionLogPart>,
+}
+
+/// The part of one generation a [`SessionLogPage`] holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionLogPart {
+    pub generation: u64,
+    /// The AgentSession that wrote the generation.
+    pub launch: String,
+    /// The transcript's path under the harness home.
+    pub file: String,
+    /// Where in the transcript `text` starts.
+    pub offset: u64,
+    /// Whole lines of the transcript, as the harness wrote them.
+    pub text: String,
+    /// The generation's close marker is in this page.
+    pub closed: bool,
+}
+
 /// Filters for reading a daemon's host-local structured log.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
 pub struct DaemonLogQuery {
@@ -813,6 +883,18 @@ pub struct ConvoyStartIntent {
     /// keeps; none takes the dispatch weights' default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surface: Option<String>,
+    /// The caller's invocation id (`convoy.start`, #4968): a start repeated with the same id in
+    /// the same project admits no second convoy and answers with the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invocation: Option<String>,
+    /// What people call the convoy (`--title`, #4959); renamed in place later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The session and thread that started it (#4959). Never the client's to set: the daemon a
+    /// crew calls fills it from its caller, a host forwarding a command keeps it, and any other
+    /// caller's is cleared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by: Option<crate::StartedBy>,
 }
 
 /// One dispatch-time agent choice: which harness, and optionally which of the segments its
@@ -1046,6 +1128,14 @@ pub enum CommandAction {
         name: String,
         reference: String,
     },
+    /// Renames a convoy in place (#4959): an empty title removes it. The name and address never
+    /// change, and renaming to the title it has changes nothing.
+    ConvoyRename {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        namespace: Option<String>,
+        name: String,
+        title: String,
+    },
     ConvoyAbandon {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         namespace: Option<String>,
@@ -1270,12 +1360,33 @@ pub enum CommandAction {
     },
     QueryMessageContacts {
         context: CrewCommandContext,
+        /// Resolve this title to convoy addresses, nearest first (#4959): what the caller
+        /// started, its own convoy, its project, then the fleet.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
     },
     QueryCrewList {
         context: CrewCommandContext,
     },
     QueryDaemonLogs {
         query: DaemonLogQuery,
+    },
+    /// The session logs the fleet's stores hold (#4960); with `convoy`, only the threads of that
+    /// convoy's sessions. A crew's is its own convoy's.
+    QuerySessionLogs {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        convoy: Option<String>,
+    },
+    /// A page of thread `thread`'s shipped session log, from cursor `from` (`<generation>.<seq>`;
+    /// its start when absent). With `convoy`, a thread of that convoy's sessions only: a crew's is
+    /// its own convoy's.
+    QuerySessionLog {
+        harness: String,
+        thread: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        convoy: Option<String>,
     },
     QueryExplainConvoy {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1395,6 +1506,8 @@ impl CommandAction {
                 | CommandAction::QueryMessageContacts { .. }
                 | CommandAction::QueryCrewList { .. }
                 | CommandAction::QueryDaemonLogs { .. }
+                | CommandAction::QuerySessionLogs { .. }
+                | CommandAction::QuerySessionLog { .. }
                 | CommandAction::QueryExplainConvoy { .. }
                 | CommandAction::QueryResourceList { .. }
                 | CommandAction::QueryManifestRoots { .. }
@@ -1445,6 +1558,7 @@ impl Command {
             CommandAction::ConvoyPromiseVerdict { keep: false, .. } => "Retracting promise by verdict...",
             CommandAction::ConvoyLink { .. } => "Linking convoy subject...",
             CommandAction::ConvoyUnlink { .. } => "Unlinking convoy subject...",
+            CommandAction::ConvoyRename { .. } => "Renaming convoy...",
             CommandAction::ConvoyAbandon { .. } => "Abandoning convoy...",
             CommandAction::ConvoyRebind { .. } => "Rebinding crew account...",
             CommandAction::ConvoyResume { .. } => "Resuming convoy crew...",
@@ -1495,6 +1609,8 @@ impl Command {
             CommandAction::QueryMessageContacts { .. } => "query message contacts",
             CommandAction::QueryCrewList { .. } => "query crew list",
             CommandAction::QueryDaemonLogs { .. } => "query daemon logs",
+            CommandAction::QuerySessionLogs { .. } => "list session logs",
+            CommandAction::QuerySessionLog { .. } => "read session log",
             CommandAction::QueryExplainConvoy { .. } => "explain convoy",
             CommandAction::QueryResourceList { .. } => "query resource list",
             CommandAction::QueryManifestRoots { .. } => "query manifest roots",
@@ -1558,6 +1674,9 @@ pub enum CommandValue {
     ConvoyBriefQueued {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         displaced: Option<String>,
+        /// Why the crew's terminal cannot take the brief now, when the resume could see why (#4795).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        waiting: Option<String>,
     },
     ConvoyBriefWithdrawn {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1640,6 +1759,10 @@ pub enum CommandValue {
         /// Complete JSON-lines records, oldest first.
         lines: Vec<String>,
     },
+    SessionLogs {
+        streams: Vec<SessionLogListing>,
+    },
+    SessionLog(Box<SessionLogPage>),
     ConvoyExplanation(Box<ConvoyExplanation>),
     ProjectExplanation(serde_json::Value),
     ResourceRead(Box<ResourceReadEnvelope>),
@@ -2043,7 +2166,7 @@ mod tests {
             CommandValue::Ok,
             CommandValue::CrewFollowUpDelivered,
             CommandValue::ConvoyBriefDelivered { displaced: Some("older instruction".into()) },
-            CommandValue::ConvoyBriefQueued { displaced: Some("older instruction".into()) },
+            CommandValue::ConvoyBriefQueued { displaced: Some("older instruction".into()), waiting: None },
             CommandValue::ConvoyBriefWithdrawn { withdrawn: Some("latest instruction".into()) },
             CommandValue::RepoTracked {
                 path: PathBuf::from("/new/repo"),

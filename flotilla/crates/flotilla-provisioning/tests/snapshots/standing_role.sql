@@ -63,7 +63,9 @@ CREATE TABLE "standing_role" (
   "strike_config" TEXT,
   "backoff_from" INTEGER,
   "last_failure" TEXT,
-  "counted" INTEGER
+  "counted" INTEGER,
+  "counted_launch" TEXT,
+  "counted_through" INTEGER
 ) STRICT;
 CREATE VIEW "standing_role_view" AS SELECT
   "standing_role"."id",
@@ -72,7 +74,9 @@ CREATE VIEW "standing_role_view" AS SELECT
   "standing_role"."strike_config",
   "standing_role"."backoff_from",
   "standing_role"."last_failure",
-  "standing_role"."counted"
+  "standing_role"."counted",
+  "standing_role"."counted_launch",
+  "standing_role"."counted_through"
 FROM "standing_role";
 CREATE VIEW "log_view" AS SELECT
   (SELECT "s" FROM "strings" WHERE "id" = "l"."home") AS "home",

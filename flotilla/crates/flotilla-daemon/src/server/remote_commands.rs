@@ -26,6 +26,7 @@ fn command_action_name(command: &Command) -> &'static str {
     match &command.action {
         CommandAction::ConvoyLink { .. } => "convoy_link",
         CommandAction::ConvoyUnlink { .. } => "convoy_unlink",
+        CommandAction::ConvoyRename { .. } => "convoy_rename",
         CommandAction::ConvoyAbandon { .. } => "convoy_abandon",
         CommandAction::ConvoyRebind { .. } => "convoy_rebind",
         CommandAction::ConvoyResume { .. } => "convoy_resume",
@@ -46,6 +47,7 @@ fn command_subject(action: &CommandAction) -> String {
     match action {
         CommandAction::ConvoyLink { namespace, name, .. }
         | CommandAction::ConvoyUnlink { namespace, name, .. }
+        | CommandAction::ConvoyRename { namespace, name, .. }
         | CommandAction::ConvoyAbandon { namespace, name, .. }
         | CommandAction::ConvoyRebind { namespace, name, .. }
         | CommandAction::ConvoyResume { namespace, name, .. } => {
@@ -188,6 +190,8 @@ impl RemoteCommandRouter {
         if route.home == *local {
             return Box::pin(self.daemon.execute_for_caller_typed(command, caller)).await;
         }
+        // The home sees this host as the caller, so the caller's starter is stamped here (#4959).
+        let command = self.daemon.with_starter(command, caller.as_ref()).await;
         Ok(Box::pin(self.follow_at_home(command, caller, route)).await)
     }
 
@@ -447,11 +451,29 @@ impl RemoteCommandRouter {
         ))
     }
 
+    /// Runs `command` for `caller` at its home, here or through that home's front door, and awaits
+    /// its outcome. `Err` is why it came to no outcome.
+    pub(super) async fn run_at_home(&self, mut command: Command, caller: CommandCaller) -> Result<CommandValue, String> {
+        let route = match self.route(&mut command).await {
+            Ok(route) => route,
+            Err(message) => return Ok(CommandValue::Error { message }),
+        };
+        if route.home == *self.daemon.node_id() {
+            return self.run_here(command, caller).await;
+        }
+        self.call(&route, command, Some(caller), &mut |_| {}).await.map_err(String::from)
+    }
+
     /// Runs `command` here for `caller` and awaits its outcome. A command whose home is elsewhere
     /// is refused, naming that home: it is not passed on. `Err` is why it came to no outcome.
     pub(super) async fn run_here(&self, mut command: Command, caller: CommandCaller) -> Result<CommandValue, String> {
         if let Err(refused) = self.here(&mut command).await {
             return Ok(CommandValue::Error { message: refused.message });
+        }
+        // A query answers at once, as the request route answers one; it records nothing of its
+        // caller, whom the verb route checked against its subject.
+        if command.action.is_query() {
+            return self.daemon.execute_query(command, uuid::Uuid::new_v4()).await;
         }
         // Captured before dispatch: the command may finish before its id is known.
         let completion = self.daemon.capture_completion();
@@ -480,7 +502,7 @@ impl RemoteCommandRouter {
             | CommandAction::CrewFail { context, .. }
             | CommandAction::CrewStall { context, .. }
             | CommandAction::CrewHandoff { context, .. }
-            | CommandAction::QueryMessageContacts { context }
+            | CommandAction::QueryMessageContacts { context, .. }
             | CommandAction::QueryCrewList { context }
             | CommandAction::QueryCrewCapabilities { context } => context,
             _ => return Ok(()),

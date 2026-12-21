@@ -5,14 +5,14 @@ use flotilla_schema::{Edge, State, Timestamp};
 use flotilla_state_machines::{
     machines::agent_session::{
         Activity, ActivityObservation, AgentSession, AgentSessionSpec, AgentSessionState, AgentSessionWorld, Attach, Channel, Detach, End,
-        EndReason, Identify, MemoryAgentSessionWorld, Observe, ObservedStop, Receive, Retire, StopNotice,
+        EndReason, Identify, MemoryAgentSessionWorld, Observe, ObservedStop, Receive, Retire, StartedBy, StopNotice,
     },
     Ref, Resource, Transport,
 };
 use hegel::TestCase;
 
 use super::{
-    code_enum,
+    address, code_enum,
     engine::{self, resource, Candidate},
     name, timestamp, Fixture, Pick,
 };
@@ -57,8 +57,23 @@ pub fn receive(tc: &TestCase, pick: Pick) -> Receive {
     Receive { message: name(tc), transport: code_enum(tc, pick, &[Transport::Turn, Transport::Notify, Transport::Mute]) }
 }
 
+/// What started a convoy or a session, each shape in turn when covering: none, a typed command's
+/// (no tool call), and a tool call's.
+pub fn started_by(tc: &TestCase, pick: Pick) -> Option<StartedBy> {
+    match pick.digit(tc, 3, 1) {
+        0 => None,
+        shape => Some(StartedBy {
+            harness: name(tc).into(),
+            thread: name(tc).into(),
+            call: (shape == 2).then(|| name(tc).into()),
+            session: address(tc),
+        }),
+    }
+}
+
 pub fn generate(tc: &TestCase, pick: Pick) -> Resource<AgentSession> {
-    resource(AgentSessionSpec::default(), State::new(state_value(tc, pick), timestamp(tc)))
+    let spec = AgentSessionSpec { started_by: started_by(tc, pick), ..AgentSessionSpec::default() };
+    resource(spec, State::new(state_value(tc, pick), timestamp(tc)))
 }
 
 /// A live, detached session with no history.

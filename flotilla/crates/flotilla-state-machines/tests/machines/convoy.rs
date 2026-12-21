@@ -7,8 +7,8 @@ use flotilla_state_machines::{
     machines::convoy::{
         Abandon, AbandonCause, AddSeat, AdmittedPromise, Authority, Convoy, ConvoyEdgeKind, ConvoyLabel, ConvoyRefusal, ConvoyRequest,
         ConvoyState, Declare, Deliver, Duty, DutyId, DutyScope, FailSeat, Keep, Link, LinkSource, MemoryConvoyWorld, Priority, Progress,
-        PromiseId, PromiseKinds, PromiseSource, Reassign, Reject, Resupervise, Retire, RetireDuty, Retract, Seat, SeatName, Submit, Terms,
-        Unlink,
+        PromiseId, PromiseKinds, PromiseSource, Reassign, Reject, Relaunch, RelaunchCause, Rename, Resupervise, Retire, RetireDuty,
+        Retract, Seat, SeatName, Submit, Terms, Unlink,
     },
     Coded, Diagram, Home, InputRead, Machine, Ref, StateValue, Version, WriteError,
 };
@@ -51,6 +51,8 @@ fn lifetime(owner: &str) -> Duty {
 /// A convoy whose seat `coder` owns the given promises, under `lead`.
 fn request(promises: &[(u32, PromiseSource)]) -> ConvoyRequest {
     ConvoyRequest {
+        started_by: None,
+        title: None,
         branches: Vec::new(),
         role: String::new(),
         launch_of: "c".into(),
@@ -154,11 +156,13 @@ fn codes_are_pinned() {
         ("retire_seat", "sr"),
         ("fail_seat", "fs"),
         ("replace_seat", "rp"),
+        ("relaunch", "rl"),
         ("link", "lk"),
         ("unlink", "ul"),
         ("deliver", "de"),
         ("abandon", "ab"),
         ("retire", "re"),
+        ("rename", "rn"),
     ];
     assert_eq!(edges, expected.map(|(name, code)| (name, code.to_owned())));
 }
@@ -175,8 +179,12 @@ fn the_diagram_is_pinned() {
         "  Open --> Open: add_seat writes seats\n",
         "  Open --> Open: resupervise writes seats\n",
         "  Open --> Open: fail_seat writes seats\n",
+        "  Open --> Open: relaunch writes seats, admission, branches\n",
         "  Open --> Open: link writes subjects\n",
         "  Open --> Open: unlink writes subjects\n",
+        "  Open --> Open: rename writes title\n",
+        "  Delivered --> Delivered: rename writes title\n",
+        "  Abandoned --> Abandoned: rename writes title\n",
         "  Open --> Delivered: deliver [disposition]\n",
         "  Open --> Abandoned: abandon [cause, reason]\n",
         "  Delivered --> Retired: retire\n",
@@ -577,6 +585,29 @@ fn subjects_link_unlink_and_relink() {
     assert_eq!(rows, [(LinkSource::Claim, true), (LinkSource::Operator, false)]);
 }
 
+// A title is what people call a convoy (#4959): admission takes a non-empty one, a rename
+// changes it in place on an open or ended convoy, and an empty title removes it. Its name never
+// changes. (Its writer submits no rename to the title it has: the verb's idempotence.)
+#[test]
+fn a_convoy_is_renamed_in_place() {
+    let title = |home: &Home<Convoy>| home.newest_launch("c", None).expect("the log reads").expect("exists").spec().title.clone();
+    let rename = |to: &str, authority: &str| Rename { title: to.into(), by: seat("lead"), authority: Ref::new(authority) };
+    let mut home = convoy(ConvoyRequest { title: Some("First".into()), ..request(&[(0, PromiseSource::Template)]) });
+    assert_eq!(title(&home), Some(Text::from("First")));
+    assert_eq!(apply(&mut home, rename("Second", NO)), refused(ConvoyRefusal::Unauthorised));
+    apply(&mut home, rename("Second", YES)).expect("renamed");
+    assert_eq!(title(&home), Some(Text::from("Second")));
+    apply(&mut home, rename("", YES)).expect("untitled");
+    assert_eq!(title(&home), None);
+    let abandon = Abandon { by: seat("lead"), cause: AbandonCause::Failed, reason: "done".into(), authority: Ref::new(YES) };
+    apply(&mut home, abandon).expect("abandoned");
+    apply(&mut home, rename("Ended", YES)).expect("an ended convoy is renamed");
+    let launch = home.newest_launch("c", None).expect("the log reads").expect("exists");
+    assert_eq!((launch.spec().title.clone(), launch.spec().launch_of.to_string()), (Some(Text::from("Ended")), "c".to_owned()));
+    let untitled = convoy(ConvoyRequest { title: Some(String::new()), ..request(&[(0, PromiseSource::Template)]) });
+    assert_eq!(title(&untitled), None, "an empty title at admission is none");
+}
+
 #[test]
 fn admission_starts_fresh_seat_lifetimes() {
     let mut req = request(&[(0, PromiseSource::Template)]);
@@ -613,4 +644,78 @@ fn a_request_frozen_with_a_quota_decodes_without_it() {
     assert_ne!(bytes.as_slice(), Frozen::new(request.clone()).expect("freeze").bytes(), "the previous document holds the quota");
     let frozen = Frozen::<ConvoyRequest>::from_stored(flotilla_schema::Hash::of(&bytes), &bytes).expect("decodes");
     assert_eq!(frozen.value(), &request);
+}
+
+fn relaunch(seats: &[&str], configuration: Option<flotilla_state_machines::machines::convoy::Configuration>) -> Relaunch {
+    Relaunch {
+        seats: seats.iter().map(|role| seat(role)).collect(),
+        cause: RelaunchCause::Failure,
+        reason: "crashed".into(),
+        configuration,
+    }
+}
+
+// Behaviour (#4957): a relaunch counts each named seat's relaunch and clears its Fail verdict,
+// since the seat's next occupant has not failed; it is bounded by the standing role, not by the
+// replacement limit. It needs live, known, distinct seats of an Open convoy.
+#[test]
+fn a_relaunch_counts_each_seats_launch_and_clears_its_verdict() {
+    let mut home = convoy(request(&[(0, PromiseSource::Template)]));
+    let fail = FailSeat { seat: seat("coder"), reason: "crashed".into(), by: seat("lead"), authority: Ref::new(YES) };
+    apply(&mut home, fail).expect("failed");
+    for _ in 0..5 {
+        apply(&mut home, relaunch(&["coder"], None)).expect("relaunched past the replacement limit");
+    }
+    let spec = home.newest_launch("c", None).expect("the log reads").expect("exists").spec().clone();
+    let (_, coder) = spec.seat(&seat("coder")).expect("seat");
+    assert_eq!((coder.replacements, coder.failed.as_deref()), (5, None));
+    assert_eq!(spec.seat(&seat("lead")).expect("seat").1.replacements, 0, "only the named seats are relaunched");
+    assert_eq!(apply(&mut home, relaunch(&["nobody"], None)), refused(ConvoyRefusal::UnknownSeat));
+    assert_eq!(apply(&mut home, relaunch(&["coder", "coder"], None)), refused(ConvoyRefusal::SeatExists));
+    apply(&mut home, Abandon { by: seat("lead"), cause: AbandonCause::Operator, reason: "stop".into(), authority: Ref::new(YES) })
+        .expect("abandoned");
+    assert_eq!(apply(&mut home, relaunch(&["coder"], None)), refused(ConvoyRefusal::NotOpen));
+}
+
+// Behaviour (#4957): a roll's relaunch replaces the workflow, admission document and promise kinds
+// in place, creates the seats its configuration adds, retires those it drops, and holds the
+// branches of repositories it added; a branch already held is not held twice. A new seat must be
+// new and under a live seat.
+#[test]
+fn a_rolls_relaunch_replaces_the_configuration_in_place() {
+    use flotilla_state_machines::machines::convoy::{AdmissionBytes, Configuration, HeldBranch};
+
+    let mut request = request(&[(0, PromiseSource::Template)]);
+    request.branches = vec![HeldBranch { repository: "a".into(), branch: "main".into() }];
+    request.seats.push(seat_row("reviewer", Some("lead")));
+    let mut home = convoy(request);
+    let configuration = |seats: Vec<Seat>| Configuration {
+        workflow_ref: "w2".into(),
+        admission: Frozen::new(AdmissionBytes::new(vec![1, 2])).expect("freeze"),
+        kinds: Frozen::new(PromiseKinds::default()).expect("freeze"),
+        seats,
+        retire: vec![seat("reviewer")],
+        branches: vec![
+            HeldBranch { repository: "a".into(), branch: "main".into() },
+            HeldBranch { repository: "b".into(), branch: "main".into() },
+        ],
+    };
+    assert_eq!(
+        apply(&mut home, relaunch(&["coder"], Some(configuration(vec![seat_row("lead", None)])))),
+        refused(ConvoyRefusal::SeatExists)
+    );
+    assert_eq!(
+        apply(&mut home, relaunch(&["coder"], Some(configuration(vec![seat_row("tester", Some("nobody"))])))),
+        refused(ConvoyRefusal::UnknownSeat)
+    );
+    assert_eq!(apply(&mut home, relaunch(&["reviewer"], Some(configuration(Vec::new())))), refused(ConvoyRefusal::SeatRetired));
+    apply(&mut home, relaunch(&["lead", "coder"], Some(configuration(vec![seat_row("tester", Some("lead"))])))).expect("rolled");
+    let spec = home.newest_launch("c", None).expect("the log reads").expect("exists").spec().clone();
+    assert_eq!(spec.workflow_ref.as_str(), "w2");
+    assert_eq!(spec.admission.value().bytes(), &[1, 2]);
+    let seats: Vec<_> =
+        spec.seats.iter().map(|row| (row.record.role.as_str().to_owned(), row.record.retired, row.record.replacements)).collect();
+    assert_eq!(seats, [("lead".into(), false, 1), ("coder".into(), false, 1), ("reviewer".into(), true, 0), ("tester".into(), false, 0)]);
+    let branches: Vec<_> = spec.branches.iter().map(|row| row.record.repository.as_str().to_owned()).collect();
+    assert_eq!(branches, ["a", "b"]);
 }

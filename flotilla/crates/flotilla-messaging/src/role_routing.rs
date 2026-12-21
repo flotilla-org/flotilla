@@ -36,6 +36,9 @@ pub struct CrewAddressBook {
     pub contacts: Vec<RoleContact>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routing_issue: Option<String>,
+    /// What `--title` resolved to (#4959), when it was asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub titled: Option<crate::TitledContacts>,
 }
 
 impl CrewAddressBook {
@@ -51,6 +54,9 @@ impl CrewAddressBook {
         }
         for contact in &self.contacts {
             writeln!(text, "- `{}` ({:?}, project `{}`)", contact.address, contact.relation, contact.project).expect("String write");
+        }
+        if let Some(titled) = &self.titled {
+            text.push_str(&titled.render());
         }
         text.push_str("\nRefresh with `flotilla message contacts`.\n");
         text
@@ -242,7 +248,7 @@ pub async fn crew_address_book(
     }
     contacts.sort_by(|a, b| a.address.cmp(&b.address));
     let routing_issue = (!projects.iter().any(|object| object.metadata.name == project)).then(|| format!("unknown Project `{project}`"));
-    Ok(CrewAddressBook { own_address: own_address.into(), supervision, contacts, routing_issue })
+    Ok(CrewAddressBook { own_address: own_address.into(), supervision, contacts, routing_issue, titled: None })
 }
 
 /// Rendering belongs to the brief owner; resource reconciliation owns durable

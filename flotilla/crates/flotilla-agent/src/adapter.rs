@@ -32,6 +32,7 @@ const BUILTIN_CREW_BRIEF_TEMPLATE: &str = include_str!("adapter/templates/crew.m
 const BUILTIN_INTERACTIVE_SESSION_BRIEF_TEMPLATE: &str = include_str!("adapter/templates/interactive-session.md");
 const BUILTIN_DIFF_REVIEW_BRIEF_TEMPLATE: &str = include_str!("adapter/templates/diff-review.md");
 const BUILTIN_SHEPHERD_BRIEF_TEMPLATE: &str = include_str!("adapter/templates/shepherd.md");
+const BUILTIN_TASK_BRIEF_TEMPLATE: &str = include_str!("adapter/templates/task.md");
 const BUILTIN_FORK_STANCE_BRIEF_LAYER: &str = include_str!("adapter/templates/fork-stance.md");
 const BRIEF_TEMPLATE_DIR: &str = "brief-templates";
 
@@ -131,6 +132,7 @@ impl CrewBriefTemplateResolver {
             "interactive-session" => "interactive-session.md",
             "diff-review" => "diff-review.md",
             "shepherd" => "shepherd.md",
+            "task" => "task.md",
             other => other,
         };
         let mut overrides = Vec::new();
@@ -325,12 +327,15 @@ fn render_crew_brief_template(options: &CrewBriefRenderOptions, context: &CrewBr
         .map_err(|err| format!("load built-in diff-review brief template: {err}"))?;
     env.add_template(BUILTIN_SHEPHERD_BRIEF_TEMPLATE_NAME, BUILTIN_SHEPHERD_BRIEF_TEMPLATE)
         .map_err(|err| format!("load built-in shepherd brief template: {err}"))?;
+    env.add_template(BUILTIN_TASK_BRIEF_TEMPLATE_NAME, BUILTIN_TASK_BRIEF_TEMPLATE)
+        .map_err(|err| format!("load built-in task brief template: {err}"))?;
     let mut skip_overrides = 0;
     let mut current_template = match options.template.as_str() {
         DEFAULT_CREW_BRIEF_TEMPLATE => BUILTIN_CREW_BRIEF_TEMPLATE_NAME.to_string(),
         "interactive-session" | "interactive-session.md" => BUILTIN_INTERACTIVE_SESSION_BRIEF_TEMPLATE_NAME.to_string(),
         "diff-review" | "diff-review.md" => BUILTIN_DIFF_REVIEW_BRIEF_TEMPLATE_NAME.to_string(),
         "shepherd" | "shepherd.md" => BUILTIN_SHEPHERD_BRIEF_TEMPLATE_NAME.to_string(),
+        "task" | "task.md" => BUILTIN_TASK_BRIEF_TEMPLATE_NAME.to_string(),
         custom if !options.overrides.is_empty() => {
             let first = &options.overrides[0];
             if is_block_only_override(&first.source) {
@@ -373,6 +378,7 @@ const BUILTIN_CREW_BRIEF_TEMPLATE_NAME: &str = "builtin/crew.md";
 const BUILTIN_INTERACTIVE_SESSION_BRIEF_TEMPLATE_NAME: &str = "builtin/interactive-session.md";
 const BUILTIN_DIFF_REVIEW_BRIEF_TEMPLATE_NAME: &str = "builtin/diff-review.md";
 const BUILTIN_SHEPHERD_BRIEF_TEMPLATE_NAME: &str = "builtin/shepherd.md";
+const BUILTIN_TASK_BRIEF_TEMPLATE_NAME: &str = "builtin/task.md";
 
 fn layered_override_source(parent: &str, source: &str) -> String {
     if !is_block_only_override(source) {
@@ -475,7 +481,17 @@ pub fn append_convoy_work_context(
     if !credential_scopes.is_empty() {
         content.push_str("- Minted credential repository scope:\n");
         for (credential, scope) in credential_scopes {
-            content.push_str(&format!("  - `{credential}`:\n"));
+            if credential.ends_with(flotilla_resources::ISSUE_TRACKER_CREDENTIAL_SUFFIX) {
+                // The issues-only token for the crew's own tracker when its issue lives outside the code
+                // repositories (#4949). It is no code scope: the stall rule below does not apply to it.
+                content.push_str(&format!(
+                    "  - `{credential}` (issues-only; permissions: issues: write, metadata: read): for the crew's own issue tracker. \
+                     Commenting on and labelling the crew's issue with it is expected; it cannot push or open pull requests, and it \
+                     does not count as a code scope for the access check above:\n"
+                ));
+            } else {
+                content.push_str(&format!("  - `{credential}`:\n"));
+            }
             for repo_ref in scope {
                 let repository = convoy.spec.repositories.iter().find(|repository| &repository.repo_ref == repo_ref);
                 match repository {
@@ -721,6 +737,8 @@ pub trait AgentAdapter: Send + Sync {
 }
 
 const CLAUDE_PROJECT_DIR_NAME_ENV: &str = "CLAUDE_CODE_PROJECT_DIR_NAME";
+/// Claude Code's documented switch for its session quality survey (#4795).
+const CLAUDE_DISABLE_FEEDBACK_SURVEY_ENV: &str = "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY";
 
 /// The longest project directory name Claude Code takes from `CLAUDE_CODE_PROJECT_DIR_NAME`; it
 /// ignores a value longer than this, or with any character outside `[A-Za-z0-9_-]`.
@@ -997,6 +1015,11 @@ impl AgentAdapter for CliAgentAdapter {
         if claude {
             env.retain(|(name, _)| name != "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION");
             env.push(("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION".to_string(), "false".to_string()));
+            // #4795: the "How is Claude doing this session?" survey redraws the frame under the
+            // composer, so the guarded send's composer selector stops matching until a person
+            // answers it. Documented off switch: https://code.claude.com/docs/en/env-vars
+            env.retain(|(name, _)| name != CLAUDE_DISABLE_FEEDBACK_SURVEY_ENV);
+            env.push((CLAUDE_DISABLE_FEEDBACK_SURVEY_ENV.to_string(), "1".to_string()));
             // The default transcript directory encodes the cwd, which differs between
             // vessels; the crew id is the same wherever the crew's transcript is restored. A
             // new thread is written under its launch's crew id; a resumed one is read where the
@@ -1394,11 +1417,19 @@ pub struct Harness {
     pub binary: &'static str,
 }
 
+/// The adapters whose harness binary discovery looks for by default.
+const PROBED_ADAPTERS: [&str; 2] = ["claude-code", "codex"];
+
+/// Whether `binary` is a built-in harness's executable, so a probe of the harnesses looks for it.
+pub fn is_harness_binary(binary: &str) -> bool {
+    PROBED_ADAPTERS.into_iter().any(|adapter| harness_binary(adapter) == Some(binary))
+}
+
 /// The built-in harnesses, each running its [`harness_binary`], and the canary's where
 /// `env` enables it, as discovery does.
 pub fn built_in_harnesses(env: &dyn flotilla_provider_runtime::EnvVars) -> impl Iterator<Item = Harness> {
     let canary = (env.get(FLEET_CANARY_ENV).as_deref() == Some("1")).then_some(fleet_canary::HARNESS);
-    ["claude-code", "codex"].into_iter().filter_map(|adapter| Some(Harness { adapter, binary: harness_binary(adapter)? })).chain(canary)
+    PROBED_ADAPTERS.into_iter().filter_map(|adapter| Some(Harness { adapter, binary: harness_binary(adapter)? })).chain(canary)
 }
 
 /// Enables the credential-free canary adapter.
@@ -2067,6 +2098,27 @@ mod tests {
         assert!(!brief.contains("No assignment was provided"));
     }
 
+    // Behaviour (#4968): a task's brief tells its crew to put a Markdown report and submit it to
+    // its `report` promise, and asks for no pull request.
+    #[test]
+    fn a_task_brief_delivers_a_report_not_a_pull_request() {
+        let options = CrewBriefRenderOptions { template: "task".into(), ..CrewBriefRenderOptions::default() };
+        let brief = build_crew_brief_with_options(
+            &TerminalCrewContext { namespace: "flotilla".into(), convoy: "find-x".into(), vessel_ref: "find-x-work".into() },
+            "work",
+            "worker",
+            CrewAssignment::Prompt("Find where X is decided."),
+            &[CrewBriefMember { role: "worker".into(), state: "active".into(), is_agent: true, vessel: None }],
+            &options,
+        )
+        .expect("render the task brief")
+        .content;
+        assert!(brief.contains("flotilla artifact put --kind report"), "{brief}");
+        assert!(brief.contains("flotilla crew submit --kind report"), "{brief}");
+        assert!(!brief.contains("flotilla crew submit --kind pr"), "{brief}");
+        assert!(brief.contains("Find where X is decided."), "{brief}");
+    }
+
     #[test]
     fn delivery_briefs_report_pending_checks_and_yield_for_platform_wake_up() {
         for template in ["crew.md", "shepherd", "diff-review"] {
@@ -2235,6 +2287,8 @@ mod tests {
                 merge: None,
             },
             spec: ConvoySpec {
+                started_by: None,
+                title: None,
                 continuation: None,
                 workflow_ref: "workflow".to_string(),
                 role: "work".to_string(),
@@ -2286,6 +2340,30 @@ mod tests {
         assert!(content.contains("  - `github-app`:\n    - `repo_widgets` — https://github.com/flotilla-org/flotilla"));
         assert!(content.contains("- Bound pull request: `#1071` — Existing pull request (`repo_widgets`)"));
         assert!(content.contains("First issue body.\n\nSource-qualified reference: `https://github.com` / `flotilla-org/flotilla` / `810`"));
+    }
+
+    // #4949: a cross-repository issue's crew holds an issues-only token; the brief says its issue writes are expected.
+    #[test]
+    fn work_context_lists_issues_only_credential_beside_code_credential() {
+        let (convoy, repo_ref) = convoy_brief_fixture();
+        let tracker = RepositoryKey("repo_wheelhouse".to_string());
+        let mut content = String::new();
+        append_convoy_work_context(
+            &mut content,
+            &convoy,
+            std::slice::from_ref(&repo_ref),
+            &BTreeMap::from([
+                ("github-crew-pr".to_string(), BTreeSet::from([repo_ref.clone()])),
+                ("github-crew-pr#issues".to_string(), BTreeSet::from([tracker])),
+            ]),
+            None,
+        );
+
+        assert!(content.contains("  - `github-crew-pr`:\n    - `repo_widgets` — https://github.com/flotilla-org/flotilla"));
+        assert!(content.contains("  - `github-crew-pr#issues` (issues-only; permissions: issues: write, metadata: read)"));
+        assert!(content.contains("Commenting on and labelling the crew's issue with it is expected"));
+        assert!(content.contains("does not count as a code scope"));
+        assert!(content.contains("    - `repo_wheelhouse`\n"));
     }
 
     // #3966: a multi-repository vessel's work directory is a plain parent, so the brief names each checkout.
@@ -2726,6 +2804,7 @@ mod tests {
 
         let invocation_environment = vec![
             ("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION".to_string(), "true".to_string()),
+            ("CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY".to_string(), "0".to_string()),
             ("FLOTILLA_ENVIRONMENT_ID".to_string(), "contained-claude".to_string()),
             ("FLOTILLA_CREW_ID".to_string(), "crew-7".to_string()),
         ]
@@ -2766,6 +2845,12 @@ mod tests {
         assert_eq!(
             plan.env.iter().filter(|(name, _)| name == "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION").collect::<Vec<_>>(),
             vec![&("CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION".to_string(), "false".to_string())]
+        );
+        // #4795: the launch environment turns the session quality survey off, over a conflicting
+        // supplied value, so it never covers the composer a turn is typed into.
+        assert_eq!(
+            plan.env.iter().filter(|(name, _)| name == "CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY").collect::<Vec<_>>(),
+            vec![&("CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY".to_string(), "1".to_string())]
         );
         assert_eq!(settings["skipDangerousModePermissionPrompt"], true);
         assert_eq!(settings["cleanupPeriodDays"], 3650);

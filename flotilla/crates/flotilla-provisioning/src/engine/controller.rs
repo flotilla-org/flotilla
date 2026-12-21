@@ -60,6 +60,7 @@ use std::{
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use flotilla_engine_store::follow::Followed;
 use flotilla_resources::{
     attentions::{Attention, Attentions, Fact, Reclaiming},
     Clock, LOCAL_RETRY_BACKOFF, LOCAL_RETRY_LIMIT, RELEASE_RETRY_BACKOFF, RELEASE_TOLD_AFTER,
@@ -219,6 +220,12 @@ pub trait Actuator<K: LifecycleKind>: Send + Sync + 'static {
     /// The live records that must end before `name` is released, such as the checkouts made in an
     /// environment; each one's change looks at `name` again.
     fn release_blockers(&self, _read: &Reading, _name: &str, _request: &K::Request) -> Result<Vec<Identity>, ReadError> {
+        Ok(Vec::new())
+    }
+    /// The resources of this kind at this home whose holding resource `changed`, one of this
+    /// kind's, may have changed beyond its own: a checkout a newer one of its holder supersedes is
+    /// looked at again when that one is requested.
+    fn touched_by(&self, _read: &Reading, _changed: &Identity) -> Result<Vec<String>, ReadError> {
         Ok(Vec::new())
     }
     /// What a person is told about when `name`'s release keeps failing: the convoy it was held
@@ -641,6 +648,20 @@ where
 
     fn own(&self, identity: &Identity, home: &str) -> Option<String> {
         homed_here(identity, home)
+    }
+
+    fn touches(&self, followed: &Followed) -> Vec<String> {
+        let Followed::Changed(identity) = followed else { return Vec::new() };
+        if identity.kind != self.records.code() || identity.home != self.records.home() {
+            return Vec::new();
+        }
+        match self.reads.read(|read| self.actuator.touched_by(read, identity)) {
+            Ok(touched) => touched,
+            Err(error) => {
+                warn!(kind = K::NAME, name = %identity.name, %error, "what a change touches could not be read");
+                Vec::new()
+            }
+        }
     }
 
     /// Decides and acts for each touched resource, in a span of its kind.

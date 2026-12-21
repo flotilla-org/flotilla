@@ -91,6 +91,17 @@ impl Outer {
                 String::from_utf8_lossy(&self.bytes[self.bytes.len().saturating_sub(1000)..]),
                 self.child.try_wait()
             );
+            self.wait_readable(deadline.saturating_duration_since(Instant::now()));
+        }
+    }
+    /// Block until the PTY has bytes (or hangs up), at most `limit`: waits follow the
+    /// child's output rather than a fixed sleep.
+    fn wait_readable(&self, limit: Duration) {
+        let mut fd = libc::pollfd { fd: self.master.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        // SAFETY: `fd` is one live pollfd for the owned master descriptor.
+        unsafe { libc::poll(&mut fd, 1, limit.as_millis().max(1) as _) };
+        if fd.revents & libc::POLLHUP != 0 {
+            // A hung-up master reports readable forever; avoid spinning.
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -104,7 +115,7 @@ impl Outer {
                 return;
             }
             assert!(Instant::now() < deadline, "missing {expected:?} in {text:?}");
-            std::thread::sleep(Duration::from_millis(10));
+            self.wait_readable(deadline.saturating_duration_since(Instant::now()));
         }
     }
     fn input(&mut self, bytes: &[u8]) {
@@ -116,7 +127,7 @@ impl Outer {
         while self.child.try_wait().unwrap().is_none() {
             self.drain();
             assert!(Instant::now() < deadline, "attach did not detach");
-            std::thread::sleep(Duration::from_millis(10));
+            self.wait_readable(deadline.saturating_duration_since(Instant::now()));
         }
         self.drain();
     }

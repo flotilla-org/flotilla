@@ -5,12 +5,12 @@
 //! feed that says it.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::Arc,
 };
 
-use flotilla_protocol::result_set::front_door_home;
+use flotilla_protocol::result_set::front_door;
 use flotilla_provider_runtime::{http_channel_label, HttpClient, ReqwestHttpClient};
 use flotilla_provisioning::engine::controller::DoorChanges;
 use flotilla_store::load_metrics::{attributed, caller};
@@ -22,23 +22,23 @@ use tender_types::{
     BindingState, PublicationId,
 };
 use tokio::{sync::mpsc, task::JoinHandle};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use super::tender_link::TenderWatch;
 use crate::server::change_stream::Replication;
 
 /// Follows the feed of the Tender whose runtime directory is `runtime`, telling `doors` and
-/// `replication`, until the task is aborted.
-pub(super) fn spawn_door_changes(runtime: PathBuf, doors: DoorChanges, replication: Arc<Replication>) -> JoinHandle<()> {
-    tokio::spawn(attributed(caller("tender change feed"), follow(runtime, doors, replication)))
+/// `replication` of the front doors of `fleet`, this host's, until the task is aborted.
+pub(super) fn spawn_door_changes(runtime: PathBuf, fleet: String, doors: DoorChanges, replication: Arc<Replication>) -> JoinHandle<()> {
+    tokio::spawn(attributed(caller("tender change feed"), follow(runtime, fleet, doors, replication)))
 }
 
-async fn follow(runtime: PathBuf, doors: DoorChanges, replication: Arc<Replication>) {
+async fn follow(runtime: PathBuf, fleet: String, doors: DoorChanges, replication: Arc<Replication>) {
     let (wake, mut woken) = mpsc::unbounded_channel();
     let mut watch = TenderWatch::new(runtime.clone(), wake);
     loop {
         watch.arm();
-        match read(&runtime, &doors, &replication).await {
+        match read(&runtime, &fleet, &doors, &replication).await {
             Ok(()) => info!("Tender's change feed ended; following it again when Tender starts"),
             Err(reason) => warn!(%reason, "Tender's change feed is not followed until Tender's control socket changes"),
         }
@@ -49,27 +49,44 @@ async fn follow(runtime: PathBuf, doors: DoorChanges, replication: Arc<Replicati
     }
 }
 
-/// The Bindings of front doors the feed has told of: each home's, by publication, with the local
-/// endpoint of each that is available.
-#[derive(Default)]
-struct Doors(BTreeMap<PublicationId, (String, Option<PathBuf>)>);
+/// The Bindings of this fleet's front doors the feed has told of: each home's, by publication, with
+/// the local endpoint of each that is available.
+struct Doors {
+    fleet: String,
+    doors: BTreeMap<PublicationId, (String, Option<PathBuf>)>,
+    /// Another fleet's doors, told of once each.
+    ignored: BTreeSet<PublicationId>,
+}
 
 impl Doors {
-    /// Records `binding`, returning the home whose door it is.
+    fn new(fleet: &str) -> Self {
+        Self { fleet: fleet.to_owned(), doors: BTreeMap::new(), ignored: BTreeSet::new() }
+    }
+
+    /// Records `binding`, returning the home whose door it is, when it is a door of this fleet. A
+    /// door of another fleet is never followed: one Tender may trust hosts of several fleets.
     fn bound(&mut self, binding: &BindingEntry) -> Option<String> {
-        let home = front_door_home(&binding.publication.name)?.to_owned();
+        let (fleet, home) = front_door(&binding.publication.name)?;
+        if fleet != self.fleet {
+            if self.ignored.insert(binding.publication.clone()) {
+                debug!(publication = %binding.publication, %fleet, own = %self.fleet, "ignoring another fleet's front door");
+            }
+            return None;
+        }
+        let home = home.to_owned();
         let door = matches!(binding.state, BindingState::Available { .. }).then(|| binding.local_endpoint.clone());
-        self.0.insert(binding.publication.clone(), (home.clone(), door));
+        self.doors.insert(binding.publication.clone(), (home.clone(), door));
         Some(home)
     }
 
     fn removed(&mut self, publication: &PublicationId) -> Option<String> {
-        self.0.remove(publication).map(|(home, _)| home)
+        self.ignored.remove(publication);
+        self.doors.remove(publication).map(|(home, _)| home)
     }
 
     /// An available door of `home`.
     fn door(&self, home: &str) -> Option<PathBuf> {
-        self.0.values().find(|(of, door)| of == home && door.is_some()).and_then(|(_, door)| door.clone())
+        self.doors.values().find(|(of, door)| of == home && door.is_some()).and_then(|(_, door)| door.clone())
     }
 
     /// Follows `home` through an available door of it, or stops following it when it has none.
@@ -83,7 +100,7 @@ impl Doors {
 
 /// Reads the feed until it ends, telling `doors` of each home whose front door's Binding changed
 /// and `replication` where each home's available door is.
-async fn read(runtime: &Path, doors: &DoorChanges, replication: &Replication) -> Result<(), String> {
+async fn read(runtime: &Path, fleet: &str, doors: &DoorChanges, replication: &Replication) -> Result<(), String> {
     let client = ReqwestHttpClient::local(&control_socket(runtime))?;
     let url = Url::parse(&format!("http://tender{EVENTS}")).map_err(|error| error.to_string())?;
     let mut request = Request::new(Method::GET, url);
@@ -93,7 +110,7 @@ async fn read(runtime: &Path, doors: &DoorChanges, replication: &Replication) ->
         return Err(format!("Tender answered {}", response.status()));
     }
     let (mut body, mut items) = (response.into_body(), Items::new(Encoding::Json));
-    let mut bound = Doors::default();
+    let mut bound = Doors::new(fleet);
     loop {
         while let Some(event) = items.take::<Event>()? {
             let home = match &event {

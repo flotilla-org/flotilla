@@ -260,6 +260,22 @@ impl DummyFleet {
         self.counted("ArtifactPut", link.put_ledger(body).await.map(|_| CommandValue::Ok))
     }
 
+    /// Put a crew's Markdown report and submit it to its `report` promise, as a task's crew does
+    /// (#4968), counting a refusal.
+    pub(crate) async fn publish_report(&self, link: &CrewLink<'_>, body: &str) -> Result<CommandValue, String> {
+        let address = match link.put_markdown("report", &link.identity.convoy, body).await {
+            Ok(address) => address,
+            Err(error) => return self.counted("ArtifactPut", Err(error)),
+        };
+        let submit = flotilla_protocol::commands::CrewPromiseOperation::Submit {
+            promise: None,
+            kind: "report".into(),
+            reference: address,
+            metadata: Default::default(),
+        };
+        self.execute(link, CommandAction::CrewPromise { context: link.identity.context(), operation: submit }).await
+    }
+
     /// Deliver a crew's Claude Code hook over its link, counting a failure. A hook is not a crew
     /// command: Claude Code goes on when one fails, and so does the crew.
     pub(crate) async fn hook(&self, link: &CrewLink<'_>, event: &str) -> Result<(), String> {

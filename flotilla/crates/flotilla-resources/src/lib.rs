@@ -106,6 +106,7 @@ pub mod provider_placement;
 mod provisioning_identity;
 pub mod reached;
 pub mod realisation_settings;
+pub mod relaunches;
 mod replica;
 #[doc(hidden)]
 pub mod repository;
@@ -176,7 +177,7 @@ pub use credential::{
     CredentialSpec, CredentialSpecSpec, LandingCredentialScope, RepositoryTrust, CREDENTIAL_PERMISSIONS_ANNOTATION,
     CREDENTIAL_PERMISSIONS_ENV, CREDENTIAL_PERMISSIONS_SESSION_TAG, CREDENTIAL_REFS_ANNOTATION, CREDENTIAL_REFS_ENV,
     CREDENTIAL_REF_SESSION_TAG, CREDENTIAL_SCOPES_ANNOTATION, CREDENTIAL_SCOPES_ENV, CREDENTIAL_SCOPES_SESSION_TAG, CREW_SKILLS_ENV,
-    INITIAL_AUTHORIZATION_EPOCH, RESOLVED_SKILLS_ENV, RETIRED_CREW_HOME_KEYS_ENV,
+    INITIAL_AUTHORIZATION_EPOCH, ISSUE_TRACKER_CREDENTIAL_SUFFIX, RESOLVED_SKILLS_ENV, RETIRED_CREW_HOME_KEYS_ENV,
 };
 pub use environment::{
     host_direct_environment_name, validate_environment_provider_address, CloudSandboxEnvironmentSpec, CloudSandboxSize,
@@ -186,7 +187,7 @@ pub use environment::{
 };
 pub use error::{FinalizerWaitReason, ResourceError};
 pub use field_ownership::{FieldOwnershipViolation, WriterIdentity, WriterRole};
-pub use fleet_designation::{FleetDesignation, FleetDesignationSpec, FLEET_DESIGNATION_NAME};
+pub use fleet_designation::{FleetDesignation, FleetDesignationSpec, FleetMember, FleetPerson, FLEET_DESIGNATION_NAME};
 pub use flotilla_protocol::{provider::PublicationId, PrincipalRef, ResourceRef};
 pub use forge::{Forge, ForgeKind, ForgeSpec};
 pub use fulfilment_kind::{FulfilmentCostClass, FulfilmentGrant, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation};
@@ -250,9 +251,9 @@ pub use review_bundle::{
 pub use status_patch::{NoStatusPatch, StatusPatch};
 pub use terminal_session::{
     looks_like_terminal_reply, terminal_session_attach_target, terminal_session_attach_target_with_stale_status, CrewSessionStatus,
-    InnerCommandStatus, ScreenObstruction, TerminalAttention, TerminalAttentionSource, TerminalAttentionState, TerminalBrief,
-    TerminalCrewContext, TerminalOccupancy, TerminalSession, TerminalSessionAttachTarget, TerminalSessionIdentity, TerminalSessionPhase,
-    TerminalSessionSource, TerminalSessionSpec, TerminalSessionStatus, TerminalSessionTarget,
+    DeliveryRefusals, InnerCommandStatus, ScreenObstruction, TerminalAttention, TerminalAttentionSource, TerminalAttentionState,
+    TerminalBrief, TerminalCrewContext, TerminalOccupancy, TerminalSession, TerminalSessionAttachTarget, TerminalSessionIdentity,
+    TerminalSessionPhase, TerminalSessionSource, TerminalSessionSpec, TerminalSessionStatus, TerminalSessionTarget,
 };
 pub use vessel::{
     vessel_resource_name, Vessel, VesselImage, VesselPhase, VesselPower, VesselPowerState, VesselSpec, VesselStatus, VesselStorage,
@@ -306,10 +307,11 @@ pub use message_inbox::{
 pub use workflow_template::{
     builtin_workflow_templates, current_builtin_workflow_name, implement_review_workflow_spec, interactive_single_workflow_spec,
     leaf_operator, legacy_field_path, legacy_template_text, parse_leaf_template, single_agent_shepherd_workflow_spec,
-    single_agent_workflow_spec, template_leaf, validate, AllocationDecision, ArtifactSubjectBinding, ClaimExit, CompletionCondition,
-    CrewCompletionExpectation, CrewSource, CrewSpec, ExitDeclaration, HoldAct, InputDefinition, InterpolationField, InterpolationLocation,
-    LegacyCompletionExpectation, RoleHandoff, Selector, StallNudgePolicy, Stance, SubjectVariable, SupervisionTarget, TemplatePromise,
-    TurnDeliveryRule, TurnDeliveryTarget, ValidationError, VesselRequirement, WorkflowTemplate, WorkflowTemplateSpec,
+    single_agent_workflow_spec, task_workflow_spec, template_leaf, validate, AllocationDecision, ArtifactSubjectBinding, ClaimExit,
+    CompletionCondition, CrewCompletionExpectation, CrewSource, CrewSpec, ExitDeclaration, HoldAct, InputDefinition, InterpolationField,
+    InterpolationLocation, LegacyCompletionExpectation, RoleHandoff, Selector, StallNudgePolicy, Stance, SubjectVariable,
+    SupervisionTarget, TemplatePromise, TurnDeliveryRule, TurnDeliveryTarget, ValidationError, VesselRequirement, WorkflowTemplate,
+    WorkflowTemplateSpec, TASK_WORKFLOW,
 };
 
 pub mod role_cascade;

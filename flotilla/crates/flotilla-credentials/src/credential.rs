@@ -329,9 +329,7 @@ fn github_app_refresh_at(issued_at: DateTime<Utc>, expires_at: DateTime<Utc>) ->
     half_life.min(expires_at - GITHUB_APP_MIN_REFRESH_LEAD)
 }
 
-/// What names a GitHub App delivery's issues-only token beside it, keyed by its credential's name
-/// with this suffix (#4931). No credential is named with a `#`.
-const ISSUE_TRACKER_SUFFIX: &str = "#issues";
+use flotilla_resources::ISSUE_TRACKER_CREDENTIAL_SUFFIX as ISSUE_TRACKER_SUFFIX;
 /// The issues-only token's file and the trackers it reaches, `owner/name` a line, beside the code
 /// token: the `gh` wrapper reads both.
 const ISSUE_TRACKER_TOKEN_FILE: &str = "issues-token";
@@ -2193,9 +2191,8 @@ impl CredentialStore {
     }
 
     async fn source_is_available(&self, spec: &CredentialSpecSpec) -> bool {
-        if spec.placement.binaries.iter().any(|binary| self.host_bag.find_binary(binary).is_none()) {
-            return false;
-        }
+        // `placement.binaries` is not checked here: it is about where the agent runs, which
+        // placement checks against that side's observed facts (the image's for a Docker crew).
         match &spec.source {
             CredentialSource::File { path } => {
                 tokio::fs::metadata(self.expand_path(path)).await.is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)

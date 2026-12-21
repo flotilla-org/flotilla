@@ -1,5 +1,75 @@
 # Configuration
 
+## A host's fleet
+
+Every host names the fleet it belongs to, first in `~/.config/flotilla/daemon.toml`:
+
+```toml
+fleet = "changedirection"
+```
+
+`flotillad` refuses to start without it, and `flotillad --check-config` says the key is
+missing. A fleet's name is letters, digits, `.`, `_` and `-`. `fleet-install` writes
+`fleet = "lab"` (or `FLEET_INSTALL_FLEET`) into a `daemon.toml` that names none.
+
+The host's front door is published through Tender as `flotilla/http/<fleet>/<home>`, and the
+host follows and calls only its own fleet's doors. One Tender may trust hosts of several
+fleets: Tender says who may connect, and the fleet is flotilla's boundary on top. A Binding of
+another fleet's door is ignored, with one `debug` line naming that fleet. Each host names its
+fleet on the requests it makes of another host's door (the `flotilla-fleet` header), and a home
+refuses replication and command calls from a host that names another fleet, naming both, so a
+door reached another way does not federate two fleets either. `flotilla resource apply` of a
+`FleetDesignation` naming another fleet than the host's is refused, so no home holds one for its
+fleet's other hosts to replicate. A charter whose
+`FleetDesignation` names another fleet, or none, is refused whole before anything is applied:
+its ManifestRoot names both fleets as its source failure, which the host reports among its
+degraded conditions until a revision names this host's fleet. A charter whose designation names
+no homes is refused in the same way.
+
+## The fleet's homes and people
+
+The charter's `FleetDesignation` lists who reaches the fleet's front doors, by Tender instance
+fingerprint (`tender identity` prints an instance's):
+
+```yaml
+apiVersion: flotilla.work/v1
+kind: FleetDesignation
+metadata:
+  name: fleet
+spec:
+  fleet: changedirection
+  project: cd-map
+  homes: [<b0's instance fingerprint>]
+  people:
+    - name: james
+      instances: [<james's studio fingerprint>]
+    - name: robert
+      instances: [<kiwi's fingerprint>]
+```
+
+- A **home** is a fleet daemon that holds fleet state. Homes follow and call each other through
+  their front doors as hosts.
+- A **person** is a principal with a name, independent of machines. Each of their **instances** is
+  a Tender identity (one OS account on one machine) acting for them.
+
+Each home's front door is published to the homes and every person's instances, and to no one
+else in the Trusted Group. When the list changes, the door is published again to the new list:
+someone taken out loses their Binding, and is refused on their next call.
+
+On the main socket a home is a host caller, and a person's instance is that person. Their
+commands run with the full control of the fleet every listed person has, and a convoy they
+start records them as its starter. The connection's spans and each command's record show
+`james via <instance>`, the instance as the Trusted Group names it. Any other Tender caller is
+refused, naming its fingerprint. Messages to `principal:operator` wait in the fleet's person
+inbox: any connected person lists them with `flotilla message inbox`, and the first to
+acknowledge one takes it.
+
+An instance is listed once, as one home or one person's, and a person once; each instance is 64
+lowercase hex digits. `flotilla resource apply` refuses a designation that breaks either rule.
+
+Until a host holds a designation that lists homes, its door is published to the whole Trusted
+Group and every member is admitted as a host, as before (shim `undesignated-front-door`).
+
 ## Repo tracking
 
 Stored in `~/.config/flotilla/`:
@@ -581,6 +651,51 @@ WebSocket first and uses long polling if the upgrade is unavailable. A healthy
 connection slows change-request polling to a 15-minute backstop; disconnects
 and retention gaps trigger a full refresh of locally owned demanded subjects.
 
+## Pushes to a person
+
+When a Message addressed to a person is admitted (a crew's question, an escalated
+stall, an approval), the host publishes one ntfy notification for it on that
+person's topic. Configure it in the person's home host's
+`~/.config/flotilla/daemon.toml`:
+
+```toml
+[[notify.ntfy]]
+person = "person:robert"
+url = "https://ntfy.lab.flotilla.work"
+topic = "robert-attention"
+token_file = "~/.config/flotilla/ntfy-robert-token"
+```
+
+`person` names the person as `person:<name>`. Their Messages are those waiting
+in a person role's inbox whose charter declares `principal:<name>` holds it, and
+those in the fleet's `role:operator` inbox, which one person holds. The token file
+holds one ntfy publishing token for the topic and is read on each publish; keep
+it readable only by the daemon's account. It is never staged to crews.
+`~/.config/flotilla/` paths are under the daemon's config directory, other `~/`
+paths under the home directory, and relative paths under the config directory.
+
+Each notification is titled with the conversation's title: the sender's convoy's
+title, else that convoy's name, else, for a sender in no convoy, its address. It
+carries the Message's first lines, and links to
+`https://flotilla.work/<message address>`. A Message pushes once: the host keeps
+the addresses it pushed under its state directory (`notify/`) while they wait,
+so a restart pushes nothing again. An answered or acknowledged Message sends
+nothing more; a question that replaces it is a new Message and pushes once. A
+publish ntfy refuses is not recorded, and goes out with the next change to a
+person's inbox. The host pushes for every home it
+follows, so configure a person's topic on one host only.
+
+The daemon's HTTP router serves the answer page at
+`/answer/<message address>`: the waiting Message and a reply box, below the last
+six turns of the conversation that sent it. A Message names no conversation, so
+the page finds its sender seat's newest identified AgentSession, and reads that
+session's thread. It reads the live transcript through the vessel's agent while
+the crew runs on this host. Otherwise it reads the shipped session log
+([Session logs](#session-logs)). Posting the
+reply answers the Message as `flotilla message answer` does, at the Message's
+home. Only the user reaches it (the main socket, a bearer token or a browser
+session from `/login`).
+
 ## Credential health
 
 Each daemon's heartbeat probes expiry metadata for held credential material
@@ -739,6 +854,16 @@ open.
 
 `flotilla table session_logs` shows each stream the host is shipping: how far
 the store holds the transcript, when it last flushed, and why a stream failed.
+
+`flotilla session-log list [--convoy <c>]` lists the threads the stores hold.
+Each row shows the thread as `<harness>:<thread>`, the seat whose AgentSession
+ran it, its generations, when its first and last chunks were shipped, and
+whether its newest generation is closed. `flotilla session-log read
+<harness>:<thread> [--from <cursor>]` prints the shipped transcript about 1 MiB
+at a time, checked as it was written (each generation's chunks in order, joined
+by their hash chain). It names the cursor (`<generation>.<seq>`) for the next
+read on stderr, and `--json` gives the page with the cursor. A crew can run both
+for its own convoy only; the daemon pins a crew's read to it.
 
 ## OpenTelemetry traces
 

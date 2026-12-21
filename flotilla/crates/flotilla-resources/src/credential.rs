@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{resource::define_resource, status_patch::NoStatusPatch, ReplicationClass, RepositoryKey};
 
+/// What names a GitHub App delivery's issues-only token beside its code token (#4931): the code
+/// credential's name with this suffix. No credential is named with a `#`.
+pub const ISSUE_TRACKER_CREDENTIAL_SUFFIX: &str = "#issues";
 pub const CREDENTIAL_REFS_ANNOTATION: &str = "flotilla.work/credential-refs";
 pub const CREDENTIAL_REFS_ENV: &str = "FLOTILLA_CREDENTIAL_REFS";
 pub const CREDENTIAL_REF_SESSION_TAG: &str = "flotilla-credential";

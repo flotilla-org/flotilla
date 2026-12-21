@@ -146,7 +146,7 @@ async fn fixture() -> Fixture {
     registry.register(counted).unwrap();
     registry.register(Looked).unwrap();
     registry.present([presentation]).unwrap();
-    let verbs = verbs::serve(registry, subjects, Arc::new(verbs::commands::NoHomes));
+    let verbs = verbs::serve(registry, subjects, Arc::new(verbs::AllowAll), Arc::new(verbs::commands::NoHomes));
     let router = HttpRouter::builder()
         .reads(flotilla_read_surface::ResourceReads::new())
         .daemon(Arc::clone(&daemon))
@@ -206,6 +206,7 @@ fn crew_on_the_main_socket() -> (CallerAuth, Arc<PeerEvidence>) {
             process: Some(CallerProcess::builder().pid(42).uid(501).build()),
             crew: None,
             host: None,
+            via: None,
         },
         claims: claims.into_iter().map(|(name, value)| (name.to_owned(), value.to_owned())).collect(),
         mounts: None,

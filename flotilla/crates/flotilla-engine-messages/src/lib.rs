@@ -45,7 +45,8 @@ use flotilla_inbox::{
 use flotilla_messaging::MessageResolution;
 use flotilla_resources::convoy::engine::convoy_reference_address;
 use flotilla_resources::{
-    vessel_records::VesselRecords, Message as OldMessage, ReadResourceObject, ResourceError, ResourceObject, ResourceProvenance,
+    convoy_records::ConvoyRecords, lifecycle_reads::LifecycleReads, vessel_records::VesselRecords, Message as OldMessage,
+    ReadResourceObject, ResourceError, ResourceObject, ResourceProvenance,
 };
 use flotilla_schema::Text;
 use flotilla_schema::{
@@ -55,7 +56,7 @@ use flotilla_schema::{
 use flotilla_schema_sqlite::{stream::Service, StoreError};
 use flotilla_state_machines::{
     machines::{
-        agent_session::{AgentSession, AgentSessionLabel, AgentSessionRequest, MemoryAgentSessionWorld, Receive},
+        agent_session::{AgentSession, AgentSessionLabel, AgentSessionRequest, MemoryAgentSessionWorld, Receive, StartedBy},
         consumer::{ConsumerKind, Receiver},
         message::{
             Deliver, DropReason, Expectation, MemoryMessageWorld, Message, MessageLabel, MessageRef, MessageSpec, MessageState, Relation,
@@ -219,15 +220,74 @@ impl Sessions {
     pub fn ensure_crew(
         &self,
         name: &str,
-        vessels: &dyn VesselRecords,
+        reads: &dyn LifecycleReads,
         vessel: Option<&str>,
         role: &str,
         now: Timestamp,
     ) -> Result<(), String> {
         if self.get(name)?.is_none() {
-            self.ensure(name, session_request(vessels, vessel, role)?, now)?;
+            self.ensure(name, self.crew_request(reads, vessel, role)?, now)?;
         }
         Ok(())
+    }
+
+    /// What the session of crew `role` aboard vessel launch `vessel` is created with: it works
+    /// for the vessel's convoy, and the first session of a seat a handoff added records the
+    /// session that asked for it ([`Sessions::seat_starter`]).
+    pub fn crew_request(&self, reads: &dyn LifecycleReads, vessel: Option<&str>, role: &str) -> Result<AgentSessionRequest, String> {
+        let mut request = session_request(reads.vessels()?, vessel, role)?;
+        request.started_by = match reads.convoys() {
+            Ok(convoys) => self.seat_starter(convoys, reads.vessels()?, &request).unwrap_or_else(|error| {
+                tracing::warn!(%error, role, "the session that asked for this seat did not read; the session records no starter");
+                None
+            }),
+            Err(_) => None,
+        };
+        Ok(request)
+    }
+
+    /// The session that asked for the seat `request` creates a session for (#4959): the live
+    /// session of the seat it was added under, its parent, when this is the seat's first session
+    /// here. None for a seat admission created (a person or an ensure asked for it), for a later
+    /// session of the seat (a restart or a replacement, which nobody asked for), and while the
+    /// parent's session is not identified.
+    pub fn seat_starter(
+        &self,
+        convoys: &dyn ConvoyRecords,
+        vessels: &dyn VesselRecords,
+        request: &AgentSessionRequest,
+    ) -> Result<Option<StartedBy>, String> {
+        let Some(vessel) = &request.vessel else { return Ok(None) };
+        let Some(vessel) = vessels.find(&vessel.name)? else { return Ok(None) };
+        let Some(convoy) = convoys.get(&request.convoy.name, Some(&request.convoy.home))? else { return Ok(None) };
+        let parent = convoy.seats.get(vessel.work()).and_then(|roles| roles.get(&request.role)).and_then(|seat| seat.parent.clone());
+        let Some((_, parent_role)) = parent else { return Ok(None) };
+        self.first_session_starter(&request.convoy, &request.role, &parent_role)
+    }
+
+    /// What the first session of seat `role` in `convoy`, added under the seat `parent_role`,
+    /// records as its starter: the parent seat's live, identified session. None once the seat has
+    /// had a session here (a later one is a restart or a replacement, which nobody asked for), or
+    /// while the parent has no live identified session.
+    pub fn first_session_starter(
+        &self,
+        convoy: &flotilla_state_machines::machines::convoy::ConvoyId,
+        role: &str,
+        parent_role: &str,
+    ) -> Result<Option<StartedBy>, String> {
+        let sessions = self.home.resources().map_err(|error| format!("AgentSession home: {error}"))?;
+        let of_seat = |session: &Arc<Resource<AgentSession>>, role: &str| {
+            session.spec().convoy.as_ref() == Some(convoy) && session.spec().role.as_deref() == Some(role)
+        };
+        if sessions.iter().any(|session| of_seat(session, role)) {
+            return Ok(None);
+        }
+        for parent in sessions.iter().filter(|session| of_seat(session, parent_role) && session.state().channel().is_some()) {
+            if let Some(starter) = self.as_starter(parent.name())? {
+                return Ok(Some(starter));
+            }
+        }
+        Ok(None)
     }
 
     /// Ends a session whose terminal is gone, as observed.
@@ -359,21 +419,36 @@ impl Sessions {
     /// session prefixes with a lower number. A launch that never named its thread is passed over
     /// for the one before it; a crew with none starts afresh.
     pub fn earlier_thread(&self, launch: &str, harness: &str) -> Result<Option<EarlierThread>, String> {
+        let Some((session, _)) = launch.rsplit_once('#') else { return Ok(None) };
+        self.earlier_thread_in(&[session.to_owned()], launch, harness)
+    }
+
+    /// [`Self::earlier_thread`] over the crew's sessions `lineage`, oldest first and ending with
+    /// `launch`'s own: a crew relaunched on a new vessel launch in its convoy (#4957) runs a new
+    /// session, named for that vessel launch, whose earlier ones are those of the work's earlier
+    /// vessel launches. Every launch of an earlier session is earlier than `launch`.
+    pub fn earlier_thread_in(&self, lineage: &[String], launch: &str, harness: &str) -> Result<Option<EarlierThread>, String> {
         let Some((session, number)) = launch.rsplit_once('#').and_then(|(session, n)| Some((session, n.parse::<u64>().ok()?))) else {
             return Ok(None);
         };
-        let prefix = format!("{session}#");
-        let earlier = self.home.log().prefixed::<AgentSession>(&prefix).map_err(|error| format!("AgentSession {prefix}*: {error}"))?;
-        let identified: Vec<(u64, &str, String)> = earlier
+        let mut sessions = Vec::new();
+        for (order, of) in lineage.iter().enumerate() {
+            let prefix = format!("{of}#");
+            let records = self.home.log().prefixed::<AgentSession>(&prefix).map_err(|error| format!("AgentSession {prefix}*: {error}"))?;
+            sessions.push((order, of.as_str() == session, prefix, records));
+        }
+        let identified: Vec<((usize, u64), &str, String)> = sessions
             .iter()
-            .filter_map(|record| {
-                let n = record.name().strip_prefix(&prefix)?.parse::<u64>().ok().filter(|n| *n < number)?;
-                let (recorded, thread) = record.state().identity()?;
-                (recorded == harness).then(|| (n, record.name(), thread.to_owned()))
+            .flat_map(|(order, own, prefix, records)| {
+                records.iter().filter_map(move |record| {
+                    let n = record.name().strip_prefix(prefix.as_str())?.parse::<u64>().ok().filter(|n| !*own || *n < number)?;
+                    let (recorded, thread) = record.state().identity()?;
+                    (recorded == harness).then(|| ((*order, n), record.name(), thread.to_owned()))
+                })
             })
             .collect();
-        let Some((_, _, thread)) = identified.iter().max_by_key(|(n, _, _)| *n) else { return Ok(None) };
-        let started_by = identified.iter().filter(|(_, _, other)| other == thread).min_by_key(|(n, _, _)| *n);
+        let Some((_, _, thread)) = identified.iter().max_by_key(|(at, _, _)| *at) else { return Ok(None) };
+        let started_by = identified.iter().filter(|(_, _, other)| other == thread).min_by_key(|(at, _, _)| *at);
         Ok(started_by.map(|(_, name, _)| EarlierThread { thread: thread.clone(), started_by: (*name).to_owned() }))
     }
 
@@ -381,6 +456,17 @@ impl Sessions {
     pub fn get(&self, name: &str) -> Result<Option<Resource<AgentSession>>, String> {
         let held = self.home.get(name).map_err(|error| format!("AgentSession `{name}`: {error}"))?;
         Ok(held.map(|session| Resource::clone(&session)))
+    }
+
+    /// What session `name` records when it starts something (#4959): its harness thread and its
+    /// address. None until the session is identified (no thread to name), and for a session an
+    /// older build created (no convoy or role to address it by).
+    pub fn as_starter(&self, name: &str) -> Result<Option<StartedBy>, String> {
+        let Some(session) = self.get(name)? else { return Ok(None) };
+        let (Some(convoy), Some(role)) = (&session.spec().convoy, &session.spec().role) else { return Ok(None) };
+        let Some((harness, thread)) = session.state().identity() else { return Ok(None) };
+        let Some(address) = session_address(&convoy.home, &convoy.name, role, name) else { return Ok(None) };
+        Ok(Some(StartedBy { harness: harness.into(), thread: thread.into(), call: None, session: address }))
     }
 
     /// The Ended records at this home: the ones retirement waits on.
@@ -437,6 +523,7 @@ pub fn session_request(vessels: &dyn VesselRecords, vessel: Option<&str>, role: 
     let vessel = vessel.ok_or("an agent's terminal is aboard no vessel")?;
     let vessel = vessels.find(vessel)?.ok_or_else(|| format!("vessel {vessel} is not read here"))?;
     Ok(AgentSessionRequest {
+        started_by: None,
         convoy: Ref::new(vessel.convoy, vessel.convoy_home),
         role: role.to_owned(),
         vessel: Some(Ref::new(vessel.name, vessel.home)),
