@@ -1,0 +1,18 @@
+# A private PostgreSQL server per vessel, for crews whose tests need a database.
+# The server binaries come from the Ubuntu archive as of the base's refresh date,
+# so they carry no pins of their own. The launch prelude starts the server and
+# exports DATABASE_URL; the server lives and dies with the vessel.
+name: postgres
+version: 1.0.0
+tier: shared
+provides: [database:postgres]
+requires: []
+pins: {}
+probe: |
+  set -eu
+  postgres --version
+  pg_isready -q -h "${DATABASE_URL#*host=}"
+  test "$(psql "$DATABASE_URL" -Atc 'select 1 + 1')" = 2
+context_files:
+  - prelude.d/60-postgres.sh
+build_secrets: []
