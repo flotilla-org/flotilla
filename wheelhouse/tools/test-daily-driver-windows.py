@@ -140,7 +140,20 @@ class WindowsDailyDriverTests(unittest.TestCase):
             if process.poll() is not None:
                 self.fail(process.stdout.read())
             time.sleep(.05)
-        self.fail('app did not reach readiness: ' + self.log('wheelhouse'))
+        self.fail('app did not reach readiness: ' + self.log('wheelhouse') + self.diagnostics())
+
+    def diagnostics(self):
+        """Where a launch stopped: the state directory's files and the
+        processes under this test, with their command lines."""
+        files = sorted(str(path.relative_to(self.state)) for path in self.state.rglob('*')) if self.state.exists() else []
+        query = ('Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match "daily-driver|wheelhouse|powershell" } '
+                 '| ForEach-Object { "$($_.ProcessId) <- $($_.ParentProcessId): $($_.CommandLine)" }')
+        try:
+            processes = subprocess.run(['powershell', '-NoProfile', '-Command', query], capture_output=True, text=True,
+                                       timeout=30, creationflags=subprocess.CREATE_NO_WINDOW).stdout
+        except (OSError, subprocess.TimeoutExpired) as error:
+            processes = f'(process list unavailable: {error})'
+        return f'\nstate files: {files}\nprocesses (pid <- parent):\n{processes}'
 
     def pids(self):
         return [int(line.split('=', 1)[1]) for line in self.log('wheelhouse').splitlines() if line.startswith('pid=')]
