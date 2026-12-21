@@ -92,6 +92,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -142,6 +143,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -287,6 +289,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -428,6 +431,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -503,6 +507,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -578,6 +583,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -653,6 +659,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -728,6 +735,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -803,6 +811,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -878,6 +887,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -979,6 +989,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -1077,6 +1088,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -1129,6 +1141,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -1284,6 +1297,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -1340,6 +1354,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -1396,6 +1411,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -1452,6 +1468,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -1566,6 +1583,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -1621,6 +1639,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -1676,6 +1695,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -1731,6 +1751,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -1832,6 +1853,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -1885,6 +1907,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -1989,6 +2012,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -2110,6 +2134,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -2203,6 +2228,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -2330,6 +2356,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -2440,6 +2467,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -2496,6 +2524,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -2602,6 +2631,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -2656,6 +2686,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -2754,6 +2785,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -2851,6 +2883,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -2900,6 +2933,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -2949,6 +2983,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -2998,6 +3033,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -3047,6 +3083,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -3202,6 +3239,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -3353,6 +3391,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -3434,6 +3473,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -3515,6 +3555,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -3596,6 +3637,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -3677,6 +3719,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -3758,6 +3801,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -3839,6 +3883,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -3920,6 +3965,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -4001,6 +4047,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -4082,6 +4129,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -4197,6 +4245,7 @@ rust_test(
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -4484,6 +4533,7 @@ rust_test(
         "SHELL": "/bin/bash",
         "TENDER_TEST_CLEAT": "$(location //cleat:cleat-bin-cleat)",
     },
+    exec_compatible_with = ["root//buck2/platforms:uncached"],
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )

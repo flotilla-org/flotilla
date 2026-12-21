@@ -20,6 +20,15 @@
 # next run reads it. The lane's cache has room for its release rlibs (up to
 # 60 MiB), so it sets none.
 #
+# A test binary is never taken from the cache. The prelude compiles each
+# crate's `env!("CARGO_MANIFEST_DIR")` as the absolute path of a directory of
+# links to its sources in buck-out, which only running the compile makes. A
+# test taken from the cache finds no such directory and fails to read its
+# fixtures (38 of them in CI). So each `rust_test` (buck2/gen_first_party.py)
+# requires `:uncached`, which only an `uncached` variant carries: a local-only
+# executor that each platform below registers after itself. The other targets
+# take the first, cached platform.
+#
 # These values are read when the platform is configured, so buck2/cache.sh sets
 # them in a user-level config (~/.buckconfig.d/), which Buck reads with the
 # cache's address when its daemon starts.
@@ -30,9 +39,12 @@ def _host_execution_platform_impl(ctx: AnalysisContext) -> list[Provider]:
     constraints = dict()
     constraints.update(ctx.attrs.cpu_configuration[ConfigurationInfo].constraints)
     constraints.update(ctx.attrs.os_configuration[ConfigurationInfo].constraints)
+    if ctx.attrs.uncached:
+        uncached = ctx.attrs._uncached_constraint[ConstraintValueInfo]
+        constraints[uncached.setting.label] = uncached
     cfg = ConfigurationInfo(constraints = constraints, values = {})
 
-    if ctx.attrs.action_cache:
+    if ctx.attrs.action_cache and not ctx.attrs.uncached:
         executor_config = CommandExecutorConfig(
             local_enabled = True,
             remote_enabled = False,
@@ -60,7 +72,7 @@ def _host_execution_platform_impl(ctx: AnalysisContext) -> list[Provider]:
         platform,
         PlatformInfo(label = str(name), configuration = cfg),
         ExecutionPlatformRegistrationInfo(
-            platforms = [platform],
+            platforms = [platform] + ([ctx.attrs.uncached_variant[ExecutionPlatformInfo]] if ctx.attrs.uncached_variant else []),
             exec_marker_constraint = get_exec_platform_marker(),
         ),
     ]
@@ -76,6 +88,9 @@ host_execution_platform = rule(
         "cache_upload_limit_mib": attrs.string(default = read_root_config("flotilla", "cache_upload_limit_mib", "")),
         "cpu_configuration": attrs.dep(providers = [ConfigurationInfo], default = host_configuration.cpu),
         "os_configuration": attrs.dep(providers = [ConfigurationInfo], default = host_configuration.os),
+        "uncached": attrs.bool(default = False),
+        "uncached_variant": attrs.option(attrs.dep(providers = [ExecutionPlatformInfo]), default = None),
         "use_windows_path_separators": attrs.bool(default = host_info().os.is_windows),
+        "_uncached_constraint": attrs.default_only(attrs.dep(providers = [ConstraintValueInfo], default = "root//buck2/platforms:uncached")),
     },
 )

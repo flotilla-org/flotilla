@@ -108,6 +108,10 @@ BUILDSCRIPT_LINKS_BY_BUCK = {"cleat"}
 # build scripts stage them on Windows (ghostty-vt.dll, conpty.dll): the
 # prelude does so for a statically linked Rust executable only when asked.
 RUNTIME_SHARED_LIBS = '\n    runtime_dependency_handling = "symlink",'
+# A test binary is never taken from the action cache: it reads its fixtures from
+# the buck-out source links that only its own compile makes (#5028,
+# buck2/platforms/cache.bzl).
+UNCACHED = '\n    exec_compatible_with = ["root//buck2/platforms:uncached"],'
 # A binary's link arguments by platform, which its build script gives Cargo
 # (`cargo:rustc-link-arg-bin`, which the prelude does not read): Cleat's
 # daemon needs an 8 MiB main-thread stack on Windows (cleat's build.rs).
@@ -771,7 +775,7 @@ buildscript_run(
     env = {fmt_dict(tenv)},
     rustc_flags = {fmt_list(rustc_flags + pkg_flags + (flags or []))}{link_args(rule, t) if rule in ("rust_binary", "rust_test") else ""},
     deps = {fmt_sel_list(deps)},
-    named_deps = {fmt_sel_dict(ndeps)},{clippy_attr}{"" if "compatible_with" in extra else variant_compat}{extra}{test_run_env if rule == "rust_test" else ""}{RUNTIME_SHARED_LIBS if rule in ("rust_binary", "rust_test") else ""}
+    named_deps = {fmt_sel_dict(ndeps)},{clippy_attr}{"" if "compatible_with" in extra else variant_compat}{extra}{test_run_env + UNCACHED if rule == "rust_test" else ""}{RUNTIME_SHARED_LIBS if rule in ("rust_binary", "rust_test") else ""}
     visibility = ["PUBLIC"],
 )
 """)
