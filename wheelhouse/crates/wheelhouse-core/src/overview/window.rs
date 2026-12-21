@@ -1161,13 +1161,13 @@ impl OverviewWindow {
         let mut views = BTreeMap::new();
         for cell in &placed.clusters {
             let group = layout.groups[cell.group].id;
+            let Some(cluster) = layout.groups.get_mut(cell.group).and_then(|g| g.clusters.get_mut(cell.cluster)) else { continue };
             let cap = self.detail_override(group).unwrap_or(self.detail);
             let document = self.document.as_ref().filter(|d| d.catalog.is_some() && self.options.mode == ViewMode::Grid);
             let area = Setting {
-                profile: document.and_then(|d| d.resolution(1, Some(group)).text("itemProfile").map(str::to_owned)),
+                profile: document.and_then(|d| d.resolution(d.levels.len(), Some(cluster.id.0)).text("itemProfile").map(str::to_owned)),
                 ..Default::default()
             };
-            let Some(cluster) = layout.groups.get_mut(cell.group).and_then(|g| g.clusters.get_mut(cell.cluster)) else { continue };
             for (tile, rect) in cluster.tiles.iter_mut().zip(&cell.cells) {
                 tile.view = match scale {
                     _ if tile.current => ItemView::LivePreview,

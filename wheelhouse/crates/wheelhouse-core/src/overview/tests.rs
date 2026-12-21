@@ -2223,3 +2223,56 @@ fn unavailable_layouts_cannot_poison_a_saved_book() {
     assert_eq!(restored.draft(), book.draft());
     assert_eq!(restored.draft().catalog.as_ref().unwrap().defs["groups"]["user"]["Future"]["layout"], "future-layout");
 }
+
+#[test]
+fn tile_profiles_follow_the_arrangement_of_the_containing_leaf() {
+    use super::document::Book;
+    let mut fixture: serde_json::Value = serde_json::from_str(include_str!("../../examples/fourth.json")).unwrap();
+    // Make the item profile observable at any zoom.
+    for table in fixture["catalog"]["defs"]["item"].as_object_mut().unwrap().values_mut() {
+        table["user"]["Detailed"] = serde_json::json!({"labels":false});
+    }
+    let mut book = Book::read(&fixture.to_string()).unwrap();
+    let mut win = OverviewWindow::default();
+    win.set_motion(false);
+    win.set_view_mode(ViewMode::Grid, 0.);
+    win.set_document(Some(book.draft().clone()), 0.);
+    win.update(
+        ["one", "two"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, name)| {
+                entry(
+                    "fleet",
+                    vec![
+                        segment("projects", entity("project", "shared")),
+                        segment("convoys", entity("convoy", name)),
+                        segment("agents", entity("agent", name)),
+                    ],
+                    i as u64 + 1,
+                )
+            })
+            .collect(),
+        None,
+        1.6,
+        1.,
+    );
+    let parent = win.layout().groups[0].id;
+    let leaf = win.layout().groups[0].clusters[0].id.0;
+    let labels = |w: &OverviewWindow| w.layout().groups[0].clusters.iter().map(|c| c.tiles[0].show_label).collect::<Vec<_>>();
+    assert_eq!(labels(&win), [true, true]);
+    book.choose_local(parent, "Review").unwrap();
+    win.set_document(Some(book.draft().clone()), 2.);
+    assert_eq!(labels(&win), [true, true]);
+    book.choose_local(leaf, "Review").unwrap();
+    win.set_document(Some(book.draft().clone()), 3.);
+    assert_eq!(labels(&win), [false, true]);
+    book.inherit(leaf);
+    book.inherit(parent);
+    book.choose_profile(2, "Review").unwrap();
+    win.set_document(Some(book.draft().clone()), 4.);
+    assert_eq!(labels(&win), [false, false]);
+    book.revert();
+    win.set_document(Some(book.draft().clone()), 5.);
+    assert_eq!(labels(&win), [true, true]);
+}
