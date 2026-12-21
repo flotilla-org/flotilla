@@ -1,0 +1,37 @@
+--- a/src/voyage/main.rs
++++ b/src/voyage/main.rs
+@@ -118,7 +118,10 @@
+             let fresh = screen
+                 .feed
+                 .refresh(&self.gpu.queue, self.gpu.display.as_ref().unwrap());
+-            if changed || fresh || screen.monitor != s.monitor {
++            if fresh {
++                self.gpu.renderer.display_changed();
++            }
++            if changed || screen.monitor != s.monitor {
+                 screen.monitor = s.monitor;
+                 screen.mesh.vertices.clear();
+                 screen.mesh.indices.clear();
+--- a/src/voyage/monitor.rs
++++ b/src/voyage/monitor.rs
+@@ -87,14 +87,12 @@
+     let start = mesh.vertices.len() as u32;
+     for (u, v) in [(0., 0.), (1., 0.), (1., 1.), (0., 1.)] {
+         let p = pose.transform_point3(point(u, v));
+-        mesh.vertex(
+-            p,
+-            pose.transform_vector3(-Vec3::Z),
+-            if enabled { vec3(u, v, 0.) } else { charcoal },
+-            0.5,
+-            0.,
+-            if enabled { 30. } else { 0. },
+-        );
++        let normal = pose.transform_vector3(-Vec3::Z);
++        if enabled {
++            mesh.display_vertex(p, normal, [u, v]);
++        } else {
++            mesh.vertex(p, normal, charcoal, 0.5, 0., 0.);
++        }
+     }
+     mesh.indices
+         .extend([start, start + 1, start + 2, start, start + 2, start + 3]);

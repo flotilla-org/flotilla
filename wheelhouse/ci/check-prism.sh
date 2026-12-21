@@ -21,3 +21,8 @@ fi
 cargo test --locked -p prism-core -p prism-world --lib
 cargo check --locked -p prism-world --all-targets --features performance
 cargo test --locked -p wheelhouse-ffi --features prism,overview-fleet --lib overview
+
+# Keep independent opt-ins buildable without pulling in the performance set.
+cargo check --locked -p prism-world --lib --features compute-vertices
+cargo check --locked -p prism-world --tests --features surface-map
+cargo check --locked -p prism-world --tests --features performance,surface-map,compute-vertices
