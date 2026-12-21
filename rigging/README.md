@@ -53,8 +53,8 @@ jackstay, wheelhouse, binnacle and the rest. The rules and their reasons are in
 headless app, one per account, that runs it as an `SMAppService` LaunchAgent.
 Wheelhouse.app and Porthole.app install it when it is missing or too old
 (flotilla-org/flotilla#4989). It is Swift and a build script, not a Cargo
-package. The macOS CI job runs `swift test --package-path apps/macos/Tender` and an
-ad-hoc build.
+package, so neither Buck2 nor the Linux gates build it. On a Mac, run
+`swift test --package-path apps/macos/Tender` and `apps/macos/Tender/build.sh --adhoc`.
 
 ## Application paths and companions
 
