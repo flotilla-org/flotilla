@@ -145,6 +145,33 @@ fn relative_dates_move_the_revision_when_the_table_said() {
     assert!(host.table.revision() > at, "when it said");
 }
 
+/// Rows that come move the revision at the tick that takes them in, with
+/// no Effect answered and no time passing.
+#[test]
+fn rows_that_come_move_the_revision() {
+    let fake = fake();
+    let mut host = Host::open(&link(&fake, "crews"));
+    host.until("the rows", |h| h.ids().len() == 10);
+    while host.woken.try_recv().is_ok() {}
+    let at = host.table.revision();
+    fake.push(Step::Upsert { table: "crews".into(), row: row(42, "late") });
+    // Frames as the host draws them, the revision read straight after the
+    // tick, before any Effect is answered.
+    let deadline = Instant::now() + WAIT;
+    loop {
+        host.table.tick(&mut host.grid, Duration::ZERO);
+        if host.table.revision() != at {
+            break;
+        }
+        host.table.pump(&mut host.grid, |_| {});
+        assert_eq!(host.table.revision(), at, "nothing to answer");
+        host.table.fill(&mut host.grid, Viewport::new(2000.0, 2000.0));
+        let left = deadline.saturating_duration_since(Instant::now());
+        host.woken.recv_timeout(left).expect("the upsert wakes the host");
+    }
+    host.until("the upsert shown", |h| h.ids().iter().any(|id| id == "42"));
+}
+
 #[test]
 fn a_host_that_has_not_looked_is_woken_once() {
     let fake = fake();
