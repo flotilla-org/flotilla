@@ -3490,6 +3490,7 @@ dependencies = [
  "flotilla-issue-tracker",
  "flotilla-load-driver",
  "flotilla-log-testkit",
+ "flotilla-mcp",
  "flotilla-messaging",
  "flotilla-observation",
  "flotilla-orchestration-testkit",
@@ -4338,6 +4339,33 @@ dependencies = [
  "serde_json",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "flotilla-mcp"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "clap",
+ "color-eyre",
+ "flotilla-address",
+ "flotilla-build-features",
+ "flotilla-build-features-async",
+ "flotilla-build-features-base",
+ "flotilla-build-features-hmac",
+ "flotilla-build-features-http",
+ "flotilla-build-features-logging",
+ "flotilla-build-features-os",
+ "flotilla-build-features-time",
+ "flotilla-build-features-tracing",
+ "flotilla-build-features-types",
+ "flotilla-client",
+ "flotilla-daemon-api",
+ "flotilla-protocol",
+ "hegeltest 0.49.2",
+ "serde_json",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]

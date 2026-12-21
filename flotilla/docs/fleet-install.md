@@ -200,7 +200,7 @@ allowlisted sibling whose crate has landed:
 | Sibling | `flotilla` command | Status |
 | --- | --- | --- |
 | `flotilla-table` | `flotilla table` | shipped |
-| `flotilla-mcp` | `flotilla mcp` | joins the allowlist with #4201 |
+| `flotilla-mcp` | `flotilla mcp` | shipped on hosts; vessels follow (#5022) |
 | `flotilla-tui` | `flotilla` with no subcommand, `flotilla view` (and the hidden `flotilla tui` the checks below run) | shipped |
 
 The candidate build reads the allowlist from that file, builds the siblings with
