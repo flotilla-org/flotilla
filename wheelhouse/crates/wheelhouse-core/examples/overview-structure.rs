@@ -2,7 +2,9 @@
 use std::io;
 
 use binnacle_core::{Condition, Key, Scalar, SortColumn, SortDirection, Value};
-use binnacle_group::items::{answer, Attribute, Body, Description, GroupBy, GroupKey, Item, ItemField, Missing, Query, Several, Structure};
+use binnacle_group::items::{
+    answer, membership, Attribute, Body, Description, GroupBy, GroupKey, Item, ItemField, Missing, Query, Several, Structure,
+};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -35,29 +37,56 @@ struct Fixture {
 }
 
 fn walk(desc: &Description, items: &[Item], rows: &[Row], query: Query, out: &mut Vec<serde_json::Value>) {
-    let response = answer(desc, items, &query.clone().page(0..u64::MAX));
-    assert!(response.not_applied.is_empty());
-    match response.body {
-        Body::Groups(groups) => {
-            for group in groups.groups {
-                walk(desc, items, rows, group.members, out);
+    // Force pagination at both group and leaf boundaries, including the named views.
+    let mut start = 0;
+    let mut ids = Vec::new();
+    loop {
+        let response = answer(desc, items, &query.clone().page(start..start + 3));
+        assert!(response.not_applied.is_empty());
+        match response.body {
+            Body::Groups(groups) => {
+                assert_eq!(groups.start, start);
+                let n = groups.groups.len() as u64;
+                for group in groups.groups {
+                    walk(desc, items, rows, group.members, out);
+                }
+                start += n;
+                if start == groups.total {
+                    return;
+                }
+                assert!(n > 0 && start < groups.total);
+            }
+            Body::Members(members) => {
+                assert_eq!(members.start, start);
+                let n = members.ids.len() as u64;
+                ids.extend(members.ids);
+                start += n;
+                if start == members.total {
+                    break;
+                }
+                assert!(n > 0 && start < members.total);
             }
         }
-        Body::Members(members) => {
-            let path: Vec<_> = query
-                .within
-                .iter()
-                .map(|k| match k {
-                    GroupKey::Value(Value::Text(v)) => v.as_str(),
-                    GroupKey::Mixed => "(several)",
-                    GroupKey::Overflow => "N/A",
-                    _ => panic!("unexpected key {k:?}"),
-                })
-                .collect();
-            let ids: Vec<_> = members.ids.iter().map(|k| &rows[k.0 as usize].id).collect();
-            out.push(json!([path, ids]));
-        }
     }
+    // Independent focus lookup must accept every copy and reject unrelated paths.
+    for i in 0..rows.len() {
+        let id = Key(i as u64);
+        let focus = membership(desc, items, &query.structure, id);
+        assert!(focus.not_applied.is_empty());
+        assert_eq!(focus.contains(&query.within), ids.contains(&id), "{} at {:?}", rows[i].id, query.within);
+    }
+    let path: Vec<_> = query
+        .within
+        .iter()
+        .map(|k| match k {
+            GroupKey::Value(Value::Text(v)) => v.as_str(),
+            GroupKey::Mixed => "(several)",
+            GroupKey::Overflow => "N/A",
+            _ => panic!("unexpected key {k:?}"),
+        })
+        .collect();
+    let ids: Vec<_> = ids.iter().map(|k| &rows[k.0 as usize].id).collect();
+    out.push(json!([path, ids]));
 }
 
 fn main() {

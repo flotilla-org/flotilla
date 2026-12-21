@@ -24,3 +24,7 @@ The original default parent-path trial matched 103 items. The six terminals have
 6. **Prism and Orbit.** Isolate shared crates and their build inputs from optional Wheelhouse rendering. Compare the standard and Prism paths against identical resolved frames. Record device ownership, cold startup, input latency, memory and presented intervals. Only then update Orbit to one tested monorepo revision, check the locked dependency graph, and replay existing client scenes before retiring any duplicate code.
 
 For each step attach commands, source revision, before and after evidence and unverified behaviour. Stage a separate PR per reviewable change. Keep the local rehearsal of unmerged upstream commits out of the PR history.
+
+## Stacked comparison
+
+The example follows Binnacle links three entries at a time at every depth. It checks every source ID against every leaf using independent membership lookups. This exhaustive comparison belongs in the fixture. In a running window, look up only the focus that changed.
