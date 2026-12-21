@@ -82,7 +82,8 @@ pub struct OverviewWindow {
     views: BTreeMap<ItemId, ItemView>,
     /// Bumped when what is drawn changes, not when the camera moves.
     content_version: u64,
-    chosen_for: (Option<Camera>, f64),
+    detail_target: Option<(u64, u64)>,
+    chosen_for: (Option<Camera>, f64, Option<(u64, u64)>),
     slides: BTreeMap<GroupKey, f64>,
     collapsed: BTreeSet<PlacementKey>,
     /// The centre the overview has been scrolled to, if it has, and how far
@@ -227,7 +228,8 @@ impl OverviewWindow {
             opened: BTreeSet::new(),
             views: BTreeMap::new(),
             content_version: 0,
-            chosen_for: (None, 0.0),
+            detail_target: None,
+            chosen_for: (None, 0.0, None),
             slides: BTreeMap::new(),
             collapsed: BTreeSet::new(),
             pan: None,
@@ -663,6 +665,12 @@ impl OverviewWindow {
         self.mode == OverviewMode::Workspace && !self.flying(now_ms) && self.current.is_some_and(|id| self.scene.tile(id).is_some())
     }
 
+    /// Set before updating the window. A second lens may fit a cluster whose
+    /// cells are tiny in the overview. Keep the same item and cluster limits.
+    pub fn set_detail_target(&mut self, target: Option<(u64, u64)>) {
+        self.detail_target = target;
+    }
+
     /// The window's budget for opened clusters.
     pub fn set_budget(&mut self, budget: Budget) {
         if budget != self.budget {
@@ -705,6 +713,16 @@ impl OverviewWindow {
     pub fn metrics(&self) -> &[Metrics] {
         &self.metrics
     }
+    /// Ordinary groups have no document captions. Preserve each child
+    /// occurrence for spatial navigation, including collapsed children.
+    pub fn plain_branches(&self) -> impl Iterator<Item = (usize, u64, u64, &str)> {
+        let ordinary = self.document.is_none() || self.options.mode != ViewMode::Grid;
+        let groups = if ordinary { self.layout.groups.as_slice() } else { &[] };
+        groups.iter().enumerate().flat_map(|(index, group)| {
+            group.clusters.iter().filter_map(move |c| (c.id.0 != group.id).then_some((index, group.id, c.id.0, c.label.as_str())))
+        })
+    }
+
     pub fn captions(&self) -> &[Caption] {
         &self.captions
     }
@@ -740,7 +758,7 @@ impl OverviewWindow {
             .filter(|(_, _, cluster)| cluster.is_open())
             .map(|(g, _, cluster)| (layout.groups[g].key.clone(), cluster.key.clone()))
             .collect();
-        self.chosen_for = (camera, self.region_width);
+        self.chosen_for = (camera, self.region_width, self.detail_target);
         self.metrics = metrics;
         self.layout = layout;
         self.scene = match &mut tree {
@@ -1108,8 +1126,10 @@ impl OverviewWindow {
             let size = scale.map_or(f64::INFINITY, |scale| cell.cells.first().map_or(0.0, SceneRect::width) * scale);
             let was = self.opened.contains(&(layout.groups[cell.group].key.clone(), cluster.key.clone()));
             let needs = if was { width * KEEP_OPEN } else { width };
-            if scale.is_none() || size >= needs {
-                wanted.push((size, order, cell.group, cell.cluster));
+            if self.detail_target == Some((layout.groups[cell.group].id, cluster.id.0)) {
+                wanted.push((f64::INFINITY, 0, cell.group, cell.cluster));
+            } else if scale.is_none() || size >= needs {
+                wanted.push((size, order + 1, cell.group, cell.cluster));
             }
         }
         // Equal cells differ by rounding: sizes count to a hundredth of a
@@ -1202,8 +1222,8 @@ impl OverviewWindow {
     /// enough: choose again. Nothing allocates while neither does.
     fn rechoose(&mut self) {
         let camera = self.target();
-        let (chosen, region) = self.chosen_for;
-        if region != self.region_width || camera != chosen {
+        let (chosen, region, target) = self.chosen_for;
+        if region != self.region_width || camera != chosen || target != self.detail_target {
             self.rebuild();
         }
     }

@@ -2078,6 +2078,61 @@ fn shared_book_resolves_sidebar_routes_and_refreshes_independent_facts() {
 }
 
 #[test]
+fn spatial_inputs_account_for_closed_members_and_keep_repeated_occurrences_distinct() {
+    use super::document::Book;
+    use super::spatial::{Destination, SpatialInputs};
+    let mut projection = SpatialInputs::default();
+    let fleet = cluster_fleet(65, 2);
+    assert!(projection.refresh(&fleet, false));
+    assert_eq!(projection.tiles().iter().map(|t| t.summary_count.max(1)).sum::<u32>(), 130);
+    assert_eq!(projection.tiles().iter().filter(|t| t.summary_count > 0).count(), 1);
+    assert!(!projection.refresh(&fleet, false));
+
+    let mut window = OverviewWindow::default();
+    let mut projection = SpatialInputs::default();
+    let mut book = Book::read(include_str!("../../examples/fourth.json")).unwrap();
+    book.jump(2);
+    window.set_motion(false);
+    window.set_view_mode(ViewMode::Grid, 0.);
+    window.set_document(Some(book.draft().clone()), 0.);
+    let entries = vec![entry("source", vec![segment("agents", entity("agent", "task"))], 1)];
+    let mut facts = Facts {
+        id: "task".into(),
+        title: "One task".into(),
+        kind: "agent".into(),
+        status: "working".into(),
+        project: None,
+        convoy: Some("first".into()),
+        hosts: vec!["feta".into(), "local".into()],
+        spend: 20,
+        prs: 2,
+        revenue: None,
+        age: 0.,
+    };
+    window.set_facts(vec![facts.clone()]);
+    window.update(entries, None, 1.6, 1.);
+    let before = window.content_version();
+    assert!(projection.refresh(&window, true));
+    let [left, right] = projection.tiles() else { panic!("expected both copies") };
+    let (left, right) = (*left, *right);
+    assert_eq!(left.item, right.item);
+    assert_ne!(left.group, right.group);
+    assert_ne!(left.cluster, right.cluster);
+    assert_eq!(projection.destination(before, left.group, left.group, left.cluster, left.item), Some(Destination::Branch(left.cluster)));
+    assert_eq!(projection.destination(before, left.group, left.group, right.cluster, right.item), None);
+    facts.hosts.retain(|h| h == "feta");
+    window.set_facts(vec![facts]);
+    window.update_unchanged(None, 1.6, 2.);
+    assert!(projection.refresh(&window, true));
+    assert_eq!(projection.tiles(), &[right]);
+    assert_eq!(projection.destination(before, right.group, right.group, right.cluster, right.item), None);
+    assert_eq!(
+        projection.destination(window.content_version(), right.cluster, right.group, right.cluster, right.item),
+        Some(Destination::Item(right.item))
+    );
+}
+
+#[test]
 fn concurrent_edits_preserve_other_documents_and_conflicting_drafts() {
     use super::document::Book;
     let original = Book::read(include_str!("../../examples/fourth.json")).unwrap();
@@ -2114,6 +2169,26 @@ fn concurrent_edits_preserve_other_documents_and_conflicting_drafts() {
     assert_eq!(conflicting.draft(), second.draft());
     first.save_against(true, conflicting.encoded()).unwrap();
     assert_eq!(first.len(), original.len() + 2);
+}
+
+#[test]
+fn a_second_lens_keeps_its_cluster_readable_within_the_same_budget() {
+    let mut window = long_row();
+    let group = &window.layout().groups[0];
+    let target = (group.id, group.clusters[9].id.0);
+    window.set_budget(Budget { clusters: 2, items: 2, width: 100.0 });
+    window.set_detail_target(Some(target));
+    window.update_unchanged(window.current(), 1.6, 6000.0);
+    assert_eq!(opened(&window), [0, 9]);
+    window.set_grid(GridPacking::Shelves, 0.0, 50.0, 6010.0);
+    window.update_unchanged(window.current(), 1.6, 6010.0);
+    assert_eq!(opened(&window), [0, 9]);
+    window.set_budget(Budget { clusters: 2, items: 1, width: 100.0 });
+    assert_eq!(opened(&window), [0]);
+    window.set_budget(Budget { clusters: 2, items: 2, width: 100.0 });
+    window.set_detail_target(None);
+    window.update_unchanged(window.current(), 1.6, 6020.0);
+    assert_eq!(opened(&window), [0]);
 }
 
 #[test]
