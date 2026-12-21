@@ -90,3 +90,7 @@ pub struct CloneFacts {
     /// The remote's default branch, from its symbolic HEAD; absent when the remote reported none.
     pub default_branch: Option<Text>,
 }
+
+impl flotilla_engine_store::archive::Companion for CloneFacts {
+    type Owner = Clone;
+}

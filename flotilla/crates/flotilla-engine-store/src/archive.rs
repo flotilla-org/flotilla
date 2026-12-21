@@ -20,6 +20,13 @@
 //! at a later store leaves the bundle at the earlier ones while the resource stays home; the next
 //! attempt writes the same key again, which is idempotent.
 //!
+//! A plain record that ends with a machine's resource, as a launch's facts end with the launch, is
+//! its [`Companion`]: bundled, deleted and expunged with it. A companion left behind by a resource
+//! the archive removed without it (a store written before the companion was declared) is an
+//! orphan, and the archive ships and removes it on its own once it finds it: its owner archived,
+//! as the owner's delete or expunge entry says. A companion whose owner this store has never held
+//! is not an orphan.
+//!
 //! Bundles are named by the resource's identity ([`bundle_key`]), so a reader holding only the
 //! kind, name and home finds one. The [`Archiver`] keeps no state of its own that a restart would
 //! lose: it finds candidates with the startup scan, then follows the home's log.
@@ -178,13 +185,22 @@ struct ArchiveKind {
     delete: Delete,
     expunge: Expunge,
     /// Plain kinds whose record of the same name and home ends with this resource.
-    companions: Vec<Companion>,
+    companions: Vec<CompanionKind>,
+}
+
+/// A plain kind whose record named and homed as one of [`Companion::Owner`]'s resources ends with
+/// that resource, as a launch's facts end with the launch. Declared where the kind is, so the
+/// archive and the writers that need the pairing read it from one place
+/// ([`ArchiveKinds::companion`]).
+pub trait Companion: Kind {
+    /// The machine whose resource this record ends with.
+    type Owner: Machine;
 }
 
 /// A plain kind archived with a machine's resource: its record of the same name and home is
 /// bundled with it, deleted in the same change and expunged in the same pass. A companion is
 /// written once and never changes, so the version it is deleted at is the version bundled.
-struct Companion {
+struct CompanionKind {
     code: KindCode,
     delete: Delete,
     expunge: Expunge,
@@ -239,27 +255,37 @@ impl ArchiveKinds {
         self
     }
 
-    /// Archive `K`'s record named and homed as each of `M`'s resources with that resource: a
-    /// plain record fixed for one resource's life (an Environment launch's facts), which reaches
-    /// no end of its own. `M` must already archive.
-    pub fn companion<M, K>(mut self) -> Self
+    /// Archive `K`'s record named and homed as each of its owner's resources with that resource:
+    /// a plain record fixed for one resource's life (an Environment launch's facts), which reaches
+    /// no end of its own. Its owner must already archive.
+    pub fn companion<K>(mut self) -> Self
     where
-        M: Machine,
-        Resource<M>: Kind,
-        K: Kind,
+        K: Companion,
+        Resource<K::Owner>: Kind,
     {
-        let kind = self.kinds.get_mut(&Resource::<M>::CODE).expect("a companion's machine archives");
-        kind.companions.push(Companion { code: K::CODE, delete: delete_kind::<K>, expunge: expunge_kind::<K> });
+        let kind = self.kinds.get_mut(&Resource::<K::Owner>::CODE).expect("a companion's machine archives");
+        assert!(kind.companions.iter().all(|held| held.code != K::CODE), "{} is a companion once", K::KIND);
+        kind.companions.push(CompanionKind { code: K::CODE, delete: delete_kind::<K>, expunge: expunge_kind::<K> });
         self
     }
 
-    /// The codes of the kinds that archive.
+    /// The codes of the machines' kinds that archive.
     pub fn codes(&self) -> impl Iterator<Item = KindCode> + '_ {
         self.kinds.keys().copied()
     }
 
+    /// The codes of the companion kinds, each with its owner's.
+    pub fn companions(&self) -> impl Iterator<Item = (KindCode, KindCode)> + '_ {
+        self.kinds.iter().flat_map(|(owner, kind)| kind.companions.iter().map(move |companion| (companion.code, *owner)))
+    }
+
     fn get(&self, kind: KindCode) -> Result<&ArchiveKind, ArchiveError> {
         self.kinds.get(&kind).ok_or(ArchiveError::UnknownKind(kind))
+    }
+
+    /// A companion kind by its code, with its owner's code.
+    fn companion_of(&self, kind: KindCode) -> Option<(KindCode, &CompanionKind)> {
+        self.kinds.iter().find_map(|(owner, held)| held.companions.iter().find(|companion| companion.code == kind).map(|companion| (*owner, companion)))
     }
 }
 
@@ -346,6 +372,8 @@ impl Archiver {
             }
         };
         let mut changes = BTreeMap::new();
+        // Owners the archive removed in the entries read: each may have left a companion behind.
+        let mut removed = BTreeSet::new();
         loop {
             let entries = read.changes_since(&self.home, cursor, MAX_PAGE)?;
             let Some(last) = entries.last() else { break };
@@ -356,9 +384,65 @@ impl Archiver {
                     std::collections::btree_map::Entry::Vacant(slot) => slot.insert(change_of(&mut read, entry)?),
                 };
                 self.follow(entry, change);
+                match &entry.cause {
+                    Cause::Delete if archived_delete(entry, change).is_some() => {
+                        removed.insert(entry.identity());
+                    }
+                    Cause::Expunge => removed.extend(entry.effect.expunged.clone()),
+                    _ => {}
+                }
             }
         }
+        for owner in removed {
+            self.find_orphans(&mut read, &owner)?;
+        }
         self.cursor = Some(cursor);
+        Ok(())
+    }
+
+    /// Takes in as candidates the companions `owner` left behind: records still held of a kind
+    /// that ends with it, now that the archive has removed it.
+    fn find_orphans(&mut self, read: &mut Read<'_>, owner: &Identity) -> Result<(), ArchiveError> {
+        let Ok(kind) = self.kinds.get(owner.kind) else { return Ok(()) };
+        let codes: Vec<KindCode> = kind.companions.iter().map(|companion| companion.code).collect();
+        for code in codes {
+            let held = Identity { kind: code, ..owner.clone() };
+            if let Some(id) = read.resolve(held.kind, &held.name, &held.home)? {
+                self.consider_companion(read, id, held, owner)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Takes in companion record `id`, known as `identity`, as a candidate when it is an orphan:
+    /// held while `owner` is archived, or deleted by the archive after `owner` was expunged (a
+    /// companion deleted with a still-held owner is expunged with it). A companion whose owner
+    /// this store holds live, or has never held, stays.
+    fn consider_companion(&mut self, read: &mut Read<'_>, id: ResourceId, identity: Identity, owner: &Identity) -> Result<(), ArchiveError> {
+        let stage = if read.load_snapshot(id)?.is_some() {
+            if !archived(read, owner)? {
+                return Ok(());
+            }
+            Stage::Ended
+        } else {
+            if read.resolve(owner.kind, &owner.name, &owner.home)?.is_some() || !read.expunged(owner)? {
+                return Ok(());
+            }
+            let Some(change) = read.last_change(id)? else { return Ok(()) };
+            if change.writer != ARCHIVE_WRITER {
+                return Ok(());
+            }
+            Stage::Deleted { at: change.at }
+        };
+        // An orphan's owner ended no earlier than the record was written, and was archived a week
+        // after that end at the soonest, so the record's own write stands in for the end: it is
+        // due already.
+        let Some(written) = read.last_change(id)? else { return Ok(()) };
+        let ended_at = match stage {
+            Stage::Ended => written.at,
+            Stage::Deleted { .. } => self.candidates.get(&identity).map_or(written.at, |candidate| candidate.ended_at),
+        };
+        self.candidates.insert(identity.clone(), Candidate { identity, ended_at, stage });
         Ok(())
     }
 
@@ -388,12 +472,39 @@ impl Archiver {
                 }
             }
         }
+        // Then the companions an archived owner left behind.
+        let companions: Vec<(KindCode, KindCode)> = self.kinds.companions().collect();
+        for (code, owner) in companions {
+            let mut after = None;
+            loop {
+                let ids = read.identity_page(&self.home, code, after, MAX_PAGE)?;
+                let Some(last) = ids.last().copied() else { break };
+                after = Some(last);
+                for id in ids {
+                    let Some((identity, _)) = read.identity(id)? else { continue };
+                    let owned = Identity { kind: owner, ..identity.clone() };
+                    self.consider_companion(read, id, identity, &owned)?;
+                }
+            }
+        }
         Ok(())
     }
 
     fn follow(&mut self, entry: &Event, change: &ChangeHeader) {
-        let Ok(kind) = self.kinds.get(entry.kind) else { return };
+        if entry.cause == Cause::Expunge {
+            if let Some(expunged) = &entry.effect.expunged {
+                self.candidates.remove(expunged);
+            }
+            return;
+        }
         let identity = entry.identity();
+        let Ok(kind) = self.kinds.get(entry.kind) else {
+            // An orphaned companion the archive took in moves on as its own deletes it.
+            if let (Some(candidate), Some(stage)) = (self.candidates.get_mut(&identity), archived_delete(entry, change)) {
+                candidate.stage = stage;
+            }
+            return;
+        };
         match &entry.cause {
             Cause::Edge { to, .. } if kind.ends.contains(to) => {
                 self.candidates.insert(identity.clone(), Candidate { identity, ended_at: change.at, stage: Stage::Ended });
@@ -408,11 +519,6 @@ impl Archiver {
                     self.candidates.remove(&identity);
                 }
             },
-            Cause::Expunge => {
-                if let Some(expunged) = &entry.effect.expunged {
-                    self.candidates.remove(expunged);
-                }
-            }
             _ => {}
         }
     }
@@ -442,6 +548,9 @@ impl Archiver {
     }
 
     fn bundle(&self, store: &mut Store, identity: &Identity) -> Result<Prepared, ArchiveError> {
+        if let Some((owner, _)) = self.kinds.companion_of(identity.kind) {
+            return self.orphan_bundle(store, identity, owner);
+        }
         let kind = self.kinds.get(identity.kind)?;
         let mut read = store.read()?;
         let Some(id) = read.resolve(identity.kind, &identity.name, &identity.home)? else { return Ok(Prepared::Gone) };
@@ -459,13 +568,30 @@ impl Archiver {
         Ok(Prepared::Ready { bundle: Box::new(bundle), version, companions })
     }
 
+    /// The bundle of an orphaned companion: held while its owner is archived.
+    fn orphan_bundle(&self, store: &mut Store, identity: &Identity, owner: KindCode) -> Result<Prepared, ArchiveError> {
+        let mut read = store.read()?;
+        let Some(id) = read.resolve(identity.kind, &identity.name, &identity.home)? else { return Ok(Prepared::Gone) };
+        if !archived(&mut read, &Identity { kind: owner, ..identity.clone() })? {
+            return Ok(Prepared::Gone);
+        }
+        let Some(bundle) = bundle_of(&mut read, id, identity)? else { return Ok(Prepared::Gone) };
+        let version = bundle.snapshot.version;
+        Ok(Prepared::Ready { bundle: Box::new(bundle), version, companions: Vec::new() })
+    }
+
     /// Deletes a shipped resource at the version its bundle holds; a resource that moved since is
     /// refused (`Conflict`) and ships again.
     pub fn delete(&self, store: &mut Store, identity: &Identity, version: u64, at: Timestamp) -> Result<(), ArchiveError> {
-        let kind = self.kinds.get(identity.kind)?;
         let mut write = store.write()?;
         let id = write.resolve(identity.kind, &identity.name, &identity.home)?.ok_or_else(|| ArchiveError::Missing(identity.clone()))?;
         let change = write.open_change(&NewChange::new(ARCHIVE_WRITER, at))?;
+        if let Some((_, orphan)) = self.kinds.companion_of(identity.kind) {
+            (orphan.delete)(&mut write, Stamp { id, version }, change)?;
+            write.commit()?;
+            return Ok(());
+        }
+        let kind = self.kinds.get(identity.kind)?;
         (kind.delete)(&mut write, Stamp { id, version }, change)?;
         for companion in &kind.companions {
             let Some(id) = write.resolve(companion.code, &identity.name, &identity.home)? else { continue };
@@ -480,17 +606,27 @@ impl Archiver {
     /// it: its identity stays as the tombstone that routes reads to the bundle, and the expunge is
     /// retried on a later pass.
     pub fn expunge(&self, store: &mut Store, identity: &Identity, at: Timestamp) -> Result<bool, ArchiveError> {
-        let kind = self.kinds.get(identity.kind)?;
+        let orphan = self.kinds.companion_of(identity.kind).map(|(_, orphan)| orphan.expunge);
+        let (expunge, companions) = match orphan {
+            Some(expunge) => (expunge, &[][..]),
+            None => {
+                let kind = self.kinds.get(identity.kind)?;
+                (kind.expunge, &kind.companions[..])
+            }
+        };
         let mut write = store.write()?;
         let Some(id) = write.resolve(identity.kind, &identity.name, &identity.home)? else { return Ok(true) };
         let change = write.open_change(&NewChange::new(ARCHIVE_WRITER, at))?;
-        // Companions refer to nothing, so theirs go first, in the same change.
-        for companion in &kind.companions {
+        // Companions refer to nothing, so theirs go first, in the same change. One still held was
+        // left behind by an older delete: it ships as an orphan first, and is expunged as one.
+        for companion in companions {
             if let Some(held) = write.resolve(companion.code, &identity.name, &identity.home)? {
-                (companion.expunge)(&mut write, held, change)?;
+                if write.load_snapshot(held)?.is_none() {
+                    (companion.expunge)(&mut write, held, change)?;
+                }
             }
         }
-        match (kind.expunge)(&mut write, id, change) {
+        match expunge(&mut write, id, change) {
             Ok(_) => {}
             Err(StoreError::Referenced { .. }) => return Ok(false),
             Err(error) => return Err(error.into()),

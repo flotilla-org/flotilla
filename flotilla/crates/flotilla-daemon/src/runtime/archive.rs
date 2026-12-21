@@ -80,6 +80,8 @@ pub(crate) fn archive_kinds() -> ArchiveKinds {
         manifest_root::ManifestRoot,
         power::EnvironmentPower,
         process::Process,
+        process_facts::ProcessLaunchFacts,
+        terminal_facts::TerminalLaunchFacts,
         terminal_session::TerminalSession,
     };
     use flotilla_state_machines::machines::{
@@ -91,21 +93,23 @@ pub(crate) fn archive_kinds() -> ArchiveKinds {
         .with::<AgentSession>()
         .with::<Convoy>()
         .with::<AwaitingReply>()
+        // Each companion is a plain record that ends with its owner's resource, as its declaration
+        // says (`impl Companion`): a launch's facts end with the launch.
         .with::<Environment>()
-        // A launch's facts end with the launch.
-        .companion::<Environment, EnvironmentLaunchFacts>()
+        .companion::<EnvironmentLaunchFacts>()
         // So does its power.
-        .companion::<Environment, EnvironmentPower>()
+        .companion::<EnvironmentPower>()
         .with::<ImageBuild>()
         .with::<Clone>()
-        // The facts a clone launch found end with it.
-        .companion::<Clone, CloneFacts>()
+        .companion::<CloneFacts>()
         .with::<Checkout>()
         // A checkout launch's facts and its last inspection end with it.
-        .companion::<Checkout, CheckoutFacts>()
-        .companion::<Checkout, CheckoutIntegration>()
+        .companion::<CheckoutFacts>()
+        .companion::<CheckoutIntegration>()
         .with::<TerminalSession>()
+        .companion::<TerminalLaunchFacts>()
         .with::<Process>()
+        .companion::<ProcessLaunchFacts>()
         .with::<Vessel>()
         .with::<AccountBinding>()
         .with::<ManifestRoot>()
