@@ -2,6 +2,11 @@
 
 Working branch `codex/overview-976-stack`. Keep the commits together while proving the [Rust ownership](overview-rust.md) and [Prism](prism-engine.md) plans. Choose review boundaries after the behaviour settles.
 
+See [Keeping a running composition replaceable](../../../COMPOSITION.md)
+for the cross-project proposal. The planned [Prism replacement trials](prism-engine.md#review-for-substitution)
+and [Wheelhouse interaction checks](overview-rust.md#review-for-substitution)
+extend the acceptance criteria. The results below predate those checks.
+
 ## Current base
 
 Both frame prerequisites have landed. #4973 merged as `dc23312`, tree-identical to `ef03985`. Merge `5de3d36` resolved six duplicate-history conflicts. The resulting tree equals `c4d5a62`. The full binary diff against each corresponding base has SHA-256 `47db0e435fc79099eef08fed44daeaae4595d6fff33047a4705dfbe25df3af93`. Reproduce with `git diff --binary dc23312 5de3d36 | shasum -a 256`. The diff includes the mechanical Prism intake, generated shaders and Buck metadata. Keep those distinguishable from behaviour when cutting reviews. No new PRs yet.

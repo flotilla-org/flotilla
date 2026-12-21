@@ -52,6 +52,53 @@ flowchart LR
 
 **Input has a time.** Use the presented revision for projection, picking, labels and focus. Include the occurrence key and the underlying subject ID in a selection intent. Validate both against current membership before activation. Resolve a missing branch to the closest surviving ancestor for navigation. Reject stale activation. Keep the old image and its matching hit map together until a replacement is ready. A new layout or viewport invalidates incompatible pending results. Camera motion alone may reuse the prepared world.
 
+## Review for substitution
+
+Keep W1–W5 independent of service activation and plugin loading. The
+[composition proposal](../../../COMPOSITION.md) adds two checks to the host
+and interaction cuts before retiring any W6 route.
+
+### A presentation can lag behind its controller
+
+The [worker](../../tools/prism-overview/src/native.rs) may deliver a
+[compatible snapshot](../../tools/prism-overview/src/native/world.rs) from
+an earlier camera step. Its camera and boxes travel together. Compatibility
+checks mode, extent and source revision. The [native shell](../../native/src/uishell/uishell_world.c)
+also uses the requested branch to filter labels. A valid source revision
+alone does not tell us which branch was visible at pointer down.
+
+Keep accepting usable intermediate camera frames. Requiring the newest
+request on every draw risks starving an animated view. Instead, carry the
+presented branch, occurrence mapping and provider generation with the
+frame. Resolve labels, accessibility targets and picks against that same
+presentation. At press remember its target and generation. At release
+validate identity and membership, then dispatch once or cancel. Never
+reinterpret a held press on a replacement that inherited its coordinates.
+
+Exercise this with an intentionally delayed worker, independently of CPU
+load. Enter a subgroup during approach, hold while the layout changes,
+remove the subject, switch renderer and release. Repeat with an unchanged
+target and with a duplicate occurrence under another parent. Record
+requested and presented frame IDs, branch, target and dispatch on both
+edges. Keep the mid-motion test alongside a settled test. A longer sleep
+would hide the problem. The trial missed a label once during compilation.
+A repeated run succeeded. This is a risk to investigate, not a diagnosis.
+
+### A saved view should survive a renderer change
+
+Keep Binnacle membership, profile documents and inspector edits independent
+of renderer, endpoint and grant. Persist the user's requested layout.
+Resolve available implementations separately for each window. If a layout
+is unavailable, retain its definition, show the fallback and explain why.
+Do not save the fallback over the request. On recovery, restore the requested
+layout with the same occurrence and nearest valid camera destination.
+
+Open the same document in two windows. Remove optional rendering from one,
+edit a supported level there, then restore it. Check unknown definitions,
+overrides, selections, accessibility order and concurrent save handling.
+Preview admission is a separate operation. Loading a document must never
+start a remote process or grant terminal access.
+
 ## Review sequence
 
 Each row is a reviewable behaviour change. Split by subsystem when needed. Keep the working path selectable until the replacement passes its comparison.
@@ -64,7 +111,7 @@ Each row is a reviewable behaviour change. Split by subsystem when needed. Keep 
 | W3 | Extract one typed Rust snapshot from W2. Compare with the existing adapter in the trial. | Same identities, order, measurements, validity, visibility, status and child layouts. No new per-item ABI calls. Account for idle and busy allocations. |
 | W4 | Move navigation, inspection, camera targets and hit reconciliation into a Rust controller. | Drive the opening scenario without a GPU. Cover drag cancellation, removed targets, a layout swap during flight and two windows with different profiles. |
 | W5 | Join W3 and W4 to the optional engine intake. Keep the native shell and old rendering routes. | Replay Expedition and Orrery in signed Wheelhouse. Verify same visible selection, labels, inspector scope, Up and activation at the displayed pose. |
-| W6 | Migrate remaining Flat, Globe, Wall and summary callers individually. Remove superseded translations only after parity. | Verify live preview, keyboard focus, reduced motion, accessibility, resize, fallback, selection and performance per route. Document any intentional difference. |
+| W6 | Migrate remaining Flat, Globe, Wall and summary callers individually. Remove superseded translations only after parity. | Verify the two substitution checks above plus live preview, keyboard focus, reduced motion, accessibility, resize, fallback, selection and performance per route. Document any intentional difference. |
 
 The controller can be developed against fixtures while the frame PRs move. Engine intake, benchmarks and host API research can proceed alongside it. W5 is the first join. An iOS port, toolkit rewrite, GPU backend decision and general plugin loader are separate decisions.
 
