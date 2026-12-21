@@ -5,12 +5,15 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
+use binnacle_group::items::ItemId;
+
 use super::camera::{ease_out, Camera, CameraRig, FlightTiming};
-use super::items::Subject;
-use super::logical::{logical_layout, GroupKey, LogicalLayout, OverviewEntry};
+use super::items::{OverviewItems, Subject};
+use super::logical::{closed_layout, Cluster, GroupKey, LogicalLayout, OverviewEntry, Tile};
 use super::morph::{morph, MORPH_MS};
 use super::scene::{scene, GridPacking, Scene, SceneOptions, SceneRect, ViewMode, Zoom};
 use super::scroller::{Extent, Range, Scroller};
+use super::views::ItemView;
 use crate::{PlacementKey, WorkspaceId};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -24,6 +27,29 @@ pub enum OverviewMode {
     Group(GroupKey),
 }
 
+/// One window's budget for opened clusters (wheelhouse#960): how many
+/// clusters it reads the members of, how many workspaces those hold, and
+/// how wide a cluster's tiles must draw for it to open, in the region's
+/// units (0: any size; by default the prototype's 44 points, below which a
+/// tile shows nothing a summary doesn't). The biggest on screen open
+/// first; the cluster holding the current workspace always does.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Budget {
+    pub clusters: usize,
+    pub items: usize,
+    pub width: f64,
+}
+
+impl Default for Budget {
+    fn default() -> Self {
+        Budget { clusters: 64, items: 240, width: 44.0 }
+    }
+}
+
+/// An opened cluster is closed only below this share of the size it opens
+/// at, so one at the edge doesn't flicker.
+pub(super) const KEEP_OPEN: f64 = 0.75;
+
 #[derive(Debug, Clone)]
 pub struct OverviewWindow {
     options: SceneOptions,
@@ -35,6 +61,19 @@ pub struct OverviewWindow {
     subjects: Vec<Subject>,
     /// The subjects changed since the layout was built.
     subjects_changed: bool,
+    /// The items of `entries` and `subjects`.
+    items: OverviewItems,
+    /// How much of the window's overview is opened, and the clusters it
+    /// opened last, by group and cluster key, with the camera and region
+    /// width it chose for.
+    budget: Budget,
+    opened: BTreeSet<(GroupKey, PlacementKey)>,
+    /// Each drawn item's view, by item id, so a view is kept a little
+    /// smaller than it needs.
+    views: BTreeMap<ItemId, ItemView>,
+    /// Bumped when what is drawn changes, not when the camera moves.
+    content_version: u64,
+    chosen_for: (Option<Camera>, f64),
     slides: BTreeMap<GroupKey, f64>,
     collapsed: BTreeSet<PlacementKey>,
     /// The centre the overview has been scrolled to, if it has, and how far
@@ -142,7 +181,7 @@ impl Aim {
     fn camera(&self, scene: &Scene) -> Option<Camera> {
         match &self.mode {
             OverviewMode::Workspace => self.current.and_then(|id| scene.rest_camera(id)),
-            OverviewMode::Overview => (!scene.tiles.is_empty()).then(|| scene.overview_camera(self.current, self.pan, self.zoom)),
+            OverviewMode::Overview => (!scene.clusters.is_empty()).then(|| scene.overview_camera(self.current, self.pan, self.zoom)),
             OverviewMode::Group(key) => scene.groups.iter().position(|g| &g.key == key).and_then(|i| scene.group_camera(i)),
         }
     }
@@ -167,6 +206,12 @@ impl OverviewWindow {
             entries: vec![],
             subjects: vec![],
             subjects_changed: false,
+            items: OverviewItems::default(),
+            budget: Budget::default(),
+            opened: BTreeSet::new(),
+            views: BTreeMap::new(),
+            content_version: 0,
+            chosen_for: (None, 0.0),
             slides: BTreeMap::new(),
             collapsed: BTreeSet::new(),
             pan: None,
@@ -298,6 +343,7 @@ impl OverviewWindow {
         if changed {
             self.entries = entries;
             self.subjects_changed = false;
+            self.items = OverviewItems::from_entries(&self.entries, &self.subjects);
         }
         self.follow(changed, current, aspect, now_ms);
     }
@@ -342,6 +388,7 @@ impl OverviewWindow {
         } else {
             self.follow_scene(now_ms, reshaped);
         }
+        self.rechoose();
     }
 
     /// After the scene moved: a flight re-aims at where its destination
@@ -584,8 +631,38 @@ impl OverviewWindow {
         self.mode == OverviewMode::Workspace && !self.flying(now_ms) && self.current.is_some_and(|id| self.scene.tile(id).is_some())
     }
 
+    /// The window's budget for opened clusters.
+    pub fn set_budget(&mut self, budget: Budget) {
+        if budget != self.budget {
+            self.budget = budget;
+            self.rebuild();
+        }
+    }
+
     fn rebuild(&mut self) {
-        self.layout = logical_layout(&self.entries, &self.subjects, self.current, &self.collapsed);
+        let mut layout = closed_layout(&self.items, self.current, &self.collapsed);
+        // Opening moves nothing, so the scene with the current cluster open
+        // places every cell where it ends up.
+        let current = layout.clusters().find(|(_, _, cluster)| cluster.current).map(|(g, c, _)| (g, c));
+        if let Some((g, c)) = current {
+            layout.open(&self.items, g, c, self.current);
+        }
+        let placed = scene(&layout, &self.options, &self.slides);
+        let camera = self.aim().camera(&placed);
+        for (g, c) in self.choose(&layout, &placed, camera) {
+            layout.open(&self.items, g, c, self.current);
+        }
+        self.choose_views(&mut layout, &placed, camera);
+        if layout != self.layout {
+            self.content_version += 1;
+        }
+        self.opened = layout
+            .clusters()
+            .filter(|(_, _, cluster)| cluster.is_open())
+            .map(|(g, _, cluster)| (layout.groups[g].key.clone(), cluster.key.clone()))
+            .collect();
+        self.chosen_for = (camera, self.region_width);
+        self.layout = layout;
         self.scene = scene(&self.layout, &self.options, &self.slides);
         // Keep each row's slide as the scene clamped it.
         for group in &self.scene.groups {
@@ -752,6 +829,9 @@ impl OverviewWindow {
         for tile in scene.tiles.iter_mut().filter(|t| t.group == group) {
             shift(&mut tile.rect);
             shift(&mut tile.label);
+        }
+        for cell in scene.clusters.iter_mut().filter(|c| c.group == group).flat_map(|c| c.cells.iter_mut()) {
+            shift(cell);
         }
         if let Some(g) = scene.groups.get_mut(group) {
             shift(&mut g.bounds);
@@ -922,5 +1002,92 @@ impl OverviewWindow {
             gesture.scroller.stop_glide();
         }
         self.settle_loose();
+    }
+}
+
+impl OverviewWindow {
+    /// The clusters of `layout` to open, placed as `placed`, for `camera`:
+    /// each whose tiles would draw at the budget's width there (kept open a
+    /// little smaller than that), the biggest first, within the budget. With
+    /// no width or region yet, every one is big enough.
+    fn choose(&self, layout: &LogicalLayout, placed: &Scene, camera: Option<Camera>) -> Vec<(usize, usize)> {
+        let width = self.budget.width;
+        let scale = match camera {
+            Some(camera) if camera.w > 0.0 && self.region_width > 0.0 && width > 0.0 => Some(self.region_width / camera.w),
+            _ => None,
+        };
+        let mut wanted: Vec<(f64, usize, usize, usize)> = vec![];
+        for (order, cell) in placed.clusters.iter().enumerate() {
+            let Some(cluster) = layout.groups.get(cell.group).and_then(|g| g.clusters.get(cell.cluster)) else { continue };
+            if cluster.collapsed || cluster.is_open() || cluster.count == 0 {
+                continue;
+            }
+            let size = scale.map_or(f64::INFINITY, |scale| cell.cells.first().map_or(0.0, SceneRect::width) * scale);
+            let was = self.opened.contains(&(layout.groups[cell.group].key.clone(), cluster.key.clone()));
+            let needs = if was { width * KEEP_OPEN } else { width };
+            if scale.is_none() || size >= needs {
+                wanted.push((size, order, cell.group, cell.cluster));
+            }
+        }
+        // Equal cells differ by rounding: sizes count to a hundredth of a
+        // point, then sidebar order.
+        let rounded = |size: f64| (size * 100.0).round();
+        wanted.sort_by(|a, b| rounded(b.0).total_cmp(&rounded(a.0)).then(a.1.cmp(&b.1)));
+        let open: Vec<&Cluster> = layout.clusters().map(|(_, _, c)| c).filter(|c| c.is_open()).collect();
+        let (mut clusters, mut items) = (open.len(), open.iter().map(|c| c.count).sum::<usize>());
+        let mut out = vec![];
+        for (_, _, g, c) in wanted {
+            let count = layout.groups[g].clusters[c].count;
+            if clusters < self.budget.clusters && items + count <= self.budget.items {
+                clusters += 1;
+                items += count;
+                out.push((g, c));
+            }
+        }
+        out
+    }
+
+    /// Each opened item's view at `camera`, from its cell in `placed`. The
+    /// current workspace's is always its live preview: the camera flies
+    /// out of the open workspace into it and back, and it is built anyway.
+    fn choose_views(&mut self, layout: &mut LogicalLayout, placed: &Scene, camera: Option<Camera>) {
+        let scale = match camera {
+            Some(camera) if camera.w > 0.0 && self.region_width > 0.0 => Some(self.region_width / camera.w),
+            _ => None,
+        };
+        let mut views = BTreeMap::new();
+        for cell in &placed.clusters {
+            let Some(cluster) = layout.groups.get_mut(cell.group).and_then(|g| g.clusters.get_mut(cell.cluster)) else { continue };
+            for (tile, rect) in cluster.tiles.iter_mut().zip(&cell.cells) {
+                tile.view = match scale {
+                    _ if tile.current => ItemView::LivePreview,
+                    Some(scale) => ItemView::fitting(rect.width() * scale, rect.height() * scale, self.views.get(&tile.item).copied()),
+                    None => ItemView::LivePreview,
+                };
+                views.insert(tile.item, tile.view);
+            }
+        }
+        self.views = views;
+    }
+
+    /// The drawn item `item`, if its cluster is open.
+    pub fn item(&self, item: ItemId) -> Option<&Tile> {
+        self.layout.groups.iter().flat_map(|g| &g.clusters).flat_map(|c| &c.tiles).find(|t| t.item == item)
+    }
+
+    /// What is drawn has changed since this was last read: a new layout, new
+    /// text or new views, not a camera or a row that moved.
+    pub fn content_version(&self) -> u64 {
+        self.content_version
+    }
+
+    /// The camera or the region changed, so other clusters may be big
+    /// enough: choose again. Nothing allocates while neither does.
+    fn rechoose(&mut self) {
+        let camera = self.target();
+        let (chosen, region) = self.chosen_for;
+        if region != self.region_width || camera != chosen {
+            self.rebuild();
+        }
     }
 }

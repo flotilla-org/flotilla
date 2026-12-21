@@ -144,11 +144,14 @@ a convoy on a fixed trial issue and waits for the end point:
 - `landed` (default): the crew pushed, opened a pull request on the fake forge
   and submitted it, and the convoy reached Landing.
 
-`--provider-config` is a `drydock.toml` as an operator writes it, with any
-number of `[providers.NAME]` tables; `--provider` names the trial's instance when
-there is more than one, and `--image` the image pinned by digest (else the
-provider table's `image`). Placement is set up as an operator does it: a
-drydock FulfilmentKind naming the drydockd (the config's `[flotilla]
+The trial runs drydockd beside flotillad, as a fleet host does, and names it in
+the trial daemon's `daemon.toml` under `[drydock]`.
+`--provider-config` is a `drydock.toml` as an operator writes it for drydockd, with any
+number of `[providers.NAME]` tables; a `[flotilla]` table (the shape flotilla's own
+`drydock.toml` had) is moved to `daemon.toml` as `fleet-install` moves it. `--provider`
+names the trial's instance when there is more than one, and `--image` the image pinned
+by digest (else the provider table's `image`). Placement is set up as an operator does
+it: a drydock FulfilmentKind naming the drydockd (the config's `[flotilla]
 publication`, else `drydock:trial` / `drydock/api`), the instance and the image. Without a config,
 drydock's `local` module runs the vessel as a child process on this machine.
 

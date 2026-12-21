@@ -109,12 +109,26 @@ uishell_accesskit_open_workspace(const WheelhouseIngressAutomationId *tile)
   CFG_Node *window = uishell_window_from_id(id);
   RD_WindowState *ws = rd_window_state_from_cfg__existing(window);
   if(ws == &rd_nil_window_state) { return; }
-  WheelhouseWorkspaceId workspace = {0};
-  MemoryCopy(workspace.bytes, tile->other, sizeof(workspace.bytes));
   UIShell_SidebarState *state = uishell_sidebar_init(ws);
-  if(state->core != 0) { wheelhouse_overview_pick(state->core, workspace, uishell_overview_clock_ms(state), 0); }
-  uishell_cmd("select_workspace", .window = window->id, .cfg = uishell_workspace_cfg_id_from_id(uishell_workspace_id_from_core(workspace)));
-  rd_request_frame();
+  if(state->core == 0) { return; }
+  F64 now_ms = uishell_overview_clock_ms(state);
+  WheelhouseOverviewFrame *f = wheelhouse_overview_frame(state->core, now_ms, 0);
+  if(f == 0) { return; }
+  // Resolve the accessibility target against the current frame. It may have disappeared.
+  for(U64 i = 0; i < f->tile_count; i++)
+  {
+    WheelhouseWorkspaceId workspace = f->tiles[i].workspace_id;
+    if(MemoryMatch(workspace.bytes, tile->other, sizeof(workspace.bytes)))
+    {
+      Temp scratch = scratch_begin(0, 0);
+      UIShell_ControlledSplit split = uishell_root_controlled_split_from_window(scratch.arena, window);
+      uishell_overview_activate_item(state, &split, f->tiles[i].item_id, now_ms);
+      scratch_end(scratch);
+      rd_request_frame();
+      break;
+    }
+  }
+  wheelhouse_overview_frame_free(f);
 }
 
 // Runs inside wheelhouse_accesskit_drain, which refuses a call back into it.

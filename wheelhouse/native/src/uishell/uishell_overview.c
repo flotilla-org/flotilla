@@ -110,7 +110,7 @@ uishell_overview_refresh(RD_WindowState *ws, UIShell_Overview *o)
   o->frame = wheelhouse_overview_frame(o->state->core, o->now_ms, 0);
   WheelhouseOverviewFrame *f = o->frame;
   // An overview with nothing in it closes.
-  if(f != 0 && f->mode != WHEELHOUSE_OVERVIEW_WORKSPACE && f->tile_count == 0)
+  if(f != 0 && f->mode != WHEELHOUSE_OVERVIEW_WORKSPACE && f->cluster_count == 0)
   {
     wheelhouse_overview_close(o->state->core, o->now_ms, 0);
     wheelhouse_overview_frame_free(f);
@@ -222,8 +222,8 @@ uishell_overview_tile_in_view(UIShell_Overview *o, const WheelhouseOverviewTile 
 
 // Whether the region shows a workspace this frame, so it needs building:
 // the current one always (it has the keyboard, also mid-flight), and
-// through the scene those whose tiles the camera sees. The others wait,
-// however many the window has.
+// through the scene those drawn as live previews the camera sees. The
+// others, cards and chips among them, wait, however many the window has.
 internal B32
 uishell_overview_shows(UIShell_Overview *o, CFG_Node *current, CFG_ID cfg_id)
 {
@@ -236,7 +236,7 @@ uishell_overview_shows(UIShell_Overview *o, CFG_Node *current, CFG_ID cfg_id)
   {
     if(uishell_workspace_cfg_id_from_id(uishell_workspace_id_from_core(f->tiles[i].workspace_id)) == cfg_id)
     {
-      return uishell_overview_tile_in_view(o, &f->tiles[i]);
+      return f->tiles[i].view == WHEELHOUSE_ITEM_VIEW_LIVE_PREVIEW && uishell_overview_tile_in_view(o, &f->tiles[i]);
     }
   }
   return 0;
@@ -256,9 +256,8 @@ struct UIShell_OverviewMove
   F64 pan_dy;
   B32 zooms;
   U64 zoom_group;
-  B32 picks;
-  WheelhouseWorkspaceId pick;
-  CFG_ID pick_cfg;
+  B32 activates;
+  U64 activate_item;
   B32 sets_view_mode;
   U32 view_mode;
   B32 backs;
@@ -353,11 +352,25 @@ uishell_overview_text(Arena *arena, WheelhouseText text)
   return push_str8_copy(arena, str8((U8 *)text.data, text.len));
 }
 
-// The region drawn through the scene: cluster washes, group headings and
-// the tiles, each showing its workspace's surface, and the controls. Picking
-// a tile, fitting a group and backing out of one are flights; scrolling
-// pans the overview or slides a row, as dragging a row does. Input waits
-// for the overview: a switch's flight is only drawn.
+internal B32
+uishell_overview_activate_item(UIShell_SidebarState *state, UIShell_ControlledSplit *split, U64 item, F64 now_ms)
+{
+  char *error = 0;
+  B32 ok = wheelhouse_overview_activate(state->core, item, now_ms, &error);
+  if(error != 0) { uishell_sidebar_result(state, 0, error); }
+  else if(ok)    { uishell_sidebar_effects(state, split); }
+  uishell_sidebar_refresh(state);
+  return ok;
+}
+
+// The region drawn through the scene: cluster washes, group headings, a
+// summary for each closed cluster and the tiles, each drawn as its Item
+// View (a live preview of its workspace's surface, a card or a chip), and
+// the controls. Clicking a tile runs its item's action, as its sidebar row
+// does; a closed cluster's summary, like a heading, fits its group.
+// Fitting a group and backing out of one are flights; scrolling pans the
+// overview or slides a row, as dragging a row does. Input waits for the
+// overview: a switch's flight is only drawn.
 internal void
 uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledSplit *split, CFG_Node *current)
 {
@@ -375,6 +388,7 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
   const WheelhouseOverviewTile *tiles = f->tiles;
   const WheelhouseOverviewGroup *groups = f->groups;
   const WheelhouseOverviewRegion *regions = f->regions;
+  const WheelhouseOverviewCluster *clusters = f->clusters;
   // Titles fade as the camera closes on one tile, and are gone by the time
   // it fills the region.
   for(U64 i = 0; i < f->tile_count; i++)
@@ -482,6 +496,54 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
       }
     }
 
+    //- closed clusters: a summary over their slots, their label, how many
+    // workspaces and how many want attention; clicking one fits its group,
+    // where it opens once big enough
+    for(U64 i = 0; i < f->cluster_count; i++)
+    {
+      const WheelhouseOverviewCluster *cluster = &clusters[i];
+      if(cluster->open) { continue; }
+      Rng2F32 rect = uishell_overview_rect(o, cluster->bounds);
+      if(rect.x1 < visible.x0 || rect.x0 > visible.x1 || rect.y1 < visible.y0 || rect.y0 > visible.y1) { continue; }
+      String8 label = uishell_overview_text(scratch.arena, cluster->label);
+      String8 count = push_str8f(scratch.arena, "%I64u", (U64)cluster->count);
+      String8 attention = cluster->attention ? push_str8f(scratch.arena, "%I64u need you", (U64)cluster->attention) : str8_zero();
+      B32 roomy = dim_2f32(rect).y >= ui_top_font_size()*3.f && dim_2f32(rect).x >= ui_top_font_size()*4.f;
+      ui_set_next_rect(rect);
+      UI_Box *box = &ui_nil_box;
+      UI_CornerRadius(floor_f32(ui_top_font_size()*0.3f)) UI_TagF("tab") UI_TagF("inactive")
+      {
+        box = ui_build_box_from_stringf(UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawBorder|UI_BoxFlag_Clip|
+                                        (interactive ? UI_BoxFlag_Clickable|UI_BoxFlag_DrawHotEffects : 0),
+                                        "###overview_summary_%I64x", cluster->cluster_id);
+      }
+      UI_Parent(box) UI_Transparency(1.f - label_alpha) UI_TextAlignment(UI_TextAlign_Center)
+      {
+        F32 line = ui_top_font_size()*1.4f;
+        F32 top = roomy ? dim_2f32(rect).y/2 - line*1.5f : dim_2f32(rect).y/2 - line/2;
+        if(roomy)
+        {
+          ui_set_next_rect(r2f32p(0, top, dim_2f32(rect).x, top + line));
+          UI_TagF("weak") { ui_box_equip_display_string(ui_build_box_from_stringf(UI_BoxFlag_DrawText, "###label"), label); }
+          top += line;
+        }
+        ui_set_next_rect(r2f32p(0, top, dim_2f32(rect).x, top + line));
+        ui_box_equip_display_string(ui_build_box_from_stringf(UI_BoxFlag_DrawText, "###count"), count);
+        if(roomy && attention.size)
+        {
+          ui_set_next_rect(r2f32p(0, top + line, dim_2f32(rect).x, top + 2*line));
+          UI_TagF("bad") { ui_box_equip_display_string(ui_build_box_from_stringf(UI_BoxFlag_DrawText, "###attention"), attention); }
+        }
+      }
+      UI_Signal sig = interactive ? ui_signal_from_box(box) : (UI_Signal){0};
+      if(interactive) { uishell_overview_drag(o, sig, cluster->group, &move); }
+      if(interactive && ui_clicked(sig) && !o->state->overview_dragged && !o->state->overview_caught)
+      {
+        move.zooms = 1;
+        move.zoom_group = cluster->group;
+      }
+    }
+
     //- tiles, the current one last so it draws over the others it passes
     for(U64 pass = 0; pass < 2; pass++)
     {
@@ -504,7 +566,37 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
             uishell_placement_annotate_tile(box, split->owner_cfg, cfg_node_from_id(cfg_id), uishell_overview_text(scratch.arena, tile->title),
                                             tile->current ? UI_AnnotationFlag_Selected : 0);
           }
-          if(cfg_id != 0)
+          B32 live = (tile->view == WHEELHOUSE_ITEM_VIEW_LIVE_PREVIEW);
+          if(!live)
+          {
+            // A card: its title and status; a chip: an attention dot.
+            B32 card = (tile->view == WHEELHOUSE_ITEM_VIEW_CARD);
+            UI_Parent(box) UI_TextAlignment(UI_TextAlign_Center)
+            {
+              F32 line = ui_top_font_size()*1.4f;
+              F32 mid = dim_2f32(rect).y/2;
+              if(card)
+              {
+                ui_set_next_rect(r2f32p(0, mid - line, dim_2f32(rect).x, mid));
+                ui_box_equip_display_string(ui_build_box_from_stringf(UI_BoxFlag_DrawText, "###title"), uishell_overview_text(scratch.arena, tile->title));
+                ui_set_next_rect(r2f32p(0, mid, dim_2f32(rect).x, mid + line));
+                UI_TagF(tile->attention ? "bad" : "weak")
+                {
+                  ui_box_equip_display_string(ui_build_box_from_stringf(UI_BoxFlag_DrawText, "###status"), uishell_overview_text(scratch.arena, tile->status));
+                }
+              }
+              else if(tile->attention)
+              {
+                F32 dot = Min(dim_2f32(rect).x, dim_2f32(rect).y)*0.4f;
+                ui_set_next_rect(r2f32p(dim_2f32(rect).x/2 - dot/2, mid - dot/2, dim_2f32(rect).x/2 + dot/2, mid + dot/2));
+                UI_CornerRadius(dot/2) UI_TagF("bad")
+                {
+                  ui_build_box_from_stringf(UI_BoxFlag_DrawBackground, "###attention");
+                }
+              }
+            }
+          }
+          if(cfg_id != 0 && live)
           {
             rd_workspace_preview_demand_push(ws, cfg_id, dim_2f32(rect).x);
             UI_Key wrapper_key = rd_workspace_surface_key(cfg_id);
@@ -524,11 +616,10 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
           }
           UI_Signal sig = interactive ? ui_signal_from_box(box) : (UI_Signal){0};
           if(interactive) { uishell_overview_drag(o, sig, tile->group, &move); }
-          if(interactive && cfg_id != 0 && ui_clicked(sig) && !o->state->overview_dragged && !o->state->overview_caught)
+          if(interactive && ui_clicked(sig) && !o->state->overview_dragged && !o->state->overview_caught)
           {
-            move.picks = 1;
-            move.pick = tile->workspace_id;
-            move.pick_cfg = cfg_id;
+            move.activates = 1;
+            move.activate_item = tile->item_id;
           }
         }
         if(label_alpha > 0 && dim_2f32(label_rect).y >= ui_top_font_size())
@@ -695,13 +786,10 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
   {
     moved = wheelhouse_overview_zoom_group(o->state->core, move.zoom_group, o->now_ms, 0) || moved;
   }
-  if(move.picks)
+  if(move.activates)
   {
-    moved = wheelhouse_overview_pick(o->state->core, move.pick, o->now_ms, 0) || moved;
-    if(move.pick_cfg != current->id)
-    {
-      uishell_cmd("select_workspace", .window = split->owner_cfg->id, .cfg = move.pick_cfg);
-    }
+    B32 ok = uishell_overview_activate_item(o->state, split, move.activate_item, o->now_ms);
+    moved = moved || ok;
   }
 
   // A move this frame: draw what it did next frame, and keep the toggle in
