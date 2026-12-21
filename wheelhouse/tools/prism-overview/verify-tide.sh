@@ -32,8 +32,17 @@ native="$d/orbit/orbit/tools/prism/tide/design/native"
   # Cargo's file URL patches use physical paths, including /private on macOS.
   cd -P "$native/../.."
   ./run build --offline --locked --release --bin voyage
-  ./transport/run --build-only
+  # The transport fixture checks both the Jackstay source and Cargo workspace.
+  # Keep its original workspace pin even when new host packages join the tree.
+  git -C "$repo" worktree add --detach "$d/transport-pin" "$base"
+  FLOTILLA="$d/transport-pin" ./transport/run --build-only
+  git -C "$repo" worktree remove "$d/transport-pin"
 )
+session_trial() {
+  python3 -Bu "$here/verify-session.py" "$native" "$1"
+  swift "$here/verify-displays.swift" "$1/host-first" "$1/viewer-first"
+}
+session_trial "$d/session" > "$d/session.log" 2>&1
 for trial in trial multiple camera; do
   python3 -Bu "$native/$trial.py" 2>&1 | tee "$d/$trial.log"
 done
@@ -57,6 +66,8 @@ for trial in trial multiple camera; do
   tail -1 "$d/shared-$trial.log"
 done
 python3 -Bu "$here/verify-tide-handoff.py" "$native" "$d/shared-swap" >"$d/shared-swap.log" 2>&1
+session_trial "$d/shared-session" > "$d/shared-session.log" 2>&1
+cmp "$d/session/host-first/results.json" "$d/shared-session/host-first/results.json"
 cmp "$d/swap/frames.json" "$d/shared-swap/frames.json"
 python3 - "$d" <<'PY'
 from pathlib import Path
