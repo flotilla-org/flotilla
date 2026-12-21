@@ -187,7 +187,7 @@ A dry merge of `81deb96` against upstream `03e1452` was clean. The two commits s
 
 ## Open work
 
-Check accessibility, keyboard navigation and live previews on each route. Review detail thresholds across a resize cycle. Keep provider extraction, grant-scoped attachment and runtime replacement separate from this evidence. Orbit remains pinned. No production Tide publisher or presentation scheduling experiment is included.
+Check accessibility, keyboard navigation and live previews on each route. Review detail thresholds across a resize cycle. Keep provider extraction, grant-scoped attachment and runtime replacement separate from this evidence. See the later consumer checkpoint for Orbit’s updated pin. No production Tide publisher or presentation scheduling experiment is included.
 
 ## Retained motion in nested spatial views
 
@@ -311,7 +311,7 @@ python3 -Bu wheelhouse/tools/prism-overview/verify-tide-handoff.py \
 
 The handoff first records Petrel and Tern independently on the same monitor and panel at a fixed camera and time. It changes the outgoing terminal and waits for the receiver to write a different frame while the renderer is idle. It then cancels that grant and connects the other terminal to the same feed. The first rendered pair after the new receipt must match both reference JPEGs for the incoming terminal, with exactly one additional texture upload. A second pair must reuse that upload. Closing the broker must clear both images while Wheelhouse stays alive.
 
-This tests replacement between two different authorised slots. Changing the session behind the same slot remains a native identity diagnostic. The private control descriptor is a fixture authority. Production consent, integration into the ordinary Wheelhouse renderer and removal of the isolated Tide patch remain open.
+This tests replacement between two different authorised slots. Changing the session behind the same slot remains a native identity diagnostic. The private control descriptor is a fixture authority. Production consent and integration into the ordinary Wheelhouse renderer remain open. The later Orbit intake removes the private patch.
 
 Signed run at `f0c0b61` on macOS
 
@@ -327,6 +327,16 @@ All 56 deck, panel, multiple-subscription and camera JPEGs matched byte for byte
 
 A separate Metal test demonstrated the failure without that notification. The two stationary targets kept reading RGB (234, 2, 2) after both the green upload and clearing. With notification they changed correctly, reused the four quiet frames, prepared the mesh once and sent no further geometry bytes. The minimal and performance builds both passed. The five-camera comparison also passed. The ordinary and display Slang variants regenerate byte for byte. The performance and display feature combination passed 69 CPU tests with 20 ignored. The explicit Metal runs above cover only two of those ignored tests.
 
-The client comparison does not change Orbit's packaged dependency pin. Keep `9cb37f0` as its reference until a separately built and replayed package verifies an upgrade. The ordinary Wheelhouse client does not enable either feature. One world texture may be shared across many triangles. Independent world textures on different meshes, direct grants in a normal session and replacing a provider's implementation during playback still need work.
+This trial used `9cb37f0` as its reference. The separate packaged intake follows below. The ordinary Wheelhouse client does not enable either feature. One world texture may be shared across many triangles. Independent world textures on different meshes, direct grants in a normal session and replacing a provider's implementation during playback still need work.
 
 The signed Wheelhouse build with Prism enabled and both new features off also matched all 48 panel captures and all six stale and visible workspace actions against the previous keyboard checkpoint.
+
+### Orbit consumer checkpoint
+
+Orbit branch `codex/prism-intake` through `0d06fee` selects the Prism crates from `693697a`. The signed Studio build reported the shared core and world compiler artifacts for its player and the shared core for its rig replay helper. The local snapshot and normalised manifests matched. Orbit still supports a bundled build. An isolated Tide renderer now consumes both optional features directly. Its private renderer patch was deleted. Keep the earlier patch comparison here reproducible against the original reference.
+
+The private terminal trials matched all 56 Tide JPEGs, including coverage of independent demand, expiry and six replacements. The synthetic rig journal passed 14,400 cursor checks and matched the old helper’s summary, rewind projection and four movie frames. This covers a fixture publisher. It does not grant access to normal sessions.
+
+For the engine change alone all ten deck regions, all 26 main Lakeside views and three other monitors matched the earlier signed player. The fourth comparison, for the detail monitor running at 15 Hz, differed at ten poses. A repeat with the same player differed at the same ten. After the separate terrain stability change, the updated Westfalia reference matched all primary views, with four detail-monitor differences. All five Delta frames and four additional pinch and drag views matched with the same water settings. Both Lakeside runs returned exactly to their own first frame after a 252-second clock jump sequence. Keep strict whole-viewport parity open until monitor sampling is repeatable. No performance or hardware claim follows from these checks.
+
+Keep the shared feature change separate from Wheelhouse authorisation and controller changes when cutting reviews. The normal Wheelhouse build needs neither optional feature. The work on Orbit lives in its own repository.
