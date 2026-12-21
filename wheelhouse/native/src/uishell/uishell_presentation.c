@@ -266,18 +266,13 @@ wh_summary(UIShell_Overview *o,UIShell_OverviewMove *move)
   WheelhouseOverviewFrame *f=o->frame;
   Arena *a=ui_build_arena();
   Vec2F32 dim=dim_2f32(o->region);
-  WheelhousePlotPoint *points=push_array(a,WheelhousePlotPoint,f->group_count);
-  F64 xmax=1,ymax=1,largest=1;
-  for(U64 i=0;i<f->group_count;i++)
-  {
-    WheelhousePlotPoint *p=points+i;
-    wheelhouse_presentation_point(o->state->core,i,p);
-    if(p->x>xmax){xmax=p->x;} if(p->y>ymax){ymax=p->y;} largest=Max(largest,p->size);
-  }
+  WheelhouseSummaryMark *marks=push_array_no_zero(a,WheelhouseSummaryMark,f->group_count);
+  F64 maximum[2];
+  if(!wheelhouse_presentation_summary(o->state->core,f->content_version,dim.x,dim.y,marks,f->group_count,maximum)) {return 0;}
   ui_set_next_rect(r2f32p(24,56,dim.x-20,87));
   if(scatter)
     ui_labelf("X   %S    0 – %.0f       Y   %S    0 – %.0f       Select a group to explore",
-              uishell_overview_text(a,o->style.axis_x),xmax,uishell_overview_text(a,o->style.axis_y),ymax);
+              uishell_overview_text(a,o->style.axis_x),maximum[0],uishell_overview_text(a,o->style.axis_y),maximum[1]);
   else if(bubbles){ui_label(str8_lit("Groups by size"));}
   else{ui_label(str8_lit("Index"));}
   F32 stops[]={.04f,.33f,.46f,.59f,.71f,.84f};
@@ -290,16 +285,14 @@ wh_summary(UIShell_Overview *o,UIShell_OverviewMove *move)
       UI_TagF("weak") ui_label(str8_cstring(titles[j]));
     }
   }
-  U64 missing=0;
   for(U64 i=0;i<f->group_count;i++)
   {
     const WheelhouseOverviewGroup *g=f->groups+i;
-    WheelhousePlotPoint p=points[i];
+    WheelhousePlotPoint p=marks[i].point;
     String8 title=uishell_overview_text(a,g->heading);
     if(table)
     {
-      F32 height=Clamp(24.f,(dim.y-128)/Max(1,f->group_count),50.f);
-      F32 y=120+i*height;
+      F32 height=marks[i].extent,y=marks[i].y;
       ui_set_next_rect(r2f32p(16,y,dim.x-16,y+height-2));
       UI_Signal sig=ui_buttonf("###index_%I64u",i);
       UI_Parent(sig.box)
@@ -315,15 +308,7 @@ wh_summary(UIShell_Overview *o,UIShell_OverviewMove *move)
     }
     else
     {
-      F32 size=30+65*sqrtf(p.size/largest);
-      F32 x=85+(dim.x-170)*p.x/xmax,y=dim.y-205-(dim.y-355)*p.y/ymax;
-      if(bubbles)
-      {
-        F32 angle=6.2831853f*i/f->group_count;
-        x=dim.x*(.5f+.35f*cosf(angle));y=dim.y*(.54f+.34f*sinf(angle));
-      }
-      else if(p.x!=p.x || p.y!=p.y)
-      {x=90+170*missing++;y=dim.y-90;size=45;}
+      F32 size=marks[i].extent,x=marks[i].x,y=marks[i].y;
       ui_set_next_rect(r2f32p(x-size/2,y-size/2,x+size/2,y+size/2));
       UI_Signal sig={0};
       UI_CornerRadius(size/2) UI_TextAlignment(UI_TextAlign_Center) UI_BackgroundColor(uishell_sidebar_selection_fill(1))

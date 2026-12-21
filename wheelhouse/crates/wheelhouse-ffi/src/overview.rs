@@ -1037,11 +1037,9 @@ pub struct WheelhousePlotPoint {
     pub prs: f64,
     pub revenue: f64,
 }
-#[no_mangle]
-pub unsafe extern "C" fn wheelhouse_presentation_point(h: *mut WheelhouseCore, i: usize, out: *mut WheelhousePlotPoint) -> u32 {
-    run(h, std::ptr::null_mut(), |h| {
-        let Some(m) = h.overview.metrics().get(i) else { return Ok(0) };
-        *out.as_mut().ok_or("null point")? = WheelhousePlotPoint {
+impl From<&wheelhouse_core::overview::document::Metrics> for WheelhousePlotPoint {
+    fn from(m: &wheelhouse_core::overview::document::Metrics) -> Self {
+        WheelhousePlotPoint {
             children_layout: child_layout(m.children_layout),
             z: m.z.unwrap_or(f64::NAN),
             x: m.x.unwrap_or(f64::NAN),
@@ -1050,7 +1048,70 @@ pub unsafe extern "C" fn wheelhouse_presentation_point(h: *mut WheelhouseCore, i
             spend: m.spend.unwrap_or(f64::NAN),
             prs: m.prs.unwrap_or(f64::NAN),
             revenue: m.revenue.unwrap_or(f64::NAN),
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_presentation_point(h: *mut WheelhouseCore, i: usize, out: *mut WheelhousePlotPoint) -> u32 {
+    run(h, std::ptr::null_mut(), |h| {
+        let Some(m) = h.overview.metrics().get(i) else { return Ok(0) };
+        *out.as_mut().ok_or("null point")? = m.into();
+        Ok(1)
+    })
+    .unwrap_or(0)
+}
+
+/// Index rows use y and extent for top and height. Discs use centre and diameter.
+#[repr(C)]
+pub struct WheelhouseSummaryMark {
+    pub point: WheelhousePlotPoint,
+    pub x: f32,
+    pub y: f32,
+    pub extent: f32,
+}
+
+/// Fill one mark per displayed group, in frame order, and two axis maxima.
+/// Refuse stale frames and mismatched storage without writing any output.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_presentation_summary(
+    h: *mut WheelhouseCore,
+    revision: u64,
+    width: f32,
+    height: f32,
+    marks: *mut WheelhouseSummaryMark,
+    count: usize,
+    maximum: *mut f64,
+) -> u32 {
+    use wheelhouse_core::overview::summary::{Layout, Mark, Summary};
+    run(h, ptr::null_mut(), |h| {
+        let metrics = h.overview.metrics();
+        if h.overview.content_version() != revision
+            || metrics.len() != count
+            || marks.is_null()
+            || maximum.is_null()
+            || !width.is_finite()
+            || !height.is_finite()
+            || width <= 0.
+            || height <= 0.
+        {
+            return Ok(0);
+        }
+        let mode = match h.resolved_presentation.top.as_str() {
+            "table" => Summary::Index,
+            "scatter" => Summary::Scatter,
+            "bubbles" => Summary::Bubbles,
+            _ => return Ok(0),
         };
+        let layout = Layout::new(metrics);
+        maximum.cast::<[f64; 2]>().write(layout.maximum);
+        for (i, (entry, mark)) in metrics.iter().zip(layout.marks(mode, [width, height])).enumerate() {
+            let (x, y, extent) = match mark {
+                Mark::Row { top, height } => (0., top, height),
+                Mark::Disc { x, y, diameter } => (x, y, diameter),
+            };
+            marks.add(i).write(WheelhouseSummaryMark { point: entry.into(), x, y, extent });
+        }
         Ok(1)
     })
     .unwrap_or(0)

@@ -2088,6 +2088,14 @@ typedef struct {
   double revenue;
 } WheelhousePlotPoint;
 
+// Index rows use y and extent for top and height. Discs use centre and diameter.
+typedef struct {
+  WheelhousePlotPoint point;
+  float x;
+  float y;
+  float extent;
+} WheelhouseSummaryMark;
+
 // Native label budget and identity. Scene records remain in Rust.
 typedef struct {
   size_t tile_count;
@@ -3934,6 +3942,16 @@ WheelhouseText wheelhouse_presentation_choice(WheelhouseCore *h, size_t level, s
 uint32_t wheelhouse_presentation_style(WheelhouseCore *h, WheelhousePresentationStyle *out);
 
 uint32_t wheelhouse_presentation_point(WheelhouseCore *h, size_t i, WheelhousePlotPoint *out);
+
+// Fill one mark per displayed group, in frame order, and two axis maxima.
+// Refuse stale frames and mismatched storage without writing any output.
+uint32_t wheelhouse_presentation_summary(WheelhouseCore *h,
+                                         uint64_t revision,
+                                         float width,
+                                         float height,
+                                         WheelhouseSummaryMark *marks,
+                                         size_t count,
+                                         double *maximum);
 
 uint32_t wheelhouse_spatial_inputs(WheelhouseCore *h, WheelhouseSpatialInputs *out);
 
