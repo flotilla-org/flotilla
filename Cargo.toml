@@ -69,6 +69,7 @@ members = [
     "flotilla/crates/flotilla-load-driver",
     "flotilla/crates/flotilla-log-testkit",
     "flotilla/crates/flotilla-manifest",
+    "flotilla/crates/flotilla-mcp",
     "flotilla/crates/flotilla-messaging",
     "flotilla/crates/flotilla-observation",
     "flotilla/crates/flotilla-orchestration-testkit",
@@ -266,6 +267,7 @@ flotilla-kind-records-testkit = {path = "flotilla/crates/flotilla-kind-records-t
 flotilla-load-driver = {path = "flotilla/crates/flotilla-load-driver"}
 flotilla-log-testkit = {path = "flotilla/crates/flotilla-log-testkit"}
 flotilla-manifest = {path = "flotilla/crates/flotilla-manifest"}
+flotilla-mcp = {path = "flotilla/crates/flotilla-mcp"}
 flotilla-messaging = {path = "flotilla/crates/flotilla-messaging"}
 flotilla-observation = {path = "flotilla/crates/flotilla-observation"}
 flotilla-orchestration-testkit = {path = "flotilla/crates/flotilla-orchestration-testkit"}

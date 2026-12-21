@@ -29,6 +29,10 @@ pub struct WorkflowTemplateSpec {
     pub inputs: Vec<InputDefinition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit: Option<ExitDeclaration>,
+    /// The surface the workflow's agents are drawn for when the start pins none (#4958): a
+    /// conversation's `agent-view`. None takes the dispatch weights' default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<crate::DispatchSurface>,
     #[builder(default)]
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub turn_delivery: IndexMap<String, TurnDeliveryRule>,
@@ -808,6 +812,37 @@ pub fn task_workflow_spec() -> WorkflowTemplateSpec {
         .build()
 }
 
+/// The builtin workflow a long-lived conversation runs (#4958).
+pub const CONVERSATION_WORKFLOW: &str = "conversation";
+
+/// A conversation (#4958): one agent, drawn for the agent view unless the start pins another
+/// surface, briefed with what the conversation is for from the start's instruction. It has no
+/// exit table, no template promise and no deliverer, which would owe a PR. Its claim exit lands it
+/// once every promise passed at its start is kept; started with none, its seat's lifetime duty
+/// holds it open until a person or its own crew ends it.
+pub fn conversation_workflow_spec() -> WorkflowTemplateSpec {
+    WorkflowTemplateSpec::builder()
+        .exit(ExitDeclaration::Claim(ClaimExit))
+        .surface(crate::DispatchSurface::AgentView)
+        .vessels(vec![VesselRequirement::builder()
+            .name("work".to_string())
+            .crew(vec![CrewSpec::builder()
+                .role("conversant".to_string())
+                // A conversation owes nothing unless its start passes a promise: its ledger is
+                // declared and excluded, as a dispatch's exclusion leaves it, so neither the
+                // template nor the seat's default ledger (#3108) opens one.
+                .promises(vec![TemplatePromise::decision_ledger("conversant")])
+                .promise_exclusions(vec![crate::promises::PromiseKind::DecisionLedger])
+                .source(CrewSource::Agent {
+                    selector: Selector::for_capability("code"),
+                    prompt: None,
+                    brief_template: Some("conversation".to_string()),
+                })
+                .build()])
+            .build()])
+        .build()
+}
+
 pub fn interactive_single_workflow_spec() -> WorkflowTemplateSpec {
     WorkflowTemplateSpec::builder()
         .exit(ExitDeclaration::standard_table())
@@ -1472,6 +1507,7 @@ pub fn builtin_workflow_templates() -> Vec<(&'static str, WorkflowTemplateSpec)>
                     .build()])
                 .build(),
         ),
+        (CONVERSATION_WORKFLOW, conversation_workflow_spec()),
         ("implement-review", implement_review_workflow_spec()),
         ("interactive-single", interactive_single_workflow_spec()),
         ("single-agent", single_agent_workflow_spec()),
@@ -1771,13 +1807,18 @@ mod promise_template_tests {
 
     // Glue: the issue's stock-workflow contract requires a ledger declaration
     // for every crew role, including the scratch shell, except `task`'s, which
-    // owes one report instead (#4968); only agent deliverers carry the PR
+    // owes one report instead (#4968); `conversation`'s declares its ledger
+    // excluded, so it owes nothing (#4958); only agent deliverers carry the PR
     // readiness/default-owner marker.
     #[test]
     fn stock_workflows_declare_a_ledger_for_every_role() {
         for (name, workflow) in builtin_workflow_templates() {
             validate(&workflow).expect("valid stock workflow");
             for crew in workflow.roles.iter().chain(workflow.vessels.iter().flat_map(|vessel| &vessel.crew)) {
+                if name == CONVERSATION_WORKFLOW {
+                    assert!(!crew.deliverer, "{name}/{} owes no PR", crew.role);
+                    assert_eq!(crew.promise_exclusions, [PromiseKind::DecisionLedger], "{name}/{} owes no ledger", crew.role);
+                }
                 let owed =
                     if name == TASK_WORKFLOW { TemplatePromise::report(&crew.role) } else { TemplatePromise::decision_ledger(&crew.role) };
                 assert!(crew.promises.contains(&owed), "{name}/{} lacks its {} promise", crew.role, owed.kind.as_str());

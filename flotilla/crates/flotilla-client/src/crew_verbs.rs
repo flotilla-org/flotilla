@@ -113,6 +113,7 @@ pub fn crew_call(action: &CommandAction, seat: &Seat) -> Result<Option<CrewCall>
         CommandAction::ConvoyAbandon { name, reason, .. } => {
             CrewCall::new("convoy.abandon", convoy_address(name)?, json!({ "reason": reason }))
         }
+        CommandAction::ConvoyEnd { name, reason, .. } => CrewCall::new("convoy.end", convoy_address(name)?, json!({ "reason": reason })),
         CommandAction::ConvoyResume { name, prompt, vessel, role, reopen: false, .. } => {
             CrewCall::new("convoy.resume", convoy_address(name)?, json!({ "prompt": prompt, "vessel": vessel, "role": role }))
         }
@@ -197,6 +198,28 @@ pub fn artifact_put(
 /// `artifact list` as the crew's verb on its own convoy.
 pub fn artifact_list(seat: &Seat, kind: Option<&str>, about: Option<&str>) -> Result<CrewCall, String> {
     Ok(CrewCall::new("convoy.artifacts", convoy_address(&seat.convoy)?, json!({ "kind": kind, "about": about })))
+}
+
+/// `artifact list` over the crew's project, of one of its convoys when named (`project` is the
+/// crew's own, [`Seat::project`] when `None`).
+pub fn project_artifacts(
+    seat: &Seat,
+    project: Option<&str>,
+    convoy: Option<&str>,
+    kind: Option<&str>,
+    about: Option<&str>,
+) -> Result<CrewCall, String> {
+    Ok(CrewCall::new("project.artifacts", project_address(seat, project)?, json!({ "convoy": convoy, "kind": kind, "about": about })))
+}
+
+/// `artifact get` of an artifact of the crew's project, written to `path` where the crew runs.
+pub fn artifact_get(seat: &Seat, reference: &str, path: &std::path::Path) -> Result<CrewCall, String> {
+    Ok(CrewCall::new("project.artifact", project_address(seat, None)?, json!({ "reference": reference, "path": path.to_string_lossy() })))
+}
+
+fn project_address(seat: &Seat, named: Option<&str>) -> Result<String, String> {
+    let name = named.or(seat.project.as_deref()).ok_or("the crew's project is not known; name it with --project")?;
+    Address::project(name).map(|address| address.to_string()).map_err(|error| error.to_string())
 }
 
 /// The response a verb answering with one (an artifact's) answered.
@@ -401,6 +424,8 @@ mod tests {
         assert_eq!((call.verb, call.params["metadata"].clone()), ("convoy.submit", json!("a=1,b=2")));
         let abandon = CommandAction::ConvoyAbandon { namespace: None, name: "fix@other".into(), reason: "done".into() };
         assert_eq!(crew_call(&abandon, &seat()).unwrap().unwrap().subject, "project:other/convoy:fix");
+        let end = CommandAction::ConvoyEnd { namespace: None, name: "convoy-abc#1".into(), reason: None };
+        assert_eq!(crew_call(&end, &seat()).unwrap(), Some(CrewCall::new("convoy.end", own.clone(), json!({}))));
         let stalls = CommandAction::QueryCrewStalls { full: true };
         assert!(needs_project(&stalls));
         assert_eq!(crew_call(&stalls, &seat()).unwrap().unwrap().subject, "project:flotilla");

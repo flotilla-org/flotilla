@@ -3,9 +3,11 @@
 mod aggregator;
 mod branch_freshness;
 mod branch_lookup;
+mod conversations;
 mod convoy_create_cli;
 mod convoy_titles;
 mod crew_skills;
+mod drydockd;
 mod dummy_fleet;
 mod dummy_fleet_writes;
 mod engine_only;

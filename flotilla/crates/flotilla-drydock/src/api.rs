@@ -9,7 +9,7 @@ use flotilla_environment::environment::drydock::api::{self as flotilla, ApiError
 use futures::StreamExt;
 use serde::{de::DeserializeOwned, Serialize};
 
-/// A drydock provider API: the embedded daemon, or a client of one.
+/// A drydock provider API: a client of a drydockd.
 pub struct DrydockApi(pub Arc<dyn drydock::api::ProviderApi>);
 
 /// `api` as the provider API the drydock environment provider is written against.
@@ -26,6 +26,13 @@ fn to_drydock<T: DeserializeOwned>(value: &impl Serialize) -> ApiResult<T> {
 }
 fn convert<T: DeserializeOwned>(value: &impl Serialize) -> ApiResult<T> {
     translate(value, "invalid host response")
+}
+
+/// A call answered by drydockd, another process, held as running work, so a paused runtime's
+/// clock does not move past it while it waits.
+async fn across<T>(call: impl std::future::Future<Output = T>) -> T {
+    let _busy = flotilla_provider_runtime::busy::busy();
+    call.await
 }
 
 /// Drydock's error, as flotilla tells its kinds apart.
@@ -73,7 +80,7 @@ pub fn created(environment: &drydock_protocol::Environment) -> Result<flotilla::
 #[async_trait]
 impl flotilla::ProviderApi for DrydockApi {
     async fn hello(&self) -> ApiResult<flotilla::Hello> {
-        let hello = self.0.hello().await.map_err(api_error)?;
+        let hello = across(self.0.hello()).await.map_err(api_error)?;
         Ok(flotilla::Hello {
             compatible: hello.is_compatible(),
             host_version: hello.host_version.clone(),
@@ -81,66 +88,66 @@ impl flotilla::ProviderApi for DrydockApi {
         })
     }
     async fn provider(&self, provider: &str) -> ApiResult<flotilla::ProviderDeclaration> {
-        convert(&self.0.provider(provider).await.map_err(api_error)?)
+        convert(&across(self.0.provider(provider)).await.map_err(api_error)?)
     }
     async fn prepare(&self, provider: &str, request: &flotilla::PrepareRequest) -> ApiResult<flotilla::Prepared> {
-        convert(&self.0.prepare(provider, &to_drydock(request)?).await.map_err(api_error)?)
+        convert(&across(self.0.prepare(provider, &to_drydock(request)?)).await.map_err(api_error)?)
     }
     async fn provision(
         &self,
         provider: &str,
         request: &flotilla::ProvisionRequest,
     ) -> Result<flotilla::Provisioned, flotilla::ProvisionError> {
-        Ok(match self.0.provision(provider, &to_drydock(request)?).await.map_err(provision_error)? {
+        Ok(match across(self.0.provision(provider, &to_drydock(request)?)).await.map_err(provision_error)? {
             drydock::api::Provisioned::Created(environment) => flotilla::Provisioned::Created(created(&environment)?),
             drydock::api::Provisioned::Existing(environment) => flotilla::Provisioned::Existing(convert(&environment)?),
         })
     }
     async fn list(&self, provider: &str) -> ApiResult<Vec<flotilla::Environment>> {
-        convert(&self.0.list(provider).await.map_err(api_error)?)
+        convert(&across(self.0.list(provider)).await.map_err(api_error)?)
     }
     async fn inspect(&self, provider: &str, id: &str) -> ApiResult<flotilla::Environment> {
-        convert(&self.0.inspect(provider, id).await.map_err(api_error)?)
+        convert(&across(self.0.inspect(provider, id)).await.map_err(api_error)?)
     }
     async fn destroy(&self, provider: &str, id: &str) -> ApiResult<()> {
-        self.0.destroy(provider, id).await.map_err(api_error)
+        across(self.0.destroy(provider, id)).await.map_err(api_error)
     }
     async fn observe(&self, since: Option<&str>) -> ApiResult<flotilla::ObservationStream> {
-        let records = self.0.observe(since).await.map_err(api_error)?;
+        let records = across(self.0.observe(since)).await.map_err(api_error)?;
         Ok(records.map(|record| record.map_err(api_error).and_then(|record| convert(&record))).boxed())
     }
     async fn put_inward(&self, provider: &str, id: &str, name: &str, request: &flotilla::InwardRequest) -> ApiResult<flotilla::Inward> {
-        convert(&self.0.put_inward(provider, id, name, &to_drydock(request)?).await.map_err(api_error)?.into_inner())
+        convert(&across(self.0.put_inward(provider, id, name, &to_drydock(request)?)).await.map_err(api_error)?.into_inner())
     }
     async fn inward(&self, provider: &str, id: &str, name: &str) -> ApiResult<flotilla::Inward> {
-        convert(&self.0.inward(provider, id, name).await.map_err(api_error)?)
+        convert(&across(self.0.inward(provider, id, name)).await.map_err(api_error)?)
     }
     async fn put_outward(&self, provider: &str, id: &str, name: &str, request: &flotilla::OutwardRequest) -> ApiResult<flotilla::Outward> {
-        convert(&self.0.put_outward(provider, id, name, &to_drydock(request)?).await.map_err(api_error)?.into_inner())
+        convert(&across(self.0.put_outward(provider, id, name, &to_drydock(request)?)).await.map_err(api_error)?.into_inner())
     }
     async fn outward(&self, provider: &str, id: &str, name: &str) -> ApiResult<flotilla::Outward> {
-        convert(&self.0.outward(provider, id, name).await.map_err(api_error)?)
+        convert(&across(self.0.outward(provider, id, name)).await.map_err(api_error)?)
     }
     async fn reach_kind(&self, provider: &str, id: &str) -> ApiResult<flotilla::ReachKind> {
-        Ok(match self.0.reach(provider, id).await.map_err(api_error)? {
+        Ok(match across(self.0.reach(provider, id)).await.map_err(api_error)? {
             drydock_protocol::Reach::Ssh { .. } => flotilla::ReachKind::Ssh,
             drydock_protocol::Reach::Dial { .. } => flotilla::ReachKind::Dial,
             drydock_protocol::Reach::Relay { .. } => flotilla::ReachKind::Relay,
         })
     }
     async fn relay(&self, provider: &str, id: &str) -> ApiResult<flotilla::ByteStream> {
-        self.0.relay(provider, id).await.map_err(api_error)
+        across(self.0.relay(provider, id)).await.map_err(api_error)
     }
     async fn suspend(&self, provider: &str, id: &str) -> ApiResult<flotilla::ResumeToken> {
-        let token = self.0.suspend(provider, id).await.map_err(api_error)?;
+        let token = across(self.0.suspend(provider, id)).await.map_err(api_error)?;
         Ok(flotilla::ResumeToken { token: token.token.expose().to_owned() })
     }
     async fn resume(&self, provider: &str, id: &str, token: &flotilla::ResumeToken) -> ApiResult<()> {
         let token = drydock_protocol::ResumeToken { token: drydock_protocol::Secret::new(token.token.clone()) };
-        self.0.resume(provider, id, &token).await.map_err(api_error)
+        across(self.0.resume(provider, id, &token)).await.map_err(api_error)
     }
     async fn put_egress(&self, provider: &str, id: &str, request: &flotilla::EgressCaptureRequest) -> ApiResult<flotilla::EgressCapture> {
-        convert(&self.0.put_egress(provider, id, &to_drydock(request)?).await.map_err(api_error)?)
+        convert(&across(self.0.put_egress(provider, id, &to_drydock(request)?)).await.map_err(api_error)?)
     }
 }
 
