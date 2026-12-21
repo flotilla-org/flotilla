@@ -678,6 +678,45 @@ pub trait HeldBlobs: Send + Sync {
     async fn held(&self, digest: &str) -> Result<Option<Vec<u8>>, String>;
 }
 
+/// The session logs shipped to the fleet's stores, and the turns of a seat's conversation (#4960,
+/// #4971): the runtime's, which holds the stores and follows the crews it runs.
+#[async_trait]
+pub trait SessionLogReads: Send + Sync {
+    /// The threads the stores hold; with `convoy`, only those its sessions ran.
+    async fn list(&self, convoy: Option<&str>) -> Result<Vec<flotilla_protocol::SessionLogListing>, String>;
+    /// A page of `harness`'s thread `thread` from cursor `from`; with `convoy`, only a thread its
+    /// sessions ran.
+    async fn read(
+        &self,
+        harness: &str,
+        thread: &str,
+        from: Option<&str>,
+        convoy: Option<&str>,
+    ) -> Result<flotilla_protocol::SessionLogPage, String>;
+    /// The last `count` turns of the conversation seat `role` of convoy `convoy` holds: its newest
+    /// identified session's thread, from the live thread while its crew runs here, else from the
+    /// shipped log. None when no session of the seat names a thread.
+    async fn recent_turns(&self, convoy: &str, role: &str, count: usize) -> Result<Option<RecentTurns>, String>;
+}
+
+/// The last turns of a seat's conversation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecentTurns {
+    pub harness: String,
+    pub thread: String,
+    /// Read from the live thread, not the shipped log.
+    pub live: bool,
+    pub turns: Vec<RecentTurn>,
+}
+
+/// One turn: who spoke (`user` or `assistant`), what they said, and when, as the harness wrote it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecentTurn {
+    pub speaker: String,
+    pub text: String,
+    pub at: Option<String>,
+}
+
 /// How long a convoy start waits for its project's home: to be reached, and once reached, to hear
 /// from the homes it links. A start whose home is not reached within it is refused, saying so.
 pub const START_HOME_WAIT: Duration = Duration::from_secs(300);
@@ -748,6 +787,8 @@ pub struct InProcessDaemon {
     fleet_name: std::sync::OnceLock<String>,
     /// The blobs this host holds, read for another host, once the runtime installs its store.
     held_blobs: std::sync::OnceLock<Arc<dyn HeldBlobs>>,
+    /// The shipped session logs and the seats' turns, once the runtime installs its reader.
+    session_logs: std::sync::OnceLock<Arc<dyn SessionLogReads>>,
     /// What admits a message at its receiver's home; the crew refers to it weakly.
     message_publisher: std::sync::OnceLock<Arc<dyn flotilla_crew::leaf_engine::ResourceIntentPublisher>>,
     /// The engine's provisioning readings (#3629 layer 4), installed with the decided store's
@@ -1745,6 +1786,7 @@ impl InProcessDaemon {
             owner_calls: std::sync::OnceLock::new(),
             fleet_name: std::sync::OnceLock::new(),
             held_blobs: std::sync::OnceLock::new(),
+            session_logs: std::sync::OnceLock::new(),
             change_stream_rounds: Default::default(),
             lifecycle_reads: Arc::clone(&lifecycle_reads),
             accounts,
@@ -5290,6 +5332,35 @@ impl InProcessDaemon {
         home.to_owned()
     }
 
+    /// Installs the session-log reader; the first install stands.
+    pub fn install_session_logs(&self, reads: Arc<dyn SessionLogReads>) {
+        let _ = self.session_logs.set(reads);
+    }
+
+    /// The session-log reader, once the runtime has installed it.
+    pub fn session_logs(&self) -> Result<&Arc<dyn SessionLogReads>, String> {
+        self.session_logs.get().ok_or_else(|| "session logs are not read on this host: its runtime is not running".to_owned())
+    }
+
+    /// A session-log query's answer; a refusal is its value's error.
+    async fn session_log_query(&self, action: &CommandAction) -> Option<CommandValue> {
+        let answered = match action {
+            CommandAction::QuerySessionLogs { convoy } => match self.session_logs() {
+                Ok(reads) => reads.list(convoy.as_deref()).await.map(|streams| CommandValue::SessionLogs { streams }),
+                Err(error) => Err(error),
+            },
+            CommandAction::QuerySessionLog { harness, thread, from, convoy } => match self.session_logs() {
+                Ok(reads) => reads
+                    .read(harness, thread, from.as_deref(), convoy.as_deref())
+                    .await
+                    .map(|page| CommandValue::SessionLog(Box::new(page))),
+                Err(error) => Err(error),
+            },
+            _ => return None,
+        };
+        Some(answered.unwrap_or_else(|message| CommandValue::Error { message }))
+    }
+
     /// Installs the blobs this host holds; the first install stands.
     pub fn install_held_blobs(&self, blobs: Arc<dyn HeldBlobs>) {
         let _ = self.held_blobs.set(blobs);
@@ -6225,6 +6296,9 @@ impl DaemonHandle for InProcessDaemon {
     }
 
     async fn execute_query(&self, command: Command, _session_id: uuid::Uuid) -> Result<CommandValue, String> {
+        if let Some(answer) = self.session_log_query(&command.action).await {
+            return Ok(answer);
+        }
         self.projections_actions().execute_query(command).await
     }
 
