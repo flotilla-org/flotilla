@@ -159,7 +159,7 @@ What those scripts read from Git or Cargo under Cargo comes from Buck instead:
 | `flotilla`, `flotilla-tui`, `flotilla-table` build id | `cargo tree`, `git log`, a hash of the sources | `FLOTILLA_BUILD_ID_FILE`: `//flotilla:flotilla-build-id`, a digest of the sources the binaries compile and the lock |
 | `flotilla-resources` stdlib source tokens | `cargo tree`, `git log` | `FLOTILLA_TREE_COMMIT` from `-c flotilla.tree_commit=<sha>` (all zeros unstamped) and `FLOTILLA_TREE_DIRECTORIES` from the generator |
 | `cleat` build identity | `git log`, `git status` | `CLEAT_STAMP_GIT_SHA` from `-c flotilla.tree_commit=<sha>` (all zeros unstamped, so a drain has a revision to compare), `CLEAT_STAMP_GIT_DIRTY` from `-c flotilla.tree_dirty=true\|false` (`unknown` unstamped) |
-| every build script's `PROFILE` | Cargo | `release` under `-c flotilla.release=true`, otherwise `debug` |
+| `cleat` build profile | Cargo's `PROFILE` | `PROFILE`: `release` under `-c flotilla.release=true`, otherwise `debug` |
 
 A release built by Buck stamps the commit and whether the checkout has edits:
 `buck2 build -c flotilla.tree_commit=$(git rev-parse HEAD) -c flotilla.tree_dirty=false ...`.
@@ -281,7 +281,7 @@ buck2 build -c flotilla.release=true -c flotilla.tree_commit=$(git rev-parse HEA
 
 builds Cargo's release profile, stamped with the commit, which also leads the binaries' build
 id (`wire=<commit[:12]>+<digest>`). `flotilla/ci/fleet-candidates/build-candidate.sh` builds a
-candidate this way, with `tree_dirty` from the checkout's `git status`, adding
+candidate this way, with `tree_dirty=false` (its checkout is fetched and cleaned), adding
 `-c flotilla.ghostty_zig_target=x86_64-linux-gnu.2.36 -c flotilla.ghostty_shared=true` on Linux,
 where Cleat loads `lib/libghostty-vt.so.0` as the guest tools declare. Elsewhere Cleat links
 libghostty-vt statically. `//cleat/ghostty:terminfo` is its terminfo.

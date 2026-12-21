@@ -330,9 +330,8 @@ if [[ "$builder" == buck ]]; then
   cd "$tree_root"
   # Cargo's release profile, stamped with the tree commit, which leads the build id
   # (`wire=`) and names the stdlib layer and Cleat's revision (buck2/README.md).
-  # Whether the checkout has edits, as Cargo's Cleat reads from Git (`git status`).
-  if [[ -z "$(git status --porcelain --untracked-files=no)" ]]; then tree_dirty=false; else tree_dirty=true; fi
-  buck_config=(-c flotilla.release=true -c "flotilla.tree_commit=$flotilla_sha" -c "flotilla.tree_dirty=$tree_dirty"
+  # Clean: fetch_exact checked the commit out with --force and cleaned the checkout.
+  buck_config=(-c flotilla.release=true -c "flotilla.tree_commit=$flotilla_sha" -c flotilla.tree_dirty=false
     -c flotilla.incremental=false)
   if [[ "$platform" == linux-x86_64-gnu2.36 ]]; then
     # The bundle's glibc and Zig's default Linux version range, not this builder's kernel (S4).

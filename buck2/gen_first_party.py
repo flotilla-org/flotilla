@@ -192,8 +192,8 @@ COMPILE_FAIL = {"flotilla-schema": "tests/ui"}
 # build id is a digest of the sources they compile (`:flotilla-build-id`).
 TREE_COMMIT = 'read_config("flotilla", "tree_commit", "") or "0000000000000000000000000000000000000000"'
 TREE_DIRTY = 'read_config("flotilla", "tree_dirty", "") or "unknown"'
-# Cargo gives every build script PROFILE; the prelude does not. `release` under
-# `-c flotilla.release=true` (Cargo's release profile, toolchains/BUCK).
+# Cargo gives every build script PROFILE and the prelude does not; only Cleat's
+# reads it. `release` under `-c flotilla.release=true` (toolchains/BUCK).
 PROFILE = '"release" if read_config("flotilla", "release", "") == "true" else "debug"'
 BUILD_ID_ENV = {
     "FLOTILLA_BUILD_ID_FILE": '"$(location :flotilla-build-id)"',
@@ -203,6 +203,7 @@ BUILDSCRIPT_ENV = {
         "CLEAT_GHOSTTY_PREFIX": '"$(location //cleat/ghostty:ghostty-vt-install)"',
         "CLEAT_STAMP_GIT_SHA": TREE_COMMIT,
         "CLEAT_STAMP_GIT_DIRTY": TREE_DIRTY,
+        "PROFILE": PROFILE,
     },
     "flotilla": BUILD_ID_ENV,
     "flotilla-tui": BUILD_ID_ENV,
@@ -709,7 +710,7 @@ buildscript_run(
     buildscript_rule = {q(':' + name + '-build-script-in-crate')},
     manifest_files = {manifest},
     features = {features},
-    env = {fmt_dict({k: q(v) for k, v in env.items() if k != 'CARGO_MANIFEST_DIR'} | {"PROFILE": PROFILE} | BUILDSCRIPT_ENV.get(pkg, {}) | {k: q(v) for k, v in spec.get("buildscript_env", {}).items()}, raw=True)},
+    env = {fmt_dict({k: q(v) for k, v in env.items() if k != 'CARGO_MANIFEST_DIR'} | BUILDSCRIPT_ENV.get(pkg, {}) | {k: q(v) for k, v in spec.get("buildscript_env", {}).items()}, raw=True)},
     version = {q(p['version'])},
     rustc_link_lib = {pkg not in BUILDSCRIPT_LINKS_BY_BUCK},
     rustc_link_search = {pkg not in BUILDSCRIPT_LINKS_BY_BUCK},{variant_compat}

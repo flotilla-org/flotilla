@@ -62,7 +62,6 @@ buildscript_run(
         "CARGO_PKG_VERSION_MINOR": "1",
         "CARGO_PKG_VERSION_PATCH": "0",
         "CARGO_PKG_VERSION_PRE": "",
-        "PROFILE": "release" if read_config("flotilla", "release", "") == "true" else "debug",
     },
     version = "0.1.0",
     rustc_link_lib = True,
