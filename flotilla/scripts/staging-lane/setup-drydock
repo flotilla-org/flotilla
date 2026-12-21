@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""Declare this lane host's Docker Engine as a drydock instance, and point flotillad at drydockd.
+
+Runs on each lane host: `setup-host` runs it, and `publish` runs it before every install, so a
+change here reaches the hosts with the lane's scripts. It writes nothing it has not observed:
+
+1. it asks this user's rootless Docker Engine (`$XDG_RUNTIME_DIR/docker.sock`) for its `/info`,
+   and refuses unless the engine is rootless, uses the systemd cgroup driver, and enforces memory
+   and CPU limits;
+2. it writes `~/.config/drydock/drydock.toml` with one `docker_engine` instance on that socket,
+   `<lane name>-docker`, whose launch defaults the scenario's vessel uses. A changed file reloads
+   a running drydockd;
+3. it adds `[drydock]` to the lane's `daemon.toml`, naming drydockd's socket, so flotillad drives
+   drydockd as its client from its next start.
+
+Rerunning changes nothing that is already so. It refuses a drydock.toml or daemon.toml the lane
+did not write, and a `[drydock]` table naming anything else.
+
+Usage: setup-drydock [--lane FILE]
+"""
+import argparse
+import http.client
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+MARKER = "# managed by the staging lane (scripts/staging-lane/setup-drydock)"
+LANE_MARKER = "# managed by the staging lane (scripts/staging-lane/setup-host)"
+# What the lane's vessels run: Debian 12 slim, pinned by its index digest.
+IMAGE = "docker.io/library/debian@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c"
+CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+DRYDOCK_CONFIG = CONFIG / "drydock/drydock.toml"
+DRYDOCK_SOCKET = CONFIG / "drydock/run/drydock.sock"
+DAEMON_CONFIG = CONFIG / "flotilla/daemon.toml"
+
+
+def die(message):
+    print(f"setup-drydock: {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+class UnixConnection(http.client.HTTPConnection):
+    def __init__(self, path):
+        super().__init__("localhost")
+        self.socket_path = path
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.connect(str(self.socket_path))
+
+
+def engine_socket():
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    return Path(runtime) / "docker.sock"
+
+
+def observe(engine):
+    """The engine's own statement of what it is, or why it is not the lane's."""
+    connection = UnixConnection(engine)
+    try:
+        connection.request("GET", "/info")
+        response = connection.getresponse()
+        body = response.read()
+    except OSError as error:
+        die(f"no Docker Engine answers on {engine}: {error}; no drydock.toml written")
+    finally:
+        connection.close()
+    if response.status != 200:
+        die(f"the Docker Engine on {engine} answered /info with {response.status}; no drydock.toml written")
+    info = json.loads(body)
+    security = [part for option in info.get("SecurityOptions") or [] for part in option.split(",")]
+    wrong = []
+    if "name=rootless" not in security:
+        wrong.append("it is not rootless")
+    if info.get("CgroupDriver") != "systemd":
+        wrong.append(f"its cgroup driver is {info.get('CgroupDriver')!r}, not 'systemd'")
+    for flag in ("MemoryLimit", "CpuCfsQuota"):
+        if info.get(flag) is not True:
+            wrong.append(f"it states {flag} {info.get(flag)!r}")
+    if wrong:
+        die(f"the Docker Engine on {engine} is not the lane's: {'; '.join(wrong)}; no drydock.toml written")
+
+
+def drydock_toml(instance, engine):
+    return f"""{MARKER}
+[providers.{instance}]
+module = "docker_engine"
+image = "{IMAGE}"
+size = {{ cpus = 1, memory = "1GiB" }}
+egress = "open"
+
+[providers.{instance}.settings]
+endpoint = "unix://{engine}"
+"""
+
+
+def write_drydock(text):
+    if DRYDOCK_CONFIG.exists():
+        current = DRYDOCK_CONFIG.read_text()
+        if MARKER not in current.splitlines():
+            die(f"{DRYDOCK_CONFIG} exists and the lane did not write it; move it aside first")
+        if current == text:
+            return False
+    DRYDOCK_CONFIG.parent.mkdir(parents=True, exist_ok=True)
+    temporary = DRYDOCK_CONFIG.with_name(".drydock.toml.setup-drydock")
+    temporary.write_text(text)
+    temporary.replace(DRYDOCK_CONFIG)
+    return True
+
+
+def name_drydockd():
+    """Adds `[drydock]` naming drydockd's socket to the lane's daemon.toml; False when it is there."""
+    if not DAEMON_CONFIG.exists():
+        die(f"{DAEMON_CONFIG} does not exist; run setup-host first")
+    text = DAEMON_CONFIG.read_text()
+    if LANE_MARKER not in text.splitlines():
+        die(f"{DAEMON_CONFIG} was not written by the lane; move it aside and run setup-host")
+    wanted = {"drydockd": [{"socket": str(DRYDOCK_SOCKET)}]}
+    present = tomllib.loads(text).get("drydock")
+    if present == wanted:
+        return False
+    if present is not None:
+        die(f"{DAEMON_CONFIG} names other drydockds under [drydock]: {present}")
+    temporary = DAEMON_CONFIG.with_name(".daemon.toml.setup-drydock")
+    temporary.write_text(f"{text.rstrip()}\n\n# flotillad drives this host's drydockd (setup-drydock).\n"
+                         f"[[drydock.drydockd]]\nsocket = \"{DRYDOCK_SOCKET}\"\n")
+    temporary.replace(DAEMON_CONFIG)
+    return True
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--lane", default=str(Path.home() / "staging-lane/lane.json"))
+    args = parser.parse_args()
+    name = json.loads(Path(args.lane).read_text())["name"]
+    engine = engine_socket()
+    observe(engine)
+    instance = f"{name}-docker"
+    changed = write_drydock(drydock_toml(instance, engine))
+    if changed and shutil.which("systemctl"):
+        # Only a running drydockd reads it again; one that is not running reads it when it starts.
+        subprocess.run(["systemctl", "--user", "try-reload-or-restart", "drydockd.service"], check=False)
+    named = name_drydockd()
+    when = " from flotillad's next start" if named else ""
+    print(f"setup-drydock: {instance} on {engine} {'declared' if changed else 'already declared'} in {DRYDOCK_CONFIG}; "
+          f"daemon.toml {'now names' if named else 'already names'} drydockd at {DRYDOCK_SOCKET}{when}")
+
+
+if __name__ == "__main__":
+    main()
