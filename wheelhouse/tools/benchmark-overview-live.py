@@ -32,14 +32,19 @@ def main():
     parser.add_argument('--no-render-budget', action='store_true')
     parser.add_argument('--screenshots', action='store_true', help='capture phase readbacks; adds GPU synchronization')
     parser.add_argument('--images', action='store_true')
+    parser.add_argument('--image-phases', action='store_true', help='hold each image state for two seconds during screenshot validation')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--reveal-grid', action='store_true', help='switch from Rows to Grid on the first final update')
     mode.add_argument('--fit-grid', action='store_true', help='show every producer in the grid, including small tiles')
-    parser.add_argument('--restore-wide', action='store_true', help='end transitions at 1540x980 so chip tiles can regain live detail')
+    resize = parser.add_mutually_exclusive_group()
+    resize.add_argument('--resize-cycle', action='store_true', help='visit both intermediate widths before returning to the initial wide grid')
+    resize.add_argument('--restore-wide', action='store_true', help='end transitions at 1540x980 so chip tiles can regain live detail')
     parser.add_argument('--transitions', action='store_true')
     args = parser.parse_args()
-    if args.restore_wide and not args.transitions:
-        parser.error('--restore-wide requires --transitions')
+    if args.image_phases and not (args.images and args.transitions and args.screenshots):
+        parser.error('--image-phases requires --images --transitions --screenshots')
+    if (args.restore_wide or args.resize_cycle) and not args.transitions:
+        parser.error('resizing requires --transitions')
     if sys.platform != 'darwin':
         parser.error('the native overview test driver currently supports macOS only')
     if args.timeout <= (20 if args.transitions else 12) or args.max_frame_ms <= 0:
@@ -52,15 +57,19 @@ def main():
     (output / 'dashboard').mkdir()
     (output / 'dashboard/id').write_text('benchmark')
     (output / 'presentation').mkdir()
-    (output / 'presentation/benchmark.wheelhouse').write_text('window:\n{\n size: 1200 800\n}\n')
+    initial = '1540 980' if args.resize_cycle else '1200 800'
+    (output / 'presentation/benchmark.wheelhouse').write_text('window:\n{\n size: %s\n}\n' % initial)
     if args.reveal_grid:
         (output / 'user').write_text('overview_view_mode: rows\noverview_readable_tile_width: 0\n')
     if args.fit_grid:
         (output / 'user').write_text('overview_view_mode: grid\noverview_readable_tile_width: 0\n')
-    command = shlex.join([sys.executable, str(source), '--duration', '14' if args.transitions else '8',
+    duration = 16 if args.resize_cycle else 14 if args.transitions else 8
+    command = shlex.join([sys.executable, str(source), '--duration', str(duration),
                           '--quiet-seconds', str(args.timeout)])
     if args.images:
         command += ' --images'
+    if args.image_phases:
+        command += ' --image-phases'
     launch = [str(binary), f'--user:{output}/user', f'--project:{output}/project', f'--dashboard:{output}/dashboard',
               f'--overview_benchmark:{output}', f'--overview_benchmark_count:{args.count}',
               f'--overview_benchmark_command:{command}']
@@ -68,6 +77,8 @@ def main():
         launch.append('--overview_benchmark_no_screenshots')
     if args.transitions:
         launch.append('--overview_benchmark_live_transitions')
+    if args.resize_cycle:
+        launch.append('--overview_benchmark_resize_cycle')
     if args.restore_wide:
         launch.append('--overview_benchmark_restore_wide')
     if args.reveal_grid:
@@ -115,6 +126,11 @@ def main():
         failures.append('missing grid reveal')
     if not frames:
         raise RuntimeError('no frame metrics recorded')
+    if args.resize_cycle:
+        for phase, size in [(0, (1540, 980)), (4, (900, 600)), (5, (1200, 800)), (6, (1540, 980))]:
+            seen = [(r['width'], r['height']) for r in frames if r['phase'] == phase]
+            if not seen or seen[-1] != size:
+                failures.append(f'expected {size} at end of phase {phase}, got {seen[-1:]}')
     if args.restore_wide and (frames[-1]['width'], frames[-1]['height']) != (1540, 980):
         failures.append('wide viewport not restored')
     if sum(row['provider_starts'] for row in frames) != args.count:
@@ -134,7 +150,8 @@ def main():
         if max(row['live_image_resources'] for row in frames) > args.count:
             failures.append('same-ID replacements accumulated image resources')
     if args.screenshots:
-        expected_phases = range(7) if args.transitions else (0, 6)
+        final = 7 if args.resize_cycle else 6
+        expected_phases = range(final + 1) if args.transitions else (0, final)
         captures = {}
         for phase in expected_phases:
             path = output / f'phase-{phase}.ppm'
@@ -153,9 +170,9 @@ def main():
             captures[phase] = counts
         if args.images:
             for colour in ((240, 40, 80), (30, 220, 180)):
-                if not any(counts[colour] > 0 for phase, counts in captures.items() if phase != 6):
+                if not any(counts[colour] > 0 for phase, counts in captures.items() if phase != final):
                     failures.append(f'image colour {colour} absent from rendered checkpoints')
-            if 6 in captures and any(captures[6].values()):
+            if final in captures and any(captures[final].values()):
                 failures.append('deleted image pixels remain in the settled overview')
     if not args.no_render_budget and max(row['background_surface_redraws'] for row in frames) > 4:
         failures.append('actual background surface redraws exceeded their per-frame limit')
@@ -166,7 +183,10 @@ def main():
         failures.append(f'post-first-paint frame {worst:.2f} ms exceeds {args.max_frame_ms:.2f} ms')
     phases = {}
     if args.transitions:
-        for phase, name in enumerate(('initialize', 'select', 'expand', 'return', 'resize_small', 'resize_large')):
+        names = ['initialize', 'select', 'expand', 'return', 'resize_small', 'resize_large']
+        if args.resize_cycle:
+            names.append('restore_wide')
+        for phase, name in enumerate(names):
             durations = [(row['frame_us']-row['event_wait_us'])/1000 for row in frames[1:] if row['phase'] == phase]
             if not durations:
                 failures.append(f'missing transition phase {name}')
@@ -177,7 +197,7 @@ def main():
               'phases': phases, 'count': args.count, 'frames': len(frames),
               'first_paint_ms': frames[0]['frame_us'] / 1000,
               'active_frame_max_ms': worst, 'event_wait_total_ms': sum(r['event_wait_us'] for r in frames)/1000, 'final_terminals': frames[-1]['live_final_count'],
-              'images': args.images, 'screenshots': args.screenshots, 'peak_image_terminals': max(r['live_image_terminals'] for r in frames),
+              'image_phases': args.image_phases, 'images': args.images, 'screenshots': args.screenshots, 'peak_image_terminals': max(r['live_image_terminals'] for r in frames),
               'render_budget': not args.no_render_budget, 'failures': failures, 'samples': samples}
     (output / 'summary.json').write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps({k: v for k, v in report.items() if k != 'samples'}, indent=2))

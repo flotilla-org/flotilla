@@ -48,6 +48,7 @@ uishell_overview_benchmark_init(CmdLine *cmd)
   b->live_transitions = cmd_line_has_flag(cmd, str8_lit("overview_benchmark_live_transitions"));
   b->reveal_grid = cmd_line_has_flag(cmd, str8_lit("overview_benchmark_reveal_grid"));
   b->restore_wide = cmd_line_has_flag(cmd, str8_lit("overview_benchmark_restore_wide"));
+  b->resize_cycle = cmd_line_has_flag(cmd, str8_lit("overview_benchmark_resize_cycle"));
   b->live_phase = max_U32;
   b->interactive = b->live || cmd_line_has_flag(cmd, str8_lit("overview_benchmark_interactive"));
   b->start_us = now_time_us();
@@ -125,7 +126,7 @@ uishell_overview_benchmark_window(RD_WindowState *ws)
   }
   if(b->live && b->live_transitions)
   {
-    U32 phase = Min(5, (b->shell_metrics.begin_us-b->start_us)/2000000);
+    U32 phase = Min(b->resize_cycle ? 6 : 5, (b->shell_metrics.begin_us-b->start_us)/2000000);
     if(phase != b->live_phase)
     {
       b->live_phase = phase;
@@ -133,10 +134,10 @@ uishell_overview_benchmark_window(RD_WindowState *ws)
       if(phase == 1) { ws->root_controlled_split_selected_workspace_id = owners[b->count-1]; }
       if(phase == 3) { ws->root_controlled_split_selected_workspace_id = owners[0]; }
 #if OS_MAC
-      if(phase == 4 || phase == 5)
+      if(phase >= 4)
       {
         MAC_WM_Window *window = mac_wm_window_from_handle(ws->os);
-        NSSize restored = b->restore_wide ? NSMakeSize(1540, 980) : NSMakeSize(1200, 800);
+        NSSize restored = (b->restore_wide || phase == 6) ? NSMakeSize(1540, 980) : NSMakeSize(1200, 800);
         [window->ns_window setContentSize:phase == 4 ? NSMakeSize(900, 600) : restored];
       }
 #endif
@@ -496,8 +497,9 @@ uishell_overview_benchmark_end(void)
     // A final update can leave the app idle before the capture gets a
     // drawable. Only the screenshot run requests extra presentation ticks.
     drained = drained && ws->render_ready;
-    if(drained) { phase = 6; }
-    else if(live_final_count == b->count && !(b->live_checkpoint_mask & (1u<<6)) &&
+    U32 final_phase = b->resize_cycle ? 7 : 6;
+    if(drained) { phase = final_phase; }
+    else if(live_final_count == b->count && !(b->live_checkpoint_mask & (1u<<final_phase)) &&
             b->drain_requests < 2 + (b->count+3)/4)
     {
       b->drain_requests += 1;

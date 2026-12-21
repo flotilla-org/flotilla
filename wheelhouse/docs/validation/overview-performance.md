@@ -70,12 +70,16 @@ Binary comparison controls:
 Use the pinned dependencies and the supported release build:
 
 ```sh
-bash build.sh wheelhouse release
+bash native/build.sh wheelhouse release
 python3 tools/benchmark-overview.py --output local/overview-check \
   --preview-refresh-budget --preview-surface-budget --preview-render-budget \
   --max-frame-ms 50
 python3 tools/benchmark-overview-live.py --output local/overview-live \
   --fit-grid --transitions --restore-wide --images --screenshots
+python3 tools/benchmark-overview-live.py --output local/overview-cycle \
+  --fit-grid --transitions --resize-cycle --images
+python3 tools/benchmark-overview-live.py --output local/overview-cycle-colours \
+  --fit-grid --transitions --resize-cycle --images --screenshots --image-phases
 python3 tools/benchmark-overview-live.py --output local/overview-reveal \
   --count 16 --reveal-grid --transitions --screenshots
 ```
@@ -117,6 +121,15 @@ to chips that remain chips at 1200×800 due to detail hysteresis. Use
 1200×800 case. Keep timings separate across these viewport sizes.
 `--reveal-grid` starts in Rows and requests Grid when the first final marker
 arrives, exercising renewed demand without polling the application from outside.
+
+Use `--resize-cycle` to visit 1540×980, 900×600, 1200×800 and 1540×980
+in one session. Check the last row in each of phases 0, 4, 5 and 6 for
+viewport and terminal visits. Phase 7 is a separate readback after drain.
+The timing run sends the next image state every 100 ms. Sparse screenshots
+can miss a colour entirely. For the separate image check, `--image-phases`
+sends the same state at 10 Hz for two seconds before advancing to replacement
+and deletion. Keep the rapid run to test churn. The timing gate stays active
+in both runs.
 
 The live runner uses ordinary Cleat/PTY/VT providers with coloured mixed glyphs,
 optional Kitty same-ID image replacement/deletion, and a final text marker followed

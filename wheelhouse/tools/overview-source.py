@@ -7,6 +7,7 @@ import time
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--images', action='store_true', help='replace and delete a Kitty image during output')
+parser.add_argument('--image-phases', action='store_true', help='repeat each image state for a two-second checkpoint interval')
 parser.add_argument('--duration', type=float, default=8)
 parser.add_argument('--rate', type=float, default=10)
 parser.add_argument('--quiet-seconds', type=float, default=30)
@@ -32,7 +33,9 @@ for tick in range(int(args.duration * args.rate)):
     colour = 2 + tick % 5
     sys.stdout.write(f'\x1b[3{colour}m{tick:05d} │ build → test ✓ 日本語 🚢  agent output\x1b[0m\r\n')
     if args.images:
-        image_update(tick)
+        # Still emit at the full producer rate. Let sparse captures see a
+        # known state instead of sampling an arbitrary part of a 300 ms cycle.
+        image_update(int(tick / args.rate / 2) if args.image_phases else tick)
     sys.stdout.flush()
     time.sleep(max(0, start + (tick + 1) / args.rate - time.monotonic()))
 if args.images:
