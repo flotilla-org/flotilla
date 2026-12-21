@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """Show where a Buck2 build's time went (#5028).
 
-    buck2/timing.py --since EPOCH [--copy-to DIR] [--summary FILE]
+    buck2/timing.py --since EPOCH [--log-dir DIR] [--copy-to DIR] [--summary FILE]
 
 For each Buck2 build or test command's event log: its command line, how many
 actions ran locally and how many came from the action cache, and its critical
 path (`buck2 log critical-path`). Then the slowest actions over all of them
 (`buck2 log what-ran`), the twenty slowest first.
 
-The logs are every build and test event log under buck-out/v2/log/ written
-since EPOCH (seconds since the epoch). --copy-to copies each log into DIR, to
+The logs are every build and test event log under buck-out/v2/log/ (or
+--log-dir) written since EPOCH (seconds since the epoch). Buck keeps only its
+last dozen logs, so a caller that runs more commands than that copies them
+out as they are written and names the copies' directory. --copy-to copies each log into DIR, to
 upload or keep beside a build's own log; `buck2 log critical-path <log>`
 reads one back anywhere. --summary appends a Markdown table of the slowest
 actions to FILE (GitHub's $GITHUB_STEP_SUMMARY).
@@ -45,11 +47,11 @@ def run(*args):
     return result.stdout
 
 
-def logs_since(since):
-    if not LOG_DIR.is_dir():
+def logs_since(log_dir, since):
+    if not log_dir.is_dir():
         return []
     found = []
-    for path in LOG_DIR.iterdir():
+    for path in log_dir.iterdir():
         parts = path.name.split("_")
         if len(parts) >= 4 and parts[1] in COMMANDS and "_events." in path.name and path.stat().st_mtime >= since:
             found.append(path)
@@ -112,11 +114,12 @@ def render_critical_path(nodes):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--since", type=float, required=True, help="every build and test log written since EPOCH")
+    parser.add_argument("--log-dir", type=Path, default=LOG_DIR)
     parser.add_argument("--copy-to", type=Path)
     parser.add_argument("--summary", type=Path)
     args = parser.parse_args()
 
-    logs = logs_since(args.since)
+    logs = logs_since(args.log_dir, args.since)
     if not logs:
         print("timing: no Buck2 build or test ran")
         return
