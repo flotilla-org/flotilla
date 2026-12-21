@@ -419,6 +419,33 @@ def validate_guest_tools(contents, sources, cohort=None, required=False, layers=
     return catalog
 
 
+def check_guest_members(root, layers):
+    """Every member the guest layers declare, present in the built bundle: each
+    file (an ELF one meeting its loader contract) and each tree's required
+    entries. Names every problem at once, before anything is packaged."""
+    root = Path(root)
+    problems = []
+    for layer in layers:
+        check_guest_layer(layer)
+        for member in layer['members']:
+            if 'file' in member:
+                path = root / member['file']
+                if not path.is_file():
+                    problems.append(f"{member['role']}: {member['file']} is missing")
+                elif member.get('format') == 'elf':
+                    try:
+                        guest_native(path.read_bytes(), member['file'], member.get('loads'))
+                    except (ValueError, struct.error) as error:
+                        problems.append(f"{member['role']}: {error}")
+            else:
+                for entry in member.get('requires', []):
+                    name = f"{member['tree']}/{entry['path']}"
+                    if not (root / name).is_file():
+                        problems.append(f"{member['role']}: {name} is missing")
+    if problems:
+        raise ValidationError(f'{GUEST_TARGET}: the bundle lacks what its guest layers declare:\n  ' + '\n  '.join(problems))
+
+
 def produce_guest_tools(root, sources, cohort, layers):
     """Copy every declared member from the built bundle into the guest tree and
     index it, embedding the source declaration the payload was built against."""
@@ -427,6 +454,7 @@ def produce_guest_tools(root, sources, cohort, layers):
     destination = root / GUEST_TREE
     if destination.exists():
         raise ValueError('guest payload already exists')
+    check_guest_members(root, layers)
     for layer in layers:
         check_guest_layer(layer)
         for member in layer['members']:
@@ -2135,6 +2163,9 @@ def main():
     helper = sub.add_parser("payload-file")
     helper.add_argument("release")
     helper.add_argument("relative")
+    helper = sub.add_parser("guest-members")
+    helper.add_argument("bundle")
+    helper.add_argument("layers", help="the built source's stdlib/guest-layers")
     helper = sub.add_parser("release-tools")
     helper.add_argument("directory")
     helper = sub.add_parser("value")
@@ -2370,6 +2401,8 @@ def main():
                 print(path.removeprefix("bin/flotilla-"))
         elif args.command == "payload-file":
             require_payload_file(args.release, args.relative)
+        elif args.command == "guest-members":
+            check_guest_members(args.bundle, load_guest_layers(args.layers))
         elif args.command == "release-tools":
             print(json.dumps(release_tool_digests(args.directory), indent=2, sort_keys=True))
         elif args.command == "codex-home":
