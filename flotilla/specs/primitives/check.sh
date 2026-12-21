@@ -29,16 +29,13 @@ while [ $# -gt 0 ]; do
       esac
       shift 2 ;;
     --shard)
-      [[ "${2:-}" =~ ^([0-9]+)/([1-9][0-9]*)$ ]] && (( BASH_REMATCH[1] < BASH_REMATCH[2] )) || { echo "$usage" >&2; exit 2; }
+      [[ "${2:-}" =~ ^([0-9]+)/([1-9][0-9]*)$ ]] || { echo "$usage" >&2; exit 2; }
       shard=${BASH_REMATCH[1]}
       shards=${BASH_REMATCH[2]}
       shift 2 ;;
     *) echo "$usage" >&2; exit 2 ;;
   esac
 done
-if [ "$shards" -ne 1 ] && [ "$part" != scenarios ]; then
-  echo "--shard applies to --part scenarios only" >&2; exit 2
-fi
 # Expanded typed compositions exceed the JVM's default parser stack.
 export JVM_ARGS="${JVM_ARGS:--Xmx3g -Xss16m}"
 cd "$(dirname "$0")"
