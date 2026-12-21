@@ -16,10 +16,10 @@ use std::path::PathBuf;
 
 use color_eyre::{eyre::eyre, Result};
 use flotilla_address::Address;
-use flotilla_client::endpoint::{client_socket_path, remote_daemon_from};
+use flotilla_client::endpoint::client_socket_path;
 
-/// `flotilla-mcp`'s arguments. `flotilla mcp` passes the socket and config directory it resolved
-/// ahead of the user's own.
+/// `flotilla-mcp`'s arguments. `flotilla mcp` refuses a remote daemon before handing off, then
+/// passes the socket and config directory it resolved ahead of the user's own.
 #[derive(clap::Parser, Debug)]
 // The version names the build id, as `flotilla --version` does, so a release can check its siblings.
 #[command(
@@ -37,18 +37,10 @@ pub struct Args {
     /// a crew's own role in its convoy)
     #[arg(long)]
     pub context: Option<String>,
-    /// A daemon on another host, which this can't serve yet
-    #[arg(long, conflicts_with = "socket")]
-    pub daemon: Option<String>,
 }
 
 /// Serves MCP on stdin and stdout until stdin ends.
 pub async fn run(args: Args) -> Result<()> {
-    let remote = remote_daemon_from(args.daemon.as_deref(), std::env::var("FLOTILLA_DAEMON").ok().as_deref(), args.socket.is_some())
-        .map_err(|error| eyre!(error))?;
-    if let Some(remote) = remote {
-        return Err(eyre!("flotilla-mcp serves this host's daemon and cannot serve {remote}; drop --daemon or unset FLOTILLA_DAEMON"));
-    }
     let explicit =
         args.context.as_deref().map(|text| text.parse::<Address>().map_err(|error| eyre!("--context `{text}`: {error}"))).transpose()?;
     let socket = client_socket_path(args.socket.as_deref(), args.config_dir.as_deref());

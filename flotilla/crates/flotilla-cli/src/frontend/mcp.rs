@@ -12,11 +12,9 @@ use crate::cli::args::{Cli, CliPaths, McpArgs};
 /// Runs flotilla-mcp with `args` after this host's daemon socket and config directory, telling it
 /// this `build`. On Unix this replaces the process and returns only an error; elsewhere it returns
 /// the status the sibling exited with. It serves this host's daemon only, so a remote one is
-/// refused here.
+/// refused here, before the handoff.
 pub fn run_mcp(cli: &Cli, args: McpArgs, build: &str) -> Result<i32> {
-    if let Some(remote) = cli.remote_daemon().map_err(|error| eyre!(error))? {
-        return Err(eyre!("flotilla mcp serves this host's daemon and cannot serve {remote}; drop --daemon or unset FLOTILLA_DAEMON"));
-    }
+    cli.require_local_daemon("flotilla mcp")?;
     let paths = cli.client_paths().map_err(|error| eyre!(error))?;
     hand_off(Sibling::Mcp, handoff_args(&paths, args.args), build).map_err(|error| eyre!(error))
 }

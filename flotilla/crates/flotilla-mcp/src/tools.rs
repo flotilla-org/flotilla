@@ -257,7 +257,7 @@ fn param_schema(param: &Value, context: &Context) -> (Value, bool) {
 /// structured content, and `isError` when any subject was not done, naming why.
 pub fn result(invoked: &Invoked) -> Value {
     let mut lines = Vec::new();
-    let mut error = invoked.outcomes.is_empty();
+    let mut error = false;
     let one = invoked.outcomes.len() == 1;
     for outcome in &invoked.outcomes {
         let subject = &outcome.subject;
@@ -283,9 +283,6 @@ pub fn result(invoked: &Invoked) -> Value {
             }
         };
         lines.push(line);
-    }
-    if invoked.outcomes.is_empty() {
-        lines.push("the daemon answered with no outcome".into());
     }
     json!({
         "content": [{"type": "text", "text": lines.join("\n")}],

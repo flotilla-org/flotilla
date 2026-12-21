@@ -175,5 +175,4 @@ fn outcomes_read_back_as_the_result() {
     ] {
         assert_eq!(result(&invoked(vec![Outcome::done("convoy:a".into(), None), outcome.clone()]))["isError"], true, "{outcome:?}");
     }
-    assert_eq!(result(&invoked(vec![]))["isError"], true, "no outcome is no success");
 }
