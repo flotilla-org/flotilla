@@ -4,8 +4,8 @@
 use std::collections::BTreeSet;
 
 use flotilla_agent_connector::{
-    log_set, Fork, FormatTraits, HomeFiles, LaunchPlan, LaunchRequest, Launcher, LogFilePattern, LogRole, Replacement, SessionLog,
-    SessionLogs, SessionShape, ShapeId, ThreadId, TUI_SHAPE,
+    log_set, push_turn, Fork, FormatTraits, HomeFiles, LaunchPlan, LaunchRequest, Launcher, LogFilePattern, LogRole, Replacement,
+    SessionLog, SessionLogs, SessionShape, ShapeId, Speaker, ThreadId, Turn, TUI_SHAPE,
 };
 
 pub const HARNESS: &str = "codex";
@@ -110,6 +110,10 @@ impl SessionLogs for Codex {
             _ => None,
         }
     }
+
+    fn latest(&self) -> &'static dyn SessionLog {
+        &Rollouts
+    }
 }
 
 /// Codex 0.174.0, recorded in `tests/fixtures/codex-0.174.0.json`, and 0.160.0 before it, recorded
@@ -135,6 +139,27 @@ impl SessionLog for Rollouts {
 
     fn traits(&self) -> FormatTraits {
         FormatTraits { resume_appends: true, fork: Fork::References, compaction_appends: true, replacements: vec![Replacement::NewFile] }
+    }
+
+    /// A turn is an `event_msg` line's `user_message` or `agent_message`: what the user said and
+    /// what the agent said back. The `response_item` lines repeat them beside the context Codex
+    /// adds itself, so they are not read.
+    fn turns(&self, transcript: &[u8]) -> Vec<Turn> {
+        let mut turns = Vec::new();
+        for line in transcript.split(|byte| *byte == b'\n') {
+            let Ok(line) = serde_json::from_slice::<serde_json::Value>(line) else { continue };
+            if line["type"] != "event_msg" {
+                continue;
+            }
+            let speaker = match line["payload"]["type"].as_str() {
+                Some("user_message") => Speaker::User,
+                Some("agent_message") => Speaker::Assistant,
+                _ => continue,
+            };
+            let Some(text) = line["payload"]["message"].as_str() else { continue };
+            push_turn(&mut turns, speaker, text, line["timestamp"].as_str());
+        }
+        turns
     }
 
     fn restore_set(&self, thread: &ThreadId, home: &dyn HomeFiles) -> BTreeSet<String> {
@@ -205,6 +230,38 @@ mod tests {
         "-c",
         "notify=[]",
     ];
+
+    // A rollout's turns are its user and agent messages, in order, each agent message joined to
+    // the one before it; the response items repeating them, reasoning and tool calls are none.
+    #[test]
+    fn a_rollouts_turns_are_its_user_and_agent_messages() {
+        let rollout = concat!(
+            r#"{"timestamp":"2026-12-21T02:00:00.000Z","type":"session_meta","payload":{"id":"t"}}"#,
+            "\n",
+            r#"{"timestamp":"2026-12-21T02:00:01.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Which branch?"}]}}"#,
+            "\n",
+            r#"{"timestamp":"2026-12-21T02:00:01.000Z","type":"event_msg","payload":{"type":"user_message","message":"Which branch?","images":[]}}"#,
+            "\n",
+            r#"{"timestamp":"2026-12-21T02:00:02.000Z","type":"event_msg","payload":{"type":"agent_reasoning","text":"hm"}}"#,
+            "\n",
+            r#"{"timestamp":"2026-12-21T02:00:03.000Z","type":"event_msg","payload":{"type":"agent_message","message":"Looking."}}"#,
+            "\n",
+            r#"{"timestamp":"2026-12-21T02:00:04.000Z","type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{}"}}"#,
+            "\n",
+            r#"{"timestamp":"2026-12-21T02:00:05.000Z","type":"event_msg","payload":{"type":"agent_message","message":"It is main."}}"#,
+            "\n",
+        );
+        let turns = Rollouts.turns(rollout.as_bytes());
+        let read: Vec<(Speaker, &str, Option<&str>)> =
+            turns.iter().map(|turn| (turn.speaker, turn.text.as_str(), turn.at.as_deref())).collect();
+        assert_eq!(
+            read,
+            [
+                (Speaker::User, "Which branch?", Some("2026-12-21T02:00:01.000Z")),
+                (Speaker::Assistant, "Looking.\n\nIt is main.", Some("2026-12-21T02:00:03.000Z")),
+            ]
+        );
+    }
 
     #[test]
     fn a_new_tui_thread_is_codexs_to_pick() {

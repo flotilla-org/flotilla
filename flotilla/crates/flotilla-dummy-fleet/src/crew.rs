@@ -29,6 +29,7 @@ use std::{
 };
 
 use flotilla_agent::adapter::KEPT_PROMISES_HEADING;
+use flotilla_agent_connector::Speaker;
 use flotilla_config::dummy_fleet::DummyFleetConfig;
 use flotilla_environment::environment::dummy::dummy_draw;
 use flotilla_protocol::{
@@ -385,6 +386,10 @@ impl Crew {
             };
         }
         self.replayed = false;
+        if let Some(said) = said(&act) {
+            // Claude Code writes what the model said before it runs the tool call.
+            self.transcribe_turn(Speaker::Assistant, &said).await;
+        }
         let result = self.send(act).await;
         self.acted(match &result {
             Ok(value) => Outcome::Done { value: Box::new(value.clone()) },
@@ -737,6 +742,7 @@ impl Crew {
         loop {
             self.mark(false).await;
             let turn = self.turns.recv().await?;
+            self.transcribe_turn(Speaker::User, &turn).await;
             self.mark(true).await;
             if is_peer_turn(&turn) {
                 self.held.push_back(turn);
@@ -804,7 +810,11 @@ impl Crew {
         self.mark(false).await;
         let turn = match self.held.pop_front() {
             Some(turn) => turn,
-            None => self.turns.recv().await?,
+            None => {
+                let turn = self.turns.recv().await?;
+                self.transcribe_turn(Speaker::User, &turn).await;
+                turn
+            }
         };
         self.mark(true).await;
         self.think().await;
@@ -889,6 +899,17 @@ impl Crew {
         Ending::Stopped
     }
 
+    /// Write a turn into the crew's transcript, as Claude Code does, unless it is resuming: the
+    /// turns it replays are already there.
+    async fn transcribe_turn(&self, speaker: Speaker, text: &str) {
+        if self.resuming() {
+            return;
+        }
+        if let Err(error) = self.link().transcribe_turn(speaker, text).await {
+            tracing::debug!(crew = %self.identity.subject(), %error, "dummy crew transcript not written");
+        }
+    }
+
     /// Deliver Claude Code's hook `event` for the crew's session. A refused or lost hook is
     /// logged and counted, as Claude Code goes on after a failed hook.
     async fn hook(&self, event: &str) {
@@ -899,6 +920,15 @@ impl Crew {
         if let Err(error) = self.fleet.hook(&self.link(), event).await {
             tracing::debug!(crew = %self.identity.subject(), event, %error, "dummy crew hook failed");
         }
+    }
+}
+
+/// What the crew says as it sends `act`, where the command carries words of its own.
+fn said(act: &Act) -> Option<String> {
+    match act {
+        Act::Command(CommandAction::CrewStall { message, .. }) => Some(format!("I am stalled: {message}")),
+        Act::Command(CommandAction::CrewHandoff { target, message, .. }) => Some(format!("Handing off to {target}: {message}")),
+        _ => None,
     }
 }
 
