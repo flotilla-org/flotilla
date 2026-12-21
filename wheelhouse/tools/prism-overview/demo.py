@@ -23,6 +23,13 @@ if '--restore-user' in sys.argv:
     (root / 'user').write_bytes(Path(sys.argv[sys.argv.index('--restore-user')+1]).read_bytes())
 folder = Path(__file__).parent
 data = json.loads(subprocess.check_output(['node',folder / 'fourth.mjs']))
+if '--occurrences' in sys.argv:
+    # Repeated placements of the same 111 workspaces through Binnacle.
+    count = int(sys.argv[sys.argv.index('--occurrences')+1])
+    if not len(data['facts']) <= count <= 1024:
+        raise ValueError('Expected one or more placements per workspace, up to 1024 total')
+    for i, fact in enumerate(data['facts']):
+        fact['hosts'] = [f'host-{j}' for j in range(i, count, len(data['facts']))]
 def assemble(spec):
     return [spec['selected'], [dict(doc, profiles={}, catalog=spec['catalog']) for doc in spec['presentations']]]
 
