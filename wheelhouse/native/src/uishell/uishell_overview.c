@@ -516,7 +516,7 @@ typedef struct UIShell_OverviewMarks
   WheelhouseOverviewCursor *keys;
   UI_Annotation **annotations;
   U64 count;
-  B32 accepted;
+  B32 accepted, pending;
 } UIShell_OverviewMarks;
 
 #if WH_PRISM
@@ -565,7 +565,7 @@ uishell_overview_keyboard(RD_WindowState *ws, UIShell_Overview *o, UIShell_Overv
   WheelhouseOverviewFrame *f = o->frame;
   Vec2F32 size = dim_2f32(o->region);
   U64 count=marks ? marks->count : f->tile_count;
-  if(!count || size.x<=0 || size.y<=0 || f->mode==WHEELHOUSE_OVERVIEW_WORKSPACE ||
+  if((!count && !(marks && marks->pending)) || size.x<=0 || size.y<=0 || f->mode==WHEELHOUSE_OVERVIEW_WORKSPACE ||
      ws->query_is_active || ws->menu_bar_focused || rd_state->popup_active || ui_any_ctx_menu_is_open() ||
      state->rename_node || state->make_key || state->confirm_delete
 #if WH_PRISM
@@ -616,6 +616,13 @@ uishell_overview_keyboard(RD_WindowState *ws, UIShell_Overview *o, UIShell_Overv
       if(!dx && !dy && !(accept && cursor->active)) { continue; }
     }
     else if(!cursor->active) { return max_U64; }
+    if(!count)
+    {
+      // No interactive projection yet. Never replay input on a later frame.
+      if(last){return max_U64;}
+      ui_eat_event(event);
+      continue;
+    }
     if(!targets)
     {
       targets=push_array(ui_build_arena(),WheelhouseOverviewRect,f->tile_count);

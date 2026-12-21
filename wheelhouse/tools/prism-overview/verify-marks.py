@@ -34,6 +34,13 @@ def audit(run, idle, invoke):
             raise ValueError(f'Missing branch or workspace in {run}')
         leaf = marks[accepts.pop()]
         parent, child, _ = marks[accepts[-1]][3:]
+        if not invoke:
+            # No further arrows. An incompatible snapshot has no marks.
+            # Every frame with marks must show the original occurrence.
+            held = '.'.join(map(str, leaf[3:]))
+            if focus.get('449') != held or any(
+                    key != held for frame, key in focus.items() if 448 <= int(frame) < 600):
+                raise ValueError(f'Changed or lost focus across resize in {run}')
         for frame in ('511', '599'):
             key = focus.get(frame, '')
             if not key.startswith(f'{parent}.{child}.') or key.endswith('.0'):
@@ -105,7 +112,8 @@ def main():
                 if folder == idle and (args.reference or args.invoke):
                     continue
                 if name in WORLDS and events:
-                    events += ';510 k 1 0 0;575 k 1 0 0;600 k 0 0 0'
+                    events += ';510 k 1 0 0;575 k 1 0 0' if args.invoke else ';448 k 1 0 0'
+                    events += ';600 k 0 0 0'
                 env = dict(os.environ, WH_BENCH_PLACEMENT='1', WH_SPATIAL_INPUT=events)
                 env.pop('WH_BENCH_MARK', None)
                 if args.invoke:

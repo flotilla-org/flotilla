@@ -1,5 +1,6 @@
 // Spatial overview bridge. See tools/prism-overview/SPATIAL-COMPOSITION.md.
 typedef struct {U64 group,cluster,item; F32 x,y;} WH_WorldTarget;
+extern _Bool wh_world_pending_focus(void *,U64,U64,U64);
 extern U64 wh_world_pick_generation(void *,U64,U32);
 extern _Bool wh_world_hit(void *,F32,F32,WH_WorldTarget *);
 extern _Bool wh_world_visible(void *,size_t);
@@ -28,13 +29,17 @@ wh_world_activate(UIShell_Overview *o,UIShell_OverviewMove *move,WH_WorldTarget 
 // Reserve a single hit rectangle per visible label. Dense projections
 // keep the underlying 3D picks even when no adjacent label fits.
 internal B32
-wh_world_label_place(Vec2F32 dim,Vec2F32 anchor,F32 width,B32 item,Rng2F32 *used,U64 count)
+wh_world_label_place(Vec2F32 dim,Vec2F32 anchor,F32 width,B32 item,B32 focused,Rng2F32 *used,U64 count)
 {
   F32 x=anchor.x,y=anchor.y;
   F32 offsets[]={0, width*.5f+34, -width*.5f-34, width*.5f+80, -width*.5f-80};
-  for(U64 i=item?1:0;i<ArrayCount(offsets);i++)
+  // Only displace a focused caption if the usual slots are full. A
+  // visible object can outlive its horizontal slot during a resize.
+  U64 slots=ArrayCount(offsets);
+  for(U64 i=item?1:0;i<slots+(focused?2:0);i++)
   {
-    F32 center=x+offsets[i];
+    F32 center=i<slots ? x+offsets[i] : x;
+    y=anchor.y+(i<slots ? 0 : (i==slots ? 44.f : -44.f));
     Rng2F32 box=r2f32p(center-width*.5f,y,center+width*.5f,y+24);
     if(box.x0<4 || box.x1>dim.x-4 || box.y0<84 || box.y1>dim.y-54){continue;}
     B32 free_slot=1;
@@ -46,8 +51,16 @@ wh_world_label_place(Vec2F32 dim,Vec2F32 anchor,F32 width,B32 item,Rng2F32 *used
     if(!free_slot){continue;}
     if(i)
     {
-      F32 edge=center>x ? box.x0 : box.x1;
-      ui_set_next_rect(r2f32p(Min(edge,x),y+11,Max(edge,x),y+13));
+      if(i<slots)
+      {
+        F32 edge=center>x ? box.x0 : box.x1;
+        ui_set_next_rect(r2f32p(Min(edge,x),y+11,Max(edge,x),y+13));
+      }
+      else
+      {
+        F32 edge=y>anchor.y ? box.y0 : box.y1;
+        ui_set_next_rect(r2f32p(x-1,Min(edge,anchor.y),x+1,Max(edge,anchor.y)));
+      }
       UI_BackgroundColor(ui_color_from_name(str8_lit("text")))
       {ui_build_box_from_key(UI_BoxFlag_DrawBackground,ui_key_zero());}
     }
@@ -120,6 +133,8 @@ wh_world_ui(RD_WindowState *ws,UIShell_Overview *o,UI_Box *scene,UIShell_Overvie
   B32 pointer_hit=hit;
   Rng2F32 *used=push_array(a,Rng2F32,total+n);
   UIShell_OverviewMarks nav=wh_marks(a,total+n);
+  WheelhouseOverviewCursor cursor=s->overview_cursor;
+  nav.pending=!current && cursor.active && wh_world_pending_focus(s->prism,cursor.group,cursor.cluster,cursor.item);
   U64 labels=0;
   for(U64 i=0;current;i++)
   {
@@ -148,7 +163,8 @@ wh_world_ui(RD_WindowState *ws,UIShell_Overview *o,UI_Box *scene,UIShell_Overvie
     F32 x=t.x*dim.x,y=t.y*dim.y+(t.cluster ? 15 : 12);
     if(y<72 || y>dim.y-28 || !wh_world_visible(s->prism,i)){continue;}
     F32 w=Clamp(60.f,fnt_dim_from_tag_size_string(ui_top_font(),ui_top_font_size(),0,0,text).x+20.f,200.f);
-    if(labels>=total+n || !wh_world_label_place(dim,v2f32(x,y),w,!!t.item,used,labels)){continue;}
+    B32 selected=cursor.active && cursor.group==t.group && cursor.cluster==t.cluster && cursor.item==t.item;
+    if(labels>=total+n || !wh_world_label_place(dim,v2f32(x,y),w,!!t.item,selected,used,labels)){continue;}
     UI_Signal label={0};
     UI_TextAlignment(UI_TextAlign_Center) UI_CornerRadius(5)
       label=ui_buttonf("%S###world_%I64u_%I64u_%I64u",text,t.group,t.cluster,t.item);

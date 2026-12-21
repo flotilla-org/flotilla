@@ -41,12 +41,14 @@ pub(super) struct Snapshot {
 }
 impl Snapshot {
     pub(super) fn compatible(&self, scene: &Scene) -> bool {
+        self.same_view(scene) && self.source_revision == scene.source_revision && self.extent == [scene.width, scene.height]
+    }
+
+    fn same_view(&self, scene: &Scene) -> bool {
         self.generation == scene.generation
             && self.target == scene.pose.target
             && self.branch == scene.pose.branch
             && self.mode == scene.pose.mode
-            && self.extent == [scene.width, scene.height]
-            && self.source_revision == scene.source_revision
     }
 }
 #[derive(Default)]
@@ -451,6 +453,27 @@ pub fn submit(
         layer.scene.rev += 1;
     }
     unsafe { super::step(layer, inputs.tiles(), width, height, texture, pose) }
+}
+
+// Resize can also change the layout revision. Retain only an exact
+// occurrence while waiting for the new projection. No hit rights transfer.
+#[no_mangle]
+pub extern "C" fn wh_world_pending_focus(layer: &Layer, group: u64, cluster: u64, item: u64) -> bool {
+    let scene = &layer.scene;
+    layer.displayed.as_ref().is_some_and(|s| s.same_view(scene) && !s.compatible(scene)) && scene.contains_mark(group, cluster, item)
+}
+
+impl Scene {
+    fn contains_mark(&self, group: u64, cluster: u64, item: u64) -> bool {
+        let parent = if self.pose.branch != 0 { self.pose.branch } else { self.pose.target };
+        if item != 0 {
+            return group == self.pose.target
+                && cluster == parent
+                && self.tiles[..self.len].iter().any(|t| (t.group, t.cluster, t.item) == (group, cluster, item));
+        }
+        let id = if cluster == 0 { group } else { cluster };
+        self.branches.iter().any(|b| (b.group, b.id, b.parent) == (group, id, parent))
+    }
 }
 
 #[no_mangle]
@@ -870,6 +893,28 @@ mod tests {
     }
 
     #[test]
+    fn waiting_for_a_projection_keeps_only_the_current_occurrence() {
+        let mut scene = Scene::new();
+        scene.branches = Arc::from([
+            Branch { id: 1, group: 1, ..Default::default() },
+            Branch { id: 2, parent: 1, group: 1, ..Default::default() },
+            Branch { id: 3, parent: 1, group: 1, ..Default::default() },
+        ]);
+        let copy = |cluster| Tile { group: 1, cluster, item: 42, ..Default::default() };
+        scene.update(&[copy(2), copy(3)], 800, 600, &mut []);
+        assert!(scene.contains_mark(1, 0, 0));
+        assert!(!scene.contains_mark(1, 2, 0));
+        scene.pose.target = 1;
+        assert!(scene.contains_mark(1, 2, 0));
+        assert!(!scene.contains_mark(1, 2, 42));
+        scene.pose.branch = 2;
+        assert!(scene.contains_mark(1, 2, 42));
+        assert!(!scene.contains_mark(1, 3, 42));
+        scene.update(&[copy(3)], 600, 400, &mut []);
+        assert!(!scene.contains_mark(1, 2, 42));
+    }
+
+    #[test]
     fn pending_camera_frames_are_usable_only_with_matching_viewport_and_content() {
         let mut scene = Scene::new();
         scene.update(&[Tile::default()], 1200, 800, &mut []);
@@ -879,18 +924,26 @@ mod tests {
         assert!(shown.compatible(&scene));
         scene.pose.target = 35;
         assert!(!shown.compatible(&scene));
+        assert!(!shown.same_view(&scene));
         scene.pose.target = 0;
         scene.pose.branch = 7;
         assert!(!shown.compatible(&scene));
+        assert!(!shown.same_view(&scene));
         scene.pose.branch = 0;
         scene.width = 600;
         assert!(!shown.compatible(&scene));
+        assert!(shown.same_view(&scene));
+        scene.generation += 1;
+        assert!(!shown.same_view(&scene));
+        scene.generation -= 1;
         scene.width = 1200;
         scene.pose.mode = 2;
         assert!(!shown.compatible(&scene));
+        assert!(!shown.same_view(&scene));
         scene.pose.mode = 1;
         scene.source_revision += 1;
         assert!(!shown.compatible(&scene));
+        assert!(shown.same_view(&scene));
     }
 
     #[test]
