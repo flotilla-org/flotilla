@@ -297,22 +297,16 @@ impl<'a> RequestDispatcher<'a> {
             let stores = self.daemon.config_store().load_daemon_config()?.blob_stores;
             let artifact = service.artifact_for_reference(&reference).await?;
             if let Some(caller) = self.caller.crew.as_ref() {
-                // A crew reads an artifact of its own project, named by its address or by the
-                // digest of the body of one.
-                let outside = || {
-                    DispatcherError::new(DispatcherErrorClass::Forbidden, format!("artifact `{reference}` is outside this crew's project"))
-                };
-                let project = self.crew_project_convoys(caller).await?;
-                let inside = match artifact.as_ref() {
-                    Some(artifact) => project.contains(&artifact.spec.convoy),
-                    None => service
-                        .list(None, None, None)
-                        .await?
-                        .iter()
-                        .any(|item| item.spec.digest == reference && project.contains(&item.spec.convoy)),
-                };
-                if !inside {
-                    return Err(outside());
+                // A crew reads an artifact of its own project, named by its address. A body named
+                // by its digest is as before: the digest is the capability, and the artifact that
+                // holds it may not have reached this home yet.
+                if let Some(artifact) = artifact.as_ref() {
+                    if !self.crew_project_convoys(caller).await?.contains(&artifact.spec.convoy) {
+                        return Err(DispatcherError::new(
+                            DispatcherErrorClass::Forbidden,
+                            format!("artifact `{reference}` is outside this crew's project"),
+                        ));
+                    }
                 }
             }
             let view_url =
