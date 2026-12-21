@@ -4,7 +4,11 @@
 //! exec hands the command to), so the oracle is what the shell actually does,
 //! not a copy of the quoting rules.
 
-use std::{os::unix::fs::PermissionsExt, path::Path, process::Command};
+use std::{
+    io::Write,
+    path::Path,
+    process::{Command, Stdio},
+};
 
 use cleat::proxy_command::{shell_word, ProxyTarget};
 use hegel::generators as gs;
@@ -54,10 +58,19 @@ fn tilde_is_never_expanded() {
 }
 
 /// A stand-in Cleat that prints the arguments it received, NUL-terminated.
+///
+/// A child process writes it, so this process never holds a descriptor open
+/// for writing it. The tests run on parallel threads that each fork `sh`; a
+/// child forked while this thread held such a descriptor keeps a copy until it
+/// execs, and an exec of the script in that window fails with ETXTBSY ("Text
+/// file busy"). The writer has exited, and closed its descriptor, by the time
+/// this returns.
 fn fake_cleat(dir: &Path) -> String {
     let path = dir.join("it's a cleat");
-    std::fs::write(&path, "#!/bin/sh\nfor arg; do printf '%s\\0' \"$arg\"; done\n").unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut writer =
+        Command::new("/bin/sh").args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"]).arg(&path).stdin(Stdio::piped()).spawn().unwrap();
+    writer.stdin.take().unwrap().write_all(b"#!/bin/sh\nfor arg; do printf '%s\\0' \"$arg\"; done\n").unwrap();
+    assert!(writer.wait().unwrap().success(), "write the fake cleat");
     path.display().to_string()
 }
 
