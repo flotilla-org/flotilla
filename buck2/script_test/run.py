@@ -48,7 +48,15 @@ def main(argv):
         sys.exit(__doc__)
     if path:
         env["PATH"] = os.pathsep.join(path + [env.get("PATH", "")])
-    return subprocess.call(cmd, cwd=os.path.join(root, cwd), env=env)
+    if sys.platform == "win32":
+        # Buck starts each test in a new process group, which turns Ctrl+C
+        # off for it and every process it starts; turn it back on, as in a
+        # shell, for tests that interrupt their own console's processes.
+        import ctypes
+
+        ctypes.windll.kernel32.SetConsoleCtrlHandler(None, False)
+    # The null device rather than whatever Buck left as standard input.
+    return subprocess.call(cmd, cwd=os.path.join(root, cwd), env=env, stdin=subprocess.DEVNULL)
 
 
 if __name__ == "__main__":
