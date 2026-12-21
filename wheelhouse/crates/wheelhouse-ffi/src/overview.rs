@@ -1494,6 +1494,72 @@ pub unsafe extern "C" fn wheelhouse_pick_panel(panels: *const WheelhousePanel, c
     index
 }
 
+#[cfg(all(target_os = "macos", feature = "prism"))]
+fn panel_index(projection: &WheelhouseProjection, clusters: &[WheelhouseOverviewCluster], tile: &WheelhouseOverviewTile) -> usize {
+    if projection.uses_clusters == 0 {
+        return tile.group;
+    }
+    // Cluster numbers restart in each group. An off-branch tile
+    // can fit entirely inside the projected sibling's bounds.
+    let owner = projection.first_cluster.checked_add(tile.cluster).and_then(|i| clusters.get(i));
+    if owner.is_some_and(|c| c.group == tile.group && c.cluster == tile.cluster) {
+        tile.cluster
+    } else {
+        NONE
+    }
+}
+
+#[cfg(all(target_os = "macos", feature = "prism"))]
+pub const WHEELHOUSE_PANEL_ATLAS_EDGE: u32 = 2048;
+
+/// Write one demand flag per tile into caller storage. Pass the frame
+/// and panels used to draw the atlas. Uncertain visibility stays live.
+#[cfg(all(target_os = "macos", feature = "prism"))]
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_panel_previews(
+    frame: *const WheelhouseOverviewFrame,
+    projection: *const WheelhouseProjection,
+    panels: *const WheelhousePanel,
+    output: *mut u8,
+    capacity: usize,
+) -> u32 {
+    use prism_overview::surface::preview_visible;
+    pure(ptr::null_mut(), || {
+        let Some(owned) = frame.cast::<Owned<WheelhouseOverviewFrame, FrameKeep>>().as_ref() else { return Ok(0) };
+        let Some(projection) = projection.as_ref() else { return Ok(0) };
+        let (tiles, groups, _, clusters) = &owned.keep;
+        if panels.is_null() || output.is_null() || projection.count > groups.len().max(clusters.len()) || capacity < tiles.len() {
+            return Ok(0);
+        }
+        let panels = std::slice::from_raw_parts(panels, projection.count);
+        let bounds = owned.value.bounds;
+        // Keep the per-frame pass linear in tiles plus panels. If there
+        // are more blockers, viewport clipping still applies to every tile.
+        let mut blockers = [None; 32];
+        for (slot, p) in blockers.iter_mut().zip(panels.iter().filter(|p| p.visible != 0)) {
+            *slot = Some(&p.clip);
+        }
+        // A texel of filter support on the long axis of the native atlas.
+        let pad = (bounds.x1 - bounds.x0).max(bounds.y1 - bounds.y0) / f64::from(WHEELHOUSE_PANEL_ATLAS_EDGE);
+        for (i, t) in tiles.iter().enumerate() {
+            let index = panel_index(projection, clusters, t);
+            let live = t.view == WHEELHOUSE_ITEM_VIEW_LIVE_PREVIEW
+                && panels.get(index).is_some_and(|p| {
+                    if p.visible == 0 {
+                        return false;
+                    }
+                    let r = t.rect;
+                    let area = [(r.x0 - pad) as f32, (r.y0 - pad) as f32, (r.x1 + pad) as f32, (r.y1 + pad) as f32];
+                    let others = blockers.iter().map_while(|slot| *slot).filter(|other| !ptr::eq(*other, &p.clip));
+                    preview_visible(&p.clip, p.bounds, area, others)
+                });
+            output.add(i).write(u8::from(live));
+        }
+        Ok(1)
+    })
+    .unwrap_or(0)
+}
+
 /// Derive placement annotations in one pass from the displayed panels.
 /// Supply the original frame and its projection. Write one viewport rect
 /// per tile, empty for a hidden occurrence. No pointers survive this call.
@@ -1516,18 +1582,7 @@ pub unsafe extern "C" fn wheelhouse_panel_targets(
         }
         let panels = std::slice::from_raw_parts(panels, projection.count);
         for (i, tile) in tiles.iter().enumerate() {
-            let index = if projection.uses_clusters != 0 {
-                // Cluster numbers restart in each group. An off-branch tile
-                // can fit entirely inside the projected sibling's bounds.
-                let owner = projection.first_cluster.checked_add(tile.cluster).and_then(|i| clusters.get(i));
-                if !owner.is_some_and(|c| c.group == tile.group && c.cluster == tile.cluster) {
-                    output.add(i).write(WheelhouseOverviewRect { x0: 0., y0: 0., x1: 0., y1: 0. });
-                    continue;
-                }
-                tile.cluster
-            } else {
-                tile.group
-            };
+            let index = panel_index(projection, clusters, tile);
             let result = panels.get(index).filter(|p| p.visible != 0).and_then(|p| {
                 let rect = tile.rect;
                 target(&p.clip, p.bounds, [rect.x0 as f32, rect.y0 as f32, rect.x1 as f32, rect.y1 as f32], |at| {

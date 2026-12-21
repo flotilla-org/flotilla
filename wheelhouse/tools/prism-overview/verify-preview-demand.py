@@ -1,0 +1,72 @@
+"""Compare projected preview demand with the signed host's whole-panel reference."""
+import argparse
+import csv
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+EVENTS = ('128 s 815 450 -420;380 p 910 450 0;381 m 820 480 0;382 m 635 510 0;383 r 635 510 0;'
+          '465 s 815 450 420;570 k 1 0 0;580 k 0 1 0;600 k 0 0 0')
+
+
+def audit(path, filtered):
+    log = (path / 'output.log').read_text()
+    if 'Prism Metal' not in log or 'Prism unavailable' in log or 'panicked' in log:
+        raise ValueError(f'Invalid renderer in {path}')
+    rows = {}
+    for data in re.findall(r'^Panel frame=(\d+) eligible=(\d+) requested=(\d+) built=(\d+) filtered=(\d)$', log, re.M):
+        frame, eligible, requested, built, enabled = map(int, data)
+        if frame in rows or enabled != filtered or requested > eligible or (not enabled and eligible != requested):
+            raise ValueError(f'Wrong demand in {path} at {frame}')
+        rows[frame] = eligible, requested, built
+    placements = re.findall(r'^Placement frame=\d+ visible=\d+ selected=\d+ focused=\d+$', log, re.M)
+    keys = re.findall(r'^Overview key .*$', log, re.M)
+    if len(placements) != 720 or len(keys) != 4 or 'opened=1' not in keys[-1] or 'drag=1' not in log:
+        raise ValueError(f'Incomplete interactions in {path}')
+    with (path / 'frames.csv').open() as f:
+        timings = {int(row['frame']): int(row['build_us']) for row in csv.DictReader(f)}
+    return rows, placements, keys, timings
+
+
+def compare(root, mode):
+    before, after = (root / variant / mode for variant in ('ref', 'filtered'))
+    old, labels, steps, old_time = audit(before, False)
+    new, current, keys, new_time = audit(after, True)
+    if (labels, steps) != (current, keys) or {i: v[0] for i, v in old.items()} != {i: v[0] for i, v in new.items()}:
+        raise ValueError(f'Changed visibility, focus or actions in {mode}')
+    for i in range(8):
+        name = f'phase-{i}.ppm'
+        ref = (before / name).read_bytes()
+        if not ref.startswith(b'P6\n') or len(ref) < 100000 or ref != (after / name).read_bytes():
+            raise ValueError(f'Image mismatch in {mode} at {name}')
+    for start, stop in [(135, 175), (390, 440)]:
+        # The active workspace always builds. Previous demand also has a two-frame grace period.
+        for i in range(start, stop):
+            visible = int(labels[i].split('visible=')[1].split()[0])
+            if not (0 < visible <= new[i][1] < old[i][1] and new[i][2] < old[i][2]):
+                raise ValueError(f'{mode} frame {i} visible {visible}, demand {old[i]} to {new[i]}')
+        def p95(times):
+            values = sorted(times[i] for i in range(start, stop))
+            return values[(95 * len(values) - 1) // 100]
+        print(mode, start, 'requests/builds', old[start][1:], 'to', new[start][1:],
+              'p95 build us', p95(old_time), p95(new_time))
+
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('root', type=Path)
+parser.add_argument('--audit', action='store_true')
+args = parser.parse_args()
+if not args.audit:
+    subprocess.run(['codesign', '--verify', 'build/wheelhouse'], check=True)
+for mode in ('wall', 'globe'):
+    if not args.audit:
+        for variant in ('ref', 'filtered'):
+            env = dict(os.environ, WH_BENCH_PREVIEWS='1', WH_BENCH_PLACEMENT='1', WH_SPATIAL_INPUT=EVENTS)
+            env.pop('WH_BENCH_ALL_PREVIEWS', None)
+            if variant == 'ref':
+                env['WH_BENCH_ALL_PREVIEWS'] = '1'
+            subprocess.run([sys.executable, Path(__file__).with_name('fleet.py'), args.root / variant, mode],
+                           env=env, check=True)
+    compare(args.root, mode)

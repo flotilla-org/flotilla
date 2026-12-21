@@ -24,6 +24,7 @@ struct UIShell_Overview
   F32 footer_reserved;
   WheelhousePresentationStyle style;
   WheelhousePanel *panels;
+  U8 *panel_previews;
   WheelhouseProjection projection;
   U32 panel_mode;
   B32 panel_nested;

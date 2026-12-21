@@ -212,6 +212,7 @@ fn measure_projection(nested: bool) {
         assert!(!frame.is_null() && (*frame).tile_count > 0);
         let mut panels = vec![WheelhousePanel::default(); (*frame).group_count.max((*frame).cluster_count)];
         let mut targets = vec![WheelhouseOverviewRect { x0: 0., y0: 0., x1: 0., y1: 0. }; (*frame).tile_count];
+        let mut previews = vec![0u8; targets.len()];
         let mut projection = MaybeUninit::uninit();
         let mut cursor = WheelhouseOverviewCursor::default();
         for moving in [false, true] {
@@ -238,6 +239,15 @@ fn measure_projection(nested: bool) {
                         wheelhouse_panel_targets(frame, projection.as_ptr(), panels.as_ptr(), targets.as_mut_ptr(), targets.len()),
                         1
                     );
+                    assert_eq!(
+                        wheelhouse_panel_previews(frame, projection.as_ptr(), panels.as_ptr(), previews.as_mut_ptr(), previews.len()),
+                        1
+                    );
+                    for (target, &demand) in targets.iter().zip(&previews) {
+                        if target.x1 > target.x0 {
+                            assert_eq!(demand, 1);
+                        }
+                    }
                     let dx = if i % 2 == 0 { 1 } else { -1 };
                     wheelhouse_overview_focus(frame, targets.as_ptr(), targets.len(), &mut cursor, 1.6, dx, 0);
                     visible += targets.iter().filter(|r| r.x1 > r.x0).count();

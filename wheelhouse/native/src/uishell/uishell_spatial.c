@@ -51,14 +51,24 @@ wh_project_panels(UIShell_Overview *o)
   o->panel_pitch = s->lens_pitch;
   o->panel_zoom = s->lens_zoom;
   o->projection.count = 0;
-  return wheelhouse_project_panels(f,nested,s->lens_mode,aspect,s->lens_yaw,s->lens_pitch,s->lens_zoom,
-                                   o->panels,capacity,&o->projection);
+  o->panel_previews=0;
+  if(!wheelhouse_project_panels(f,nested,s->lens_mode,aspect,s->lens_yaw,s->lens_pitch,s->lens_zoom,
+                                o->panels,capacity,&o->projection)) {return 0;}
+  UIShell_OverviewBenchmark *b=&uishell_overview_benchmark;
+  B32 reference=b->enabled && !b->interactive && !b->live && getenv("WH_BENCH_ALL_PREVIEWS");
+  if(f->tile_count && !reference)
+  {
+    U8 *flags=push_array_no_zero(rd_frame_arena(),U8,f->tile_count);
+    if(wheelhouse_panel_previews(f,&o->projection,o->panels,flags,f->tile_count)) {o->panel_previews=flags;}
+  }
+  return 1;
 }
 
 internal B32
 wh_spatial_visible(UIShell_Overview *o, const WheelhouseOverviewTile *tile)
 {
   if(!wh_project_panels(o) || (o->panel_nested && tile->group!=o->frame->group)) {return 0;}
+  if(o->panel_previews) {return o->panel_previews[tile-o->frame->tiles];}
   U64 index = o->projection.uses_clusters ? tile->cluster : tile->group;
   return index<o->projection.count && o->panels[index].visible;
 }
@@ -261,7 +271,7 @@ wh_spatial_ui(RD_WindowState *ws, UIShell_Overview *o, UI_Box *scene, UIShell_Ov
   d->globe=s->lens_mode==2;
   if(!wh_project_panels(o)) {return;}
   if(d->globe) {MemoryCopy(&d->sphere, o->projection.sphere, sizeof(d->sphere));}
-  F32 scale=2048.f/Max(span.x,span.y);
+  F32 scale=(F32)WHEELHOUSE_PANEL_ATLAS_EDGE/Max(span.x,span.y);
   Vec2S32 size=v2s32(Max(64,span.x*scale),Max(64,span.y*scale));
   if(!r_handle_match(s->lens_atlas,r_handle_zero()))
   {
@@ -315,6 +325,7 @@ wh_spatial_ui(RD_WindowState *ws, UIShell_Overview *o, UI_Box *scene, UIShell_Ov
     if(!wheelhouse_panel_targets(f,&o->projection,d->patches,targets,f->tile_count)) {targets=0;}
   }
   U64 focus_index=targets ? uishell_overview_keyboard(ws,o,move,targets,0) : max_U64;
+  U64 eligible=0,requested=0;
   B32 has_item=0;
   U64 item=0;
   for(U64 i=0;i<f->tile_count;i++)
@@ -343,7 +354,12 @@ wh_spatial_ui(RD_WindowState *ws, UIShell_Overview *o, UI_Box *scene, UIShell_Ov
     }
     if(id && t->view==WHEELHOUSE_ITEM_VIEW_LIVE_PREVIEW)
     {
-      rd_workspace_preview_demand_push(ws,id,Min(dim.x,dim_2f32(cell->rect).x));
+      eligible++;
+      if(!o->panel_previews || o->panel_previews[i])
+      {
+        rd_workspace_preview_demand_push(ws,id,Min(dim.x,dim_2f32(cell->rect).x));
+        requested++;
+      }
       RD_SurfaceCacheNode *n=rd_window_surface_node_lookup(ws,rd_workspace_surface_key(id).u64[0]);
       cell->wrapper=n && n->rendered_hash;
       cell->preview=cell->wrapper ? n : rd_window_surface_node_lookup(ws,rd_workspace_preview_surface_key(id));
@@ -360,6 +376,9 @@ wh_spatial_ui(RD_WindowState *ws, UIShell_Overview *o, UI_Box *scene, UIShell_Ov
     cell->name=push_str8f(arena,"%I64u  %S",(U64)c->count,uishell_overview_text(arena,c->label));
     cell->attention=c->attention!=0;
   }
+  if(s->prism_trace && uishell_overview_benchmark.enabled && getenv("WH_BENCH_PREVIEWS"))
+    fprintf(stderr,"Panel frame=%u eligible=%llu requested=%llu built=%llu filtered=%d\n",
+            uishell_overview_benchmark.frame,eligible,requested,ws->workspace_surface_entry_count,!!o->panel_previews);
   ui_box_equip_custom_draw(scene,wh_spatial_draw,d);
   for(UI_Event *evt=0;ui_next_event(&evt);)
   {

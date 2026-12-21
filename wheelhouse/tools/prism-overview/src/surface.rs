@@ -104,9 +104,7 @@ pub fn nearest<'a, T>(patches: impl IntoIterator<Item = (T, &'a [f32; 16])>, at:
     result
 }
 
-/// Visible screen envelope of a patch-local region, in top-left viewport units.
-/// Reject a hidden envelope when none of its interior samples hit this patch.
-pub fn target(clip: &[f32; 16], bounds: [f32; 4], rect: [f32; 4], mut front: impl FnMut([f32; 2]) -> bool) -> Option<[f32; 4]> {
+fn patch_region(bounds: [f32; 4], rect: [f32; 4]) -> Option<(Vec2, Vec2)> {
     let [x, y, r, b] = bounds;
     let origin = Vec2::new(x, y);
     let span = Vec2::new(r, b) - origin;
@@ -120,19 +118,50 @@ pub fn target(clip: &[f32; 16], bounds: [f32; 4], rect: [f32; 4], mut front: imp
     if !lo.cmplt(hi).all() {
         return None;
     }
+    Some((lo, hi))
+}
+
+fn corners(m: Mat4, lo: Vec2, hi: Vec2) -> Option<[(Vec2, f32); 4]> {
+    let mut points = [(Vec2::ZERO, 0.); 4];
+    for (point, (u, v)) in points.iter_mut().zip([(lo.x, lo.y), (hi.x, lo.y), (hi.x, hi.y), (lo.x, hi.y)]) {
+        let p = m * Vec4::new(u - 0.5, 0.5 - v, 0., 1.);
+        if !p.is_finite() || p.w <= 0. {
+            return None;
+        }
+        *point = (p.truncate().truncate() / p.w, p.w);
+    }
+    Some(points)
+}
+
+/// Keep thin slivers that the keyboard's interior probes may miss. All
+/// patches use the same perspective depth convention and opaque quads.
+pub fn preview_visible<'a>(clip: &[f32; 16], bounds: [f32; 4], rect: [f32; 4], blockers: impl IntoIterator<Item = &'a [f32; 16]>) -> bool {
+    let Some((lo, hi)) = patch_region(bounds, rect) else { return false };
+    let Some(points) = corners(Mat4::from_cols_array(clip), lo, hi) else { return true };
+    if [Vec2::X, Vec2::NEG_X, Vec2::Y, Vec2::NEG_Y].iter().any(|axis| points.iter().all(|(p, _)| p.dot(*axis) > 1.)) {
+        return false;
+    }
+    // A convex blocker covering every corner covers the whole quad.
+    // Reciprocal depth varies affinely, so strict front order at all
+    // corners is sufficient. Leave ties and joint coverage live.
+    !blockers.into_iter().any(|other| {
+        let m = Mat4::from_cols_array(other);
+        points.iter().all(|&(at, depth)| {
+            hit(m, at).is_some_and(|(uv, w)| uv.min_element() > 1e-5 && uv.max_element() < 1. - 1e-5 && w < depth - 1e-4)
+        })
+    })
+}
+
+/// Visible screen envelope of a patch-local region, in top-left viewport units.
+/// Reject a hidden envelope when none of its interior samples hit this patch.
+pub fn target(clip: &[f32; 16], bounds: [f32; 4], rect: [f32; 4], mut front: impl FnMut([f32; 2]) -> bool) -> Option<[f32; 4]> {
+    let (lo, hi) = patch_region(bounds, rect)?;
     let m = Mat4::from_cols_array(clip);
     let mut min = Vec2::ONE;
     let mut max = Vec2::NEG_ONE;
-    for u in [lo.x, hi.x] {
-        for v in [lo.y, hi.y] {
-            let p = m * Vec4::new(u - 0.5, 0.5 - v, 0., 1.);
-            if !p.is_finite() || p.w <= 0. {
-                return None;
-            }
-            let ndc = p.truncate().truncate() / p.w;
-            min = min.min(ndc);
-            max = max.max(ndc);
-        }
+    for (ndc, _) in corners(m, lo, hi)? {
+        min = min.min(ndc);
+        max = max.max(ndc);
     }
     min = min.max(Vec2::NEG_ONE);
     max = max.min(Vec2::ONE);
@@ -175,6 +204,44 @@ mod tests {
         }
         assert_eq!(nearest([(42, &near), (7, &near)], [0., 0.]).unwrap().0, 42);
     }
+    #[test]
+    fn preview_culling_keeps_exposed_edges_and_depth_ties() {
+        let page = [0., 0., 1., 1.];
+        let tile = [0.1, 0.1, 0.9, 0.9];
+        let near = Mat4::IDENTITY.to_cols_array();
+        let far = (Mat4::IDENTITY * 2.).to_cols_array();
+        let partial = Mat4::from_translation(Vec3::X * 0.101).to_cols_array();
+        let missed = Mat4::from_translation(Vec3::X * 1.401).to_cols_array();
+        assert!(!preview_visible(&far, page, tile, [&near]));
+        assert!(!preview_visible(&missed, page, tile, []));
+        assert!(preview_visible(&far, page, tile, [&partial]));
+        assert!(preview_visible(&near, page, tile, [&far]));
+        assert!(preview_visible(&far, page, tile, [&far]));
+    }
+
+    #[test]
+    fn every_sampled_front_tile_requests_a_preview() {
+        let page = [0., 0., 1., 1.];
+        for surface in [Surface::Wall, Surface::Globe] {
+            for zoom in [0.5, 1., 6.] {
+                for step in -5..=5 {
+                    let lens = Lens { surface, zoom, aspect: 1.6, yaw: step as f32 * 0.63, pitch: 0.21 };
+                    let panels: Vec<_> = (0..24).filter_map(|i| lens.patch(i, 24, 1.2).map(|m| m.to_cols_array())).collect();
+                    for y in 0..15 {
+                        for x in 0..24 {
+                            let at = [(x as f32 + 0.5) / 12. - 1., (y as f32 + 0.5) / 7.5 - 1.];
+                            if let Some((index, uv)) = nearest(panels.iter().enumerate(), at) {
+                                let [u, v] = uv.map(|s| (s * 8.).floor() / 8.);
+                                let others = panels.iter().enumerate().filter(|(j, _)| *j != index).map(|(_, m)| m);
+                                assert!(preview_visible(&panels[index], page, [u, v, u + 0.125, v + 0.125], others));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn projected_picks_follow_motion() {
         for surface in [Surface::Wall, Surface::Globe] {

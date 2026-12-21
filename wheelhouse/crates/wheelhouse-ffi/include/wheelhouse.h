@@ -568,6 +568,10 @@ typedef struct BinnacleGrid BinnacleGrid;
 
 #define WHEELHOUSE_PRESENTATION_INHERIT 13
 
+#if defined(WH_PRISM)
+#define WHEELHOUSE_PANEL_ATLAS_EDGE 2048
+#endif
+
 // An entry's kind: a local workspace, a terminal, or a workflow.
 #define WHEELHOUSE_PICKER_WORKSPACE 0
 
@@ -4087,6 +4091,16 @@ size_t wheelhouse_pick_panel(const WheelhousePanel *panels,
                              float x,
                              float y,
                              float *point);
+#endif
+
+#if defined(WH_PRISM)
+// Write one demand flag per tile into caller storage. Pass the frame
+// and panels used to draw the atlas. Uncertain visibility stays live.
+uint32_t wheelhouse_panel_previews(const WheelhouseOverviewFrame *frame,
+                                   const WheelhouseProjection *projection,
+                                   const WheelhousePanel *panels,
+                                   uint8_t *output,
+                                   size_t capacity);
 #endif
 
 #if defined(WH_PRISM)
