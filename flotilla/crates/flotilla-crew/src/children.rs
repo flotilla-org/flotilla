@@ -190,7 +190,9 @@ mod tests {
     #[hegel::test]
     fn inline_text_is_a_prefix_within_the_limit(tc: hegel::TestCase) {
         let text: String = tc.draw(hegel::generators::text());
-        let limit: usize = tc.draw(hegel::generators::integers::<usize>().max_value(64));
+        // The limit lands near the text's own length, so the boundary is drawn.
+        let slack: usize = tc.draw(hegel::generators::integers::<usize>().max_value(4));
+        let limit = (text.len() + 2).saturating_sub(slack);
         let (inlined, truncated) = inline(text.as_bytes(), limit);
         assert!(inlined.len() <= limit || !truncated);
         assert!(text.starts_with(&inlined), "{inlined:?} is not a prefix of {text:?}");
