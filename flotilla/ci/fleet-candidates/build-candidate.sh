@@ -330,7 +330,9 @@ if [[ "$builder" == buck ]]; then
   cd "$tree_root"
   # Cargo's release profile, stamped with the tree commit, which leads the build id
   # (`wire=`) and names the stdlib layer and Cleat's revision (buck2/README.md).
-  buck_config=(-c flotilla.release=true -c "flotilla.tree_commit=$flotilla_sha" -c flotilla.incremental=false)
+  # Clean: fetch_exact checked the commit out with --force and cleaned the checkout.
+  buck_config=(-c flotilla.release=true -c "flotilla.tree_commit=$flotilla_sha" -c flotilla.tree_dirty=false
+    -c flotilla.incremental=false)
   if [[ "$platform" == linux-x86_64-gnu2.36 ]]; then
     # The bundle's glibc and Zig's default Linux version range, not this builder's kernel (S4).
     # Cleat loads libghostty-vt.so.0 from lib/, as the guest tools declare
