@@ -74,8 +74,7 @@ P0–P3 and the optional host split. Bring one replacement test forward
 before adding more providers. The labels below describe follow-up work,
 not prerequisites for Binnacle or the independent engine import.
 
-The next experiment is P7a. Choose a small, stateless calculation already
-available in two forms, such as individual and batched instance extraction.
+P7a uses two linked implementations of hierarchy posing, CPU and resident GPU.
 Use a scene-local choice. Build both into the same executable. The scene
 owns the clock and identities. The host alone dispatches actions.
 
@@ -114,11 +113,11 @@ P7b tests whether it works across processes.
 
 | Phase | Evidence so far | Remaining acceptance work |
 |---|---|---|
-| P0 · Baselines recorded | [Signed comparisons](overview-stack.md#baselines-and-comparisons) and [feature checks](overview-stack.md#feature-boundaries) exist. | Re-establish CI on the refreshed base. Record one revision per client, enabled features, sources, device, scale, poses, memory and timings. |
+| P0 · Baselines recorded | [Signed comparisons](overview-stack.md#baselines-and-comparisons) and [feature checks](overview-stack.md#feature-boundaries) exist. | Verify hosted CI after local gate checks. Record one revision per client, enabled features, sources, device, scale, poses, memory and timings. |
 | P1 · Shared intake tested | The independent engine cut built minimal and performance variants. [Orbit intake](overview-stack.md#orbit-consumer-checkpoint) selected shared crates at 693697a and kept its bundled build. | Repeat shader generation, portable core, Buck and consumer checks on the new base. Resolve the 15 Hz detail monitor sampling difference before claiming whole-viewport parity. |
 | P2 · Retained geometry working in selected paths | [Shared platform models](overview-stack.md#shared-platform-models) and [GPU motion](overview-stack.md#gpu-motion-in-the-signed-window) ran in signed nested views. | Verify occurrence handles and bounds through reparenting, removal, motion and camera changes. Compare repeated placements and picking against cold builds. Keep independent cameras on one simulation. |
 | P3 · Partial updates working for selected edits | [The spatial worker](overview-stack.md#partial-updates-in-the-spatial-worker) updates selected colour and rail ranges. Marker height, membership and projection can still trigger full preparation. | Check each change in the update table above against a full rebuild. Report full fallbacks and their causes. Prove a status-only edit leaves unrelated terrain alone. |
-| P7a · Next experiment | Worker replacement has lifecycle coverage. Swapping two implementations in a running scene is unproven. | Run the linked replacement trial above with deliberately late results and failed admission. Pair with W4's presented-input checks. |
+| P7a · Linked trial | [Signed navigation](overview-stack.md#moving-targets-and-linked-replacement) matched 48 frames through CPU and resident posing. | Exercise resource admission failure and a held press during resize. Prove shared tick ownership with two observers. Pair with W4's presented-input checks. |
 | P5 · Pool tested behind an option | [Metal exhaustion and resize](overview-stack.md#native-fallback-and-metal-target-lifetime) passed with retained frames. Six 2048² RGBA targets can cost 96 MiB per worker before other resources. | Measure peak and steady memory, recovery after suspend, disconnect, repeated resizes and two live windows. Bound retry and prove old generations cannot overwrite a held result. |
 | P4 · Storage experiment only | Local provider branch at 2209e83 removed contact storage in minimal builds. Forty spatial frames matched. The completed navigation replay matched 47 of 48 frames. Four isolated repeats matched the return case. A loaded run missed a label. | After P7a, test mixed placement storage, then extract equipment, racing and terrain separately. Introduce typed material packing one family at a time. Replay rig, water, reflection and lighting in the packaged Orbit client with matching shared and bundled sources. |
 | P6 · Fixture integration only | [Tide](overview-stack.md#p6--tide-on-the-stacked-wheelhouse-host) exercised two approved sources through a private launcher. The shared engine reproduced 56 JPEGs. One display texture can cover several meshes. | Run the bootstrap and display trials below. Review consent and revocation with the resource owner before ordinary-session publication. |

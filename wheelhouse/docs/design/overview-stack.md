@@ -9,38 +9,80 @@ passing suite at one cut does not certify later cuts.
 
 ## Current base
 
-The combined trial is on `codex/overview-976-stack`. Individual review
-branches are local. No review in this series has been submitted. At
-`1fbe871` the combined branch merged with `a2707ae` and the local reconstruction
-`78ecfca` produced the same tree, `9860643f0e70347c0b123d0cd7d42d18d39aa580`.
-That proof applies to the old base only.
+The combined trial is on `codex/overview-976-stack`. Reviews are local.
+Merge `19f7c27` brought in `095454d`. The [Buck2 migration](https://github.com/flotilla-org/flotilla/pull/5009)
+removed the job running [optional Prism checks](../../ci/check-prism.sh).
+The refreshed host keeps upstream Buck jobs and selects a separate macOS
+job for those checks. Local selection included Prism, adapter and Wheelhouse
+edits and excluded an unrelated Spyglass README edit.
 
-**First integration task on 095454d.** Upstream [Buck2 migration](https://github.com/flotilla-org/flotilla/pull/5009)
-removed the Rust test job which ran our macOS Prism feature checks.
-A fresh Git merge rehearsal found one conflicting file,
-`.github/workflows/wheelhouse-core.yml`, starting at the host cut.
-Grouping, profiles, navigation, engine, adapter and display merge without
-text conflicts. Host, interaction, retained, reassembled and providers
-all inherit the conflict. None of the cuts has been certified on this base.
+| Review | Local tip | Depends on |
+|---|---|---|
+| Grouping → profiles → navigation | `3010bf8` → `c709e7c` → `0594463` | Main |
+| Engine intake with formatting and lint fixes | `b5a1230` | Main |
+| Display | `33312b2` | Engine |
+| Adapter → optional host | `c15418f` → `b2eef7a` | Navigation and engine |
+| Interaction and retained motion | `a3d6d8e` and `d385e31` | Host, independently |
+| Reconciliation | `236f4df` | Interaction, retained motion and display |
 
-1. Rebuild the cuts on the new base. Keep upstream's Buck2 jobs. Give
-   [the isolated feature checks](../../ci/check-prism.sh) a selected macOS
-   job with the new gating policy. Verify selection for a Prism-only edit,
-   an adapter edit, a Wheelhouse edit and an unrelated edit.
-2. Regenerate Buck targets using the new generator. Check ordinary builds
-   without wgpu, optional builds, wasm, headers and the platform tests.
-   The rich-text failure reproduced on the old upstream base. Check it again
-   before attributing it to this series.
-3. Resolve the combined trial and the host cut with the same policy.
-   Reassemble and compare trees again. Repeat the signed host comparison
-   before publishing dependent reviews. Carry the comparison scripts and
-   documentation in the reconciliation commit so no files disappear.
+The first reconstruction `e0e5cea` matched `19f7c27`. After moving rustfmt
+and Clippy changes to the engine cut, `236f4df` matched `e54e798` by Git tree.
+On the combined intake, Buck passed 414 tests with 10 ignored. The feature
+script, header check, independent core check, wasm core build and Buck
+regeneration passed. Check each isolated cut before requesting review.
+The host replay used `d36c59c` before lint changes and matched 40/40 spatial
+frames. The signed refresh matched the older reference in 192/192 window
+captures, 24 action sets and 5,830 traced atlas visits.
+
+### Moving targets and linked replacement
+
+In the synthetic Expedition replay the pointer at (1000, 645) was on the
+platform at frame 170. At 172 a workspace occupied that pixel. The old host
+opened it. The updated controller requires matching generation, group,
+cluster and item at both edges. The [crossing replay](../../tools/prism-overview/verify-crossing.py)
+keeps the original gesture and a longer hold to 176. Both crossed onto
+workspaces and dispatched zero actions. The longer hold reached a different
+marker. A positive 172–174 click and a settled label click still open the
+same workspace.
+
+[Linked replacement](../../tools/prism-overview/verify-replacement.py) uses
+the signed Wheelhouse window and synthetic sources. It asks for CPU posing
+at the root and resident posing inside a branch. The return case commits
+CPU → resident → CPU. Editing without descent stays on CPU. All 48 images,
+framing and actions matched continuous CPU posing with the same inputs.
+Post-start frame p95 was 11.134 ms fixed and 11.689 ms switching in one
+run. This measures host frame work, not display latency. Each change
+reprepares geometry. The swap policy only runs under the benchmark flag.
+
+The final default run differed from the refresh at tree/item phase 1
+when the positive click moved two frames. The first atlas transition
+moved from frame 173 to 175. Replaying that case on the earlier signed
+host with identical click times gave an exact match. Using that host
+case and the other 23 refresh cases, all 192 frames, 24 action sets and
+5,828 atlas submissions matched. The original crossing remains a separate
+negative test. These checks cover synthetic workspaces on macOS.
+
+A separate Metal test queued a completed resident result, advanced another
+view, switched back to CPU, then delivered the stale result. The old lease
+and hit map survived until the requested frame arrived. All 27 adapter
+tests including GPU cases and six allocation tests passed. This exercises
+two workers. Shared simulation ownership, held input across resize and
+a rejected resource request still need end-to-end evidence.
+
+From `wheelhouse` after building the optional release, use fresh directories.
+
+```sh
+out=$(mktemp -d)
+python3 tools/prism-overview/verify-crossing.py "$out/gesture"
+python3 tools/prism-overview/verify-replacement.py "$out/linked"
+cargo test --locked -p prism-overview --lib -- --include-ignored --test-threads=1
+```
 
 ## Work order
 
 | When | Independent work | Evidence needed to move on |
 |---|---|---|
-| During base repair | Review Binnacle, profiles and navigation in order. Review the engine intake independently. | Prove each cut on the refreshed base. Neither line needs Tide. |
+| Before opening reviews | Review Binnacle, profiles and navigation in order. Review the engine intake independently. | Prove each cut on the refreshed base. Neither line needs Tide. |
 | At the optional host | Join the adapter and native host. Run W4–W6 delayed input and fallback checks alongside P5 resource tests. | One target per gesture, correct displayed branch, no leaked leases and a usable ordinary build. |
 | Before extending providers | Run P7a with two linked implementations. Continue P6 session bootstrap independently. | A failed switch preserves authorised state. Two peers can attach in either order. |
 | After those proofs | Generalise P4 in mixed scenes. Exercise P7b with Tide and Orbit. | Repeat the same contracts with a different host and process placement. Decide on a loader only with evidence. |

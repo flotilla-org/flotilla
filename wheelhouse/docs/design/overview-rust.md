@@ -70,7 +70,7 @@ and interaction cuts before retiring any W6 route.
 The [worker](../../tools/prism-overview/src/native.rs) may deliver a
 [compatible snapshot](../../tools/prism-overview/src/native/world.rs) from
 an earlier camera step. Its camera and boxes travel together. Compatibility
-checks mode, extent and source revision. The [native shell](../../native/src/uishell/uishell_world.c)
+checks generation, target, branch, mode, extent and source revision. The [native shell](../../native/src/uishell/uishell_world.c)
 also uses the requested branch to filter labels. A valid source revision
 alone does not tell us which branch was visible at pointer down.
 
@@ -110,12 +110,12 @@ start a remote process or grant terminal access.
 
 | Phase | Evidence on the stack | Remaining acceptance work |
 |---|---|---|
-| W0 · Baselines established | Fourth-pass HTML, native ordinary and optional builds, signed replay scripts and camera fixtures exist. | Refresh on the new base. Retain sparse and dense views, backing scale, title-bar differences, input traces and costs. |
+| W0 · Baselines established | Fourth-pass HTML, native ordinary and optional builds, signed replay scripts and camera fixtures exist. | See the [refreshed base](overview-stack.md#current-base). Retain sparse and dense views, backing scale, title-bar differences, input traces and costs. |
 | W1 · Binnacle cut tested | 67 grouping tests and [186 fixture comparisons](overview-acceptance.md#run-the-grouping-comparison) passed. | Check downstream exhaustive enum matches. Verify live project and host facts, missing values, repeated copies and closed-group focus lookup. |
 | W2 · Documents working | Six profiles, nested edits, copy, update, revert, restart, conflicting same-process saves and preservation of unfamiliar layouts passed scoped trials. | Exercise malformed document recovery and two windows with different capabilities. Show inherited values and local overrides without changing siblings. Cross-process editing and idle-window updates remain separate. |
 | W3 · Direct spatial path working | Rust supplies the worker snapshot. Shared payloads replaced the inline tile array. Panel demand and drawing share a projection. | Trace remaining caption lookups and native copies. Check occurrence IDs, ordering, measurements and allocations across ordinary and optional builds before deleting any translation. |
-| W4 · Controller working, timing open | Per-window camera, branch removal and reparenting, drag cancellation and reduced motion have coverage. | Run the delayed press and release test above. Verify stale and duplicate targets during provider replacement, with two windows and independent clocks. |
-| W5 · Optional host tested | The signed host cut matched the complete stack in [40 spatial frames](overview-stack.md#spatial-parity-at-the-host-cut). Expedition and Orrery exercise nested layouts. | Restore feature checks on the new base. Repeat the full tree, world and fourth-pass suites on one revision. Test loss and return of optional rendering without rewriting the saved layout. |
+| W4 · Controller working, timing open | Per-window camera, branch removal and reparenting, drag cancellation and reduced motion have coverage. | The [signed crossing check](overview-stack.md#moving-targets-and-linked-replacement) passed. Inject delay across a replacement during the same press. Verify stale and duplicate targets during provider replacement, with two windows and independent clocks. |
+| W5 · Optional host tested | The signed host cut matched the complete stack in [40 spatial frames](overview-stack.md#spatial-parity-at-the-host-cut). Expedition and Orrery exercise nested layouts. | Feature checks restored on 095454d. Repeat the full tree, world and fourth-pass suites on one revision. Test loss and return of optional rendering without rewriting the saved layout. |
 | W6 · Route migration partial | Panel projection, summary marks, world navigation, keyboard and AccessKit actions have signed fixture coverage. | Close the route checklist below before retiring each old path. |
 
 ### Remaining route checks
