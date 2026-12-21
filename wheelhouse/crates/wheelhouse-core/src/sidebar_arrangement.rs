@@ -11,6 +11,7 @@
 //! host's Presentation State.
 use std::collections::BTreeSet;
 
+use crate::arrangement::successor;
 use crate::presentation::UNPLACED_WORKSPACES_SECTION;
 use crate::slots::{self, ArrangementDoc, Panel, PanelNode};
 use crate::suggested_layout::Axis;
@@ -378,7 +379,7 @@ fn drop_tab(panel: &mut Panel, key: &str) -> bool {
         PanelNode::Tabs { tabs, selected } => {
             let Some(at) = tabs.iter().position(|tab| tab == key) else { return false };
             if selected.as_deref() == Some(key) {
-                *selected = tabs[at + 1..].iter().chain(tabs[..at].iter().rev()).find(|tab| *tab != key).cloned();
+                *selected = successor(tabs, &tabs[at], &|tab| tab == key).cloned();
             }
             tabs.retain(|tab| tab != key);
             tabs.is_empty()
