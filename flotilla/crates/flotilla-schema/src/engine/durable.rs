@@ -298,8 +298,10 @@ fn start<L: EntryLog, S: EngineState>(
     changes: &mut BTreeMap<u64, ChangeHeader>,
 ) -> Result<(Started, u64), DurableError> {
     let mut started = Started { log: name.to_owned(), snapshot: None, refused: Vec::new() };
-    // Entries below the floor may have gone (an archived record's, its expunge among them): a
-    // snapshot older than that, with the entries after it, would bring such a record back.
+    // Entries below the floor may have gone: an archived record's, all of them, its expunge among
+    // them. A snapshot older than that may hold the record, and with the entries after it would
+    // bring it back, so it is refused. Starting from no snapshot is still right: the record's
+    // create went with its other entries.
     let floor = log.info(name)?.map_or(0, |info| info.floor);
     for info in log.snapshots(name)? {
         if info.position + 1 < floor {
@@ -319,13 +321,6 @@ fn start<L: EntryLog, S: EngineState>(
         }
     }
     let mut from = state.position(name)? + 1;
-    if from < floor {
-        let mut reason = format!("no usable snapshot reaches the log's floor at {floor}, and entries below it are gone");
-        for (position, refused) in &started.refused {
-            reason.push_str(&format!("; the snapshot at {position} was refused: {refused}"));
-        }
-        return Err(DurableError::Start { log: name.to_owned(), reason });
-    }
     let mut bytes = 0;
     loop {
         let read = log.read(name, from, page)?;
