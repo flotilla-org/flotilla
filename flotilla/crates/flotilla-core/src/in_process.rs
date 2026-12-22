@@ -653,17 +653,6 @@ pub async fn discover_repo_for_environment(
 
 use flotilla_resources::definition_provenance::SUPERSEDED_BY_ANNOTATION;
 
-/// A resolved, currently-live convoy generation. Callers route by owner and
-/// select sessions by `record_name`; neither operation accepts a raw role.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LiveConvoyRecord {
-    pub address: RoleAddress,
-    pub record_name: String,
-    pub owner_host: HostName,
-    /// The host holding the convoy's record, when it is known.
-    pub record_home: Option<HostName>,
-}
-
 /// The caller a command's reads count for when whoever sent it names none.
 const COMMANDS: &str = "commands";
 
@@ -3231,11 +3220,6 @@ impl InProcessDaemon {
         counts
     }
 
-    /// Resolve a repo identity to the preferred local path for execution or overlay updates.
-    pub async fn preferred_local_path_for_identity(&self, identity: &flotilla_protocol::RepoIdentity) -> Option<PathBuf> {
-        self.repos.read().await.get(identity).map(|state| state.preferred_path().to_path_buf())
-    }
-
     /// Resolve a tracked local or synthetic repo path to its stable repo identity.
     pub async fn tracked_repo_identity_for_path(&self, repo_path: &Path) -> Option<flotilla_protocol::RepoIdentity> {
         let repo_path = canonical_or_original(repo_path);
@@ -3732,86 +3716,6 @@ impl InProcessDaemon {
         change_request_id: Option<&str>,
     ) -> Result<Option<ConvoyChangeRequest>, String> {
         self.admission.resolve_convoy_change_request(repository_keys, branch, change_request_id).await
-    }
-
-    /// Add a virtual repo (no local filesystem path) for a remote-only repo.
-    ///
-    /// Unlike `add_repo`, this skips provider discovery entirely — there is
-    /// no local path to scan. Instead it creates a dormant `RepoState` with
-    /// an empty provider registry and an idle refresh handle.
-    ///
-    /// The `synthetic_path` serves as a stable key for tab identity (e.g.
-    /// `<remote>/desktop/home/dev/repo`).
-    ///
-    /// Emits `DaemonEvent::RepoTracked`.
-    pub async fn add_virtual_repo(
-        &self,
-        identity: flotilla_protocol::RepoIdentity,
-        repository_key: Option<RepositoryKey>,
-        synthetic_path: PathBuf,
-    ) -> Result<(), String> {
-        let _reconciliation = self.observed_checkout_reconciliation.lock().await;
-        let existing_path = self.repos.read().await.get(&identity).map(|state| state.preferred_path().to_path_buf());
-        if existing_path.is_some() {
-            let key_became_available = if let Some(repository_key) = repository_key {
-                {
-                    let mut repos = self.repos.write().await;
-                    let state = repos.get_mut(&identity).expect("existing repository presentation");
-                    let changed = state.repository_key.as_ref() != Some(&repository_key);
-                    state.repository_key = Some(repository_key);
-                    changed
-                }
-            } else {
-                false
-            };
-            drop(_reconciliation);
-            if key_became_available {
-                self.publish_repo_info_update(&identity).await;
-            }
-            return Ok(());
-        }
-
-        let model = RepoModel::new_virtual();
-
-        let repo_info = RepoInfo {
-            identity: identity.clone(),
-            repository_key: repository_key.clone(),
-            path: Some(synthetic_path.clone()),
-            name: repo_name(&synthetic_path),
-            labels: model.labels.clone(),
-            provider_names: provider_names_from_registry(&model.registry)
-                .into_iter()
-                .map(|(category, entries)| (category, entries.into_iter().map(|e| e.display_name).collect()))
-                .collect(),
-            provider_health: HashMap::new(),
-            loading: false,
-        };
-
-        // Insert under write lock — re-check to avoid TOCTOU duplicate
-        {
-            let mut repos = self.repos.write().await;
-            let mut order = self.repo_order.write().await;
-            if repos.contains_key(&identity) {
-                return Ok(());
-            }
-            repos.insert(
-                identity.clone(),
-                RepoState::new(
-                    identity.clone(),
-                    RepoRootState { path: synthetic_path.clone(), model, slug: None, unmet: Vec::new(), is_local: false },
-                ),
-            );
-            order.push(identity.clone());
-        }
-
-        self.repos.write().await.get_mut(&identity).expect("inserted virtual presentation").repository_key = repository_key;
-
-        // Virtual repos are not persisted to config.
-
-        info!(repo = %synthetic_path.display(), "added virtual repo");
-        self.event_sink.emit(DaemonEvent::RepoTracked(Box::new(repo_info)));
-
-        Ok(())
     }
 
     /// Send an arbitrary event to all subscribers.
@@ -5037,16 +4941,6 @@ impl InProcessDaemon {
         self.crew.fail(requested, message, force, principal).await
     }
 
-    pub async fn crew_stall_internal(
-        &self,
-        requested: &CrewCommandContext,
-        reason: flotilla_protocol::StallReason,
-        proposed_disposition: Option<flotilla_protocol::StallProposedDisposition>,
-        message: String,
-    ) -> Result<(), String> {
-        self.crew.stall(requested, reason, proposed_disposition, message).await
-    }
-
     /// A crew's turn ended (its Stop hook, #3108): the checkouts its terminal session works in
     /// here, those ready in its environment whose path holds its working directory, are inspected
     /// afresh through their home's checkout inspector, so their records show what the turn did.
@@ -5140,10 +5034,6 @@ impl InProcessDaemon {
                 intent,
             )
             .await
-    }
-
-    pub async fn convoy_withdraw_pending_brief_internal(&self, namespace: &str, name: &str) -> Result<Option<String>, String> {
-        self.crew.withdraw_pending_brief(namespace, name).await
     }
 
     pub async fn reconcile_crew_stalls_once(&self, namespace: &str) -> Result<(), String> {
@@ -5621,17 +5511,6 @@ impl InProcessDaemon {
         let source = flotilla_protocol::IssueSource { service: forge.service_url, scope: forge.repository };
         let provider = self.issue_provider_for_source(&source).await?;
         Ok((provider, source))
-    }
-
-    pub async fn execute_for_principal(&self, command: Command, principal_ref: Option<PrincipalRef>) -> Result<u64, String> {
-        let caller = principal_ref.map(|principal_ref| flotilla_protocol::CommandCaller {
-            principal_ref,
-            process: None,
-            crew: None,
-            host: None,
-            via: None,
-        });
-        self.execute_for_caller(command, caller).await
     }
 
     /// Cancel an active command, preserving the refusal class for dispatchers.
