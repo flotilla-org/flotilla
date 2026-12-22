@@ -17,7 +17,6 @@ struct UIShell_Look
   F32 space_s;
   F32 space_m;
   F32 space_l;
-  F32 space_xl;
   F32 radius_small;
   F32 radius_card;
   // Past half a box's height: a pill.
@@ -112,7 +111,6 @@ struct UIShell_TextBoxFrame
   U64 shown;
   F32 height;
   B32 active;
-  B32 edited;
   B32 enter;
   // Enter with Alt (Option).
   B32 alt;

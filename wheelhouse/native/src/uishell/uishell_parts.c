@@ -21,7 +21,6 @@ uishell_look_from_font(FNT_Tag font, F32 size)
   l.space_s = floor_f32(l.px*0.5f);
   l.space_m = floor_f32(l.px*0.75f);
   l.space_l = floor_f32(l.px*1.25f);
-  l.space_xl = floor_f32(l.px*2.f);
   l.radius_small = floor_f32(l.px*0.3f);
   l.radius_card = floor_f32(l.px*0.9f);
   l.radius_pill = 1e6f;
@@ -97,7 +96,7 @@ uishell_card(UIShell_Look *l, UI_Box *parent, Rng2F32 rect, Vec4F32 color, Strin
 internal void
 uishell_card_draw(UIShell_Look *l, Rng2F32 rect, Vec4F32 color)
 {
-  dr_rect(rect, color, Min(l->radius_card, Min(dim_2f32(rect).x, dim_2f32(rect).y)/2), 0, 1.f);
+  dr_rect(rect, color, ui_corner_radius_fit(rect, l->radius_card), 0, 1.f);
 }
 
 ////////////////////////////////
@@ -365,7 +364,6 @@ uishell_text_box_keys(UIShell_Look *l, UIShell_TextBox *t, UIShell_TextBoxParams
       }
       if(edited)
       {
-        f.edited = 1;
         if(p->edited) { p->edited(p->user, t); }
         lines = uishell_text_lines(scratch, uishell_text_box_text(t), font, size, p->width);
       }

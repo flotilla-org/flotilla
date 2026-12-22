@@ -7104,23 +7104,26 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
           B32 view_reaches_tab = (panel_border_px >= 1.f && chrome_plan->selected_tab_visible && rd_tab_edge_side(chrome_plan->tab_edge) == Side_Min);
           Rng2F32 view_rect = content_rect;
           if(view_reaches_tab) { view_rect.p0.v[tab_across] -= 1.f; }
-          //- A bare panel's ⋯ is over its View, so it is built first: it
-          // shows while the pointer is over the panel or its menu is open.
+          //- The panel menu's ⋯ shows while its menu is open or the pointer
+          // is over its header, or the panel has focus. A bare panel's floats
+          // over its View, so it shows only while the pointer is over the
+          // panel, and is built first, so it takes presses before the View.
           B32 bare_actions = chrome_plan->presentation == RD_DockPresentation_Bare && chrome_plan->tab_bar_vheight == 0 &&
                              chrome_plan->actions_rect.x1 > chrome_plan->actions_rect.x0;
+          UI_Key menu_key = rd_panel_menu_key(panel->address);
+          B32 actions_shown = str8_match(rd_setting_from_name(str8_lit("panel_actions")), str8_lit("always"), StringMatchFlag_CaseInsensitive) ||
+            ui_ctx_menu_is_open(menu_key) ||
+            (bare_actions ? contains_2f32(panel_rect, ui_mouse()) : panel_tree.focused == panel || contains_2f32(chrome_plan->header_rect, ui_mouse()));
+          F32 actions_shown_t = ui_anim(ui_key_from_stringf(menu_key, "shown_t"), (F32)!!actions_shown, .rate = rd_state->menu_animation_rate);
           UI_Box *bare_actions_box = &ui_nil_box;
           if(build_panel && bare_actions)
           {
-            UI_Key menu_key = rd_panel_menu_key(panel->address);
-            B32 always = str8_match(rd_setting_from_name(str8_lit("panel_actions")), str8_lit("always"), StringMatchFlag_CaseInsensitive);
-            B32 shown = always || ui_ctx_menu_is_open(menu_key) || contains_2f32(panel_rect, ui_mouse());
-            F32 shown_t = ui_anim(ui_key_from_stringf(menu_key, "shown_t"), (F32)!!shown, .rate = rd_state->menu_animation_rate);
             UIShell_Look look = uishell_look();
-            UI_Rect(chrome_plan->actions_rect) UI_Transparency(1.f - shown_t)
+            UI_Rect(chrome_plan->actions_rect) UI_Transparency(1.f - actions_shown_t)
               UI_TextAlignment(UI_TextAlign_Center) UI_CornerRadius(look.radius_small)
               UI_BackgroundColor(look.surface) UI_TextColor(look.text)
             {
-              bare_actions_box = ui_build_box_from_key((shown ? UI_BoxFlag_Clickable : 0)|
+              bare_actions_box = ui_build_box_from_key((actions_shown ? UI_BoxFlag_Clickable : 0)|
                                                        UI_BoxFlag_DrawText|
                                                        UI_BoxFlag_DrawBackground|
                                                        UI_BoxFlag_DrawHotEffects|
@@ -7466,13 +7469,10 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
               }
               else
               {
-                B32 always = str8_match(rd_setting_from_name(str8_lit("panel_actions")), str8_lit("always"), StringMatchFlag_CaseInsensitive);
-                B32 shown = always || ui_ctx_menu_is_open(panel_menu_key) || panel_tree.focused == panel || contains_2f32(chrome_plan->header_rect, ui_mouse());
-                F32 shown_t = ui_anim(ui_key_from_stringf(panel_menu_key, "shown_t"), (F32)!!shown, .rate = rd_state->menu_animation_rate);
                 F32 inner = floor_f32(dim_2f32(actions_rect).y*0.7f);
                 F32 margin_x = Max(0.f, floor_f32((dim_2f32(actions_rect).x - inner)*0.5f));
                 F32 margin_y = Max(0.f, floor_f32((dim_2f32(actions_rect).y - inner)*0.5f));
-                UI_Rect(actions_rect) UI_Transparency(1.f - shown_t)
+                UI_Rect(actions_rect) UI_Transparency(1.f - actions_shown_t)
                   UI_TextAlignment(UI_TextAlign_Center)
                   UI_TagF(".") UI_TagF("tab") UI_TagF("weak") UI_TagF("implicit")
                   UI_VisualMarginX(margin_x) UI_VisualMarginY(margin_y)

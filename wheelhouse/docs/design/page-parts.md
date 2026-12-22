@@ -26,7 +26,7 @@ the parts grow with the font.
 | Name | What it is for |
 |---|---|
 | `line` | A line of text in a text box |
-| `space_xs` … `space_xl` | Gaps: a menu's inset, a card's padding, between parts, a page's margin, between sections |
+| `space_xs` … `space_l` | Gaps: a menu's inset, a card's padding, between parts, a page's margin |
 | `radius_small` | A row or a quiet button |
 | `radius_card` | Cards, tiles, menus and a prompt's bubble |
 | `radius_pill` | Buttons and chips: past half a box's height it draws a pill |

@@ -6060,7 +6060,7 @@ uishell_rt_composer(UIShell_RichTextState *s, UI_Box *root, F32 bottom, F32 colu
   String8 button = stop_button ? str8_lit("Stop") : str8_lit("Send");
   F32 pad = look.space_s, gap = look.space_s;
   F32 button_w = uishell_button_width(&look, button);
-  WheelhouseComposerPopup *popup = s->popup;
+  WheelhouseComposerPopup *popup = 0;
   UIShell_TextBoxParams params = {
     .id = str8_lit("rich_text"),
     .focus = uishell_card_key(root, str8_lit("rich_text")),
@@ -6070,14 +6070,18 @@ uishell_rt_composer(UIShell_RichTextState *s, UI_Box *root, F32 bottom, F32 colu
     .inactive = s->edit_surface != 0,
     .escape_keeps = running,
     .recall = str8(s->last_prompt, s->last_prompt_size),
-    .has_hint = popup && popup->has_hint,
-    .hint_at = popup ? popup->hint_at : 0,
-    .hint = popup ? uishell_rt_s8(popup->hint) : str8_zero(),
     .take_key = uishell_rt_compose_take_key,
     .edited = uishell_rt_compose_edited,
     .user = s,
   };
   UIShell_TextBoxFrame field = uishell_text_box_keys(&look, &s->compose, &params, scratch);
+  // File results arrive on their own, and the cursor moves without an edit.
+  // A key may have replaced the popup: its hint is read after.
+  uishell_rt_compose_complete(s, 0);
+  popup = s->popup;
+  field.p.has_hint = popup && popup->has_hint;
+  field.p.hint_at = popup ? popup->hint_at : 0;
+  field.p.hint = popup ? uishell_rt_s8(popup->hint) : str8_zero();
   F32 card_h = Max(field.height, look.control_h) + 2*pad;
   Rng2F32 card_rect = r2f32p(column_x, bottom - gap - card_h, column_x + column_w, bottom - gap);
   B32 status = running || s->pending_count || asked;
@@ -6086,7 +6090,6 @@ uishell_rt_composer(UIShell_RichTextState *s, UI_Box *root, F32 bottom, F32 colu
   //- The completion's popup, over the status row, as wide as the card
   // (#701 D5): built first so it draws over the content and takes its
   // presses.
-  popup = s->popup;
   if(popup && popup->kind != WHEELHOUSE_COMPOSER_POPUP_NONE && popup->row_count)
   {
     // A mention's files follow its `@` commands, past a thin rule.
@@ -6133,8 +6136,6 @@ uishell_rt_composer(UIShell_RichTextState *s, UI_Box *root, F32 bottom, F32 colu
                                             button, str8_lit("rich_text_send"), 0);
   }
   if(field.pressed) { uishell_rt_surface_end_edit(s); }
-  // File results arrive on their own, and the cursor moves without an edit.
-  uishell_rt_compose_complete(s, 0);
   B32 send = field.enter || (clicked_button && !stop_button), stop = (field.escape && running) || (clicked_button && stop_button), queue = field.alt;
 
   //- The status row.
