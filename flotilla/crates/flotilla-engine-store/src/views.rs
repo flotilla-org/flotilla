@@ -926,13 +926,17 @@ impl Views {
     }
 
     /// Resolves once the views hold every write `tokens` name: each home's watermark has reached
-    /// the position asked for. Woken as the views move, never on a timer.
+    /// the position asked for, and each subscriber the writes concern has them to
+    /// [`take`](Subscription::take). Woken as the views move, never on a timer.
     pub async fn at_least(&self, tokens: &Tokens) {
         loop {
             let moved = self.inner.reached.notified();
             tokio::pin!(moved);
             moved.as_mut().enable();
             if tokens.reached(|home| self.partition(home).map_or(0, |partition| partition.watermark())) {
+                // A partition found placed may be one a publish has not yet told its subscribers
+                // of: wait out that publish, as `Counted::current` does (#5187).
+                drop(self.inner.subscribers.lock().unwrap_or_else(PoisonError::into_inner));
                 return;
             }
             moved.await;
