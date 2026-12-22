@@ -1218,6 +1218,10 @@ pub(crate) fn format_convoy_explanation_human(explanation: &flotilla_protocol::C
         }
     }
 
+    for request in &explanation.unfollowed_change_requests {
+        let _ = writeln!(output, "  - {} is open on {} and NOT FOLLOWED: {}", request.name, request.branch, request.reason);
+    }
+
     output.push_str("\nArmed subscriptions:\n");
     if explanation.subscriptions.is_empty() {
         output.push_str("  (none recorded on this host)\n");
