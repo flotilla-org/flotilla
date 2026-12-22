@@ -113,12 +113,16 @@ pub const RETIRED_RESOURCE_KINDS: &[RetiredResourceKind] = &[
 
 /// The retired kind `kind` names, by its kind, plural or an alias, ignoring case.
 pub fn retired_resource_kind(kind: &str) -> Option<&'static RetiredResourceKind> {
-    let normalized = kind.trim();
-    RETIRED_RESOURCE_KINDS.iter().find(|entry| {
-        normalized.eq_ignore_ascii_case(entry.kind)
-            || normalized.eq_ignore_ascii_case(entry.plural)
-            || entry.aliases.iter().any(|alias| normalized.eq_ignore_ascii_case(alias))
-    })
+    RETIRED_RESOURCE_KINDS.iter().find(|entry| names_kind(kind, entry.kind, entry.plural, entry.aliases))
+}
+
+/// Whether `requested` names the kind `kind`, by its kind, plural or an alias, ignoring case and
+/// surrounding space.
+fn names_kind(requested: &str, kind: &str, plural: &str, aliases: &[&str]) -> bool {
+    let requested = requested.trim();
+    requested.eq_ignore_ascii_case(kind)
+        || requested.eq_ignore_ascii_case(plural)
+        || aliases.iter().any(|alias| requested.eq_ignore_ascii_case(alias))
 }
 
 const fn kind<T: Resource>(resource: RegisteredResource, aliases: &'static [&'static str]) -> RegisteredResourceKind {
@@ -399,14 +403,9 @@ pub fn canonical_resource_kind(kind: &str) -> Result<&'static str, ResourceError
 }
 
 fn lookup_resource_kind(kind: &str) -> Result<&'static RegisteredResourceKind, ResourceError> {
-    let normalized = kind.trim();
     REGISTERED_RESOURCE_KINDS
         .iter()
-        .find(|entry| {
-            normalized.eq_ignore_ascii_case(entry.kind)
-                || normalized.eq_ignore_ascii_case(entry.plural)
-                || entry.aliases.iter().any(|alias| normalized.eq_ignore_ascii_case(alias))
-        })
+        .find(|entry| names_kind(kind, entry.kind, entry.plural, entry.aliases))
         .ok_or_else(|| unknown_kind(kind))
 }
 
