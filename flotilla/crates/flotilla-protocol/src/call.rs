@@ -1,7 +1,7 @@
 //! The call one host makes of another's front door: run a command at its home, streaming its
 //! progress until it finishes. Closing the stream cancels the command there.
 
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -37,5 +37,17 @@ pub enum CallEvent {
     },
     Finished {
         result: CommandValue,
+        /// The position the command's commits moved each home to (#5113): a calling host that
+        /// follows those homes holds what the command wrote once its copies reach them. Empty when
+        /// it wrote nothing, and from a home whose build does not say.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        written: BTreeMap<String, u64>,
     },
+}
+
+impl CallEvent {
+    /// A command's outcome, with nothing it wrote named.
+    pub fn finished(result: CommandValue) -> Self {
+        Self::Finished { result, written: BTreeMap::new() }
+    }
 }

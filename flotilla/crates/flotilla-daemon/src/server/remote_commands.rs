@@ -16,6 +16,8 @@ use flotilla_protocol::{
     Command, CommandAction, CommandCaller, CommandValue, DaemonEvent, DispatcherError, DispatcherErrorClass, NodeId, RanAt, RepoIdentity,
     RepoSelector,
 };
+use flotilla_resources::reached::Reached;
+use flotilla_schema::Tokens;
 use flotilla_store::off_frame;
 use tokio::sync::{broadcast::error::RecvError, mpsc};
 use tracing::{info, Instrument};
@@ -267,7 +269,7 @@ impl RemoteCommandRouter {
         progress: &mut (dyn FnMut(CallEvent) + Send),
     ) -> Result<CommandValue, NotRun> {
         if route.target.reason != TargetReason::Admission {
-            return self.call(route, command, caller, progress).await;
+            return self.call(route, command, caller, progress).await.map(|(value, _)| value);
         }
         let deadline = tokio::time::Instant::now() + START_HOME_WAIT;
         loop {
@@ -305,26 +307,26 @@ impl RemoteCommandRouter {
                         }
                     }
                 }
-                outcome => return outcome,
+                outcome => return outcome.map(|(value, _)| value),
             }
         }
     }
 
-    /// Calls `route`'s home to run `command` for `caller`: its outcome, or why the home gave none,
-    /// as the route's target names it.
+    /// Calls `route`'s home to run `command` for `caller`: its outcome with the position its commits
+    /// moved each home to, or why the home gave none, as the route's target names it.
     async fn call(
         &self,
         route: &Route,
         command: Command,
         caller: Option<CommandCaller>,
         progress: &mut (dyn FnMut(CallEvent) + Send),
-    ) -> Result<CommandValue, NotRun> {
+    ) -> Result<(CommandValue, Tokens), NotRun> {
         let calls = self.daemon.owner_calls().map_err(NotRun::Unreached)?;
         // A command about a record is refused as unreached by the record's host, which names it.
         let about_record = command.about_record().is_some();
         let call = CommandCall { command, on_behalf_of: caller };
         match calls.call(route.home.as_str(), call, progress).await {
-            Called::Answered(value) => Ok(*value),
+            Called::Answered(value, written) => Ok((*value, written)),
             Called::Refused(message) => Err(NotRun::Refused(message)),
             Called::Incompatible(reason) | Called::Lost(reason) => Err(NotRun::Unreached(reason)),
             Called::Unreachable(reason) if about_record => Err(NotRun::Unsent(reason)),
@@ -355,7 +357,7 @@ impl RemoteCommandRouter {
         if route.home == *self.daemon.node_id() {
             return off_frame(|| self.daemon.execute_query(command, session_id)).await;
         }
-        off_frame(|| async { self.call(&route, command, None, &mut |_| {}).await.map_err(String::from) }).await
+        off_frame(|| async { self.call(&route, command, None, &mut |_| {}).await.map(|(value, _)| value).map_err(String::from) }).await
     }
 
     /// Runs `command` here for a call, streaming its progress until its outcome. A command whose
@@ -370,7 +372,7 @@ impl RemoteCommandRouter {
         let (events, receiver) = mpsc::channel(64);
         if let CommandAction::QueryBlob { digest } = &command.action {
             let result = self.held_blob(digest).await;
-            let _ = events.send(CallEvent::Finished { result }).await;
+            let _ = events.send(CallEvent::finished(result)).await;
             return Ok(receiver);
         }
         if command.action.is_query() {
@@ -382,7 +384,7 @@ impl RemoteCommandRouter {
                         .execute_query(command, uuid::Uuid::nil())
                         .await
                         .unwrap_or_else(|message| CommandValue::Error { message });
-                    let _ = events.send(CallEvent::Finished { result }).await;
+                    let _ = events.send(CallEvent::finished(result)).await;
                 }
                 .in_current_span(),
             );
@@ -390,7 +392,10 @@ impl RemoteCommandRouter {
         }
         let finished = self.daemon.capture_completion();
         let mut progress = self.daemon.subscribe();
-        let command_id = self.daemon.execute_for_caller_typed(command, Some(caller)).await?;
+        // What the command commits, here or in the work it spawns, is named in its outcome, so
+        // the calling host can hold it before it answers its own caller (#5113).
+        let written = flotilla_schema::reads::Written::new();
+        let command_id = written.collecting(self.daemon.execute_for_caller_typed(command, Some(caller))).await?;
         let daemon = Arc::clone(&self.daemon);
         tokio::spawn(
             async move {
@@ -419,10 +424,10 @@ impl RemoteCommandRouter {
                             }
                         },
                         event = &mut finished => match event {
-                            Some(DaemonEvent::CommandFinished { result, .. }) => CallEvent::Finished { result },
-                            _ => CallEvent::Finished {
-                                result: CommandValue::Error { message: "the daemon stopped before the command finished".into() },
-                            },
+                            Some(DaemonEvent::CommandFinished { result, .. }) => {
+                                CallEvent::Finished { result, written: written.tokens().iter().map(|token| (token.home, token.position)).collect() }
+                            }
+                            _ => CallEvent::finished(CommandValue::Error { message: "the daemon stopped before the command finished".into() }),
                         },
                     };
                     let last = matches!(event, CallEvent::Finished { .. });
@@ -454,7 +459,9 @@ impl RemoteCommandRouter {
     }
 
     /// Runs `command` for `caller` at its home, here or through that home's front door, and awaits
-    /// its outcome. `Err` is why it came to no outcome.
+    /// its outcome. Run elsewhere, it answers once this host holds what it wrote there, so the
+    /// caller's next call here reads it: a convoy a crew away from its home just started is held
+    /// where the crew calls next (#5113). `Err` is why it came to no outcome.
     pub(super) async fn run_at_home(&self, mut command: Command, caller: CommandCaller) -> Result<CommandValue, String> {
         let route = match self.route(&mut command).await {
             Ok(route) => route,
@@ -463,7 +470,9 @@ impl RemoteCommandRouter {
         if route.home == *self.daemon.node_id() {
             return self.run_here(command, caller).await;
         }
-        self.call(&route, command, Some(caller), &mut |_| {}).await.map_err(String::from)
+        let (value, written) = self.call(&route, command, Some(caller), &mut |_| {}).await.map_err(String::from)?;
+        held(self.daemon.reached().as_ref(), route.home.as_str(), written).await;
+        Ok(value)
     }
 
     /// Runs `command` here for `caller` and awaits its outcome. A command whose home is elsewhere
@@ -540,7 +549,7 @@ impl crate::blobs::BlobPeers for LinkedHomes {
             let action = CommandAction::QueryBlob { digest: digest.as_str().to_owned() };
             let call = CommandCall { command: Command::builder().action(action).build(), on_behalf_of: None };
             match calls.call(home.as_str(), call, &mut |_| {}).await {
-                Called::Answered(value) => match *value {
+                Called::Answered(value, _) => match *value {
                     CommandValue::Blob { content: Some(content) } => {
                         let bytes = base64::engine::general_purpose::STANDARD.decode(content).map_err(|error| error.to_string())?;
                         return Ok(Some(bytes));
@@ -557,5 +566,23 @@ impl crate::blobs::BlobPeers for LinkedHomes {
             Some(failure) => Err(failure),
             None => Ok(None),
         }
+    }
+}
+
+/// How long a forwarded command's answer waits for this host's copies to hold what it wrote: a
+/// followed home whose log stops arriving answers without them past this, rather than holding
+/// the caller for good.
+const HELD_BOUND: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Resolves once this host's reads hold every write `written` names at a home they hold (#5113).
+/// A home this host does not follow is not waited for, and copies that do not arrive within
+/// [`HELD_BOUND`] are not either.
+async fn held(reached: &dyn Reached, home: &str, written: Tokens) {
+    let tokens: Tokens = written.iter().filter(|token| reached.holds(&token.home)).collect();
+    if tokens.is_empty() {
+        return;
+    }
+    if tokio::time::timeout(HELD_BOUND, reached.at_least(&tokens)).await.is_err() {
+        tracing::warn!(%home, ?tokens, "answering a forwarded command before this host holds what it wrote at its home");
     }
 }

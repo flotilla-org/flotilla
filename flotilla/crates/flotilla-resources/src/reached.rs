@@ -9,4 +9,8 @@ pub trait Reached: Send + Sync {
     /// Resolves once every write `tokens` name is held here. Woken by what moves the views, never
     /// on a timer.
     async fn at_least(&self, tokens: &Tokens);
+
+    /// Whether reads here hold any of `home`'s writes: this home's own, or a home this host
+    /// follows. [`Self::at_least`] a home that is not held never resolves.
+    fn holds(&self, home: &str) -> bool;
 }

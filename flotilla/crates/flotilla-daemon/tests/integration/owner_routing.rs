@@ -158,7 +158,7 @@ async fn a_call_streams_the_commands_progress_before_its_outcome() {
     let (here, there, _peering, convoy) = convoy_homed_at_the_other(true).await;
     let call = CommandCall { command: Command::builder().action(reconcile_now(&convoy)).build(), on_behalf_of: None };
     let (called, progress) = here.call_home(&there.home(), call).await;
-    let Called::Answered(answer) = &called else { panic!("answered by the home: {called:?}") };
+    let Called::Answered(answer, _) = &called else { panic!("answered by the home: {called:?}") };
     assert!(matches!(&**answer, CommandValue::ResourceReconciled { name, .. } if *name == convoy), "{answer:?}");
     assert!(matches!(progress.first(), Some(CallEvent::Started { .. })), "{progress:?}");
 }
@@ -173,7 +173,7 @@ async fn a_hosts_call_runs_as_the_person_it_acts_for() {
         on_behalf_of: Some(CommandCaller { principal_ref: alice.clone(), process: None, crew: None, host: None, via: None }),
     };
     let (called, _) = here.call_home(&there.home(), call).await;
-    assert!(matches!(&called, Called::Answered(answer) if matches!(**answer, CommandValue::ConvoyStarted { .. })), "{called:?}");
+    assert!(matches!(&called, Called::Answered(answer, _) if matches!(**answer, CommandValue::ConvoyStarted { .. })), "{called:?}");
     let started = there.wait("alice's convoy", |convoy: &ResourceObject<Convoy>| convoy.spec.role == "for-alice").await;
     assert_eq!(started.spec.dispatching_principal_ref, alice);
 }
@@ -429,7 +429,7 @@ async fn a_verb_called_where_its_subject_is_not_homed_is_refused_naming_its_home
     let action = CommandAction::InvokeVerb { namespace: NAMESPACE.into(), verb: "convoy.abandon".into(), invocation };
     let call = CommandCall { command: Command::builder().action(action).build(), on_behalf_of: None };
     let (called, _) = there.call_home(&here.home(), call).await;
-    let Called::Answered(answer) = &called else { panic!("answered by the host called: {called:?}") };
+    let Called::Answered(answer, _) = &called else { panic!("answered by the host called: {called:?}") };
     let CommandValue::VerbInvoked { invoked } = &**answer else { panic!("the verb's outcomes: {answer:?}") };
     let [outcome] = invoked.outcomes.as_slice() else { panic!("one outcome: {invoked:?}") };
     assert_eq!((outcome.subject.as_str(), outcome.status), (subject.as_str(), Status::Refused));

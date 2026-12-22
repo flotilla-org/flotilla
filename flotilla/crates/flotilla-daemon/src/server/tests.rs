@@ -2544,6 +2544,8 @@ async fn a_crew_reaches_what_its_seat_started_to_any_depth() {
     let sibling = admit("sibling", "project-a", Some(seat(&own, "reviewer"))).await;
     let cousin = admit("cousin", "project-a", Some(seat(&parent, "coder"))).await;
     let foreign = admit("foreign", "project-b", Some(seat(&own, "coder"))).await;
+    // Started from a convoy this host holds no copy of: who started it is not known here.
+    let orphan = admit("orphan", "project-a", Some(seat("convoy-unheld#1", "coder"))).await;
     let crew = flotilla_protocol::CallerCrew {
         namespace: "flotilla".into(),
         convoy: own.clone(),
@@ -2570,6 +2572,9 @@ async fn a_crew_reaches_what_its_seat_started_to_any_depth() {
     assert!(crew_may(&daemon, &crew, &start, &Address::project("project-a").unwrap()).await.is_ok());
     assert_eq!(crew_may(&daemon, &crew, &start, &Address::project("project-b").unwrap()).await.unwrap_err(), "not this crew's project");
     assert_eq!(crew_may(&daemon, &crew, &abandon, &convoy_subject("missing")).await.unwrap_err(), "no such convoy held here");
+    // Not known yet is not "not started by this crew" (#5113).
+    let refused = crew_may(&daemon, &crew, &abandon, &convoy_subject(&orphan)).await.unwrap_err();
+    assert_eq!(refused, "a convoy it was started from is not held here");
     // A crew whose own convoy this host holds no copy of is told so, not that the project is
     // another's (#5078).
     let unheld = flotilla_protocol::CallerCrew { convoy: "unheld".into(), ..crew.clone() };
