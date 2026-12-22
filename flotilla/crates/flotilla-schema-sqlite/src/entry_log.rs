@@ -104,6 +104,9 @@ const ENTRY_HISTORY: &str = "SELECT position, what, body FROM entry \
 const ENTRY_ABOUT: &str = "SELECT log, position, what, body FROM entry WHERE about = ?1 ORDER BY log, position LIMIT ?2";
 const ENTRY_RECORD_POSITIONS: &str = "SELECT max(position) FROM entry WHERE log = ?1 AND kind = ?2 AND name = ?3";
 const ENTRY_RECORD_DELETE: &str = "DELETE FROM entry WHERE log = ?1 AND kind = ?2 AND name = ?3";
+const ENTRY_RECORD_DELETE_THROUGH: &str = "DELETE FROM entry WHERE log = ?1 AND kind = ?2 AND name = ?3 AND position <= ?4";
+const ENTRY_EXPUNGES_THROUGH: &str =
+    "SELECT kind, name, position FROM entry WHERE log = ?1 AND what = 'expunge' AND position <= ?2 ORDER BY position";
 const ENTRY_LAST: &str = "SELECT max(position) FROM entry WHERE log = ?1";
 const DOCUMENT_INSERT: &str = "INSERT INTO document (hash, bytes) VALUES (?1, ?2) ON CONFLICT (hash) DO NOTHING";
 const DOCUMENT_GET: &str = "SELECT bytes FROM document WHERE hash = ?1";
@@ -116,6 +119,7 @@ const SNAPSHOT_INSERT: &str = "INSERT INTO snapshot (log, position, saved_at, pa
 const SNAPSHOT_LIST: &str = "SELECT position, saved_at, parts FROM snapshot WHERE log = ?1 ORDER BY position DESC";
 const SNAPSHOT_GET: &str = "SELECT saved_at, parts FROM snapshot WHERE log = ?1 AND position = ?2";
 const SNAPSHOT_LAST: &str = "SELECT max(position) FROM snapshot WHERE log = ?1";
+const SNAPSHOT_FIRST: &str = "SELECT min(position) FROM snapshot WHERE log = ?1";
 const SNAPSHOT_DELETE: &str = "DELETE FROM snapshot WHERE log = ?1 AND position = ?2";
 const SNAPSHOT_PART_INSERT: &str = "INSERT INTO snapshot_part (log, position, part, kind, digest, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
 const SNAPSHOT_PART_LIST: &str = "SELECT part, kind, digest, body FROM snapshot_part WHERE log = ?1 AND position = ?2 ORDER BY part";
@@ -198,6 +202,7 @@ enum Job {
     Snapshot { log: String, position: u64, saved_at: Timestamp, parts: Vec<SnapshotPart>, reply: Reply<SnapshotInfo> },
     Retain { log: String, keep: usize, reply: Reply<()> },
     RemoveRecord { log: String, kind: String, name: String, reply: Reply<usize> },
+    RemoveExpunged { log: String, reply: Reply<usize> },
     Hear { log: String, at: Timestamp, reply: Reply<()> },
     Collect { hashes: Vec<Hash>, reply: Reply<usize> },
 }
@@ -597,6 +602,11 @@ impl EntryLog for SqliteLog {
         self.send(|reply| Job::RemoveRecord { log, kind, name, reply })
     }
 
+    fn remove_expunged(&self, log: &str) -> Result<usize, LogError> {
+        let log = log.to_owned();
+        self.send(|reply| Job::RemoveExpunged { log, reply })
+    }
+
     fn hear(&self, log: &str, at: Timestamp) -> Result<(), LogError> {
         let log = log.to_owned();
         self.send(|reply| Job::Hear { log, at, reply })
@@ -784,6 +794,7 @@ impl Writer {
             }
             Job::Retain { log, keep, reply } => Answer::Unit(reply, done(self.retain(metas, &log, keep))),
             Job::RemoveRecord { log, kind, name, reply } => Answer::Count(reply, done(self.remove_record(metas, &log, &kind, &name))),
+            Job::RemoveExpunged { log, reply } => Answer::Count(reply, done(self.remove_expunged(metas, &log))),
             Job::Hear { log, at, reply } => Answer::Unit(reply, done(self.hear(metas, &log, at))),
             Job::Collect { hashes, reply } => Answer::Count(reply, done(self.collect(&hashes))),
         }
@@ -870,25 +881,65 @@ impl Writer {
         let Some(meta) = metas.get(log).copied() else { return Ok(()) };
         let positions: Vec<i64> =
             self.conn.prepare_cached(SNAPSHOT_LIST)?.query_map([meta.id], |row| row.get(0))?.collect::<Result<_, _>>()?;
+        // Once entries are removed the log can start only from a snapshot: the newest stays.
+        let keep = if meta.floor > 0 { keep.max(1) } else { keep };
         for position in positions.into_iter().skip(keep) {
             self.conn.prepare_cached(SNAPSHOT_DELETE)?.execute(params![meta.id, position])?;
         }
         Ok(())
     }
 
+    /// The position of `log`'s oldest kept snapshot, if it keeps one.
+    fn oldest_snapshot(&self, id: i64) -> Done<Option<u64>> {
+        let oldest: Option<i64> = self.conn.prepare_cached(SNAPSHOT_FIRST)?.query_row([id], |row| row.get(0))?;
+        Ok(oldest.map(to_u64))
+    }
+
+    /// Raises `log`'s floor past `highest`, a removed entry's position. Entries below the floor may
+    /// be gone: a reader resuming below it needs a full copy, and the next position never falls
+    /// back onto a removed one. Removal waits for every kept snapshot, so the floor never passes the
+    /// oldest of them.
+    fn raise_floor(&mut self, metas: &mut BTreeMap<String, Meta>, log: &str, mut meta: Meta, highest: u64) -> Done<()> {
+        let floor = highest + 1;
+        self.conn.prepare_cached(LOG_FLOOR)?.execute(params![meta.id, to_i64(floor)?])?;
+        meta.floor = meta.floor.max(floor);
+        meta.next = meta.next.max(floor);
+        metas.insert(log.to_owned(), meta);
+        Ok(())
+    }
+
     fn remove_record(&mut self, metas: &mut BTreeMap<String, Meta>, log: &str, kind: &str, name: &str) -> Done<usize> {
-        let Some(mut meta) = metas.get(log).copied() else { return Ok(0) };
+        let Some(meta) = metas.get(log).copied() else { return Ok(0) };
         let highest: Option<i64> =
             self.conn.prepare_cached(ENTRY_RECORD_POSITIONS)?.query_row(params![meta.id, kind, name], |row| row.get(0))?;
+        let Some(highest) = highest.map(to_u64) else { return Ok(0) };
+        // Held back until every kept snapshot is past the record's last entry: a start from an
+        // older one would apply the entries after it without the record's, its expunge among them.
+        if !self.oldest_snapshot(meta.id)?.is_some_and(|oldest| oldest >= highest) {
+            return Ok(0);
+        }
         let removed = self.conn.prepare_cached(ENTRY_RECORD_DELETE)?.execute(params![meta.id, kind, name])?;
+        self.raise_floor(metas, log, meta, highest)?;
+        Ok(removed)
+    }
+
+    fn remove_expunged(&mut self, metas: &mut BTreeMap<String, Meta>, log: &str) -> Done<usize> {
+        let Some(meta) = metas.get(log).copied() else { return Ok(0) };
+        let Some(oldest) = self.oldest_snapshot(meta.id)? else { return Ok(0) };
+        let expunges: Vec<(String, String, i64)> = self
+            .conn
+            .prepare_cached(ENTRY_EXPUNGES_THROUGH)?
+            .query_map(params![meta.id, to_i64(oldest)?], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<Result<_, _>>()?;
+        let mut removed = 0;
+        let mut highest = None;
+        for (kind, name, position) in expunges {
+            // The record's entries through its expunge: a later record of the same name keeps its own.
+            removed += self.conn.prepare_cached(ENTRY_RECORD_DELETE_THROUGH)?.execute(params![meta.id, kind, name, position])?;
+            highest = Some(to_u64(position));
+        }
         if let Some(highest) = highest {
-            // Entries below the floor may be gone: a reader resuming below it needs a full copy, and
-            // the next position never falls back onto a removed one.
-            let floor = to_u64(highest) + 1;
-            self.conn.prepare_cached(LOG_FLOOR)?.execute(params![meta.id, to_i64(floor)?])?;
-            meta.floor = meta.floor.max(floor);
-            meta.next = meta.next.max(floor);
-            metas.insert(log.to_owned(), meta);
+            self.raise_floor(metas, log, meta, highest)?;
         }
         Ok(removed)
     }
@@ -910,7 +961,9 @@ fn answer_of(job: Job, error: Result<(), LogError>) -> Answer {
         Job::Append { reply, .. } => Answer::U64(reply, Err(error)),
         Job::Snapshot { reply, .. } => Answer::Info(reply, Err(error)),
         Job::Retain { reply, .. } | Job::Hear { reply, .. } => Answer::Unit(reply, Err(again())),
-        Job::RemoveRecord { reply, .. } | Job::Collect { reply, .. } => Answer::Count(reply, Err(again())),
+        Job::RemoveRecord { reply, .. } | Job::RemoveExpunged { reply, .. } | Job::Collect { reply, .. } => {
+            Answer::Count(reply, Err(again()))
+        }
     }
 }
 

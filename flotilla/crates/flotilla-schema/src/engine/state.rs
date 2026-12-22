@@ -81,6 +81,10 @@ pub trait EngineState: Send {
     /// documents stay on disk.
     fn needs_documents(&self) -> bool;
 
+    /// Whether this build knows the kind `kind` (a kind's code): an entry of a kind it does not
+    /// know moves the log's position and nothing else.
+    fn knows(&self, kind: &str) -> bool;
+
     /// Applies `entry`, the next of its log. An event comes with `change`, the change it belongs
     /// to. An entry of a kind this build does not know moves the log's position and nothing else.
     fn apply(&mut self, entry: &Entry, change: Option<&ChangeHeader>) -> Result<(), StateError>;
@@ -115,6 +119,9 @@ pub trait EngineState: Send {
 impl<S: EngineState + ?Sized> EngineState for Box<S> {
     fn needs_documents(&self) -> bool {
         (**self).needs_documents()
+    }
+    fn knows(&self, kind: &str) -> bool {
+        (**self).knows(kind)
     }
     fn apply(&mut self, entry: &Entry, change: Option<&ChangeHeader>) -> Result<(), StateError> {
         (**self).apply(entry, change)
