@@ -452,6 +452,7 @@ kind: FulfilmentKind
 spec:
   host_ref: ""
   pool: cleat
+  cost_class: owned_idle
   realisation: drydock
   drydock: { scope: "drydock:lab", name: "drydock/api" }
   provider: feta-docker
