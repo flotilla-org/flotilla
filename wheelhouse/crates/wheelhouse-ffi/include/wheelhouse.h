@@ -3393,6 +3393,13 @@ void wheelhouse_snapshot_release(WheelhouseSnapshot *s);
 
 void wheelhouse_effects_release(WheelhouseEffects *e);
 
+// Keep a workspace open: when a close or a removal leaves none open, its
+// receipt also opens `spare` (OPEN_WORKSPACE), a new subjectless workspace
+// in the default group. Once used, none is opened until another is set.
+uint32_t wheelhouse_set_spare_workspace(WheelhouseCore *h,
+                                        WheelhouseWorkspaceId spare,
+                                        char **error_out);
+
 // The thread's state documents, unknown keys included; none for markdown.
 // Free them with wheelhouse_agent_documents_free.
 WheelhouseAgentDocuments *wheelhouse_rich_text_conversation_documents(WheelhouseRichText *h,

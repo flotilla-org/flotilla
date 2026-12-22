@@ -11,8 +11,6 @@
 // one shown after. Selection and the Visible Workspace stay native.
 
 internal UIShell_SidebarState *uishell_sidebar_init(RD_WindowState *ws);
-// Set when a SHOW_WORKSPACE effect is carried out.
-global B32 uishell_workspace_shown;
 // The last lifecycle intent's receipt, for the Automation Endpoint: its
 // request when accepted, else the core's reason, which lasts until the next.
 global U64 uishell_workspace_lifecycle_request;
@@ -43,6 +41,10 @@ uishell_workspace_lifecycle_apply(CFG_Node *window, WheelhouseIntent *intent)
   UIShell_ControlledSplit split = uishell_root_controlled_split_from_window(scratch.arena, window);
   uishell_sidebar_observe(state, &split);
   char *error = 0;
+  // A close or removal that leaves no workspace open opens a fresh one in
+  // the same receipt (the core's rule); the host makes its ID.
+  if(intent->kind == WHEELHOUSE_INTENT_CLOSE_WORKSPACE || intent->kind == WHEELHOUSE_INTENT_REMOVE_ENDED)
+  { wheelhouse_set_spare_workspace(state->core, uishell_sidebar_workspace(uishell_workspace_id_make()), 0); }
   B32 accepted = wheelhouse_apply_intent(state->core, intent, &uishell_workspace_lifecycle_request, &error) == WHEELHOUSE_INTENT_ACCEPTED;
   // A refusal (a workspace not open, say) is no error to show, but the
   // endpoint answers with it.
@@ -96,9 +98,8 @@ uishell_new_workspace(CFG_Node *window)
 }
 
 // Closes an open workspace: keeps it when `keep` and the core says it may
-// (its subject hasn't ended), else destroys it, and shows the next. Until a
-// permanent home workspace exists, the last close leaves a fresh subjectless
-// workspace rather than an empty Workspace Region.
+// (its subject hasn't ended), else destroys it, and shows the next, or, for
+// the last, a fresh one the core opens.
 internal B32
 uishell_workspace_close(CFG_Node *window, UIShell_WorkspaceId id, B32 keep)
 {
@@ -110,19 +111,13 @@ uishell_workspace_close(CFG_Node *window, UIShell_WorkspaceId id, B32 keep)
   CFG_Node *owner = uishell_workspace_node_from_id(window, id);
   if(state && state->core && owner != &cfg_nil_node) { uishell_store_register(state, owner); }
   WheelhouseIntent intent = {.kind = WHEELHOUSE_INTENT_CLOSE_WORKSPACE, .workspace_id = workspace, .keep = keep != 0};
-  uishell_workspace_shown = 0;
-  B32 closed = uishell_workspace_lifecycle_apply(window, &intent);
-  // No workspace shown after: it was the last open. The receipt stays the
-  // close's.
-  U64 request = uishell_workspace_lifecycle_request;
-  if(closed && !uishell_workspace_shown) { uishell_new_workspace(window); }
-  uishell_workspace_lifecycle_request = request;
-  return closed;
+  return uishell_workspace_lifecycle_apply(window, &intent);
 }
 
 // Removes an ended row (WHEELHOUSE_CLOSE_REMOVE): destroys the workspaces on
 // its path, open or kept (a convoy's include its vessels'), so nothing keeps
-// it. Removing the last open one leaves a fresh workspace, as a close does.
+// it. Removing the last open one leaves a fresh workspace, as a close does
+// (the core's).
 internal B32
 uishell_workspace_remove_ended(CFG_Node *window, WheelhouseEntity entity)
 {
@@ -132,12 +127,6 @@ uishell_workspace_remove_ended(CFG_Node *window, WheelhouseEntity entity)
   WheelhouseIntent intent = {.kind = WHEELHOUSE_INTENT_REMOVE_ENDED, .entity = uishell_sidebar_card_entity_copy(scratch.arena, entity)};
   B32 removed = uishell_workspace_lifecycle_apply(window, &intent);
   scratch_end(scratch);
-  B32 open = cfg_node_child_from_string(window, str8_lit("workspace_id")) != &cfg_nil_node;
-  for(CFG_Node *c = window->first; c != &cfg_nil_node && !open; c = c->next)
-  { open = str8_match(c->string, str8_lit("workspace"), 0); }
-  U64 request = uishell_workspace_lifecycle_request;
-  if(removed && !open) { uishell_new_workspace(window); }
-  uishell_workspace_lifecycle_request = request;
   return removed;
 }
 
@@ -212,7 +201,6 @@ uishell_workspace_show(CFG_Node *window, UIShell_WorkspaceId id)
   CFG_Node *workspace = uishell_workspace_node_from_id(window, id);
   RD_WindowState *ws = rd_window_state_from_cfg(window);
   if(workspace == &cfg_nil_node || ws == &rd_nil_window_state) { return; }
-  uishell_workspace_shown = 1;
   ws->root_controlled_split_initialized = 1;
   ws->root_controlled_split_selected_workspace_id = workspace->id;
   ws->window_layout_reset = 1;

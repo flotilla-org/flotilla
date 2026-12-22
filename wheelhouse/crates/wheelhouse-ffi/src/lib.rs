@@ -1420,3 +1420,19 @@ pub unsafe extern "C" fn wheelhouse_effects_release(e: *mut WheelhouseEffects) {
 
 #[cfg(test)]
 mod tests;
+
+/// Keep a workspace open: when a close or a removal leaves none open, its
+/// receipt also opens `spare` (OPEN_WORKSPACE), a new subjectless workspace
+/// in the default group. Once used, none is opened until another is set.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_set_spare_workspace(
+    h: *mut WheelhouseCore,
+    spare: WorkspaceIdView,
+    error_out: *mut *mut c_char,
+) -> u32 {
+    run(h, error_out, |h| {
+        h.sidebar.set_spare_workspace(Some(spare.into()));
+        Ok(())
+    })
+    .is_some() as u32
+}

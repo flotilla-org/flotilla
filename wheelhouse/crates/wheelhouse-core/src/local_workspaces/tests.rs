@@ -74,7 +74,11 @@ fn an_open_local_workspace_is_published_in_its_home() {
     accept(&mut sidebar, Intent::SetWorkspaceHome { workspace, edit: HomeEdit::Group("builds".into()) });
     accept(&mut sidebar, Intent::EditLocals(Edit::DeleteGroup { group: "builds".into() }));
     let two = facts(&sidebar, 2);
-    assert_eq!((group(&two).as_deref(), text(&two, "flotilla.project")), (Some(DEFAULT_ID), None), "its group gone, it lives in the default");
+    assert_eq!(
+        (group(&two).as_deref(), text(&two, "flotilla.project")),
+        (Some(DEFAULT_ID), None),
+        "its group gone, it lives in the default"
+    );
 }
 
 // Reordering the tabs reorders the published workspaces; renaming one

@@ -22,12 +22,12 @@ use crate::{
     lifecycle::{self, Closed, EffectiveHome, Groups, Home, HomeEdit, Life},
     local_workspaces::{self, Published, Publisher},
     locals::{Edit, Locals},
-    row_drop::{self, RowPlace},
     managed::{ManagedContent, SlotPlan, SlotSource},
     metadata::EntityId,
     presentation::{system, PlacementNode, PresentationState, SurfaceSnapshot, UNPLACED_WORKSPACES_SECTION},
     profile,
     records::{recordable, DashboardRecord, DashboardState, RecordName, SubjectRecord},
+    row_drop::{self, RowPlace},
     sidebar_arrangement::{self, Declared, LocalSection, Report, SidebarArrangement, SidebarDoc, SidebarView},
     slots::{ArrangementCommit, ArrangementDoc, ArrangementView, Baseline, OverlayView, Resolve, SlotInfo, USER_PREFIX},
     state::{ControllerState, ControllerTab, EntityActivation, LevelOffers, RevisionEvaluation},
@@ -452,6 +452,9 @@ pub struct Sidebar {
     publisher: Option<Publisher>,
     /// When the observed tabs last changed.
     tabs_generation: u64,
+    /// The Workspace ID the next close leaving none open opens
+    /// ([`set_spare_workspace`](Self::set_spare_workspace)).
+    spare_workspace: Option<WorkspaceId>,
     /// When a workspace was last registered or forgotten, for
     /// [`record_names_generation`](Self::record_names_generation).
     records_changed: u64,
@@ -1368,6 +1371,34 @@ impl Sidebar {
         self.publisher = Some(Publisher { provider: provider.to_owned(), ..Default::default() });
         self.publish_workspaces();
         Ok(())
+    }
+
+    /// Keep a workspace open: when a close or a removal leaves none open,
+    /// the same receipt opens `spare` as a new subjectless workspace in the
+    /// default group. The host supplies the ID, as it does every Workspace
+    /// ID; once used, none is opened until the host sets another.
+    pub fn set_spare_workspace(&mut self, spare: Option<WorkspaceId>) {
+        self.spare_workspace = spare;
+    }
+
+    /// `effects` (a close's or a removal's), and then, if they leave no
+    /// workspace open, the spare's opening. The close stands whatever the
+    /// spare does: one the host already used opens nothing.
+    fn keep_one_open(&mut self, mut effects: Vec<HostEffect>) -> Vec<HostEffect> {
+        let closed = effects
+            .iter()
+            .filter_map(|effect| match effect {
+                HostEffect::CloseWorkspace { workspace, .. } => Some(*workspace),
+                _ => None,
+            })
+            .collect::<BTreeSet<_>>();
+        if self.state.workspaces().iter().any(|tab| !closed.contains(&tab.tab_id)) {
+            return effects;
+        }
+        if let Some(opened) = self.spare_workspace.take().and_then(|spare| self.new_workspace(spare, None, Home::default()).ok()) {
+            effects.extend(opened);
+        }
+        effects
     }
 
     fn publish_workspaces(&mut self) {
@@ -2570,13 +2601,19 @@ impl Sidebar {
                 Ok(vec![])
             }
             Intent::NewWorkspace { workspace, name, home } => self.new_workspace(workspace, name, home),
-            Intent::CloseWorkspace { workspace, keep } => self.close_workspace(workspace, keep),
+            Intent::CloseWorkspace { workspace, keep } => {
+                let effects = self.close_workspace(workspace, keep)?;
+                Ok(self.keep_one_open(effects))
+            }
             Intent::SetWorkspaceHome { workspace, edit } => self.set_workspace_home(workspace, edit),
             Intent::RenameWorkspace { workspace, name } => self.rename_workspace(workspace, name.filter(|name| !name.is_empty())),
             Intent::SetWorkspaceMood { workspace, mood } => self.set_workspace_mood(workspace, mood.filter(|mood| !mood.is_empty())),
             Intent::StartConvoy { workspace, start } => self.start_convoy(workspace, start),
             Intent::AdoptStartedConvoy { workspace } => self.adopt_started_convoy(workspace),
-            Intent::RemoveEnded { entity } => self.remove_ended(&entity),
+            Intent::RemoveEnded { entity } => {
+                let effects = self.remove_ended(&entity)?;
+                Ok(self.keep_one_open(effects))
+            }
             Intent::SetLevelShow { key, name, show } => {
                 // What the level offers is read from the evaluation.
                 self.snapshot_shared();

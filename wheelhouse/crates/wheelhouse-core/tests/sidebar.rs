@@ -1397,7 +1397,7 @@ fn a_placed_row_saves_its_runs_order() {
     sidebar.feed(101, ["a", "b", "c"].map(|id| vessel_patch(id, &id.to_uppercase())));
     let base = vessel_ids(&sidebar);
     let loop_key = sidebar.snapshot().surface.sections[0].nodes[0].children[0].loop_key.clone();
-    let mut place = |sidebar: &mut Sidebar, row: &str, place: serde_json::Value| {
+    let place = |sidebar: &mut Sidebar, row: &str, place: serde_json::Value| {
         let mut json = serde_json::json!({"action": "place-row", "loop_key": loop_key, "entity": entity("vessel", row)});
         json.as_object_mut().unwrap().extend(place.as_object().unwrap().clone());
         let intent: Intent = serde_json::from_value(json).unwrap();

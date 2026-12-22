@@ -703,6 +703,35 @@ fn a_life_is_seeded_once() {
     assert_eq!(sidebar.workspace_life(id).unwrap().0, seeded);
 }
 
+/// Closing the last open workspace opens the host's spare in the same
+/// receipt, a new subjectless workspace; a close leaving others open, or
+/// with no spare set (or one already used), opens nothing.
+#[test]
+fn the_last_close_opens_the_spare() {
+    let mut sidebar = Sidebar::new(CONFIG).unwrap();
+    let [one, two, spare] = [1, 2, 3].map(crate::tab_workspace_id);
+    let tab = |id, position| Workspace { id, position, name: format!("W{position}"), selected: position == 0 };
+    for id in [one, two] {
+        sidebar.register_workspace(id);
+    }
+    sidebar.observe(vec![tab(one, 0), tab(two, 1)], vec![]);
+    sidebar.set_spare_workspace(Some(spare));
+    let close = |sidebar: &mut Sidebar, workspace| match sidebar.apply_intent(Intent::CloseWorkspace { workspace, keep: false }) {
+        IntentReceipt::Accepted { effects, .. } => effects,
+        refused => panic!("{refused:?}"),
+    };
+    let effects = close(&mut sidebar, two);
+    assert!(!effects.iter().any(|e| matches!(e, HostEffect::OpenWorkspace { .. })), "{effects:?}");
+    sidebar.observe(vec![tab(one, 0)], vec![]);
+    let effects = close(&mut sidebar, one);
+    assert_eq!(effects.first(), Some(&HostEffect::CloseWorkspace { workspace: one, kept: false }));
+    assert!(matches!(effects.last(), Some(HostEffect::OpenWorkspace { workspace, .. }) if *workspace == spare), "{effects:?}");
+    assert_eq!(sidebar.workspace_life(spare).unwrap().1, Some(EffectiveHome::Group(DEFAULT_GROUP.into())));
+    sidebar.observe(vec![tab(spare, 0)], vec![]);
+    let effects = close(&mut sidebar, spare);
+    assert!(!effects.iter().any(|e| matches!(e, HostEffect::OpenWorkspace { .. })), "a spare opens once: {effects:?}");
+}
+
 /// A row dropped on a project, then back on the Workspaces group, goes back
 /// to the group it lived in before the project; a drop on a group clears
 /// the project.
