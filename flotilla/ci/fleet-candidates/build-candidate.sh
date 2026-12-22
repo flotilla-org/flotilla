@@ -203,7 +203,10 @@ fi
 # Both platforms build with the selected Flotilla revision's compiler.
 source "$(dirname "${BASH_SOURCE[0]}")/../toolchain/pin.sh"
 rust_toolchain="$(read_rust_pin "$rust_pin_file")"
-rustup toolchain install "$rust_toolchain" --profile minimal
+# With no name, rustup installs the toolchain file's compiler with its components and targets. Buck
+# runs rustc without RUSTUP_TOOLCHAIN, so a part missing here would be installed by every one of its
+# parallel actions at once, and those installs break each other.
+(cd "$(dirname "$rust_pin_file")" && env -u RUSTUP_TOOLCHAIN rustup toolchain install)
 export RUSTUP_TOOLCHAIN="$rust_toolchain"
 assert_rust_pin "$rust_pin_file"
 if [[ "$builder" == buck ]]; then
