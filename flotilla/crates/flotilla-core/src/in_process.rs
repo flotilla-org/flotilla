@@ -6443,12 +6443,6 @@ impl executor_actions::ExecutorActionPort for InProcessDaemon {
     fn resolve_observation_root_selector(&self, selector: &flotilla_protocol::RepoSelector) -> Result<PathBuf, String> {
         InProcessDaemon::resolve_observation_root_selector(self, selector)
     }
-    async fn resolve_repo_selector(
-        &self,
-        selector: &flotilla_protocol::RepoSelector,
-    ) -> Result<PathBuf, flotilla_protocol::DispatcherError> {
-        InProcessDaemon::resolve_repo_selector(self, selector).await
-    }
     async fn tracked_repo_identity_for_path(&self, repo_path: &Path) -> Option<flotilla_protocol::RepoIdentity> {
         InProcessDaemon::tracked_repo_identity_for_path(self, repo_path).await
     }
