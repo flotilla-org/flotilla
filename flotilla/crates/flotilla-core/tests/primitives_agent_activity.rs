@@ -7,15 +7,10 @@ use std::sync::Arc;
 
 use flotilla_engine_messages::{MessagePrimitives, HOOK_STANDS_FOR, SCREEN_CAUSE};
 use flotilla_engine_messages_testkit::{agent_session_request, message_kinds};
-use flotilla_provisioning_testkit::EngineReads;
+use flotilla_provisioning_testkit::{EngineReads, Served};
 use flotilla_schema::Timestamp;
 use flotilla_schema_sqlite::stream::Service;
 use flotilla_state_machines::machines::agent_session::Activity;
-
-#[path = "common/served.rs"]
-mod served;
-
-use served::Served;
 
 const HOME: &str = "home-a";
 

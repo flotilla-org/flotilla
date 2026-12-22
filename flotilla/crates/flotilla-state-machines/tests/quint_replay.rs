@@ -80,7 +80,7 @@ use session_value::session_value;
 
 use flotilla_quint_testkit::message::MessageSubject;
 use flotilla_quint_testkit::{
-    convoy::{authority_of, request_of, seat, seat_text},
+    convoy::{authority_of, id as small, request_of, seat, seat_text},
     itf,
     replay::{at_address, constant, id_of, moment, same, slot_at, store, Step, Stream, Trace, OWNER, UNIT},
 };
@@ -114,10 +114,6 @@ use flotilla_state_machines::{
 };
 use itf::{at, boolean, int, list, map_of, number, pairs, payload, set, set_of, slot, tag, text, variant};
 use serde_json::{json, Value};
-
-fn small(v: &Value) -> u32 {
-    u32::try_from(number(v)).expect("small non-negative model integer")
-}
 
 fn cause(detail: &str) -> Cause {
     Cause::new(CauseCategory::Transient, detail)

@@ -411,13 +411,9 @@ case "$1" in success|failure)
                 }
             }
         }
-        // Reap the wrapper without blocking the runtime, so the other endings run alongside.
-        // The wrapper's own deadlines end it well inside this bound.
-        let reaping = std::time::Instant::now();
-        while wrapper.try_wait().expect("wrapper status").is_none() {
-            assert!(reaping.elapsed() < Duration::from_secs(10), "{ending}: the wrapper did not exit");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        // Reap the wrapper off the runtime thread, so the other endings run alongside; the
+        // wrapper's own deadlines end it.
+        let _ = tokio::task::spawn_blocking(move || wrapper.wait()).await;
         tokio::time::sleep(Duration::from_secs(6)).await;
         assert_eq!(processes_naming(&root), Vec::<u32>::new(), "{ending}: processes survive the bound");
         assert!(!root.exists(), "{ending}: the root remains");

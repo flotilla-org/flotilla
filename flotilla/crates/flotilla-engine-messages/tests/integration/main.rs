@@ -16,7 +16,6 @@ mod primitives_services;
 mod read_costs;
 mod registration;
 mod seat_starters;
-mod served;
 mod subject_supersession;
 #[path = "../../../../tests/support/integration_modules.rs"]
 mod test_module_registration;

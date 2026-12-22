@@ -8,6 +8,7 @@ pub mod hosts;
 pub mod image_build;
 mod memory_store;
 pub mod other_home;
+pub mod served;
 pub mod terminals;
 pub mod vessels;
 pub use agent_sessions::AgentSessionsFixture;
@@ -19,6 +20,7 @@ pub use memory_store::memory_store;
 pub use other_home::{
     other_home_for, put_host_at_its_home, put_host_at_its_home_heard, replicate_home, replicate_home_at, replicate_home_tail, OtherHome,
 };
+pub use served::Served;
 use std::sync::Arc;
 pub use terminals::TerminalsFixture;
 pub use vessels::VesselsFixture;

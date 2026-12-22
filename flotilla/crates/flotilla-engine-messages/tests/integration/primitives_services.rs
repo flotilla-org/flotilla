@@ -24,7 +24,7 @@ use flotilla_state_machines::{
     Transport,
 };
 
-use crate::served::Served;
+use flotilla_provisioning_testkit::Served;
 
 const NAMESPACE: &str = "flotilla";
 const HOME: &str = "home-a";

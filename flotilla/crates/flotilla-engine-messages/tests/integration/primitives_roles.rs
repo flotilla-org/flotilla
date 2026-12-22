@@ -14,7 +14,7 @@ use flotilla_resources::{
 use flotilla_schema_sqlite::stream::Service;
 use flotilla_state_machines::machines::message::{Message, MessageState};
 
-use crate::served::Served;
+use flotilla_provisioning_testkit::Served;
 
 const NAMESPACE: &str = "flotilla";
 const CREW: &str = "flotilla/demo/work/coder";
