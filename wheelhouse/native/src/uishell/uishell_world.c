@@ -4,6 +4,7 @@ extern void wh_world_receipt(void *,U32,int);
 extern _Bool wh_world_pending_focus(void *,U64,U64,U64);
 extern U64 wh_world_pick_generation(void *,U64,U32);
 extern _Bool wh_world_hit(void *,F32,F32,WH_WorldTarget *);
+extern _Bool wh_world_item_anchor(void *,size_t,float,float,WH_WorldTarget *);
 extern _Bool wh_world_visible(void *,size_t);
 extern int wh_world_label(void *,size_t,WH_WorldTarget *);
 
@@ -150,10 +151,16 @@ wh_world_ui(RD_WindowState *ws,UIShell_Overview *o,UI_Box *scene,UIShell_Overvie
     WH_WorldTarget t={0};
     int ok=wh_world_label(s->prism,i,&t);
     if(ok<0){break;}
-    if(!ok || !!t.cluster!=fitted){continue;}
+    if(!!t.cluster!=fitted){continue;}
     if((fitted && pose.target!=t.group) || (t.item && t.cluster!=parent)){continue;}
     F32 x=t.x*dim.x,y=t.y*dim.y+(t.cluster ? 15 : 12);
-    if(y<72 || y>dim.y-28){continue;}
+    B32 anchored=0;
+    if(t.item && (!ok || y<84 || y>dim.y-78))
+    {
+      anchored=wh_world_item_anchor(s->prism,i,(84-15)/dim.y,(dim.y-78-15)/dim.y,&t);
+      if(anchored){x=t.x*dim.x;y=t.y*dim.y+15;}
+    }
+    if((!ok && !anchored) || y<72 || y>dim.y-28){continue;}
     U64 index=wh_world_group(f,t.group);
     if(index==max_U64){continue;}
     String8 text=str8_zero();
@@ -174,7 +181,7 @@ wh_world_ui(RD_WindowState *ws,UIShell_Overview *o,UI_Box *scene,UIShell_Overvie
       const WheelhouseOverviewGroup *g=f->groups+index;
       text=push_str8f(a,"%S  ·  %I64u",uishell_overview_text(a,g->heading),(U64)g->count);
     }
-    if(!wh_world_visible(s->prism,i)){continue;}
+    if(!anchored && !wh_world_visible(s->prism,i)){continue;}
     F32 w=Clamp(60.f,fnt_dim_from_tag_size_string(ui_top_font(),ui_top_font_size(),0,0,text).x+20.f,200.f);
     B32 selected=cursor.active && cursor.group==t.group && cursor.cluster==t.cluster && cursor.item==t.item;
     if(labels>=total+n || !wh_world_label_place(dim,v2f32(x,y),w,!!t.item,selected,used,labels)){continue;}

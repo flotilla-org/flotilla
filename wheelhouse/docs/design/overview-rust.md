@@ -143,7 +143,7 @@ start a remote process or grant terminal access.
 * **Index, Bubbles, Cost vs revenue, Scatter and Islands.** Check repeated
   occurrences, descent, Up, collapsed branches and removal. The
   [signed resize replay](overview-stack.md#holding-one-label-through-resize)
-  now follows a single selection. Check a fully occluded target, a
+  now follows a single selection. The [cropped item replay](overview-stack.md#cropped-workspace-labels) kept a dense host selection through resize. Check a fully occluded target, a
   disappearing branch and repeated copies in the live host. The [placement boundary](overview-stack.md#spatial-placement-capacity)
   passed in the signed app. Check keyboard access to collapsed copies in
   fallback and the 2048-pixel boundary in the actual host.

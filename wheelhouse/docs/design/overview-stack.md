@@ -67,6 +67,38 @@ Both allocation suites passed (six ordinary and eight Prism). Those suites
 do not isolate the first lookup. A new dense trial reached a host but
 lost its only item label when the top of the marker left the usable area.
 
+### Cropped workspace labels
+
+With seven projects and 384 host placements of 111 synthetic subjects,
+the signed replay on `221d97a` entered host-178 and lost its only visible
+keyboard target after the window narrowed. The top of the tall marker
+was under the overlay. The ordinary caption slot could no longer fit.
+
+Keep the original anchor whenever possible. For an active item clipped
+vertically, the host supplies the usable band in normalized coordinates.
+Prism tries three points along the rotated local axis, accepting only a point
+whose nearest hit in the same snapshot is that exact occurrence. The host
+still places the pill, leader and focus ring. This does not guarantee a slot
+in a crowded view. Hit boxes approximate the geometry. Each fallback may
+trace up to three rays over the current boxes. No frame-time claim.
+
+From wheelhouse with a signed Prism build run
+
+```sh
+python3 -B tools/prism-overview/verify-branches.py "$(mktemp -d)"
+python3 -B tools/prism-overview/verify-branches.py "$(mktemp -d)" --hold
+python3 -B tools/prism-overview/verify-tree.py "$(mktemp -d)"
+```
+
+Build `557632be9fe9` entered the project, host and workspace in both
+trials. The second held the selection through another resize before
+activation. Phase 5 showed the focused cluster shading label on the
+visible marker. All 48 Expedition and Orrery phase images matched the
+pre-index signed baseline at `4f0247c`. The 41 regular Prism overview
+tests and five local Metal tests passed separately. Full occlusion was
+tested with synthetic hit boxes. The signed runs injected keyboard
+events and did not use a physical keyboard or VoiceOver.
+
 ### Portable navigation adapter
 
 Draft #5053 at `5784c1a` keeps only occurrence and parent identities.

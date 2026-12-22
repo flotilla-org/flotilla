@@ -560,14 +560,27 @@ pub extern "C" fn wh_world_hit(layer: &Layer, x: f32, y: f32, out: &mut Target) 
 pub extern "C" fn wh_world_label(layer: &Layer, i: usize, out: &mut Target) -> i32 {
     let Some(f) = layer.labels() else { return -1 };
     let Some(b) = f.boxes.get(i) else { return -1 };
+    // Preserve identity on a clipped projection so the host can filter
+    // inactive branches before requesting a more expensive anchor.
+    *out = Target { group: b.group, cluster: b.cluster, item: b.item, ..Default::default() };
     let p = b.pivot() + b.rotation * Vec3::Y * (b.max.y - b.min.y + 0.05);
     let Some(q) = view::project(&f.camera, f.aspect, p) else { return 0 };
-    *out = Target { group: b.group, cluster: b.cluster, item: b.item, x: q.x, y: q.y };
+    out.x = q.x;
+    out.y = q.y;
     1
 }
 
 // Called only after the shell resolves the inspected branch. Do not
 // trace a ray per hidden label, or rebuild geometry on camera movement.
+#[no_mangle]
+pub extern "C" fn wh_world_item_anchor(layer: &Layer, i: usize, top: f32, bottom: f32, out: &mut Target) -> bool {
+    let Some(f) = layer.labels() else { return false };
+    let Some(p) = view::item_anchor(&f.camera, f.aspect, &f.boxes, i, top..=bottom) else { return false };
+    let b = &f.boxes[i];
+    *out = Target { group: b.group, cluster: b.cluster, item: b.item, x: p.x, y: p.y };
+    true
+}
+
 #[no_mangle]
 pub extern "C" fn wh_world_visible(layer: &Layer, i: usize) -> bool {
     let Some(f) = layer.labels() else { return false };
