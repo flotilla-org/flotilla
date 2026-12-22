@@ -70,14 +70,13 @@ wh_group_target(UIShell_Overview *o,String8 *label,String8 *path)
     }
   }
   WheelhouseCaption cap={0};
-  for(U64 i=0;i<wheelhouse_presentation_caption(s->core,i,&cap);i++)
+  // The ordinary layout also exposes depth-one fallback labels. Only
+  // document captions below the top level can override this selection.
+  if(wheelhouse_presentation_find_caption(s->core,s->adjust_group,&cap) && cap.depth>1)
   {
-    if(s->adjust_group==cap.id)
-    {
-      *label=uishell_overview_text(a,cap.text);
-      *path=uishell_overview_text(a,cap.path);
-      return cap.depth;
-    }
+    *label=uishell_overview_text(a,cap.text);
+    *path=uishell_overview_text(a,cap.path);
+    return cap.depth;
   }
   s->adjust_pinned=0;
   return 0;

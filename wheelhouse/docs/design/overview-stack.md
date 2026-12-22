@@ -31,6 +31,42 @@ Navigation `c2220ef` includes the [portable adapter](#portable-navigation-adapte
 
 The previous combined checkpoint included main `c5d7dc8` at `f853075`. The independent reassembly at `3f750f2` matches that tree. All three refreshed drafts merge cleanly in memory against that main. The combined host still uses its own broader facts and projection records. The leaf fix matches independent reassembly `5fb454f`. Earlier cuts below are local rehearsals.
 
+The reviews of `714a1b7`, `75b90f2` and `5784c1a` each reported zero
+blocking findings. Hosted tests were still running when checked.
+
+### Caption lookup
+
+The inspector and projected branch labels share the Rust document lookup.
+A layout with more than 64 captions builds a sorted index on first lookup
+and drops it on rebuild. It holds one native index per caption (16 KiB
+at 2,048 entries on this Mac). Iterating the original slice still gives
+paint order. Ordinary branch fallback retains its own scan. World labels
+now skip vertical misses before resolving text and format a group heading
+only for a group. Tile titles and hover still scan the native frame.
+
+Run from the repository root with
+`cargo test --release --locked -p wheelhouse-core --lib caption_probe_cost -- --ignored --nocapture`.
+One local optimized run measured 65,536 successful lookups in paint order.
+The ordinary scan and adaptive columns exclude the first adaptive lookup.
+
+| Captions | Scan ms | Adaptive ms | First adaptive lookup µs |
+| --- | ---: | ---: | ---: |
+| 8 | 0.073 | 0.084 | 0.125 |
+| 64 | 0.359 | 0.409 | 0.041 |
+| 128 | 0.695 | 0.518 | 41.167 |
+| 512 | 2.964 | 0.713 | 8.833 |
+| 2,048 | 13.140 | 0.944 | 32.708 |
+
+Small layouts retain a branch cost. A cold index may cost more than it saves
+for one lookup. These timings do not measure frame rate.
+
+Signed build `d542e6299417` matched all 48 phase images of `4f0247c`
+through `tools/prism-overview/verify-tree.py`. The six synthetic runs
+include nested Wall, Globe and Grid, drill-down, Up, choice and activation.
+Both allocation suites passed (six ordinary and eight Prism). Those suites
+do not isolate the first lookup. A new dense trial reached a host but
+lost its only item label when the top of the marker left the usable area.
+
 ### Portable navigation adapter
 
 Draft #5053 at `5784c1a` keeps only occurrence and parent identities.

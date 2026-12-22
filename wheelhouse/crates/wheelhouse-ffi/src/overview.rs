@@ -902,7 +902,7 @@ fn caption_view(c: &Caption) -> WheelhouseCaption {
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_presentation_find_caption(h: *mut WheelhouseCore, id: u64, out: *mut WheelhouseCaption) -> u32 {
     run(h, std::ptr::null_mut(), |h| {
-        let caption = if let Some(c) = h.overview.captions().iter().find(|c| c.id == id) {
+        let caption = if let Some(c) = h.overview.caption(id) {
             caption_view(c)
         } else if let Some((group, parent, _, label)) = h.overview.plain_branches().find(|&(_, _, child, _)| child == id) {
             WheelhouseCaption {

@@ -4,6 +4,7 @@
 //! input, and draws the scene through `camera` (docs/design/overview-scene.md).
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
 use binnacle_group::items::ItemId;
 
@@ -68,6 +69,7 @@ pub struct OverviewWindow {
     facts: BTreeMap<String, Facts>,
     document: Option<Document>,
     captions: Vec<Caption>,
+    caption_order: OnceLock<Vec<usize>>,
     metrics: Vec<Metrics>,
     grouping: Grouping,
     detail: ItemView,
@@ -220,6 +222,7 @@ impl OverviewWindow {
             facts: Default::default(),
             document: None,
             captions: vec![],
+            caption_order: OnceLock::new(),
             metrics: vec![],
             grouping: Grouping::default(),
             detail: ItemView::LivePreview,
@@ -743,7 +746,24 @@ impl OverviewWindow {
     pub fn captions(&self) -> &[Caption] {
         &self.captions
     }
+    /// Select a document occurrence without changing the paint order. Flat
+    /// views which only iterate the captions never need this side index.
+    pub fn caption(&self, id: u64) -> Option<&Caption> {
+        let captions = &self.captions;
+        // A short linear walk was faster through 64 captions in caption_probe_cost.
+        if captions.len() <= 64 {
+            return captions.iter().find(|c| c.id == id);
+        }
+        let by_id = self.caption_order.get_or_init(|| {
+            let mut slots: Vec<_> = (0..captions.len()).collect();
+            slots.sort_unstable_by_key(|&i| (captions[i].id, i));
+            slots
+        });
+        let slot = by_id.partition_point(|&i| captions[i].id < id);
+        by_id.get(slot).map(|&i| &captions[i]).filter(|c| c.id == id)
+    }
     fn rebuild(&mut self) {
+        self.caption_order.take();
         self.captions.clear();
         let (mut layout, mut tree) = if let Some(doc) = self.active_document() {
             let (layout, tree) = Tree::resolve(doc, &self.items, self.current, &self.collapsed);

@@ -151,14 +151,14 @@ wh_world_ui(RD_WindowState *ws,UIShell_Overview *o,UI_Box *scene,UIShell_Overvie
     int ok=wh_world_label(s->prism,i,&t);
     if(ok<0){break;}
     if(!ok || !!t.cluster!=fitted){continue;}
+    if((fitted && pose.target!=t.group) || (t.item && t.cluster!=parent)){continue;}
+    F32 x=t.x*dim.x,y=t.y*dim.y+(t.cluster ? 15 : 12);
+    if(y<72 || y>dim.y-28){continue;}
     U64 index=wh_world_group(f,t.group);
-    if(index==max_U64 || (fitted && pose.target!=t.group)){continue;}
-    const WheelhouseOverviewGroup *g=f->groups+index;
-    String8 text=push_str8f(a,"%S  ·  %I64u",uishell_overview_text(a,g->heading),(U64)g->count);
+    if(index==max_U64){continue;}
+    String8 text=str8_zero();
     if(t.item)
     {
-      if(t.cluster!=parent){continue;}
-      text=str8_zero();
       for(U64 j=0;j<f->tile_count;j++)if(f->tiles[j].item_id==t.item && f->tiles[j].group==index)
       {text=uishell_overview_text(a,f->tiles[j].title);break;}
       if(!text.size){continue;}
@@ -169,8 +169,12 @@ wh_world_ui(RD_WindowState *ws,UIShell_Overview *o,UI_Box *scene,UIShell_Overvie
       if(!wh_world_find(s,t.cluster,&cap) || cap.parent!=parent){continue;}
       text=uishell_overview_text(a,cap.text);
     }
-    F32 x=t.x*dim.x,y=t.y*dim.y+(t.cluster ? 15 : 12);
-    if(y<72 || y>dim.y-28 || !wh_world_visible(s->prism,i)){continue;}
+    else
+    {
+      const WheelhouseOverviewGroup *g=f->groups+index;
+      text=push_str8f(a,"%S  ·  %I64u",uishell_overview_text(a,g->heading),(U64)g->count);
+    }
+    if(!wh_world_visible(s->prism,i)){continue;}
     F32 w=Clamp(60.f,fnt_dim_from_tag_size_string(ui_top_font(),ui_top_font_size(),0,0,text).x+20.f,200.f);
     B32 selected=cursor.active && cursor.group==t.group && cursor.cluster==t.cluster && cursor.item==t.item;
     if(labels>=total+n || !wh_world_label_place(dim,v2f32(x,y),w,!!t.item,selected,used,labels)){continue;}

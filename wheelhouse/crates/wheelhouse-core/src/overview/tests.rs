@@ -2336,3 +2336,54 @@ fn fallback_detail_is_suspended_in_a_document_and_restored_on_exit() {
     assert_eq!(window.detail_override(group), Some(ItemView::Chip));
     assert!(peers(&window).iter().all(|(_, v)| *v == ItemView::Chip));
 }
+
+fn caption_fleet(n: u64) -> OverviewWindow {
+    let mut window = cluster_fleet(n, 1);
+    let book = document::Book::read(include_str!("../../examples/fourth.json")).unwrap();
+    window.set_view_mode(ViewMode::Grid, 2.);
+    window.set_document(Some(book.draft().clone()), 3.);
+    assert_eq!(window.captions().len(), n as usize);
+    window
+}
+
+#[test]
+fn caption_lookup_follows_the_current_layout_in_paint_order() {
+    let mut window = caption_fleet(65);
+    let order: Vec<_> = window.captions().iter().map(|c| c.id).collect();
+    for c in window.captions().iter().rev() {
+        assert!(std::ptr::eq(window.caption(c.id).unwrap(), c));
+    }
+    assert!(window.caption(0).is_none());
+    assert!(window.caption(u64::MAX).is_none());
+    assert!(window.captions().iter().map(|c| c.id).eq(order.iter().copied()));
+    window.set_document(None, 4.);
+    assert!(order.iter().all(|&id| window.caption(id).is_none()));
+    let book = document::Book::read(include_str!("../../examples/fourth.json")).unwrap();
+    window.set_document(Some(book.draft().clone()), 5.);
+    assert!(order.iter().all(|&id| window.caption(id).is_some()));
+}
+
+#[test]
+#[ignore = "Local timing comparison of document caption probes"]
+fn caption_probe_cost() {
+    use std::{hint::black_box, time::Instant};
+    for size in [8, 64, 128, 512, 2048] {
+        let window = caption_fleet(size);
+        let captions = window.captions();
+        let start = Instant::now();
+        black_box(window.caption(captions[0].id));
+        let cold = start.elapsed();
+        let measure = |indexed: bool| {
+            let start = Instant::now();
+            for _ in 0..(65536 / size) {
+                for c in captions {
+                    let id = black_box(c.id);
+                    let found = if indexed { window.caption(id) } else { captions.iter().find(|c| c.id == id) };
+                    black_box(found);
+                }
+            }
+            start.elapsed()
+        };
+        eprintln!("{size} captions cold {cold:?} scan {:?} adaptive {:?}", measure(false), measure(true));
+    }
+}
