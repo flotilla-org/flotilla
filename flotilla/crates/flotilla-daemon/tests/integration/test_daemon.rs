@@ -798,6 +798,46 @@ async fn a_landed_convoy_whose_crew_session_was_lost_retires_with_the_lost_launc
     daemon.wait_gone::<TerminalSession>(&lost).await;
 }
 
+// A crew whose harness exits at every launch, before it does anything, is launched three times and
+// no more: its convoy fails, and its explanation shows what the harness wrote last, with the token
+// in it masked.
+#[tokio::test(start_paused = true)]
+async fn a_crew_whose_harness_exits_at_every_launch_stops_and_explains_with_its_last_output() {
+    let agent = "exits_at_launch = 'cannot be used with root privileges (token fake0secret1fake2secret3)'";
+    let daemon = TestDaemon::builder().agent(agent).start().await;
+    let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    daemon.wait("Failed", in_phase(&convoy, ConvoyPhase::Failed)).await;
+    let explain = CommandAction::QueryExplainConvoy { namespace: Some(NAMESPACE.into()), name: convoy };
+    let CommandValue::ConvoyExplanation(explanation) = daemon.execute(explain).await else { panic!("an explanation") };
+    let message = explanation.message.expect("why it failed");
+    assert!(message.contains("exited with code 1 at launch") && message.contains("cannot be used with root privileges"), "{message}");
+    assert!(!message.contains("fake0secret1fake2secret3"), "{message}");
+    tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+    assert_eq!(daemon.counts().sessions_launched, 3, "{:?}", daemon.counts());
+}
+
+// A crew whose harness got to work before it exited is relaunched each time, however often.
+#[tokio::test(start_paused = true)]
+async fn a_crew_that_worked_before_each_exit_is_always_relaunched() {
+    let daemon = TestDaemon::builder().agent("turn_delay_ms = 60000").start().await;
+    let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    let mut ended = Vec::new();
+    for _ in 1..=5 {
+        let text = |row: &flotilla_protocol::table::Row, field: &str| {
+            row.get(field).and_then(serde_json::Value::as_str).unwrap_or_default().to_owned()
+        };
+        let working = daemon
+            .wait_row("the coder at work", "agent_session", "", |row| {
+                text(row, "convoy") == convoy && text(row, "activity") == "Working" && !ended.contains(&text(row, "resource.name"))
+            })
+            .await;
+        ended.push(text(&working, "resource.name"));
+        assert!(daemon.end_crew(&convoy, "coder"), "the coder runs");
+    }
+    daemon.wait("Landed", in_phase(&convoy, ConvoyPhase::Landed)).await;
+    assert_eq!(daemon.counts().sessions_launched, 6, "{:?}", daemon.counts());
+}
+
 // #4421: a stalled crew whose session its pool loses is not relaunched, so its lost launch stays
 // its session's newest. An operator completes the crew and the convoy lands. The convoy and the
 // lost launch retire, and stay retired once the daemon restarts and reads every launch again.

@@ -170,6 +170,10 @@ pub struct DummyAgentConfig {
     /// the harness's prompt, as Claude Code does, taking no turn.
     #[serde(default)]
     pub usage_limit: Option<String>,
+    /// What a crew's harness prints before it exits with code 1 at every launch, as Claude Code
+    /// does where it refuses to run.
+    #[serde(default)]
+    pub exits_at_launch: Option<String>,
 }
 
 impl Default for DummyAgentConfig {
@@ -185,6 +189,7 @@ impl Default for DummyAgentConfig {
             hooks_per_turn: default_hooks_per_turn(),
             hooks_per_turn_median: default_hooks_per_turn_median(),
             usage_limit: None,
+            exits_at_launch: None,
         }
     }
 }

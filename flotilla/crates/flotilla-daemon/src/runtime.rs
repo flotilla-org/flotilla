@@ -17,6 +17,7 @@ mod feeder_activity;
 pub mod front_door_call;
 mod front_door_publication;
 mod health;
+mod last_output;
 mod ports;
 mod primitives;
 mod provider_path;

@@ -129,6 +129,14 @@ impl DummySession {
         self.working.load(Ordering::Acquire)
     }
 
+    /// The receipt the shell that ran its harness leaves in `fleet`'s environment once the harness
+    /// exited with `code`.
+    fn leave_exit_receipt(&self, fleet: &DummyFleet, code: i32) {
+        let Some(launched) = &self.launched else { return };
+        let receipt = self.cwd.as_path().join(flotilla_agent::process::exit_receipt(&launched.crew_id));
+        fleet.vendor.append(&self.environment, &receipt, &format!("{code}\n"));
+    }
+
     fn screen(&self) -> String {
         format!("flotilla dummy crew · {} · {}\n", self.role, if self.working() { SCREEN_WORKING } else { SCREEN_IDLE })
     }
@@ -278,8 +286,8 @@ impl DummySessions {
     }
 
     /// End and remove the session of `role`'s crew in convoy `convoy`, a convoy's record name or
-    /// one of its launches, returning its name.
-    pub(crate) fn end_crew(&self, convoy: &str, role: &str) -> Option<String> {
+    /// one of its launches, returning it.
+    fn take_crew(&self, convoy: &str, role: &str) -> Option<Arc<DummySession>> {
         let mut sessions = self.lock();
         let name = sessions
             .iter()
@@ -288,14 +296,23 @@ impl DummySessions {
                     && session.convoy.as_deref().is_some_and(|crew| crew == convoy || flotilla_resources::convoy::launch_of(crew) == convoy)
             })
             .map(|(name, _)| name.clone())?;
-        sessions.remove(&name)?.stop();
-        Some(name)
+        let session = sessions.remove(&name)?;
+        session.stop();
+        Some(session)
+    }
+
+    /// End the process of `role`'s crew in convoy `convoy`, which leaves its exit receipt,
+    /// returning its session's name.
+    pub(crate) fn end_crew(&self, fleet: &DummyFleet, convoy: &str, role: &str) -> Option<String> {
+        let session = self.take_crew(convoy, role)?;
+        session.leave_exit_receipt(fleet, 1);
+        Some(session.name.clone())
     }
 
     /// Lose the session of `role`'s crew in convoy `convoy` from its pool, as a cleat daemon that
     /// no longer has it does, returning its name.
     pub(crate) fn lose_crew(&self, convoy: &str, role: &str) -> Option<String> {
-        let name = self.end_crew(convoy, role)?;
+        let name = self.take_crew(convoy, role)?.name.clone();
         self.lost.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(name.clone());
         Some(name)
     }
@@ -350,7 +367,11 @@ impl DummyTerminalPool {
         });
         let session = Arc::new(DummySession::new(name, &self.environment, command.into(), cwd.clone(), launched));
         self.fleet.sessions.lock().insert(name.into(), Arc::clone(&session));
-        session.run_crew(&self.fleet)?;
+        if self.fleet.config.agent.exits_at_launch.is_some() {
+            session.leave_exit_receipt(&self.fleet, 1);
+        } else {
+            session.run_crew(&self.fleet)?;
+        }
         self.fleet.count(Counter::SessionsLaunched);
         Ok(())
     }
@@ -432,7 +453,8 @@ impl TerminalPool for DummyTerminalPool {
     }
 
     async fn capture_screen(&self, session_name: &str) -> Result<Option<String>, String> {
-        Ok(self.own(session_name).map(|session| session.screen()))
+        let refusal = self.fleet.config.agent.exits_at_launch.clone();
+        Ok(self.own(session_name).map(|session| refusal.unwrap_or_else(|| session.screen())))
     }
 
     /// An unkeyed send: cleat's pool answers its refusal as an error.
