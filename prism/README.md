@@ -61,14 +61,30 @@ model buffer, including a separate Studio pass using Geometry::buffer.
 A second device must leave the option off or use fresh model data.
 Device IDs can repeat across independent wgpu instances.
 
+### Live displays
+
+With `surface-map`, create the renderer using `Renderer::with_display`
+or `Renderer::with_display_options`. The host supplies a filterable 2D
+colour texture view on the renderer's device. After writing new pixels
+to the same resource, call `display_changed()` once before drawing the
+next view. For a resized or replaced texture call
+`replace_display(device, view)` between frames instead. This refreshes
+sampling bindings and invalidates previously resolved images for all
+observers. It preserves geometry, pipelines and shadow depth.
+
+A host withdrawing a source must supply cleared pixels or a replacement
+view. It still owns authorisation, producer completion and texture reuse.
+
 ### First-use compilation
 
 `Renderer::new` and `Renderer::with_options` build their standard passes
-up front. Keep this policy for a live performance that can switch scenes
+up front with default options. Keep this policy for a live performance that can switch scenes
 abruptly. A host with predominantly dry scenes can choose
 `Renderer::with_deferred_effects(device, format, options)`. It creates
 lighting layouts and groups immediately, including for passes whose
-pipeline hasn't been used. Replacing a surface or updating a light before
+pipeline hasn't been used. A live display host can select the same
+policy by setting `RendererOptions.defer_effects` before calling
+`Renderer::with_display_options`. Replacing a surface or updating a light before
 first use therefore takes the normal binding path.
 
 The same pass recipe builds both variants. Only selected single-group
@@ -112,7 +128,7 @@ pipeline only, excluding textures, uploads and GPU execution.
 The Metal race test records which groups were first used during a
 visit, then requests those groups on a fresh renderer before replaying
 the same camera schedule. The host controls ordering and prediction.
-Wheelhouse's ordinary overview schedules no speculative work.
+The separate Wheelhouse trial limits speculative scheduling to its replay.
 
 In a local debug Metal run at 1280×720, both camera schedules observed
 facing surfaces, glass, water and reflected glass. Seven pipelines were
