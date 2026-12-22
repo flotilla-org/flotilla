@@ -344,8 +344,10 @@ fn an_offscreen_launch_changes_the_pane_until_a_crest_intervenes() -> Check<()> 
         let red = frame(0x0000ff)?;
         let green = frame(0x00ff00)?;
         let pixels = red
-            .chunks_exact(4)
-            .zip(green.chunks_exact(4))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(green.as_chunks::<4>().0.iter())
             .filter(|(r, g)| r[0] > g[0].saturating_add(8) && g[1] > r[1].saturating_add(8))
             .count();
         eprintln!("intervening crest {blocked}, {pixels} colour-responsive pixels");
@@ -400,8 +402,10 @@ fn named_strip_lights_survive_growth_reorder_and_removal() -> Check<()> {
     let bright = draw(&mut world)?;
     assert_eq!(world.output.mesh.lights().len(), 27);
     let changed = original
-        .chunks_exact(4)
-        .zip(bright.chunks_exact(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(bright.as_chunks::<4>().0.iter())
         .filter(|(a, b)| a != b)
         .count();
     assert!(changed > 500);
@@ -450,8 +454,10 @@ fn independent_car_materials_match_local_placement() -> Check<()> {
         let local = render(false)?;
         let fixed = render(true)?;
         let changed = local
-            .chunks_exact(4)
-            .zip(fixed.chunks_exact(4))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(fixed.as_chunks::<4>().0.iter())
             .filter(|(a, b)| a != b)
             .count();
         eprintln!("baked={bake} changed={changed}");
@@ -492,8 +498,10 @@ fn independent_facing_cameras_follow_their_own_geometry() -> Check<()> {
             let changed = capture(&mesh, camera, sun, false)?;
             let mut counts = [0; 2];
             for (i, (a, b)) in original
-                .chunks_exact(4)
-                .zip(changed.chunks_exact(4))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(changed.as_chunks::<4>().0.iter())
                 .enumerate()
             {
                 if a != b {
@@ -538,8 +546,10 @@ fn sky_ground_and_mist_are_independent_of_facing_cameras() -> Check<()> {
     }
     assert!(cars.pairs.is_empty());
     let count = |a: &[u8], b: &[u8]| {
-        a.chunks_exact(4)
-            .zip(b.chunks_exact(4))
+        a.as_chunks::<4>()
+            .0
+            .iter()
+            .zip(b.as_chunks::<4>().0.iter())
             .filter(|(a, b)| a != b)
             .count()
     };

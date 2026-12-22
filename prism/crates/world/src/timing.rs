@@ -116,7 +116,7 @@ impl Timing {
         slice.map_async(MapMode::Read, |r| r.unwrap());
         device.poll(PollType::wait_indefinitely())?;
         let values = slice.get_mapped_range()?;
-        for (pass, pair) in self.passes.drain(..).zip(values.chunks_exact(16)) {
+        for (pass, pair) in self.passes.drain(..).zip(values.as_chunks::<16>().0.iter()) {
             let start = u64::from_ne_bytes(pair[..8].try_into()?);
             let end = u64::from_ne_bytes(pair[8..].try_into()?);
             // Some Metal drivers return incomplete or inverted timestamps.

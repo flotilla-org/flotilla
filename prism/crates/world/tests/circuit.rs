@@ -19,7 +19,7 @@ fn water_contacts_stay_under_both_axles_through_a_pass_at_the_course_join() {
         world.output.mesh.bake_rigid();
         let probes = &world.output.contacts;
         assert_eq!(probes.len(), 8);
-        for car in probes.chunks_exact(4) {
+        for car in probes.as_chunks::<4>().0 {
             let wheels = std::array::from_fn::<_, 4, _>(|i| {
                 let p = car[i].sole;
                 assert_eq!(p.y, input.ground.height(p.x, p.z));

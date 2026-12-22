@@ -155,7 +155,12 @@ impl TwinRoad {
     }
 
     pub(super) fn inlay(&self, bed: &mut [Vertex]) {
-        for (j, row) in bed.chunks_exact_mut(2 * HALF + 1).enumerate() {
+        for (j, row) in bed
+            .as_chunks_mut::<{ 2 * HALF + 1 }>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
             for (side, tint) in [Vec3::new(0.02, 0.72, 1.), Vec3::new(1., 0.05, 0.36)]
                 .into_iter()
                 .enumerate()

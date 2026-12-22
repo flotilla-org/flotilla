@@ -50,14 +50,14 @@ impl Mounted {
         if !self.model.source.indices.is_empty() {
             pass.set_vertex_buffer(0, self.model.vertices.slice(..));
             pass.set_index_buffer(self.model.indices.slice(..), IndexFormat::Uint32);
-        let end = self.model.source.indices.len() as u32;
-        if resolved {
-            let proxy = &self.model.source.discs.proxy;
-            pass.draw_indexed(0..proxy.start, 0, range.clone());
-            pass.draw_indexed(proxy.end..end, 0, range.clone());
-        } else {
-            pass.draw_indexed(0..end, 0, range.clone());
-        }
+            let end = self.model.source.indices.len() as u32;
+            if resolved {
+                let proxy = &self.model.source.discs.proxy;
+                pass.draw_indexed(0..proxy.start, 0, range.clone());
+                pass.draw_indexed(proxy.end..end, 0, range.clone());
+            } else {
+                pass.draw_indexed(0..end, 0, range.clone());
+            }
         }
         if let Some(controls) = &self.model.controls {
             controls.draw(pass, range);

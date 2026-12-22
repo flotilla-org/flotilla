@@ -62,7 +62,10 @@ impl Resolver {
                     targets: &[Some(HDR.into())],
                     compilation_options: Default::default(),
                 }),
-                primitive: PrimitiveState {topology: PrimitiveTopology::TriangleStrip, ..Default::default()},
+                primitive: PrimitiveState {
+                    topology: PrimitiveTopology::TriangleStrip,
+                    ..Default::default()
+                },
                 depth_stencil: Some(DepthStencilState {
                     format: DEPTH,
                     depth_write_enabled: Some(true),
@@ -99,14 +102,27 @@ impl Resolver {
         }
     }
 
-    pub fn prepare(&mut self, d: &Device, q: &Queue, mesh: &Mesh, bank: Option<(usize, &crate::Assembly)>) {
+    pub fn prepare(
+        &mut self,
+        d: &Device,
+        q: &Queue,
+        mesh: &Mesh,
+        bank: Option<(usize, &crate::Assembly)>,
+    ) {
         self.assembly = bank.map(|(index, _)| index);
         let set = if let Some((_, assembly)) = bank {
             self.proxy = 0..0;
-            if self.resident.as_ref().is_some_and(|(m, _)| std::sync::Arc::ptr_eq(m, &assembly.source)) {
+            if self
+                .resident
+                .as_ref()
+                .is_some_and(|(m, _)| std::sync::Arc::ptr_eq(m, &assembly.source))
+            {
                 return;
             }
-            let mut bounds = Bounds { lo: Vec3::splat(f32::INFINITY), hi: Vec3::splat(f32::NEG_INFINITY) };
+            let mut bounds = Bounds {
+                lo: Vec3::splat(f32::INFINITY),
+                hi: Vec3::splat(f32::NEG_INFINITY),
+            };
             for disc in &assembly.source.discs.samples {
                 let centre = Vec3::from_slice(&disc.centre);
                 let extent = Vec3::splat(disc.centre[3] * std::f32::consts::SQRT_2);
@@ -146,9 +162,11 @@ impl Resolver {
         [w, h]: [u32; 2],
         view: Option<glam::Mat4>,
     ) -> bool {
-        if self.resident.as_ref().is_some_and(|(_, bounds)| {
-            !bounds.visible(Vec3::ZERO, view, WaterPass::Direct)
-        }) {
+        if self
+            .resident
+            .as_ref()
+            .is_some_and(|(_, bounds)| !bounds.visible(Vec3::ZERO, view, WaterPass::Direct))
+        {
             return false;
         }
         let size = w as u64 * h as u64;
@@ -168,7 +186,14 @@ impl Resolver {
             let visibility = [0, 1].map(|_| buffer(d, n * 4, BufferUsages::STORAGE));
             let hits = buffer(d, n * 32, BufferUsages::STORAGE);
             let occupied = buffer(d, mask_bytes.next_power_of_two(), BufferUsages::STORAGE);
-            let resources = [frame, &self.source, &visibility[0], &visibility[1], &occupied, &hits];
+            let resources = [
+                frame,
+                &self.source,
+                &visibility[0],
+                &visibility[1],
+                &occupied,
+                &hits,
+            ];
             let entries: Vec<_> = resources
                 .iter()
                 .enumerate()

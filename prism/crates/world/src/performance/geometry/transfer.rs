@@ -12,7 +12,11 @@ pub(super) fn apply(mesh: &mut Mesh, bytes: &[u8]) {
     if bytes.len() != mesh.vertices.len() * 2 {
         return;
     }
-    for (vertex, pair) in mesh.vertices.iter_mut().zip(bytes.chunks_exact(2)) {
+    for (vertex, pair) in mesh
+        .vertices
+        .iter_mut()
+        .zip(bytes.as_chunks::<2>().0.iter())
+    {
         if matches!(vertex.position[3], 0. | 3. | 20.) {
             let transfer = u16::from_le_bytes([pair[0], pair[1]]);
             // Negative codes distinguish traced materials from raw roughness.

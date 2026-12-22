@@ -237,7 +237,7 @@ impl Parts {
     }
 
     pub(super) fn draw_flanks(&self, r: &mut RenderPass<'_>, glass: bool, pair: usize) {
-        self.draw_batches(r, glass, self.flank_batches, None, WaterPass::Direct, Some(pair), None);
+        self.draw_batches(r, glass, None, WaterPass::Direct, Some(pair), None);
     }
 
     pub(super) fn draw_pass(
@@ -249,20 +249,23 @@ impl Parts {
         faces: &facing::Bindings<'_>,
         pass: &Pass,
     ) {
-        self.draw_batches(r, glass, self.active, view, water, None, Some((faces, pass)));
+        self.draw_batches(r, glass, view, water, None, Some((faces, pass)));
     }
 
     fn draw_batches(
         &self,
         r: &mut RenderPass<'_>,
         glass: bool,
-        count: usize,
         view: Option<glam::Mat4>,
         water: WaterPass,
         capture: Option<usize>,
         bindings: Option<(&facing::Bindings<'_>, &Pass)>,
     ) {
-
+        let count = if capture.is_some() {
+            self.flank_batches
+        } else {
+            self.active
+        };
         let mut selected = 0;
         for part in &self.cache[..count] {
             let mid = part.source.indices.len() as u32;
@@ -282,7 +285,8 @@ impl Parts {
                     if part
                         .bounds
                         .as_ref()
-                        .is_some_and(|b| b.dry(&self.poses[index], limit)) {
+                        .is_some_and(|b| b.dry(&self.poses[index], limit))
+                    {
                         return false;
                     }
                 }
@@ -359,7 +363,10 @@ fn refraction_bounds_contain_loaded_wheels_and_shells() {
             pose[1] -= bottom;
             assert!(!bounds.dry(&pose, 0.), "lost a waterline contact at {tick}");
             pose[1] += 0.10;
-            assert!(bounds.dry(&pose, 0.), "failed to skip a dry assembly at {tick}");
+            assert!(
+                bounds.dry(&pose, 0.),
+                "failed to skip a dry assembly at {tick}"
+            );
         }
     }
 }

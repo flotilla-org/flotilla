@@ -264,7 +264,7 @@ impl Mesh {
         self.articulation.is_none()
             && !self.indices.is_empty()
             && self.indices.len().is_multiple_of(3)
-            && self.indices.chunks_exact(3).all(|tri| {
+            && self.indices.as_chunks::<3>().0.iter().all(|tri| {
                 let [Some(a), Some(b), Some(c)] =
                     [tri[0], tri[1], tri[2]].map(|i| self.vertices.get(i as usize))
                 else {
@@ -303,7 +303,12 @@ impl Mesh {
 
     /// Place a reusable opaque and glazed model directly in world coordinates.
     pub fn place_rigid(&mut self, source: &'static Mesh, origin: Vec3, axes: glam::Mat3) {
-        self.rigid.push(Rigid { source, origin, axes, world_space: true });
+        self.rigid.push(Rigid {
+            source,
+            origin,
+            axes,
+            world_space: true,
+        });
     }
 
     /// Start a fresh set of independent placements. Paired vehicles own

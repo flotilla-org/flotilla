@@ -5,7 +5,11 @@ use wgpu::*;
 
 const HDR: TextureFormat = TextureFormat::Rgba16Float;
 // WebKit comparison at identical lens dimensions. Native views keep 4x MSAA.
-const AA: u32 = if cfg!(all(target_arch = "wasm32", feature = "single-sample")) { 1 } else { 4 };
+const AA: u32 = if cfg!(all(target_arch = "wasm32", feature = "single-sample")) {
+    1
+} else {
+    4
+};
 const MAP: u32 = 2048;
 const DEPTH: TextureFormat = TextureFormat::Depth32Float;
 
@@ -69,7 +73,7 @@ macro_rules! world_shader {
         let source = include_str!(concat!($prefix, "world.wgsl"));
         #[cfg(not(any(feature = "equipment", feature = "surface-map")))]
         let source = include_str!(concat!($prefix, "plain.wgsl"));
-        #[cfg(target_arch="wasm32")]
+        #[cfg(target_arch = "wasm32")]
         let source = format!("diagnostic(off, derivative_uniformity);\n{source}");
         source
     }};
@@ -148,17 +152,14 @@ impl Bounds {
         self
     }
 
-    fn visible(
-        self,
-        offset: Vec3,
-        clip: Option<glam::Mat4>,
-        water: WaterPass,
-    ) -> bool {
+    fn visible(self, offset: Vec3, clip: Option<glam::Mat4>, water: WaterPass) -> bool {
         let mut lo = self.lo + offset;
         let mut hi = self.hi + offset;
         match water {
             WaterPass::Reflection(level) => {
-                if hi.y < level - 0.0001 { return false; }
+                if hi.y < level - 0.0001 {
+                    return false;
+                }
                 (lo.y, hi.y) = (2. * level - hi.y, 2. * level - lo.y);
             }
             WaterPass::Refraction(limit) if lo.y > limit + 0.0001 => return false,
@@ -183,7 +184,10 @@ fn crossing_the_waterline_keeps_both_passes_and_the_reflected_camera() {
         hi: Vec3::new(1., 0.1, 0.5),
     };
     let view = Some(glam::Mat4::IDENTITY);
-    let plane = Some(crate::ShallowWater { level: 0.60, crest: 0.016 });
+    let plane = Some(crate::ShallowWater {
+        level: 0.60,
+        crest: 0.016,
+    });
     let mirror = WaterPass::for_step(plan::Step::Reflection, plane);
     let bed = WaterPass::for_step(plan::Step::Refraction, plane);
     assert!(body.visible(Vec3::Y * 0.6, view, mirror));
@@ -982,21 +986,23 @@ impl Renderer {
                         compilation_options: Default::default(),
                     },
                     primitive: Default::default(),
-                    depth_stencil: (geometry || matches!(fs, Some("sky" | "study"))).then_some(DepthStencilState {
-                        format: DEPTH,
-                        depth_write_enabled: Some(!spray && (geometry || fs == Some("study"))),
-                        depth_compare: Some(CompareFunction::LessEqual),
-                        stencil: Default::default(),
-                        bias: if fs.is_none() {
-                            DepthBiasState {
-                                constant: 2,
-                                slope_scale: 1.4,
-                                clamp: 0.,
-                            }
-                        } else {
-                            Default::default()
+                    depth_stencil: (geometry || matches!(fs, Some("sky" | "study"))).then_some(
+                        DepthStencilState {
+                            format: DEPTH,
+                            depth_write_enabled: Some(!spray && (geometry || fs == Some("study"))),
+                            depth_compare: Some(CompareFunction::LessEqual),
+                            stencil: Default::default(),
+                            bias: if fs.is_none() {
+                                DepthBiasState {
+                                    constant: 2,
+                                    slope_scale: 1.4,
+                                    clamp: 0.,
+                                }
+                            } else {
+                                Default::default()
+                            },
                         },
-                    }),
+                    ),
                     multisample: MultisampleState {
                         count: samples,
                         ..Default::default()
@@ -1456,9 +1462,13 @@ impl Renderer {
         // samples can be shared directly with the per-lens resolver.
         let bank = mesh.assemblies.iter().enumerate().find(|(_, a)| {
             let set = &a.source.discs;
-            !set.samples.is_empty() && mesh.discs.samples.is_empty() && lighting.bend.is_straight()
-                && a.translation == Vec3::ZERO && a.palette.is_empty()
-                && !set.proxy.is_empty() && set.proxy.end as usize <= a.source.indices.len()
+            !set.samples.is_empty()
+                && mesh.discs.samples.is_empty()
+                && lighting.bend.is_straight()
+                && a.translation == Vec3::ZERO
+                && a.palette.is_empty()
+                && !set.proxy.is_empty()
+                && set.proxy.end as usize <= a.source.indices.len()
         });
         if bank.is_some() || !mesh.discs.samples.is_empty() {
             self.warm_discs(d);
@@ -1471,10 +1481,17 @@ impl Renderer {
             grit.prepare(q, &mesh.gravel);
         }
         if let Some(state) = &mesh.lake {
-            if self.lake.as_ref().is_none_or(|l| !std::ptr::eq(l.source, state.grid)) {
+            if self
+                .lake
+                .as_ref()
+                .is_none_or(|l| !std::ptr::eq(l.source, state.grid))
+            {
                 self.lake = Some(lake::Lake::new(d, state.grid));
             }
-            self.lake.as_ref().unwrap().prepare(q, e, state, mesh.shallow.map_or(0., |s| s.level));
+            self.lake
+                .as_ref()
+                .unwrap()
+                .prepare(q, e, state, mesh.shallow.map_or(0., |s| s.level));
         } else {
             self.lake = None;
         }
@@ -1616,7 +1633,8 @@ impl Renderer {
         let Some(frame) = self.prepared else {
             return false;
         };
-        if frame.instances != 0 || self.lake.is_some()
+        if frame.instances != 0
+            || self.lake.is_some()
             || !self.assemblies.is_empty()
             || frame.study.is_some()
             || !self.parts.empty()
@@ -1842,7 +1860,10 @@ impl Renderer {
         if needs_water {
             v.water.get_or_insert_with(|| {
                 WaterTargets::new(
-                    d, w, h, &self.surface,
+                    d,
+                    w,
+                    h,
+                    &self.surface,
                     #[cfg(feature = "lakeside-shaders")]
                     &self.lake_surface,
                 )
@@ -1936,7 +1957,12 @@ impl Renderer {
                         )
                     }
                 }
-                Step::World => ("Prism world", &self.surface, Some(v.ms_color.as_ref().unwrap_or(&v.image.lit)), Some(&v.ms_depth)),
+                Step::World => (
+                    "Prism world",
+                    &self.surface,
+                    Some(v.ms_color.as_ref().unwrap_or(&v.image.lit)),
+                    Some(&v.ms_depth),
+                ),
                 Step::Develop => (
                     "Prism develop",
                     if aperture.is_some() {
@@ -1961,10 +1987,14 @@ impl Renderer {
                 continue;
             }
             let world = step == Step::World;
-            let reversed = reverse && matches!(step, Step::World | Step::Reflection | Step::Refraction);
-            let computed = world && primary_light && self.surfels.as_mut().is_some_and(|s|
-                s.proxy.end <= (if instances == 0 { end } else { posed[0] })
-                    && s.resolve(d, e, &self.frame, [w, h], anchor.is_none().then_some(view)));
+            let reversed =
+                reverse && matches!(step, Step::World | Step::Reflection | Step::Refraction);
+            let computed = world
+                && primary_light
+                && self.surfels.as_mut().is_some_and(|s| {
+                    s.proxy.end <= (if instances == 0 { end } else { posed[0] })
+                        && s.resolve(d, e, &self.frame, [w, h], anchor.is_none().then_some(view))
+                });
             let colors = [color.map(|view| RenderPassColorAttachment {
                 view,
                 depth_slice: None,
@@ -2039,10 +2069,12 @@ impl Renderer {
                 r.draw(0..3, 0..1);
                 continue;
             }
-            let world_inputs = || if needs.water {
-                &v.water.as_ref().unwrap().inputs
-            } else {
-                &self.dry_inputs
+            let world_inputs = || {
+                if needs.water {
+                    &v.water.as_ref().unwrap().inputs
+                } else {
+                    &self.dry_inputs
+                }
             };
             // Automatic layouts are pipeline-specific, including water inputs.
             #[cfg(feature = "opaque-terrain")]
@@ -2096,10 +2128,16 @@ impl Renderer {
             r.set_vertex_buffer(1, self.offsets.slice(..));
             for (index, assembly) in self.assemblies.iter().enumerate() {
                 let slot = 1 + instances + index as u32;
-                let resolved = computed && self.surfels.as_ref().is_some_and(|s| s.assembly == Some(index));
+                let resolved = computed
+                    && self
+                        .surfels
+                        .as_ref()
+                        .is_some_and(|s| s.assembly == Some(index));
                 #[cfg(feature = "opaque-terrain")]
                 let special = match step {
-                    Step::World if assembly.terrain && lighting.bend.is_straight() => Some(&self.terrain),
+                    Step::World if assembly.terrain && lighting.bend.is_straight() => {
+                        Some(&self.terrain)
+                    }
                     #[cfg(feature = "lakeside-shaders")]
                     Step::World if self.lake.is_some() && !assembly.uses_water() => Some(&self.dry),
                     _ => None,
@@ -2275,7 +2313,8 @@ impl Renderer {
                 for pane in panes {
                     r.set_pipeline(pane.lens(reverse));
                     r.set_bind_group(0, lighting_pass.group(pane), &[]);
-                    self.parts.draw_pass(&mut r, true, pass_clip, water_pass, &faces, pane);
+                    self.parts
+                        .draw_pass(&mut r, true, pass_clip, water_pass, &faces, pane);
                     if self.pane_count > 0 {
                         r.set_vertex_buffer(0, self.vertices.slice(..));
                         r.set_index_buffer(self.glazing.slice(..), IndexFormat::Uint32);

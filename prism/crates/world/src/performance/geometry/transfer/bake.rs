@@ -127,7 +127,9 @@ fn sample(v: &Vertex, nodes: &[Node], faces: &[Triangle], dirs: &[Vec3], radius:
 pub(super) fn trace(mesh: &Mesh, radius: f32) -> Vec<u8> {
     let mut faces: Vec<_> = mesh
         .indices
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .map(|tri| {
             let [a, b, c] =
                 [0, 1, 2].map(|j| Vec3::from_slice(&mesh.vertices[tri[j] as usize].position));
@@ -163,7 +165,7 @@ pub(super) fn trace(mesh: &Mesh, radius: f32) -> Vec<u8> {
         {
             let (nodes, faces, dirs) = (&nodes, &faces, &dirs);
             scope.spawn(move || {
-                for (v, pair) in src.iter().zip(dst.chunks_exact_mut(2)) {
+                for (v, pair) in src.iter().zip(dst.as_chunks_mut::<2>().0.iter_mut()) {
                     pair.copy_from_slice(&sample(v, nodes, faces, dirs, radius).to_le_bytes());
                 }
             });

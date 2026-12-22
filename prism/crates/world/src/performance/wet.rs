@@ -667,7 +667,7 @@ impl Fluid {
             let across = Vec3::Y.cross(velocity).try_normalize();
             if road {
                 if let Some(axis) = across {
-                    self.spindrift(ground, sole, step, axis, age, power, birth);
+                    self.spindrift(ground, (sole, step, axis), age, power, birth);
                     // Entrained air in the tread and two lateral sheets. Contacts
                     // are already advected by the course. The width spans the
                     // distance between successive samples at 60 Hz.
@@ -768,9 +768,7 @@ impl Fluid {
     fn spindrift(
         &mut self,
         ground: &Ground,
-        sole: Vec3,
-        step: Vec3,
-        axis: Vec3,
+        (sole, step, axis): (Vec3, Vec3, Vec3),
         age: f32,
         power: f32,
         birth: u64,
@@ -1150,7 +1148,8 @@ mod tests {
         assert!(new < old * 0.6);
         // Receiver queries and the GPU must see the same diagonal.
         for face in mesh.indices[mesh.water_indices.start as usize..mesh.water_indices.end as usize]
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
         {
             let center = face
                 .iter()

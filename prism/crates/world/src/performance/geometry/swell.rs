@@ -241,6 +241,43 @@ pub fn ribbons(mesh: &mut Mesh, banks: [&[[f32; 3]; 256]; 2], sizes: [f32; 2]) {
     }
 }
 
+/// A single deck spans the course. With two decks each side ends at centre.
+/// Keep the opening clear of the boats and the low tracking cameras.
+pub fn gates(mesh: &mut Mesh, offsets: &[f32], second: Option<&[f32]>) {
+    for (sign, cues, dye) in [
+        (-1., offsets, v(1., 0.42, 0.018)),
+        (
+            1.,
+            second.unwrap_or(offsets),
+            if second.is_some() {
+                CYAN
+            } else {
+                v(1., 0.42, 0.018)
+            },
+        ),
+    ] {
+        let gold = Finish(dye, 0.24, 3.2);
+        for &offset in cues {
+            let z = offset * SPEED;
+            if !(-12.0..=39.0).contains(&z) {
+                continue;
+            }
+            let mut m = Model {
+                mesh,
+                origin: v(0., 0., z),
+                axes: Mat3::IDENTITY,
+            };
+            let x = sign * 4.55;
+            m.block(v(x, 1.46, 0.), v(0.14, 3.42, 0.18), CARBON);
+            m.block(v(x - sign * 0.085, 1.58, 0.), v(0.06, 3.16, 0.19), gold);
+            for y in [0.65, 2.85] {
+                m.block(v(x, y, 0.), v(0.28, 0.10, 0.20), gold);
+            }
+            m.block(v(sign * 2.31, 3.18, 0.), v(4.62, 0.08, 0.12), gold);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -341,42 +378,5 @@ mod tests {
         }
         println!("leader wake, peak difference: {lift:.4} m, lateral slope {roll:.4}");
         assert!(lift > 0.005 && roll > 0.01);
-    }
-}
-
-/// A single deck spans the course. With two decks each side ends at centre.
-/// Keep the opening clear of the boats and the low tracking cameras.
-pub fn gates(mesh: &mut Mesh, offsets: &[f32], second: Option<&[f32]>) {
-    for (sign, cues, dye) in [
-        (-1., offsets, v(1., 0.42, 0.018)),
-        (
-            1.,
-            second.unwrap_or(offsets),
-            if second.is_some() {
-                CYAN
-            } else {
-                v(1., 0.42, 0.018)
-            },
-        ),
-    ] {
-        let gold = Finish(dye, 0.24, 3.2);
-        for &offset in cues {
-            let z = offset * SPEED;
-            if !(-12.0..=39.0).contains(&z) {
-                continue;
-            }
-            let mut m = Model {
-                mesh,
-                origin: v(0., 0., z),
-                axes: Mat3::IDENTITY,
-            };
-            let x = sign * 4.55;
-            m.block(v(x, 1.46, 0.), v(0.14, 3.42, 0.18), CARBON);
-            m.block(v(x - sign * 0.085, 1.58, 0.), v(0.06, 3.16, 0.19), gold);
-            for y in [0.65, 2.85] {
-                m.block(v(x, y, 0.), v(0.28, 0.10, 0.20), gold);
-            }
-            m.block(v(sign * 2.31, 3.18, 0.), v(4.62, 0.08, 0.12), gold);
-        }
     }
 }
