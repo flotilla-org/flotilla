@@ -476,7 +476,9 @@ fp_system_color_emoji_fonts(void)
 ////////////////////////////////
 //~ Glyph-Id Rasterization
 
-#include "wheelhouse.h"
+#if FP_PNG_GLYPHS
+# include "wheelhouse.h"
+#endif
 
 internal FP_Handle
 mac_fp_open_face_from_descriptors(CFArrayRef descriptors, U32 face_index)
@@ -587,6 +589,7 @@ fp_raster_glyph(Arena *arena, FP_Handle handle, FP_GlyphRasterParams *params)
     Temp scratch = scratch_begin(&arena, 1);
     // A colour bitmap is drawn as it is: embolden, skew and the subpixel
     // offset don't apply to emoji, though they still part its cache keys.
+#if FP_PNG_GLYPHS
     mac_fp_read_color_tables(font);
     if(font->cblc != 0)
     {
@@ -611,6 +614,7 @@ fp_raster_glyph(Arena *arena, FP_Handle handle, FP_GlyphRasterParams *params)
         }
       }
     }
+#endif
     scratch_end(scratch);
   }
 
