@@ -27,12 +27,15 @@ the parts grow with the font.
 |---|---|
 | `line` | A line of text in a text box |
 | `space_xs` … `space_l` | Gaps: a menu's inset, a card's padding, between parts, a page's margin |
+| `row_pad`, `section_pad` | What the window's look adds to a row, and round a page or a group; 0 in Classic. Terminals, tables and code don't use them |
 | `radius_small` | A row or a quiet button |
 | `radius_card` | Cards, tiles, menus and a prompt's bubble |
+| `radius_panel`, `panel_gap` | A panel's corners, and the gap between panels |
 | `radius_pill` | Buttons and chips: past half a box's height it draws a pill |
 | `control_h`, `row_h` | A button or chip; a menu row |
+| `on_ground`, `ground` | Whether panels sit on a ground, and its colour: the theme's `ground background`, or one made from its `background` |
 | `surface`, `surface_faint` | A card, and a fainter one (a prompt not yet sent) |
-| `raised`, `raised_rule` | A menu and its edge, above the page and a card: the theme's selected-tab fill, lifted past a card's in a dark theme |
+| `raised`, `raised_rule` | A menu and its edge, above the page and a card: on a ground in a dark theme, a step from the page toward the text; otherwise the theme's selected-tab fill, lifted past a card's in a dark theme |
 | `muted` | All secondary text, one opaque grey: the least step from the page toward the text that reads at 4.5:1 on a card |
 | `primary`, `on_primary` | The primary button: the accent, deepened until its light label reads at 4.5:1 |
 | `hover`, `selection`, `rule`, `accent` | Under the pointer; chosen; a rule; a selected tile's ring |
@@ -40,6 +43,13 @@ the parts grow with the font.
 The theme's colours are linear. `muted` and `raised_rule` are steps as the
 eye sees them, so they look the same distance apart in a light theme and a
 dark one.
+
+The window has a look of its own (the `look` setting: Cards or Classic),
+which sets the defaults of the settings that shape panels, tabs, rows and
+sections. `uishell_look()` reads those settings, and the panels, the tabs and
+the sidebar read theirs from it or from the same settings, so there is one set
+of measurements. The table of what each look sets is `rd_look_values` in
+`native/src/shell/shell_core.c`.
 
 ## The parts
 

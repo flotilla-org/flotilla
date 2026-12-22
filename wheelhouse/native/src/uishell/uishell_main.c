@@ -412,7 +412,10 @@ entry_point(CmdLine *cmd_line)
       { rd_state->frame_diagnostic = uishell_jackstay_input_diagnostics; }
 #endif
       if(cmd_line_has_flag(cmd_line, str8_lit("panel_diagnostics")))
-      { rd_state->frame_diagnostic = uishell_panel_diagnostics; }
+      {
+        rd_state->frame_diagnostic = uishell_panel_diagnostics;
+        uishell_panel_look = cmd_line_string(cmd_line, str8_lit("panel_look"));
+      }
       // In a frame, as rd_panel_area_ui needs the frame's eval context.
       if(cmd_line_has_flag(cmd_line, str8_lit("placement_diagnostics")))
       { rd_state->frame_diagnostic = uishell_placement_diagnostics; }
@@ -586,7 +589,7 @@ entry_point(CmdLine *cmd_line)
                                     "--table[:<name>]\nOpen a table tab over a canned table (records, huge or live), the debug table of the workspace subjects (subjects), or a described table by its link (http://host:port/tables/<table>?namespace=<ns>).\n\n"
                                     "--managed_content_diagnostics\nRun managed terminal reconciliation checks and exit (Unix).\n\n"
                                     "--shared_ui_diagnostics --shared_ui_fixture_dir:DIR\nRun config, file-picker and blur regressions using an empty temporary directory.\n\n"
-                                    "--panel_diagnostics\nRun panel drop and layout checks and exit.\n\n"
+                                    "--panel_diagnostics [--panel_look:cards|classic]\nRun panel drop and layout checks, in the given look, and exit.\n\n"
                                     "--jackstay_geometry_diagnostics\nCheck logical viewport and backing-pixel sizes and exit.\n\n"
                                     "--live_resize_diagnostics\nCheck Metal presentation during the native resize tracking loop and exit.\n\n"
                                     "--skipped_frame_diagnostics\nCheck that every built frame is presented, or leaves no surface marked drawn, and exit (macOS).\n\n"

@@ -150,6 +150,12 @@ flag = "panel"
 prefix = "panel"
 os = ["linux", "macos", "windows"]
 
+[[diagnostic]]
+flag = "panel"
+prefix = "panel-classic"
+args = ["--panel_look:classic"]
+os = ["linux", "macos"]
+
 # A panel's tab edge and side strip width survive a relaunch (#858): the
 # first run sets and saves them; the second, on the same profile, finds them.
 # Not on Windows, whose runner passes no args.

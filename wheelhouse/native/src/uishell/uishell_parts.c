@@ -40,6 +40,31 @@ uishell_look_mix_seen(Vec4F32 a, Vec4F32 b, F32 t)
   return linear_from_srgba(mix_4f32(srgba_from_linear(a), srgba_from_linear(b), t));
 }
 
+// What panels lie on in a theme that doesn't say: a step darker than their
+// own background, or lighter where that is too near black to go darker.
+internal Vec4F32
+uishell_look_ground_from_background(Vec4F32 background, Vec4F32 text)
+{
+  F32 l = uishell_look_luminance(background);
+  Vec4F32 black = {0, 0, 0, 1};
+  return l < 0.004f ? uishell_look_mix_seen(background, text, 0.1f) :
+    uishell_look_mix_seen(background, black, l < 0.2f ? 0.35f : 0.07f);
+}
+
+// The window's look adds these, a share of the text's size as the shell's
+// own rows are measured.
+internal F32
+uishell_look_row_pad(F32 size)
+{
+  return floor_f32(size*Clamp(0.f, rd_setting_f32_from_name(str8_lit("row_padding")), 1.f));
+}
+
+internal F32
+uishell_look_section_pad(F32 size)
+{
+  return floor_f32(size*Clamp(0.f, rd_setting_f32_from_name(str8_lit("section_padding")), 2.f));
+}
+
 internal UIShell_Look
 uishell_look_from_font(FNT_Tag font, F32 size)
 {
@@ -56,9 +81,15 @@ uishell_look_from_font(FNT_Tag font, F32 size)
   l.radius_small = floor_f32(l.px*0.3f);
   l.radius_card = floor_f32(l.px*0.9f);
   l.radius_pill = 1e6f;
+  l.radius_panel = floor_f32(l.px*Clamp(0.f, rd_setting_f32_from_name(str8_lit("panel_corner_radius")), 2.f)*Clamp(0.f, rd_setting_f32_from_name(str8_lit("rounded_corner_amount")), 1.f));
+  l.panel_gap = 2.f*rd_panel_inset_px(size);
+  l.row_pad = uishell_look_row_pad(size);
+  l.section_pad = uishell_look_section_pad(size);
   l.control_h = floor_f32(l.px*1.6f);
-  l.row_h = floor_f32(l.px*1.45f);
+  l.row_h = floor_f32(l.px*1.45f) + l.row_pad;
   l.background = ui_color_from_name(str8_lit("background"));
+  l.on_ground = rd_panels_on_ground();
+  l.ground = l.on_ground ? uishell_look_theme_color(str8_lit("ground"), str8_lit("background")) : l.background;
   l.text = ui_color_from_name(str8_lit("text"));
   l.surface = mix_4f32(l.background, l.text, 0.07f);
   // One grey on every surface, so opaque (the theme's weak text is near
@@ -73,7 +104,12 @@ uishell_look_from_font(FNT_Tag font, F32 size)
   // The theme's selected tab is its surface raised over the tab bar. A dark
   // theme's is near a card's fill, so it is lifted past it.
   l.raised = uishell_look_theme_color(str8_lit("tab"), str8_lit("background"));
-  if(uishell_look_luminance(l.background) < 0.2f) { l.raised = mix_4f32(l.raised, l.text, 0.15f); }
+  if(uishell_look_luminance(l.background) < 0.2f)
+  {
+    // On a ground the panel is itself a step up from the window: one more
+    // small step reads, between the page and a card's fill.
+    l.raised = l.on_ground ? uishell_look_mix_seen(l.background, l.text, 0.06f) : mix_4f32(l.raised, l.text, 0.15f);
+  }
   l.hover = mix_4f32(l.background, l.text, 0.12f);
   l.selection = ui_color_from_name(str8_lit("selection"));
   l.selection.w = Max(l.selection.w*0.5f, 0.3f);
@@ -100,7 +136,7 @@ uishell_look(void)
 internal UIShell_Page
 uishell_page(UIShell_Look *l, Rng2F32 rect, F32 dock_h)
 {
-  F32 margin = l->space_l;
+  F32 margin = l->space_l + l->section_pad;
   F32 w = dim_2f32(rect).x;
   F32 column_w = floor_f32(Clamp(l->px*8, w - 2*margin, l->px*48));
   F32 x0 = rect.x0 + floor_f32(Max(margin, (w - column_w)/2));

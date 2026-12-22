@@ -266,6 +266,12 @@ def native_checks(build):
         srcs = native.glob(["native/src/shell/tests/**"]),
     )
     _run(
+        "docking-integration-classic",
+        ["$(location :docking-integration-harness)", "--async_thread_count:1", "--look:classic"],
+        LINUX,
+        srcs = native.glob(["native/src/shell/tests/**"]),
+    )
+    _run(
         "state-behaviour",
         ["{python}", "tools/test-state-behaviour.py", "--binary", "$(location :state-behaviour-harness)",
          "--fake-tables", "$(location //binnacle:binnacle-testkit-bin-fake-tables)"],
