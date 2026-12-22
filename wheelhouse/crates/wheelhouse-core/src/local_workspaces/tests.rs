@@ -97,20 +97,22 @@ fn published_workspaces_follow_the_tabs() {
     assert_eq!(text(&facts(&sidebar, 2), "display.label").as_deref(), Some("Two"));
 }
 
-// Nothing is published until the host asks, an unregistered tab is not a
-// local workspace, and a registered one is published once registered.
+// Nothing is published until the host asks; an unregistered tab is not a
+// local workspace and takes no place among them; a registered one is
+// published once registered.
 #[test]
 fn only_registered_local_workspaces_are_published_once_asked() {
     let mut sidebar = Sidebar::new(CONFIG).unwrap();
     sidebar.register_workspace(tab_workspace_id(1));
-    sidebar.observe(vec![tab(1, 0, "One"), tab(2, 1, "Two")], vec![]);
+    sidebar.observe(vec![tab(2, 0, "Two"), tab(1, 1, "One")], vec![]);
     assert!(facts(&sidebar, 1).is_empty());
     assert!(sidebar.publish_local_workspaces(crate::LOCAL_PROVIDER).is_err());
     sidebar.publish_local_workspaces(HOST).unwrap();
-    assert_eq!(text(&facts(&sidebar, 1), ".position").as_deref(), Some("0"));
+    assert_eq!(text(&facts(&sidebar, 1), ".position").as_deref(), Some("0"), "first among the local workspaces");
     assert!(facts(&sidebar, 2).is_empty());
     sidebar.register_workspace(tab_workspace_id(2));
-    assert_eq!(text(&facts(&sidebar, 2), ".position").as_deref(), Some("1"));
+    assert_eq!(text(&facts(&sidebar, 2), ".position").as_deref(), Some("0"));
+    assert_eq!(text(&facts(&sidebar, 1), ".position").as_deref(), Some("1"));
     let seeded = sidebar.seed_life(tab_workspace_id(2), false, Home { group: None, project: Some("p".into()) });
     assert_eq!(seeded, Ok(true));
     assert_eq!(text(&facts(&sidebar, 2), "flotilla.project").as_deref(), Some("p"));
