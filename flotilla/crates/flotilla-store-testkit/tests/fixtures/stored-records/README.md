@@ -1,7 +1,7 @@
 # Deployed stored-record corpus
 
 Each directory here is one deployed generation's stored records, named by the release it was
-captured from (`r355/`, captured on 2026-09-28). Each holds two parts:
+captured from (`r1144/`, captured on feta on 2026-12-22). Each holds two parts:
 
 - `<Kind>.json`: the documents the daemon serves for each kind (`apiVersion`, `kind`, `spec`,
   `status`).
@@ -9,7 +9,6 @@ captured from (`r355/`, captured on 2026-09-28). Each holds two parts:
   feed a follower receives for it: its snapshot's named rows, every entry of it the store holds,
   and the changes they belong to, with each frozen, inline (`#[store(cbor)]`) and edge-argument
   CBOR document written as JSON. The format is `flotilla_provisioning_testkit::store_corpus`'s.
-  `r355/` predates this part.
 
 The corpus tests read every generation present, or the newest where they need one:
 
