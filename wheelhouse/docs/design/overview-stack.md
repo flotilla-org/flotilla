@@ -33,6 +33,15 @@ The previous combined checkpoint included main `c5d7dc8` at `f853075`. The indep
 
 ### Portable navigation adapter
 
+Draft #5053 at `5784c1a` keeps only occurrence and parent identities.
+It now uses `wheelhouse_navigation_prepare` so callers cannot accidentally
+link to the trial’s depth-aware preparation function. Add visual metrics,
+focus for projected labels and pick tracing with their native consumers.
+The 641 core and FFI checks passed with six ignored. The allocation
+exercise also passed after the symbol rename, as did Clippy, wasm32,
+generated header and independent C checks. The signed comparison below
+covers the larger trial adapter. File identity refers to the earlier cut.
+
 The [adapter](../../crates/wheelhouse-ffi/src/overview/navigation.rs) is byte-identical
 to the file in the #5053 cut at `c2220ef`. It prepares the per-window
 scene, advances the camera, routes gestures, resolves activation and
@@ -648,6 +657,28 @@ branch's prism/README.md. With 16 panels among 1,024 placements the
 median CPU pack cost was 4.061, 5.430 and 5.979 microseconds respectively.
 The dense upload remained 196,800 bytes for each. This experiment has no
 production renderer or Orbit pin changes on the combined branch.
+
+### Group layout source
+
+The group inspector distinguishes an inherited profile from an explicit
+choice, including a choice identical to the default. The selection stays
+visible by name even when the relevant button is on another page.
+From wheelhouse with a signed Prism build run
+
+```sh
+python3 -B tools/prism-overview/verify-scope.py "$(mktemp -d)"
+cargo test --locked -p wheelhouse-core --lib fourth_pass_placements -- --ignored
+```
+
+Signed Mac build `d3ce101f2fd8` passed four synthetic Expedition launches
+at 1540 × 980. The same level-two convoy showed inherited Strip, local
+Grid, local Strip and inherited Strip after reset. For inherited Strip
+and local Grid, phase 1 matched the previous signed build outside the
+caption. Supply `--before` with the prior default and local capture
+directories under one root to repeat that comparison. The separate
+fourth-pass placement test checked that the sibling retained its layout
+and the selected path stayed stable. These checks cover different
+properties. A new layout can legitimately move neighbouring geometry.
 
 ### Mixed window capabilities
 

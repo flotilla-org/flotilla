@@ -106,13 +106,14 @@ wh_group_inspector(UIShell_Overview *o,U64 depth,String8 label,String8 path,Whee
   String8 default_name=uishell_overview_text(a,inherited.profile);
   String8 scope=depth<head.count ? push_str8f(a,"Level %I64u  ·  %S layout",depth+1,wh_parent_field(s,depth)) : str8_lit("Item layout");
   wh_adjust_label(170,scope,1);
-  wh_adjust_label(196,str8_lit("Applies to this group only"),0);
+  String8 current=head.profile.len ? uishell_overview_text(a,head.profile) : default_name;
+  String8 source=head.profile.len ? str8_lit("This group only") : str8_lit("Inherited");
+  wh_adjust_label(196,push_str8f(a,"%S  ·  %S",source,current),0);
   if(wh_adjust_cell(14,232,252,push_str8f(a,"Use default  ·  %S",default_name),12,!head.profile.len))
   {wh_queue_edit(s,WHEELHOUSE_PRESENTATION_INHERIT,0,s->adjust_group);}
   if(!o->catalog)
   {
-    String8 name=head.profile.len ? uishell_overview_text(a,head.profile) : default_name;
-    if(wh_adjust_cell(14,276,252,name,11,head.profile.len!=0)){wh_queue_edit(s,WHEELHOUSE_PRESENTATION_LOCAL,0,s->adjust_group);}
+    if(wh_adjust_cell(14,276,252,current,11,head.profile.len!=0)){wh_queue_edit(s,WHEELHOUSE_PRESENTATION_LOCAL,0,s->adjust_group);}
     return;
   }
 
