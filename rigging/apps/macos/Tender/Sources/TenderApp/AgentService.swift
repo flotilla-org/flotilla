@@ -61,7 +61,10 @@ extension AgentStatus {
         case .notRegistered: return "not registered"
         case .enabled: return "enabled"
         case .requiresApproval: return "waiting for approval in Login Items"
-        case .notFound: return "not found in this bundle"
+        // Before the first register() the system has never seen the agent, and
+        // reports notFound rather than notRegistered
+        // (developer.apple.com/forums/thread/719862).
+        case .notFound: return "never registered"
         case .unknown: return "unknown"
         }
     }
