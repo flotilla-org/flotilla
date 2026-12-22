@@ -28,6 +28,16 @@ pub const PART_BYTES: usize = 8 * 1024 * 1024;
 /// The header the relay names a refusal in when it answers `HEAD`, whose answer has no body.
 const REFUSAL_HEADER: &str = "x-relay-refusal";
 
+/// Whether `endpoint` is this host, where plain HTTP shows a credential to no one else.
+pub fn is_loopback(endpoint: &Url) -> bool {
+    match endpoint.host() {
+        Some(url::Host::Domain(host)) => host == "localhost",
+        Some(url::Host::Ipv4(address)) => address.is_loopback(),
+        Some(url::Host::Ipv6(address)) => address.is_loopback(),
+        None => false,
+    }
+}
+
 /// Where the install's bucket is: the URL its objects are under.
 pub fn location(relay: &RelayConfig) -> String {
     format!("{}/i/{}/objects", relay.endpoint.trim_end_matches('/'), relay.install_id)
@@ -41,12 +51,7 @@ pub fn connect(relay: &RelayConfig) -> Result<Arc<dyn ObjectStore>, String> {
 /// [`connect`] over `http`, retrying as `retry` says.
 pub fn connect_with(relay: &RelayConfig, http: impl HttpConnector, retry: RetryConfig) -> Result<Arc<dyn ObjectStore>, String> {
     let endpoint = Url::parse(&relay.endpoint).map_err(|error| format!("invalid relay endpoint: {error}"))?;
-    let loopback = match endpoint.host() {
-        Some(url::Host::Domain(host)) => host == "localhost",
-        Some(url::Host::Ipv4(address)) => address.is_loopback(),
-        Some(url::Host::Ipv6(address)) => address.is_loopback(),
-        None => false,
-    };
+    let loopback = is_loopback(&endpoint);
     if endpoint.scheme() != "https" && !(endpoint.scheme() == "http" && loopback) {
         return Err(format!(
             "relay endpoint {} must be HTTPS to store blobs there: the consumer token goes with each request",

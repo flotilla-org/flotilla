@@ -605,7 +605,7 @@ impl NtfyConfig {
 /// One `[[blob_stores]]` entry. Fleet blob storage is configured only on the daemon.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BlobStoreConfig {
-    /// An S3 bucket: an entry with no `kind`, or `kind = "s3"`.
+    /// An S3 bucket: an entry with no `kind`.
     S3(S3StoreConfig),
     /// `kind = "flotilla-work"`: this install's own bucket on flotilla.work. It has no other
     /// field: the endpoint, install and consumer token file are `[relay]`'s.
@@ -618,14 +618,15 @@ impl<'de> Deserialize<'de> for BlobStoreConfig {
         let mut entry = toml::Table::deserialize(deserializer)?;
         match entry.remove("kind") {
             None => entry.try_into().map(Self::S3).map_err(Error::custom),
-            Some(toml::Value::String(kind)) if kind == "s3" => entry.try_into().map(Self::S3).map_err(Error::custom),
             Some(toml::Value::String(kind)) if kind == "flotilla-work" => match entry.keys().next() {
                 None => Ok(Self::FlotillaWork),
                 Some(field) => Err(Error::custom(format!(
                     "a flotilla-work blob store has no field `{field}`: the endpoint, install and token file are [relay]'s"
                 ))),
             },
-            Some(kind) => Err(Error::custom(format!("unknown blob store kind {kind}: expected \"s3\" or \"flotilla-work\""))),
+            Some(kind) => {
+                Err(Error::custom(format!("unknown blob store kind {kind}: expected \"flotilla-work\", or none for an S3 store")))
+            }
         }
     }
 }
@@ -718,7 +719,6 @@ mod artifact_view_url_tests {
         let s3 = "endpoint = \"https://storage.example.test\"\nbucket = \"artifacts\"\ncredential_file = \"c.json\"";
         let plain = parse(&format!("[[blob_stores]]\n{s3}")).expect("an S3 store");
         assert!(matches!(plain.as_slice(), [BlobStoreConfig::S3(store)] if store.bucket == "artifacts" && store.region == "us-east-1"));
-        assert_eq!(parse(&format!("[[blob_stores]]\nkind = \"s3\"\n{s3}")).expect("a named S3 store"), plain);
         assert_eq!(parse("[[blob_stores]]\nkind = \"flotilla-work\"").expect("a relay store"), [BlobStoreConfig::FlotillaWork]);
         let refused =
             parse("[[blob_stores]]\nkind = \"flotilla-work\"\nendpoint = \"https://relay.example.test\"").expect_err("a second endpoint");

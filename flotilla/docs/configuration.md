@@ -1084,8 +1084,8 @@ kind = "flotilla-work"
 
 The entry has no other field. The endpoint, install and consumer token file are
 `[relay]`'s, and the daemon refuses to start with the entry and no `[relay]`. The
-endpoint must be HTTPS, or loopback HTTP. An entry without `kind` is an S3 store
-(`kind = "s3"`), and a host may have both. A build older than this one refuses the
+endpoint must be HTTPS, or loopback HTTP. An entry without `kind` is an S3
+store, and a host may have both. A build older than this one refuses the
 entry, so add it once the host has rolled.
 
 The daemon holds no bucket credential. It sends S3 requests to

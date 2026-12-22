@@ -194,13 +194,7 @@ fn validate_config_transport(config: &S3StoreConfig) -> Result<bool, String> {
     if endpoint.scheme() != "http" {
         return Ok(false);
     }
-    let loopback = match endpoint.host() {
-        Some(url::Host::Domain(host)) => host == "localhost",
-        Some(url::Host::Ipv4(address)) => address.is_loopback(),
-        Some(url::Host::Ipv6(address)) => address.is_loopback(),
-        None => false,
-    };
-    if !loopback && !config.allow_insecure_http {
+    if !flotilla_relay_store::is_loopback(&endpoint) && !config.allow_insecure_http {
         return Err(format!(
             "blob store {} uses non-loopback HTTP endpoint {}; set allow_insecure_http = true to opt in",
             config.bucket, config.endpoint
