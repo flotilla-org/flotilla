@@ -2,10 +2,8 @@
 
 use super::*;
 
-pub async fn standing_ensure_holds_after_three_failed_generations_and_resumes_when_attention_is_cleared(
-    factory: &dyn EnsureScenarioController,
-) {
-    let (daemon, reads, clock, _temp) = standing_ensure_fixture(factory).await;
+pub async fn standing_ensure_holds_after_three_failed_generations_and_resumes_when_attention_is_cleared() {
+    let (daemon, reads, clock, _temp) = standing_ensure_fixture().await;
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("initial admission");
 
     for delay in [30, 60] {
@@ -17,7 +15,7 @@ pub async fn standing_ensure_holds_after_three_failed_generations_and_resumes_wh
         // The pass tells its caller when the backoff ends, as nothing else wakes it then.
         let retry_at = quartermaster(&daemon).await.next_attempt;
         assert!(retry_at.is_some(), "a backing-off role shows when it next admits");
-        assert_eq!(daemon.convoy_ensure_next_due("flotilla").await.expect("next due"), retry_at);
+        assert_eq!(daemon.convoy_ensures().next_due("flotilla"), retry_at);
         clock.advance(ChronoDuration::seconds(delay));
         daemon.reconcile_convoy_ensures_once_with_backing_inspector("flotilla", &VerifiedDeadBacking).await.expect("admit replacement");
     }
@@ -38,7 +36,7 @@ pub async fn standing_ensure_holds_after_three_failed_generations_and_resumes_wh
         .await
         .expect("remain held")
         .is_empty());
-    assert_eq!(daemon.convoy_ensure_next_due("flotilla").await.expect("next due"), None, "a hold waits for a person, not a time");
+    assert_eq!(daemon.convoy_ensures().next_due("flotilla"), None, "a hold waits for a person, not a time");
     assert_eq!(reads.listed::<ResourceConvoy>().local("flotilla").await.expect("generations").len(), 3);
 
     assert_eq!(acknowledge_waiting(&daemon).await, 1, "operator acknowledges escalation");
@@ -49,8 +47,8 @@ pub async fn standing_ensure_holds_after_three_failed_generations_and_resumes_wh
     assert_eq!(reads.listed::<ResourceConvoy>().local("flotilla").await.expect("generations").len(), 4);
 }
 
-pub async fn reconcile_now_resets_backoff_and_admits_the_next_ensure_generation_immediately(factory: &dyn EnsureScenarioController) {
-    let (daemon, reads, _clock, _temp) = standing_ensure_fixture(factory).await;
+pub async fn reconcile_now_resets_backoff_and_admits_the_next_ensure_generation_immediately() {
+    let (daemon, reads, _clock, _temp) = standing_ensure_fixture().await;
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("initial admission");
     fail_ensured_generation(&daemon).await;
     daemon.reconcile_convoy_ensures_once_with_backing_inspector("flotilla", &VerifiedDeadBacking).await.expect("record backoff");
@@ -71,8 +69,8 @@ pub async fn reconcile_now_resets_backoff_and_admits_the_next_ensure_generation_
     assert_eq!(quartermaster(&daemon).await.strikes, 2);
 }
 
-pub async fn reconcile_now_clears_an_active_restart_limit_and_admits_in_one_pass(factory: &dyn EnsureScenarioController) {
-    let (daemon, reads, clock, _temp) = standing_ensure_fixture(factory).await;
+pub async fn reconcile_now_clears_an_active_restart_limit_and_admits_in_one_pass() {
+    let (daemon, reads, clock, _temp) = standing_ensure_fixture().await;
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("initial admission");
     for delay in [30, 60] {
         fail_ensured_generation(&daemon).await;
@@ -98,8 +96,8 @@ pub async fn reconcile_now_clears_an_active_restart_limit_and_admits_in_one_pass
     assert_eq!(held.hold, Some(StandingRoleHold::RestartLimit));
 }
 
-pub async fn concurrent_periodic_and_explicit_ensure_admission_creates_only_one_live_generation(factory: &dyn EnsureScenarioController) {
-    let (daemon, reads, _clock, _temp) = standing_ensure_fixture(factory).await;
+pub async fn concurrent_periodic_and_explicit_ensure_admission_creates_only_one_live_generation() {
+    let (daemon, reads, _clock, _temp) = standing_ensure_fixture().await;
     let (left, right) = tokio::join!(
         daemon.reconcile_convoy_ensures_once("flotilla"),
         daemon.reconcile_convoy_ensure_now("flotilla", "quartermaster", &RecordlessBacking)
@@ -119,8 +117,8 @@ pub async fn concurrent_periodic_and_explicit_ensure_admission_creates_only_one_
     assert_eq!(quartermaster(&daemon).await.convoy_ref, Some(live[0].metadata.name.clone()));
 }
 
-pub async fn admission_refusals_retry_indefinitely_without_strikes_or_human_gate(factory: &dyn EnsureScenarioController) {
-    let (daemon, reads, clock, _temp) = standing_ensure_fixture(factory).await;
+pub async fn admission_refusals_retry_indefinitely_without_strikes_or_human_gate() {
+    let (daemon, reads, clock, _temp) = standing_ensure_fixture().await;
     let ensures = reads.listed::<ConvoyEnsure>();
     let ensure = ensures.get("flotilla", "quartermaster").await.expect("ensure");
     let mut spec = ensure.spec.clone();
@@ -169,8 +167,8 @@ pub async fn admission_refusals_retry_indefinitely_without_strikes_or_human_gate
     assert_eq!(reads.listed::<ResourceConvoy>().local("flotilla").await.expect("recovered convoy").len(), 1);
 }
 
-pub async fn resolved_default_branch_dependency_change_retries_admission_before_deadline(factory: &dyn EnsureScenarioController) {
-    let (daemon, reads, _clock, _temp) = standing_ensure_fixture(factory).await;
+pub async fn resolved_default_branch_dependency_change_retries_admission_before_deadline() {
+    let (daemon, reads, _clock, _temp) = standing_ensure_fixture().await;
     let projects = reads.listed::<Project>();
     let project = projects.get("flotilla", "standing-project").await.expect("project");
     let mut project_spec = project.spec.clone();
@@ -204,8 +202,8 @@ pub async fn resolved_default_branch_dependency_change_retries_admission_before_
     );
 }
 
-pub async fn changing_ensure_config_starts_a_fresh_retry_episode(factory: &dyn EnsureScenarioController) {
-    let (daemon, reads, clock, _temp) = standing_ensure_fixture(factory).await;
+pub async fn changing_ensure_config_starts_a_fresh_retry_episode() {
+    let (daemon, reads, clock, _temp) = standing_ensure_fixture().await;
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("initial admission");
     for delay in [30, 60] {
         fail_ensured_generation(&daemon).await;
@@ -244,8 +242,8 @@ pub async fn changing_ensure_config_starts_a_fresh_retry_episode(factory: &dyn E
     assert_eq!(reads.listed::<ResourceConvoy>().local("flotilla").await.expect("generations").len(), 4);
 }
 
-pub async fn standing_ensure_retries_convoy_that_failed_before_provisioning(factory: &dyn EnsureScenarioController) {
-    let (daemon, _reads, _clock, _temp) = standing_ensure_fixture(factory).await;
+pub async fn standing_ensure_retries_convoy_that_failed_before_provisioning() {
+    let (daemon, _reads, _clock, _temp) = standing_ensure_fixture().await;
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("initial ensure");
     let convoy_ref = quartermaster(&daemon).await.convoy_ref.expect("convoy ref");
     // It failed before any of its works launched a vessel.
@@ -260,10 +258,8 @@ pub async fn standing_ensure_retries_convoy_that_failed_before_provisioning(fact
     assert!(open_attentions(&daemon).await.is_empty());
 }
 
-pub async fn operator_reap_restarts_immediately_without_burning_budget_and_past_due_retry_survives_restart(
-    factory: &dyn EnsureScenarioController,
-) {
-    let (daemon, reads, clock, temp) = standing_ensure_fixture(factory).await;
+pub async fn operator_reap_restarts_immediately_without_burning_budget_and_past_due_retry_survives_restart() {
+    let (daemon, reads, clock, temp) = standing_ensure_fixture().await;
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("initial ensure");
     let first_ref = quartermaster(&daemon).await.convoy_ref.expect("first convoy ref");
     // ConvoyEnsure B: the strike count is derived from the role's generations, so there is no
@@ -306,7 +302,6 @@ pub async fn operator_reap_restarts_immediately_without_burning_budget_and_past_
         .await
         .expect("restore workflow resolution");
     let restarted_daemon = start_daemon(temp.path(), "local", clock.clone()).await;
-    restarted_daemon.install_convoy_ensure_reconciler(factory.create(&restarted_daemon)).await;
     // The refusal note is the admitting controller's, in memory (#3108): the restarted one holds
     // none, and retries at once.
     assert_eq!(

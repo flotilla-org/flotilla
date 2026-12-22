@@ -4,7 +4,7 @@ use chrono::{DateTime, Utc};
 use flotilla_protocol::{Leaf, ResourceRef};
 use serde::{Deserialize, Serialize};
 
-use crate::{ApiPaths, ControllerRetry, InputMeta, ReplicationClass, Resource, ResourceError, StatusPatch};
+use crate::{ApiPaths, ControllerRetry, InputMeta, NoStatusPatch, ReplicationClass, Resource, ResourceError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Message;
@@ -12,7 +12,7 @@ pub struct Message;
 impl Resource for Message {
     type Spec = MessageSpec;
     type Status = MessageStatus;
-    type StatusPatch = MessageStatusPatch;
+    type StatusPatch = NoStatusPatch;
     const QUERYABLE_FIELDS: &'static [&'static str] =
         &["metadata.name", "spec.receiver", "spec.in_reply_to", "status.phase", "status.submission.batch_id"];
     const API_PATHS: ApiPaths =
@@ -291,61 +291,6 @@ pub struct OperatorMessageDelivery {
     pub reason: String,
     pub session: String,
     pub crew_id: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MessageStatusPatch {
-    Wait { phase: MessagePhase, reason: String, at: DateTime<Utc> },
-    Delivered { receiver: ResolvedMessageReceiver, at: DateTime<Utc> },
-    Finish { phase: MessagePhase, reason: String, at: DateTime<Utc> },
-    Suppressed { predecessor: ResourceRef, at: DateTime<Utc> },
-}
-
-impl StatusPatch<MessageStatus> for MessageStatusPatch {
-    fn apply(&self, status: &mut MessageStatus) {
-        if status.phase.is_terminal() {
-            return;
-        }
-        let (phase, reason, at) = match self {
-            Self::Wait { phase, reason, at } => {
-                if status.phase.has_delivery_evidence() {
-                    return;
-                }
-                (*phase, Some(reason.clone()), *at)
-            }
-            Self::Delivered { receiver, at } => {
-                if status.resolved_receiver.is_some() {
-                    return;
-                }
-                status.resolved_receiver = Some(receiver.clone());
-                status.retry = None;
-                (MessagePhase::Delivered, None, *at)
-            }
-            Self::Suppressed { predecessor, at } => {
-                if status.resolved_receiver.is_some() {
-                    return;
-                }
-                status.canonical_predecessor = Some(predecessor.clone());
-                (MessagePhase::Superseded, Some(format!("suppressed by {}", predecessor.name)), *at)
-            }
-            Self::Finish { phase, reason, at } => {
-                if status.submission.is_some() && status.resolved_receiver.is_none() && *phase == MessagePhase::Expired {
-                    return;
-                }
-                // Terminal disposition revokes any queued operator attempt; the
-                // original submission remains available for audit.
-                if phase.is_terminal() {
-                    status.operator_delivery = None;
-                }
-                (*phase, Some(reason.clone()), *at)
-            }
-        };
-        if status.phase != phase || status.reason != reason {
-            status.phase = phase;
-            status.reason = reason;
-            status.since = at;
-        }
-    }
 }
 
 impl MessageSpec {

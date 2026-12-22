@@ -1,15 +1,14 @@
 //! The provisioning write path over the decided store (#3629 layer 3): a reconcile through the
 //! engine writes the store, and a home reopened over the store (a restart) holds what was written.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 
-use chrono::DateTime;
 use flotilla_engine_store::StoreLog;
 use flotilla_provisioning::{
     engine::{clones::request_of, LifecycleHome, Lifecycles, Step},
     stored::{self, clone::CloneKind},
 };
-use flotilla_resources::{Clone as OldClone, CloneSpec, ObjectMeta, ResourceObject};
+use flotilla_resources::CloneSpec;
 use flotilla_schema::{KindRegistry, Timestamp};
 use flotilla_schema_sqlite::{Store, StoreHandle};
 use flotilla_state_machines::{machines::lifecycle::LifecycleState, Cause, CauseCategory, Outcome};
@@ -27,40 +26,25 @@ fn clones(store: &Arc<StoreHandle>) -> Arc<dyn Lifecycles<CloneKind>> {
     Arc::new(LifecycleHome::new(HOME, flotilla_state_machines::Home::with_log(HOME, StoreLog::new(Arc::clone(store))).expect("home")))
 }
 
-fn clone_object() -> ResourceObject<OldClone> {
-    ResourceObject {
-        metadata: ObjectMeta {
-            name: "clone-a".into(),
-            namespace: "flotilla".into(),
-            resource_version: "1".into(),
-            labels: BTreeMap::new(),
-            annotations: BTreeMap::new(),
-            owner_references: vec![],
-            finalizers: vec![],
-            deletion_timestamp: None,
-            creation_timestamp: DateTime::UNIX_EPOCH,
-            merge: None,
-        },
-        spec: CloneSpec {
-            repo_ref: flotilla_protocol::RepositoryKey("github.com/org/repo".into()),
-            url: "https://github.com/org/repo".into(),
-            env_ref: "env-a".into(),
-            path: "/clones/repo".into(),
-        },
-        status: None,
+fn clone_spec() -> CloneSpec {
+    CloneSpec {
+        repo_ref: flotilla_protocol::RepositoryKey("github.com/org/repo".into()),
+        url: "https://github.com/org/repo".into(),
+        env_ref: "env-a".into(),
+        path: "/clones/repo".into(),
     }
 }
 
 /// Requests clone `clone-a` at `home` and realises its launch under its path, as the Clone
 /// controller does; with `failing`, after a failed try first.
 fn realise_clone(home: &dyn Lifecycles<CloneKind>, failing: bool) {
-    let obj = clone_object();
-    let launch = home.request("clone-a", request_of("clone-a", &obj.spec, false, HOME), Timestamp(1)).expect("requested");
+    let spec = clone_spec();
+    let launch = home.request("clone-a", request_of("clone-a", &spec, false, HOME), Timestamp(1)).expect("requested");
     if failing {
         let failed = Outcome::Failed { cause: Cause::new(CauseCategory::Transient, "network unreachable"), retryable: true };
         home.step(launch.name(), &Step::Attempted(failed), Timestamp(2)).expect("a failed try");
     }
-    home.step(launch.name(), &Step::Realised { identity: obj.spec.path.clone() }, Timestamp(3)).expect("realised");
+    home.step(launch.name(), &Step::Realised { identity: spec.path.clone() }, Timestamp(3)).expect("realised");
 }
 
 // Behaviour (#3629 layer 3): a clone's failed try and its realisation are written to the decided

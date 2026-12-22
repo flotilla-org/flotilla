@@ -41,7 +41,9 @@ impl OperatorReconciler for RuntimeOperatorReconciler {
     async fn reconcile_now(&self, namespace: &str, kind: &str, name: &str) -> Result<String, String> {
         let normalized = kind.to_ascii_lowercase().replace(['_', '-'], "");
         match normalized.as_str() {
-            "convoyensure" | "convoyensures" => self.state.daemon.reconcile_convoy_ensure_now(namespace, name, &*self.state).await,
+            "convoyensure" | "convoyensures" => {
+                self.state.daemon.convoy_ensures().reconcile_convoy_ensure_now(&*self.state.daemon, namespace, name, &*self.state).await
+            }
             "manifestroot" | "manifestroots" => {
                 let roots = self.state.daemon.manifest_roots();
                 let root = roots.root(namespace, name).await?.ok_or_else(|| format!("ManifestRoot {name} not found"))?;

@@ -30,12 +30,11 @@ use flotilla_resources::attentions::{Attentions, OpenAttention, Sender, Subject 
 use flotilla_resources::discovered_checkouts::DiscoveredCheckouts;
 use flotilla_resources::environment_records::EnvironmentChange;
 use flotilla_resources::{
-    api_version, convoy_subject_rows, repository_display_labels, subject_relationship_conflicts, Checkout, CheckoutSpec,
-    Clone as CloneResource, Convoy, ConvoyEnsure, ConvoyPhase as ResourceConvoyPhase, ConvoyStatus, CrewSource, FulfilmentKind,
-    FulfilmentRealisation, Project, ReadResourceObject, ReadWatchEvent, Repository, Resource, ResourceError, ResourceObject,
-    ResourceProvenance, StallRung, StalledCondition, TerminalSession, TerminalSessionPhase, Vessel, VesselRequirement,
-    WorkPhase as ResourceWorkPhase, WorkState, CONVOY_LABEL, CONVOY_UNREADABLE_ANNOTATION, REPO_KEY_LABEL, REPO_LABEL, ROLE_LABEL,
-    VESSEL_LABEL,
+    api_version, convoy_subject_rows, repository_display_labels, subject_relationship_conflicts, Checkout, CheckoutSpec, Convoy,
+    ConvoyEnsure, ConvoyPhase as ResourceConvoyPhase, ConvoyStatus, CrewSource, FulfilmentKind, FulfilmentRealisation, Project,
+    ReadResourceObject, ReadWatchEvent, Repository, Resource, ResourceError, ResourceObject, ResourceProvenance, StallRung,
+    StalledCondition, TerminalSession, TerminalSessionPhase, Vessel, VesselRequirement, WorkPhase as ResourceWorkPhase, WorkState,
+    CONVOY_LABEL, CONVOY_UNREADABLE_ANNOTATION, REPO_KEY_LABEL, REPO_LABEL, ROLE_LABEL, VESSEL_LABEL,
 };
 #[cfg(test)]
 use flotilla_resources::{ReadResourceList, ResourceList, WatchEvent, WatchStart, WatchStream};
@@ -1695,34 +1694,35 @@ impl Aggregator {
         let mut replicas = HashMap::<HostName, Vec<CheckoutRow>>::new();
         let mut local = Vec::new();
         // This host's observations, and the checkouts the engine adopted at every home it follows.
-        let adopted = self
-            .engine_checkouts
-            .iter()
-            .filter_map(|record| {
-                let host = self.engine_home_host(&record.home)?;
-                let mut view = record.read_view();
-                view.metadata.namespace = self.engine_namespace.clone();
-                Some((view, host))
-            })
-            .collect::<Vec<_>>();
         let discovered = self.discovered_checkouts.views(&self.discovered_namespace);
-        let sources = discovered
-            .iter()
-            .map(|checkout| (checkout, self.local_host.clone()))
-            .chain(adopted.iter().map(|(checkout, host)| (checkout, host.clone())));
-        for (checkout, host) in sources {
+        let mut sources = Vec::new();
+        for checkout in &discovered {
             let CheckoutSpec::Observed(spec) = &checkout.spec else { continue };
             let authority = checkout.metadata.lifecycle_authority()?.unwrap_or(LifecycleAuthority::Observed);
             let for_convoy = checkout.metadata.labels.get(CONVOY_LABEL).cloned();
-            let attention_reason =
-                for_convoy.as_ref().filter(|convoy| !self.has_convoy(&checkout.metadata.namespace, convoy)).map(|convoy| {
-                    format!(
-                        "checkout {} at {} references missing convoy {}/{}",
-                        checkout.metadata.name, spec.path, checkout.metadata.namespace, convoy
-                    )
-                });
+            sources.push((
+                &checkout.metadata.namespace,
+                checkout.metadata.name.as_str(),
+                spec,
+                authority,
+                for_convoy,
+                self.local_host.clone(),
+            ));
+        }
+        for record in &self.engine_checkouts {
+            let CheckoutSpec::Observed(spec) = &record.spec else { continue };
+            let Some(host) = self.engine_home_host(&record.home) else { continue };
+            // The engine holds an observed checkout only once it adopted it.
+            let for_convoy = record.convoy().map(str::to_owned);
+            sources.push((&self.engine_namespace, record.checkout_name(), spec, LifecycleAuthority::Adopted, for_convoy, host));
+        }
+        for (namespace, name, spec, authority, for_convoy, host) in sources {
+            let attention_reason = for_convoy
+                .as_ref()
+                .filter(|convoy| !self.has_convoy(namespace, convoy))
+                .map(|convoy| format!("checkout {name} at {} references missing convoy {namespace}/{convoy}", spec.path));
             let row = CheckoutRow::builder()
-                .resource(self.checkout_ref(&checkout.metadata.namespace, &checkout.metadata.name).on_host(host.clone()))
+                .resource(self.checkout_ref(namespace, name).on_host(host.clone()))
                 .repo(spec.repo_ref.clone())
                 .repo_label(
                     self.repositories

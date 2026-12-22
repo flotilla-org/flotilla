@@ -150,8 +150,12 @@ async fn a_conversation_runs_in_a_project_with_no_repositories() {
     let name = converse(&fleet, CHATS, "chat", "supervisor", Vec::new()).await;
     let active = fleet.wait("Active", phase(&name, ConvoyPhase::Active)).await;
     assert!(active.spec.repositories.is_empty(), "{:?}", active.spec.repositories);
-    let checkouts = fleet.list::<flotilla_resources::Checkout>().await;
-    assert!(checkouts.iter().all(|checkout| !checkout.metadata.name.contains(&name)), "no checkout is requested: {checkouts:?}");
+    let launch = flotilla_resources::convoy::launch_of(&name);
+    let checkouts = fleet.rows("checkout", "").await;
+    assert!(
+        checkouts.iter().all(|checkout| !serde_json::to_string(checkout).expect("row").contains(launch)),
+        "no checkout is requested: {checkouts:?}"
+    );
     let end = || fleet.execute(CommandAction::ConvoyEnd { namespace: Some(NAMESPACE.into()), name: name.clone(), reason: None });
     assert_eq!(end().await, CommandValue::Ok);
     assert_eq!(landed(&fleet, &name).await.as_deref(), Some("ended"));

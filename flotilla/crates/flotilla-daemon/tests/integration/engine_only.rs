@@ -53,72 +53,48 @@ async fn an_applied_account_provision_wakes_its_controller_on_the_engine() {
     daemon.wait_gone::<flotilla_resources::AccountProvision>("applied").await;
 }
 
-// The resource commands read a crew's clones and environments from the engine. The provisioning
-// reconcilers alone write them, so a delete is refused, naming the command that shows them.
+// Clones, environments, checkouts and image builds are the engine's tables alone (#5086): a crew's
+// launches are rows there, and every resource verb on one of the four kinds, by its kind or its
+// plural, is refused naming the table that holds it.
 #[tokio::test(start_paused = true)]
-async fn the_resource_commands_read_clones_and_environments_from_the_engine() {
+async fn the_resource_commands_refuse_the_lifecycle_kinds_naming_their_tables() {
     use flotilla_protocol::{CommandAction, CommandValue};
-    use flotilla_resources::{Clone, Environment};
     let daemon = TestDaemon::builder().start().await;
     daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    daemon.wait("the crew's clone", |_: &flotilla_resources::ResourceObject<Clone>| true).await;
-    daemon.wait("the crew's environment", |_: &flotilla_resources::ResourceObject<Environment>| true).await;
-    let (clones, environments) = (daemon.list::<Clone>().await, daemon.list::<Environment>().await);
-    let clone = daemon.get::<Clone>(&clones[0].metadata.name).await.expect("the listed clone reads by name");
-    assert_eq!(clone.spec, clones[0].spec);
-    let environment = daemon.get::<Environment>(&environments[0].metadata.name).await.expect("the listed environment reads by name");
-    assert_eq!(environment.metadata.name, environments[0].metadata.name);
-    let deleted = daemon
-        .execute(CommandAction::ResourceDelete {
-            namespace: "flotilla".into(),
-            kind: "Environment".into(),
-            name: environment.metadata.name.clone(),
-            replica_origin: None,
-        })
-        .await;
-    let CommandValue::Error { message } = deleted else { panic!("an environment delete is refused: {deleted:?}") };
-    assert!(message.contains("flotilla convoy explain"), "{message}");
-}
-
-// The resource commands read a crew's checkout from the engine's launches and refuse to write it,
-// naming where it is seen. Image builds have no resource view: every verb on them is refused,
-// naming `flotilla image check`. Neither kind reaches the old store.
-#[tokio::test(start_paused = true)]
-async fn the_resource_commands_read_checkouts_from_the_engine_and_refuse_image_builds() {
-    use flotilla_protocol::{CommandAction, CommandValue};
-    use flotilla_resources::Checkout;
-    let daemon = TestDaemon::builder().start().await;
-    daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    daemon.wait("the coder's checkout", |_: &flotilla_resources::ResourceObject<Checkout>| true).await;
-    let checkouts = daemon.list::<Checkout>().await;
-    let checkout = daemon.get::<Checkout>(&checkouts[0].metadata.name).await.expect("the listed checkout reads by name");
-    assert_eq!(checkout.spec, checkouts[0].spec);
-    assert!(checkout.metadata.labels.contains_key(flotilla_resources::CONVOY_LABEL), "its convoy is labelled: {checkout:?}");
-    let refused = |value: CommandValue, names: &str| match value {
-        CommandValue::Error { message } => assert!(message.contains(names), "{message}"),
+    let mut held = Vec::new();
+    for table in ["clone", "environment", "checkout"] {
+        let row = daemon.wait_row("the crew's launch", table, "", |_| true).await;
+        held.push((table, text(&row, "resource.name").to_owned()));
+    }
+    let refused = |value: CommandValue, table: &str| match value {
+        CommandValue::Error { message } => {
+            assert!(message.contains(&format!("flotilla table {table}")), "{message}")
+        }
         other => panic!("not refused: {other:?}"),
     };
-    let document = |kind: &str, name: &str, spec: serde_json::Value| CommandAction::ResourceApply {
-        namespace: "flotilla".into(),
-        document: serde_json::json!({
-            "apiVersion": "flotilla.work/v1", "kind": kind, "metadata": {"name": name, "namespace": "flotilla"}, "spec": spec,
-        }),
-    };
-    let spec = serde_json::to_value(&checkout.spec).expect("checkout spec");
-    refused(daemon.execute(document("Checkout", &checkout.metadata.name, spec)).await, "flotilla convoy explain");
-    let delete = |kind: &str, name: &str| CommandAction::ResourceDelete {
-        namespace: "flotilla".into(),
-        kind: kind.into(),
-        name: name.into(),
-        replica_origin: None,
-    };
-    refused(daemon.execute(delete("Checkout", &checkout.metadata.name)).await, "flotilla convoy explain");
-    let list = CommandAction::QueryResourceList { namespace: "flotilla".into(), kind: "imagebuilds".into(), include_replicas: true };
-    refused(daemon.execute(list).await, "flotilla image check");
-    let get = CommandAction::QueryResourceGet { namespace: "flotilla".into(), kind: "ImageBuild".into(), name: "any".into() };
-    refused(daemon.execute(get).await, "flotilla image check");
-    refused(daemon.execute(document("ImageBuild", "any", serde_json::json!({}))).await, "flotilla image check");
-    refused(daemon.execute(delete("ImageBuild", "any")).await, "flotilla image check");
+    // The clone's verb, though, is not a read: `reconcile-now` still renews it, found at this home.
+    let clone = held[0].1.clone();
+    let renewed =
+        daemon.execute(CommandAction::ResourceReconcileNow { namespace: "flotilla".into(), kind: "clone".into(), name: clone }).await;
+    assert!(matches!(&renewed, CommandValue::ResourceReconciled { message, .. } if message.starts_with("Clone/")), "{renewed:?}");
+    held.push(("image_build", "any".to_owned()));
+    for ((table, name), (kind, plural)) in held.into_iter().zip([
+        ("Clone", "clones"),
+        ("Environment", "environments"),
+        ("Checkout", "checkouts"),
+        ("ImageBuild", "imagebuilds"),
+    ]) {
+        let list = CommandAction::QueryResourceList { namespace: "flotilla".into(), kind: plural.into(), include_replicas: true };
+        refused(daemon.execute(list).await, table);
+        let get = CommandAction::QueryResourceGet { namespace: "flotilla".into(), kind: kind.into(), name: name.clone() };
+        refused(daemon.execute(get).await, table);
+        let document = serde_json::json!({
+            "apiVersion": "flotilla.work/v1", "kind": kind, "metadata": {"name": name, "namespace": "flotilla"}, "spec": {},
+        });
+        refused(daemon.execute(CommandAction::ResourceApply { namespace: "flotilla".into(), document }).await, table);
+        let delete = CommandAction::ResourceDelete { namespace: "flotilla".into(), kind: kind.into(), name, replica_origin: None };
+        refused(daemon.execute(delete).await, table);
+    }
 }
 
 // No registered kind falls through to the old store by the generic resource verbs: each is served

@@ -666,7 +666,8 @@ async fn delivered_anywhere(accounts: &dyn AccountRecords, namespace: &str, bind
     Ok(provisions.iter().any(|provision| provision.spec.delivered.is_some()))
 }
 
-/// A requester the home pass found without a binding; it is bound under the admission lock.
+/// A requester the home pass found without a binding, such as one added after admission: a
+/// requester admission bound is never one, as its binding is written with its launch (#5052).
 pub struct Unbound {
     alternatives: RequesterAlternatives,
     /// The single subscription credential the admitted snapshot carried, which stays bound.
@@ -820,7 +821,7 @@ async fn reread(accounts: &dyn AccountRecords, namespace: &str, binding: &Bindin
         .ok_or_else(|| format!("account binding `{}` is gone", binding.name))
 }
 
-/// Bind requesters the home pass found without a binding; the caller holds the admission lock.
+/// Bind requesters the home pass found without a binding; one bound meanwhile keeps its binding.
 pub async fn bind_unbound(
     accounts: &dyn AccountRecords,
     namespace: &str,

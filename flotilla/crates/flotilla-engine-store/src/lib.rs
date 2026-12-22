@@ -468,7 +468,7 @@ where
         n: u64,
         reads: &[InputRead],
     ) -> Result<Resource<M>, LogError> {
-        self.create_reserved_and(writer, at, resource, n, reads, |_| Ok(()))
+        self.create_reserved_and(writer, at, resource, n, reads, |_| Ok(()), |_, _| Ok(()))
     }
 
     fn edge(&self, writer: &str, previous: &StoredState<M>, next: &Resource<M>, event: &EdgeEventOf<M>) -> Result<Version, LogError> {
@@ -490,7 +490,10 @@ where
 impl StoreLog {
     /// [`Log::create_reserved`], with `check` reading the store in the create's own transaction
     /// before the insert: what it reads cannot move before the create commits, and its refusal
-    /// commits nothing.
+    /// commits nothing. `also` then writes other records in the create's transaction and change,
+    /// after its insert: they commit with the launch or not at all, so no reader sees the launch
+    /// without them (a launch's account bindings, #5052).
+    #[allow(clippy::too_many_arguments)]
     pub fn create_reserved_and<M>(
         &self,
         writer: &str,
@@ -499,6 +502,7 @@ impl StoreLog {
         n: u64,
         reads: &[InputRead],
         check: impl FnOnce(&mut Write<'_>) -> Result<(), LogError>,
+        also: impl FnOnce(&mut Write<'_>, ChangeId) -> Result<(), LogError>,
     ) -> Result<Resource<M>, LogError>
     where
         M: Machine,
@@ -523,6 +527,7 @@ impl StoreLog {
         let resource = resource.numbered(n);
         let stamp = insert(&mut write, &self.home, &resource, change)?;
         let stored = write.load::<Resource<M>>(stamp.id).map_err(refused)?.ok_or_else(|| LogError::new("created resource not found"))?;
+        also(&mut write, change)?;
         write.commit().map_err(refused)?;
         Ok(stored.value)
     }

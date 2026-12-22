@@ -1,22 +1,18 @@
 use super::*;
-use crate::crew_actions::{CrewActionPort, CrewActions};
+use crate::crew_actions::{ConvoySubjects, CrewActions};
 use flotilla_daemon_api::action_events::ActionEvents;
 use flotilla_daemon_api::event_sink::EventSink;
 use flotilla_protocol::{Command, CommandAction, CommandCaller, CommandValue, CrewCommandContext, DaemonEvent, NodeId, PrincipalRef};
 use flotilla_store_testkit::PausedClock;
 
-// Subject reference resolution is outside these lifecycle scenarios.
-struct UnusedSubjects;
-#[async_trait]
-impl CrewActionPort for UnusedSubjects {
-    async fn link_convoy_subject(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
-        panic!("lifecycle handlers must not resolve subject references")
-    }
-    async fn unlink_convoy_subject(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
-        panic!("lifecycle handlers must not resolve subject references")
-    }
-    async fn rename_convoy(&self, _: &str, _: &str, _: &str, _: &str) -> Result<(), String> {
-        panic!("lifecycle handlers must not rename convoys")
+/// Subject edits over `surface`, which these lifecycle scenarios never make.
+fn subjects(crew: &CrewService, surface: &ResourceReads) -> ConvoySubjects {
+    ConvoySubjects {
+        convoys: surface.keyed(),
+        forges: surface.listed(),
+        projects: surface.keyed(),
+        repositories: surface.listed(),
+        engine: Arc::clone(&crew.convoy_engine),
     }
 }
 
@@ -49,7 +45,7 @@ async fn direct_crew_contract_caller_refusal_and_lifecycle_result() {
     let node = NodeId::new("handler");
     let convoys = surface.listed::<flotilla_resources::Convoy>();
     let actions = CrewActions {
-        port: &UnusedSubjects,
+        subjects: subjects(&crew, &surface),
         crew: &crew,
         convoys: &*convoys,
         catalog: &super::catalog(&surface),
@@ -106,7 +102,7 @@ async fn direct_crew_contract_stall_errors_and_routing_refusal() {
     let node = NodeId::new("handler");
     let convoys = surface.listed::<flotilla_resources::Convoy>();
     let actions = CrewActions {
-        port: &UnusedSubjects,
+        subjects: subjects(&crew, &surface),
         crew: &crew,
         convoys: &*convoys,
         catalog: &super::catalog(&surface),
@@ -180,7 +176,7 @@ async fn escalation_refusal_reaches_command_finished() {
     let node = NodeId::new("handler");
     let convoys = surface.listed::<flotilla_resources::Convoy>();
     let actions = CrewActions {
-        port: &UnusedSubjects,
+        subjects: subjects(&crew, &surface),
         crew: &crew,
         convoys: &*convoys,
         catalog: &super::catalog(&surface),

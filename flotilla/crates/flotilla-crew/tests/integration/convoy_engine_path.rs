@@ -59,7 +59,11 @@ impl EngineConvoys for Recording {
     async fn reserve(&self, launch_of: &str) -> Result<String, String> {
         Ok(format!("{launch_of}#1"))
     }
-    async fn admit_reserved(&self, _: &ResourceObject<Convoy>) -> Result<(), String> {
+    async fn admit_reserved(
+        &self,
+        _: &ResourceObject<Convoy>,
+        _: &[flotilla_resources::account_access::PendingBinding],
+    ) -> Result<(), String> {
         Ok(())
     }
     async fn promise(

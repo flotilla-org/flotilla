@@ -10,12 +10,44 @@ use flotilla_environment::environment::LocalImageCache;
 #[cfg(test)]
 use flotilla_provider_runtime::ChannelLabel;
 use flotilla_provider_runtime::CommandRunner;
+use flotilla_provisioning::stored::environment::{CloudSandboxRecipe, DockerImage, DockerRecipe, HostDirectRecipe};
 use flotilla_resources::{
-    pinned_workflow_ref, Convoy, ConvoyPhase, CredentialSpec, CredentialSpecSpec, Environment, InputDefinition, K8sResourceObject,
-    Resource, ResourceObject, SkillCatalogEntry, Vessel, WorkflowTemplateSpec, IMAGE_DIGESTS_CAPABILITY,
+    pinned_workflow_ref, Convoy, ConvoyPhase, CredentialSpec, CredentialSpecSpec, InputDefinition, K8sResourceObject, Resource,
+    ResourceObject, SkillCatalogEntry, Vessel, WorkflowTemplateSpec, IMAGE_DIGESTS_CAPABILITY,
 };
 use serde::Serialize;
 use serde_json::Value;
+
+/// The table the engine serves its environments from, which the resource API no longer lists (#5086).
+pub(super) const ENVIRONMENT_TABLE: &str = "environment";
+
+/// An environment as the check reads it, from a row of the daemon's [`ENVIRONMENT_TABLE`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct FrozenEnvironment {
+    pub name: String,
+    /// A Docker environment's image, pinned or built at launch; none for an environment that runs
+    /// no Docker image (host-direct, or a cloud sandbox).
+    pub docker: Option<DockerImage>,
+}
+
+impl FrozenEnvironment {
+    /// The environment a row of [`ENVIRONMENT_TABLE`] describes, by its name and its provider's
+    /// recipe. A recipe no provider declares is refused, never read as one with no image.
+    pub fn from_row(row: &Value) -> Result<Self, String> {
+        let name = row["resource.name"].as_str().ok_or("environment row has no resource.name")?.to_owned();
+        let recipe = &row["recipe"];
+        let docker = if let Ok(recipe) = serde_json::from_value::<DockerRecipe>(recipe.clone()) {
+            Some(recipe.image)
+        } else if serde_json::from_value::<CloudSandboxRecipe>(recipe.clone()).is_ok()
+            || serde_json::from_value::<HostDirectRecipe>(recipe.clone()).is_ok()
+        {
+            None
+        } else {
+            return Err(format!("environment {name}: its recipe is no provider's: {recipe}"));
+        };
+        Ok(Self { name, docker })
+    }
+}
 
 /// A reason is required; accidental empty/boolean annotations never waive a gate.
 /// Operators set this through `resource apply` on the Convoy metadata. It records
@@ -202,7 +234,12 @@ fn name(document: &Value) -> &str {
     document["metadata"]["name"].as_str().unwrap_or("<unnamed>")
 }
 
-pub(super) async fn check(inventory: &[Value], retired: &BTreeSet<(String, String)>, probes: &impl Probes) -> Result<Report> {
+pub(super) async fn check(
+    inventory: &[Value],
+    environments: &[FrozenEnvironment],
+    retired: &BTreeSet<(String, String)>,
+    probes: &impl Probes,
+) -> Result<Report> {
     let mut report = Report { inventory_complete: true, ..Report::default() };
     for document in inventory.iter().filter(|document| document["kind"] == "Convoy") {
         let convoy = decode::<Convoy>(document).map_err(|error| eyre!("Convoy/{}/{}: {error:#}", namespace(document), name(document)))?;
@@ -324,11 +361,10 @@ pub(super) async fn check(inventory: &[Value], retired: &BTreeSet<(String, Strin
             };
             // Environment records are host-local. A present Environment remains
             // subject to every existing check, even if a stale placement disagrees.
-            let environment_is_local = status.environment_ref.as_ref().is_some_and(|reference| {
-                inventory
-                    .iter()
-                    .any(|document| document["kind"] == "Environment" && namespace(document) == ns && name(document) == reference)
-            });
+            let environment_is_local = status
+                .environment_ref
+                .as_ref()
+                .is_some_and(|reference| environments.iter().any(|environment| environment.name == *reference));
             if !environment_is_local {
                 if let Some(host) = remote_placement_host(inventory, &convoy, &vessel) {
                     report.validated_elsewhere.push(format!(
@@ -339,14 +375,11 @@ pub(super) async fn check(inventory: &[Value], retired: &BTreeSet<(String, Strin
                 }
             }
             if let Some(environment_ref) = &status.environment_ref {
-                let environment = inventory
-                    .iter()
-                    .find(|document| document["kind"] == "Environment" && namespace(document) == ns && name(document) == environment_ref);
+                let environment = environments.iter().find(|environment| environment.name == *environment_ref);
                 if let Some(environment) = environment {
-                    let environment = decode::<Environment>(environment)?;
                     // A composed image's build is an engine demand, not a document:
                     // the vessel's launch records the identity it realised.
-                    if let Some(docker) = &environment.spec.docker {
+                    if let Some(docker) = &environment.docker {
                         if let Some(local) = &status.local_image_id {
                             // The Environment is this host's, so its image store is evidence.
                             // A vessel's derived image is untagged, and a store generation
@@ -359,8 +392,8 @@ pub(super) async fn check(inventory: &[Value], retired: &BTreeSet<(String, Strin
                             report.record(Category::Images, &identity, status.registry_digest.as_deref().unwrap_or(local), result, waiver);
                         } else if let Some(registry) = &status.registry_digest {
                             report.record(Category::Images, &identity, registry, probes.image(registry).await, waiver);
-                        } else if docker.image_build_ref.is_none() {
-                            report.record(Category::Images, &identity, &docker.image, probes.image(&docker.image).await, waiver);
+                        } else if let DockerImage::Pinned { reference } = docker {
+                            report.record(Category::Images, &identity, reference, probes.image(reference).await, waiver);
                         }
                         // A composed image with no launch identity has not been
                         // realised: the engine builds it at launch, so no frozen
@@ -454,6 +487,38 @@ mod tests {
     };
 
     use super::*;
+
+    /// The Docker environment `name` running `image`, read from its row of the environment table.
+    fn docker_environment(name: &str, image: DockerImage) -> FrozenEnvironment {
+        let recipe = DockerRecipe {
+            image,
+            declared_adapters: Default::default(),
+            required_adapters: Default::default(),
+            pull_policy: Default::default(),
+            mounts: Vec::new(),
+            env: Default::default(),
+        };
+        let row = serde_json::json!({"resource.home": "host-b", "resource.name": name, "recipe": recipe});
+        FrozenEnvironment::from_row(&row).expect("a Docker environment's row")
+    }
+
+    // Each provider's recipe reads as its environment: a Docker one by its image, the others as
+    // running none; a recipe no provider declares is refused rather than read as imageless.
+    #[test]
+    fn environment_rows_read_each_providers_recipe() {
+        let pinned = docker_environment("pinned", DockerImage::Pinned { reference: "tag".into() });
+        assert_eq!(pinned, FrozenEnvironment { name: "pinned".into(), docker: Some(DockerImage::Pinned { reference: "tag".into() }) });
+        let direct = serde_json::json!({"resource.name": "direct", "recipe": {"repo_default_dir": "/work"}});
+        assert_eq!(FrozenEnvironment::from_row(&direct).expect("host-direct"), FrozenEnvironment { name: "direct".into(), docker: None });
+        let cloud = serde_json::json!({"resource.name": "cloud", "recipe": {
+            "image": {"Pinned": {"reference": "registry/image@sha256:digest"}},
+            "size": {"cpus": 2, "memory_bytes": 1, "disk_bytes": 1}, "lifetime_cap_seconds": null, "env": {}, "probe_needs": []
+        }});
+        assert_eq!(FrozenEnvironment::from_row(&cloud).expect("cloud sandbox"), FrozenEnvironment { name: "cloud".into(), docker: None });
+        let unknown = serde_json::json!({"resource.name": "odd", "recipe": {"something": "else"}});
+        assert!(FrozenEnvironment::from_row(&unknown).expect_err("no provider's recipe").contains("odd"));
+        assert!(FrozenEnvironment::from_row(&serde_json::json!({"recipe": {}})).is_err(), "a row names its environment");
+    }
 
     /// Record `name` in namespace `fleet` as the store's inventory lists it.
     fn document<T: Resource>(name: &str, spec: T::Spec, status: Option<T::Status>) -> Value {
@@ -575,11 +640,13 @@ mod tests {
     async fn missing_frozen_skill_revision_refuses_and_satisfiable_store_passes() {
         let inventory = frozen_store();
         flotilla_store::validate_resource_document(&inventory[0]).expect("the previous decode-only gate accepts this frozen pin");
-        let good = check(&inventory, &BTreeSet::new(), &Supply { revision: "1".repeat(40), image_available: true }).await.expect("check");
+        let good =
+            check(&inventory, &[], &BTreeSet::new(), &Supply { revision: "1".repeat(40), image_available: true }).await.expect("check");
         assert!(good.failures.is_empty(), "{:?}", good.failures);
         assert_eq!(good.live_convoys, 1);
         assert_eq!(good.skills.checked, 1);
-        let bad = check(&inventory, &BTreeSet::new(), &Supply { revision: "2".repeat(40), image_available: true }).await.expect("check");
+        let bad =
+            check(&inventory, &[], &BTreeSet::new(), &Supply { revision: "2".repeat(40), image_available: true }).await.expect("check");
         assert_eq!(bad.skills.unsatisfied, 1);
         assert_eq!(bad.failures.len(), 1);
         assert!(bad.failures[0].contains("Convoy/fleet/governor") && bad.failures[0].contains(&"1".repeat(40)));
@@ -592,9 +659,9 @@ mod tests {
         let mut inventory = frozen_store();
         let supply = Supply { revision: "2".repeat(40), image_available: false };
         inventory[0]["metadata"]["annotations"][READMISSION_ANNOTATION] = Value::String(" ".into());
-        assert_eq!(check(&inventory, &BTreeSet::new(), &supply).await.expect("check").failures.len(), 1);
+        assert_eq!(check(&inventory, &[], &BTreeSet::new(), &supply).await.expect("check").failures.len(), 1);
         inventory[0]["metadata"]["annotations"][READMISSION_ANNOTATION] = Value::String("owner will re-admit after roll".into());
-        let report = check(&inventory, &BTreeSet::new(), &supply).await.expect("check");
+        let report = check(&inventory, &[], &BTreeSet::new(), &supply).await.expect("check");
         assert!(report.failures.is_empty());
         assert_eq!(report.skills.waived, 1);
         assert!(report.waivers[0].contains("owner will re-admit"));
@@ -607,10 +674,10 @@ mod tests {
         let inventory = frozen_store();
         let supply = Supply { revision: "1".repeat(40), image_available: true };
         let retired = BTreeSet::from([("fleet".into(), "single-agent".into())]);
-        let report = check(&inventory, &retired, &supply).await.expect("check");
+        let report = check(&inventory, &[], &retired, &supply).await.expect("check");
         assert_eq!(report.workflow.unsatisfied, 1);
         assert!(report.failures[0].contains("single-agent") && report.failures[0].contains("tombstone"));
-        assert!(check(&inventory, &BTreeSet::from([("elsewhere".into(), "single-agent".into())]), &supply)
+        assert!(check(&inventory, &[], &BTreeSet::from([("elsewhere".into(), "single-agent".into())]), &supply)
             .await
             .expect("check")
             .failures
@@ -633,16 +700,16 @@ mod tests {
             .expect("canonical template");
         inventory.push(serde_json::to_value(template.to_k8s_object()).expect("document"));
         let supply = Supply { revision: "1".repeat(40), image_available: true };
-        assert!(check(&inventory, &BTreeSet::new(), &supply).await.expect("check").failures.is_empty());
+        assert!(check(&inventory, &[], &BTreeSet::new(), &supply).await.expect("check").failures.is_empty());
         inventory[0]["spec"]["workflow_ref"] = serde_json::json!("unknown");
-        assert_eq!(check(&inventory, &BTreeSet::new(), &supply).await.expect("check").workflow.unsatisfied, 1);
+        assert_eq!(check(&inventory, &[], &BTreeSet::new(), &supply).await.expect("check").workflow.unsatisfied, 1);
     }
 
     // A placed vessel's exact image identity and composition remain required
     // after admission. Declared grants in another namespace cannot authorize it.
     #[tokio::test]
     async fn images_and_grants_use_the_frozen_vessel_and_namespace() {
-        use flotilla_resources::{CredentialSpec, CredentialSpecSpec, DockerEnvironmentSpec, EnvironmentSpec, VesselSpec, VesselStatus};
+        use flotilla_resources::{CredentialSpec, CredentialSpecSpec, VesselSpec, VesselStatus};
         let mut inventory = frozen_store();
         inventory[0]["status"]["workflow_snapshot"]["vessels"][0]["credential_refs"] = serde_json::json!(["bot"]);
         let spec: CredentialSpecSpec = serde_json::from_value(
@@ -651,14 +718,7 @@ mod tests {
         .expect("credential");
         let credential_index = inventory.len();
         inventory.push(document::<CredentialSpec>("bot", spec, None));
-        let docker: DockerEnvironmentSpec =
-            serde_json::from_value(serde_json::json!({"host_ref":"host", "image":"old-tag"})).expect("docker");
-        let environment_index = inventory.len();
-        inventory.push(document::<Environment>(
-            "environment",
-            EnvironmentSpec { host_direct: None, docker: Some(docker), ..Default::default() },
-            None,
-        ));
+        let mut environments = vec![docker_environment("environment", DockerImage::Pinned { reference: "old-tag".into() })];
         let digest = format!("registry.example/crew@sha256:{}", "a".repeat(64));
         let vessel_index = inventory.len();
         inventory.push(document::<Vessel>(
@@ -680,7 +740,7 @@ mod tests {
         let mut malformed = inventory.clone();
         malformed[0]["metadata"]["annotations"][READMISSION_ANNOTATION] = Value::String("re-admit".into());
         malformed[vessel_index]["status"]["phase"] = Value::String("invalid".into());
-        let report = check(&malformed, &BTreeSet::new(), &Supply { revision: "1".repeat(40), image_available: true })
+        let report = check(&malformed, &environments, &BTreeSet::new(), &Supply { revision: "1".repeat(40), image_available: true })
             .await
             .expect("actionable decode report");
         assert!(!report.inventory_complete);
@@ -694,27 +754,31 @@ mod tests {
         assert!(decode::<Convoy>(&missing_namespace).is_err(), "typed metadata requires a namespace");
         assert_eq!(namespace(&missing_namespace), "<missing namespace>");
         let supply = Supply { revision: "1".repeat(40), image_available: true };
-        let report = check(&inventory, &BTreeSet::new(), &supply).await.expect("check");
+        let report = check(&inventory, &environments, &BTreeSet::new(), &supply).await.expect("check");
         assert!(report.failures.is_empty(), "{:?}", report.failures);
         assert_eq!(report.images.checked, 1);
         assert_eq!(report.grants.checked, 1);
-        let report = check(&inventory, &BTreeSet::new(), &Supply { image_available: false, ..supply }).await.expect("check");
+        let report = check(&inventory, &environments, &BTreeSet::new(), &Supply { image_available: false, ..supply }).await.expect("check");
         assert_eq!(report.images.unsatisfied, 1);
         assert!(report.failures[0].contains(&digest));
         inventory[credential_index]["metadata"]["namespace"] = Value::String("other".into());
-        let report = check(&inventory, &BTreeSet::new(), &Supply { revision: "1".repeat(40), image_available: true }).await.expect("check");
+        let report = check(&inventory, &environments, &BTreeSet::new(), &Supply { revision: "1".repeat(40), image_available: true })
+            .await
+            .expect("check");
         assert_eq!(report.grants.unsatisfied, 1);
         assert!(report.failures[0].contains("bot"));
         inventory[credential_index]["metadata"]["namespace"] = Value::String("fleet".into());
         // On the engine a composed image's build is a demand, never an
         // ImageBuild document: the vessel's recorded digest is what is checked.
-        inventory[environment_index]["spec"]["docker"]["image"] = Value::String(String::new());
-        inventory[environment_index]["spec"]["docker"]["image_build_ref"] = Value::String("image-identity-amd64".into());
-        let report = check(&inventory, &BTreeSet::new(), &Supply { revision: "1".repeat(40), image_available: true }).await.expect("check");
+        environments[0] = docker_environment("environment", DockerImage::Built);
+        let report = check(&inventory, &environments, &BTreeSet::new(), &Supply { revision: "1".repeat(40), image_available: true })
+            .await
+            .expect("check");
         assert!(report.failures.is_empty(), "{:?}", report.failures);
         assert_eq!(report.images.checked, 1);
-        let report =
-            check(&inventory, &BTreeSet::new(), &Supply { revision: "1".repeat(40), image_available: false }).await.expect("check");
+        let report = check(&inventory, &environments, &BTreeSet::new(), &Supply { revision: "1".repeat(40), image_available: false })
+            .await
+            .expect("check");
         assert_eq!(report.images.unsatisfied, 1);
         assert!(report.failures[0].contains(&digest), "{:?}", report.failures);
     }
@@ -748,12 +812,11 @@ mod tests {
     // B still checks its image and refuses a genuinely missing local Environment.
     #[tokio::test(start_paused = true)]
     async fn frozen_images_follow_placement_across_two_host_inventories() {
-        use flotilla_resources::{DockerEnvironmentSpec, EnvironmentSpec};
-        let mut inventory = placed_image_inventory();
+        let inventory = placed_image_inventory();
         let supply = Supply { revision: "1".repeat(40), image_available: true };
         // A's merged inventory holds B's convoy, host and vessel as B's copies.
-        let mut host_a: Vec<_> = inventory.iter().cloned().map(|document| replica_of(document, "root-b")).collect();
-        let report = check(&host_a, &BTreeSet::new(), &supply).await.expect("A checks merged inventory");
+        let host_a: Vec<_> = inventory.iter().cloned().map(|document| replica_of(document, "root-b")).collect();
+        let report = check(&host_a, &[], &BTreeSet::new(), &supply).await.expect("A checks merged inventory");
         assert!(report.failures.is_empty(), "{:?}", report.failures);
         assert_eq!(report.images.checked, 0);
         assert_eq!(report.validated_elsewhere.len(), 1);
@@ -768,6 +831,7 @@ mod tests {
         invalid_portable[0]["status"]["workflow_snapshot"]["vessels"][0]["credential_refs"] = serde_json::json!(["missing"]);
         let report = check(
             &invalid_portable,
+            &[],
             &BTreeSet::from([("fleet".into(), "single-agent".into())]),
             &Supply { revision: "2".repeat(40), image_available: false },
         )
@@ -777,33 +841,22 @@ mod tests {
         assert_eq!(report.skills.unsatisfied, 1);
         assert_eq!(report.workflow.unsatisfied, 1);
         assert_eq!(report.grants.unsatisfied, 1);
-        let report = check(&inventory, &BTreeSet::new(), &supply).await.expect("B checks missing Environment");
+        let report = check(&inventory, &[], &BTreeSet::new(), &supply).await.expect("B checks missing Environment");
         assert_eq!(report.images.unsatisfied, 1);
         assert!(report.failures[0].contains("frozen Environment"));
-        inventory.push(document::<Environment>(
-            "environment",
-            EnvironmentSpec {
-                host_direct: None,
-                docker: Some(
-                    serde_json::from_value::<DockerEnvironmentSpec>(serde_json::json!({"host_ref":"host-b", "image":"frozen-tag"}))
-                        .expect("docker"),
-                ),
-                ..Default::default()
-            },
-            None,
-        ));
-        let report = check(&inventory, &BTreeSet::new(), &supply).await.expect("B checks image");
+        let environments = vec![docker_environment("environment", DockerImage::Pinned { reference: "frozen-tag".into() })];
+        let report = check(&inventory, &environments, &BTreeSet::new(), &supply).await.expect("B checks image");
         assert!(report.failures.is_empty(), "{:?}", report.failures);
         assert_eq!(report.images.checked, 1);
         // A locally inventoried Environment is checked even with a stale remote pin.
-        host_a.push(inventory.last().expect("environment document").clone());
-        let report = check(&host_a, &BTreeSet::new(), &Supply { revision: "1".repeat(40), image_available: false })
+        let report = check(&host_a, &environments, &BTreeSet::new(), &Supply { revision: "1".repeat(40), image_available: false })
             .await
             .expect("present local Environment");
         assert_eq!(report.images.unsatisfied, 1);
         assert!(report.validated_elsewhere.is_empty());
-        let report =
-            check(&inventory, &BTreeSet::new(), &Supply { image_available: false, ..supply }).await.expect("B refuses unavailable image");
+        let report = check(&inventory, &environments, &BTreeSet::new(), &Supply { image_available: false, ..supply })
+            .await
+            .expect("B refuses unavailable image");
         assert_eq!(report.images.unsatisfied, 1);
     }
 
@@ -847,8 +900,9 @@ mod tests {
             if waiver {
                 inventory[0]["metadata"]["annotations"][READMISSION_ANNOTATION] = serde_json::json!("re-admit");
             }
-            let report =
-                check(&inventory, &BTreeSet::new(), &Supply { revision: "1".repeat(40), image_available: false }).await.expect("check");
+            let report = check(&inventory, &[], &BTreeSet::new(), &Supply { revision: "1".repeat(40), image_available: false })
+                .await
+                .expect("check");
             let remote = pin_source < 3 && host_source == 1 && !other_namespace;
             assert_eq!(report.validated_elsewhere.len(), usize::from(remote));
             assert_eq!(report.images.checked, usize::from(!remote));
@@ -1006,30 +1060,19 @@ mod tests {
         let mut inventory = placed_image_inventory();
         inventory[0]["metadata"]["annotations"]["flotilla.work/frozen-image-layers"] = Value::String("{not json".into());
         let vessel_index = inventory.len() - 1;
-        inventory.push(document::<Environment>(
-            "environment",
-            flotilla_resources::EnvironmentSpec {
-                host_direct: None,
-                docker: Some(
-                    serde_json::from_value(serde_json::json!({"host_ref":"host-b", "image":"", "image_build_ref": "image-identity-amd64"}))
-                        .expect("docker"),
-                ),
-                ..Default::default()
-            },
-            None,
-        ));
+        let environments = vec![docker_environment("environment", DockerImage::Built)];
         assert!(inventory.iter().all(|document| document["kind"] != "ImageBuild"));
         let unavailable = Supply { revision: "1".repeat(40), image_available: false };
         let available = Supply { revision: "1".repeat(40), image_available: true };
-        let report = check(&inventory, &BTreeSet::new(), &unavailable).await.expect("unrealised");
+        let report = check(&inventory, &environments, &BTreeSet::new(), &unavailable).await.expect("unrealised");
         assert!(report.failures.is_empty(), "an unrealised composed image has nothing frozen: {:?}", report.failures);
         assert_eq!(report.images.checked, 0);
         inventory[vessel_index]["status"]["local_image_id"] = Value::String(local.clone());
         inventory[vessel_index]["status"]["registry_digest"] = Value::String(registry.clone());
-        let report = check(&inventory, &BTreeSet::new(), &available).await.expect("running");
+        let report = check(&inventory, &environments, &BTreeSet::new(), &available).await.expect("running");
         assert!(report.failures.is_empty(), "a running composed image passes without an ImageBuild: {:?}", report.failures);
         assert_eq!(report.images.checked, 1);
-        let report = check(&inventory, &BTreeSet::new(), &unavailable).await.expect("missing");
+        let report = check(&inventory, &environments, &BTreeSet::new(), &unavailable).await.expect("missing");
         assert_eq!(report.images.unsatisfied, 1);
         assert!(report.failures[0].contains(&registry), "{:?}", report.failures);
     }
@@ -1087,7 +1130,7 @@ mod tests {
             }
             let before = inventory.clone();
             let report =
-                check(&inventory, &BTreeSet::new(), &Supply { revision: "1".repeat(40), image_available: true }).await.expect("check");
+                check(&inventory, &[], &BTreeSet::new(), &Supply { revision: "1".repeat(40), image_available: true }).await.expect("check");
             assert_eq!(report.live_convoys, expected_live);
             assert_eq!(report.failures.len(), expected_failures);
             assert_eq!(report.waivers.len(), expected_waivers);

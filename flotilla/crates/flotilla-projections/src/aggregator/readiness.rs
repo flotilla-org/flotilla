@@ -145,15 +145,12 @@ impl Aggregator {
                     continue;
                 };
                 if let CheckoutSpec::Worktree(spec) = &checkout.spec {
-                    // The clone launch the checkout was made from, at the checkout's home (#3108).
+                    // The clone launch the checkout was made from, at the checkout's home (#3108). Clone
+                    // is no resource kind, so it is referred to by its engine kind's name, in the
+                    // checkout's API version.
                     let clone_ref = || {
-                        ResourceRef::new(
-                            api_version(CloneResource::API_PATHS),
-                            CloneResource::API_PATHS.kind,
-                            &convoy.namespace,
-                            &spec.clone_ref,
-                        )
-                        .on_host(host.clone())
+                        ResourceRef::new(api_version(Checkout::API_PATHS), "Clone", &convoy.namespace, &spec.clone_ref)
+                            .on_host(host.clone())
                     };
                     match self.lifecycle_reads.clones().and_then(|clones| clones.get(&spec.clone_ref, Some(&checkout.home))) {
                         Ok(Some(clone)) => {

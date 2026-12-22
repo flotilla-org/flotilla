@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     address::{stored_issue_address, Address},
-    ApiPaths, ForgeSpec, Observation, ReplicationClass, Resource, ResourceError, StatusPatch,
+    ApiPaths, ForgeSpec, NoStatusPatch, Observation, ReplicationClass, Resource, ResourceError,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -12,7 +12,7 @@ pub struct Issue;
 impl Resource for Issue {
     type Spec = IssueSpec;
     type Status = IssueStatus;
-    type StatusPatch = IssueStatusPatch;
+    type StatusPatch = NoStatusPatch;
 
     const API_PATHS: ApiPaths = ApiPaths { group: "flotilla.work", version: crate::resource::API_VERSION, plural: "issues", kind: "Issue" };
     const REPLICATION_CLASS: ReplicationClass = ReplicationClass::Observations;
@@ -65,19 +65,6 @@ pub struct IssueStatus {
     pub state: Observation<ObservedIssueState>,
     pub labels: Observation<Vec<String>>,
     pub updated_at: Observation<DateTime<Utc>>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum IssueStatusPatch {
-    Observed(IssueStatus),
-}
-
-impl StatusPatch<IssueStatus> for IssueStatusPatch {
-    fn apply(&self, status: &mut IssueStatus) {
-        match self {
-            Self::Observed(observation) => *status = observation.clone(),
-        }
-    }
 }
 
 #[cfg(test)]
