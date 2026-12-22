@@ -80,6 +80,7 @@ use session_value::session_value;
 
 use flotilla_quint_testkit::message::MessageSubject;
 use flotilla_quint_testkit::{
+    convoy::{authority_of, id as small, request_of, seat, seat_text},
     itf,
     replay::{at_address, constant, id_of, moment, same, slot_at, store, Step, Stream, Trace, OWNER, UNIT},
 };
@@ -91,7 +92,7 @@ use std::{
     path::Path,
 };
 
-use flotilla_schema::{Address, Text, Timestamp};
+use flotilla_schema::{Address, Timestamp};
 use flotilla_state_machines::{
     machines::{
         agent_session::{AgentSession, AgentSessionEdge, Attach, Detach, End, EndReason, MemoryAgentSessionWorld, Receive},
@@ -100,8 +101,7 @@ use flotilla_state_machines::{
         },
         consumer::ConsumerKind,
         convoy::{
-            self, Convoy, ConvoyEdge, ConvoyId, ConvoyRequest, ConvoyState, MemoryConvoyWorld, Priority, PromiseId, PromiseSource,
-            SeatName, VesselClass,
+            self, Convoy, ConvoyEdge, ConvoyId, ConvoyState, MemoryConvoyWorld, Priority, PromiseId, PromiseSource, SeatName, VesselClass,
         },
         lifecycle::{self, Lifecycle, LifecycleEdge, LifecycleKind, LifecycleState, MemoryLifecycleWorld, Observed},
         message::{
@@ -112,12 +112,8 @@ use flotilla_state_machines::{
     placement::{self, Dimension, Evidence, Host, Lease, Ledger, LedgerError, Units, VesselId},
     AttemptPolicy, Cause, CauseCategory, Edge, Ended, Handle, Home, Kind, Machine, Outcome, Ref, Resource, Transport, Version, WriteError,
 };
-use itf::{address, at, boolean, int, list, map_of, number, pairs, payload, set, set_of, slot, tag, text, variant};
+use itf::{at, boolean, int, list, map_of, number, pairs, payload, set, set_of, slot, tag, text, variant};
 use serde_json::{json, Value};
-
-fn small(v: &Value) -> u32 {
-    u32::try_from(number(v)).expect("small non-negative model integer")
-}
 
 fn cause(detail: &str) -> Cause {
     Cause::new(CauseCategory::Transient, detail)
@@ -642,104 +638,6 @@ fn class(n: u32) -> VesselClass {
     VesselClass::new(n.to_string())
 }
 
-fn seat(v: &Value) -> SeatName {
-    SeatName::new(text(v), "")
-}
-
-fn seat_text(seat: &SeatName) -> Value {
-    json!(seat.role)
-}
-
-/// A map keyed by text: TLC and the simulator print it as a record, and an
-/// empty one as an empty sequence.
-fn text_keyed(v: &Value) -> Vec<(&str, &Value)> {
-    match v {
-        Value::Object(fields) if !fields.contains_key("#map") => fields.iter().map(|(key, value)| (key.as_str(), value)).collect(),
-        Value::Array(items) if items.is_empty() => Vec::new(),
-        _ => pairs(v).iter().map(|p| (text(&p[0]), &p[1])).collect(),
-    }
-}
-
-fn source_of(v: &Value) -> PromiseSource {
-    match tag(v) {
-        "Template" => PromiseSource::Template,
-        "Dispatch" => PromiseSource::Dispatch,
-        _ => PromiseSource::Crew,
-    }
-}
-
-fn authority_of(v: &Value) -> convoy::Authority {
-    match tag(v) {
-        "Operator" => convoy::Authority::Operator,
-        "ConvoySupervisor" => convoy::Authority::ConvoySupervisor,
-        "Dispatcher" => convoy::Authority::Dispatcher,
-        "Owner" => convoy::Authority::Owner,
-        _ => convoy::Authority::OwnerSupervisor,
-    }
-}
-
-/// The request the model admitted as convoy `id`, a launch of the id's text,
-/// from the parts it admitted: its fixed fields, its promises as admitted,
-/// and its seats.
-fn convoy_request(id: i64, parts: &Value) -> ConvoyRequest {
-    let promises = pairs(&parts["promises"])
-        .iter()
-        .map(|pair| {
-            let record = &pair[1];
-            let promise = convoy::AdmittedPromise {
-                label: format!("p{}", small(&pair[0])),
-                kind: text(&record["promise"]["kind"]).into(),
-                target: address(&record["promise"]["target"]),
-                source: source_of(&record["source"]),
-                owner: seat(&record["owner"]),
-            };
-            (PromiseId(small(&pair[0])), promise)
-        })
-        .collect();
-    let duties = pairs(&parts["duties"])
-        .iter()
-        .map(|pair| {
-            let duty = &pair[1];
-            let scope = match tag(&duty["scope"]) {
-                "Lifetime" => convoy::DutyScope::Lifetime,
-                _ => convoy::DutyScope::WhileOpen { promises: set(payload(&duty["scope"])).iter().map(|p| PromiseId(small(p))).collect() },
-            };
-            let terms = convoy::Terms { note: Some(text(&duty["terms"]).into()), ..convoy::Terms::default() };
-            (convoy::DutyId(small(&pair[0])), convoy::Duty { owner: seat(&duty["owner"]), scope, terms })
-        })
-        .collect();
-    let mut seats: Vec<convoy::Seat> = text_keyed(&parts["seats"])
-        .into_iter()
-        .map(|(name, record)| convoy::Seat {
-            failed: None,
-            retired: false,
-            replacements: 0,
-            role: name.into(),
-            seat: Text::default(),
-            parent: (tag(&record["parent"]) == "Under").then(|| seat(payload(&record["parent"]))),
-            supervised_by: address(&record["supervisedBy"]),
-        })
-        .collect();
-    seats.sort_by_key(|seat| seat.parent.is_some());
-    ConvoyRequest {
-        started_by: None,
-        title: None,
-        branches: Vec::new(),
-        role: String::new(),
-        launch_of: id.to_string(),
-        workflow_ref: "w".into(),
-        admission: flotilla_schema::Frozen::new(flotilla_state_machines::machines::convoy::AdmissionBytes::new(Vec::new()))
-            .expect("freeze"),
-        project: address(&parts["project"]),
-        promises,
-        duties,
-        seats,
-        priority: Priority(small(&parts["priority"])),
-        kinds: flotilla_schema::Frozen::new(convoy::PromiseKinds::default()).expect("freeze"),
-        features: Default::default(),
-    }
-}
-
 fn progress_name(progress: convoy::Progress) -> &'static str {
     match progress {
         convoy::Progress::Pending => "Pending",
@@ -885,7 +783,7 @@ fn abandon(reason: &str) -> convoy::Abandon {
 
 fn admit(home: &mut Home<Convoy>, step: &Step, id: i64, tally: &mut Tally) {
     assert!(convoy_ids(step.after).contains(&id), "{step}: the model admitted no convoy {id}");
-    let request = convoy_request(id, &convoy_parts(step.after, id));
+    let request = request_of(&convoy_parts(step.after, id), &id.to_string());
     // The model admitted it, so its project was known.
     let world = MemoryConvoyWorld::default().with_limits(3, 1).with_project(&request.project);
     create(home, &id.to_string(), request, &world, step, tally);

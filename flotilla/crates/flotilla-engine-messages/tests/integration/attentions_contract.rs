@@ -49,50 +49,50 @@ async fn home(name: &str, admit: bool) -> (EngineHome, Option<String>) {
     (home, Some(launch))
 }
 
-/// One implementation under the contract, and how a person acknowledges an attention there.
-enum Implementation {
-    Engine { home: EngineHome, demo: String },
+/// The engine under the contract, the launch every fact is about, and how a person acknowledges
+/// an attention there.
+struct Engine {
+    home: EngineHome,
+    /// The launch every fact is about.
+    demo: String,
 }
 
-impl Implementation {
-    async fn engine() -> Self {
+impl Engine {
+    async fn open() -> Self {
         let (home, demo) = home("home-a", true).await;
-        Implementation::Engine { home, demo: demo.expect("the launch") }
-    }
-
-    /// The launch every fact is about.
-    fn demo(&self) -> String {
-        match self {
-            Implementation::Engine { demo, .. } => demo.clone(),
-        }
+        Engine { home, demo: demo.expect("the launch") }
     }
 
     fn attentions(&self) -> &dyn Attentions {
-        match self {
-            Implementation::Engine { home, .. } => home.messages.primitives().as_ref(),
-        }
+        self.home.messages.primitives().as_ref()
     }
 
     async fn acknowledge(&self, fact: &Fact) {
-        match self {
-            Implementation::Engine { home, .. } => {
-                let primitives = home.messages.primitives();
-                let sender = format!("fleet:lab/role:{}", fact.sender().role());
-                let pending: Vec<_> = primitives
-                    .person_messages(NAMESPACE)
-                    .await
-                    .expect("messages")
-                    .into_iter()
-                    .filter(|(_, message)| message.spec().sender.as_str() == sender)
-                    .collect();
-                for (_, message) in pending {
-                    let about = message.spec().subject().expect("subject").address.clone();
-                    if about.as_str().ends_with(subject_suffix(&fact.subject()).replace('#', "%23").as_str()) {
-                        primitives.acknowledge(NAMESPACE, &record_name(message.name()).expect("record")).await.expect("acknowledge");
-                    }
-                }
+        let primitives = self.home.messages.primitives();
+        let sender = format!("fleet:lab/role:{}", fact.sender().role());
+        let pending: Vec<_> = primitives
+            .person_messages(NAMESPACE)
+            .await
+            .expect("messages")
+            .into_iter()
+            .filter(|(_, message)| message.spec().sender.as_str() == sender)
+            .collect();
+        for (_, message) in pending {
+            let about = message.spec().subject().expect("subject").address.clone();
+            if about.as_str().ends_with(subject_suffix(&fact.subject()).replace('#', "%23").as_str()) {
+                primitives.acknowledge(NAMESPACE, &record_name(message.name()).expect("record")).await.expect("acknowledge");
             }
         }
+    }
+
+    /// How many records the engine stores, open or not.
+    async fn stored(&self) -> usize {
+        let primitives = self.home.messages.primitives();
+        let mut stored = 0;
+        for inbox in primitives.person_inboxes(NAMESPACE).await.expect("person inboxes") {
+            stored += primitives.inbox_messages(&inbox).expect("messages").len();
+        }
+        stored
     }
 }
 
@@ -208,9 +208,9 @@ impl Model {
     }
 }
 
-async fn check(implementation: &Implementation, model: &mut Model, after: &[Step]) {
-    let demo = implementation.demo();
-    let attentions = implementation.attentions();
+async fn check(engine: &Engine, model: &mut Model, after: &[Step]) {
+    let demo = engine.demo.clone();
+    let attentions = engine.attentions();
     let seen = |open: Vec<flotilla_resources::attentions::OpenAttention>| {
         open.into_iter().map(|open| ((open.sender, open.subject), open.reason)).collect::<BTreeMap<_, _>>()
     };
@@ -244,7 +244,11 @@ async fn check(implementation: &Implementation, model: &mut Model, after: &[Step
     }
 }
 
-fn contract(tc: TestCase) {
+// Behaviour: any sequence of raises, clears and acknowledgements of every fact, and the convoy's
+// records ending, leaves the engine's open attentions and answered episodes as the model's. The
+// case count is the profile's.
+#[hegel::test]
+fn the_engine_keeps_the_attentions_contract(tc: TestCase) {
     let count = tc.draw(gs::integers::<usize>().min_value(1).max_value(14));
     // Raises, clears and acknowledgements of every fact, and the convoy's records ending.
     let steps: Vec<Step> = (0..count)
@@ -260,8 +264,8 @@ fn contract(tc: TestCase) {
         .collect();
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("runtime");
     runtime.block_on(async {
-        let implementation = Implementation::engine().await;
-        let demo = implementation.demo();
+        let engine = Engine::open().await;
+        let demo = engine.demo.clone();
         let mut model = Model::default();
         for (index, step) in steps.iter().enumerate() {
             match *step {
@@ -269,7 +273,7 @@ fn contract(tc: TestCase) {
                     let key = key(&demo, fact);
                     let began_at = model.episode(&key).await;
                     let attention = attention(&demo, fact, ["held", "still held"][reason], began_at);
-                    implementation.attentions().raise(NAMESPACE, &attention).await.expect("raise");
+                    engine.attentions().raise(NAMESPACE, &attention).await.expect("raise");
                     // An acknowledgement answers every raise of its episode.
                     if model.answered.get(&key).is_none_or(|(answered, _)| *answered != began_at)
                         && model.open.insert(key.clone(), attention.reason.clone()).is_none_or(|before| before != attention.reason)
@@ -279,12 +283,12 @@ fn contract(tc: TestCase) {
                 }
                 Step::Clear { fact } => {
                     let key = key(&demo, fact);
-                    implementation.attentions().clear(NAMESPACE, key.0, &key.1).await.expect("clear");
+                    engine.attentions().clear(NAMESPACE, key.0, &key.1).await.expect("clear");
                     model.end(&key);
                 }
                 Step::Acknowledge { fact } => {
                     let key = key(&demo, fact);
-                    implementation.acknowledge(&attention(&demo, fact, "", DateTime::UNIX_EPOCH).fact).await;
+                    engine.acknowledge(&attention(&demo, fact, "", DateTime::UNIX_EPOCH).fact).await;
                     if let Some(reason) = model.open.remove(&key) {
                         model.raised_at.remove(&key);
                         model.answered.insert(key.clone(), (model.episodes[&key].began_at, reason));
@@ -292,7 +296,7 @@ fn contract(tc: TestCase) {
                 }
                 Step::ClearWithin => {
                     let convoy = Subject::convoy(&demo);
-                    implementation.attentions().clear_within(NAMESPACE, &convoy).await.expect("clear within");
+                    engine.attentions().clear_within(NAMESPACE, &convoy).await.expect("clear within");
                     for fact in 0..FACTS {
                         let key = key(&demo, fact);
                         if key.1.within(&convoy) {
@@ -301,48 +305,31 @@ fn contract(tc: TestCase) {
                     }
                 }
             }
-            check(&implementation, &mut model, &steps[..=index]).await;
+            check(&engine, &mut model, &steps[..=index]).await;
         }
     });
 }
 
-#[hegel::test(test_cases = 100)]
-fn the_engine_keeps_the_attentions_contract(tc: TestCase) {
-    contract(tc);
-}
-
-impl Implementation {
-    /// How many records this implementation stores, open or not.
-    async fn stored(&self) -> usize {
-        match self {
-            Implementation::Engine { home, .. } => {
-                let primitives = home.messages.primitives();
-                let mut stored = 0;
-                for inbox in primitives.person_inboxes(NAMESPACE).await.expect("person inboxes") {
-                    stored += primitives.inbox_messages(&inbox).expect("messages").len();
-                }
-                stored
-            }
-        }
-    }
-}
-
-async fn an_acknowledgement_answers_its_episode(implementation: Implementation) {
-    let demo = implementation.demo();
-    let attentions = implementation.attentions();
+// Behaviour: an acknowledgement answers its episode's raises, a clear leaves it as it is, and the
+// next episode is told again.
+#[tokio::test(start_paused = true)]
+async fn the_engine_answers_an_episode_once() {
+    let engine = Engine::open().await;
+    let demo = engine.demo.clone();
+    let attentions = engine.attentions();
     let first = episode_start().await;
     let hold = attention(&demo, 0, "held", first);
     let (sender, subject) = (hold.fact.sender(), hold.fact.subject());
     let open = || async { attentions.open(NAMESPACE, Some(sender), Some(&subject)).await.expect("open") };
     attentions.raise(NAMESPACE, &hold).await.expect("raise");
-    implementation.acknowledge(&hold.fact).await;
+    engine.acknowledge(&hold.fact).await;
     attentions.raise(NAMESPACE, &hold).await.expect("raise again");
     attentions.raise(NAMESPACE, &attention(&demo, 0, "still held", first)).await.expect("raise for another reason");
     assert!(open().await.is_empty(), "the acknowledgement answers every raise of its episode");
     assert_eq!(attentions.acknowledged(NAMESPACE, sender, &subject, first).await.expect("acknowledged").as_deref(), Some("held"));
-    let stored = implementation.stored().await;
+    let stored = engine.stored().await;
     attentions.clear(NAMESPACE, sender, &subject).await.expect("clear");
-    assert_eq!(implementation.stored().await, stored, "clearing an acknowledged attention writes nothing");
+    assert_eq!(engine.stored().await, stored, "clearing an acknowledged attention writes nothing");
     let second = episode_start().await;
     assert_eq!(attentions.acknowledged(NAMESPACE, sender, &subject, second).await.expect("acknowledged"), None);
     attentions.raise(NAMESPACE, &attention(&demo, 0, "held", second)).await.expect("raise a new episode");
@@ -351,21 +338,18 @@ async fn an_acknowledgement_answers_its_episode(implementation: Implementation) 
     assert!(open().await.is_empty(), "clearing withdraws the open one");
 }
 
-// Behaviour: an acknowledgement answers its episode's raises, a clear leaves it as it is, and the
-// next episode is told again.
+// Behaviour: clearing within a convoy ends every attention about it and its records, acknowledged
+// or open, and none about another record.
 #[tokio::test(start_paused = true)]
-async fn the_engine_answers_an_episode_once() {
-    an_acknowledgement_answers_its_episode(Implementation::engine().await).await;
-}
-
-async fn nothing_open_is_left_within(implementation: Implementation) {
-    let demo = implementation.demo();
-    let attentions = implementation.attentions();
+async fn the_engine_clears_every_attention_within_a_convoy() {
+    let engine = Engine::open().await;
+    let demo = engine.demo.clone();
+    let attentions = engine.attentions();
     let began_at = episode_start().await;
     for fact in 0..FACTS {
         attentions.raise(NAMESPACE, &attention(&demo, fact, "held", began_at)).await.expect("raise");
     }
-    implementation.acknowledge(&attention(&demo, 0, "", began_at).fact).await;
+    engine.acknowledge(&attention(&demo, 0, "", began_at).fact).await;
     attentions.clear_within(NAMESPACE, &Subject::convoy(&demo)).await.expect("clear within");
     let left: std::collections::BTreeSet<_> =
         attentions.open(NAMESPACE, None, None).await.expect("open").into_iter().map(|open| open.subject).collect();
@@ -374,13 +358,6 @@ async fn nothing_open_is_left_within(implementation: Implementation) {
         [key(&demo, 2).1, key(&demo, 5).1].into(),
         "only the standing role's drift and the checkout's reclaim are not under the convoy"
     );
-}
-
-// Behaviour: clearing within a convoy ends every attention about it and its records, acknowledged
-// or open, and none about another record.
-#[tokio::test(start_paused = true)]
-async fn the_engine_clears_every_attention_within_a_convoy() {
-    nothing_open_is_left_within(Implementation::engine().await).await;
 }
 
 /// One round of `from`'s stream applied at `to`, as a follower does.

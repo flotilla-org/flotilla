@@ -11,7 +11,7 @@ use std::{
 };
 
 use flotilla_agent::{
-    account_access::{AccountProvisioners, EnvironmentKind},
+    account_access::{AccountDeclarations, AccountProvisioners, EnvironmentKind},
     adapter::{harness_binary, is_harness_binary, AgentRequirement},
 };
 use flotilla_protocol::{PlacementDecision, PlacementTargetHost};
@@ -133,10 +133,12 @@ pub async fn judge_candidates(usage: Usage<'_>, alternatives: &[RequesterAlterna
 /// records it and never computes containment over it (#3881).
 const ACCOUNT_SCOPE: &str = "account";
 
-/// What account access is resolved from: the grants, the credentials and repositories they
+/// What account access is resolved from: what the harnesses declare, the grants, the credentials and repositories they
 /// name, the placement hosts that hold credentials and the admitted workflows.
 #[derive(Clone)]
 pub struct AccountAccessReads {
+    /// The account access each registered harness declares.
+    pub declarations: AccountDeclarations,
     pub grants: Arc<dyn KindQueried<CredentialGrant>>,
     pub credentials: Arc<dyn KindQueried<CredentialSpec>>,
     pub repositories: Arc<dyn KindQueried<Repository>>,
@@ -154,9 +156,13 @@ pub fn placement_environment_kind(spec: &FulfilmentKindSpec, host: Option<&Resou
 
 /// The reason a candidate environment kind is refused: some requester's access has no plan
 /// there (#3881). The kind drops out of placement with this reason.
-pub fn plan_refusal(workflow: &WorkflowTemplateSpec, kind: EnvironmentKind) -> Result<Option<String>, String> {
+pub fn plan_refusal(
+    declarations: &AccountDeclarations,
+    workflow: &WorkflowTemplateSpec,
+    kind: EnvironmentKind,
+) -> Result<Option<String>, String> {
     let provisioners = AccountProvisioners::seeded();
-    for requester in requesters(workflow)? {
+    for requester in requesters(declarations, workflow)? {
         let provisioner = provisioners
             .for_access(&requester.access)
             .ok_or_else(|| format!("no registered implementation supplies `{}` for role `{}`", requester.access, requester.role))?;
@@ -168,19 +174,14 @@ pub fn plan_refusal(workflow: &WorkflowTemplateSpec, kind: EnvironmentKind) -> R
 }
 
 /// The requesters in a workflow whose items declare account access.
-fn requesters(workflow: &WorkflowTemplateSpec) -> Result<Vec<Requester>, String> {
+fn requesters(declarations: &AccountDeclarations, workflow: &WorkflowTemplateSpec) -> Result<Vec<Requester>, String> {
     let mut requesters = Vec::new();
     for vessel in &workflow.vessels {
         for crew in &vessel.crew {
             let CrewSource::Agent { selector, .. } = &crew.source else { continue };
             let requirement = AgentRequirement::of_selector(selector)?;
-            if let Some(access) = requirement.account_access() {
-                requesters.push(Requester {
-                    vessel: vessel.name.clone(),
-                    role: crew.role.clone(),
-                    item: requirement.adapter.clone(),
-                    access: access.clone(),
-                });
+            if let Some(access) = declarations.access(&requirement.adapter).cloned() {
+                requesters.push(Requester { vessel: vessel.name.clone(), role: crew.role.clone(), item: requirement.adapter, access });
             }
         }
     }
@@ -217,7 +218,7 @@ pub async fn current_alternatives(
     repositories: &[ConvoyRepositorySpec],
     workflow: &WorkflowTemplateSpec,
 ) -> Result<Vec<RequesterAlternatives>, String> {
-    resolve_alternatives(reads, namespace, project_ref, repositories, workflow, requesters(workflow)?).await
+    resolve_alternatives(reads, namespace, project_ref, repositories, workflow, requesters(&reads.declarations, workflow)?).await
 }
 
 /// `requesters`' alternatives as the grants stand now. A requester whose vessel the workflow does
@@ -480,7 +481,7 @@ pub async fn usable_accounts(
     usage: Usage<'_>,
     now: Timestamp,
 ) -> Result<BTreeMap<String, BTreeMap<String, AccountsFor>>, String> {
-    let access_of = |harness: &str| flotilla_agent::account_access::declared_account_access(harness);
+    let access_of = |harness: &str| reads.declarations.access(harness).cloned();
     let mut roles: Vec<(String, String)> = Vec::new();
     let vessel_crew = workflow.vessels.iter().flat_map(|vessel| vessel.crew.iter().map(move |crew| (vessel.name.as_str(), crew)));
     for (vessel, crew) in workflow.roles.iter().map(|crew| ("", crew)).chain(vessel_crew) {
@@ -828,7 +829,6 @@ pub async fn reconcile_convoy_bindings(
     let Some(workflow) = admitted_workflow(&*reads.templates, namespace, convoy).await? else { return Ok((changes, Vec::new())) };
     let mut alternatives =
         current_alternatives(reads, namespace, Some(&convoy.spec.project_ref), &convoy.spec.repositories, &workflow).await?;
-    let limits = accounts.reported_limits(namespace, &convoy.metadata.name).await?;
     for binding in bindings.iter().filter(|binding| binding.spec.state.value.is_open()) {
         let change = reconcile_open_binding(accounts, namespace, binding, &alternatives, now).await?;
         let ended = matches!(change, Some(BindingChange::Revoked(_)));
@@ -838,7 +838,7 @@ pub async fn reconcile_convoy_bindings(
         }
         // The limit is recorded on a binding read at the version this pass's writes left.
         let current = if change.is_some() { reread(accounts, namespace, binding).await? } else { binding.clone() };
-        if let Some(notice) = observe_reported_limit(accounts, namespace, &current, &limits).await? {
+        if let Some(notice) = observe_reported_limit(accounts, namespace, &current).await? {
             changes.push((binding.name.clone(), BindingChange::LimitObserved(notice)));
         }
     }
@@ -928,41 +928,14 @@ async fn reconcile_open_binding(
     Ok(change)
 }
 
-/// Records on open `binding` the usage limit its requester's harness reports (#4906); the binding
-/// records only one reported while it was open, as a notice from before a rebind is the previous
-/// credential's. Nor does it record the very limit (the same notice and reset) an earlier binding
-/// of the requester recorded (#5046): a harness repeating, after a move, the notice that moved it
-/// says nothing of the new account, and would otherwise move it again. Answers the notice when it
-/// was appended.
-async fn observe_reported_limit(
-    accounts: &dyn AccountRecords,
-    namespace: &str,
-    binding: &BindingRecord,
-    limits: &BTreeMap<String, UsageLimitEntry>,
-) -> Result<Option<String>, String> {
-    let Some((convoy, role)) = requester_parts(&binding.spec.requester) else { return Ok(None) };
-    let Some(limit) = limits.get(&role) else { return Ok(None) };
-    let earlier: Vec<CredentialName> = accounts
-        .convoy_bindings(namespace, &convoy, true)
-        .await?
-        .into_iter()
-        .filter(|earlier| earlier.name != binding.name && earlier.spec.requester == binding.spec.requester)
-        .filter(|earlier| earlier.spec.requirement == binding.spec.requirement && !earlier.spec.state.value.is_open())
-        .map(|earlier| earlier.spec.credential)
-        .filter(|credential| *credential != binding.spec.credential)
-        .collect();
-    if !earlier.is_empty() {
-        let recorded = accounts.credential_limits(namespace).await?;
-        let repeated = earlier
-            .iter()
-            .filter_map(|credential| recorded.get(credential))
-            .any(|held| *held.notice == *limit.notice && held.resets_at == limit.resets_at);
-        if repeated {
-            return Ok(None);
-        }
-    }
+/// Records on open `binding` the usage limit a harness running on it reports (#4906). Another
+/// account's harness, such as one a rebind has yet to stop, reports nothing of this one, and one
+/// that ran on this one is believed whatever its notice says (#5139): two accounts may give the
+/// same notice and reset. Answers the notice when it was appended.
+async fn observe_reported_limit(accounts: &dyn AccountRecords, namespace: &str, binding: &BindingRecord) -> Result<Option<String>, String> {
+    let Some(limit) = accounts.reported_limit(namespace, binding).await? else { return Ok(None) };
     let notice = limit.notice.to_string();
-    Ok(accounts.observe_limit(namespace, binding, limit.clone()).await?.then_some(notice))
+    Ok(accounts.observe_limit(namespace, binding, limit).await?.then_some(notice))
 }
 
 /// `binding` as its convoy's bindings read now.
@@ -1034,8 +1007,7 @@ pub async fn role_accounts(
     // binding this rebind closes, so the draw below skips its credential (#4906).
     let current = match current {
         Some(current) => {
-            let limits = accounts.reported_limits(namespace, convoy_name).await?;
-            if observe_reported_limit(accounts, namespace, &current, &limits).await?.is_some() {
+            if observe_reported_limit(accounts, namespace, &current).await?.is_some() {
                 Some(reread(accounts, namespace, &current).await?)
             } else {
                 Some(current)

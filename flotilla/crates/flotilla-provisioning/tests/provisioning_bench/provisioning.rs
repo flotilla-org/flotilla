@@ -1,7 +1,7 @@
 //! Provisioning kinds load benchmark (#3629 layer 2): ignored by default.
 //!
 //! ```text
-//! cargo test -p flotilla-provisioning --release --locked --test provisioning_bench -- --ignored --nocapture
+//! cargo test -p flotilla-provisioning --release --locked --test provisioning_bench provisioning:: -- --ignored --nocapture
 //! ```
 //!
 //! `PROVISIONING_BENCH_CONVOYS` sets the load (default 10,000), so a run can be staged upward
