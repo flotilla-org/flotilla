@@ -822,7 +822,7 @@ impl Renderer {
     }
 
     pub fn with_options(device: &Device, format: TextureFormat, options: RendererOptions) -> Self {
-        Self::build_with_display(device, format, options, None, false)
+        Self::build_with_display(device, format, options, None)
     }
 
     /// Bind a filterable 2D colour texture to all display vertices. The host owns
@@ -839,7 +839,7 @@ impl Renderer {
         view: TextureView,
         options: RendererOptions,
     ) -> Self {
-        Self::build_with_display(device, format, options, Some(view), false)
+        Self::build_with_display(device, format, options, Some(view))
     }
 
     /// Call once after a surface upload (including revocation), before the
@@ -867,7 +867,14 @@ impl Renderer {
         format: TextureFormat,
         options: RendererOptions,
     ) -> Self {
-        Self::build_with_display(device, format, options, None, true)
+        Self::with_options(
+            device,
+            format,
+            RendererOptions {
+                defer_effects: true,
+                ..options
+            },
+        )
     }
 
     fn build_with_display(
@@ -875,7 +882,6 @@ impl Renderer {
         format: TextureFormat,
         options: RendererOptions,
         display: Option<TextureView>,
-        defer: bool,
     ) -> Self {
         let depth = options.depth;
         let module = device.create_shader_module(ShaderModuleDescriptor {
@@ -955,7 +961,7 @@ impl Renderer {
             #[cfg(feature = "water")]
             spray: &spray_module,
             depth,
-            defer,
+            defer: options.defer_effects,
         };
         let surface = factory.make("projectWorld", Some("shade"), true, &bindings, AA, HDR);
         let cel = options.cel;
