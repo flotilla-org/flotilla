@@ -12,7 +12,7 @@ use std::{path::Path, time::SystemTime};
 use flotilla_provider_runtime::{command_channel_label, CommandRunner};
 use tracing::info;
 
-use super::{GitCliBackend, RemovalContext, VcsBackend};
+use super::{GitCliBackend, RemovalContext, SavedWorkKeeper, VcsBackend};
 
 /// The namespace of saved work in a clone.
 pub(super) const ABANDONED_REFS: &str = "refs/flotilla/abandoned/";
@@ -418,6 +418,75 @@ pub(super) async fn copy_saved(runner: &dyn CommandRunner, from: &Path, into: &P
     }
     run(held(&["fetch", "--no-tags", "--", from, reference])).await?;
     run(held(&["update-ref", "--create-reflog", "-m", SAVED_MESSAGE, reference, commit])).await.map(|_| ())
+}
+
+/// Carries `reference`, at `commit`, from the clone at `from` (reached through `runner`) into
+/// `keeper`'s clone, which outlives it, with a reflog entry dating the save there: as a bundle of
+/// the commits the keeper lacks, written in `from`, copied out through `runner` and fetched by the
+/// keeper. A keeper already holding the commit only gains the ref.
+pub(super) async fn carry_saved(
+    runner: &dyn CommandRunner,
+    from: &Path,
+    keeper: &SavedWorkKeeper<'_>,
+    reference: &str,
+    commit: &str,
+) -> Result<(), String> {
+    let into = keeper.clone.to_str().ok_or_else(|| "keeping clone path is not valid UTF-8".to_string())?;
+    let kept = |args: &[&str]| {
+        let mut command = vec!["--git-dir".to_owned(), into.to_owned()];
+        command.extend(args.iter().map(|arg| (*arg).to_owned()));
+        command
+    };
+    let keeping = |command: Vec<String>| async move {
+        let args = command.iter().map(String::as_str).collect::<Vec<_>>();
+        keeper.runner.run_output("git", &args, Path::new("/"), &command_channel_label("git", &args)).await
+    };
+    let held = keeping(kept(&["rev-parse", "--verify", "--quiet", &format!("{reference}^{{commit}}")])).await?;
+    if held.success() && held.stdout.trim() == commit {
+        return Ok(());
+    }
+    if !keeping(kept(&["cat-file", "-e", &format!("{commit}^{{commit}}")])).await?.success() {
+        let backend = GitCliBackend::checkout_root(from, runner);
+        let git_path = |name: &'static str| {
+            let backend = &backend;
+            async move { Ok::<_, String>(backend.run(&["rev-parse", "--path-format=absolute", "--git-path", name]).await?.trim().to_string()) }
+        };
+        let tips_file = git_path("flotilla-removal-tips").await?;
+        let bundle = git_path("flotilla-removal.bundle").await?;
+        let received = format!("{}/flotilla-removal-{}.bundle", into.trim_end_matches('/'), std::process::id());
+        let carried = async {
+            // The keeper's tips, so the bundle carries only what it lacks; those this clone does
+            // not have cannot bound the bundle and are dropped.
+            let listed = keeping(kept(&["for-each-ref", "--format=%(objectname)", "refs/heads", "refs/remotes", ABANDONED_REFS])).await?;
+            if !listed.success() {
+                return Err(super::non_empty_output_or("listing the keeping clone's refs failed", &listed.stderr));
+            }
+            runner.write_file(Path::new(&tips_file), &listed.stdout).await?;
+            let checkout = from.to_str().ok_or_else(|| "checkout path is not valid UTF-8".to_string())?;
+            let script = r#"git -C "$1" --git-dir=.git cat-file --batch-check='%(objecttype) %(objectname)' < "$2" | sed -n 's/^commit /^/p' | git -C "$1" --git-dir=.git bundle create "$3" "$4" --stdin"#;
+            let args = ["-c", script, "flotilla-carry-saved", checkout, tips_file.as_str(), bundle.as_str(), reference];
+            runner.run("sh", &args, Path::new("/"), &command_channel_label("sh", &args)).await?;
+            runner.read_file_to(Path::new(&bundle), Path::new(&received)).await?;
+            let fetched = keeping(kept(&["fetch", "--no-tags", "--", &received, reference])).await?;
+            if !fetched.success() {
+                return Err(super::non_empty_output_or("fetching saved work into the keeping clone failed", &fetched.stderr));
+            }
+            Ok(())
+        }
+        .await;
+        let args = ["-f", "--", tips_file.as_str(), bundle.as_str()];
+        let removed = runner.run("rm", &args, Path::new("/"), &command_channel_label("rm", &args)).await;
+        let args = ["-f", "--", received.as_str()];
+        let dropped = keeper.runner.run("rm", &args, Path::new("/"), &command_channel_label("rm", &args)).await;
+        carried?;
+        removed?;
+        dropped?;
+    }
+    let updated = keeping(kept(&["update-ref", "--create-reflog", "-m", SAVED_MESSAGE, reference, commit])).await?;
+    if !updated.success() {
+        return Err(super::non_empty_output_or("keeping saved work failed", &updated.stderr));
+    }
+    Ok(())
 }
 
 /// Deletes the saved work in the clone at `clone` saved more than `retention_days` before `now`,

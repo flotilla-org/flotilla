@@ -45,7 +45,7 @@ impl Factory for GitVcsFactory {
         let strategy = if reference_available {
             GitCheckoutStrategy::ReferenceClone(ReferenceCloneStrategy::new(
                 Arc::clone(&runner),
-                ExecutionEnvironmentPath::new("/ref/repo"),
+                ExecutionEnvironmentPath::new(crate::providers::clone::REFERENCE_CLONE_DIR),
             ))
         } else {
             let checkout_config = config.resolve_checkout_config(repo_root);

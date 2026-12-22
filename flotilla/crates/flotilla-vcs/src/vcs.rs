@@ -167,7 +167,7 @@ pub enum CheckoutRemoval {
 }
 
 /// Whose checkout a removal removes, naming where any work it saves goes, and what has landed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub struct RemovalContext<'a> {
     /// What the checkout was held for: its convoy, or `standalone`.
     pub owner: &'a str,
@@ -176,6 +176,31 @@ pub struct RemovalContext<'a> {
     /// The head at which a change request flotilla observed as merged was merged: the commits it
     /// holds are in the target branch, though its remote branch may be gone.
     pub merged_head: Option<&'a str>,
+    /// The clone that outlives a removed clone, reached through its own runner, when the removal
+    /// cannot write to one itself: an environment's reference clone is mounted read-only.
+    pub keeper: Option<SavedWorkKeeper<'a>>,
+}
+
+impl std::fmt::Debug for RemovalContext<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RemovalContext")
+            .field("owner", &self.owner)
+            .field("checkout", &self.checkout)
+            .field("merged_head", &self.merged_head)
+            .field("keeper", &self.keeper.map(|keeper| keeper.clone))
+            .finish()
+    }
+}
+
+/// A clone that outlives the checkouts removed from an environment and keeps their saved work:
+/// the daemon host's clone behind an environment's read-only reference mount.
+#[derive(Clone, Copy)]
+pub struct SavedWorkKeeper<'a> {
+    /// Runs Git where the keeping clone is, and receives files copied out of the environment.
+    pub runner: &'a dyn CommandRunner,
+    /// The keeping clone's Git directory.
+    pub clone: &'a Path,
 }
 
 /// The branch the remote at `url` names as its HEAD, read without a clone through `runner`, which
@@ -1542,15 +1567,24 @@ impl Vcs for FlotillaVcs {
                 }
             }
             if unsaved.any() {
-                // The clone goes with the checkout: its saved work must be held by one that stays.
-                let GitCheckoutStrategy::ReferenceClone(reference_clone) = &self.strategy else {
-                    return Err(format!(
-                        "clone {target} holds work that exists nowhere else, and no clone outlives it to hold that work; it stays"
-                    ));
-                };
+                // The clone goes with the checkout: its saved work must be held by one that stays,
+                // the keeper the daemon names or else the reference clone it borrows from.
                 let reference = abandoned::abandoned_ref(context);
-                let commit = abandoned::save(&*self.runner, path, &unsaved, &reference).await?;
-                abandoned::copy_saved(&*self.runner, path, reference_clone.reference_dir(), &reference, &commit).await?;
+                match (context.keeper, &self.strategy) {
+                    (Some(keeper), _) => {
+                        let commit = abandoned::save(&*self.runner, path, &unsaved, &reference).await?;
+                        abandoned::carry_saved(&*self.runner, path, &keeper, &reference, &commit).await?;
+                    }
+                    (None, GitCheckoutStrategy::ReferenceClone(reference_clone)) => {
+                        let commit = abandoned::save(&*self.runner, path, &unsaved, &reference).await?;
+                        abandoned::copy_saved(&*self.runner, path, reference_clone.reference_dir(), &reference, &commit).await?;
+                    }
+                    (None, _) => {
+                        return Err(format!(
+                            "clone {target} holds work that exists nowhere else, and no clone outlives it to hold that work; it stays"
+                        ))
+                    }
+                }
                 warn!(checkout = %target, %reference, "checkout work that existed nowhere else saved before its removal");
                 saved = Some(reference);
             } else {
@@ -2674,7 +2708,7 @@ async fn remove_empty_worktree_parents(runner: &dyn CommandRunner, clone_path: &
 #[cfg(test)]
 mod tests {
     /// Whose checkout a test removes; nothing it holds has landed through a change request.
-    const TEARDOWN: RemovalContext<'static> = RemovalContext { owner: "convoy-test", checkout: "work", merged_head: None };
+    const TEARDOWN: RemovalContext<'static> = RemovalContext { owner: "convoy-test", checkout: "work", merged_head: None, keeper: None };
     use std::path::{Path, PathBuf};
 
     use super::*;
@@ -4557,6 +4591,107 @@ mod tests {
         assert_eq!(vcs.remove_materialised_checkout("feature/new", target, &TEARDOWN).await.expect("gone"), CheckoutRemoval::Removed);
     }
 
+    // An environment mounts its reference clone read-only (#5098): a reference clone's work is
+    // carried out of the environment into the host clone behind that mount, which keeps it, and
+    // the checkout goes.
+    #[tokio::test]
+    async fn a_reference_clones_work_is_kept_by_the_host_clone_behind_a_read_only_mount() {
+        // Process boundary fake: the environment's runner, which cannot write the reference.
+        struct ReadOnlyReference {
+            reference: String,
+        }
+        #[async_trait]
+        impl CommandRunner for ReadOnlyReference {
+            async fn run(
+                &self,
+                cmd: &str,
+                args: &[&str],
+                cwd: &Path,
+                label: &flotilla_provider_runtime::ChannelLabel,
+            ) -> Result<String, String> {
+                let output = self.run_output(cmd, args, cwd, label).await?;
+                if output.success() {
+                    Ok(output.stdout)
+                } else {
+                    Err(output.stderr)
+                }
+            }
+            async fn run_output(
+                &self,
+                cmd: &str,
+                args: &[&str],
+                cwd: &Path,
+                label: &flotilla_provider_runtime::ChannelLabel,
+            ) -> Result<CommandOutput, String> {
+                let writes = ["fetch", "update-ref", "commit-tree", "write-tree"].iter().any(|write| args.contains(write));
+                if writes && args.contains(&self.reference.as_str()) {
+                    return Err(format!("{cmd}: {}: Read-only file system", self.reference));
+                }
+                flotilla_provider_runtime::ProcessCommandRunner.run_output(cmd, args, cwd, label).await
+            }
+            async fn exists(&self, cmd: &str, args: &[&str]) -> bool {
+                flotilla_provider_runtime::ProcessCommandRunner.exists(cmd, args).await
+            }
+            async fn write_file(&self, path: &Path, content: &str) -> Result<(), String> {
+                flotilla_provider_runtime::ProcessCommandRunner.write_file(path, content).await
+            }
+            async fn read_file_to(&self, source: &Path, destination: &Path) -> Result<(), String> {
+                std::fs::copy(source, destination).map(|_| ()).map_err(|error| error.to_string())
+            }
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let remote = dir.path().join("remote.git");
+        let source = dir.path().join("source");
+        git(dir.path(), &["init", "--bare", remote.to_str().expect("remote path")]);
+        std::fs::create_dir(&source).expect("source directory");
+        git(&source, &["init", "-b", "main"]);
+        commit(&source, "initial");
+        git(&source, &["remote", "add", "origin", remote.to_str().expect("remote path")]);
+        git(&source, &["push", "origin", "main"]);
+        let reference_dir = source.join(".git");
+        let environment: Arc<dyn CommandRunner> =
+            Arc::new(ReadOnlyReference { reference: reference_dir.to_str().expect("reference path").to_owned() });
+        let strategy = GitCheckoutStrategy::ReferenceClone(ReferenceCloneStrategy::new(
+            Arc::clone(&environment),
+            ExecutionEnvironmentPath::new(&reference_dir),
+        ));
+        let vcs = FlotillaVcs::new(ExecutionEnvironmentPath::new(&source), Arc::clone(&environment), strategy);
+        let target = dir.path().join("environment-clone");
+        let target = target.to_str().expect("target path");
+        vcs.materialise_checkout("feature/new", Some("main"), target, "flotilla-managed: convoy/new").await.expect("reference clone");
+        std::fs::write(Path::new(target).join("unpushed.txt"), "an unpushed commit\n").expect("unpushed file");
+        git(Path::new(target), &["add", "unpushed.txt"]);
+        commit(Path::new(target), "unpushed");
+        std::fs::write(Path::new(target).join("untracked.txt"), "keep me\n").expect("dirty file");
+        let objects_before = objects(&source);
+
+        // Without a keeper the work has nowhere to go, and the clone stays.
+        let refused = vcs.remove_materialised_checkout("feature/new", target, &TEARDOWN).await.expect_err("nowhere to keep it");
+        assert!(refused.contains("Read-only file system"), "{refused}");
+        assert!(Path::new(target).exists());
+
+        let host = flotilla_provider_runtime::ProcessCommandRunner;
+        let keeping = RemovalContext { keeper: Some(SavedWorkKeeper { runner: &host, clone: &reference_dir }), ..TEARDOWN };
+        let CheckoutRemoval::SavedAndRemoved { reference } =
+            vcs.remove_materialised_checkout("feature/new", target, &keeping).await.expect("kept by the host clone")
+        else {
+            panic!("the clone's work is saved")
+        };
+        assert!(!Path::new(target).exists());
+        assert_eq!(git_text(&source, &["show", &format!("{reference}:untracked.txt")]), "keep me");
+        assert_eq!(git_text(&source, &["show", &format!("{reference}:unpushed.txt")]), "an unpushed commit");
+        assert!(
+            objects(&source).is_superset(&objects_before) && objects(&source).len() > objects_before.len(),
+            "the commits the host clone lacked were carried into it"
+        );
+        let leftovers = std::fs::read_dir(&reference_dir)
+            .expect("reference")
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().contains("flotilla-removal"))
+            .count();
+        assert_eq!(leftovers, 0, "the carried bundle is removed");
+    }
+
     // Builds and tests leave directories without an owner write bit inside a checkout; releasing
     // it must still remove the tree.
     #[tokio::test]
@@ -5237,7 +5372,7 @@ mod tests {
         let names = ["convoy-38e2#117453", "a b", "..", ".hidden", "x.lock", "a..b", "", "@{", "trailing.", "ü/ñ", "a:b?c*d[e]\\f~g^h"];
         for owner in names {
             for checkout in names {
-                let reference = abandoned::abandoned_ref(&RemovalContext { owner, checkout, merged_head: None });
+                let reference = abandoned::abandoned_ref(&RemovalContext { owner, checkout, merged_head: None, keeper: None });
                 assert_eq!(reference.matches('/').count(), 4, "{reference}");
                 let checked = std::process::Command::new("git").args(["check-ref-format", &reference]).status().expect("git");
                 assert!(checked.success(), "{owner:?}/{checkout:?} names {reference}");
