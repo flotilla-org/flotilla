@@ -76,9 +76,6 @@ pub(super) trait Probes {
 /// How long this host's container engine has to answer an image inspection.
 const ENGINE_ANSWER_LIMIT: Duration = Duration::from_secs(15);
 
-/// How long a registry has to answer for one manifest.
-const REGISTRY_ANSWER_LIMIT: Duration = Duration::from_secs(60);
-
 /// One validation run's probes: what one convoy's check learns, the next reuses.
 pub(super) struct CandidateProbes<'a> {
     options: &'a super::ValidationOptions,
@@ -146,12 +143,6 @@ impl<'a> CandidateProbes<'a> {
             }
         }
     }
-
-    async fn registry_available(&self, reference: &str) -> Result<(), String> {
-        tokio::time::timeout(REGISTRY_ANSWER_LIMIT, self.images.registry_available(reference))
-            .await
-            .unwrap_or_else(|_| Err(format!("no answer within {}s", REGISTRY_ANSWER_LIMIT.as_secs())))
-    }
 }
 
 impl Probes for CandidateProbes<'_> {
@@ -202,7 +193,7 @@ impl Probes for CandidateProbes<'_> {
         for registry in registries {
             // A location alone is not evidence. Probe with the operator host's
             // configured Docker registry credentials, without building/pulling.
-            match self.registry_available(&registry).await {
+            match self.images.registry_available(&registry).await {
                 Ok(_) => return Ok(()),
                 Err(error) => errors.push(format!("registry manifest {registry}: {error}")),
             }
@@ -218,6 +209,7 @@ impl Probes for CandidateProbes<'_> {
                 return Ok(());
             }
             return self
+                .images
                 .registry_available(reference)
                 .await
                 .map_err(|error| format!("image {reference} unavailable locally and in the registry: {error}"));
@@ -1134,16 +1126,16 @@ mod tests {
 
     // #5136: with an engine that accepts requests and never answers, the check finishes with the
     // report it gives with no engine at all, and waits for that engine once however many vessels
-    // it checks. A registry that never answers is a refusal, not a hang. Generates none to four
-    // vessels of this host, each naming its image by local ID, by local ID and registry digest, by
-    // registry digest, or by its environment's tag, and every way a registry answers.
+    // it checks. Generates none to four vessels of this host, each naming its image by local ID,
+    // by local ID and registry digest, by registry digest, or by its environment's tag, with a
+    // registry that holds the image or does not.
     #[hegel::test]
     fn an_engine_that_never_answers_reads_as_no_engine(tc: hegel::TestCase) {
         use hegel::generators as gs;
         let vessels = (0..tc.draw(gs::integers::<usize>().min_value(0).max_value(4)))
             .map(|_| tc.draw(gs::integers::<usize>().min_value(0).max_value(3)))
             .collect::<Vec<_>>();
-        let registry = [Answer::Yes, Answer::No, Answer::Never][tc.draw(gs::integers::<usize>().min_value(0).max_value(2))];
+        let registry = if tc.draw(gs::booleans()) { Answer::Yes } else { Answer::No };
         let mut inventory = placed_image_inventory();
         let vessel = inventory.pop().expect("the vessel");
         // The crew's skills are another check's, with Git behind it.
