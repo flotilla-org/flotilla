@@ -7,12 +7,10 @@ use std::{
 
 use crate::convoy_admission::PreparedConvoyAdmission;
 use crate::convoy_ensure::ConvoyEnsureAdmission;
-use crate::convoy_ensure::ConvoyEnsureReconciler;
 use crate::convoy_ensure::StandingConvoyBackingInspector;
 use crate::homes::DefinitionHome;
 use crate::ports::ConvoyTeardown;
 use crate::standing::{self, Decision, Ending, HoldAttention, LaunchEnd, StandingHold, StandingReading, StandingRole};
-use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use flotilla_charter::ops_entry::{
     materialized_workflow_name, ENSURED_FROM_ANNOTATION, ENSURE_PROVENANCE_ANNOTATION, MATERIALIZED_PROJECT_ANNOTATION,
@@ -293,9 +291,9 @@ struct EnsurePass<'a> {
     written: &'a flotilla_schema::reads::Written,
 }
 
-#[async_trait]
-impl ConvoyEnsureReconciler for EnsureReconciler {
-    async fn active_ensured_convoys(
+/// The controller's entry points; `admission` is the composition root's admission each pass uses.
+impl EnsureReconciler {
+    pub async fn active_ensured_convoys(
         &self,
         admission: &dyn ConvoyEnsureAdmission,
         namespace: &str,
@@ -303,7 +301,7 @@ impl ConvoyEnsureReconciler for EnsureReconciler {
     ) -> Result<Vec<ReadResourceObject<ResourceConvoy>>, String> {
         self.pass(admission).active_ensured_convoys(namespace, name, EnsureConvoyScope::IncludingReplicas).await
     }
-    async fn reconcile_convoy_ensures(
+    pub async fn reconcile_convoy_ensures(
         &self,
         admission: &dyn ConvoyEnsureAdmission,
         namespace: &str,
@@ -312,7 +310,7 @@ impl ConvoyEnsureReconciler for EnsureReconciler {
     ) -> Result<Vec<String>, String> {
         self.pass(admission).reconcile_convoy_ensures(namespace, selection, backing_inspector).await
     }
-    async fn reconcile_convoy_ensure_now(
+    pub async fn reconcile_convoy_ensure_now(
         &self,
         admission: &dyn ConvoyEnsureAdmission,
         namespace: &str,
@@ -321,26 +319,17 @@ impl ConvoyEnsureReconciler for EnsureReconciler {
     ) -> Result<String, String> {
         self.pass(admission).reconcile_convoy_ensure_now(namespace, name, backing_inspector).await
     }
-    async fn roll_convoy_ensure(&self, admission: &dyn ConvoyEnsureAdmission, namespace: &str, name: &str) -> Result<String, String> {
+    pub async fn roll_convoy_ensure(&self, admission: &dyn ConvoyEnsureAdmission, namespace: &str, name: &str) -> Result<String, String> {
         self.pass(admission).roll_convoy_ensure(namespace, name).await
     }
-    async fn reap_ensured_convoy(
-        &self,
-        admission: &dyn ConvoyEnsureAdmission,
-        namespace: &str,
-        ensure_name: &str,
-        convoy_name: &str,
-    ) -> Result<(), String> {
-        self.pass(admission).reap_ensured_convoy(namespace, ensure_name, convoy_name).await
-    }
-    fn next_due(&self, namespace: &str) -> Option<DateTime<Utc>> {
+    pub fn next_due(&self, namespace: &str) -> Option<DateTime<Utc>> {
         self.next_due.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(namespace)?.values().min().copied()
     }
-    fn due_by(&self, namespace: &str, at: DateTime<Utc>) -> BTreeSet<String> {
+    pub fn due_by(&self, namespace: &str, at: DateTime<Utc>) -> BTreeSet<String> {
         let due = self.next_due.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         due.get(namespace).into_iter().flatten().filter(|(_, due)| **due <= at).map(|(name, _)| name.clone()).collect()
     }
-    async fn standing_role(&self, namespace: &str, project: &str, role: &str) -> Result<Option<StandingRole>, String> {
+    pub async fn standing_role(&self, namespace: &str, project: &str, role: &str) -> Result<Option<StandingRole>, String> {
         let declaring = StoreQuery {
             fields: BTreeMap::from([("spec.project_ref".into(), project.to_owned()), ("spec.role".into(), role.to_owned())]),
             ..Default::default()
@@ -1182,18 +1171,26 @@ impl EnsurePass<'_> {
         self.observe_ensure_config_drift(namespace, ensure, &convoy).await?;
         Ok(name)
     }
+}
 
-    async fn reap_ensured_convoy(&self, namespace: &str, ensure_name: &str, convoy_name: &str) -> Result<(), String> {
-        let convoy = match self.reads.convoys.get(namespace, convoy_name).await {
-            Ok(convoy) => convoy,
-            Err(ResourceError::NotFound { .. }) => return Ok(()),
-            Err(error) => return Err(error.to_string()),
-        };
-        if convoy.metadata.annotations.get(ENSURED_FROM_ANNOTATION).map(String::as_str) != Some(ensure_name) {
-            return Err(format!("refusing to reap standing convoy: it is not owned by ConvoyEnsure/{ensure_name}"));
-        }
-        self.teardown.reap(namespace, convoy_name).await
+/// Reaps standing convoy `convoy_name` of ConvoyEnsure `ensure_name` through `teardown`: one that
+/// is gone is already reaped, and one another ensure owns is refused.
+pub async fn reap_ensured_convoy(
+    convoys: &dyn KindKeyed<ResourceConvoy>,
+    teardown: &dyn ConvoyTeardown,
+    namespace: &str,
+    ensure_name: &str,
+    convoy_name: &str,
+) -> Result<(), String> {
+    let convoy = match convoys.get(namespace, convoy_name).await {
+        Ok(convoy) => convoy,
+        Err(ResourceError::NotFound { .. }) => return Ok(()),
+        Err(error) => return Err(error.to_string()),
+    };
+    if convoy.metadata.annotations.get(ENSURED_FROM_ANNOTATION).map(String::as_str) != Some(ensure_name) {
+        return Err(format!("refusing to reap standing convoy: it is not owned by ConvoyEnsure/{ensure_name}"));
     }
+    teardown.reap(namespace, convoy_name).await
 }
 /// The annotations a convoy `ensure` admits, or a roll of it, carries: the ensure it is ensured
 /// from, with its charter provenance.
@@ -1383,6 +1380,7 @@ mod tests {
     use flotilla_store_testkit::VirtualClock;
 
     use super::*;
+    use async_trait::async_trait;
     use flotilla_engine_messages_testkit::designate_fleet;
     use flotilla_resources::InputMeta;
 
@@ -2023,13 +2021,17 @@ mod tests {
         let ensure = admission.ensures().get("test", "standing").await.expect("ensure fixture");
         controller.start_ensured_convoy(&admission, "test", &ensure).await.expect("fixture operation succeeds");
         let generation = first(&admission);
-        assert!(controller.reap_ensured_convoy(&admission, "test", "foreign", &generation).await.is_err());
+        let reap = |ensure: &'static str, convoy: String| {
+            let controller = &controller;
+            async move { reap_ensured_convoy(&*controller.reads.convoys, &*controller.teardown, "test", ensure, &convoy).await }
+        };
+        assert!(reap("foreign", generation.clone()).await.is_err());
         assert_eq!(admission.reaps.load(Ordering::SeqCst), 0);
-        controller.reap_ensured_convoy(&admission, "test", "standing", &generation).await.expect("fixture operation succeeds");
+        reap("standing", generation.clone()).await.expect("fixture operation succeeds");
         assert_eq!(admission.reaps.load(Ordering::SeqCst), 1);
         // An ended launch stays readable on the engine; a generation that is absent is reaped
         // without crossing the lifecycle port.
-        controller.reap_ensured_convoy(&admission, "test", "standing", "absent#9").await.expect("fixture operation succeeds");
+        reap("standing", "absent#9".into()).await.expect("fixture operation succeeds");
         assert_eq!(admission.reaps.load(Ordering::SeqCst), 1);
     }
     // d9: a role refused because its pinned placement's host had not yet published the harness

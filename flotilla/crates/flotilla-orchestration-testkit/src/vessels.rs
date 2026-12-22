@@ -15,13 +15,6 @@ pub struct RunningVessels {
     tasks: Vec<JoinHandle<()>>,
 }
 
-impl RunningVessels {
-    /// The tasks, for a harness that stops its loops itself.
-    pub fn into_tasks(mut self) -> Vec<JoinHandle<()>> {
-        std::mem::take(&mut self.tasks)
-    }
-}
-
 impl Drop for RunningVessels {
     fn drop(&mut self) {
         self.tasks.iter().for_each(JoinHandle::abort);

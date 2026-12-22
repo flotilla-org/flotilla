@@ -30,18 +30,15 @@ fn start() -> DateTime<Utc> {
 async fn crew_fail_requires_operator_force() {
     let (daemon, resources, _temp, watch, engine) = stall_test_daemon().await;
     let error = daemon
-        .crew_fail_internal(&CrewCommandContext { crew_id: Some("crew-123".into()), ..Default::default() }, "blocked".into(), false, None)
+        .crew
+        .fail(&CrewCommandContext { crew_id: Some("crew-123".into()), ..Default::default() }, "blocked".into(), false, None)
         .await
         .expect_err("crew failure must be refused");
     assert!(error.contains("crew stall"), "{error}");
     let principal = flotilla_protocol::PrincipalRef::implicit_for_namespace("flotilla");
     let error = daemon
-        .crew_fail_internal(
-            &CrewCommandContext { crew_id: Some("crew-123".into()), ..Default::default() },
-            "blocked".into(),
-            true,
-            Some(&principal),
-        )
+        .crew
+        .fail(&CrewCommandContext { crew_id: Some("crew-123".into()), ..Default::default() }, "blocked".into(), true, Some(&principal))
         .await
         .expect_err("crew identity cannot force failure");
     assert!(error.contains("crew stall"), "{error}");
@@ -56,7 +53,8 @@ async fn crew_fail_requires_operator_force() {
     .await;
     let vessel = super::support::ensure_vessel(&engine, &failure, "work");
     daemon
-        .crew_fail_internal(
+        .crew
+        .fail(
             &CrewCommandContext {
                 namespace: Some("flotilla".into()),
                 convoy: Some(failure.clone()),
@@ -457,7 +455,7 @@ async fn replica_wake_engine_does_not_write_stalled_condition() {
     let replica = daemon.resource_reads();
     super::test_engine(&daemon);
     flotilla_provisioning_testkit::replicate_home(authority.service(), "authority", &daemon.decided_store());
-    let mut wakes = daemon.reconciler_wakes("flotilla".into());
+    let mut wakes = daemon.crew().reconciler_wakes("flotilla".into());
     let replica_check = replica.clone();
     let task = tokio::spawn(async move {
         while let Some(wake) = futures::StreamExt::next(&mut wakes).await {

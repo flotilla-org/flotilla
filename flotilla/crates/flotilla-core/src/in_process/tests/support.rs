@@ -733,7 +733,7 @@ pub(super) async fn stall_test_daemon_with_clock(clock: Arc<dyn flotilla_resourc
     let engine = test_engine(&daemon);
     let reads = daemon.resource_reads();
     designate_fleet(&reads).await;
-    let mut wakes = daemon.reconciler_wakes("flotilla".to_string());
+    let mut wakes = daemon.crew().reconciler_wakes("flotilla".to_string());
     let task = tokio::spawn(async move {
         while let Some(wake) = futures::StreamExt::next(&mut wakes).await {
             wake.expect("stall watch");

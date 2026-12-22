@@ -105,8 +105,11 @@ async fn convoy_change_request_resolution_uses_forge_aware_factory_and_credentia
         }
     };
     probe("https://forgejo.lab.flotilla.work/robert/ghostty-ops").await;
-    let resolved =
-        daemon.resolve_convoy_change_request(std::slice::from_ref(&repository_key), "governor", None).await.expect("resolve Forgejo PR");
+    let resolved = daemon
+        .admission
+        .resolve_convoy_change_request(std::slice::from_ref(&repository_key), "governor", None)
+        .await
+        .expect("resolve Forgejo PR");
     assert_eq!(
         resolved,
         Some(ConvoyChangeRequest {
@@ -115,8 +118,11 @@ async fn convoy_change_request_resolution_uses_forge_aware_factory_and_credentia
             repository_key: repository_key.clone(),
         })
     );
-    let resolved =
-        daemon.resolve_convoy_change_request(std::slice::from_ref(&remote_key), "governor", None).await.expect("resolve remote by host");
+    let resolved = daemon
+        .admission
+        .resolve_convoy_change_request(std::slice::from_ref(&remote_key), "governor", None)
+        .await
+        .expect("resolve remote by host");
     assert_eq!(
         resolved,
         Some(ConvoyChangeRequest {
@@ -187,12 +193,14 @@ async fn convoy_change_request_resolution_uses_forge_aware_factory_and_credentia
     let leaves = flotilla_resources::expected_change_request_leaves(&with_followup, &[]).expect("subject leaves");
     assert_eq!(leaves.len(), 6, "all three produced change requests require terminal observations");
     assert!(daemon
-        .link_convoy_subject("flotilla", &multi_repo, "wheelhouze/cleat!12")
+        .convoy_subjects()
+        .link("flotilla", &multi_repo, "wheelhouze/cleat!12")
         .await
         .expect_err("unknown GitHub repository must be rejected")
         .contains("outside this convoy's repositories"));
     assert!(daemon
-        .link_convoy_subject("flotilla", &multi_repo, "https://forgejo.lab.flotilla.work/robert/foreign/pulls/12",)
+        .convoy_subjects()
+        .link("flotilla", &multi_repo, "https://forgejo.lab.flotilla.work/robert/foreign/pulls/12",)
         .await
         .expect_err("foreign Forgejo repository must be rejected")
         .contains("outside this convoy's repositories"));
@@ -461,6 +469,7 @@ async fn bound_change_request_resolution_uses_durable_observation_for_a_mirror_c
         .expect("change request status");
 
     let resolved = daemon
+        .admission
         .resolve_convoy_change_request(std::slice::from_ref(&repository_key), "fix/convoy-pr-linkage", Some("1696"))
         .await
         .expect("bound change request lookup")

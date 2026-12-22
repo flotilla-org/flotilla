@@ -606,11 +606,12 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
     // forced completion ends its part.
     assert_eq!(
         daemon
-            .crew_complete_as_principal_internal(
+            .crew()
+            .complete(
                 &CrewCommandContext { crew_id: Some(reviewer_id), ..Default::default() },
                 Some("changes accepted".into()),
                 None,
-                flotilla_protocol::PrincipalRef::implicit_for_namespace(NAMESPACE),
+                Some(flotilla_protocol::PrincipalRef::implicit_for_namespace(NAMESPACE)),
             )
             .await
             .unwrap(),

@@ -335,16 +335,3 @@ async fn repo_model_new_with_empty_registry_uses_default_labels() {
     model.refresh_handle.trigger_refresh();
 }
 
-#[tokio::test]
-async fn repo_model_new_virtual_has_empty_registry_and_default_labels() {
-    let model = RepoModel::new_virtual();
-    assert!(model.registry.vcs.is_empty());
-    assert!(model.registry.change_requests.is_empty());
-    assert!(model.registry.issue_trackers.is_empty());
-    assert!(model.registry.cloud_agents.is_empty());
-    assert_eq!(model.labels.checkouts.section, "Checkouts");
-    assert_eq!(model.labels.change_requests.section, "Change Requests");
-    assert_eq!(model.labels.issues.section, "Issues");
-    assert_eq!(model.labels.cloud_agents.section, "Sessions");
-    assert!(!model.data.loading);
-}
