@@ -395,6 +395,9 @@ pub(crate) enum Counter {
     CommandErrors,
     SubmissionsRefused,
     HookFailures,
+    // The state file keeps the name older builds wrote and read, so a newer build opens their file
+    // and an older one, after a rollback, opens the newer build's.
+    #[serde(rename = "checkouts_archived")]
     CheckoutsSaved,
 }
 
