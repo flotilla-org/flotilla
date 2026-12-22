@@ -1425,11 +1425,11 @@ mod tests {
         let literal = runner.run_output("sh", &["-c", "command -v gh"], root, &ChannelLabel::Default).await.expect("spawned");
         assert_eq!(literal.exit_code, Some(1));
         let script = runner
-            .run_output("sh", &["-c", "umask 077 && mkdir -p \"$1\"", "flotilla-requester-home", "/x"], root, &ChannelLabel::Default)
+            .run_output("sh", &["-c", "exec absent \"$1\"", "flotilla-absent", "/x"], root, &ChannelLabel::Default)
             .await
             .expect("spawned");
         assert_eq!(script.exit_code, Some(127));
-        assert!(script.stderr.starts_with("flotilla-requester-home:"), "{}", script.stderr);
+        assert!(script.stderr.starts_with("flotilla-absent:"), "{}", script.stderr);
 
         // Discovery's binary lookup now resolves the crew harness and finds no other harness,
         // rather than taking an empty success for a relative path.
