@@ -283,6 +283,24 @@ fn helper_exit_disconnects_pending_acks_as_uncertain() {
 }
 
 #[test]
+fn terminating_a_helper_that_exited_by_itself_keeps_its_exit_status() {
+    // A draw sent just after the helper crashed fails on the closed socket,
+    // and dropping its reservation terminates the helper (#5097).
+    let mut helper = python("sys.exit(23)\n");
+    assert!(matches!(
+        helper.receive_event(TIMEOUT),
+        Ok(HelperEvent::Closed)
+    ));
+    assert!(helper.finish().unwrap_err().to_string().contains("23"));
+    helper.command_sender().terminate();
+    assert!(matches!(
+        helper.receive_event(TIMEOUT),
+        Ok(HelperEvent::Closed)
+    ));
+    assert!(helper.finish().unwrap_err().to_string().contains("23"));
+}
+
+#[test]
 fn pending_slots_and_blocked_command_writes_are_bounded() {
     let mut helper = python("for _ in range(64): command()\ncontrol(3, {})\ntime.sleep(60)\n");
     let pending: Vec<_> = (0..MAX_PENDING_COMMANDS)

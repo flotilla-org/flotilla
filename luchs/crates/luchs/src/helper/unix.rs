@@ -4,7 +4,10 @@ use std::{
     io::{self, Read, Write},
     os::{
         fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
-        unix::{net::UnixStream, process::CommandExt},
+        unix::{
+            net::UnixStream,
+            process::{CommandExt, ExitStatusExt},
+        },
     },
     process::{Child, Command, ExitStatus},
     time::{Duration, Instant},
@@ -85,6 +88,15 @@ impl Process {
     pub fn kill_and_reap(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
+    }
+
+    /// Kill and reap; true when the helper had already exited by itself. A
+    /// helper whose socket is closed may not be reapable yet, so this asks
+    /// the status, not `try_wait` before the kill: a dying helper keeps its
+    /// own exit code.
+    pub fn stop(&mut self) -> bool {
+        self.kill_and_reap();
+        matches!(self.0.try_wait(), Ok(Some(status)) if status.signal() != Some(libc::SIGKILL))
     }
 }
 

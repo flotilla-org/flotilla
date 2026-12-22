@@ -251,6 +251,13 @@ impl Process {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+
+    /// Kill and reap; true when the helper had already exited by itself, so
+    /// its exit code is not the 1 this kill gives.
+    pub fn stop(&mut self) -> bool {
+        self.kill_and_reap();
+        matches!(self.child.try_wait(), Ok(Some(status)) if status.code() != Some(1))
+    }
 }
 
 /// Disconnects the pipe: the helper sees EOF and local I/O stops.

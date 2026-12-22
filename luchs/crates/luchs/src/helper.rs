@@ -335,10 +335,13 @@ impl CommandSender {
     }
 
     pub fn terminate(&self) {
+        // A draw that meets an exited helper's closed socket lands here. That
+        // helper's own exit status is the error finish() reports (#5097).
+        let exited = self.process.lock().unwrap().stop();
         end_stream(
             &self.shared,
             &self.process,
-            Some(io::Error::other("renderer terminated")),
+            (!exited).then(|| io::Error::other("renderer terminated")),
         );
     }
 
