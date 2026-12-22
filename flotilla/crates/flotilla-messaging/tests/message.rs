@@ -69,15 +69,16 @@ fn system_addresses_are_distinct() {
     assert_eq!(qualify_message_address("system:checks", &context).expect("system address"), "system:checks");
 }
 
-// Previous-generation admission retries reuse immutable Messages; new guarded
-// intents with different firing conditions remain distinct.
+// Guarded intents are the same only when their firing conditions are: a different
+// condition, or none, is a distinct Message.
 #[test]
-fn delivery_guard_admission_compatibility() {
-    let legacy = spec(None, MessageExpectation::None);
-    let mut current = legacy.clone();
+fn delivery_guards_distinguish_intents() {
+    let unguarded = spec(None, MessageExpectation::None);
+    let mut current = unguarded.clone();
     current.delivery_condition = Some("convoy/work .status.phase == Active".parse().unwrap());
-    assert!(legacy.same_intent(&current));
-    assert!(current.same_intent(&legacy));
+    assert!(current.same_intent(&current.clone()));
+    assert!(!unguarded.same_intent(&current));
+    assert!(!current.same_intent(&unguarded));
     let mut other = current.clone();
     other.delivery_condition = Some("convoy/work .status.phase == Landed".parse().unwrap());
     assert!(!current.same_intent(&other));
