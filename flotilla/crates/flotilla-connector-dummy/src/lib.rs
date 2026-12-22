@@ -3,7 +3,7 @@
 //! prompt. Its crews keep Claude Code's transcripts, as the harness they stand in for does.
 
 use flotilla_agent_connector::{LaunchPlan, LaunchRequest, Launcher, SessionLog, SessionLogs, SessionShape, ShapeId, TUI_SHAPE};
-use flotilla_connector_claude_code::ClaudeCode;
+use flotilla_connector_claude_code::{environment, ClaudeCode};
 
 pub const HARNESS: &str = "dummy";
 pub const FEEDER_SHAPE: &str = "feeder";
@@ -45,11 +45,15 @@ impl Launcher for Dummy {
             FEEDER_SHAPE => {
                 let thread = request.resume.as_ref().map_or_else(|| request.session.clone(), ToString::to_string);
                 let mut args = vec!["--thread".to_owned(), thread.clone(), "--start-after".to_owned(), START_AFTER_MS.to_owned()];
+                if request.resume.is_some() {
+                    args.push("--resume".to_owned());
+                }
                 // As the other connectors do; the test feeder serves no model, so it refuses one at start.
                 if let Some(model) = &request.model {
                     args.extend(["--model".to_owned(), model.clone()]);
                 }
-                Ok(LaunchPlan { program: TEST_FEEDER.to_owned(), args, env: request.env.clone(), thread: Some(thread) })
+                // It keeps its home as Claude Code does, so it is told a project directory the same way.
+                Ok(LaunchPlan { program: TEST_FEEDER.to_owned(), args, env: environment(request), thread: Some(thread) })
             }
             _ => Err(format!("{HARNESS} has no shape `{shape}`")),
         }

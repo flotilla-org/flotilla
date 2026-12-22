@@ -20,6 +20,7 @@
 mod choice;
 mod connector;
 mod declaration;
+mod memory;
 mod router;
 mod session_log;
 mod state;
@@ -31,6 +32,7 @@ pub use declaration::{
     HarnessRef, KeystrokeDeclarations, Operation, OperationDeclaration, RouteDeclarations, TransportId, TransportOffer, KEYSTROKE,
     TUI_SHAPE,
 };
+pub use memory::{MemoryKey, MemoryTree};
 pub use router::{Failover, OperationPolicy, Routed, RouterConfig, TransportRouter};
 pub use session_log::{
     identify, log_set, push_turn, Fork, FormatTraits, HomeFiles, LogFilePattern, LogRole, Replacement, SessionLog, SessionLogs, Speaker,

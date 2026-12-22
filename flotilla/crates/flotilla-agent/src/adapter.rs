@@ -622,6 +622,9 @@ pub struct AgentLaunchRequest {
     /// The harness thread an earlier launch of this crew left, which this launch continues;
     /// given only where the harness's terminal shape resumes. None starts a new thread.
     pub resume: Option<ResumedThread>,
+    /// The project directory of the harness's home that holds the crew's thread or memory, where
+    /// the launch knows it. None leaves a harness that keeps them per project the crew's own.
+    pub project: Option<String>,
 }
 
 /// A thread a launch continues, and the crew id of the launch that started it: where that launch
@@ -940,8 +943,9 @@ impl CliAgentAdapter {
         }
     }
 
-    /// The command its connector plans for the TUI, run with the binary discovery found.
-    fn command(&self, request: &AgentLaunchRequest) -> Result<String, String> {
+    /// The command its connector plans for the TUI, run with the binary discovery found, and the
+    /// variables the plan adds.
+    fn command(&self, request: &AgentLaunchRequest) -> Result<(String, BTreeMap<String, String>), String> {
         let launcher = flotilla_protocol::agent_choice::launcher(self.flavor.id())
             .ok_or_else(|| format!("no connector launches {}", self.flavor.id()))?;
         let plan = launcher.launch(
@@ -952,12 +956,13 @@ impl CliAgentAdapter {
                 model: request.model.clone(),
                 args: self.host_args(),
                 resume: request.resume.as_ref().map(|resumed| resumed.thread.clone()),
+                project: request.project.clone(),
                 prompt: Some(self.deliver_brief(&request.brief)),
                 ..LaunchRequest::default()
             },
         )?;
         let words: Vec<String> = std::iter::once(self.binary.clone()).chain(plan.args.iter().map(|arg| shell_quote(arg))).collect();
-        Ok(words.join(" "))
+        Ok((words.join(" "), plan.env))
     }
 }
 
@@ -1073,6 +1078,9 @@ impl AgentAdapter for CliAgentAdapter {
 
     fn launch(&self, request: &AgentLaunchRequest) -> Result<AgentLaunchPlan, String> {
         let mut env = request.environment.clone();
+        let (mut command, planned) = self.command(request)?;
+        // The connector takes only a name its harness would.
+        let project_named = planned.contains_key(CLAUDE_PROJECT_DIR_NAME_ENV);
         let claude = matches!(&self.flavor, AdapterFlavor::ClaudeCode { .. });
         if claude {
             env.retain(|(name, _)| name != "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION");
@@ -1084,15 +1092,17 @@ impl AgentAdapter for CliAgentAdapter {
             env.push((CLAUDE_DISABLE_FEEDBACK_SURVEY_ENV.to_string(), "1".to_string()));
             // The default transcript directory encodes the cwd, which differs between
             // vessels; the crew id is the same wherever the crew's transcript is restored. A
-            // new thread is written under its launch's crew id; a resumed one is read where the
-            // launch that started it wrote it (see `resumed_project_dir`).
+            // new thread is written under its launch's crew id, or where the crew's memory is; a
+            // resumed one is read where the launch that started it wrote it: the directory the
+            // launch found it in, else the one that launch's id names (see `resumed_project_dir`).
             env.retain(|(name, _)| name != CLAUDE_PROJECT_DIR_NAME_ENV);
             let crew_id = env.iter().find(|(name, _)| name == "FLOTILLA_CREW_ID").map(|(_, id)| id.clone());
-            if let (None, Some(crew_id)) = (&request.resume, crew_id) {
+            if let (false, None, Some(crew_id)) = (project_named, &request.resume, crew_id) {
                 env.push((CLAUDE_PROJECT_DIR_NAME_ENV.to_string(), claude_project_dir_name(&crew_id)));
             }
         }
-        let mut command = self.command(request)?;
+        env.retain(|(name, _)| !planned.contains_key(name));
+        env.extend(planned);
         if claude {
             // #3907: the harness home is always the requester's bound home, and
             // the plan's token file is its only token source.
@@ -1101,7 +1111,7 @@ impl AgentAdapter for CliAgentAdapter {
             // stays unknown"), so a bound launch clears the family's declared secrets.
             env.retain(|(name, _)| !CLAUDE_CODE_ACCOUNT_STATE.secrets.contains(&name.as_str()));
             command = format!("{} {command}", crate::account_access::claude_token_prefix(&token_file));
-            if let Some(resumed) = &request.resume {
+            if let (Some(resumed), false) = (&request.resume, project_named) {
                 command = format!("{}\n{command}", resumed_project_dir(&home, resumed));
             }
         }
@@ -2595,6 +2605,7 @@ mod tests {
             .launch(&AgentLaunchRequest {
                 fulfilment_grants: None,
                 resume: None,
+                project: None,
                 role: "coder".into(),
                 model: None,
                 brief: brief.clone(),
@@ -2611,6 +2622,7 @@ mod tests {
             .launch(&AgentLaunchRequest {
                 fulfilment_grants: Some(BTreeSet::from([flotilla_resources::FulfilmentGrant::platform("linux".to_string())])),
                 resume: None,
+                project: None,
                 role: "coder".into(),
                 model: None,
                 brief: brief.clone(),
@@ -2624,6 +2636,7 @@ mod tests {
             .launch(&AgentLaunchRequest {
                 fulfilment_grants: None,
                 resume: None,
+                project: None,
                 role: "reviewer".into(),
                 model: Some("opus".into()),
                 brief: brief.clone(),
@@ -2645,6 +2658,7 @@ mod tests {
             .launch(&AgentLaunchRequest {
                 fulfilment_grants: None,
                 resume: None,
+                project: None,
                 role: "reviewer".into(),
                 model: Some("opus; touch /tmp/pwned".into()),
                 brief,
@@ -2680,6 +2694,7 @@ mod tests {
                     thread: super::ThreadId::new("0b9f5d0e-8f5c-4b8e-9a43-2a1c1c7b6f10").expect("a thread id"),
                     started_by: "terminal-work-coder#1".into(),
                 }),
+                project: None,
             })
             .expect("relaunch plan")
     }
@@ -2716,7 +2731,7 @@ mod tests {
         );
         let crew = "terminal-convoy-c911970144c846ce83773874fc1ad3ee-work#66038-coder";
         let thread = "0b9f5d0e-8f5c-4b8e-9a43-2a1c1c7b6f10";
-        let launch = |n: u32, resume: Option<super::ResumedThread>| {
+        let launch_in = |n: u32, resume: Option<super::ResumedThread>, project: Option<&str>| {
             let environment =
                 bound_claude(&home.display().to_string()).into_iter().chain([("FLOTILLA_CREW_ID".into(), format!("{crew}#{n}"))]);
             let brief = flotilla_resources::TerminalBrief {
@@ -2732,9 +2747,11 @@ mod tests {
                 brief,
                 environment: environment.collect(),
                 resume,
+                project: project.map(str::to_owned),
             };
             registry.get("claude-code").expect("adapter").launch(&request).expect("launch plan")
         };
+        let launch = |n: u32, resume: Option<super::ResumedThread>| launch_in(n, resume, None);
         let run = |plan: &super::AgentLaunchPlan| {
             let out = std::process::Command::new("sh")
                 .args(["-c", &plan.command])
@@ -2756,6 +2773,13 @@ mod tests {
 
         std::fs::remove_dir_all(&transcript).expect("an earlier build's thread");
         assert_eq!(run(&launch(2, resumed())), "default", "an earlier build's thread is read in Claude Code's default directory");
+
+        // Behaviour (#4960): a launch told the project directory its restored thread or memory is
+        // in uses that one, unless Claude Code would not take its name.
+        for resume in [resumed(), None] {
+            assert_eq!(run(&launch_in(2, resume, Some("-workspace-one"))), "-workspace-one");
+        }
+        assert_eq!(run(&launch_in(2, resumed(), Some(&"p".repeat(65)))), "default");
     }
 
     #[test]
@@ -2782,6 +2806,7 @@ mod tests {
             .launch(&AgentLaunchRequest {
                 fulfilment_grants: None,
                 resume: None,
+                project: None,
                 role: "coder".into(),
                 model: None,
                 brief,
@@ -2832,6 +2857,7 @@ mod tests {
             .launch(&AgentLaunchRequest {
                 fulfilment_grants: None,
                 resume: None,
+                project: None,
                 role: "coder".into(),
                 model: None,
                 brief: brief.clone(),
@@ -2921,6 +2947,7 @@ mod tests {
                 .launch(&AgentLaunchRequest {
                     fulfilment_grants: None,
                     resume: None,
+                    project: None,
                     role: "coder".into(),
                     model: None,
                     brief: brief.clone(),
@@ -2965,6 +2992,7 @@ mod tests {
             claude.launch(&AgentLaunchRequest {
                 fulfilment_grants: None,
                 resume: None,
+                project: None,
                 role: "coder".into(),
                 model: None,
                 brief: brief.clone(),
@@ -3128,6 +3156,7 @@ mod tests {
                 brief,
                 environment: session,
                 resume: None,
+                project: None,
             })
             .expect("launch contained session");
 
@@ -3172,6 +3201,7 @@ mod tests {
             .launch(&AgentLaunchRequest {
                 fulfilment_grants: None,
                 resume: None,
+                project: None,
                 role: "coder".into(),
                 model: None,
                 brief,
@@ -3290,6 +3320,7 @@ mod tests {
             .launch(&AgentLaunchRequest {
                 fulfilment_grants: restricted.then(BTreeSet::new),
                 resume: None,
+                project: None,
                 role: "coder".into(),
                 model,
                 brief: flotilla_resources::TerminalBrief {
@@ -3343,6 +3374,7 @@ mod tests {
                 brief,
                 environment: session,
                 resume: None,
+                project: None,
             })
             .expect("contained Codex launch");
         assert!(plan.command.contains("--no-daemon"));
@@ -3400,6 +3432,7 @@ mod tests {
                     brief,
                     environment: session,
                     resume: None,
+                    project: None,
                 })
                 .unwrap();
             let config = std::fs::read_to_string(&config_path).unwrap();

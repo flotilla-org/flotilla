@@ -6,6 +6,8 @@
 
 use std::{collections::BTreeSet, fmt};
 
+use crate::memory::MemoryTree;
+
 /// A harness's own id for a conversation thread. It becomes a segment of a store key and a
 /// command-line argument, so it is ASCII letters, digits and `-`, and does not start with `-`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -35,7 +37,7 @@ fn is_segment_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '-'
 }
 
-fn is_segment(s: &str) -> bool {
+pub(crate) fn is_segment(s: &str) -> bool {
     !s.is_empty() && !s.starts_with('-') && s.chars().all(is_segment_char)
 }
 
@@ -48,7 +50,7 @@ pub struct StreamKey {
     thread: ThreadId,
 }
 
-const PADDED: usize = 20;
+pub(crate) const PADDED: usize = 20;
 
 impl StreamKey {
     pub fn new(harness: &str, thread: ThreadId) -> Result<Self, String> {
@@ -93,7 +95,7 @@ impl StreamKey {
     }
 }
 
-fn padded(s: &str) -> Option<u64> {
+pub(crate) fn padded(s: &str) -> Option<u64> {
     (s.len() == PADDED && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse().ok()).flatten()
 }
 
@@ -193,6 +195,10 @@ pub enum Replacement {
 pub trait HomeFiles {
     fn paths(&self) -> Vec<String>;
     fn first_line(&self, path: &str) -> Option<Vec<u8>>;
+    /// How many bytes the file holds; none where the home cannot say.
+    fn len(&self, _path: &str) -> Option<u64> {
+        None
+    }
 }
 
 /// Who spoke a turn of a conversation.
@@ -254,6 +260,21 @@ pub trait SessionLog: Send + Sync {
             .filter(|(_, role)| *role == LogRole::Transcript)
             .map(|(path, _)| path)
             .collect()
+    }
+    /// The ids of the logs holding history that `thread`'s restore set names and `home` lacks, or
+    /// holds less of than is named: a resume without it would lose part of the conversation. None
+    /// for a harness whose transcript holds its thread's whole history.
+    fn missing_history(&self, _thread: &ThreadId, _home: &dyn HomeFiles) -> BTreeSet<String> {
+        BTreeSet::new()
+    }
+    /// Where this version keeps its memory files under the harness home.
+    fn memory(&self) -> &'static [MemoryTree] {
+        &[]
+    }
+    /// The project directory the file at `path` under the harness home is in, for a harness that
+    /// keeps its threads and memory per project: a session of another project reads neither.
+    fn project<'a>(&self, _path: &'a str) -> Option<&'a str> {
+        None
     }
 }
 

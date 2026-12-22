@@ -61,6 +61,10 @@ pub struct LaunchRequest {
     pub args: Vec<String>,
     /// The thread an earlier launch left, which this launch continues; none starts a new one.
     pub resume: Option<ThreadId>,
+    /// The project directory of the harness's home that holds the conversation's thread or memory
+    /// ([`crate::SessionLog::project`]), for a harness that would otherwise name one of its own
+    /// choosing and find neither.
+    pub project: Option<String>,
     /// The first prompt of a shape that takes it on its command line; a fed shape takes its
     /// prompts as runs and ignores it.
     pub prompt: Option<String>,

@@ -96,6 +96,7 @@ mod tests {
             environment: vec![("HOME".into(), "/home/crew".into())],
             fulfilment_grants: None,
             resume: None,
+            project: None,
         }
     }
 
