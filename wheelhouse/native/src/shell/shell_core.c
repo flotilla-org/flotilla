@@ -6656,8 +6656,11 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
         plan->settled_panel_rect = r2f32p(round_f32(plan->settled_panel_rect.x0), round_f32(plan->settled_panel_rect.y0), round_f32(plan->settled_panel_rect.x1), round_f32(plan->settled_panel_rect.y1));
 
         RD_DockHostKind host_kind = rd_dock_host_kind_from_panel_owner(panel->address.owner);
+        // A View already in the panel adds no tab to it: dragging a bare
+        // panel's own View over it leaves the panel, and the View, as they are.
         B32 view_dragged_over = rd_drag_is_active() && rd_state->drag_drop_regs_slot == UIShell_ContextRegSlot_View &&
           contains_2f32(plan->panel_rect, ui_mouse()) &&
+          !rd_panel_address_match(rd_panel_from_view(rd_state->drag_drop_regs->view), panel->address) &&
           rd_panel_drag_target(rd_state->drag_drop_regs->view, panel->address, rd_dock_width_from_geometry(&dock_geometry, panel->address, Dir2_Invalid));
         plan->presentation = rd_dock_presentation(host_kind, panel->tabs.count, view_dragged_over);
         plan->tabs_for_drop = plan->presentation == RD_DockPresentation_Tabs && rd_dock_presentation(host_kind, panel->tabs.count, 0) == RD_DockPresentation_Bare;

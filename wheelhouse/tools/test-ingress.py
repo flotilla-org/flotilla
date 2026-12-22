@@ -1261,7 +1261,7 @@ class IngressTests(unittest.TestCase):
             x, y = more['x'] + more['width'] // 2, more['y'] + more['height'] // 2
             with self.pressed(x, y) as move:
                 for step in range(1, 9):
-                    move(x - step * 25, y + step * 30)
+                    move(x - step * 50, y + step * 20)
                 time.sleep(.5)
                 status, (_, _, after), meta = self.image(path, '/v1/observed/image?id=' + window)
             self.assertEqual(status, 200, meta)

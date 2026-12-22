@@ -229,16 +229,23 @@ uishell_panel_bare_diagnostics(RD_WindowState *ws)
     fprintf(stderr, "%s bare panel: a second View gives it a tab bar (%u tabs)\n", tabs == 2 ? "PASS" : "FAIL", tabs);
     failures += tabs != 2;
 
-    // Drag the second View over the other panel's middle, then drop it.
+    // The other panel's own View dragged over it, then the second View,
+    // which is dropped there.
+    Vec2F32 middle = v2f32(750, 240);
+    CFG_Node *guest_only[1] = {guest};
+    UIShell_RegsScope(.panel = right, .view = rd_view_address_from_cfg(guest), .tab = rd_view_address_from_cfg(guest))
+    { rd_drag_begin(UIShell_ContextRegSlot_View); }
+    uishell_panel_header_settle(scratch, ws, window, owner, middle);
+    U32 own = uishell_panel_header_tab_edges(right, guest_only, 1, edges);
+    rd_drag_kill();
     UIShell_CmdNode *before = rd_state->cmds[0].last;
     UIShell_RegsScope(.panel = left, .view = rd_view_address_from_cfg(views[1]), .tab = rd_view_address_from_cfg(views[1]))
     { rd_drag_begin(UIShell_ContextRegSlot_View); }
-    Vec2F32 middle = v2f32(750, 240);
     uishell_panel_header_settle(scratch, ws, window, owner, middle);
-    CFG_Node *guest_only[1] = {guest};
     U32 shown = uishell_panel_header_tab_edges(right, guest_only, 1, edges);
-    fprintf(stderr, "%s bare panel: a View dragged over it shows its tabs (%u)\n", shown == 1 ? "PASS" : "FAIL", shown);
-    failures += shown != 1;
+    fprintf(stderr, "%s bare panel: another panel's View dragged over it shows its tabs, its own does not (%u, own %u)\n",
+            shown == 1 && own == 0 ? "PASS" : "FAIL", shown, own);
+    failures += shown != 1 || own != 0;
     rd_state->drag_drop_state = RD_DragDropState_Dropping;
     uishell_panel_header_settle(scratch, ws, window, owner, middle);
     rd_drag_kill();
