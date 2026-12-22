@@ -1703,6 +1703,9 @@ impl InProcessDaemon {
             .manifest_roots(Arc::clone(&manifest_roots))
             .standing_roles(Arc::clone(&standing_roles))
             .build();
+        // What this daemon's crews report of their accounts' usage (#5045), which the account draw
+        // reads (#5046).
+        let account_usage = Arc::new(flotilla_resources::account_usage::AccountUsage::default());
         let daemon = Arc::new_cyclic(|self_weak| Self {
             dispatch_board_cache,
             repos: Arc::clone(&repos),
@@ -1757,6 +1760,10 @@ impl InProcessDaemon {
                 .clock(Arc::clone(&clock))
                 .fulfilment_decider(Arc::new(StaticFulfilmentDecider))
                 .convoys(Arc::clone(&convoy_engine_path))
+                .attentions(Arc::clone(&attentions) as Arc<dyn flotilla_resources::attentions::Attentions>)
+                .usage_readings(std::sync::RwLock::new(
+                    Arc::clone(&account_usage) as Arc<dyn flotilla_resources::account_usage::UsageReadings>
+                ))
                 .build(),
             convoy_ensures,
             convoy_teardown,
@@ -1766,7 +1773,7 @@ impl InProcessDaemon {
             message_receivers: projection_ports::MessageReceivers(Arc::clone(&messages)),
             messages,
             crew_progress: Arc::new(flotilla_resources::agent_activity::ProgressFacts::new(clock.now())),
-            account_usage: Arc::default(),
+            account_usage,
             convoy_engine_path,
             engine_convoys: convoys,
             convoy_records,

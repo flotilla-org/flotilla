@@ -11,6 +11,10 @@
 //! - `harnesses`: per harness, its weight and the families it runs, each as that harness's own
 //!   name for it, or a weighted set of its names, aliases or exact versions (#5044).
 //! - `surface_default`: which session shapes a draw keeps when no `--surface` pins one.
+//! - `reserve_percent`: the share of any usage window an account keeps back; an account with
+//!   less left takes no new crews (#5046).
+//! - `at_limit`: what happens to a crew whose account reaches its usage limit, `ask` (the
+//!   default) or `move` (#5046).
 //!
 //! A document in the #4783 shape (each family one name, each feature row bare multipliers) reads
 //! and writes back unchanged: a family with one name and a feature row with no sentence are
@@ -51,6 +55,26 @@ pub enum DispatchSurface {
     AgentView,
     /// Any shape the harness has.
     Any,
+}
+
+/// What happens to a crew whose account reaches its usage limit (#5046). Flotilla decides; the
+/// proxy never switches accounts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AtLimit {
+    /// The crew stops, and a person is told the reset, the usable accounts and the one action
+    /// that moves it.
+    #[default]
+    Ask,
+    /// Flotilla draws another usable account and rebinds the crew, recording why; with none
+    /// usable it asks.
+    Move,
+}
+
+impl AtLimit {
+    pub fn is_ask(&self) -> bool {
+        *self == Self::Ask
+    }
 }
 
 /// How one harness names one model family it runs (#5044): a single name, as every document of
@@ -194,6 +218,16 @@ pub struct DispatchWeightsSpec {
     pub harnesses: BTreeMap<String, HarnessWeights>,
     #[serde(default)]
     pub surface_default: DispatchSurface,
+    /// The percentage of any usage window an account keeps in reserve (#5046): one with less left
+    /// in any window takes no new crews, so running crews are not all cut off together, and counts
+    /// as unusable for the model draw. Absent keeps no reserve. Written only when set, so a
+    /// document without it reads and writes back as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reserve_percent: Option<Weight>,
+    /// What happens to a crew whose account reaches its usage limit (#5046). Written only when it
+    /// is not the default `ask`.
+    #[serde(default, skip_serializing_if = "AtLimit::is_ask")]
+    pub at_limit: AtLimit,
 }
 
 impl DispatchWeightsSpec {
@@ -219,6 +253,8 @@ impl DispatchWeightsSpec {
                 ("codex".to_owned(), harness(&[(CODEX_DEFAULT_MODEL, "")])),
             ]),
             surface_default: DispatchSurface::Cli,
+            reserve_percent: None,
+            at_limit: AtLimit::Ask,
         }
     }
 
@@ -289,6 +325,11 @@ impl DispatchWeightsSpec {
                         check(format!("harnesses.{name}.{family}.{version}"), weight)?;
                     }
                 }
+            }
+        }
+        if let Some(reserve) = self.reserve_percent {
+            if !(reserve.0.is_finite() && (0.0..=100.0).contains(&reserve.0)) {
+                return Err(format!("reserve_percent: {} must be a percentage from 0 to 100", reserve.0));
             }
         }
         for (row, feature) in &self.features {
@@ -465,5 +506,31 @@ mod tests {
             .expect("family")
             .weigh("opus", Weight(-1.0));
         assert!(negative.validate().expect_err("refused").contains("harnesses.claude-code.claude-opus.opus"));
+    }
+
+    // Behaviour (#5046): the reserve and the at-limit setting read and write back beside the
+    // weights; a document without them reads as no reserve and `ask`, and writes neither back
+    // (the #4783 test above), and a reserve outside 0..=100 is refused.
+    #[test]
+    fn the_reserve_and_the_at_limit_setting_read_and_write_back() {
+        let document = serde_json::json!({
+            "models": {"code": {"claude-opus": 1.0}},
+            "surface_default": "cli",
+            "reserve_percent": 10.0,
+            "at_limit": "move",
+        });
+        let spec: DispatchWeightsSpec = serde_json::from_value(document.clone()).expect("reads");
+        spec.validate().expect("valid");
+        assert_eq!((spec.reserve_percent, spec.at_limit), (Some(Weight(10.0)), AtLimit::Move));
+        assert_eq!(serde_json::to_value(&spec).expect("write"), document);
+
+        let older: DispatchWeightsSpec = serde_json::from_value(serde_json::json!({"surface_default": "cli"})).expect("older reads");
+        assert_eq!((older.reserve_percent, older.at_limit), (None, AtLimit::Ask));
+        assert_eq!(DispatchWeightsSpec::builtin().at_limit, AtLimit::Ask, "move ships off");
+
+        for refused in [-1.0, 100.5, f64::NAN] {
+            let spec = DispatchWeightsSpec { reserve_percent: Some(Weight(refused)), ..spec.clone() };
+            assert!(spec.validate().expect_err("refused").contains("reserve_percent"), "{refused}");
+        }
     }
 }
