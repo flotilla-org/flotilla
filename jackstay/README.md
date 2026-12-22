@@ -15,8 +15,10 @@ line tools supply the Objective-C and Metal frameworks. On Linux, the optional
 `backend-linux` feature also requires PipeWire development files
 (`libpipewire-0.3-dev` on Debian/Ubuntu).
 
+From the tree's root:
+
 ```sh
-./scripts/smoke-viewer.sh
+buck2 test //jackstay:smoke-viewer
 ```
 
 The SDL viewer creates a bounded in-process CPU arena, reserves two frame holds,
@@ -24,11 +26,8 @@ publishes generated frames through the C API, and renders 30 frames through the
 same acquisition and rendering loop used for Porthole CPU sessions. It prints
 `acquired_frames=30` and fails if publishing, acquisition, payload validation or
 rendering fails. No porthole daemon, desktop capture permission or second checkout
-is required. To run the same check without a display:
-
-```sh
-SDL_VIDEODRIVER=dummy ./scripts/smoke-viewer.sh
-```
+is required. The Buck test runs it without a display (`SDL_VIDEODRIVER=dummy`); run
+`buck2 run //jackstay:capture-viewer-sdl -- --frames 30` to watch it.
 
 The synthetic example exercises common acquisition and checks that producer
 storage drains before destruction. It does not prove cross-process handle
@@ -38,7 +37,7 @@ retained destruction directly.
 
 [Generic C CPU setup](docs/design/acquisition-cpu-c-setup.md) lets C/Zig hosts
 serve already-authorized Unix connections and clients attach without a daemon.
-After the smoke build, `ctest --test-dir build/viewer --output-on-failure` also
+`buck2 test //jackstay:` also
 runs a standalone C producer and a separately executed consumer through resize,
 setup cancellation and process-exit cleanup. Match the ABI 0.7 header and library.
 

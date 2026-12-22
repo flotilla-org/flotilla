@@ -1,0 +1,5 @@
+# script_test's runner (defs.bzl).
+export_file(
+    name = "run.py",
+    visibility = ["PUBLIC"],
+)

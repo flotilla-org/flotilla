@@ -1,5 +1,7 @@
 """Cleat's hand-written Buck targets; the generated BUCK calls `targets()`."""
 
+load("//buck2/script_test:defs.bzl", "script_test")
+
 CONPTY_PACKAGE = "Microsoft.Windows.Console.ConPTY"
 CONPTY_VERSION = "1.24.260710001"
 CONPTY_SHA256 = "175640566a3b59c4b132070ee96c2c77e5ab7edd2e92732a5eb3610bbf63d90e"
@@ -49,6 +51,20 @@ def targets():
         shared_lib = ":conpty[{}]".format(OPENCONSOLE_EXE),
         soname = "OpenConsole.exe",
         preferred_linkage = "shared",
+    )
+
+    # xterm-ghostty from the pinned Ghostty source compiles with the host's
+    # `tic`, advertises 256 colours, and emits deterministically.
+    script_test(
+        name = "terminfo",
+        cmd = [
+            "{python}",
+            "tools/check-ghostty-terminfo.py",
+            "$(location toolchains//:zig-dist)/zig",
+            "$(location //cleat/ghostty:ghostty-src)",
+        ],
+        srcs = ["tools/check-ghostty-terminfo.py", "tools/emit-ghostty-terminfo.zig"],
+        target_compatible_with = ["prelude//os:linux"],
     )
 
     native.export_file(

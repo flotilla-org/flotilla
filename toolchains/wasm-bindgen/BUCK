@@ -1,0 +1,16 @@
+# wasm-bindgen's CLI, the version Cargo.lock's wasm-bindgen crate is
+# (0.2.130): it refuses a module built against another. It replaces
+# wasm-pack, which drove the same CLI and ran Cargo (#5004). The release's
+# musl build, with sha256 from its .sha256sum asset; it also carries
+# wasm-bindgen-test-runner, which `wasm-pack test --node` ran.
+
+http_archive(
+    name = "dist",
+    urls = ["https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz"],
+    sha256 = "9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f",
+    strip_prefix = "wasm-bindgen-0.2.130-x86_64-unknown-linux-musl",
+    type = "tar.gz",
+    sub_targets = ["wasm-bindgen", "wasm-bindgen-test-runner"],
+    target_compatible_with = ["prelude//os:linux", "prelude//cpu:x86_64"],
+    visibility = ["PUBLIC"],
+)

@@ -1,9 +1,8 @@
 <#
 .SYNOPSIS
-  Windows counterpart of scripts/smoke-viewer.sh: build Jackstay with
-  backend-windows and the D3D11 reference viewer, start the d3d11_source
-  example on a private Local Endpoint, and show its frames in the viewer
-  through the ABI 0.10 C calls.
+  Start the d3d11_source example on a private Local Endpoint and show its
+  frames in the D3D11 reference viewer through the ABI 0.10 C calls. CI runs
+  it as `buck2 test //jackstay:smoke-viewer-d3d11`.
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File scripts\smoke-viewer.ps1
@@ -23,41 +22,25 @@ param(
   [int]$ResizeEveryMs = 0,
   [string]$Screenshot = '',
   [int]$ScreenshotDelayMs = 1500,
-  [switch]$SkipBuild
+  # The Buck-built viewer and source (//jackstay:capture-viewer-d3d11 and
+  # //jackstay:d3d11-source), as //jackstay:smoke-viewer-d3d11 passes them;
+  # built with buck2 when omitted.
+  [string]$Viewer = '',
+  [string]$SourceExe = ''
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
-function Invoke-Checked([string]$File, [string[]]$Arguments) {
-  & $File @Arguments
-  if ($LASTEXITCODE -ne 0) { throw "$File $($Arguments -join ' ') failed with exit code $LASTEXITCODE" }
+function Get-BuckOutput([string]$Target) {
+  # `--show-full-output` prints "<target> <absolute path>" per target.
+  $line = & buck2 build $Target --show-full-output | Select-Object -Last 1
+  if ($LASTEXITCODE -ne 0) { throw "buck2 build $Target failed with exit code $LASTEXITCODE" }
+  return ($line -split ' ', 2)[1]
 }
 
-function Find-CMake {
-  $found = Get-Command cmake -ErrorAction SilentlyContinue
-  if ($found) { return $found.Source }
-  $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-  if (Test-Path $vswhere) {
-    $vs = & $vswhere -latest -products * -property installationPath
-    $bundled = Join-Path $vs 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe'
-    if ($vs -and (Test-Path $bundled)) { return $bundled }
-  }
-  throw 'cmake not found: install CMake or the Visual Studio C++ CMake tools'
-}
-
-if (-not $SkipBuild) {
-  # --lib: the cdylib the viewer links; --examples alone does not refresh it.
-  # jackstay's packages by name: in the monorepo tree `--workspace` is every project.
-  Invoke-Checked cargo @('build', '-p', 'jackstay', '-p', 'jackstay-graph', '-p', 'jackstay-net', '-p', 'jackstay-producer', '--locked', '--features', 'jackstay/backend-windows', '--lib', '--examples')
-  $cmake = Find-CMake
-  Invoke-Checked $cmake @('-S', 'tools/capture-viewer-d3d11', '-B', 'build/viewer-d3d11')
-  Invoke-Checked $cmake @('--build', 'build/viewer-d3d11', '--config', 'Debug')
-}
-$viewer = Join-Path $root 'build\viewer-d3d11\Debug\capture-viewer-d3d11.exe'
-# Cargo's target directory: the monorepo root's, or CARGO_TARGET_DIR.
-$targetDir = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).target_directory
-$sourceExe = Join-Path $targetDir 'debug\examples\d3d11_source.exe'
+if (-not $Viewer) { $Viewer = Get-BuckOutput '//jackstay:capture-viewer-d3d11' }
+if (-not $SourceExe) { $SourceExe = Get-BuckOutput '//jackstay:d3d11-source' }
 
 $name = "jackstay-smoke-$PID-$(Get-Random)"
 $scratch = Join-Path ([IO.Path]::GetTempPath()) $name

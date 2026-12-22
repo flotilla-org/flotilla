@@ -48,11 +48,16 @@ pkgs=($(python3 ../flotilla/ci/affected/selection.py --all --project wheelhouse)
 cargo fmt "${pkgs[@]}" --check
 cargo clippy "${pkgs[@]}" --all-targets --locked
 cargo test "${pkgs[@]}" --locked
-cargo check -p wheelhouse-core --target wasm32-unknown-unknown --locked
-python3 scripts/check-independent-core.py
-scripts/generate-header.sh --check
 ```
 
-CI's Clippy does not deny warnings. The native builds and their harnesses
-(`native/build.sh`), the web sidebar (`pnpm test` in `web/`) and the shader
-check are in the root's `.github/workflows/wheelhouse-*.yml`.
+The wasm build, the C header, the dependency and C ABI checks and the
+tools/ and ci/ unit tests are Buck targets (`checks.bzl`), from the tree's root:
+
+```bash
+buck2 build //wheelhouse:core-wasm32
+buck2 test //wheelhouse:header //wheelhouse:independent //wheelhouse:ffi-smoke
+```
+
+CI's Clippy does not deny warnings. The shader check is
+`//wheelhouse:shaders-match`; the native builds and their harnesses and the web
+sidebar are in `targets.bzl` and the root's `.github/workflows/wheelhouse-*.yml`.

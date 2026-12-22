@@ -5,29 +5,15 @@ that adding a diagnostic needs no workflow edit.
 
 | File | What it is |
 | --- | --- |
-| `pins.toml` | Leftover Cleat and Jackstay commits; CI builds the tree's own (see Pins). |
-| `pins.py` | Reads `pins.toml`; `python ci/pins.py github-env >> "$GITHUB_ENV"` exports each pin. |
 | `ui-diagnostics.toml` | The UI diagnostics each OS runs, in order. |
 | `run-ui-diagnostics.py` | Runs the Linux or macOS list; prints the Windows names. |
 | `check-ui-diagnostics-migration.py` | One-off check that the list matches the workflow lines it replaced (#236). |
-| `windows-checks.toml` | The checks the Windows jobs in `build.yml` run, in order. |
-| `run-windows-checks.py` | Runs them, keeping going after a failure; `native\check_windows.bat` calls it. |
-| `test_pins.py`, `test_run_ui_diagnostics.py`, `test_run_windows_checks.py` | Tests for the above (`python3 ci/test_pins.py`). |
+| `test_run_ui_diagnostics.py` | Tests for the above (`//wheelhouse:ui-diagnostics-list`). |
 
 The scripts use only the Python standard library and need Python 3.11 or
-later, for `tomllib`.
-
-## Pins
-
-Cleat, Jackstay and Binnacle are directories of this tree, and the build jobs build
-the `../cleat` and `../jackstay` beside `wheelhouse/`, so no revision needs bumping to
-move one: change the sibling directory in the same PR. `pins.toml` still names a Cleat
-and a Jackstay commit, and `pins.py` still exports them to `$GITHUB_ENV` as `CLEAT_REV`
-and `JACKSTAY_REV`, but no step of `wheelhouse-build.yml` reads those variables, so they
-do not select what is built. Cargo takes `binnacle-core`, `binnacle-ffi` and
-`binnacle-memory` (with the `binnacle-described*`, `binnacle-format` and
-`binnacle-testkit` crates) from `binnacle/` as path dependencies. Tool versions (Zig,
-Python, Node) are in the workflows.
+later, for `tomllib`. Cleat, Jackstay and Binnacle are directories of this
+tree, and Buck builds the ones beside `wheelhouse/`, so no revision needs
+bumping to move one.
 
 ## UI diagnostics
 
@@ -44,7 +30,9 @@ and `native\run_tests.bat` takes its default list from
 temporary directory, runs each entry for the OS in file order (on Linux under
 `timeout 120s xvfb-run -a`), and stops at the first failure. Add `--dry-run` to
 print the commands instead, with the directory as `$task_dir`. Run it from the
-repository root after building `./build/wheelhouse`.
+repository root after building `./build/wheelhouse`, or name another build
+with `--binary` (`$binary` in a command or an env value). Buck's
+`//wheelhouse:ui-diagnostics` test runs it against Buck's app.
 
 To add a diagnostic, add an entry where it should run in the order:
 
@@ -71,39 +59,13 @@ must be one `native/src/uishell/uishell_main.c` accepts;
 
 Diagnostics that run without `--user`/`--project` and outside the display
 steps (Jackstay viewport geometry, terminal clipboard effects on Linux and
-macOS) stay as their own steps in `build.yml`.
+macOS) are their own Buck tests in `native_checks.bzl`.
 
 ## Windows checks
 
-`windows-checks.toml` lists what the Windows jobs run, once, and both CI and
-local runs read it, so the two cannot drift apart:
+Windows runs `buck2 test //wheelhouse:`: the checks against the built app
+(generated sources, the UI diagnostics, ConPTY packaging, ingress, Jackstay
+and the other harnesses) are Buck tests in `native_checks.bzl`, against
+`//wheelhouse:wheelhouse-windows`, and the Python unit tests that run on
+Windows are `checks.bzl`'s, compatible with Linux and Windows.
 
-```bat
-native\check_windows                                 :: everything, locally
-python ci/run-windows-checks.py --group unit         :: the daily-driver job's Windows leg
-call native\check_windows.bat --group native         :: the native job's Windows leg
-```
-
-The "native" group builds with `native\build.bat wheelhouse meta`, then runs
-generated sources, the UI diagnostics (`native\run_tests.bat`), ConPTY
-packaging, Jackstay, ingress and the other Windows harnesses. The "unit"
-group runs the Python unit checks, which need no build. The runner keeps
-going after a failure, skips a check whose `needs` failed, prints a summary
-and exits 1 if anything failed. In GitHub Actions it folds each check's
-output into a log group and annotates failures. `--skip`, `--only` and
-`--list` choose and print checks.
-
-To add a Windows check, add an entry where it should run:
-
-```toml
-[[check]]
-name = "table-startup"
-group = "native"
-run = ["python", "tools/test-table-startup.py"]
-env = { WHEELHOUSE_TEST_BINARY = "build/wheelhouse" }
-needs = ["build"]
-```
-
-See the header of `windows-checks.toml` for the keys. `test_run_windows_checks.py`
-checks that `build.yml` runs each group on Windows and that no other
-`build.yml` step runs a listed script there.

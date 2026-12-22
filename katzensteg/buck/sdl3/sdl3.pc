@@ -1,0 +1,11 @@
+prefix=${pcfiledir}/../..
+exec_prefix=${prefix}
+libdir=${prefix}/lib
+includedir=${prefix}/include
+
+Name: sdl3
+Description: Simple DirectMedia Layer, built by //katzensteg:sdl3
+URL: https://www.libsdl.org/
+Version: 3.2.30
+Libs: -L${libdir} -lSDL3
+Cflags: -I${includedir}
