@@ -48,9 +48,9 @@ else:
     print("FragmentPath=" + (str(says / args[-1]) if text else ""))
 '''
 # A box: a directory named by its address, with its own home and /proc, and sockets the engines
-# here serve. `-L` gives the box's socket a name on this host, as OpenSSH's forward does.
+# here serve. `-L` gives the box's socket a name on this host, as OpenSSH's forward does, until `-O exit`.
 SSH = '''#!/usr/bin/env python3
-import json, os, signal, subprocess, sys
+import json, os, subprocess, sys
 from pathlib import Path
 args, boxes = sys.argv[1:], Path(os.environ["BOXES"])
 at = next(i for i, arg in enumerate(args) if (boxes / arg).is_dir() and "/" not in arg)
@@ -58,10 +58,11 @@ box = boxes / args[at]
 with open(boxes / "ssh.log", "a") as log:
     known = next(arg for arg in args if arg.startswith("UserKnownHostsFile=")).split("=", 1)[1]
     log.write(json.dumps({"args": args[:at + 1], "known_hosts": Path(known).read_text()}) + "\\n")
+if "-O" in args:
+    sys.exit(0)
 if "-L" in args:
     local, remote = args[args.index("-L") + 1].split(":")
-    os.symlink(remote, local)
-    signal.pause()
+    sys.exit(os.symlink(remote, local))
 env = {key: value for key, value in os.environ.items() if key != "XDG_CONFIG_HOME"}
 command = " ".join(args[at + 1:]).replace("/proc/", f"{box}/proc/")
 sys.exit(subprocess.run(["sh", "-c", command], env={**env, "HOME": str(box)}).returncode)
@@ -347,7 +348,11 @@ class SetupFleetHost(Host):
         self.assertNotIn("settings", providers["b3-docker"])
         for name, figure in (("b3", "13 GiB in all"), ("b3-docker", "13 GiB in all"), ("b4", "8 GiB in all"), ("b4-docker", "8 GiB in all")):
             self.assertRegex(output, rf"(?m)^setup-fleet-host: {name}: provisions are held to {figure}")
-        for call in map(json.loads, (self.boxes / "ssh.log").read_text().splitlines()):
+        calls = [json.loads(line) for line in (self.boxes / "ssh.log").read_text().splitlines()]
+        masters = {flag: sorted(call["args"][call["args"].index("-S") + 1] for call in calls if flag in call["args"]) for flag in ("-M", "exit")}
+        self.assertEqual(len(masters["-M"]), 2)
+        self.assertEqual(masters["exit"], masters["-M"], "a forward was left open")
+        for call in calls:
             self.assertEqual(call["known_hosts"], f"box ssh-ed25519 AAAA{call['args'][-1]}\n")
             for option in ("/dev/null", "StrictHostKeyChecking=yes", "IdentityAgent=none", "2222", "crew", str(self.token)):
                 self.assertIn(option, call["args"])

@@ -103,7 +103,6 @@ import stat
 import subprocess
 import sys
 import tempfile
-import time
 import tomllib
 from pathlib import Path
 from urllib.parse import quote, urlsplit
@@ -485,20 +484,18 @@ class Machine:
         if not self.box:
             yield path
             return
-        local = self.scratch / f"{hashlib.sha256(path.encode()).hexdigest()[:8]}.sock"
-        forward = subprocess.Popen([*self.ssh(), "-N", "-L", f"{local}:{path}", self.box["address"]], stdin=subprocess.DEVNULL,
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        digest = hashlib.sha256(path.encode()).hexdigest()[:8]
+        local, control, said = (self.scratch / f"{digest}.{kind}" for kind in ("sock", "ctl", "err"))
+        # -f returns once the forward listens, or fails. Its background process may keep stderr, so that is a file.
+        with said.open("w") as errors:
+            started = subprocess.run([*self.ssh(), "-f", "-N", "-M", "-S", str(control), "-L", f"{local}:{path}", self.box["address"]],
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors)
+        if started.returncode:
+            raise Refused(f"{self.name}: no SSH connection: {said.read_text().strip()[-1000:]}")
         try:
-            deadline = time.monotonic() + 30
-            while not local.exists():
-                if forward.poll() is not None or time.monotonic() > deadline:
-                    forward.kill()
-                    raise Refused(f"{self.name}: no SSH connection: {forward.communicate()[1].strip()[-1000:]}")
-                time.sleep(0.05)
             yield local
         finally:
-            forward.terminate()
-            forward.communicate()
+            subprocess.run([*self.ssh(), "-S", str(control), "-O", "exit", self.box["address"]], stdin=subprocess.DEVNULL, capture_output=True)
 
     def boot(self):
         """What only this machine says, whatever it is called."""
