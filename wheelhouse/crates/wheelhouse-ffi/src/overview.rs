@@ -11,9 +11,11 @@
 //! In rows every tile is 1 high; in a grid the largest are. A point
 //! (x, y) of the scene is at region.x0 + (x - view.x0) / (view.x1 - view.x0)
 //! * region width across, and likewise down.
+mod navigation;
 use super::*;
 use binnacle_core::Key;
 use binnacle_group::items::ItemSource;
+pub use navigation::*;
 use wheelhouse_core::overview::{entries, Camera, GridPacking, ItemView, OverviewMode, SceneRect, Subject, ViewMode};
 use wheelhouse_core::subject_source::subject_kind;
 
@@ -209,6 +211,8 @@ pub unsafe extern "C" fn wheelhouse_overview_update(
 ) -> u32 {
     run(h, error_out, |h| {
         h.overview.set_motion(motion != 0);
+        let pose = h.navigation.pose();
+        h.overview.set_detail_target((pose.branch != 0).then_some((pose.target, pose.branch)));
         let subjects = h.sidebar.subjects();
         if h.overview_subjects != Some(subjects.version()) {
             h.overview_subjects = Some(subjects.version());

@@ -15,6 +15,7 @@ use std::{
     },
 };
 use wheelhouse_core::item_actions::{primary_action, ItemAction};
+use wheelhouse_core::overview::{navigation::Navigation, spatial::SpatialInputs};
 use wheelhouse_core::subject_source::{subject_kind, SubjectVerb};
 use wheelhouse_core::{
     detail::{DetailCard, DetailField},
@@ -155,6 +156,8 @@ pub struct WheelhouseCore {
     effects: Vec<HostEffect>,
     /// The window's overview, and the sidebar revision it last read.
     overview: wheelhouse_core::overview::OverviewWindow,
+    navigation: Navigation,
+    spatial_inputs: SpatialInputs,
     overview_revision: Option<u64>,
     /// The subjects' version the overview last read.
     overview_subjects: Option<Version>,
@@ -297,6 +300,8 @@ pub unsafe extern "C" fn wheelhouse_create(config_kdl: *const u8, len: usize, er
             client: NEXT_CLIENT.fetch_add(1, Ordering::Relaxed),
             effects: vec![],
             overview: Default::default(),
+            navigation: Default::default(),
+            spatial_inputs: Default::default(),
             overview_revision: None,
             overview_subjects: None,
             level_menu: vec![],
