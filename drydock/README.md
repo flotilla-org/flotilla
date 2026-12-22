@@ -825,6 +825,14 @@ provisions with a mount of it, attaches and detaches it where the kind attaches
 while running, and mounts it again in a second environment once the first is
 destroyed. A declared kind the options name nothing of is reported not checked.
 
+The `image_user` scenario checks the user the image declares, which an
+environment reports as `image_user`: through the vessel's agent it starts a
+process as that user, which must run as it, unprivileged, with a home it can
+write. An image that declares root, or a user it does not have, fails. It is
+reported not checked for an image that declares none, and not applicable to a
+module that does not report the field. The agent is reached through a relay
+only, as `docker_engine`'s is.
+
 The configuration and options files are trusted operator input: probe argv can
 execute local programs or guest commands. The `reference` entrypoint convention
 is a guard against accidental charges, not a security boundary; a host can load

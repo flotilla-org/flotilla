@@ -108,7 +108,7 @@ The module speaks Engine API v1.44 (Engine 25 and later): every request path sta
 | `POST /images/create` (`fromImage` by digest, `platform`, the registry credential in `X-Registry-Auth`), read to the end of its progress stream; then `GET /images/{reference}/json` | prepare |
 | `GET /info`; `GET /volumes/{name}` of each named volume mounted; `POST /containers/create`; `POST /containers/{id}/start`; `GET /containers/{id}/json` | provision |
 | `GET /containers/json?all=1`, filtered by the `drydock.provider` label on a `shared_account` | list |
-| `GET /containers/{id}/json` | inspect |
+| `GET /containers/{id}/json` | inspect, with the user the image declares (`Config.User`: drydock creates the container without naming another) as `image_user` |
 | `DELETE /containers/{id}?force=1&v=1` | destroy |
 | `POST /containers/{id}/exec`, `POST /exec/{id}/start` (the connection is taken over), `GET /exec/{id}/json` | exec, and relay (reach) |
 | `PUT /containers/{id}/archive` | the agent's upload, after `mkdir -p` of its directory through exec |

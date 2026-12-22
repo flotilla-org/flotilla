@@ -4126,6 +4126,13 @@
           "id": {
             "type": "string"
           },
+          "image_user": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The user the environment's image declares (its config's `User`), as the\nimage writes it: a name or a uid, with an optional `:group`. Empty where\nthe image declares none; absent where the module does not report it."
+          },
           "label": {
             "type": [
               "string",

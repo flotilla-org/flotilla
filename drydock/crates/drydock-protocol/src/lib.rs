@@ -1092,6 +1092,11 @@ pub struct Environment {
     /// cannot observe mounts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mounts: Option<Vec<Mounted>>,
+    /// The user the environment's image declares (its config's `User`), as the
+    /// image writes it: a name or a uid, with an optional `:group`. Empty where
+    /// the image declares none; absent where the module does not report it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_user: Option<String>,
 }
 /// An environment in the vendor's own words.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]

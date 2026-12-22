@@ -134,7 +134,8 @@ pub struct CloudSandboxEnvironmentSpec {
     /// Paths on the provider's storage host, each mounted at its own path.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mounts: Vec<EnvironmentMount>,
-    /// Who the vessel's processes run as; absent, as its agent runs.
+    /// Who owns `mounts`, whom the vessel's processes run as where that is not root; otherwise
+    /// they run as the user the image declares.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user: Option<EnvironmentUser>,
     /// The Tender scope of the purser all the vessel's egress goes through; none for an open vessel.

@@ -300,6 +300,7 @@ impl Runtime {
             timestamp: timestamp.map(Into::into),
             vendor: Some(VendorState { state: v.state.into(), reason: v.stop_reason, tags: v.labels }),
             mounts: None,
+            image_user: None,
         })
     }
     async fn image(&self, name: &str, c: &Credentials) -> Result<Option<Image>> {
