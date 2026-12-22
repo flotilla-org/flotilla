@@ -90,9 +90,10 @@ impl GitHubIssueProvider {
                 let open = issues.items.iter().filter_map(|item| item["number"].as_u64()).map(|id| id.to_string()).collect();
                 state.issues.restart(&open);
             }
-            let mut pending = PendingBoard::default();
-            pending.issues = record_inventory(&mut state.issues, issues, &inventory_started_at)?;
-            pending.pulls = record_inventory(&mut state.pulls, pulls, &inventory_started_at)?;
+            let pending = PendingBoard {
+                issues: record_inventory(&mut state.issues, issues, &inventory_started_at)?,
+                pulls: record_inventory(&mut state.pulls, pulls, &inventory_started_at)?,
+            };
             state.set_pending(pending);
             state.save()?;
         }

@@ -253,6 +253,8 @@ impl Collection {
                 }
                 changes.probe = response.etag.take().map(|etag| Probe { endpoint: endpoint.clone(), etag });
                 if let Some(cursor) = self.cursor.as_ref().filter(|_| kind == "issues") {
+                    // The page below may lag this one, which will not be read again once settled.
+                    self.collect(&response.body, kind, &keep, &mut changes.items)?;
                     // GitHub's `since` is strictly after, while our local cursor
                     // is inclusive. Overlap one second, then deduplicate revisions.
                     let cursor = chrono::DateTime::parse_from_rfc3339(cursor).map_err(|e| e.to_string())?;
@@ -266,29 +268,50 @@ impl Collection {
                         .map_err(|failure| failure.legacy_message())?;
                 }
             }
-            let items: Vec<Value> = serde_json::from_str(&response.body).map_err(|e| e.to_string())?;
-            let mut older = false;
-            for item in &items {
-                let revision = item_revision(item)?;
-                if self.cursor.as_deref().is_some_and(|cursor| revision < cursor) {
-                    older = true;
-                    break;
-                }
-                // The issues endpoint includes PRs; the PR collection owns them.
-                if kind == "issues" && item.get("pull_request").is_some() {
-                    continue;
-                }
-                let id = item_id(item)?;
-                let kept = keep(item)?;
-                if self.revision(&id) != Some(revision) || self.item(&id) != Some(&kept) {
-                    changes.items.push(kept);
-                }
-            }
+            let older = self.collect(&response.body, kind, &keep, &mut changes.items)?;
             if older || !response.has_next_page {
                 return Ok(changes);
             }
         }
         Err("incremental collection exceeds 10,000 items; cursor was not advanced".into())
+    }
+
+    /// Add what one page changes to `found`, each item once at its latest revision, and say
+    /// whether the page reached what is older than the cursor.
+    fn collect(
+        &self,
+        page: &str,
+        kind: &str,
+        keep: impl Fn(&Value) -> Result<Value, String>,
+        found: &mut Vec<Value>,
+    ) -> Result<bool, String> {
+        let page: Vec<Value> = serde_json::from_str(page).map_err(|e| e.to_string())?;
+        let mut places =
+            found.iter().enumerate().map(|(place, item)| Ok((item_id(item)?, place))).collect::<Result<BTreeMap<_, _>, String>>()?;
+        for item in &page {
+            let revision = item_revision(item)?;
+            if self.cursor.as_deref().is_some_and(|cursor| revision < cursor) {
+                return Ok(true);
+            }
+            // The issues endpoint includes PRs; the PR collection owns them.
+            if kind == "issues" && item.get("pull_request").is_some() {
+                continue;
+            }
+            let id = item_id(item)?;
+            let kept = keep(item)?;
+            if self.revision(&id) == Some(revision) && self.item(&id) == Some(&kept) {
+                continue;
+            }
+            match places.get(&id) {
+                Some(place) if revision >= item_revision(&found[*place])? => found[*place] = kept,
+                Some(_) => {}
+                None => {
+                    places.insert(id, found.len());
+                    found.push(kept);
+                }
+            }
+        }
+        Ok(false)
     }
 }
 
@@ -516,7 +539,8 @@ mod tests {
                 Ok(response("delta", &initial)),
                 Ok("HTTP/2 304 Not Modified\r\n\r\n".into()),
                 Ok(response("changed", &updated)),
-                Ok(response("delta", &updated)),
+                // This page lags the one that changed.
+                Ok(response("delta", &initial)),
             ]),
             requests: StdMutex::new(
                 [
