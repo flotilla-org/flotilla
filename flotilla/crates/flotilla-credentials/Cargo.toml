@@ -15,6 +15,7 @@ flotilla-vcs = {workspace = true}
 flotilla-discovery-api = {workspace = true}
 flotilla-provider-runtime = {workspace = true}
 rigging-tls = {workspace = true}
+rigging-relay-protocol = {workspace = true}
 flotilla-store = {workspace = true}
 flotilla-capability-contract = {workspace = true}
 flotilla-resources = {workspace = true}

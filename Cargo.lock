@@ -3331,6 +3331,7 @@ dependencies = [
  "jsonwebtoken",
  "notify",
  "reqwest 0.13.5",
+ "rigging-relay-protocol",
  "rigging-tls",
  "serde",
  "serde_json",

@@ -51,8 +51,10 @@ impl crate::skill_trees::SkillSourceTokens for CredentialStore {
 }
 
 pub(crate) fn skill_source_repository(credential_name: &str, spec: &CredentialSpecSpec, repository: &str) -> Result<String, String> {
-    let (CredentialConsumer::GithubApp { installation_id, installation_repository, .. }, CredentialSource::GithubApp { .. }) =
-        (&spec.consumer, &spec.source)
+    let (
+        CredentialConsumer::GithubApp { installation_id, installation_repository, .. },
+        CredentialSource::GithubApp { .. } | CredentialSource::FlotillaWork,
+    ) = (&spec.consumer, &spec.source)
     else {
         return Err(bounded_adapter_error(
             credential_name,
@@ -115,11 +117,33 @@ struct GithubAppToken {
     expires_at: DateTime<Utc>,
 }
 
+/// This host's relay install, from `[relay]` in `daemon.toml`: where a `flotilla-work` source's
+/// tokens are minted. The consumer token file is read on every request, so a rotation takes effect
+/// at once; it is never staged to a vessel.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FlotillaWorkRelay {
+    pub endpoint: String,
+    pub install_id: String,
+    pub consumer_token_file: PathBuf,
+}
+
+/// Who signs for a GitHub App token: this host's App key, or flotilla.work for this host's relay
+/// install.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum GithubAppSigner {
+    LocalKey { app_id_path: String, private_key_path: String },
+    FlotillaWork(FlotillaWorkRelay),
+}
+
+/// How long a request to flotilla.work may take before it counts as a failed refresh.
+const FLOTILLA_WORK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// The most of a refusal's text an error carries.
+const FLOTILLA_WORK_REFUSAL_CHARS: usize = 300;
+
 #[derive(Clone, Debug)]
 struct GithubAppMintRequest {
     installation_id: u64,
-    app_id_path: String,
-    private_key_path: String,
+    signer: GithubAppSigner,
     repositories: Vec<String>,
     permissions: Option<BTreeMap<String, String>>,
 }
@@ -127,8 +151,7 @@ struct GithubAppMintRequest {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct GithubAppInstallationRequest {
     repository: String,
-    app_id_path: String,
-    private_key_path: String,
+    signer: GithubAppSigner,
 }
 
 #[derive(Debug)]
@@ -165,7 +188,11 @@ struct GithubAppMinting {
 #[async_trait]
 impl GithubAppTokenMinter for RealGithubAppTokenMinter {
     async fn resolve_installation(&self, request: &GithubAppInstallationRequest) -> Result<u64, String> {
-        let jwt = self.jwt(&request.app_id_path, &request.private_key_path).await?;
+        let (app_id_path, private_key_path) = match &request.signer {
+            GithubAppSigner::LocalKey { app_id_path, private_key_path } => (app_id_path, private_key_path),
+            GithubAppSigner::FlotillaWork(relay) => return self.flotilla_work_installation(relay, &request.repository).await,
+        };
+        let jwt = self.jwt(app_id_path, private_key_path).await?;
         let url = format!("https://api.github.com/repos/{}/installation", request.repository);
         let http_request = rigging_tls::client()
             .get(&url)
@@ -197,7 +224,11 @@ impl GithubAppTokenMinter for RealGithubAppTokenMinter {
     }
 
     async fn mint(&self, request: &GithubAppMintRequest) -> Result<GithubAppToken, GithubAppMintError> {
-        let jwt = self.jwt(&request.app_id_path, &request.private_key_path).await.map_err(GithubAppMintError::Other)?;
+        let (app_id_path, private_key_path) = match &request.signer {
+            GithubAppSigner::LocalKey { app_id_path, private_key_path } => (app_id_path, private_key_path),
+            GithubAppSigner::FlotillaWork(relay) => return self.flotilla_work_mint(relay, request).await,
+        };
+        let jwt = self.jwt(app_id_path, private_key_path).await.map_err(GithubAppMintError::Other)?;
         let url = format!("https://api.github.com/app/installations/{}/access_tokens", request.installation_id);
         let http_request = rigging_tls::client()
             .post(&url)
@@ -236,7 +267,120 @@ impl GithubAppTokenMinter for RealGithubAppTokenMinter {
     }
 }
 
+/// The base of this host's install on flotilla.work: `<endpoint>/i/<install>`.
+fn flotilla_work_install_url(relay: &FlotillaWorkRelay) -> String {
+    format!("{}/i/{}", relay.endpoint.trim_end_matches('/'), relay.install_id)
+}
+
+/// A refusal's text, bounded: the relay's refusals name what was refused and carry no token.
+fn flotilla_work_refusal(body: &[u8]) -> String {
+    let text = String::from_utf8_lossy(body);
+    let text = text.trim();
+    match text.char_indices().nth(FLOTILLA_WORK_REFUSAL_CHARS) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_string(),
+    }
+}
+
 impl RealGithubAppTokenMinter {
+    /// The install's consumer token, read on every request so a rotation takes effect at once.
+    async fn flotilla_work_token(relay: &FlotillaWorkRelay) -> Result<String, String> {
+        let token = tokio::fs::read_to_string(&relay.consumer_token_file)
+            .await
+            .map_err(|error| format!("read relay consumer token file `{}`: {error}", relay.consumer_token_file.display()))?;
+        let token = token.trim();
+        if token.is_empty() {
+            return Err(format!("relay consumer token file `{}` is empty", relay.consumer_token_file.display()));
+        }
+        Ok(token.to_string())
+    }
+
+    async fn flotilla_work_send(
+        &self,
+        relay: &FlotillaWorkRelay,
+        request: reqwest::Request,
+    ) -> Result<(reqwest::StatusCode, Vec<u8>), String> {
+        let label = ChannelLabel::http_from_url(request.url().as_str());
+        let response = self
+            .http
+            .execute(request, &label)
+            .await
+            .map_err(|error| format!("flotilla.work at {} unreachable: {error}", relay.endpoint))?;
+        Ok((response.status(), response.body().to_vec()))
+    }
+
+    /// The installation the relay install is bound to for `repository`'s owner; the relay answers
+    /// from its operator's bindings, without the App key.
+    async fn flotilla_work_installation(&self, relay: &FlotillaWorkRelay, repository: &str) -> Result<u64, String> {
+        let token = Self::flotilla_work_token(relay).await?;
+        let mut url = Url::parse(&format!("{}/github/installation", flotilla_work_install_url(relay)))
+            .map_err(|error| format!("invalid relay endpoint `{}`: {error}", relay.endpoint))?;
+        url.query_pairs_mut().append_pair("repository", repository);
+        let request = rigging_tls::client()
+            .get(url)
+            .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
+            .timeout(FLOTILLA_WORK_TIMEOUT)
+            .build()
+            .map_err(|error| format!("build installation lookup request: {error}"))?;
+        let (status, body) = self.flotilla_work_send(relay, request).await?;
+        if !status.is_success() {
+            return Err(format!(
+                "flotilla.work at {} found no installation for repository `{repository}` (HTTP {status}): {}",
+                relay.endpoint,
+                flotilla_work_refusal(&body)
+            ));
+        }
+        serde_json::from_slice::<rigging_relay_protocol::github::Installation>(&body)
+            .map(|installation| installation.installation_id)
+            .map_err(|error| format!("decode flotilla.work installation for `{repository}`: {error}"))
+    }
+
+    /// An installation token minted by flotilla.work, narrowed to the request's repositories and
+    /// permissions, passed through unchanged.
+    async fn flotilla_work_mint(
+        &self,
+        relay: &FlotillaWorkRelay,
+        request: &GithubAppMintRequest,
+    ) -> Result<GithubAppToken, GithubAppMintError> {
+        let token = Self::flotilla_work_token(relay).await.map_err(GithubAppMintError::Other)?;
+        let body = rigging_relay_protocol::github::TokenRequest {
+            installation_id: request.installation_id,
+            repositories: request.repositories.clone(),
+            permissions: request.permissions.clone(),
+        };
+        let http_request = rigging_tls::client()
+            .post(format!("{}/github/tokens", flotilla_work_install_url(relay)))
+            .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
+            .timeout(FLOTILLA_WORK_TIMEOUT)
+            .json(&body)
+            .build()
+            .map_err(|error| GithubAppMintError::Other(format!("build flotilla.work token request: {error}")))?;
+        let (status, body) = self.flotilla_work_send(relay, http_request).await.map_err(GithubAppMintError::Other)?;
+        let refused = || {
+            format!(
+                "flotilla.work at {} refused a token for installation {} (HTTP {status}): {}",
+                relay.endpoint,
+                request.installation_id,
+                flotilla_work_refusal(&body)
+            )
+        };
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Err(GithubAppMintError::InstallationNotFound(refused()));
+        }
+        if !status.is_success() {
+            return Err(GithubAppMintError::Other(refused()));
+        }
+        let minted: rigging_relay_protocol::github::Token = serde_json::from_slice(&body)
+            .map_err(|error| GithubAppMintError::Other(format!("decode flotilla.work token response: {error}")))?;
+        if minted.token.trim().is_empty() {
+            return Err(GithubAppMintError::Other("flotilla.work token response was empty".to_string()));
+        }
+        let expires_at = DateTime::parse_from_rfc3339(&minted.expires_at)
+            .map_err(|error| GithubAppMintError::Other(format!("decode flotilla.work token expiry: {error}")))?
+            .with_timezone(&Utc);
+        Ok(GithubAppToken { value: minted.token, expires_at, permissions: minted.permissions })
+    }
+
     async fn jwt(&self, app_id_path: &str, private_key_path: &str) -> Result<String, String> {
         let app_id = tokio::fs::read_to_string(expand_path(&*self.env, app_id_path))
             .await
@@ -311,6 +455,8 @@ pub struct CredentialStore {
     cleaned_delivery_environments: Mutex<BTreeMap<String, Arc<OnceCell<()>>>>,
     /// The proxy captured vessels' credentials are put to, once the daemon has one.
     captured_egress: std::sync::OnceLock<Arc<dyn CapturedEgress>>,
+    /// This host's relay install, from `[relay]`: where `flotilla-work` sources mint their tokens.
+    flotilla_work: std::sync::OnceLock<FlotillaWorkRelay>,
 }
 
 #[derive(Clone)]
@@ -866,7 +1012,14 @@ impl CredentialStore {
             github_app_installations: Mutex::new(BTreeMap::new()),
             cleaned_delivery_environments: Mutex::new(BTreeMap::new()),
             captured_egress: std::sync::OnceLock::new(),
+            flotilla_work: std::sync::OnceLock::new(),
         }
+    }
+
+    /// This host's relay install (`[relay]` in `daemon.toml`), where `flotilla-work` sources mint
+    /// their tokens. Without it, such a source is not available on this host.
+    pub fn set_flotilla_work(&self, relay: FlotillaWorkRelay) {
+        let _ = self.flotilla_work.set(relay);
     }
 
     /// Deliver captured vessels' forge and API credentials to `egress` instead of into the vessel.
@@ -1541,28 +1694,19 @@ impl CredentialStore {
         Box::pin(async move {
             let spec = self.spec(credential_name).await?;
             let repository_name = skill_source_repository(credential_name, &spec, repository)?;
-            let (
-                CredentialConsumer::GithubApp { installation_id, installation_repository, permissions, .. },
-                CredentialSource::GithubApp { app_id_path, private_key_path },
-            ) = (&spec.consumer, &spec.source)
-            else {
+            let CredentialConsumer::GithubApp { installation_id, installation_repository, permissions, .. } = &spec.consumer else {
                 return Err(bounded_adapter_error(credential_name, "github-app", "skill source requires a GitHub App consumer and source"));
             };
+            let signer =
+                self.github_app_signer(&spec.source).map_err(|error| bounded_adapter_error(credential_name, "github-app", &error))?;
             let installation_id = match (installation_id, installation_repository) {
                 (Some(id), None) => *id,
-                (None, Some(installation_repository)) => {
-                    self.resolve_github_app_installation(installation_repository, app_id_path, private_key_path).await?
-                }
+                (None, Some(installation_repository)) => self.resolve_github_app_installation(installation_repository, &signer).await?,
                 (Some(_), Some(_)) => return Err("declare either `installation_id` or `installation_repository`, not both".to_string()),
                 (None, None) => return Err("declare either `installation_id` or `installation_repository`".to_string()),
             };
-            let mut request = GithubAppMintRequest {
-                installation_id,
-                app_id_path: app_id_path.to_string(),
-                private_key_path: private_key_path.to_string(),
-                repositories: vec![repository_name],
-                permissions: permissions.clone(),
-            };
+            let mut request =
+                GithubAppMintRequest { installation_id, signer, repositories: vec![repository_name], permissions: permissions.clone() };
             let token = self
                 .mint_github_app(&mut request, installation_repository.as_deref())
                 .await
@@ -2204,6 +2348,13 @@ impl CredentialStore {
                 let private_key = tokio::fs::metadata(self.expand_path(private_key_path)).await;
                 [app_id, private_key].into_iter().all(|metadata| metadata.is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0))
             }
+            // Only where this host has `[relay]` and its consumer token file holds a token.
+            CredentialSource::FlotillaWork => match self.flotilla_work.get() {
+                Some(relay) => {
+                    tokio::fs::metadata(&relay.consumer_token_file).await.is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
+                }
+                None => false,
+            },
         }
     }
 
@@ -2222,7 +2373,9 @@ impl CredentialStore {
                     .await
                     .map_err(|_| "issue command failed".to_string())?
             }
-            CredentialSource::GithubApp { .. } => return Err("GitHub App material must be resolved by the github-app adapter".to_string()),
+            CredentialSource::GithubApp { .. } | CredentialSource::FlotillaWork => {
+                return Err("GitHub App material must be resolved by the github-app adapter".to_string())
+            }
         };
         if material.trim().is_empty() {
             return Err(format!("credential `{name}` source produced empty material"));
@@ -2240,7 +2393,7 @@ impl CredentialStore {
         let result = match (&spec.consumer, &spec.source) {
             (
                 CredentialConsumer::GithubApp { installation_id, installation_repository, permissions, .. },
-                CredentialSource::GithubApp { app_id_path, private_key_path },
+                source @ (CredentialSource::GithubApp { .. } | CredentialSource::FlotillaWork),
             ) => {
                 if spec.lifecycle != CredentialLifecycle::Refreshable {
                     return Err(bounded_adapter_error(
@@ -2255,16 +2408,16 @@ impl CredentialStore {
                 let mut repositories = self.github_repository_names(repository_scope).await?;
                 repositories.sort();
                 repositories.dedup();
+                let signer = self.github_app_signer(source)?;
                 let installation_id = match (installation_id, installation_repository) {
                     (Some(id), None) => *id,
-                    (None, Some(repository)) => self.resolve_github_app_installation(repository, app_id_path, private_key_path).await?,
+                    (None, Some(repository)) => self.resolve_github_app_installation(repository, &signer).await?,
                     (Some(_), Some(_)) => return Err("declare either `installation_id` or `installation_repository`, not both".to_string()),
                     (None, None) => return Err("declare either `installation_id` or `installation_repository`".to_string()),
                 };
                 let mut request = GithubAppMintRequest {
                     installation_id,
-                    app_id_path: app_id_path.to_string(),
-                    private_key_path: private_key_path.to_string(),
+                    signer,
                     repositories,
                     permissions: capped_github_app_permissions(granted_permissions, permissions.as_ref())?,
                 };
@@ -2274,17 +2427,29 @@ impl CredentialStore {
             }
             (CredentialConsumer::GithubApp { .. }, _) => Err("github-app consumer requires a github-app source".to_string()),
             (_, CredentialSource::GithubApp { .. }) => Err("github-app source requires a github-app consumer".to_string()),
+            (_, CredentialSource::FlotillaWork) => Err("flotilla-work source requires a github-app consumer".to_string()),
             _ => self.resolve(name, spec).await.map(|value| ResolvedMaterial { value, github_app: None }),
         };
         result.map_err(|error| bounded_adapter_error(name, spec.consumer.adapter_name(), &error))
     }
 
-    async fn resolve_github_app_installation(&self, repository: &str, app_id_path: &str, private_key_path: &str) -> Result<u64, String> {
-        let request = GithubAppInstallationRequest {
-            repository: repository.to_string(),
-            app_id_path: app_id_path.to_string(),
-            private_key_path: private_key_path.to_string(),
-        };
+    /// Who signs for a GitHub App credential's tokens. A `flotilla-work` source needs this host's
+    /// `[relay]`; there is no default endpoint.
+    fn github_app_signer(&self, source: &CredentialSource) -> Result<GithubAppSigner, String> {
+        match source {
+            CredentialSource::GithubApp { app_id_path, private_key_path } => {
+                Ok(GithubAppSigner::LocalKey { app_id_path: app_id_path.to_string(), private_key_path: private_key_path.to_string() })
+            }
+            CredentialSource::FlotillaWork => self.flotilla_work.get().cloned().map(GithubAppSigner::FlotillaWork).ok_or_else(|| {
+                "the flotilla-work source needs `[relay]` (endpoint, install_id, consumer_token_file) in this host's daemon.toml"
+                    .to_string()
+            }),
+            _ => Err("github-app consumer requires a github-app or flotilla-work source".to_string()),
+        }
+    }
+
+    async fn resolve_github_app_installation(&self, repository: &str, signer: &GithubAppSigner) -> Result<u64, String> {
+        let request = GithubAppInstallationRequest { repository: repository.to_string(), signer: signer.clone() };
         if let Some(id) = self.github_app_installations.lock().await.get(&request).copied() {
             return Ok(id);
         }
@@ -2302,13 +2467,11 @@ impl CredentialStore {
             Ok(token) => Ok(token),
             Err(GithubAppMintError::InstallationNotFound(_)) if installation_repository.is_some() => {
                 let repository = installation_repository.expect("guarded by is_some");
-                self.github_app_installations.lock().await.remove(&GithubAppInstallationRequest {
-                    repository: repository.to_string(),
-                    app_id_path: request.app_id_path.clone(),
-                    private_key_path: request.private_key_path.clone(),
-                });
-                request.installation_id =
-                    self.resolve_github_app_installation(repository, &request.app_id_path, &request.private_key_path).await?;
+                self.github_app_installations
+                    .lock()
+                    .await
+                    .remove(&GithubAppInstallationRequest { repository: repository.to_string(), signer: request.signer.clone() });
+                request.installation_id = self.resolve_github_app_installation(repository, &request.signer).await?;
                 self.github_app_minter.mint(request).await.map_err(|error| error.to_string())
             }
             Err(error) => Err(error.to_string()),
@@ -3554,8 +3717,7 @@ mod tests {
                 generation: uuid::Uuid::new_v4(),
                 request: GithubAppMintRequest {
                     installation_id: 1,
-                    app_id_path: "app-id".to_string(),
-                    private_key_path: "key".to_string(),
+                    signer: GithubAppSigner::LocalKey { app_id_path: "app-id".to_string(), private_key_path: "key".to_string() },
                     repositories: vec!["flotilla".to_string()],
                     permissions: None,
                 },
@@ -3628,8 +3790,7 @@ mod tests {
                 generation: uuid::Uuid::new_v4(),
                 request: GithubAppMintRequest {
                     installation_id: 1,
-                    app_id_path: "app-id".to_string(),
-                    private_key_path: "key".to_string(),
+                    signer: GithubAppSigner::LocalKey { app_id_path: "app-id".to_string(), private_key_path: "key".to_string() },
                     repositories: vec!["flotilla".to_string()],
                     permissions: None,
                 },
@@ -3720,8 +3881,7 @@ mod tests {
                 generation: uuid::Uuid::new_v4(),
                 request: GithubAppMintRequest {
                     installation_id: 1,
-                    app_id_path: "app-id".to_string(),
-                    private_key_path: "key".to_string(),
+                    signer: GithubAppSigner::LocalKey { app_id_path: "app-id".to_string(), private_key_path: "key".to_string() },
                     repositories: vec!["flotilla".to_string()],
                     permissions: None,
                 },
@@ -3795,8 +3955,7 @@ mod tests {
                 generation: uuid::Uuid::new_v4(),
                 request: GithubAppMintRequest {
                     installation_id: 1,
-                    app_id_path: "app-id".to_string(),
-                    private_key_path: "key".to_string(),
+                    signer: GithubAppSigner::LocalKey { app_id_path: "app-id".to_string(), private_key_path: "key".to_string() },
                     repositories: vec!["flotilla".to_string()],
                     permissions: None,
                 },
@@ -4567,6 +4726,172 @@ interactions:
         session.assert_complete();
     }
 
+    /// An engine holding the flotilla repository and one `flotilla-work` GitHub App credential.
+    async fn flotilla_work_engine(permissions: Option<BTreeMap<String, String>>) -> (EngineReads, RepositoryKey) {
+        let engine = EngineReads::open("root-a");
+        let repository_spec = RepositorySpec::remote("https://github.com/flotilla-org/flotilla").expect("GitHub repository spec");
+        let repository_key = repository_spec.key();
+        engine
+            .keyed::<Repository>()
+            .create("flotilla", &InputMeta::builder().name(repository_key.to_string()).build(), repository_spec)
+            .await
+            .expect("create repository");
+        engine
+            .keyed::<CredentialSpec>()
+            .create(
+                "flotilla",
+                &InputMeta::builder().name("github-app".to_string()).build(),
+                CredentialSpecSpec {
+                    consumer: CredentialConsumer::GithubApp {
+                        actor_login: Some("configured-crew[bot]".into()),
+                        installation_id: None,
+                        installation_repository: Some("flotilla-org/flotilla".into()),
+                        permissions,
+                    },
+                    source: CredentialSource::FlotillaWork,
+                    lifecycle: CredentialLifecycle::Refreshable,
+                    placement: CredentialPlacementRequirements::default(),
+                    authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,
+                },
+            )
+            .await
+            .expect("create credential declaration");
+        (engine, repository_key)
+    }
+
+    fn flotilla_work_store(engine: &EngineReads, state: &Path, session: &Session, runner: Arc<RecordingRunner>) -> CredentialStore {
+        CredentialStore::new_with_http(
+            reads(engine),
+            "flotilla",
+            Arc::new(TestEnv::default()),
+            EnvironmentBag::new(),
+            runner,
+            Arc::new(ReplayHttpClient::new(session.clone())),
+            state.to_path_buf(),
+        )
+    }
+
+    // Behaviour (#4985): a `flotilla-work` source finds its installation and mints its tokens on
+    // the relay of this host's `[relay]`, with the install's consumer token read on each request,
+    // so a rotated token is used at once, and the repositories and permissions passed through.
+    // No App key is read.
+    #[tokio::test]
+    async fn flotilla_work_source_mints_on_the_relay_with_the_current_consumer_token() {
+        let state = tempfile::tempdir().expect("create state directory");
+        let token_file = state.path().join("relay-consumer-token");
+        tokio::fs::write(&token_file, "consumer-one\n").await.expect("write consumer token");
+        let (engine, repository_key) = flotilla_work_engine(Some(BTreeMap::from([("contents".to_string(), "write".to_string())]))).await;
+        let fixture = r#"
+interactions:
+  - channel: http
+    method: GET
+    url: "https://relay.example/i/lab/github/installation?repository=flotilla-org%2Fflotilla"
+    request_headers:
+      authorization: "Bearer consumer-one"
+    status: 200
+    response_body: '{"installation_id":9876,"account":"flotilla-org"}'
+  - channel: http
+    method: POST
+    url: "https://relay.example/i/lab/github/tokens"
+    request_headers:
+      authorization: "Bearer consumer-one"
+    request_body: '{"installation_id":9876,"repositories":["flotilla"],"permissions":{"contents":"write"}}'
+    status: 200
+    response_body: '{"token":"minted-one","expires_at":"2026-08-03T17:00:00Z","permissions":{"contents":"write"},"repositories":["flotilla"]}'
+  - channel: http
+    method: POST
+    url: "https://relay.example/i/lab/github/tokens"
+    request_headers:
+      authorization: "Bearer consumer-two"
+    request_body: '{"installation_id":9876,"repositories":["flotilla"],"permissions":{"contents":"write"}}'
+    status: 200
+    response_body: '{"token":"minted-two","expires_at":"2026-08-03T18:00:00Z","repositories":["flotilla"]}'
+"#;
+        let session = Session::replaying_from_str(fixture, Masks::new());
+        let runner = Arc::new(RecordingRunner::default());
+        let store = flotilla_work_store(&engine, state.path(), &session, runner.clone());
+        store.set_flotilla_work(FlotillaWorkRelay {
+            endpoint: "https://relay.example/".into(),
+            install_id: "lab".into(),
+            consumer_token_file: token_file.clone(),
+        });
+        assert!(store.held_credentials().await.expect("held").contains("github-app"));
+        let refs = BTreeSet::from(["github-app".to_string()]);
+        let scopes = BTreeMap::from([("github-app".to_string(), BTreeSet::from([repository_key]))]);
+        let delivered = store.prepare_scoped("env-a", &refs, &scopes, runner.clone()).await.expect("first preparation");
+        assert!(delivered.contains(&("PR_SHEPHERD_AS".to_string(), "configured-crew[bot]".to_string())));
+        let written = |token: &str| runner.writes.lock().expect("writes lock").iter().any(|(_, contents)| contents.trim() == token);
+        assert!(written("minted-one"));
+        tokio::fs::write(&token_file, "consumer-two\n").await.expect("rotate consumer token");
+        store.prepare_scoped("env-a", &refs, &scopes, runner.clone()).await.expect("preparation after rotation");
+        assert!(written("minted-two"));
+        session.assert_complete();
+    }
+
+    // Behaviour (#4985): the relay's refusal reaches the operator naming what it refused.
+    #[tokio::test]
+    async fn flotilla_work_refusal_names_the_unbound_installation() {
+        let state = tempfile::tempdir().expect("create state directory");
+        let token_file = state.path().join("relay-consumer-token");
+        tokio::fs::write(&token_file, "consumer-one").await.expect("write consumer token");
+        let (engine, repository_key) = flotilla_work_engine(None).await;
+        let fixture = r#"
+interactions:
+  - channel: http
+    method: GET
+    url: "https://relay.example/i/lab/github/installation?repository=flotilla-org%2Fflotilla"
+    status: 200
+    response_body: '{"installation_id":9876,"account":"flotilla-org"}'
+  - channel: http
+    method: POST
+    url: "https://relay.example/i/lab/github/tokens"
+    request_body: '{"installation_id":9876,"repositories":["flotilla"]}'
+    status: 403
+    response_body: 'installation 9876 is not bound to install lab'
+"#;
+        let session = Session::replaying_from_str(fixture, Masks::new());
+        let runner = Arc::new(RecordingRunner::default());
+        let store = flotilla_work_store(&engine, state.path(), &session, runner.clone());
+        store.set_flotilla_work(FlotillaWorkRelay {
+            endpoint: "https://relay.example".into(),
+            install_id: "lab".into(),
+            consumer_token_file: token_file,
+        });
+        let refs = BTreeSet::from(["github-app".to_string()]);
+        let scopes = BTreeMap::from([("github-app".to_string(), BTreeSet::from([repository_key]))]);
+        let error = store.prepare_scoped("env-a", &refs, &scopes, runner).await.expect_err("refused");
+        assert!(error.contains("installation 9876 is not bound to install lab"), "{error}");
+        assert!(error.contains("HTTP 403"), "{error}");
+        session.assert_complete();
+    }
+
+    // Behaviour (#4985): without `[relay]`, or with an empty consumer token file, the source is not
+    // held on this host, and delivery says which setting is missing; nothing is requested.
+    #[tokio::test]
+    async fn flotilla_work_source_needs_this_hosts_relay_and_a_consumer_token() {
+        let state = tempfile::tempdir().expect("create state directory");
+        let (engine, repository_key) = flotilla_work_engine(None).await;
+        let session = Session::replaying_from_str("interactions: []", Masks::new());
+        let runner = Arc::new(RecordingRunner::default());
+        let unconfigured = flotilla_work_store(&engine, state.path(), &session, runner.clone());
+        assert!(!unconfigured.held_credentials().await.expect("held").contains("github-app"));
+        let refs = BTreeSet::from(["github-app".to_string()]);
+        let scopes = BTreeMap::from([("github-app".to_string(), BTreeSet::from([repository_key]))]);
+        let error = unconfigured.prepare_scoped("env-a", &refs, &scopes, runner.clone()).await.expect_err("no relay");
+        assert!(error.contains("`[relay]`"), "{error}");
+
+        let token_file = state.path().join("relay-consumer-token");
+        tokio::fs::write(&token_file, "").await.expect("write empty consumer token");
+        let empty = flotilla_work_store(&engine, state.path(), &session, runner);
+        empty.set_flotilla_work(FlotillaWorkRelay {
+            endpoint: "https://relay.example".into(),
+            install_id: "lab".into(),
+            consumer_token_file: token_file,
+        });
+        // The fixture holds no interaction: any request would fail the replay.
+        assert!(!empty.held_credentials().await.expect("held").contains("github-app"));
+    }
+
     #[tokio::test]
     async fn github_app_installation_resolution_error_names_the_declared_repository() {
         let state = tempfile::tempdir().expect("create state directory");
@@ -4594,8 +4919,10 @@ interactions:
         let error = minter
             .resolve_installation(&GithubAppInstallationRequest {
                 repository: "example/missing".to_string(),
-                app_id_path: app_id_path.to_string_lossy().into_owned(),
-                private_key_path: private_key_path.to_string_lossy().into_owned(),
+                signer: GithubAppSigner::LocalKey {
+                    app_id_path: app_id_path.to_string_lossy().into_owned(),
+                    private_key_path: private_key_path.to_string_lossy().into_owned(),
+                },
             })
             .await
             .expect_err("missing installation must fail");
@@ -4818,8 +5145,10 @@ interactions:
         let result = minter
             .mint(&GithubAppMintRequest {
                 installation_id: 9876,
-                app_id_path: app_id_path.to_string_lossy().into_owned(),
-                private_key_path: private_key_path.to_string_lossy().into_owned(),
+                signer: GithubAppSigner::LocalKey {
+                    app_id_path: app_id_path.to_string_lossy().into_owned(),
+                    private_key_path: private_key_path.to_string_lossy().into_owned(),
+                },
                 repositories: vec!["flotilla".to_string()],
                 permissions: Some(BTreeMap::from([("contents".to_string(), "write".to_string())])),
             })
@@ -4861,8 +5190,10 @@ interactions:
         let result = minter
             .mint(&GithubAppMintRequest {
                 installation_id: 9876,
-                app_id_path: app_id_path.to_string_lossy().into_owned(),
-                private_key_path: private_key_path.to_string_lossy().into_owned(),
+                signer: GithubAppSigner::LocalKey {
+                    app_id_path: app_id_path.to_string_lossy().into_owned(),
+                    private_key_path: private_key_path.to_string_lossy().into_owned(),
+                },
                 repositories: vec!["flotilla".to_string()],
                 permissions: None,
             })

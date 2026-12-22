@@ -25,7 +25,7 @@ pub use codex_central::{
     codex_central_auth_path, has_codex_central_login, CodexCentralRefresher, CodexRefreshFailure, CodexRefreshSuccess,
 };
 pub use credential::{
-    BuildSecretError, BuildSecretMaterial, CredentialReads, CredentialRefreshError, CredentialStore, GithubAppRefresh,
+    BuildSecretError, BuildSecretMaterial, CredentialReads, CredentialRefreshError, CredentialStore, FlotillaWorkRelay, GithubAppRefresh,
     GithubAppRefreshWake, GithubAppScope,
 };
 pub use skill_archive::{ArchiveFile, SkillArchive};
