@@ -69,7 +69,7 @@ fi
 # only Jackstay's headers come from its checkout.
 if [ -n "${wheelhouse+x}" ]; then
   jackstay_dir="${WHEELHOUSE_JACKSTAY_DIR:-$repo_root/../jackstay}"
-  if [ ! -f "$jackstay_dir/crates/jackstay/include/jackstay_handshake.h" ]; then
+  if [ ! -f "$jackstay_dir/crates/jackstay/Cargo.toml" ]; then
     echo "[ERROR] no Jackstay checkout at $jackstay_dir (set WHEELHOUSE_JACKSTAY_DIR)" >&2
     exit 1
   fi
