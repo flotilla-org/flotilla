@@ -7,7 +7,7 @@ use std::{
 };
 
 use chrono::{DateTime, Utc};
-use flotilla_resources::{Clone as OldClone, ClonePhase, CloneSpec, CloneStatus, ObjectMeta, RepositoryKey, ResourceObject};
+use flotilla_resources::{CloneSpec, ObjectMeta, RepositoryKey, ResourceObject};
 use flotilla_state_machines::{
     machines::lifecycle::{Lifecycle, LifecycleState},
     Home,
@@ -42,16 +42,12 @@ fn meta(name: &str) -> ObjectMeta {
     }
 }
 
-fn clone_object(phase: Option<ClonePhase>) -> ResourceObject<OldClone> {
-    ResourceObject {
-        metadata: meta("clone-a"),
-        spec: CloneSpec {
-            repo_ref: RepositoryKey("github.com/org/repo".into()),
-            url: "https://github.com/org/repo".into(),
-            env_ref: "env-a".into(),
-            path: "/clones/repo".into(),
-        },
-        status: phase.map(|phase| CloneStatus { phase, ..CloneStatus::default() }),
+fn clone_spec() -> CloneSpec {
+    CloneSpec {
+        repo_ref: RepositoryKey("github.com/org/repo".into()),
+        url: "https://github.com/org/repo".into(),
+        env_ref: "env-a".into(),
+        path: "/clones/repo".into(),
     }
 }
 
@@ -78,10 +74,10 @@ fn the_checkout_writer_refuses_a_worktree_without_its_clone() {
     assert_eq!(CheckoutRequest { holder: None, ..valid }.validate(), Ok(()));
 }
 
-fn environment_object(docker: bool) -> ResourceObject<flotilla_resources::Environment> {
+fn environment_spec(docker: bool) -> flotilla_resources::EnvironmentSpec {
     use flotilla_resources::{DockerEnvironmentSpec, EnvironmentSpec, HostDirectEnvironmentSpec};
     let provider = "host:feta/provider:docker".parse().expect("provider");
-    let spec = if docker {
+    if docker {
         EnvironmentSpec {
             provider_address: Some(provider),
             host_direct: None,
@@ -110,8 +106,7 @@ fn environment_object(docker: bool) -> ResourceObject<flotilla_resources::Enviro
             docker: None,
             cloud_sandbox: None,
         }
-    };
-    ResourceObject { metadata: meta("env-a"), spec, status: None }
+    }
 }
 
 // A cloud sandbox environment is an engine request whose recipe is its spec's fields, the image
@@ -146,10 +141,10 @@ fn a_cloud_sandbox_environment_is_requested_from_its_recipe(tc: hegel::TestCase)
         1 => [CapabilityNeed::Gpu].into(),
         _ => [CapabilityNeed::Platform("linux".into()), CapabilityNeed::Network("lab".into())].into(),
     };
-    let mut obj = environment_object(false);
-    obj.spec.host_direct = None;
-    obj.spec.provider_address = Some("account:dummy-cloud/provider:dummy-cloud".parse().expect("provider"));
-    obj.spec.cloud_sandbox = Some(CloudSandboxEnvironmentSpec {
+    let mut spec = environment_spec(false);
+    spec.host_direct = None;
+    spec.provider_address = Some("account:dummy-cloud/provider:dummy-cloud".parse().expect("provider"));
+    spec.cloud_sandbox = Some(CloudSandboxEnvironmentSpec {
         probe_needs: probe_needs.clone(),
         image: reference.into(),
         image_build_ref: built.then(|| "image-00-amd64".into()),
@@ -160,7 +155,7 @@ fn a_cloud_sandbox_environment_is_requested_from_its_recipe(tc: hegel::TestCase)
         env,
         capture: None,
     });
-    let request = request_of(&obj.spec, None, |_| Ok(HOME.to_owned()));
+    let request = request_of(&spec, None, |_| Ok(HOME.to_owned()));
     if !built && reference.trim().is_empty() {
         assert!(request.is_err(), "a pinned image names its reference: {request:?}");
         return;
@@ -181,10 +176,10 @@ fn a_cloud_sandbox_environment_is_requested_from_its_recipe(tc: hegel::TestCase)
         capture: None,
     };
     assert_eq!(request.recipe.value().read::<CloudSandboxRecipe>().expect("the cloud sandbox recipe"), expected);
-    let spec = spec_of(&request).expect("its spec");
-    assert_eq!(spec.provider_address, obj.spec.provider_address);
+    let read = spec_of(&request).expect("its spec");
+    assert_eq!(read.provider_address, spec.provider_address);
     assert_eq!(
-        spec.cloud_sandbox,
+        read.cloud_sandbox,
         Some(CloudSandboxEnvironmentSpec {
             probe_needs,
             // A built image's digest is its build's, read at launch.
@@ -207,22 +202,22 @@ fn a_cloud_sandbox_environment_is_requested_from_its_recipe(tc: hegel::TestCase)
 #[test]
 fn an_environment_request_is_its_provider_s_recipe() {
     use super::environments::request_of;
-    let held = environment_object(true);
-    let request = request_of(&held.spec, Some("convoy-a-implement"), |_| Ok(HOME.to_owned())).expect("request");
+    let held = environment_spec(true);
+    let request = request_of(&held, Some("convoy-a-implement"), |_| Ok(HOME.to_owned())).expect("request");
     assert_eq!(request.holder, Some(Holder::vessel("convoy-a-implement")), "held for its vessel");
     assert_eq!(request.image_build.map(|build| (build.name, build.home)), Some(("image-00-amd64".into(), HOME.into())));
-    let remote = request_of(&held.spec, None, |build| Ok(format!("builder-of-{build}"))).expect("request");
+    let remote = request_of(&held, None, |build| Ok(format!("builder-of-{build}"))).expect("request");
     assert_eq!(remote.image_build.map(|build| build.home), Some("builder-of-image-00-amd64".into()), "the build is read at its builder");
-    let unknown = request_of(&held.spec, None, |build| Err(format!("{build} is demanded nowhere")));
+    let unknown = request_of(&held, None, |build| Err(format!("{build} is demanded nowhere")));
     assert!(unknown.expect_err("refused").contains("demanded nowhere"));
     // The Docker provider's recipe, read back by the provider: built, so the build is the column
     // alone, and with no credential grant or skills, which are composed at launch.
     let recipe = request.recipe.value().read::<DockerRecipe>().expect("the docker recipe");
     assert_eq!(recipe.image, DockerImage::Built);
     assert_eq!(recipe.env.keys().collect::<Vec<_>>(), ["A"], "the credential grant and the skills are not stored");
-    let mut pinned = environment_object(true);
-    pinned.spec.docker.as_mut().expect("docker").image_build_ref = None;
-    let request = request_of(&pinned.spec, None, |_| Ok(HOME.to_owned())).expect("request");
+    let mut pinned = environment_spec(true);
+    pinned.docker.as_mut().expect("docker").image_build_ref = None;
+    let request = request_of(&pinned, None, |_| Ok(HOME.to_owned())).expect("request");
     assert_eq!(request.image_build, None);
     assert_eq!(
         request.recipe.value().read::<DockerRecipe>().expect("recipe").image,
@@ -460,9 +455,9 @@ fn a_lifecycle_finishes_a_durable_failed_attempt_after_log_errors(tc: hegel::Tes
             .expect("declaration")
     };
     let mut lifecycles = LifecycleHome::new(HOME, new_home());
-    let obj = clone_object(Some(ClonePhase::Ready));
-    let of = &obj.metadata.name;
-    let launch = lifecycles.request(of, super::clones::request_of(of, &obj.spec, false, HOME), Timestamp(1)).expect("requested");
+    let spec = clone_spec();
+    let of = "clone-a";
+    let launch = lifecycles.request(of, super::clones::request_of(of, &spec, false, HOME), Timestamp(1)).expect("requested");
     let name = launch.name();
     let step = Step::Attempted(flotilla_state_machines::Outcome::Failed {
         cause: flotilla_state_machines::Cause::new(flotilla_state_machines::CauseCategory::Refused, message),

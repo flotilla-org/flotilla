@@ -143,55 +143,11 @@ impl<I> CheckoutRecord<I> {
         }
     }
 
-    /// This launch in the shape the surfaces' rows take, under the checkout's name: its spec, its
-    /// phase and path from its reading, its holder as the convoy label and its authority as the
-    /// authority label. A read view, never stored. Its integration is not in it: a reader of
-    /// integration reads [`CheckoutRecord::integration`], with the forge observation's states.
-    pub fn read_view(&self) -> crate::ResourceObject<crate::Checkout> {
-        use crate::{CheckoutPhase, CheckoutStatus, LifecycleAuthority};
-        let (phase, message) = match &self.reading {
-            LifecycleReading::Ready { .. } => (CheckoutPhase::Ready, None),
-            LifecycleReading::Released => (CheckoutPhase::Gone, None),
-            LifecycleReading::Lost { reason } => (CheckoutPhase::Gone, reason.clone()),
-            LifecycleReading::Failed { reason } => (CheckoutPhase::Failed, Some(reason.clone())),
-            LifecycleReading::GaveUp { cause } => (CheckoutPhase::Failed, Some(cause.clone())),
-            LifecycleReading::InProgress => (CheckoutPhase::Pending, self.waiting.clone()),
-            LifecycleReading::Retrying { cause, .. } | LifecycleReading::Exhausted { cause } => {
-                (CheckoutPhase::Pending, Some(cause.clone()))
-            }
-        };
-        let authority =
-            if matches!(self.spec, CheckoutSpec::Observed(_)) { LifecycleAuthority::Adopted } else { LifecycleAuthority::Managed };
-        let mut labels = std::collections::BTreeMap::from([
-            (crate::AUTHORITY_LABEL.to_string(), authority.as_label_value().to_string()),
-            (crate::REPO_KEY_LABEL.to_string(), self.spec.repo_ref().to_string()),
-        ]);
-        if let Some(CheckoutHolder::Convoy(launch)) = &self.holder {
-            labels.insert(crate::CONVOY_LABEL.to_string(), launched(launch).to_owned());
-        }
-        crate::ResourceObject {
-            metadata: crate::ObjectMeta {
-                name: self.checkout_name().to_owned(),
-                namespace: String::new(),
-                resource_version: self.name.clone(),
-                labels,
-                annotations: Default::default(),
-                owner_references: Vec::new(),
-                finalizers: Vec::new(),
-                deletion_timestamp: None,
-                creation_timestamp: self.requested_at,
-                merge: None,
-            },
-            spec: self.spec.clone(),
-            status: Some(CheckoutStatus {
-                degraded: self.degraded.clone(),
-                phase,
-                path: self.ready_path().map(str::to_owned),
-                commit: None,
-                branch_provenance: Default::default(),
-                integration: Default::default(),
-                message,
-            }),
+    /// The convoy that holds it, by the convoy's name; none for a checkout no convoy holds.
+    pub fn convoy(&self) -> Option<&str> {
+        match &self.holder {
+            Some(CheckoutHolder::Convoy(launch)) => Some(launched(launch)),
+            None => None,
         }
     }
 }

@@ -13,7 +13,7 @@ use flotilla_provisioning::engine::{
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{lifecycle_reads::LifecycleReads, Clock, HostSpec, HostStatus};
 use flotilla_schema_sqlite::stream::Service;
-use flotilla_store::{LifecycleViews, ServesKinds, TerminalViews, VesselViews};
+use flotilla_store::{ServesKinds, TerminalViews, VesselViews};
 use flotilla_store_testkit::PausedClock;
 
 use crate::{other_home_for, put_host_at_its_home, EngineFixture, OtherHome};
@@ -67,7 +67,6 @@ impl EngineReads {
         ports.owners.install(Arc::new(judged)).expect("owners installed once");
         let engine = EngineFixture::over_service(&service);
         let lifecycle = engine.reads();
-        serve(&surface, Arc::new(LifecycleViews::new(Arc::clone(&lifecycle))));
         serve(&surface, Arc::new(TerminalViews::new(namespace, Arc::clone(&lifecycle))));
         serve(&surface, Arc::new(VesselViews::new(surface.listed(), namespace, lifecycle)));
         Self { reads: surface, service, ports, engine, _dir: dir }

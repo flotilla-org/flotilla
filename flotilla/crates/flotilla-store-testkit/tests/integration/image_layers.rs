@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use flotilla_provisioning_testkit::{EngineReads, ENGINE_NAMESPACE as NS};
 use flotilla_resources::{
-    image_identity, resolve_image, EnvironmentStatus, FulfilmentGrant, FulfilmentImage, ImageCatalogue, ImageLayer, ImageLayerSource,
-    ImageLayerSpec, ImageLayerTier, ImageRequest, VesselStatus,
+    image_identity, resolve_image, FulfilmentGrant, FulfilmentImage, ImageCatalogue, ImageLayer, ImageLayerSource, ImageLayerSpec,
+    ImageLayerTier, ImageRequest, VesselStatus,
 };
 use flotilla_store::kind_ports::ApplyMeta;
 
@@ -37,14 +37,11 @@ fn previous_generation_decodes_but_new_writes_use_current_shape() {
         let grant: FulfilmentGrant = serde_json::from_value(legacy).expect("old grant");
         assert_eq!(serde_json::to_value(grant).expect("new grant"), expected);
     }
-    let environment: EnvironmentStatus =
-        serde_json::from_value(serde_json::json!({"phase":"Ready","image_digest":"sha256:old"})).expect("old environment");
     let vessel: VesselStatus =
         serde_json::from_value(serde_json::json!({"phase":"Ready","image_digest":"sha256:old"})).expect("old vessel");
-    for value in [serde_json::to_value(environment).expect("environment"), serde_json::to_value(vessel).expect("vessel")] {
-        assert_eq!(value["local_image_id"], "sha256:old");
-        assert!(value.get("image_digest").is_none());
-    }
+    let value = serde_json::to_value(vessel).expect("vessel");
+    assert_eq!(value["local_image_id"], "sha256:old");
+    assert!(value.get("image_digest").is_none());
     let image: FulfilmentImage = serde_json::from_value(serde_json::json!("old:tag")).expect("old image");
     assert_eq!(serde_json::to_value(image).expect("structured image")["image_ref"], "old:tag");
 }

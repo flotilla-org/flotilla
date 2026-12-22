@@ -236,6 +236,12 @@ impl ResourceReads {
     }
 
     pub async fn get_including_replicas(&self, namespace: &str, kind: &str, name: &str) -> Result<DynamicResourceObject, ResourceError> {
+        // A kind the resource API no longer serves (#5086) holds no record on it: a command's
+        // lookup of the record's home finds none, and the verb itself refuses the kind, naming
+        // its table, as its list and its cursor do.
+        if flotilla_store::retired_resource_kind(kind).is_some() {
+            return Err(ResourceError::NotFound { name: format!("{kind}/{namespace}/{name}") });
+        }
         self.serving.dynamic(kind)?.get_read(namespace, name).await
     }
 

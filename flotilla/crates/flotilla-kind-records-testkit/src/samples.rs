@@ -5,8 +5,7 @@ use std::collections::BTreeMap;
 
 use chrono::{TimeZone, Utc};
 use flotilla_resources::{
-    Artifact, ArtifactSpec, ArtifactStatus, DefaultBranchObservation, DefaultBranchProvenance, Environment, EnvironmentPhase,
-    EnvironmentSpec, EnvironmentStatus, HostDirectEnvironmentSpec, Repository, RepositorySpec, RepositoryStatus,
+    Artifact, ArtifactSpec, ArtifactStatus, DefaultBranchObservation, DefaultBranchProvenance, Repository, RepositorySpec, RepositoryStatus,
 };
 
 use crate::contract::Samples;
@@ -68,23 +67,5 @@ impl Samples<Repository> for Repositories {
             }],
             ..Default::default()
         })
-    }
-}
-
-/// Environments, held by the engine as their lifecycle runs and read through its views.
-pub struct Environments;
-
-impl Samples<Environment> for Environments {
-    fn sample(&self, index: usize) -> (String, EnvironmentSpec) {
-        (format!("environment-{index}"), self.edited(index))
-    }
-    fn edited(&self, index: usize) -> EnvironmentSpec {
-        EnvironmentSpec {
-            host_direct: Some(HostDirectEnvironmentSpec { host_ref: "alpha".into(), repo_default_dir: format!("/work/{index}") }),
-            ..EnvironmentSpec::default()
-        }
-    }
-    fn status(&self) -> Option<EnvironmentStatus> {
-        Some(EnvironmentStatus { phase: EnvironmentPhase::Ready, ..Default::default() })
     }
 }

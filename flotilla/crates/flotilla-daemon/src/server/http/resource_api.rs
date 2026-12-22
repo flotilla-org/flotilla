@@ -169,6 +169,11 @@ pub(in crate::server) async fn respond(method: &str, target: &str, reads: &Resou
             Err(error) => Reply::error(422, &error),
         };
     }
+    // A kind the resource API does not serve is refused before any read of it; one it no longer serves
+    // is refused naming the table that holds it (#5086).
+    if let Err(error) = flotilla_store::canonical_resource_kind(kind) {
+        return Reply::resource_error(error);
+    }
     let query = parse_query(raw_query);
     let include_replicas = query_flag(&query, &["includeReplicas", "include-replicas", "include_replicas"]);
     let replica_sources = query_flag(&query, &["replicaSources", "replica-sources", "replica_sources"]);
