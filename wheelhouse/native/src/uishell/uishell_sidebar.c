@@ -382,6 +382,7 @@ struct UIShell_SidebarState
   // What's let go of while moving glides on, slowing.
 #if WH_PRISM
   void *prism;
+  void *chart;
   R_Handle prism_image, lens_atlas;
   U32 lens_mode, world_image_mode;
   WheelhouseSpatialPose world_pose;
@@ -739,6 +740,7 @@ uishell_sidebar_release(UIShell_SidebarState *state)
   if(state != 0)
   {
 #if WH_PRISM
+    wheelhouse_chart_free(state->chart);
     if(!r_handle_match(state->lens_atlas,r_handle_zero())) { r_tex2d_release(state->lens_atlas); }
     if(state->prism)
     {

@@ -142,7 +142,18 @@ WH_SPATIAL_INPUT='110 p 910 450 0;111 m 825 475 0;112 m 715 500 0;113 r 715 500 
 
 On the local signed release, all three movement runs passed five frame imports each. Phase 1 of the pick, switch and rotate runs showed Workspaces 20, 2 and 13 respectively. The last pick was strip-wide-mode-484 at zoom 1.4333. One run per mode, frames 109–179, median frame_us minus event_wait_us was 2.67 ms Flat, 2.69 ms Wall and 2.14 ms Globe. Different visibility changes preview demand. These host intervals do not measure presentation latency.
 
-The panels preserve flat grouping internally. An edge-on panel can be hard to read and a sparse globe can hide neighbours. Deep zoom is atlas-limited. Nested 3D surfaces, inspector parity, physical gestures, live personal dashboards and other platforms remain unverified.
+For an opt-in curved Globe in the same client, use the following commands.
+The verifier runs matched flat-tangent and curved launches and keeps Wall
+as a negative control.
+
+```sh
+WH_GLOBE_MAPPING=surface python3 -B tools/prism-overview/fleet.py "$(mktemp -d)" globe --interactive
+python3 -B tools/prism-overview/verify-chart.py "$(mktemp -d)"
+```
+
+Omit the variable for the existing tangent panels. See the
+[measurements and limits](../../docs/design/overview-stack.md#curved-globe-pages).
+Both mappings preserve flat grouping internally. An edge-on panel can be hard to read and a sparse globe can hide neighbours. Deep zoom is atlas-limited. Nested 3D surfaces, inspector parity, physical gestures, live personal dashboards and other platforms remain unverified.
 
 ### Native presentation trial for #976
 
@@ -205,7 +216,7 @@ Interactive trials play six minutes of seeded status changes from the HTML desig
 
 To watch one convoy in two places, start with `--interactive --from-ms 34000` and select Convoys by host. At source time 43.2 s, sidebar-summary-835 under both feta and lab-3 returns to working. In Agent review the same event stream moves agents between status groups, then groups by host inside each status. All six views and extra documents share one source cursor. The adapter invalidates the overview only on changed status batches. It still reconstructs the input snapshot on each batch.
 
-[The book](fourth.json) stores the initial selection, the list of favourites and the profile catalogue. A user or agent can supply an entire book with `--book PATH`, or a single [additional presentation](review.json) with `--add PATH`. These two modes leave the personal book alone. In the normal interactive trial, Save copy or Update followed by a normal exit saves to ignored `local/prism/fourth-user.json`. One writer at a time. Switching views discards unsaved edits. The launcher reads data only from supplied JSON. Node runs the repository's own fourth-pass HTML generator to seed the isolated source and check the reference book. The benchmark creates 111 synthetic workspaces. None of the demo spend, revenue, host or activity values come from a live account.
+[The book](../../crates/wheelhouse-core/examples/fourth.json) stores the initial selection, the list of favourites and the profile catalogue. A user or agent can supply an entire book with `--book PATH`, or a single [additional presentation](review.json) with `--add PATH`. These two modes leave the personal book alone. In the normal interactive trial, Save copy or Update followed by a normal exit saves to ignored `local/prism/fourth-user.json`. One writer at a time. Switching views discards unsaved edits. The launcher reads data only from supplied JSON. Node runs the repository's own fourth-pass HTML generator to seed the isolated source and check the reference book. The benchmark creates 111 synthetic workspaces. None of the demo spend, revenue, host or activity values come from a live account.
 
 A presentation names the fields in nesting order. Each level picks the profile that arranges its siblings. The top level references the groups table and deeper levels and the final items use the members table. Empty kinds includes all kinds. Binnacle handles ordered fields, several hosts per subject, missing project and convoy values, spend buckets, kind filtering, narrowed membership and group aggregates. An item with two hosts has two placements referring to the same workspace.
 

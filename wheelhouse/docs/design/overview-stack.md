@@ -1819,7 +1819,7 @@ Combined trial `6e91573`, reassembly `f656d1f`. This experiment stays on the hos
 
 The same projected demand drives preview requests and workspace builds. The current workspace stays live. Allow for filtering at atlas edges and keep the existing two-step grace period. Cull only outside the viewport or when a single closer opaque convex patch covers all corners. Limit the search to 32 blockers. Keep ties, visible slivers and uncertain multi-panel occlusions. A preliminary unbounded run regressed one timing window. These numbers establish less work on this fixture, with no general frame-rate claim.
 
-Recheck a saved pair with `python3 wheelhouse/tools/prism-overview/verify-preview-demand.py RUN_DIRECTORY --audit`. Real terminal freshness, grant loss and curved surfaces remain separate checks. The current Globe uses tangent panels.
+Recheck a saved pair with `python3 wheelhouse/tools/prism-overview/verify-preview-demand.py RUN_DIRECTORY --audit`. Real terminal freshness, grant loss and curved surfaces remain separate checks. That baseline uses tangent panels. See [curved pages](#curved-globe-pages) for the later opt-in mapping.
 
 ### Check requests against picking
 
@@ -1832,6 +1832,55 @@ Signed host `9d754c2aec67` produced 4,753 Wall and 3,944 Globe tile frames per p
 From Wheelhouse run `python3 -B tools/prism-overview/verify-preview-demand.py NEW_DIRECTORY --overlap`. This signed fleet replay replaces two panel poses during frames 90–179 and 390–449. It keeps the normal renderer, workspace atlas, projection consumers, picking and demand code. The first pose puts panel 1 partly in front of panel 0. The second places panel 0 entirely over panel 1, so the rear panel submits last. A third run removes the fully hidden panel. The poses are synthetic. Neither ordinary lens produced this overlap on its own.
 
 Signed host `352f26926c45` replayed both lenses with all previews, filtered previews and the removal control. At frame 179 each lens kept all three partially covered rear tiles and dropped eight fully covered requests (19 → 11). At frame 449 all five rear requests dropped (19 → 14). Per lens the picker recorded 270 partly covered tile frames and 1,020 fully sampled as covered and culled. The 16 reference and filtered capture pairs matched byte for byte, as did both fully covered versus absent captures. With the fixture off, all 32 ordinary phase captures matched host `9d754c2aec67`. The checker rejected an ordinary trace lacking overlap. These results cover a single opaque occluder. Keep joint occlusion, depth ties and uncertain edges conservative. Do not infer a timing gain from instrumented picks.
+
+## Curved Globe pages
+
+The optional signed macOS application accepts `WH_GLOBE_MAPPING=surface`.
+Unset keeps the previous tangent mapping. Wall stays unchanged.
+[Build and replay](../../tools/prism-overview/README.md) with the fleet and
+Prism enabled. Run `python3 -B tools/prism-overview/verify-chart.py OUT`
+from wheelhouse, using a fresh directory. Use `--audit` to reread results.
+
+The [chart](../../tools/prism-overview/src/surface/chart.rs) accepts any
+page-to-clip map using positive perspective depth. It samples a grid,
+retains front-facing triangles and packs one indexed batch with the
+existing atlas UVs. Globe normalizes the tangent coordinates onto the
+unit sphere. The signed client still uses Wheelhouse's native Geo3D
+pass and its depth-tested graticule. The page contains the complete
+nested layout. The projection deforms every descendant together. No new
+grouping, profile dialect, GPU device or per-tile scene is involved.
+Picking recovers page coordinates with perspective-correct interpolation.
+Placement and preview demand intersect the source rectangle with the
+same triangles. Navigation additionally checks frontmost ownership.
+
+Signed baseline `26843ce53113` and candidate `ab8192f2501b` used 32
+generated workspaces. Every Wall capture matched across builds. Globe
+changed in phases 1, 4, 5 and 7. For each mapping all eight filtered
+captures matched full preview demand. The curved replay checked 5,105
+tile frames with 25 probes each including 1,127 clipped but reachable
+cases. It opened item 8020051496654679493 by keyboard. With the README
+rotate inputs both mappings clicked item 4401390151288563727 at zoom
+1.4333. The first attempt requested all 14 previews at frame 135.
+Clamping projected bounds and rejecting empty intersections brought that
+to 9. A test keeps a sliver live just across the viewport edge.
+
+One additional pair on the candidate, without probes, gave these
+`build_us` values. The replay includes waits and screenshots. Different
+visible sets and single trials prevent a performance conclusion.
+
+| Frames inclusive | Tangent median / p95 µs | Surface median / p95 µs |
+|---|---|---|
+| 135–174 | 9633 / 11648 | 9544 / 11335 |
+| 390–439 | 9771 / 12611 | 9480.5 / 12376 |
+| 475–549 | 9775 / 11304 | 9657 / 11665 |
+
+The current experiment rebuilds geometry and uploads two stream buffers
+per visible draw. The CPU vectors are reused per window. Cache unchanged
+poses before making this a default. The atlas still caps text resolution.
+The sampled surface can facet at the silhouette. Overlap of two nonplanar
+sheets has a Rust fixture only. Demand stays conservative where another
+page covers a triangle. Independent local camera frames, nested 3D content,
+touch hardware and a shared Prism world draw pass remain open.
 
 ## Following saves in an idle window
 

@@ -26,6 +26,8 @@ struct UIShell_Overview
   WheelhousePanel *panels;
   U8 *panel_previews;
   WheelhouseProjection projection;
+  WheelhouseChartMesh chart_mesh;
+  void *chart;
   U32 panel_mode;
   B32 panel_nested;
   F32 panel_aspect, panel_yaw, panel_pitch, panel_zoom;

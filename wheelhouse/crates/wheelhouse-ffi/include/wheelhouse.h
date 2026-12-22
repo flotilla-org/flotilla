@@ -2125,6 +2125,15 @@ typedef struct {
   float sphere[16];
 } WheelhouseProjection;
 
+#if defined(WH_PRISM)
+typedef struct {
+  const float *vertices;
+  size_t vertex_count;
+  const uint32_t *indices;
+  size_t index_count;
+} WheelhouseChartMesh;
+#endif
+
 // Native label budget and identity. Scene records remain in Rust.
 typedef struct {
   size_t tile_count;
@@ -4083,6 +4092,35 @@ uint32_t wheelhouse_panel_targets(const WheelhouseOverviewFrame *frame,
                                   const WheelhouseProjection *projection,
                                   const WheelhousePanel *panels,
                                   WheelhouseOverviewRect *output,
+                                  size_t capacity);
+#endif
+
+#if defined(WH_PRISM)
+void wheelhouse_chart_free(void *chart);
+#endif
+
+#if defined(WH_PRISM)
+uint32_t wheelhouse_chart_prepare(void **slot,
+                                  const WheelhouseOverviewFrame *frame,
+                                  const WheelhouseProjection *projection,
+                                  WheelhousePanel *panels,
+                                  WheelhouseChartMesh *mesh);
+#endif
+
+#if defined(WH_PRISM)
+size_t wheelhouse_chart_pick(const void *chart, float x, float y, float *out);
+#endif
+
+#if defined(WH_PRISM)
+uint32_t wheelhouse_chart_project(const void *chart, size_t index, float x, float y, float *out);
+#endif
+
+#if defined(WH_PRISM)
+uint32_t wheelhouse_chart_regions(const void *chart,
+                                  const WheelhouseOverviewFrame *frame,
+                                  const WheelhouseProjection *projection,
+                                  uint8_t *flags,
+                                  WheelhouseOverviewRect *targets,
                                   size_t capacity);
 #endif
 

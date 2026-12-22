@@ -139,7 +139,7 @@ start a remote process or grant terminal access.
   hidden selection. [Clipping on Wall and Globe](overview-stack.md#repeated-workspaces-and-clipping)
   clears keyboard focus until a fresh direction. [Signed picks](overview-stack.md#check-requests-against-picking) confirm
   demand on partially visible tiles. [Synthetic poses](overview-stack.md#opaque-panel-occlusion)
-  cover a single opaque blocker in both draw orders. Recheck with curved surfaces.
+  cover a single opaque blocker in both draw orders. [Curved Globe pages](overview-stack.md#curved-globe-pages) passed native motion and clipping checks. Recheck deliberately overlapping curved pages and independent local cameras.
 * **Index, Bubbles, Cost vs revenue, Scatter and Islands.** Check repeated
   occurrences, descent, Up, collapsed branches and removal. The
   [signed resize replay](overview-stack.md#holding-one-label-through-resize)
