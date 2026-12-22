@@ -1,0 +1,322 @@
+//! The state in SQLite: today's kind tables, in a file of their own, through [`Store`].
+//!
+//! The store is opened at a home no log has ([`STATE_HOME`]), so every log is another home to it
+//! and moves only by [`Write::apply`](crate::Write::apply) and snapshot restores, as replication
+//! moves a replica today. Beside the store's tables one table of its own, `engine_state`, holds each
+//! log's position and what its last snapshot held that this build does not declare, written in the
+//! same transactions.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use flotilla_schema::{
+    engine::{DocumentSource, EngineState, Entry, SnapshotPart, StateError, StateRecord, Why},
+    ChangeHeader, Hash, Identity, KindCode, KindRegistry,
+};
+use rusqlite::{params, Connection, OptionalExtension};
+
+use super::codec::{row_documents, Codec, Extras, Held};
+use crate::{
+    store::{Read, Snapshot, Store, Write},
+    StoreError, MAX_PAGE,
+};
+
+/// The home the state's store is opened at: no log is named so.
+pub const STATE_HOME: &str = "engine-state";
+
+const STATE_DDL: &str = "CREATE TABLE IF NOT EXISTS engine_state (
+  log TEXT PRIMARY KEY CHECK (length(log) > 0),
+  position INTEGER NOT NULL CHECK (position >= 0),
+  extras BLOB
+) STRICT;";
+const STATE_GET: &str = "SELECT position, extras FROM engine_state WHERE log = ?1";
+const STATE_PUT: &str = "INSERT INTO engine_state (log, position, extras) VALUES (?1, ?2, ?3) \
+     ON CONFLICT (log) DO UPDATE SET position = excluded.position, extras = excluded.extras";
+const STATE_POSITION: &str = "UPDATE engine_state SET position = ?2 WHERE log = ?1";
+const STATE_LOGS: &str = "SELECT log FROM engine_state ORDER BY log";
+
+/// The engine's state in today's kind tables.
+pub struct SqliteState {
+    store: Store,
+    codec: Codec,
+}
+
+fn storage(error: impl std::fmt::Display) -> StateError {
+    StateError::storage(error)
+}
+
+fn decode_extras(bytes: Option<Vec<u8>>) -> Result<Extras, StateError> {
+    match bytes {
+        None => Ok(Extras::default()),
+        Some(bytes) => flotilla_cbor::from_slice(&bytes, &flotilla_schema::engine::snapshot::SNAPSHOT_LIMITS).map_err(storage),
+    }
+}
+
+fn encode_extras(extras: &Extras) -> Result<Option<Vec<u8>>, StateError> {
+    if extras == &Extras::default() {
+        return Ok(None);
+    }
+    flotilla_cbor::to_vec(extras, &flotilla_schema::engine::snapshot::SNAPSHOT_LIMITS).map(Some).map_err(storage)
+}
+
+fn read_state(conn: &Connection, log: &str) -> Result<Option<(u64, Extras)>, StateError> {
+    let row: Option<(i64, Option<Vec<u8>>)> = conn
+        .prepare_cached(STATE_GET)
+        .map_err(storage)?
+        .query_row([log], |row| Ok((row.get(0)?, row.get(1)?)))
+        .optional()
+        .map_err(storage)?;
+    row.map(|(position, extras)| Ok((u64::try_from(position).unwrap_or(0), decode_extras(extras)?))).transpose()
+}
+
+fn position_sql(position: u64) -> Result<i64, StateError> {
+    i64::try_from(position).map_err(|_| storage(format!("position {position} is out of range")))
+}
+
+impl SqliteState {
+    /// Opens the state on `conn`, creating the store's tables and its own.
+    pub fn open(conn: Connection, kinds: KindRegistry) -> Result<SqliteState, StateError> {
+        conn.execute_batch(STATE_DDL).map_err(storage)?;
+        let codec = Codec::new(&kinds);
+        let store = Store::open(conn, STATE_HOME, kinds).map_err(storage)?;
+        Ok(SqliteState { store, codec })
+    }
+
+    /// The store underneath, for SQL reads of the kind tables.
+    pub fn store(&mut self) -> &mut Store {
+        &mut self.store
+    }
+
+    fn held(read: &mut Read<'_>, kind: KindCode, id: crate::ResourceId, extras: &Extras) -> Result<Option<Held>, StoreError> {
+        let Some(snapshot) = read.load_snapshot(id)? else { return Ok(None) };
+        let created = read.created(id)?;
+        let why = read.last_change(id)?.as_ref().map(Why::from);
+        let mut rows = snapshot.rows;
+        rows.objects.clear();
+        let record = StateRecord { kind, name: snapshot.name.clone(), position: snapshot.version, created, why, rows, unread: false };
+        Ok(Some(Held { record, marked: snapshot.unread, extras: extras.of(kind, &snapshot.name) }))
+    }
+
+    /// Every record of `kind` in `log` as held, and the deleted ones.
+    fn kind_state(&mut self, log: &str, kind: KindCode) -> Result<(Vec<Held>, BTreeMap<String, u64>), StateError> {
+        let mut read = self.store.read().map_err(storage)?;
+        let extras = read_state(read.transaction(), log)?.map(|(_, extras)| extras).unwrap_or_default();
+        let mut records = Vec::new();
+        let mut deleted = BTreeMap::new();
+        let mut after = None;
+        loop {
+            let ids = read.identity_page(log, kind, after, MAX_PAGE).map_err(storage)?;
+            let Some(last) = ids.last().copied() else { break };
+            for id in ids {
+                match SqliteState::held(&mut read, kind, id, &extras).map_err(storage)? {
+                    Some(held) => records.push(held),
+                    None => {
+                        if let Some((identity, seq)) = read.identity(id).map_err(storage)? {
+                            if seq > 0 {
+                                deleted.insert(identity.name, seq);
+                            }
+                        }
+                    }
+                }
+            }
+            after = Some(last);
+        }
+        records.sort_by(|left, right| left.record.name.cmp(&right.record.name));
+        Ok((records, deleted))
+    }
+
+    fn apply_in(write: &mut Write<'_>, entry: &Entry, change: Option<&ChangeHeader>) -> Result<(), StoreError> {
+        match entry {
+            Entry::Change(change) => write.record_change(change),
+            Entry::Event(event) => {
+                if let Some(change) = change {
+                    write.record_change(change)?;
+                }
+                write.apply(event).map(|_| ())
+            }
+        }
+    }
+}
+
+impl EngineState for SqliteState {
+    fn needs_documents(&self) -> bool {
+        true
+    }
+
+    fn apply(&mut self, entry: &Entry, change: Option<&ChangeHeader>) -> Result<(), StateError> {
+        let log = entry.log();
+        let position = entry.position();
+        let refuse = |reason: String| StateError::Refused { log: log.to_owned(), position, reason };
+        if let (Entry::Event(event), Some(change)) = (entry, change) {
+            if change.home != event.home || change.seq != event.change {
+                return Err(refuse(format!("the event's change is {}, not {}@{}", event.change, change.seq, change.home)));
+            }
+        }
+        let mut write = self.store.write().map_err(storage)?;
+        let current = read_state(write.transaction(), log)?;
+        let held = current.as_ref().map_or(0, |(position, _)| *position);
+        if position <= held {
+            return Err(refuse(format!("the state already holds the log through {held}")));
+        }
+        SqliteState::apply_in(&mut write, entry, change).map_err(|error| refuse(error.to_string()))?;
+        match current {
+            Some(_) => write.transaction().prepare_cached(STATE_POSITION).map_err(storage)?.execute(params![log, position_sql(position)?]),
+            None => write.transaction().prepare_cached(STATE_PUT).map_err(storage)?.execute(params![
+                log,
+                position_sql(position)?,
+                None::<Vec<u8>>
+            ]),
+        }
+        .map_err(storage)?;
+        write.commit().map_err(storage)
+    }
+
+    fn position(&mut self, log: &str) -> Result<u64, StateError> {
+        let read = self.store.read().map_err(storage)?;
+        Ok(read_state(read.transaction(), log)?.map_or(0, |(position, _)| position))
+    }
+
+    fn logs(&mut self) -> Result<Vec<String>, StateError> {
+        let read = self.store.read().map_err(storage)?;
+        let mut statement = read.transaction().prepare_cached(STATE_LOGS).map_err(storage)?;
+        let logs = statement.query_map([], |row| row.get(0)).map_err(storage)?.collect::<Result<_, _>>().map_err(storage);
+        logs
+    }
+
+    fn record(&mut self, log: &str, kind: KindCode, name: &str) -> Result<Option<StateRecord>, StateError> {
+        let closed = self.codec.closed(kind);
+        let mut read = self.store.read().map_err(storage)?;
+        let extras = read_state(read.transaction(), log)?.map(|(_, extras)| extras).unwrap_or_default();
+        let Some(id) = read.resolve(kind, name, log).map_err(storage)? else { return Ok(None) };
+        Ok(SqliteState::held(&mut read, kind, id, &extras).map_err(storage)?.map(|held| held.seen(closed)))
+    }
+
+    fn records(&mut self, log: &str, kind: KindCode) -> Result<Vec<StateRecord>, StateError> {
+        let closed = self.codec.closed(kind);
+        Ok(self.kind_state(log, kind)?.0.into_iter().map(|held| held.seen(closed)).collect())
+    }
+
+    fn deleted(&mut self, log: &str, kind: KindCode) -> Result<Vec<(String, u64)>, StateError> {
+        Ok(self.kind_state(log, kind)?.1.into_iter().collect())
+    }
+
+    fn snapshot(&mut self, log: &str) -> Result<Vec<SnapshotPart>, StateError> {
+        let extras = {
+            let read = self.store.read().map_err(storage)?;
+            read_state(read.transaction(), log)?.map(|(_, extras)| extras).unwrap_or_default()
+        };
+        let mut parts = Vec::new();
+        let kinds: Vec<KindCode> = self.codec.kinds().collect();
+        for kind in kinds {
+            let (records, deleted) = self.kind_state(log, kind)?;
+            if records.is_empty() && deleted.is_empty() {
+                continue;
+            }
+            parts.push(self.codec.write(kind, &records, &deleted)?);
+        }
+        parts.extend(extras.unknown_parts());
+        parts.sort_by(|left, right| left.kind.cmp(&right.kind));
+        Ok(parts)
+    }
+
+    fn restore(&mut self, log: &str, position: u64, parts: &[SnapshotPart], documents: &dyn DocumentSource) -> Result<(), StateError> {
+        // Every part is read before anything is written: one that cannot be read leaves the state.
+        let mut extras = Extras::default();
+        let mut kinds = BTreeMap::new();
+        for part in parts {
+            let duplicate =
+                || StateError::Snapshot { log: log.to_owned(), kind: part.kind.clone(), reason: "a second part of the kind".into() };
+            match self.codec.knows(&part.kind) {
+                Some(kind) => {
+                    if kinds.insert(kind, self.codec.read(log, kind, part)?).is_some() {
+                        return Err(duplicate());
+                    }
+                }
+                None => {
+                    if extras.parts.insert(part.kind.clone(), flotilla_cbor::Bytes(part.body.clone())).is_some() {
+                        return Err(duplicate());
+                    }
+                }
+            }
+        }
+        let mut named = BTreeSet::new();
+        for read in kinds.values() {
+            for held in read.records.values() {
+                row_documents(&held.record.rows, &mut named);
+            }
+        }
+        let wanted: Vec<Hash> = named.into_iter().collect();
+        let held_documents = documents.documents(&wanted).map_err(storage)?;
+        if let Some(missing) = wanted.iter().find(|hash| !held_documents.contains_key(hash)) {
+            return Err(StateError::Snapshot {
+                log: log.to_owned(),
+                kind: String::new(),
+                reason: format!("document {missing:?} is not held"),
+            });
+        }
+        let mut write = self.store.write().map_err(storage)?;
+        write.reset_replica(log).map_err(storage)?;
+        for (kind, read) in kinds {
+            for (name, held) in read.records {
+                let mut rows = held.record.rows;
+                let hashes = {
+                    let mut hashes = BTreeSet::new();
+                    row_documents(&rows, &mut hashes);
+                    hashes
+                };
+                rows.objects = hashes.into_iter().filter_map(|hash| held_documents.get(&hash).map(|bytes| (hash, bytes.clone()))).collect();
+                let cause = held.record.why.map(|why| ChangeHeader {
+                    home: log.to_owned(),
+                    seq: held.record.position,
+                    writer: why.writer,
+                    at: why.at,
+                    items: why.items,
+                });
+                let snapshot = Snapshot {
+                    kind,
+                    name: name.clone(),
+                    home: log.to_owned(),
+                    version: held.record.position,
+                    rows,
+                    cause,
+                    created_at: held.record.created,
+                    entries: Vec::new(),
+                    unread: held.marked,
+                    tables: Vec::new(),
+                };
+                write.restore(&snapshot).map_err(|error| StateError::Snapshot {
+                    log: log.to_owned(),
+                    kind: kind.to_string(),
+                    reason: format!("{name}: {error}"),
+                })?;
+                extras.set(kind, &name, held.extras);
+            }
+            for (name, seq) in read.deleted {
+                write.restore_identity(&Identity { kind, name, home: log.to_owned() }, seq).map_err(storage)?;
+            }
+        }
+        write.finish_snapshot(log, position).map_err(storage)?;
+        write
+            .transaction()
+            .prepare_cached(STATE_PUT)
+            .map_err(storage)?
+            .execute(params![log, position_sql(position)?, encode_extras(&extras)?])
+            .map_err(storage)?;
+        write.commit().map_err(storage)
+    }
+
+    fn documents(&mut self, log: &str) -> Result<BTreeSet<Hash>, StateError> {
+        let mut named = BTreeSet::new();
+        let extras = {
+            let read = self.store.read().map_err(storage)?;
+            read_state(read.transaction(), log)?.map(|(_, extras)| extras).unwrap_or_default()
+        };
+        extras.documents(&mut named);
+        let kinds: Vec<KindCode> = self.codec.kinds().collect();
+        for kind in kinds {
+            for held in self.kind_state(log, kind)?.0 {
+                row_documents(&held.record.rows, &mut named);
+            }
+        }
+        Ok(named)
+    }
+}

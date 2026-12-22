@@ -53,6 +53,11 @@ mod shared;
 mod sql;
 mod store;
 
+mod engine_state;
+pub use engine_state::{MemoryState, SqliteState, STATE_HOME};
+mod entry_log;
+pub use entry_log::{LogOptions, LogReading, LogStats, SqliteLog, WriterHold, ENGINE_LOG_DDL, ENGINE_LOG_FORMAT, ENGINE_LOG_STATEMENTS};
+
 pub mod stream;
 
 pub use audit::{audit_domains, stored_last_sequence};

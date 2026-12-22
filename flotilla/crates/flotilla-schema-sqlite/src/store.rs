@@ -603,6 +603,11 @@ pub struct Read<'s> {
 }
 
 impl Read<'_> {
+    /// The read's transaction, for a backend that keeps rows of its own beside the store's.
+    pub(crate) fn transaction(&self) -> &Connection {
+        &self.tx
+    }
+
     /// The home this store writes as.
     pub fn home(&self) -> &str {
         &self.runtime.home
@@ -938,6 +943,12 @@ pub struct Write<'s> {
 }
 
 impl Write<'_> {
+    /// The write's transaction, for a backend that keeps rows of its own beside the store's in the
+    /// same commit.
+    pub(crate) fn transaction(&self) -> &Connection {
+        &self.tx
+    }
+
     /// Advances only a completely applied prefix; regression and progress ahead of rows fail.
     pub fn advance_watermark(&mut self, home: &str, mark: crate::stream::Watermark) -> Result<(), StoreError> {
         self.guarded(|ctx| {
