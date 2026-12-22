@@ -36,6 +36,7 @@ mod reconciled_remote_turn;
 mod session_logs;
 mod standing_rolls;
 mod standing_two_homes;
+mod start_preview;
 mod started_convoys;
 mod test_daemon;
 #[path = "../../../../tests/support/integration_modules.rs"]

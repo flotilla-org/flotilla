@@ -5695,6 +5695,9 @@ impl InProcessDaemon {
                 let command = self.with_starter(command, caller.as_ref()).await;
                 return boxed_action!(admission.execute_action_convoy_start(id, &command, &dispatching_principal_ref));
             }
+            CommandAction::ConvoyPreview { .. } => {
+                return boxed_action!(admission.execute_action_convoy_preview(id, &command, &dispatching_principal_ref))
+            }
             CommandAction::ConvoyRebind { .. } => return boxed_action!(admission.execute_action_convoy_rebind(id, &command)),
             CommandAction::ConvoyCreate { .. } => {
                 return boxed_action!(admission.execute_action_convoy_create(id, &command, &dispatching_principal_ref))

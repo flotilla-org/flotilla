@@ -68,6 +68,56 @@ fn shapes_on(shapes: &[String], surface: DispatchSurface) -> Option<Vec<String>>
     (!kept.is_empty()).then_some(kept)
 }
 
+/// How a draw settles each choice: at random by weight, or, where nothing may be drawn, on the
+/// heaviest option, the first of equals.
+#[derive(Clone, Copy)]
+pub enum Pick<'a> {
+    Random(&'a dyn RandomSource),
+    Likeliest,
+}
+
+impl Pick<'_> {
+    fn index(self, weights: &[f64]) -> usize {
+        match self {
+            Pick::Random(random) => pick(weights, random),
+            Pick::Likeliest => {
+                weights.iter().enumerate().fold(0, |best, (index, weight)| if *weight > weights[best] { index } else { best })
+            }
+        }
+    }
+}
+
+/// Whether the weights name `model`: a family, or one of a harness's names for one.
+pub fn known_model(weights: &DispatchWeightsSpec, model: &str) -> bool {
+    weights.harnesses.values().any(|harness| {
+        harness.models.contains_key(model) || harness.models.values().any(|names| names.weighted().iter().any(|(name, _)| *name == model))
+    })
+}
+
+/// Why `harness` cannot run what else a request chose: a model the weights say it does not run,
+/// or a surface none of its shapes runs in. None when they fit, and when the weights do not name
+/// the harness or the model: what is not known is not a clash.
+pub fn clash(
+    weights: &DispatchWeightsSpec,
+    harness: &str,
+    model: Option<&str>,
+    surface: Option<DispatchSurface>,
+    shapes_of: ShapesOf<'_>,
+) -> Option<String> {
+    let weighted = weights.harnesses.get(harness)?;
+    if let Some(model) = model.filter(|model| known_model(weights, model)) {
+        let runs =
+            weighted.runs(model).is_some() || weighted.models.values().any(|names| names.weighted().iter().any(|(name, _)| *name == model));
+        if !runs {
+            return Some(format!("{harness} does not run {model}"));
+        }
+    }
+    let surface = surface?;
+    shapes_on(&shapes_of(harness), surface)
+        .is_none()
+        .then(|| format!("{harness} has no shape that runs in the {} surface", surface.as_str()))
+}
+
 /// Draws one index of `weights` with probability proportional to its weight. `weights` sum to
 /// more than zero.
 pub(crate) fn pick(weights: &[f64], random: &dyn RandomSource) -> usize {
@@ -86,7 +136,8 @@ pub(crate) fn pick(weights: &[f64], random: &dyn RandomSource) -> usize {
 
 /// Draws `capability`'s family, harness and version from `weights`. `Err` names why nothing can
 /// be drawn, with each reason a harness or family was dropped and the earliest account reset; the
-/// working says the same.
+/// working says the same. Under [`Pick::Likeliest`] nothing is drawn: the working holds the odds
+/// and no `drawn`, and the choice returned is the likeliest.
 #[allow(clippy::too_many_arguments)]
 pub fn draw(
     weights: &DispatchWeightsSpec,
@@ -96,7 +147,7 @@ pub fn draw(
     pins: &Pins,
     shapes_of: ShapesOf<'_>,
     accounts: AccountsOf<'_>,
-    random: &dyn RandomSource,
+    pick: Pick<'_>,
 ) -> (Working, Result<Drawn, String>) {
     let mut working = Working {
         capability: capability.to_owned(),
@@ -117,6 +168,7 @@ pub fn draw(
         dropped_models: Vec::new(),
         models: BTreeMap::new(),
         harnesses: BTreeMap::new(),
+        harness_odds: BTreeMap::new(),
         versions: BTreeMap::new(),
         drawn: None,
     };
@@ -210,7 +262,15 @@ pub fn draw(
     }
     let total: f64 = models.iter().map(|(_, weight)| weight).sum();
     working.models = models.iter().map(|(model, weight)| ((*model).to_owned(), weight / total)).collect();
-    let model = models[pick(&models.iter().map(|(_, weight)| *weight).collect::<Vec<_>>(), random)].0;
+    for (family, chance) in working.models.iter().filter(|_| matches!(pick, Pick::Likeliest)) {
+        let running: Vec<(&str, f64)> =
+            harnesses.iter().filter(|(name, _)| !offered(name, family).is_empty()).map(|(name, (weight, _))| (*name, *weight)).collect();
+        let running_total: f64 = running.iter().map(|(_, weight)| weight).sum();
+        for (name, weight) in running {
+            *working.harness_odds.entry(name.to_owned()).or_default() += chance * weight / running_total;
+        }
+    }
+    let model = models[pick.index(&models.iter().map(|(_, weight)| *weight).collect::<Vec<_>>())].0;
 
     // 4. A harness that runs the family, by weight.
     let running: Vec<(&str, f64, &Vec<String>)> = harnesses
@@ -220,7 +280,7 @@ pub fn draw(
         .collect();
     let harness_total: f64 = running.iter().map(|(_, weight, _)| weight).sum();
     working.harnesses = running.iter().map(|(name, weight, _)| ((*name).to_owned(), weight / harness_total)).collect();
-    let (harness, harness_weight, shapes) = running[pick(&running.iter().map(|(_, weight, _)| *weight).collect::<Vec<_>>(), random)];
+    let (harness, harness_weight, shapes) = running[pick.index(&running.iter().map(|(_, weight, _)| *weight).collect::<Vec<_>>())];
 
     // 5. The version: one of the harness's names for the family, by weight. A family with one
     // name draws nothing, so a document of the #4783 shape draws exactly as it did.
@@ -229,7 +289,7 @@ pub fn draw(
     working.versions = names.iter().map(|(name, weight)| (name.clone(), weight / version_total)).collect();
     let chosen = match names.len() {
         1 => 0,
-        _ => pick(&names.iter().map(|(_, weight)| *weight).collect::<Vec<_>>(), random),
+        _ => pick.index(&names.iter().map(|(_, weight)| *weight).collect::<Vec<_>>()),
     };
     let (spelling, version_weight) = names[chosen].clone();
     let drawn = Drawn {
@@ -242,7 +302,9 @@ pub fn draw(
         harness_p: harness_weight / harness_total,
         version_p: version_weight / version_total,
     };
-    working.drawn = Some(drawn.clone());
+    if let Pick::Random(_) = pick {
+        working.drawn = Some(drawn.clone());
+    }
     (working, Ok(drawn))
 }
 
@@ -304,7 +366,8 @@ mod tests {
         let shapes = |_: &str| vec![TUI_SHAPE.to_owned()];
         for capability in ["code", "review", "governor"] {
             let random = Scripted { answers: Mutex::new(vec![7, 3]), asked: Mutex::new(0) };
-            let (_, drawn) = draw(&weights, capability, &[], DispatchSurface::Cli, &Pins::default(), &shapes, &BTreeMap::new(), &random);
+            let (_, drawn) =
+                draw(&weights, capability, &[], DispatchSurface::Cli, &Pins::default(), &shapes, &BTreeMap::new(), Pick::Random(&random));
             let drawn = drawn.expect("drawn");
             assert_eq!((*random.asked.lock().unwrap(), drawn.version_p), (2, 1.0), "{capability}");
         }

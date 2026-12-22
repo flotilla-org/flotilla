@@ -152,8 +152,9 @@ flotilla convoy start --project flotilla --issue 1234 \
     --agent claude-code:sonnet --agent review=codex --no-attach
 ```
 
-The flag is `--agent [capability=]adapter[:segment]...` and is repeatable, once
-per capability. Each segment after the harness is one its connector declares,
+The flag is `--agent [capability=]adapter[:segment]...`, or
+`--agent [capability=]:model` for a model alone, and is repeatable, once per
+capability. Each segment after the harness is one its connector declares,
 recognised by its value: a model, or a session shape. `claude-code` runs `tui`
 (the default) or `sdk`, and `codex` runs `tui` or `app-server`; so
 `claude-code:opus:sdk` and `claude-code:sdk:opus` choose the same thing, and a
@@ -179,11 +180,14 @@ Semantics worth knowing:
   carried alongside it. Placement validation, the vessel reconciler, and
   terminal launch all read the same effective requirement from the snapshot's
   selector; the template itself stays capability-only.
-- An adapter override does not inherit a drawn model. The built-in weights
-  pair `review` with `claude-code` on `opus`, but
-  `--agent review=codex` launches codex with no model, because a model name
-  only means something against the harness it was chosen for. Name the model
-  explicitly when you want one.
+- An override narrows the draw rather than replacing it. A harness alone is
+  drawn a model among the families it runs, `--agent :claude-fable` draws the
+  harness among those that run that family, and `--surface` narrows the same
+  draw. A harness the dispatch weights do not name keeps whatever model the
+  override gives, or none.
+- A harness and a model that clash refuse the start, naming both:
+  "role `worker`: codex does not run claude-opus". So do a harness and a
+  surface it has no shape for.
 - Placement admission checks the *effective* adapter. Dispatching to a host
   that does not have it is refused, and the refusal names the adapter:
   "workflow requires agent adapter `claude-code`, which is not available in
@@ -191,6 +195,10 @@ Semantics worth knowing:
 - Overriding a capability that no agent crew in the workflow selects is
   refused, and the refusal lists the capabilities the workflow does carry.
 - Adapter and model tokens are restricted to alphanumerics, `.`, `_`, and `-`.
+
+`flotilla convoy preview` takes the same flags and prints what the start would
+use, where each value comes from and what it would refuse, without starting
+anything; a draw is shown as its odds.
 
 Reach for it when coding work should run on a different harness than the
 default — most often when one subscription's weekly budget is spent and the

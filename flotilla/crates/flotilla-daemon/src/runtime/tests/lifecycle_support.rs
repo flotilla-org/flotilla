@@ -132,7 +132,7 @@ pub(super) async fn run_stage4a_flow_reaches_running_and_completes_convoy(
         NAMESPACE,
         ControllerSupervision::default(),
         RuntimeHealth::default(),
-        None,
+        Vec::new(),
     );
     // The convoys' change request demand, as the runtime keeps it beside its controllers.
     let observation_daemon = Arc::clone(&daemon);
