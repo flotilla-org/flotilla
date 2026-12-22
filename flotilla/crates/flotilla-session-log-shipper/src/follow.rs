@@ -40,6 +40,9 @@ pub trait VesselFiles: Send + Sync {
     /// The entries of the directory at `path`, or none while nothing is there.
     async fn list(&self, path: &Path) -> io::Result<Option<Vec<Listed>>>;
     async fn follow(&self, path: &Path, offset: u64) -> io::Result<Followed>;
+    /// The file at `path` whole, or none while nothing is there; an error where it is larger than
+    /// `limit` bytes.
+    async fn read(&self, path: &Path, limit: u64) -> io::Result<Option<Vec<u8>>>;
 }
 
 /// One thread's transcript under a harness home in a vessel. The declared trees are listed on
