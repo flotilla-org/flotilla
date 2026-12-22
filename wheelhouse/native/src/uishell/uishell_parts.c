@@ -46,7 +46,7 @@ internal Vec4F32
 uishell_look_ground_from_background(Vec4F32 background, Vec4F32 text)
 {
   F32 l = uishell_look_luminance(background);
-  Vec4F32 black = {0, 0, 0, 1};
+  Vec4F32 black = v4f32(0, 0, 0, 1);
   return l < 0.004f ? uishell_look_mix_seen(background, text, 0.1f) :
     uishell_look_mix_seen(background, black, l < 0.2f ? 0.35f : 0.07f);
 }

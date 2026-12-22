@@ -277,7 +277,8 @@ uishell_look_diagnostics(RD_WindowState *ws)
   UIShell_RegsScope(.window = ws->cfg_id)
   {
     UIShell_LookDiagPanel lone = uishell_look_diag_panel(scratch, ws, owner, left, content);
-    PartsCheck(MemoryMatchStruct(&lone.rect, &((Rng2F32){.p1 = {1000, 480}})) && uishell_parts_diag_same_color(lone.corner, content),
+    Rng2F32 area = r2f32p(0, 0, 1000, 480);
+    PartsCheck(MemoryMatchStruct(&lone.rect, &area) && uishell_parts_diag_same_color(lone.corner, content),
                "Cards: a panel alone fills its area to the corners");
 
     RD_PanelAddress right = rd_fixture_split(left, Dir2_Right);
