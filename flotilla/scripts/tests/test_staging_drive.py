@@ -104,6 +104,11 @@ class HoldingAndResuming(Rehearsed):
         self.assertEqual(set(self.lane.holds()["suspects"]), {"1"})
         self.lane.lane()
         self.assertEqual(self.lane.holds()["suspects"], {})
+        # The release is said where the hold was: in the decisions log and on the pull request.
+        self.assertIn("let go #1", (self.lane.root / "decisions.md").read_text())
+        held, released = self.comments(1)
+        self.assertIn("holds it out", held)
+        self.assertIn("no longer holds", released)
         # Its batch now fails for main alone: it is not held again, nor tried forever.
         self.lane.lane()
         self.assertEqual(self.lane.holds()["suspects"], {})
