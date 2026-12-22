@@ -1042,7 +1042,7 @@ impl Crew {
                 tracing::debug!(crew = %self.identity.subject(), %error, "dummy crew hook failed");
             }
         }
-        self.session.set_working(false);
+        self.session.stop_at_limit();
         Ending::Stopped
     }
 

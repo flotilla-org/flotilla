@@ -44,6 +44,9 @@ pub(crate) struct DummySession {
     command: String,
     cwd: ExecutionEnvironmentPath,
     working: AtomicBool,
+    /// Whether its harness stopped at a usage limit: it waits at a prompt for a person, so text
+    /// typed to it starts no work.
+    limited: AtomicBool,
     /// The crew it hosts, as the state file names it.
     launched: Option<LaunchedCrew>,
     turns: Option<mpsc::UnboundedSender<String>>,
@@ -82,6 +85,7 @@ impl DummySession {
             cwd,
             // A launched crew works on its launch prompt before it first idles.
             working: AtomicBool::new(launched.is_some()),
+            limited: AtomicBool::new(false),
             turns: launched.is_some().then_some(sender),
             receiver: Mutex::new(launched.is_some().then_some(receiver)),
             launched,
@@ -125,6 +129,12 @@ impl DummySession {
 
     pub(crate) fn set_working(&self, working: bool) {
         self.working.store(working, Ordering::Release);
+    }
+
+    /// Its harness stopped at a usage limit: it is idle, whatever is typed to it from here.
+    pub(crate) fn stop_at_limit(&self) {
+        self.limited.store(true, Ordering::Release);
+        self.set_working(false);
     }
 
     pub(crate) fn working(&self) -> bool {
@@ -539,8 +549,8 @@ impl DummyTerminalPool {
             return Err(format!("dummy crew in {session_name} has stopped"));
         }
         // The crew shows working from the moment its turn is accepted, as a
-        // harness does once its composer submits.
-        session.set_working(true);
+        // harness does once its composer submits; one stopped at a usage limit starts nothing.
+        session.set_working(!session.limited.load(Ordering::Acquire));
         let turn = DeliveredTurn {
             text: text.into(),
             key: key.map(str::to_owned),

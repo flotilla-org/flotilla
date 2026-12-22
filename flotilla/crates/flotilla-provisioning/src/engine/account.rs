@@ -7,7 +7,7 @@
 //! A binding is never revived (ADR 0064), so on the engine a requester's bindings are named by
 //! their opening (`<requester binding name>.<opened_at micros>`): a rebind closes the open one
 //! where it is and opens the next under its own name. Readers find a requester's binding by its
-//! requester and requirement, never by a fixed name.
+//! requester and requirement, among the names its openings begin with, never by one fixed name.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -21,7 +21,7 @@ use flotilla_engine_store::{
     StoreLog,
 };
 use flotilla_resources::account_access::{
-    requester_parts, AccessName, AccountBindingSpec, AccountChange, AccountProvisionSpec, AccountRecords, BindingRecord,
+    binding_name, requester_parts, AccessName, AccountBindingSpec, AccountChange, AccountProvisionSpec, AccountRecords, BindingRecord,
     BindingState as OldState, CredentialName, EpochEntry, GrantName, GrantScope, PendingBinding, ProvisionRecord, ProvisionWrite,
     UsageLimitEntry, ACCOUNT_BINDING_LABEL, ACCOUNT_CREDENTIAL_LABEL,
 };
@@ -76,6 +76,18 @@ pub struct EngineAccounts {
 
 fn store_error(error: flotilla_schema_sqlite::StoreError) -> String {
     error.to_string()
+}
+
+/// Every home's bindings of `role` in `convoy` for `access`: a keyed read, since each opening's name
+/// begins with the requester's [`binding_name`].
+fn requester_bindings(read: &ViewRead, convoy: &str, role: &str, access: &AccessName) -> Vec<Binding> {
+    let openings = format!("{}.", binding_name(convoy, role, access));
+    let mut bindings: Vec<Binding> = read.homes().flat_map(|home| read.prefixed::<Resource<AccountBinding>>(&openings, home)).collect();
+    bindings.retain(|binding| {
+        let spec = binding.value.spec();
+        spec.requirement == *access && requester_parts(&spec.requester).is_some_and(|(c, r)| c == convoy && r == role)
+    });
+    bindings
 }
 
 /// Every home's bindings, by home, then name.
@@ -441,11 +453,8 @@ impl AccountRecords for EngineAccounts {
         role: &str,
         access: &AccessName,
     ) -> Result<Option<BindingRecord>, String> {
-        let bindings = bindings_in(&self.reads.viewed()?).into_iter().filter(|binding| {
-            let spec = binding.value.spec();
-            spec.requirement == *access && requester_parts(&spec.requester).is_some_and(|(c, r)| c == convoy && r == role)
-        });
-        Ok(current(bindings).map(|binding| record(&binding.value, &binding.home)))
+        let bindings = requester_bindings(&self.reads.viewed()?, convoy, role, access);
+        Ok(current(bindings.into_iter()).map(|binding| record(&binding.value, &binding.home)))
     }
 
     async fn convoy_bindings(&self, _namespace: &str, convoy: &str, local: bool) -> Result<Vec<BindingRecord>, String> {

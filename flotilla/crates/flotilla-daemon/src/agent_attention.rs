@@ -48,24 +48,19 @@ pub(crate) async fn current_launch(
     .map_err(|error| error.to_string())?
 }
 
-/// Record what a hook reports of the crew's AgentSession, the one session `session_name`'s newest
-/// launch here declares: its activity, with the harness's stop notice when it carried one, and the
+/// Record what a hook reports of the crew's AgentSession, the one `launch` declares, which is its
+/// session's [`current_launch`]: its activity, with the harness's stop notice when it carried one, and the
 /// harness and thread the harness names. Each is
 /// written only when it changes: duplicate hooks stay off the store's writer. The machine's gate
 /// remains authoritative across races.
 pub(crate) async fn record_agent_session(
     reads: Arc<dyn LifecycleReads>,
     primitives: &flotilla_engine_messages::MessagePrimitives,
-    session_name: &str,
+    launch: &flotilla_resources::terminal_records::TerminalRecord,
     activity: Option<(flotilla_state_machines::machines::agent_session::Activity, &str)>,
     stop: Option<flotilla_state_machines::machines::agent_session::ObservedStop>,
     identity: Option<(&str, &str)>,
 ) -> Result<(), String> {
-    // A hook token can outlive its launch, so the launch is read rather than assumed: an
-    // observation never creates an orphan record for a session with no launch here.
-    let launch = current_launch(Arc::clone(&reads), session_name)
-        .await?
-        .ok_or_else(|| format!("terminal session {session_name} has no launch here"))?;
     let name = launch.crew_id().ok_or_else(|| format!("terminal launch {} is no agent's", launch.name))?.to_owned();
     let sessions = Arc::clone(primitives.sessions());
     let mut observe = None;
@@ -86,8 +81,9 @@ pub(crate) async fn record_agent_session(
         return Ok(());
     }
     let now = flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now());
+    let (vessel, role) = (launch.vessel.clone(), launch.role.clone());
     tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
-        sessions.ensure_crew(&name, reads.as_ref(), launch.vessel.as_deref(), &launch.role, now)?;
+        sessions.ensure_crew(&name, reads.as_ref(), vessel.as_deref(), &role, now)?;
         if let Some((harness, thread)) = identify {
             sessions.identify(&name, &harness, &thread, now)?;
         }

@@ -217,7 +217,7 @@ async fn long_turn_with_tool_activity_is_bounded_only_by_its_silence() {
     let start = flotilla_resources::clock::now();
     observe_actor_source(&case, wake, TerminalAttentionState::Working, TerminalAttentionSource::Hook, start).await;
     for minute in (5..=30).step_by(5) {
-        agents().progress.tool("resumed-coder", start + chrono::Duration::minutes(minute));
+        agents().progress.tool(&case.home.fixture().terminals.record("resumed-coder").name, start + chrono::Duration::minutes(minute));
         assert!(stalled_at(&case, wake, start + chrono::Duration::minutes(minute) + chrono::Duration::seconds(1)).await.is_none());
     }
     let last_tool = start + chrono::Duration::minutes(30);
@@ -233,7 +233,7 @@ async fn a_restart_starts_the_turn_clock_at_the_restart() {
     let mut case = idle_nudge_scenario().await;
     let start = flotilla_resources::clock::now();
     observe_actor_source(&case, &case.wake, TerminalAttentionState::Working, TerminalAttentionSource::Hook, start).await;
-    agents().progress.tool("resumed-coder", start + chrono::Duration::minutes(10));
+    agents().progress.tool(&case.home.fixture().terminals.record("resumed-coder").name, start + chrono::Duration::minutes(10));
     let restart = start + chrono::Duration::minutes(20);
     // The restarted daemon keeps the subscriptions, with its own readings.
     let running = std::mem::replace(&mut case.wake, supervision_wake(&case.home));
