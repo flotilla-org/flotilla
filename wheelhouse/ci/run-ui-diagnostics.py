@@ -171,9 +171,8 @@ def report_failure(message):
 def run(entries, os_name, timeout=TIMEOUT_SECONDS, binary=BINARY):
     task_dir = tempfile.mkdtemp(prefix="wheelhouse-ui-diagnostics-")
     try:
-        for number, entry in enumerate(entries, 1):
+        for entry in entries:
             line = display(entry, os_name, binary)
-            name = f"diagnostic {number} of {len(entries)}, {entry.get('flag') or entry['command']}"
             print(f"+ {line}", flush=True)
             # mkdtemp paths have no quotes or spaces, so plain substitution keeps the words.
             argv = shlex.split(command_line(entry, os_name, binary).replace(TASK_DIR, task_dir))
@@ -183,10 +182,10 @@ def run(entries, os_name, timeout=TIMEOUT_SECONDS, binary=BINARY):
             # Linux's `timeout` wrapper is the limit there, so its exit 124 stays the report.
             status = run_entry(argv, env, None if os_name == "linux" else timeout)
             if status is None:
-                report_failure(f"{name}, timed out after {timeout:g}s: {line}")
+                report_failure(f"timed out after {timeout:g}s: {line}")
                 return 1
             if status != 0:
-                report_failure(f"{name}, failed (exit {status}): {line}")
+                report_failure(f"failed (exit {status}): {line}")
                 return status if status > 0 else 1
     finally:
         shutil.rmtree(task_dir, ignore_errors=True)
